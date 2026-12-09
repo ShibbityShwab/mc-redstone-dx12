@@ -193,11 +193,15 @@ the flip in `bench/matrix-s1-water-water-09000.png` as a rendering regression.
 
 ## 7. Open / follow-ups
 
-* `scripts/check.ps1 -SkipBuild` gate run (same worktree/build) pending a client
-  window after the S4/S5 streams; expected artefacts: stale committed baseline's
-  non-shipped `denoise-on` `maskResolved` (warm-up-sensitive) and an
-  index-paired comparison after the scenario roster changes.
-* Residuals above.
+* The post-merge full gate (deploy merged `main` + 9-row sun-times matrix +
+  `-UpdateBaseline` + `scripts/check.ps1`) is run by the coordinator after the
+  S1/S2/S3/S4/S5 merges; the S1 stream intentionally did not take another client
+  window for it. Expected gate artefacts of the *old* baseline: the non-shipped
+  `denoise-on` `maskResolved` row (warm-up-sensitive) and index-paired comparison
+  after the 10 -> 9 row scenario change — neither is a regression of this work.
+* Residuals above (§5).
 * The debug-layer mechanism lines added here (`RS-REFLECT`, `SKIP-POLICY`,
   `per-ctx frame * heap`, `ACTIVE-RTV-STATE-ESCAPE`, `dx12-flow:`) are all
   cheap/inert unless `DX12_DEBUG_LAYER=1` / `DX12_DBG_PASSFLOW=1`.
+* `AGENTS.md` §5's water line was corrected by the coordinator to the
+  binding-table evidence used here.
