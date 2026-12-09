@@ -379,3 +379,22 @@ still earning its cost. **Locked setting: Radiance Caching ON at `nrc_gain=25`**
 
 The live instance is already running this value; no code change is needed. The all-on profile remains
 opt-in with the RR/FG caveats documented in this file.
+
+## FG windowed rectangle - presentCallback copy-guard lead (2026-12-10)
+
+Read of `ffxReturnCode_t presentCallback` in `native/src/amd_fg.cpp` (line 1009):
+
+* `src = p->currentBackBuffer.resource`, `dst = p->outputSwapChainBuffer.resource`;
+  the callback does barriers to COPY_DEST/COPY_SOURCE, a full `cmd->CopyResource(dst, src)`,
+  then restores both states and draws the HUD shadow over dst (the swapchain does not copy).
+* The source contains a guard + log line `"presentCallback: frame copy impossible (src %llux%llu
+  fmt=%d vs ...)"` - i.e. the copy can be **skipped by a size/format check**, in which case dst keeps
+  its previous contents while HUD is still drawn.
+
+Hypothesis for the owner's windowed Native AA rectangle: the copy guard trips (or the copy is skipped /
+wrong for one frame class, rendered vs generated) only in the 1280x720 windowed 1:1 case, leaving
+stale/offset world content in the presented frame; fullscreen (2560x1440) never trips it and stays
+clean. Next test: arm/log that guard during a windowed `amd_fg=1` run at `render_scale=100` and check
+`dll-diag` for `frame copy impossible`; if it appears on generated frames, fix the copy's
+size/format/state handling or feed the correct src buffer per frame class. Then run the documented
+presented-frame-under-motion acceptance test.
