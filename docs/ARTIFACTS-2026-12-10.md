@@ -192,3 +192,30 @@ pixel coverage from ~31 % to ~18 %, while `nrc_res_div=1` does not reduce the ve
 coverage at equal gain). Candidate salvage setting: **Radiance Caching on with `nrc_gain=25`**
 (possibly 10 next), subject to owner visual check that IG remains visible. Client was restored to the
 clean fullscreen playable config after the sweep.
+
+## RR pop-in sweep - methodology queued (2026-12-10)
+
+The Ray Regeneration stage already logs an objective instability metric in `dll-diag`:
+`rt-motion: ... extreme=%d relax=%.2f threshold=%.1fpx resets=%lld src=capture` (plus
+`rt-motion: graduated rejection %s (DX12_RT_DENOISE_MOTION_TUNE)` and the backend
+`DISOCCLUSION_THRESHOLD` query line). `gMotionResets` counts history resets; `relax` is the graduated
+rejection factor (1.0 = backend default, 0.5 = half tolerance) and `extreme` flags a hard reset.
+
+Planned sweep (one launch per env setting because these are read at RR init):
+1. Run a fixed camera-motion scenario (pose/yaw steps of 15-30 deg per row) with `rt_denoise=1`, and
+   count `rt-motion` resets / relax values per row from `dll-diag`.
+2. Baseline: defaults. Candidates: `DX12_RT_DENOISE_MOTION_TUNE=0` (hard-reset only),
+   `DX12_RT_DENOISE_ANGULAR_RADIUS` (larger => rejects more history under rotation = fewer pops, more
+   noise), `DX12_RT_DENOISE_MOTION_RESET`/`_COOLDOWN`/`_SOFT` where parsed in
+   `native/src/fsr_ray_regeneration.cpp` (line ~1360-1520 contains the policy).
+3. Acceptance: same or fewer visible pop-ins at equal-or-better shadow stability, with the raw mask
+   statistics (`mean/penumbra/edge`) unchanged, and no regression in `check.ps1`.
+This needs steady-state presented-frame observation as well (owner eye or captured frames), since
+resets are a proxy for pops, not identical to them.
+
+## NRC salvage candidate in evaluation (2026-12-10)
+
+Client launched with `fullscreen=true`, Native AA (`render_scale=100`), `amd_fg=1`, `rt_denoise=0`,
+`rt_nrc=1`, **`nrc_gain=25`** for owner visual judgment (veil -67 % vs default, GI retained to be
+confirmed). If accepted: profile becomes NRC-on at gain=25; if too subtle, try 40; if veil still
+visible, try 10.
