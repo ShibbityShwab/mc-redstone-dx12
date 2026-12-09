@@ -316,3 +316,19 @@ to run with real values:
 * reset=0 -> movement never resets history (control / worst ghosting)
 Each row: same yaw-step scenario (45/75/105/135/45), count `rt-motion` resets against the committed
 baseline of 5 resets (one per step).
+
+## RR reset-threshold row: RESET=32 / SOFT=16 / COOLDOWN=2 (2026-12-10)
+
+Same yaw-step scenario (45/75/105/135/45), RR on, FG/NRC off, Native AA:
+
+| policy | motion resets | relax | notes |
+|---|---|---|---|
+| default (RESET 64 / SOFT 32 / COOLDOWN 6) | 5 (1 per 30 deg step) | 1.00 -> 0.5 | committed baseline |
+| MOTION_TUNE=0 | 10 | 1.00 | clean negative (worse) |
+| **RESET=32 / SOFT=16 / COOLDOWN=2** | **5 (unchanged)** | graduated rejection still enabled | tighter thresholds do not change reset count |
+
+Interpretation: the reset decision under hard yaw steps is dominated by the motion magnitude (p99 camera
+MVs) rather than by the threshold band, so pop-in is unlikely to be fixed by threshold tuning alone -
+the history content/reprojection (camera-only MVs) is the more likely root cause. Remaining rows to
+close the hypothesis: RESET=128 (fewer resets -> more ghosting) and RESET=0 (control), then the real
+fix direction (rotation-aware reprojection / history rejection).
