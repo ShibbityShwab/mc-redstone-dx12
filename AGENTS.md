@@ -204,10 +204,20 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
    from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
-   footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). Built and compiled; deployment
-   verification outstanding. *Accept:* suppressed-barrier counter > 0 in `dll-diag.log`, `tlasFail=0`,
-   atlas/font unchanged. **Suppressed counter and tlasFail=0 are now confirmed** in the repo-build triage
-   (`[S3 guard] … suppressed_total=1`); atlas/font check still owed by the S1 sweep.
+   footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). *Accept:* suppressed-barrier
+   counter > 0 in `dll-diag.log`, `tlasFail=0`, atlas/font unchanged. ✅ **ACCEPTED (S1, 2026-12-09
+   evening; `docs/S1-VALIDATION-2026-12-09.md`):** `[S3 guard] … suppressed_total=1`, `tlasFail=0`,
+   atlas/font/HUD unchanged in the no-regression run. Also closes the two remaining validation
+   violations: **ERROR 690 → 0** (DXBC reflection extends the root signature's SRV/UAV ranges AND
+   `pushDescriptors` writes the matching NULL descriptors at the table tail in lockstep) and
+   **ERROR 538 → 0** (root cause: one global frame RTV/DSV slot heap + global counter reset by every
+   `CommandContext::beginCommandList`; the game context interleaves with 20+ transient contexts, so a
+   transient reset overwrote descriptors an open game list had cached → blur passes drew into a COMMON
+   resource. Fix: per-context lazy RTV (16384) / DSV (4096) heaps). WARNING 1328: 1482 → 1, and the 1 is
+   the pre-existing startup buffer created by a non-`createBuffer` path (identical first occurrence in the
+   §9 reference; documented residual, not claimed fixed). 646=2 (provider-internal ClearUAV) and 1161=1
+   (startup SBT residual) unchanged/documented. Debug-layer inventory: unique 7→4, ERROR 9→3,
+   WARNING 8050→3432, CORRUPTION 0.
 6. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`. ✅ **CLOSED (S2, 2026-12-09 evening).**
    Verified already-fixed (no re-fix): §2.1 pushDescriptors scratch arrays (line refs in the commit),
    §2.3 copyTextureToBuffer callbacks (26.4 has no Runnable param in `CommandEncoderBackend.copyTextureToBuffer`),
@@ -218,8 +228,16 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    (`clockReads=19593` of `diagCalls=5015808`), watchdog no per-5-s stack walk, §2.7 caches now match
    their comment, §2.8 present-path FSR fallback 0 calls (was every frame). Open (reported, not fixed):
    §2.9 async-timeout latch, §2.10 dead parallel-bundle subsystem + 8 threads, §2.17 P38 lightmap handle.
-7. **Frame Generation** — `amd_fg.*`. Freezes on the first generated frame's present inside AMD's FI
-   swapchain. *Accept:* fix with 2.00× verified and no freeze, or a documented clean stop. Stays off.
+7. **Frame Generation** — `amd_fg.*`. ✅ **FIXED (S4, 2026-12-09 evening;
+   `docs/FRAMEGEN-26.4-COLDSTART-FIX.md`).** The 26.4 cold-start freeze was **our own diagnostic**, not a
+   26.4 driver regression: `logLiveSwapchainIndex()` (added after the 26.3 verification) called the FFX
+   FrameInterpolationSwapchain's `GetBuffer()` from inside FFX's present callback; on a generated frame
+   that call never returns (present thread 100% CPU, GPU idle, no TDR). Removed. Client-free probe:
+   freeze → 3/3 PASS (180/180/360, uplift 2.00×, fails=0); 26.4 client `amd_fg=1+hud_native=1` ~140 s
+   in-world: rendered=597 presented=1194 in 5.0 s (uplift 2.00×, prepareFail=0), presentCallback
+   copies==hudDraws==presents, HUD hearts/hotbar 0.00% mismatch on generated frames, no freeze/TDR.
+   **`amd_fg=0` remains the shipped default (owner decision)** — this is now evidence that a shipping
+   decision is possible, not a profile change.
 8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
    evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
    the P2 prepare/resolve wrote UAV views at descriptor-table offsets 0/1 while the range starts at

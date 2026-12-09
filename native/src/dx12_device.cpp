@@ -244,8 +244,7 @@ void recyclePooledBuffer(Dx12Object* obj) {
 // 描述符堆槽位分配（P2 简单递增；P3 渲染层再做槽位回收）
 UINT gNextSrv = 0;
 UINT gNextRtv = 0;        // 持久 RTV 槽位（surface backbuffer 用，不随帧清零）
-UINT gNextFrameRtv = 0;   // P24：帧级瞬态 RTV 槽位（beginRenderPass/clearColorTexture）
-UINT gNextDsv = 0;
+// (frame-level RTV/DSV slot counters moved into CommandContext for the ERROR 538 fix)
 UINT gNextSampler = 0;
 
 // P6 修复（srv heap exhausted）：Minecraft 资源包加载/窗口 resize 的瞬时
@@ -2497,8 +2496,13 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     // P24：仅帧级瞬态堆（frameRtvHeap/dsvHeap）每帧清零；rtvHeap 上的
     // backbuffer RTV 由 allocRtvHandle 持久分配，绝不能覆盖（曾致 blit 把
     // 颜色纹理当 RT 绑定 → 黑屏）。
-    gNextFrameRtv = 0;
-    gNextDsv = 0;
+    // ERROR 538 fix: the frame descriptor counters are PER-CONTEXT now (see
+    // CommandContext::nextFrameRtv/nextDsv); resetting the old shared globals
+    // here left each context's own counter growing until the RTV/DSV heap
+    // exhausted (observed: rameDsvFor: dsv heap exhausted after ~9 s in
+    // world; the 20:52:34 "interrupted" sweep crash was this same failure).
+    ctx->nextFrameRtv = 0;
+    ctx->nextDsv = 0;
     // P64：帧级 RTV/DSV 句柄随堆槽位清零而失效；setPipeline 快速路径同理（新 list 无
     // 已绑定的 PSO/根签名）。必须与本 list 的生命周期严格一致。
     ctx->rtvCache.clear();
@@ -2895,7 +2899,7 @@ static D3D12_DEPTH_STENCIL_VIEW_DESC makeDsvDesc(Dx12Object* tex, int mip) {
 
 // P64：取（或创建）(资源, mip) 对应的帧级瞬态 RTV。同一命令列表内复用同一 CPU 句柄，
 // 免去重复的 CreateRenderTargetView 驱动调用。句柄有效性由 beginCommandList 中
-// gNextFrameRtv 清零 + rtvCache.clear() 同步保证（两者必须同点发生）。
+// 帧级 RTV/DSV 槽位与 cache 在本 list 的 begin 处同点清零（per-context, ERROR 538 fix）。
 static bool frameRtvFor(CommandContext* ctx, Dx12Object* tex, int mip,
     D3D12_CPU_DESCRIPTOR_HANDLE& out, std::string& err) {
     RtvDsvKey key{ tex->resource.Get(), (UINT)mip };
