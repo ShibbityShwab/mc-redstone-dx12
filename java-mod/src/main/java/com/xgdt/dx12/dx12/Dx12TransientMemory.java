@@ -29,18 +29,17 @@ import net.fabricmc.api.Environment;
  * frames (matching the native double-buffered submit) and released on
  * {@link #rotate()}, which the encoder calls on every {@code submit()}.
  *
- * <p>{@code allocateGpuMapped} uses a ring buffer of 3 UPLOAD heap buffers
- *（镜像 {@code MappableRingBuffer} 的 3 路轮换）：每帧 rotate() 切换到下一路，
- * 当前路的 offset 在该帧内单调递增。这保证了每帧 DynamicUniforms 等使用
- * allocateGpuMapped 的代码都能拿到新的独立偏移，而非复用同一缓冲起始处。
+ * <p>{@code allocateGpuMapped} is a frame-lifetime allocation. It used to mirror
+ * {@code MappableRingBuffer} with a 3-way ring, but that ring wrapped inside a frame and could
+ * reuse a slot the previous frame's GPU work was still reading (DX12-JAVA-AUDIT §2.11). It is
+ * provably dead in 26.4 — a jar-wide scan of the 26.4 client finds no caller of
+ * {@code TransientMemory.allocateGpuMapped} outside the interface and the other backends'
+ * implementations — so the ring is gone; if a future caller appears it gets a correct
+ * frame-lifetime buffer instead of a latent wrap hazard.
  */
 @Environment(EnvType.CLIENT)
 public class Dx12TransientMemory implements TransientMemory {
     static final int FRAMES_IN_FLIGHT = 2;
-    /** allocateGpuMapped ring buffer 路数（镜像 MappableRingBuffer.BUFFER_COUNT=3）。 */
-    private static final int UBO_RING_COUNT = 3;
-    /** 每路 allocateGpuMapped 缓冲大小（4KB，足够容纳多组 std140 uniform 块）。 */
-    private static final long UBO_RING_BLOCK_SIZE = 4096L;
 
     /** P54：staging 块的基准大小（对齐官方 TransientBlockAllocator 的 512KB）。 */
     private static final long STAGING_BLOCK_SIZE = 512L * 1024L;
@@ -69,51 +68,36 @@ public class Dx12TransientMemory implements TransientMemory {
      */
     private final Runnable ensureListOpen;
 
-    // allocateGpuMapped ring buffer
-    private final Dx12GpuBuffer[] uboRing = new Dx12GpuBuffer[UBO_RING_COUNT];
-    /** 当前正在写入的 ring buffer 路索引。 */
-    private int uboRingIdx = 0;
-    /** 当前路的已用字节数（从 0 开始单调递增，达到 BLOCK_SIZE 时 rotate）。 */
-    private long uboRingOffset = 0;
+    // NOTE: the allocateGpuMapped UBO ring lived here. It was dead code in 26.4 (no caller of
+    // TransientMemory.allocateGpuMapped exists outside this class and the other backend
+    // implementations) and unsafe if ever called (it wrapped inside a frame), so it is deleted;
+    // see the class comment.
 
-    // P54：staging 块池（UPLOAD heap，主机可见）。
-    // 早期实现每帧 rotate() 都把 stagingBlock 置空 → 下一帧首次上传必然
-    // new Dx12GpuBuffer → 每帧至少一次 CreateCommittedResource（P53 采样中
-    // dx12CreateBuffer 仍占 ~9%）。改为 3 路块池轮转：帧 N 用完的块归还到 P[N%3]，
-    // 该池最早在帧 N+3 才再次被取用，天然保证「块被复用时 GPU 早已执行完帧 N 的
-    // 拷贝」（3 > FRAMES_IN_FLIGHT=2，与既有 frames 队列的退役语义一致）。
-    private static final int STAGING_POOL_COUNT = 3;
-    /** 单路池常驻字节上限：超出者不入池，改走 frame 生命周期延迟释放，防止常驻内存失控。 */
-    private static final long MAX_POOL_BYTES_PER_POOL = 4L * 1024L * 1024L;
-    /** 超过该大小的单次上传块不入池，避免个别超大上传把常驻内存抬上去。 */
-    private static final long MAX_POOLED_BLOCK_SIZE = 8L * 1024L * 1024L;
-
-    private final List<ArrayDeque<Dx12GpuBuffer>> stagingPools = List.of(
-        new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>());
-    /** 各池当前常驻字节数（与 {@link #stagingPools} 一一对应，用于容量控制）。 */
-    private final long[] stagingPoolBytes = new long[STAGING_POOL_COUNT];
-    private int stagingPoolIdx = 0;
+    // P54：staging 块（UPLOAD heap，主机可见）。
+    //
+    // HISTORY: this used to keep a 3-slot block pool, but the pool was unsafe — rotate() runs on
+    // every submit(), not once per frame, so a block returned to the pool could be handed out
+    // again while the GPU was still reading the copies that referenced it, which silently
+    // destroyed terrain geometry. The pool was disabled (every block handed to the frame queue
+    // instead) and its remaining machinery became dead code: `stagingPools` never received an
+    // entry, so `acquireStagingBlock()` always allocated, and the 3-slot rotation, the per-pool
+    // byte cap and the pool bookkeeping could never run (DX12-JAVA-AUDIT §2.12). It is now
+    // deleted rather than left pretending: a block lives exactly as long as the frame queue that
+    // owns it, and is closed after FRAMES_IN_FLIGHT submits — the same lifetime a safe pool
+    // would have needed to guarantee. Measured churn (see the periodic log line below) is one
+    // STAGING_BLOCK_SIZE committed buffer per submit, unchanged by the deletion.
     /** 本帧正在填充的 staging 块；为空表示本帧尚未分配。 */
     private Dx12GpuBuffer stagingBlock;
-    /** 当前 staging 块是否可以归还进池（超大块不入池，交由 frames 生命周期释放）。 */
-    private boolean stagingBlockPooled = false;
     private long stagingBlockUsed = 0L;
-    /**
-     * 本帧内「写满后被替换下来」的入池块。{@link #stagingBlock} 只保存当前正在填充的
-     * 那一块；一帧内若上传量超过单块容量会出现多块，其余块暂存于此，待 {@link #rotate()}
-     * 一并归还池（超大块在分配时已登记进 frame，无需在此跟踪）。
-     */
-    private final List<Dx12GpuBuffer> retiredPooledStagingBlocks = new ArrayList<>();
+
+    // ---- 诊断：CreateCommittedResource churn（每个 submit 新建一块是设计，不是抱怨） ----
+    private long stagingBlocksCreated = 0L;
+    private long stagingBytesCreated = 0L;
+    private long rotateCount = 0L;
 
     Dx12TransientMemory(long ctx, Runnable ensureListOpen) {
         this.ctx = ctx;
         this.ensureListOpen = ensureListOpen;
-        // 预分配 3 路 UPLOAD 缓冲（同 MappableRingBuffer 构造时的 3 个 buffer）
-        for (int i = 0; i < UBO_RING_COUNT; i++) {
-            uboRing[i] = new Dx12GpuBuffer(
-                GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, UBO_RING_BLOCK_SIZE);
-            register(uboRing[i]);
-        }
     }
 
     private void register(Dx12GpuBuffer buffer) {
@@ -146,20 +130,12 @@ public class Dx12TransientMemory implements TransientMemory {
     @Override
     public GpuBufferSlice.MappedView allocateGpuMapped(long size, long alignment,
         @GpuBuffer.Usage int usage, long minimumAllocation, long elementSize) {
-        // 镜像 VulkanTransientMemory.allocateGpuMapped：在 ring buffer 当前路中分配，
-        // 超过BLOCK_SIZE时自动切换到下一路（rotate）。
-        // 与 MappableRingBuffer 语义对齐：每帧 rotate() 后切换到新路径，旧路径供 GPU 读取。
-        long remaining = UBO_RING_BLOCK_SIZE - uboRingOffset;
-        if (size > remaining) {
-            // 当前路剩余空间不足，切换到下一路
-            uboRingIdx = (uboRingIdx + 1) % UBO_RING_COUNT;
-            uboRingOffset = 0;
-            remaining = UBO_RING_BLOCK_SIZE;
-        }
-        Dx12GpuBuffer buf = uboRing[uboRingIdx];
-        long offset = uboRingOffset;
-        uboRingOffset += size;
-        return buf.map(offset, size, false, true);
+        // Frame-lifetime allocation (was a 3-way ring that wrapped inside a frame, §2.11). No
+        // 26.4 caller exists; if one appears it gets a correct, non-wrapping buffer.
+        Dx12GpuBuffer buffer = new Dx12GpuBuffer(
+            usage | GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, size);
+        this.register(buffer);
+        return buffer.map(0L, size, false, true);
     }
 
     @Override
@@ -231,21 +207,19 @@ public class Dx12TransientMemory implements TransientMemory {
     /**
      * P54：在本帧 staging 块内按 {@code alignment}（至少
      * {@link #MIN_BLOCK_ALIGNMENT}）bump 分配 {@code size} 字节，返回块内偏移。
-     * 当前块放不下时把旧块暂存起来、再取一块新的。新块优先复用本路池中的空闲块，
-     * 池空（或块过小）才新建；超大块不入池，登记进本帧随 frame 生命周期释放。
+     * 当前块放不下时把旧块交给本帧的 frame 队列（随帧在 {@link #FRAMES_IN_FLIGHT}
+     * 次 submit 后释放），再新建一块。
      */
     private long allocateInStagingBlock(long size, long alignment) {
         long align = Math.max(MIN_BLOCK_ALIGNMENT, alignment);
         if (this.stagingBlock == null) {
-            this.stagingBlock = acquireStagingBlock(size, align);
+            this.stagingBlock = newStagingBlock(size, align);
         }
         long offset = roundUp(this.stagingBlockUsed, align);
         if (offset + size > this.stagingBlock.size()) {
-            // 当前块写满：入池块暂存待 rotate 归还，超大块已登记 frame，均无需在此 close。
-            if (this.stagingBlockPooled) {
-                this.retiredPooledStagingBlocks.add(this.stagingBlock);
-            }
-            this.stagingBlock = acquireStagingBlock(size, align);
+            // 当前块写满：交给本帧 frame 队列（不能复用！见字段注释里的 HISTORY）。
+            this.frame.add(this.stagingBlock);
+            this.stagingBlock = newStagingBlock(size, align);
             offset = 0L;
         }
         this.stagingBlockUsed = offset + size;
@@ -253,36 +227,16 @@ public class Dx12TransientMemory implements TransientMemory {
     }
 
     /**
-     * 取得一块 staging（UPLOAD heap）并设置 {@link #stagingBlockPooled}：
-     * <ul>
-     *   <li>需要的大小 ≤ {@link #MAX_POOLED_BLOCK_SIZE}：优先复用本路池中足够大的块，
-     *       否则新建一块（入池管理，不登记 frame）；</li>
-     *   <li>更大：不入池，新建后登记进本帧，随 frame 在 {@link #FRAMES_IN_FLIGHT} 帧后释放。</li>
-     * </ul>
+     * 新建一块 staging（UPLOAD heap）。所有权转移到调用方：块在写满时或 rotate() 时
+     * 被交给本帧 frame 队列，每个块只入队一次。
      */
-    private Dx12GpuBuffer acquireStagingBlock(long size, long align) {
+    private Dx12GpuBuffer newStagingBlock(long size, long align) {
         long blockSize = Math.max(STAGING_BLOCK_SIZE, roundUp(size, align));
-        if (blockSize > MAX_POOLED_BLOCK_SIZE) {
-            this.stagingBlockPooled = false;
-            Dx12GpuBuffer big = new Dx12GpuBuffer(
-                GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, blockSize);
-            this.register(big);
-            return big;
-        }
-        this.stagingBlockPooled = true;
-        ArrayDeque<Dx12GpuBuffer> pool = this.stagingPools.get(this.stagingPoolIdx);
-        Dx12GpuBuffer pooled = pool.pollFirst();
-        if (pooled != null) {
-            this.stagingPoolBytes[this.stagingPoolIdx] -= pooled.size();
-            if (pooled.size() >= size) {
-                return pooled;
-            }
-            // 池中块过小（仅在本路块尺寸演化时出现）：丢弃后新建更大块。此块已退役
-            // ≥STAGING_POOL_COUNT 帧，GPU 早已执行完它的拷贝，close 安全。
-            pooled.close();
-        }
-        return new Dx12GpuBuffer(
+        Dx12GpuBuffer block = new Dx12GpuBuffer(
             GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, blockSize);
+        this.stagingBlocksCreated++;
+        this.stagingBytesCreated += blockSize;
+        return block;
     }
 
     private static long roundUp(long value, long alignment) {
@@ -393,17 +347,20 @@ public class Dx12TransientMemory implements TransientMemory {
      * Called by the encoder on every {@code submit()}: retire this frame's
      * buffers (keep {@link #FRAMES_IN_FLIGHT} frames alive, matching the native
      * fence wait of value-2) and release the oldest frame.
-     *
-     * <p>同时 rotate allocateGpuMapped ring buffer：切换至下一路，使新帧的 uniform
-     * 写入不会覆盖仍在被 GPU 读取的旧帧数据。
      */
     void rotate() {
         if (this.closed) {
             return;
         }
-        // P54：归还本帧用过的 staging 块到本路池。必须在 frame 入队**之前**处理：
-        // 超出池容量的块会被登记进本帧，从而随该帧在 FRAMES_IN_FLIGHT 帧后 close。
-        recycleStagingBlocks();
+        // P54: hand this submit's staging block to the frame queue. The queue closes its blocks
+        // only after FRAMES_IN_FLIGHT further submits, so the GPU has finished the copies that
+        // reference the block before it is destroyed. (A reusable pool would have to wait for
+        // the same point; that is why the old pool was unsafe — see the field comment.)
+        if (this.stagingBlock != null) {
+            this.frame.add(this.stagingBlock);
+            this.stagingBlock = null;
+        }
+        this.stagingBlockUsed = 0L;
         this.frames.addLast(this.frame);
         this.frame = new ArrayList<>();
         while (this.frames.size() > FRAMES_IN_FLIGHT) {
@@ -411,37 +368,20 @@ public class Dx12TransientMemory implements TransientMemory {
                 buffer.close();
             }
         }
-        // Rotate the UBO ring buffer：每帧切到下一路，确保不同帧的 uniform 数据不重叠。
-        this.uboRingIdx = (this.uboRingIdx + 1) % UBO_RING_COUNT;
-        this.uboRingOffset = 0;
-    }
-
-    /**
-     * P54：把本帧用过的入池 staging 块归还到本路池，并轮转 {@link #stagingPoolIdx}。
-     * 本路下一次被取用是在 {@link #STAGING_POOL_COUNT}（=3）帧之后，晚于
-     * {@link #FRAMES_IN_FLIGHT}（=2），因此块被复用时 GPU 早已执行完引用它的拷贝命令。
-     * 超出 {@link #MAX_POOL_BYTES_PER_POOL} 的块不入池，改登记进本帧延迟释放，避免常驻内存失控。
-     */
-    private void recycleStagingBlocks() {
-        if (this.stagingBlockPooled && this.stagingBlock != null) {
-            this.retiredPooledStagingBlocks.add(this.stagingBlock);
+        // Diagnostic: CreateCommittedResource churn for the staging path. One STAGING_BLOCK_SIZE
+        // buffer per submit is the design (frame-lifetime release); this line exists so the
+        // number is measured, not assumed.
+        this.rotateCount++;
+        if (this.rotateCount % 600L == 0L) {
+            System.err.println("[dx12-java] transient staging: submits=" + this.rotateCount
+                + " blocksCreated=" + this.stagingBlocksCreated
+                + " bytesCreated=" + this.stagingBytesCreated
+                + " avgBlocksPerSubmit="
+                + String.format(java.util.Locale.ROOT, "%.2f",
+                    (double) this.stagingBlocksCreated / (double) this.rotateCount)
+                + " queuedFrames=" + this.frames.size());
+            System.err.flush();
         }
-        ArrayDeque<Dx12GpuBuffer> pool = this.stagingPools.get(this.stagingPoolIdx);
-        long bytes = this.stagingPoolBytes[this.stagingPoolIdx];
-        for (Dx12GpuBuffer block : this.retiredPooledStagingBlocks) {
-            // Correctness first: rotate() runs on every submit(), not once per frame, so a block
-            // returned to a 3-slot pool can be reused while the GPU is still reading it — that
-            // silently destroyed terrain section geometry uploaded earlier in the same frame.
-            // Hand every retired block to the frame queue instead, which closes it only after
-            // FRAMES_IN_FLIGHT submits have completed.
-            this.frame.add(block);
-        }
-        this.retiredPooledStagingBlocks.clear();
-        this.stagingPoolBytes[this.stagingPoolIdx] = bytes;
-        this.stagingBlock = null;
-        this.stagingBlockUsed = 0L;
-        this.stagingBlockPooled = false;
-        this.stagingPoolIdx = (this.stagingPoolIdx + 1) % STAGING_POOL_COUNT;
     }
 
     void close() {
@@ -463,21 +403,11 @@ public class Dx12TransientMemory implements TransientMemory {
             }
         }
         this.frames.clear();
-        // P54：池内常驻块与尚未归还的当前块/退役块不在 frames 队列里，需显式释放。
-        for (ArrayDeque<Dx12GpuBuffer> pool : this.stagingPools) {
-            for (Dx12GpuBuffer buffer : pool) {
-                buffer.close();
-            }
-            pool.clear();
-        }
-        if (this.stagingBlockPooled && this.stagingBlock != null) {
+        // P54：当前块尚未交给 frame 队列（本帧没有 submit 过的 close 路径），需显式释放。
+        if (this.stagingBlock != null) {
             this.stagingBlock.close();
+            this.stagingBlock = null;
         }
-        for (Dx12GpuBuffer buffer : this.retiredPooledStagingBlocks) {
-            buffer.close();
-        }
-        this.retiredPooledStagingBlocks.clear();
-        this.stagingBlock = null;
         if (Dx12Native.LOG_VERBOSE) {
             System.err.println("[dx12-java] transientMemory.close: done");
         }
