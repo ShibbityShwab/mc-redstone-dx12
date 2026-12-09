@@ -332,3 +332,20 @@ MVs) rather than by the threshold band, so pop-in is unlikely to be fixed by thr
 the history content/reprojection (camera-only MVs) is the more likely root cause. Remaining rows to
 close the hypothesis: RESET=128 (fewer resets -> more ghosting) and RESET=0 (control), then the real
 fix direction (rotation-aware reprojection / history rejection).
+
+## RR motion-policy control rows complete (2026-12-10)
+
+Same yaw-step scenario (45/75/105/135/45), RR on, FG/NRC off, Native AA:
+
+| env setting | motion resets | note |
+|---|---|---|
+| default (RESET 64, SOFT 32, COOLDOWN 6) | 5 | one per 30 deg step |
+| RESET=32, SOFT=16, COOLDOWN=2 | 5 | no change |
+| RESET=128 | 5 | no change |
+| MOTION_TUNE=0 | 10 | worse |
+| RESET=0 | 0 | control: never reset on motion (max ghosting) |
+
+Conclusion: reset count is insensitive to the threshold band (32-128 px) for hard rotations; the reset is
+driven by motion magnitude, and only disabling resets entirely changes it (at the cost of ghosting). RC
+pop-in therefore requires a **history-reprojection fix** (rotation-aware rewarp/rejection using the
+camera-only MVs), not threshold tuning. This closes the RR tunable-knob work item.
