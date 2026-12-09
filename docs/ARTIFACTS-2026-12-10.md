@@ -238,3 +238,17 @@ test (one launch per env setting): `DX12_RT_DENOISE_MOTION_TUNE=0` (hard reset o
 `DX12_RT_DENOISE_ANGULAR_RADIUS` larger (reject more history under rotation), and
 `MOTION_RESET`/`_COOLDOWN`/`_SOFT` variants parsed in `native/src/fsr_ray_regeneration.cpp`
 (~line 1360-1520).
+
+## RR knob sweep - first result: MOTION_TUNE=0 is worse (clean negative, 2026-12-10)
+
+Same rotation-heavy scenario (yaw 45->75->105->135->45) with RR on, FG/NRC off, Native AA:
+
+| setting | motion resets | relax range |
+|---|---|---|
+| default (graduated rejection ON) | **5** (one per 30 deg yaw step) | 1.00 -> 0.5 |
+| `DX12_RT_DENOISE_MOTION_TUNE=0` (hard reset only) | **10** (two per step) | 1.00 |
+
+`rt-motion: graduated rejection disabled by env (DX12_RT_DENOISE_MOTION_TUNE)` confirmed the setting
+was active. Conclusion: the shipped graduated-rejection default is already the better behaviour and
+this knob is NOT the pop-in fix; remaining candidates are a larger `DX12_RT_DENOISE_ANGULAR_RADIUS`
+(reject more history under rotation) and the `MOTION_RESET`/`_COOLDOWN`/`_SOFT` variants.
