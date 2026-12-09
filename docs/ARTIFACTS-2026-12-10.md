@@ -271,3 +271,27 @@ Two corrections to the queued RR sweep, from reading the native source:
   more stale-history ghosting), against the committed default baseline of **5 resets / 30 deg step**.
   Candidate env aliases `DX12_RT_DENOISE_MOTION_RESET/_COOLDOWN/_SOFT` are applied once via
   `applyMotionTuneEnvOnce()`; the config key is the canonical path.
+
+## Handoff state (2026-12-10, end of this session's salvage work)
+
+Files/commits: docs/ARTIFACTS-2026-12-10.md is the single source of truth, with commits:
+fefb1ef (FSR 4 quality wiring + defect docs), f2bf994/98da4ba (FG rectangle + follow-up tests),
+fe52b3a (final playable config), 1557618 (NRC veil quantification), 59f72c4 (RR baseline:
+1 reset per 30 deg yaw step), ee10776 (MOTION_TUNE=0 doubles resets - clean negative),
+3b1fc30 (angularRadius is sun penumbra; motion knob is rt_denoise_motion_reset, threshold 64 px).
+
+Wiring finding: `rt_denoise_motion_reset` is native-only (`rtDenoiseSetMotionResetPixels`, policy in
+ngx_dlss_render). There is **no Java config field/property** for it in this build (repo-wide grep of
+java-mod is empty; instance properties have no motion key), so it cannot be swept from properties.
+The only existing tuning surface is `applyMotionTuneEnvOnce()` -> `DX12_RT_DENOISE_MOTION_RESET` /
+`_COOLDOWN` / `_SOFT` env aliases (plus `_TUNE`, tested). Next step: read `applyMotionTuneEnvOnce`
+for value formats, then sweep those env aliases on the committed yaw-step scenario.
+
+Current live state: client in-world fullscreen 2560x1440, FSR 4 Native AA (render_scale=100),
+amd_fg=1, rt_denoise=0, rt_nrc=1 with nrc_gain=25 (NRC salvage candidate under owner review; veil
+measured -67%: +0.0055 vs +0.0166 mean delta, coverage 31.3% -> 17.7%). User save level.dat hash
+A09C073CE371ECA0... unchanged. Last full gate PASS at fefb1ef; only docs changed since.
+
+Remaining work: (a) owner verdict on NRC gain=25 (then 40/10 if needed) and lock the value;
+(b) RR env-alias sweep for fewer/less-visible motion resets; (c) FG windowed rectangle
+(windowed-present-path only; fullscreen is clean and remains the safe configuration).
