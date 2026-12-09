@@ -105,6 +105,17 @@ bool createRtBuffer(ID3D12Device* device, UINT64 size, D3D12_HEAP_TYPE heap,
         err = std::string(what) + " hr=0x" + hrText(hr);
         return false;
     }
+    // WARNING 1328 mechanism：scratch/AS 缓冲的 InitialState 现在传 COMMON（buffer 的
+    // InitialState 本来就被运行时忽略）。每条名字只记一次，证明修复后的创建路径真的
+    // 走了，且不是靠停用某条路径把警告"藏"起来。
+    if (std::strstr(what, "scratch")) {
+        static std::unordered_set<std::string> sLogged;
+        if (sLogged.insert(what).second) {
+            diagLogLine("dx12-rt-scene: createRtBuffer[%s] %lluB initial_state=0x%x "
+                        "(1328 fix: buffer InitialState must be COMMON)",
+                what, (unsigned long long)rd.Width, (unsigned)state);
+        }
+    }
     return true;
 }
 
@@ -1259,8 +1270,11 @@ bool buildOneBlas(ID3D12GraphicsCommandList4* list, RtSection& section, std::str
     // 会在录制后立刻销毁，留下悬垂的 ScratchAccelerationStructureData。
     // 录制完成后转入延迟释放队列（8 帧后回收，避免长期占用显存）。
     ComPtr<ID3D12Resource> scratch;
+    // WARNING 1328 fix：D3D12 对 BUFFER 资源忽略 InitialState（除 AS 外一律按 COMMON
+    // 创建）。此前传 UNORDERED_ACCESS 只会让调试层每秒报一条 "Ignoring InitialState"，
+    // 状态语义完全不变——构建后的 UAV barrier 已经显式同步。传 COMMON 即消除。
     if (!createRtBuffer(dev.device.Get(), info.ScratchDataSizeInBytes,
-            D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &scratch, err, "BLAS scratch")) {
         return false;
     }
@@ -1406,8 +1420,10 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     }
     if (!target.scratch || target.scratch->GetDesc().Width < info.ScratchDataSizeInBytes) {
         ComPtr<ID3D12Resource> scratch;
+        // WARNING 1328 fix：同上（BLAS scratch）——BUFFER 的 InitialState 被运行时忽略，
+        // 传 COMMON 不改变任何行为，只消除每帧调试层噪音。
         if (!createRtBuffer(dev.device.Get(), info.ScratchDataSizeInBytes,
-                D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &scratch, err, "TLAS scratch")) {
             return false;
         }
