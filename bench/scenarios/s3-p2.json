@@ -1,0 +1,12 @@
+{
+  "_comment": "S3 probe matrix, post-switch-removal form. The `gbuffer` user switch is gone; the shared G-buffer is automatic when rt_denoise=1. Same pose + exact world time on every row. off-a/off-b/off-c = shipped profile; p2-a/p2-b = the direct-diffuse denoiser path (rt_denoise=1); legacy-den would need a switch that no longer exists, so the fallback is measured by the native self-test instead. warmup=160 because toggling rt_denoise recreates the ffx context (HARNESS-V2 section 4).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "off-a", "time": 9000 },
+    { "id": "off-b", "time": 9000 },
+    { "id": "p2-a", "time": 9000, "warmup": 160, "profile": { "rt_denoise": 1 } },
+    { "id": "p2-b", "time": 9000, "warmup": 160, "profile": { "rt_denoise": 1 } },
+    { "id": "off-c", "time": 9000 }
+  ]
+}

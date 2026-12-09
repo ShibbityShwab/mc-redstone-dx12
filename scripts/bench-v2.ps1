@@ -26,7 +26,7 @@ param(
     [string]$Mode = 'matrix',
     [string]$Scenarios = '',
     [int]$Instances = 2,
-    [ValidateSet('shipped', 'rawmask', 'denoise1', 'noshadow', 'gbuffer1')]
+    [ValidateSet('shipped', 'rawmask', 'denoise1', 'noshadow')]
     [string]$Profile = 'shipped',
     [string]$Tag = '',
     [switch]$KeepClient,
@@ -99,14 +99,12 @@ $profileKeys = [ordered]@{
     'amd_fg'             = '0'
     'rt_nrc'             = '0'
     'rt_shadow_strength' = '55'
-    'gbuffer'            = '0'
     'rt_sun_cone_live'   = '1'
 }
 switch ($Profile) {
     'rawmask'  { $profileKeys['rt_denoise'] = '0' }
     'denoise1' { $profileKeys['rt_denoise'] = '1' }
     'noshadow' { $profileKeys['rt_shadows'] = '0' }
-    'gbuffer1' { $profileKeys['gbuffer'] = '1' }
 }
 $runProfile = [ordered]@{}
 foreach ($k in $profileKeys.Keys) { $runProfile[$k] = $profileKeys[$k] }

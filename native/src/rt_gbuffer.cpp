@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -88,6 +89,14 @@ constexpr UINT kUavCount = 5;
 std::string gStatus = "gbuffer: idle";
 long long gFrames = 0;
 long long gFailures = 0;
+// Diagnostics for the one-shot guide readback (gbufGuideStatsIfDue). The frame
+// counter resets whenever the feature is (re-)enabled, so a session that starts
+// with the automatic guide pass reads the guides back after the pass has run, never on
+// its first frame (which would report zero-initialised textures).
+long long gFramesSinceEnable = 0;
+bool gStatsDone = true;                 // true = no readback pending
+float gLastSunDir[3] = { 0.0f, 1.0f, 0.0f };   // towards-the-sun, normalized
+float gLastSunStrength = 0.85f;
 bool gWaterAvailable = false;
 bool gEnvApplied = false;
 float gGammaOverride = -1.0f;
@@ -608,13 +617,19 @@ void gbufSetConfig(const GbufConfig& cfg) {
     if (!(next.ambient >= 0.0f)) next.ambient = 0.30f;
     if (!(next.sunStrength >= 0.0f)) next.sunStrength = 0.85f;
     if (gGammaOverride > 0.0f) next.colourGamma = gGammaOverride;
-    const bool changed = next.enabled != gCfg.enabled
+    const bool enabledChanged = next.enabled != gCfg.enabled;
+    const bool changed = enabledChanged
         || next.defaultRoughness != gCfg.defaultRoughness
         || next.waterRoughness != gCfg.waterRoughness
         || next.colourGamma != gCfg.colourGamma
         || next.ambient != gCfg.ambient
         || next.sunStrength != gCfg.sunStrength;
     gCfg = next;
+    if (enabledChanged) {
+        // A fresh enable starts a fresh guide readback window.
+        gFramesSinceEnable = 0;
+        gStatsDone = false;
+    }
     if (changed) {
         diagLogLine("gbuffer: config enabled=%d defaultRoughness=%.2f waterRoughness=%.2f "
                     "gamma=%.2f ambient=%.2f sun=%.2f",
@@ -636,8 +651,12 @@ bool gbufIsEnabled() {
 bool gbufIsReady() {
     std::lock_guard<std::mutex> lk(gMtx);
     // Resources existing is not enough: the guides are only meaningful once at
-    // least one frame has actually been built into them.
-    return gSlots[0].normals.tex != nullptr && gFrames > 0;
+    // least one frame has actually been built into them, AND only while a
+    // consumer still needs them. Without the enabled check a disabled pass left
+    // `ready` true forever, so the hand denoiser kept reading the last
+    // direct-diffuse frame's guides after rt_denoise went back to 0 - i.e. a
+    // stale-guide leak into the shipped profile.
+    return gCfg.enabled && gSlots[0].normals.tex != nullptr && gFrames > 0;
 }
 
 void gbufSetWaterMask(long long handle) {
@@ -662,7 +681,7 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
         waterHandle = gWaterMaskHandle;
     }
     if (!enabled) {
-        err = "gbuffer: disabled by gbuffer=0";
+        err = "gbuffer: not enabled for this frame (no consumer active)";
         return false;
     }
     if (!ctx || !ctx->listOpen || !ctx->commandList) {
@@ -830,6 +849,11 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
     {
         std::lock_guard<std::mutex> lk(gMtx);
         ++gFrames;
+        ++gFramesSinceEnable;
+        gLastSunDir[0] = sx;
+        gLastSunDir[1] = sy;
+        gLastSunDir[2] = sz;
+        gLastSunStrength = cfg.sunStrength;
         gStatus = "gbuffer: ready";
         gCurrentSlot = slotIdx;
         if (water) gWaterAvailable = true;
@@ -895,6 +919,310 @@ std::string gbufStatusText() {
         (int)gCfg.enabled, gFrames, gFailures, gW, gH,
         gWaterAvailable ? "REAL" : "absent", gStatus.c_str());
     return b;
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic: one-shot readback of the guides the pass actually WROTE.
+//
+// Why: "the pass ran" (gFrames advancing) does not prove the UAV write landed,
+// and an all-zero consumer (Ray Regeneration's radiance ring, the hand
+// denoiser's normal guide) cannot tell a zero *input* from a zero *output*.
+// This reads the five UAV targets back and reports min/mean/max plus the
+// decoded quantities the consumers actually use (octa N, N.L against the frame's
+// sun, roughness, material class). Blocking (deviceWaitIdle) - diagnostics only,
+// and only the first call after an enable, at least 30 frames in.
+// ---------------------------------------------------------------------------
+namespace {
+
+float gbufHalfToFloat(uint16_t h) {
+    const uint32_t sign = (uint32_t)h & 0x8000u;
+    const uint32_t exp = ((uint32_t)h >> 10) & 0x1Fu;
+    const uint32_t mant = (uint32_t)h & 0x3FFu;
+    float v;
+    if (exp == 0) {
+        v = (float)mant * (1.0f / 16777216.0f);
+    } else if (exp == 31) {
+        v = 0.0f;
+    } else {
+        v = (1.0f + (float)mant / 1024.0f) * std::ldexp(1.0f, (int)exp - 15);
+    }
+    return sign ? -v : v;
+}
+
+// Inverse of NormalToOctahedronUv in the dispatch shader above.
+void gbufOctaDecode(float ex, float ey, float out[3]) {
+    ex = ex * 2.0f - 1.0f;
+    ey = ey * 2.0f - 1.0f;
+    float nx = ex, ny = ey;
+    const float nz = 1.0f - std::fabs(ex) - std::fabs(ey);
+    const float t = std::max(0.0f, std::min(1.0f, -nz));
+    nx += (nx >= 0.0f) ? -t : t;
+    ny += (ny >= 0.0f) ? -t : t;
+    const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 1e-12f) {
+        out[0] = nx / len;
+        out[1] = ny / len;
+        out[2] = nz / len;
+    } else {
+        out[0] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = 1.0f;
+    }
+}
+
+}  // namespace
+
+bool gbufGuideStatsIfDue(std::string& summary) {
+    ComPtr<ID3D12Resource> tex[5];
+    UINT w = 0, h = 0;
+    int slotIdx = -1;
+    float sun[3] = { 0.0f, 1.0f, 0.0f };
+    float sunStrength = 1.0f;
+    long long framesSinceEnable = 0;
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        if (gStatsDone) return false;
+        // Let the pass run for a few frames after the enable: the first frames
+        // after a toggle can still be the previous slot's content.
+        if (gFramesSinceEnable < 30) return false;
+        if (!gSlots[0].normals.tex) return false;
+        GbufSlot& s = gSlots[gCurrentSlot];
+        if (!s.normals.tex || !s.diffuseAlbedo.tex || !s.specularAlbedo.tex
+            || !s.linearDepth.tex || !s.motion.tex) {
+            return false;
+        }
+        tex[0] = s.normals.tex;
+        tex[1] = s.diffuseAlbedo.tex;
+        tex[2] = s.specularAlbedo.tex;
+        tex[3] = s.linearDepth.tex;
+        tex[4] = s.motion.tex;
+        w = gW;
+        h = gH;
+        slotIdx = gCurrentSlot;
+        for (int i = 0; i < 3; ++i) sun[i] = gLastSunDir[i];
+        sunStrength = gLastSunStrength;
+        framesSinceEnable = gFramesSinceEnable;
+        gStatsDone = true;   // one-shot: a 5-sample series must not re-pay it
+    }
+    DeviceContext& d = deviceContextForJni();
+    if (!d.device || !d.queue) {
+        summary = "gbuffer guides: device not initialized";
+        return true;
+    }
+    std::string err;
+    if (!deviceWaitIdle(err)) {
+        summary = "gbuffer guides: deviceWaitIdle failed: " + err;
+        return true;
+    }
+
+    constexpr UINT kCount = 5;
+    const UINT bpp[kCount] = { 8, 8, 8, 4, 8 };   // RGBA16F x4, R32F, RGBA16F
+    const DXGI_FORMAT formats[kCount] = {
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+    };
+    ComPtr<ID3D12Resource> staging[kCount];
+    UINT64 pitch[kCount] = {};
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cl;
+    if (FAILED(d.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+            IID_PPV_ARGS(&alloc)))
+        || FAILED(d.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+            alloc.Get(), nullptr, IID_PPV_ARGS(&cl)))) {
+        summary = "gbuffer guides: command list create failed";
+        return true;
+    }
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    for (UINT i = 0; i < kCount; ++i) {
+        const UINT64 rowBytes = (UINT64)w * bpp[i];
+        pitch[i] = (rowBytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
+            & ~(UINT64)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+        D3D12_RESOURCE_DESC bd{};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = pitch[i] * h;
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(d.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(&staging[i])))) {
+            summary = "gbuffer guides: staging create failed";
+            return true;
+        }
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = tex[i].Get();
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        // The guides rest in NON_PIXEL_SHADER_RESOURCE between frames (the pass
+        // leaves them ready for the denoisers' compute reads).
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cl->ResourceBarrier(1, &b);
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource = tex[i].Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = staging[i].Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint.Format = formats[i];
+        dst.PlacedFootprint.Footprint.Width = w;
+        dst.PlacedFootprint.Footprint.Height = h;
+        dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = (UINT)pitch[i];
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        cl->ResourceBarrier(1, &b);
+    }
+    cl->Close();
+    ID3D12CommandList* lists[] = { cl.Get() };
+    d.queue->ExecuteCommandLists(1, lists);
+    const UINT64 fv = ++d.queueFenceValue;
+    if (FAILED(d.queue->Signal(d.queueFence.Get(), fv))
+        || !waitForQueueFenceValue(fv, 10'000'000'000ULL, err)) {
+        summary = "gbuffer guides: readback fence failed: " + err;
+        return true;
+    }
+
+    const double n = (double)w * (double)h;
+    // normals guide: octa N (rg), roughness (b), material (a)
+    double ndlSum = 0.0;
+    long long ndlPos = 0;
+    double roughSum = 0.0, roughMin = 1e9, roughMax = -1e9;
+    long long mat0 = 0, mat1 = 0, mat2 = 0;
+    // diffuse albedo guide: sqrt(albedo) in rgb; report both the encoded value
+    // (what the prepare pass receives) and the linear value after squaring.
+    double albEncSum = 0.0, albLinSum = 0.0, albLinR = 0.0, albLinG = 0.0,
+           albLinB = 0.0, albEncMax = 0.0;
+    long long albCovered = 0;
+    double specEncSum = 0.0, specLinSum = 0.0;
+    // linear depth: 0 is the no-surface sentinel for sky (reversed-Z).
+    double linSum = 0.0, linMin = 1e30, linMax = -1e30;
+    long long skyCount = 0;
+    // motion: RG uv-space delta, B prevLinZ-curLinZ
+    double mvPxSum = 0.0, mvPxMax = 0.0, mvZSum = 0.0;
+
+    void* ptr = nullptr;
+    auto mapStaging = [&](UINT i) -> const uint8_t* {
+        ptr = nullptr;
+        if (FAILED(staging[i]->Map(0, nullptr, &ptr)) || !ptr) return nullptr;
+        return (const uint8_t*)ptr;
+    };
+
+    // --- normals / roughness / material ---
+    if (const uint8_t* base = mapStaging(0)) {
+        for (UINT y = 0; y < h; ++y) {
+            const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch[0]);
+            for (UINT x = 0; x < w; ++x) {
+                const uint16_t* t = row + (size_t)x * 4u;
+                float nd[3];
+                gbufOctaDecode(gbufHalfToFloat(t[0]), gbufHalfToFloat(t[1]), nd);
+                const double ndl = (double)nd[0] * sun[0] + (double)nd[1] * sun[1]
+                    + (double)nd[2] * sun[2];
+                ndlSum += ndl;
+                if (ndl > 0.0) ++ndlPos;
+                const double rough = gbufHalfToFloat(t[2]);
+                roughSum += rough;
+                roughMin = std::min(roughMin, rough);
+                roughMax = std::max(roughMax, rough);
+                const double mat = gbufHalfToFloat(t[3]);
+                if (mat < 0.5) ++mat0;
+                else if (mat < 1.5) ++mat1;
+                else ++mat2;
+            }
+        }
+        staging[0]->Unmap(0, nullptr);
+    }
+    // --- diffuse albedo ---
+    if (const uint8_t* base = mapStaging(1)) {
+        for (UINT y = 0; y < h; ++y) {
+            const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch[1]);
+            for (UINT x = 0; x < w; ++x) {
+                const uint16_t* t = row + (size_t)x * 4u;
+                const double r = gbufHalfToFloat(t[0]);
+                const double g = gbufHalfToFloat(t[1]);
+                const double b = gbufHalfToFloat(t[2]);
+                const double encMean = (r + g + b) / 3.0;
+                albEncSum += encMean;
+                albEncMax = std::max(albEncMax, encMean);
+                if (encMean > 1e-4) ++albCovered;
+                albLinR += r * r;
+                albLinG += g * g;
+                albLinB += b * b;
+                albLinSum += (r * r + g * g + b * b) / 3.0;
+            }
+        }
+        staging[1]->Unmap(0, nullptr);
+    }
+    // --- specular albedo ---
+    if (const uint8_t* base = mapStaging(2)) {
+        for (UINT y = 0; y < h; ++y) {
+            const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch[2]);
+            for (UINT x = 0; x < w; ++x) {
+                const uint16_t* t = row + (size_t)x * 4u;
+                const double r = gbufHalfToFloat(t[0]);
+                const double g = gbufHalfToFloat(t[1]);
+                const double b = gbufHalfToFloat(t[2]);
+                specEncSum += (r + g + b) / 3.0;
+                specLinSum += (r * r + g * g + b * b) / 3.0;
+            }
+        }
+        staging[2]->Unmap(0, nullptr);
+    }
+    // --- linear depth ---
+    if (const uint8_t* base = mapStaging(3)) {
+        for (UINT y = 0; y < h; ++y) {
+            const float* row = (const float*)(base + (UINT64)y * pitch[3]);
+            for (UINT x = 0; x < w; ++x) {
+                const double v = (double)row[x];
+                linSum += v;
+                linMin = std::min(linMin, v);
+                linMax = std::max(linMax, v);
+                if (v == 0.0) ++skyCount;
+            }
+        }
+        staging[3]->Unmap(0, nullptr);
+    }
+    // --- motion ---
+    if (const uint8_t* base = mapStaging(4)) {
+        for (UINT y = 0; y < h; ++y) {
+            const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch[4]);
+            for (UINT x = 0; x < w; ++x) {
+                const uint16_t* t = row + (size_t)x * 4u;
+                const double mx = std::fabs((double)gbufHalfToFloat(t[0]));
+                const double my = std::fabs((double)gbufHalfToFloat(t[1]));
+                mvPxSum += std::max(mx, my) * (double)w;   // uv -> render px
+                mvPxMax = std::max(mvPxMax, std::max(mx, my) * (double)w);
+                mvZSum += (double)gbufHalfToFloat(t[2]);
+            }
+        }
+        staging[4]->Unmap(0, nullptr);
+    }
+
+    char buf[900];
+    std::snprintf(buf, sizeof(buf),
+        "gbuffer guides slot=%d %ux%u frames=%lld | "
+        "albedo(INPUT) encMean=%.3f encMax=%.3f linMean=%.3f linRGB=%.3f/%.3f/%.3f "
+        "cover=%.1f%% | normals meanNdotL=%.3f pos=%.1f%% rough mean=%.2f "
+        "min=%.2f max=%.2f mat0=%.1f%% mat2=%.1f%% | linZ min=%.2f mean=%.2f "
+        "max=%.2f sky=%.1f%% | motion meanPx=%.2f maxPx=%.2f meanZ=%.3f | "
+        "sun=(%.3f,%.3f,%.3f) strength=%.2f",
+        slotIdx, w, h, framesSinceEnable,
+        albEncSum / n, albEncMax, albLinSum / n, albLinR / n, albLinG / n,
+        albLinB / n, 100.0 * (double)albCovered / n,
+        ndlSum / n, 100.0 * (double)ndlPos / n, roughSum / n, roughMin, roughMax,
+        100.0 * (double)mat0 / n, 100.0 * (double)mat2 / n,
+        linMin, linSum / n, linMax, 100.0 * (double)skyCount / n,
+        mvPxSum / n, mvPxMax, mvZSum / n,
+        (double)sun[0], (double)sun[1], (double)sun[2], (double)sunStrength);
+    summary = buf;
+    diagLogLine("gbuffer guides: %s", summary.c_str());
+    return true;
 }
 
 void gbufShutdown() {

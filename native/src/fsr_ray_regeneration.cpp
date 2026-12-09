@@ -153,7 +153,7 @@ int gRelaxLogCount = 0;
 
 long long gFailCount = 0;
 long long gDispatchCount = 0;
-// Slot the most recent gbuffer-mode dispatch wrote. Used only by the radiance
+// Slot the most recent direct-diffuse dispatch wrote. Used only by the radiance
 // readback diagnostic (rtDenoiseRadianceStats); -1 until such a dispatch ran.
 int gLastGbufSlot = -1;
 bool gLoggedActive = false;
@@ -605,7 +605,7 @@ struct GuideSlot {
     GuideTexture denoised;     // R16_FLOAT   - denoiser output (visibility)
     GuideTexture diffuseAlbedo;  // RGBA16F   - SYNTHESISED constant (legacy)
     GuideTexture specularAlbedo; // RGBA16F   - SYNTHESISED constant (legacy)
-    // P2 (gbuffer=1) only: the radiance ring. The denoiser is dispatched with
+    // Direct-diffuse route only: the radiance ring. The denoiser is dispatched with
     // FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE, so its input and output are RGBA16F
     // radiance rather than an R16F visibility mask.
     GuideTexture signalRad;    // RGBA16F     - direct-diffuse radiance (noisy)
@@ -614,9 +614,9 @@ struct GuideSlot {
 
 GuideSlot gSlots[kSlots];
 UINT gSlotW = 0, gSlotH = 0;
-// Which guide layout the current gSlots were created for. Flipping gbuffer=1/0
-// at runtime (only possible through a restart, but cheap to support) rebuilds
-// them so the two paths never share textures by accident.
+// Which guide layout the current gSlots were created for. Switching between the
+// direct-diffuse route and the legacy fallback rebuilds them so the two never
+// share textures by accident.
 bool gSlotsGbufMode = false;
 
 ComPtr<ID3D12RootSignature> gRootSig;
@@ -822,7 +822,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 )";
 
 // ---------------------------------------------------------------------------
-// P2 (gbuffer=1): guide-driven DIRECT_DIFFUSE signal + resolve.
+// Direct-diffuse route: guide-driven DIRECT_DIFFUSE signal + resolve.
 //
 // The old path above builds the guides itself because there was no G-buffer.
 // This one does not: it READS rt_gbuffer's textures (the same ones the hand
@@ -1253,7 +1253,7 @@ bool ensureGuideResources(UINT w, UINT h, bool gbufMode, std::string& err) {
     gSlotsGbufMode = gbufMode;
     diagLogLine("rt-denoise: guide resources created %ux%u x%d slots (linearDepth=R32F "
                 "normals=R16G16B16A16F motion=R16G16B16A16F signal=%s denoised=%s "
-                "gbuffer=%d)",
+                "direct-diffuse-route=%d)",
         w, h, kSlots, gbufMode ? "R16G16B16A16F(radiance)" : "R16F",
         gbufMode ? "R16G16B16A16F(radiance)" : "R16F", (int)gbufMode);
     return true;
@@ -1519,18 +1519,17 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
     }
 
     int signal = 0;
-    bool cfgUseGbuf = false;
     {
         std::lock_guard<std::mutex> lk(gMtx);
         signal = gCfg.signal;
-        cfgUseGbuf = gCfg.useGbuffer;
     }
-    // P2: the G-buffer path needs rt_gbuffer to have built this frame's guides.
-    // The Java driver calls it immediately before this dispatch; if it is not
-    // ready (feature off, first frames, or a failed build) the legacy
-    // dominant-light-visibility path runs unchanged, which is the documented
-    // fallback.
-    const bool useGbuf = cfgUseGbuf && gbufIsReady()
+    // The direct-diffuse route is automatic, not a switch. The Java driver builds
+    // rt_gbuffer's guides immediately before this dispatch whenever the denoiser
+    // is active (rt_denoise=1) and never otherwise, so their presence IS the
+    // selection: ready -> AMD's documented DIRECT_DIFFUSE radiance contract;
+    // missing (first frames, a failed build, the standalone smoke test) -> the
+    // legacy dominant-light-visibility path, unchanged.
+    const bool useGbuf = gbufIsReady()
         && gbufWidth() == renderW && gbufHeight() == renderH
         && gbufNormals() != nullptr && gbufDiffuseAlbedo() != nullptr
         && gbufLinearDepth() != nullptr && gbufMotion() != nullptr;
@@ -1630,10 +1629,17 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
             d.Format = res->GetDesc().Format;
             dcRef.device->CreateShaderResourceView(res, &d, gbAt(index));
         };
+        // The UAV descriptors live in the SECOND descriptor range of the same
+        // table (OffsetInDescriptorsFromTableStart = kGbUavBase). Indexing them
+        // from 0 wrote them over the t0/t1 SRVs AND left the shader's u0/u1
+        // descriptors unwritten, so the prepare wrote its radiance nowhere and
+        // the denoiser read a zero signal (measured before the fix:
+        // rt-radiance meanRaw=0.0000 coverage=0.0%).
         auto gbUav = [&](UINT index, ID3D12Resource* res) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
             d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            dcRef.device->CreateUnorderedAccessView(res, nullptr, &d, gbAt(index));
+            dcRef.device->CreateUnorderedAccessView(res, nullptr, &d,
+                gbAt(kGbUavBase + index));
         };
 
         // prepare bindings: t0 normals, t1 diffuse albeodo, t2 visibility,
@@ -2035,10 +2041,16 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
             sd.Format = res->GetDesc().Format;
             dcR.device->CreateShaderResourceView(res, &sd, gbAtR(index));
         };
+        // Same table-layout correction as the prepare pass: u0/u1 are the second
+        // descriptor range (OffsetInDescriptorsFromTableStart = kGbUavBase), not
+        // table offsets 0/1. Writing them at 0/1 clobbered the t0/t1 SRVs and left
+        // uVisOut unwritten, so the resolve never produced the visibility
+        // multiplier the composite reads.
         auto uavAt = [&](UINT index, ID3D12Resource* res) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
             ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            dcR.device->CreateUnorderedAccessView(res, nullptr, &ud, gbAtR(index));
+            dcR.device->CreateUnorderedAccessView(res, nullptr, &ud,
+                gbAtR(kGbUavBase + index));
         };
         // The resolve shader rebuilds albedo*N.L*sun from t0/t1, so it needs the
         // SAME sun vector and radiance scale the prepare pass used. It reads t4
@@ -2263,12 +2275,7 @@ void rtDenoiseSetConfig(const RtDenoiseConfig& cfg) {
     if (!(next.penumbraPixels >= 0.0f)) next.penumbraPixels = 2.5f;
 
     const bool changed = next.enabled != gCfg.enabled || next.signal != gCfg.signal ||
-        next.angularRadius != gCfg.angularRadius || next.useGbuffer != gCfg.useGbuffer;
-    if (next.useGbuffer != gCfg.useGbuffer) {
-        // A different signal class needs a different ffx context (signalFlags is
-        // baked in at creation), so request a full recreate.
-        gContextCreateFailed = false;
-    }
+        next.angularRadius != gCfg.angularRadius;
     gCfg = next;
     gCfgDiffuseAlbedo = next.diffuseAlbedo;
     gCfgSpecularAlbedo = next.specularAlbedo;
@@ -2277,12 +2284,10 @@ void rtDenoiseSetConfig(const RtDenoiseConfig& cfg) {
         gNeedsReset = true;
         // A signal change needs a fresh context; a plain disable does not.
         gContextCreateFailed = false;
-        diagLogLine("rt-denoise: config enabled=%d signal=%s (gbuffer=%d -> effective "
-                    "signal=%s) angularRadius=%.5f rad",
+        diagLogLine("rt-denoise: config enabled=%d legacy-fallback-signal=%s "
+                    "(direct-diffuse is automatic when the shared G-buffer is ready) "
+                    "angularRadius=%.5f rad",
             (int)gCfg.enabled, signalName(signalFlagsFor(gCfg.signal)),
-            (int)gCfg.useGbuffer,
-            signalName(gCfg.useGbuffer ? (uint32_t)FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
-                                       : signalFlagsFor(gCfg.signal)),
             gCfg.angularRadius);
     }
 }
@@ -2334,7 +2339,7 @@ void rtDenoiseShutdown() {
     gRootSig.Reset();
     gPipeline.Reset();
     gHeap.Reset();
-    // P2 (gbuffer) pipelines + heap.
+    // Direct-diffuse pipelines + heap.
     gRootSigGb.Reset();
     gPsoGbPrepare.Reset();
     gPsoGbResolve.Reset();
@@ -2408,7 +2413,7 @@ bool rtDenoiseRadianceStats(std::string& summary) {
         slotIdx = gLastGbufSlot;
     }
     if (slotIdx < 0 || slotIdx >= kSlots) {
-        summary = "no gbuffer-mode dispatch yet (legacy visibility path)";
+        summary = "no direct-diffuse dispatch yet (legacy visibility path)";
         return false;
     }
     ID3D12Resource* raw = gSlots[slotIdx].signalRad.tex.Get();
@@ -3393,9 +3398,9 @@ std::string rtDenoiseSmokeTest(const char* outPrefix) {
         std::lock_guard<std::mutex> lk(gMtx);
         applyEnvOverridesOnce();
         gCfg.enabled = true;
-        // The self-test has no G-buffer: exercise the legacy visibility path so
-        // a standalone run (no Minecraft) still proves the chain end to end.
-        gCfg.useGbuffer = false;
+        // The self-test has no G-buffer: the automatic selection therefore falls
+        // back to the legacy visibility path, which is what a standalone run (no
+        // Minecraft) must exercise to prove the chain end to end.
         gCfgDiffuseAlbedo = gCfg.diffuseAlbedo;
         gCfgSpecularAlbedo = gCfg.specularAlbedo;
         gCfgPenumbra = gCfg.penumbraPixels;

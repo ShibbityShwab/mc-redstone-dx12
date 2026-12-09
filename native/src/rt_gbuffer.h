@@ -102,7 +102,8 @@ struct GbufCamera {
 // Tuning knobs. All have env overrides so a build can be A/B'd without a
 // rebuild; the defaults are the shipped ones.
 struct GbufConfig {
-    // Mirrors Dx12Config.isGbufferActive() (gbuffer=1 AND rt_shadows=1).
+    // Enabled by the driver exactly while rt_denoise=1 needs the guides; it is
+    // an automatic internal part of that path, not a user switch.
     bool enabled = false;
     // Roughness of the default opaque-block class.
     float defaultRoughness = 0.70f;
@@ -165,6 +166,21 @@ std::string gbufProvenanceLine();
 
 // One-line state for the periodic status line.
 std::string gbufStatusText();
+
+// Diagnostic: ONE-SHOT, blocking readback of the guides the pass actually wrote
+// (normals/roughness/material, diffuse + specular albedo, linear depth, motion).
+//
+// Why it exists: "the pass ran" (gFrames advancing) does not prove the UAV write
+// landed, and an all-zero CONSUMER cannot distinguish a zero input from a zero
+// output. This reports min/mean/max plus the decoded quantities the consumers
+// use (octahedral N, N.L against this frame's sun, roughness, material class,
+// and the linear albedo the direct-diffuse prepare consumes).
+//
+// Returns true and fills `summary` ONLY on the call that performs the readback
+// (and only once the pass has run >= 30 frames since it was enabled); false on
+// every other call, so a 5-sample series pays for the readback once. Reached
+// through dx12RtGbufferStatus(), i.e. the MASK GBUFFER evidence line.
+bool gbufGuideStatsIfDue(std::string& summary);
 
 // Drops every GPU resource. Safe to call before init or repeatedly.
 void gbufShutdown();

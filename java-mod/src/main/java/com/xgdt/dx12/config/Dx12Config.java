@@ -39,7 +39,15 @@ public class Dx12Config {
     private static final String KEY_RT_SHADOW_STRENGTH = "rt_shadow_strength";
     private static final String KEY_RT_DENOISE = "rt_denoise";
     private static final String KEY_RT_DENOISE_PENUMBRA = "rt_denoise_penumbra";
-    private static final String KEY_GBUFFER = "gbuffer";
+    /**
+     * REMOVED user switch, tolerated on load for one release. The shared
+     * G-buffer is now an automatic internal part of the {@code rt_denoise=1}
+     * path (it has no shipped-profile consumer, so it is no longer a setting).
+     * An existing gl4dx12.properties may still contain {@code gbuffer=0}; it is
+     * read only to be discarded (and is therefore dropped on the next save).
+     * Nothing treats it as a setting.
+     */
+    private static final String KEY_LEGACY_GBUFFER = "gbuffer";
     private static final String KEY_RT_HAND_DENOISE = "rt_hand_denoise";
     private static final String KEY_RT_HAND_DENOISE_STRENGTH = "rt_hand_denoise_strength";
     private static final String KEY_RT_SUN_ANGLE = "rt_sun_angle";
@@ -163,37 +171,9 @@ public class Dx12Config {
      * fallback when the authored shader could not be compiled).
      */
     private int rtDenoisePenumbra = 0;
-    /**
-     * Canonical G-buffer (P1) toggle: 0 = off (legacy path: every stage derives
-     * its own guides from depth), 1 = build the one shared render-resolution
-     * G-buffer and feed it to every consumer.
-     *
-     * <p>What it changes, concretely:
-     * <ul>
-     *   <li>normals: the hand denoiser and FSR Ray Regeneration stop deriving
-     *       two separate normal fields from depth and read ONE silhouette
-     *       guarded guide instead;</li>
-     *   <li>roughness / material type: real per-pixel values from a small
-     *       table (water is identified from the R32_FLOAT water mask the
-     *       frontend already binds), instead of the constants 0.7 / 0;</li>
-     *   <li>diffuse + specular albedo: a per-pixel estimate from the rendered
-     *       colour divided by an illuminant model, sqrt-encoded as
-     *       {@code ffx_denoiser.h} asks - instead of the constants 0.25 /
-     *       0.04;</li>
-     *   <li>the denoiser runs AMD's documented DIRECT_DIFFUSE radiance
-     *       contract instead of a dominant-light-visibility mask.</li>
-     * </ul>
-     *
-     * <p>Only meaningful together with {@code rt_shadows=1}. The legacy path
-     * stays selectable with {@code gbuffer=0}, and 0 is the DEFAULT: the P1/P2
-     * A/B on 2026-12-09 (same pose, one session, live toggle) showed the shared
-     * G-buffer and the DIRECT_DIFFUSE contract both working, but the denoised
-     * direct-diffuse radiance resolved back to a visibility that was far too
-     * dark (33.9% of pixels fully lit in the raw mask -> 0.0% after denoising,
-     * mask mean 0.362 -> 0.055), so the composite darkened most of the frame.
-     * Not a shipping default until that mapping is fixed.
-     */
-    private int gbuffer = 0;
+    // (The former `gbuffer` user switch lived here. It is gone: the shared
+    // G-buffer is built automatically when rt_denoise=1 needs it. See
+    // KEY_LEGACY_GBUFFER for the one-release load compatibility shim.)
     /**
      * Classical ("hand") spatiotemporal denoiser for the RT shadow visibility
      * signal, running BEFORE AMD FSR Ray Regeneration: 0 = off (default),
@@ -583,24 +563,6 @@ public class Dx12Config {
     /** å¤ªé˜³è§’åŠå¾„ï¼ˆåº¦ï¼‰ï¼šåœ†é”¥è½¯é˜´å½±çš„åŠå½±åŠå®½ = è·ç¦» * tan(è¯¥å€¼)ã€‚ */
     public float getRtSunAngle() { return rtSunAngle; }
 
-    /** P1 canonical G-buffer toggle (see the field comment). 0 = legacy. */
-    public int getGbuffer() { return gbuffer; }
-
-    public void setGbuffer(int enabled) {
-        this.gbuffer = enabled == 1 ? 1 : 0;
-        props.setProperty(KEY_GBUFFER, String.valueOf(this.gbuffer));
-        save();
-    }
-
-    /**
-     * True when the shared G-buffer is actually in use: it needs the RT shadow
-     * scene (it consumes the sun-visibility mask and the water mask that the
-     * RT/terrain path produces).
-     */
-    public boolean isGbufferActive() {
-        return this.rtShadows == 1 && this.gbuffer == 1;
-    }
-
     public void setRtSunAngle(float degrees) {
         float value = degrees;
         if (!(value >= 0.0f)) {
@@ -939,10 +901,11 @@ public class Dx12Config {
                 rtDenoise = parseInt(props.getProperty(KEY_RT_DENOISE, "0"), 0) == 1 ? 1 : 0;
                 rtDenoisePenumbra = Math.max(0, Math.min(200,
                     parseInt(props.getProperty(KEY_RT_DENOISE_PENUMBRA, "0"), 0)));
-                // P1: default 0. The shared G-buffer path (gbuffer=1) works but
-                // measured WORSE in the A/B - see the field comment. 1 keeps the
-                // new path selectable for the next iteration.
-                gbuffer = parseInt(props.getProperty(KEY_GBUFFER, "0"), 0) == 1 ? 1 : 0;
+                // The former `gbuffer` switch is gone: the shared G-buffer is an
+                // automatic internal part of rt_denoise=1. Tolerate (and drop) the
+                // key so an old gl4dx12.properties loads cleanly; no warning, no
+                // behaviour change, and it disappears from the file on next save.
+                props.remove(KEY_LEGACY_GBUFFER);
                 rtHandDenoise = parseInt(props.getProperty(KEY_RT_HAND_DENOISE, "0"), 0) == 1
                     ? 1 : 0;
                 rtHandDenoiseStrength = Math.max(0, Math.min(100,
@@ -1045,7 +1008,6 @@ public class Dx12Config {
                 props.setProperty(KEY_RT_SHADOW_STRENGTH, String.valueOf(rtShadowStrength));
         props.setProperty(KEY_RT_DENOISE, String.valueOf(rtDenoise));
         props.setProperty(KEY_RT_DENOISE_PENUMBRA, String.valueOf(rtDenoisePenumbra));
-        props.setProperty(KEY_GBUFFER, String.valueOf(gbuffer));
                 props.setProperty(KEY_RT_HAND_DENOISE, String.valueOf(rtHandDenoise));
                 props.setProperty(KEY_RT_HAND_DENOISE_STRENGTH,
                     String.valueOf(rtHandDenoiseStrength));
