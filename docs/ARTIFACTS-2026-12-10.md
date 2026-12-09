@@ -451,3 +451,19 @@ is in the FI swapchain's windowed presentation. Fix directions: FFX swapchain fl
 frame-pacing / present-mode), the wrap-vs-own swapchain configuration (`DX12_FG_TRY_WRAP`,
 `DX12_FG_NO_SC_VERSION_DESC`), or presenting through a proxy swapchain we own in windowed mode. Until
 then, the shipped clean configuration keeps Frame Generation on **only in fullscreen**.
+
+## FG presented-frame A/B: inconclusive due to cross-session view mismatch (2026-12-10)
+
+Ran windowed Native AA with RR/NRC off, FG on vs FG off, captured the presented desktop frame from each
+session at the same scenario pose (1270,300 window), diffed the 1280x720 crops:
+
+`FGon vs FGoff: mean|diff|=0.4374  frac>0.05=0.925  frac>0.15=0.778`
+rectangle detector: **0 hot tiles / 880** (threshold 1.2202, tile max 0.9150)
+
+The huge whole-frame difference shows the two captured frames were not comparable (session-to-session
+view/world state differs: sky/clouds/mobs/sun exposure), so this A/B cannot detect the rectangle. The
+detector itself is therefore unproven as well. Methodology fix for the next attempt: capture **multiple
+presented frames inside one session** (static camera and during the harness camera moves) instead of
+comparing across sessions, and look for a region whose content differs from its neighbours / from the
+previous frame's corresponding region (stale-region detector), or capture the window with PrintWindow
+(render-target) alongside the desktop (presented) frame in the same instant and diff those.
