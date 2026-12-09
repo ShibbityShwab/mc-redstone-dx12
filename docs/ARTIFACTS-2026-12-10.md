@@ -170,3 +170,25 @@ did not take effect live (`effectiveConfig` stayed `gain=100 res_div=2`, all row
 behaviour), so those rows only re-confirm the baseline; the gain/res_div sweep needs one launch per
 setting (config read at NRC init). `dll-diag` at Native AA shows `grid=1280x720 cells`
 (NRC grid equals the render target at 100 %).
+
+## NRC gain sweep with real launches (2026-12-10, Native AA 1280x720 window, RR/FG off, matched pose/time)
+
+Each setting is a separate launch because `nrc_gain`/`nrc_res_div` are read at NRC init (scenario
+overrides do not apply live). Diff measured against a matched `rt_nrc=0` capture, same pose/time:
+
+| setting | image mean | veil delta vs off | pixels > +0.02 | p99 delta |
+|---|---|---|---|---|
+| nrc_gain=100, res_div=2 (default) | 0.4846* | +0.0166 (+3.6 %) | 31.3 % | +0.133 |
+| nrc_gain=50, res_div=2 | 0.4827 | +0.0138 | 29.0 % | +0.122 |
+| **nrc_gain=25, res_div=2** | 0.4743 | **+0.0055 (-67 %)** | **17.7 %** | +0.094 |
+| nrc_gain=100, res_div=1 | 0.4848 | +0.0159 | 30.2 % | +0.106 |
+| nrc_gain=50, res_div=1 | 0.4790 | +0.0101 | 27.7 % | +0.110 |
+
+\* default row from the earlier capture set; all other rows share one 1280x720 baseline
+(`matrix-nrcbase-nrcbaseline.png`, image mean 0.4689).
+
+Conclusion: the translucent veil scales with `nrc_gain`; **`nrc_gain=25` cuts it by ~2/3** and drops
+pixel coverage from ~31 % to ~18 %, while `nrc_res_div=1` does not reduce the veil (slightly worse
+coverage at equal gain). Candidate salvage setting: **Radiance Caching on with `nrc_gain=25`**
+(possibly 10 next), subject to owner visual check that IG remains visible. Client was restored to the
+clean fullscreen playable config after the sweep.
