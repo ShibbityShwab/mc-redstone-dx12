@@ -146,7 +146,11 @@ A change is not done until you can show all three:
    [rt-shadow] ok … shader=authored spp=4 sunAngle=0.27deg   ratio=1.00
    [rt-hand]   ok … depth=REAL mv=REAL
    [rt-denoise] ok … (or a documented reason why it is off)
-   water:      WaterMaskSampler RESOLVED … fmt=R32_FLOAT
+   water:      uniform table for terrain_translucent_improved_fog lists `WaterMaskSampler`
+               (10 entries), 0 `setUniform … out of range`, 0 required-sampler substitutions.
+               NOTE: the older "WaterMaskSampler RESOLVED … fmt=R32_FLOAT" line quoted in
+               docs/STATUS-26.4 is from the pre-26.4 delivered build; it does not exist in the
+               current tree. Do not demand it; demand the table + zero errors on a water-visible pose.
    fps:        ~118-120 in world (60 on the title screen is vanilla's cap, not a bug)
    ```
 
