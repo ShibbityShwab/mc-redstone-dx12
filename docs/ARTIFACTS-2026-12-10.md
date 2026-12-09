@@ -141,3 +141,12 @@ show no rectangular stale/offset region, while `[dx12-fg] stats` keeps `uplift~2
 Current evaluation session: `fullscreen=true`, 2560x1440, `render_scale=100` (Native AA),
 `amd_fg=1`, `rt_denoise=0`, `rt_nrc=0`; measured 94.2/s rendered, 188.4/s presented.
 Known-clean fallback on disk: windowed, Native AA, **FG off**, RR/NRC off (owner confirmed clean).
+
+## Resolution - Frame Generation rectangle is windowed-only (owner-confirmed 2026-12-10)
+
+Owner confirmed the fullscreen session was **clean**: `fullscreen=true`, 2560x1440, `render_scale=100`
+(Native AA), `amd_fg=1`, RR/NRC off, 94.2/s rendered / 188.4/s presented, `uplift=2.00x`,
+`prepareFail=0`. The rectangle therefore lives in the **windowed presentation path**, not in FG's
+generated-frame composition and not in the renderer content. Chosen playable configuration:
+**fullscreen + FSR 4 Native AA + Frame Generation on + Ray Regeneration and Radiance Caching off**
+until their own defects are fixed (all-on remains opt-in, documented here).
