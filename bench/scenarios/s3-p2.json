@@ -1,0 +1,14 @@
+{
+  "_comment": "S3 probe matrix (G-BUFFER: DECIDE). Same pose + exact world time on every row so mask/image numbers are comparable. off-a / on-a / off-b measure the ONLY shipped-profile consumer (rt_denoise=0: the hand denoiser's shared-normal guide). p2-a / p2-b are the fixed direct-diffuse path (gbuffer=1 + rt_denoise=1); legacy-den is the unchanged legacy visibility control. warmup=160 for the gbuffer rows because toggling it recreates the ffx context (HARNESS-V2 section 4).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1, "gbuffer": 0 },
+  "scenarios": [
+    { "id": "off-a", "time": 9000 },
+    { "id": "on-a", "time": 9000, "warmup": 160, "profile": { "gbuffer": 1 } },
+    { "id": "off-b", "time": 9000 },
+    { "id": "p2-a", "time": 9000, "warmup": 160, "profile": { "gbuffer": 1, "rt_denoise": 1 } },
+    { "id": "legacy-den", "time": 9000, "warmup": 160, "profile": { "rt_denoise": 1 } },
+    { "id": "p2-b", "time": 9000, "warmup": 160, "profile": { "gbuffer": 1, "rt_denoise": 1 } },
+    { "id": "off-c", "time": 9000 }
+  ]
+}
