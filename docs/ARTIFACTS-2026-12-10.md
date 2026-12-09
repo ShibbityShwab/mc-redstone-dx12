@@ -424,3 +424,30 @@ So the stale-rectangle is NOT the skipped `CopyResource`. Remaining candidates, 
 Next: capture presented frames under motion in the windowed FG-on case and diff against FG-off at the
 same poses (the documented acceptance test); if the rectangle appears in a region of the *presented*
 frame while the callback copy is provably clean, the defect is at/after the FI swapchain presentation.
+
+## FG windowed rectangle - measured root-cause statement (2026-12-10, owner asleep)
+
+Evidence gathered this session, in order:
+
+1. Owner screenshots: rectangle appears with `amd_fg=1` at `render_scale=100` (FSR 4 Native AA) in a
+   **windowed 1280x720** client; the same configuration in **fullscreen 2560x1440 is clean**
+   (owner-confirmed), and `amd_fg=0` windowed is clean.
+2. Code: `presentCallback` copies `currentBackBuffer -> outputSwapChainBuffer` with a full
+   `CopyResource` plus a size/format guard that can skip the copy and leave stale output.
+3. Test (windowed 1280x720 Native AA motion run, `amd_fg=1`): **0 `frame copy impossible` events**;
+   every sampled callback line shows matching 1280x720 fmt=28 dst/src, correct states, `same=0`;
+   `dx12-fg stats` healthy (`uplift=2.00x`, `prepareFail=0`, `hudRoute=callback`).
+
+Conclusion: the renderer's per-frame copy is provably correct in the failing configuration, so the
+stale rectangle is produced **at or after the FFX FrameInterpolationSwapchain presentation**, or by
+the generated-frame buffer itself before the copy. Because fullscreen is clean while windowed is not,
+the prime suspect is the **windowed presentation/composition path of the FI swapchain** (flip-model
+buffer/composition handling under DWM), not our copy or the HUD ring.
+
+Acceptance test to confirm the remaining branch (next): capture the **presented** window frames during
+camera motion with `amd_fg=1` and again with `amd_fg=0`, at the same poses; if the rectangle is visible
+only in the FG-on presented frames while the callback copy log is clean (as measured here), the defect
+is in the FI swapchain's windowed presentation. Fix directions: FFX swapchain flags (min-latency /
+frame-pacing / present-mode), the wrap-vs-own swapchain configuration (`DX12_FG_TRY_WRAP`,
+`DX12_FG_NO_SC_VERSION_DESC`), or presenting through a proxy swapchain we own in windowed mode. Until
+then, the shipped clean configuration keeps Frame Generation on **only in fullscreen**.
