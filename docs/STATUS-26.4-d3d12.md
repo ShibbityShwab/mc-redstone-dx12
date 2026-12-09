@@ -407,7 +407,7 @@ Pinned payload: native DLL 4b8b7b94 (the merged build), jar content id ec59f951.
   back 8 while the client logs "Changing view distance to 16, from 10"); all four launch legs produced
   identical draws/frame and RT census. The four equal fps rows are not a curve. Settlement: in-process
   harness override or an in-game readback of `options.renderDistance`, then re-run.
-* **Exposure A/B vs OpenGL = not run** (window budget); capture/OGL-copy scripts are validated and the
+* **Exposure A/B vs non-DX12 = attempted, partial (honest).** With the mod removed the 26.4 client selects **Vulkan** (`Using graphics backend Vulkan ... 26.11.2`), not OpenGL; one Vulkan in-world frame was captured (docs/evidence/exposure-vulkan-presented.png) but a pose-matched second capture was blocked by Prism/26.4 quick-play leaving the client on the title screen. Scene-invariant metrics (identical yaw/pitch/time, fixed 1280x720 HUD): HUD composite identical (hotbar 1.001, all-HUD 0.988) and DX12 sky clipped higher (1.000 vs 0.981 Vulkan) -> no evidence that DX12 is systematically darker; full-frame ratio not claimed (pose translation, correlation 0.27). Evidence: docs/evidence/exposure-*.png + s5-exposure-invariants.json, docs/MEASURE-S5 section 3.
   method + FSR-67%-vs-OpenGL-100% caveat are documented for one ~6 min window.
 * Environment facts for future automation: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` is 30 fps
   after >1 min idle, tooltip-confirmed in the 26.4 jar - long legs must set "minimized"), and Prism writes

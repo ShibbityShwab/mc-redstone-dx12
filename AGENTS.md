@@ -256,14 +256,14 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    0 crash reports. Render-distance is a **clean negative**: the 26.4 client ignores `options.txt
    renderDistance` (probe: file 8, client logs "Changing view distance to 16"; all legs identical draws
    and RT census), so the four equal fps rows are NOT a curve — needs an in-process harness override or an
-   in-game readback before re-running `scripts/s5-render-distance.ps1`. Exposure A/B vs OpenGL is **not
-   run** (window budget); scripts validated but the OGL leg needs one ~6 min window.
-   Environment facts worth propagating: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` → 30 fps
-   after >1 min idle; long automated legs must set "minimized"), and Prism writes forward-slash command
-   lines so javaw PID matching must normalise separators.
-
----
-
+   in-game readback before re-running `scripts/s5-render-distance.ps1`. Exposure A/B was **attempted**
+   (lead follow-up, `docs/MEASURE-S5` section 3): the 26.4 non-DX12 client selects Vulkan, not OpenGL;
+   HUD composite identical (hotbar 1.001, all-HUD 0.988) and DX12 sky clipped higher (1.000 vs 0.981)
+   -> no evidence of DX12 darkening; a full-frame pose-matched A/B remains blocked by the Vulkan
+   client quick-play (title screen on relaunch). Environment facts worth propagating: vanilla 26.4 AFK
+   throttle (`inactivityFpsLimit:"afk"` -> 30 fps after >1 min idle; long automated legs must set
+   "minimized"), and Prism writes forward-slash command lines so javaw PID matching must normalise
+   separators.
 ## 8. Environment bootstrap
 
 * JDK 25, MSVC 2022 BuildTools, CMake, Ninja, DXC (x64).

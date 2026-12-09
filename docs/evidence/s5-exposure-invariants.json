@@ -1,0 +1,72 @@
+[
+  {
+    "name": "sky_center",
+    "dx12": 1.0,
+    "vulkan": 0.9808,
+    "ratio_vk_over_dx12": 0.9808,
+    "dx12_std": 0.0,
+    "vk_std": 0.0194,
+    "meanabs": 0.0192,
+    "corr": NaN
+  },
+  {
+    "name": "sky_wide",
+    "dx12": 0.9988,
+    "vulkan": 0.9195,
+    "ratio_vk_over_dx12": 0.9206,
+    "dx12_std": 0.0235,
+    "vk_std": 0.1461,
+    "meanabs": 0.0816,
+    "corr": -0.0194
+  },
+  {
+    "name": "hud_hearts",
+    "dx12": 0.3845,
+    "vulkan": 0.3472,
+    "ratio_vk_over_dx12": 0.903,
+    "dx12_std": 0.2392,
+    "vk_std": 0.2661,
+    "meanabs": 0.1162,
+    "corr": 0.7357
+  },
+  {
+    "name": "hud_xpbar",
+    "dx12": 0.5074,
+    "vulkan": 0.4413,
+    "ratio_vk_over_dx12": 0.8697,
+    "dx12_std": 0.2229,
+    "vk_std": 0.3504,
+    "meanabs": 0.2455,
+    "corr": 0.5385
+  },
+  {
+    "name": "hud_hotbar",
+    "dx12": 0.4541,
+    "vulkan": 0.4546,
+    "ratio_vk_over_dx12": 1.0011,
+    "dx12_std": 0.2754,
+    "vk_std": 0.2895,
+    "meanabs": 0.0538,
+    "corr": 0.9341
+  },
+  {
+    "name": "hud_all",
+    "dx12": 0.4437,
+    "vulkan": 0.4382,
+    "ratio_vk_over_dx12": 0.9875,
+    "dx12_std": 0.2586,
+    "vk_std": 0.2917,
+    "meanabs": 0.0838,
+    "corr": 0.85
+  },
+  {
+    "name": "central",
+    "dx12": 0.6654,
+    "vulkan": 0.6617,
+    "ratio_vk_over_dx12": 0.9944,
+    "dx12_std": 0.3217,
+    "vk_std": 0.2204,
+    "meanabs": 0.2673,
+    "corr": 0.2685
+  }
+]
