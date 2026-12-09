@@ -116,7 +116,13 @@ public class Dx12Device implements GpuDeviceBackend {
 
     // P4: pipeline + shader caches（镜像官方 VulkanDevice）
     // 26.4 compiles pipelines in parallel (PipelineBuilder uses CompletableFuture on the reload
-    // executor), so both the pipeline caches and the shader cache must be thread-safe.
+    // executor), so these caches are written from more than one thread:
+    //   * pipelineCache / pipelineCacheFlipY  — Collections.synchronizedMap (below);
+    //   * shaderCache                          — ConcurrentHashMap;
+    //   * glslCompiler                         — volatile, lazily created inside the synchronized
+    //     getOrCreateCompiler(); compilePipeline() is synchronized too, so the create is unique.
+    // This comment previously said "must be thread-safe" over a plain HashMap (DX12-JAVA-AUDIT
+    // §2.7); the code now matches the statement instead of the statement being aspirational.
     private final Map<RenderPipeline, Dx12CompiledRenderPipeline> pipelineCache =
         java.util.Collections.synchronizedMap(new IdentityHashMap<>());
     /**
@@ -127,9 +133,10 @@ public class Dx12Device implements GpuDeviceBackend {
      */
     private final Map<FlipYKey, Dx12CompiledRenderPipeline> pipelineCacheFlipY =
         java.util.Collections.synchronizedMap(new HashMap<>());
-    private final Map<ShaderCompilationKey, Dx12IntermediaryShaderModule> shaderCache = new HashMap<>();
+    private final Map<ShaderCompilationKey, Dx12IntermediaryShaderModule> shaderCache =
+        new java.util.concurrent.ConcurrentHashMap<>();
     @Nullable
-    private Dx12ShaderCompiler glslCompiler;
+    private volatile Dx12ShaderCompiler glslCompiler;
     /** 默认 ShaderSource（createDevice 传入的官方 shader 管理器）；precompile/getOrCompilePipeline 用。 */
     @Nullable
     private ShaderSource defaultShaderSource;
@@ -723,7 +730,7 @@ public class Dx12Device implements GpuDeviceBackend {
         }
     }
 
-    private Dx12ShaderCompiler getOrCreateCompiler() {
+    private synchronized Dx12ShaderCompiler getOrCreateCompiler() {
         Dx12ShaderCompiler compiler = this.glslCompiler;
         if (compiler == null) {
             compiler = new Dx12ShaderCompiler();

@@ -116,6 +116,12 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     private static boolean sLogBlitOnce = false;
     private static long sBlitCount = 0L;
     private static boolean sLogPresentOnce = false;
+    /**
+     * True when {@link #blitFromTexture} ran in the current frame. 26.4 calls the blit every
+     * frame; the present-path FSR hook is a fallback for a mode where it is not called
+     * (DX12-JAVA-AUDIT §2.8). Reset at the frame boundary in {@link #present()}.
+     */
+    private boolean blitRanThisFrame = false;
 
     @Override
     public void blitFromTexture(CommandEncoderBackend commandEncoder, GpuTextureView textureView) {
@@ -146,6 +152,10 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
         // GUI 已渲染到独立目标时有效；关闭时该调用是纯 Java 判空（不跨 JNI）。
         Dx12HudTarget.pushOverlay();
         Dx12Native.dx12BlitSurface(encoder.nativeHandle(), this.handle, tex.handle());
+        // The blit hook is the FSR path in 26.4 (it dispatches FSR4 for the render→window
+        // upscale and increments the native gFsrBlitPathSuccesses). Record that this frame's
+        // upscale was owned by blit so present() does not also try the fallback path (§2.8).
+        this.blitRanThisFrame = true;
         Dx12RenderProf.end(Dx12RenderProf.BLIT);
         // P6 诊断：blit 后从颜色纹理读回 3x3 像素（waitIdle 保证 GPU 已完成）。
         // 直接读 lastColorTextureHandle（shader 输出目标），而非 surface back buffer（被 blit 覆盖前可能含旧数据）。
@@ -260,18 +270,47 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
         // 原生的 FSR/DLSS/XeSS 全部挂在 blitSurface 上，而 26.3 直接渲染进
         // swapchain 纹理，blit 不再是每帧必经之路 → 超分永远拿不到执行机会。
         // 这里改挂 present，失败时静默回落到原有时序。
-        try {
-            this.fsr4PresentUpscale();
-        } catch (Throwable t) {
-            if (!sFsr4PresentErrorLogged) {
-                sFsr4PresentErrorLogged = true;
-                System.err.println("[dx12-java] FSR4 present hook failed (ignored): " + t);
-                t.printStackTrace();
+        //
+        // 26.4: the blit hook IS on the path every frame and owns the FSR4 dispatch, so the
+        // present hook is a fallback only. Calling it after blit already upscaled this frame
+        // could never succeed (native fsr4PresentToBackbuffer returns "already upscaled by blit
+        // path this process" once gFsrBlitPathSuccesses > 0, and the async presenter bails before
+        // recording) — it paid a JNI call every frame and, in a sync-present mode, recorded into
+        // the shared command context from the main thread (DX12-JAVA-AUDIT §2.8). Skip it only
+        // when blit ran AND FSR4 is active; a no-blit frame still runs the fallback.
+        boolean blitOwnsUpscale = false;
+        if (this.blitRanThisFrame) {
+            try {
+                blitOwnsUpscale = Dx12Native.dx12Fsr4IsActive();
+            } catch (Throwable ignored) {
+                // Never let the FSR probe stop Present; fall through to the normal fallback path.
+            }
+        }
+        this.blitRanThisFrame = false;   // frame boundary: blitFromTexture sets it again
+        if (blitOwnsUpscale) {
+            ++sFsr4PresentSkipped;
+            if (sFsr4PresentSkipped == 1 || (sFsr4PresentSkipped % 600) == 0) {
+                System.err.println("[dx12-java] FSR4 present-path skipped (blit-path FSR already"
+                    + " dispatched this frame) count=" + sFsr4PresentSkipped
+                    + " attempts=0 — fallback stays armed for a frame without blitFromTexture");
+            }
+        } else {
+            try {
+                this.fsr4PresentUpscale();
+            } catch (Throwable t) {
+                if (!sFsr4PresentErrorLogged) {
+                    sFsr4PresentErrorLogged = true;
+                    System.err.println("[dx12-java] FSR4 present hook failed (ignored): " + t);
+                    t.printStackTrace();
+                }
             }
         }
         Dx12Native.dx12PresentSurface(handle);
         Dx12RenderProf.end(Dx12RenderProf.PRESENT);
     }
+
+    /** Count of frames where the present-path FSR fallback was skipped because blit owned it. */
+    private static long sFsr4PresentSkipped = 0L;
 
     /** FSR 4 present 钩子的诊断状态。 */
     private static boolean sFsr4PresentErrorLogged = false;

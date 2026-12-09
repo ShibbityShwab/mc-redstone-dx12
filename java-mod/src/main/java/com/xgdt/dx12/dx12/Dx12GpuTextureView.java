@@ -20,12 +20,15 @@ public class Dx12GpuTextureView extends BaseGpuTextureView {
         super(texture, baseMipLevel, mipLevels);
         this.baseMip = baseMipLevel;
         Dx12GpuTexture dx12Texture = (Dx12GpuTexture) texture;
-        // 镜像 VulkanGpuTextureView：构造时注册 view 引用，close() 时 removeViews
-        dx12Texture.addViews();
+        // Create the native view BEFORE registering the view reference. The constructor throws
+        // when creation fails; incrementing first meant the texture's view count stayed > 0
+        // forever, so the texture could never be released (DX12-JAVA-AUDIT §2.22).
         this.handle = Dx12Native.dx12CreateTextureView(dx12Texture.handle(), baseMipLevel, mipLevels);
         if (this.handle == 0) {
             throw new IllegalStateException("dx12CreateTextureView returned a null handle");
         }
+        // 镜像 VulkanGpuTextureView：构造成功后注册 view 引用，close() 时 removeViews。
+        dx12Texture.addViews();
     }
 
     /** Native handle ({@code Dx12Object*} as long). */

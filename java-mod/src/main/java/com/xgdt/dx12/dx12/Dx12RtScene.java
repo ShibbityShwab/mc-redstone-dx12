@@ -1,6 +1,5 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.renderpearl.api.pipeline.IndexType;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionMesh;
@@ -45,13 +44,15 @@ public final class Dx12RtScene {
     private static final AtomicLong uploadAccepted = new AtomicLong();
     /** native 返回 false（静默拒绝，例如 DXR 不可用 / 显存不足）的次数。 */
     private static final AtomicLong uploadRejected = new AtomicLong();
-    /** 由本类合成了四边形索引缓冲的次数（SOLID/CUTOUT 常态）。 */
-    private static final AtomicLong synthesizedIndices = new AtomicLong();
+    /** 使用共享占位索引缓冲（native 自解码真实索引）的接受上传次数。 */
+    private static final AtomicLong placeholderIndexUploads = new AtomicLong();
+    /** 送入 native 的 packed 字节总量（诊断：确认解耦后的字节范围没变）。 */
+    private static final AtomicLong uploadBytes = new AtomicLong();
     /** 非 SOLID/CUTOUT 层被跳过的次数。 */
     private static final AtomicLong skipLayer = new AtomicLong();
     /** 缺绘制层 / 顶点缓冲 / 索引不匹配而跳过的次数。 */
     private static final AtomicLong skipMissing = new AtomicLong();
-    /** 顶点数或缓冲尺寸过小、stride 异常而跳过的次数。 */
+    /** packed 缓冲过小或 face-record 尺寸异常而跳过的次数。 */
     private static final AtomicLong skipSmall = new AtomicLong();
     /** 移除 section 几何的次数。 */
     private static final AtomicLong removedSections = new AtomicLong();
@@ -65,10 +66,26 @@ public final class Dx12RtScene {
      * 把一个区块 section 的某一渲染层网格送入 native 光追场景。
      * 只在 SOLID/CUTOUT 上调用——不透明几何才是太阳阴影的遮挡体。
      *
-     * <p>注意：SOLID/CUTOUT 层没有自定义索引缓冲（渲染时由 SV_VertexID 展开四边形），
-     * 只有 TRANSLUCENT 经 sortQuads 才会带上索引。这里为前者合成标准四边形索引
-     * （每 4 顶点 6 索引，模式 0-1-2 / 2-3-0，与 {@code MeshData.SortState.writeIndices}
-     * 一致）；光追阴影射线未开启背面剔除，绕序不影响命中。
+     * <p><b>26.4 vertex-buffer contract.</b> The terrain vertex buffer is no longer a vertex
+     * array: it is a <em>packed face</em> stream. Each face record is
+     * {@link ChunkSectionLayer#vertexBufferFaceSize()} bytes (32 for SOLID/CUTOUT: 8 x u32 =
+     * packed section-local position + colour + brightness + light coords + bakedQuadIndex),
+     * followed by a baked-quad palette of 128 B per unit quad. The native decoder
+     * ({@code decodePackedTerrain} in {@code native/src/dx12_rt_scene.cpp}) re-derives the real
+     * face count, the palette and the quad indices from those bytes. The Java-side counts reach
+     * native only through the JNI bridge's byte-length product ({@code vertexBytes =
+     * vertexStride * vertexCount}), so the ONLY contract here is: {@code stride * count} covers
+     * the packed stream.
+     *
+     * <p>That contract used to be written as {@code vertexCount = remaining()/stride} and then
+     * divided by 4 as if it were a vertex count, to synthesize a quad-index buffer that native
+     * never read. The number is not a vertex count: it is an upper bound on 32-byte records
+     * (it also counts the baked palette), so the synthesized index buffer was sized and shaped
+     * by a category error. It was inert only because the native packed-vertex decode landed.
+     * The byte range is now derived explicitly as {@code packedBytes}, the old quad maths is
+     * gone, and the index buffer is a shared placeholder (native ignores its contents and only
+     * requires non-null + >= 3 indices). That also removes the per-section direct
+     * {@code ByteBuffer} allocation from DX12-JAVA-AUDIT §2.13.
      */
     public static void uploadSection(long node, ChunkSectionLayer layer,
             CompiledSectionMesh mesh, ByteBuffer vertexBuffer, ByteBuffer indexBuffer) {
@@ -85,50 +102,38 @@ public final class Dx12RtScene {
             return;
         }
         // 26.4: ChunkSectionLayer no longer exposes vertexFormat(); vertexBufferFaceSize() is the
-        // per-vertex stride of the terrain format (32 for SOLID/CUTOUT, 128 = 32*4 per baked face).
-        int stride = layer.vertexBufferFaceSize();
-        if (stride <= 0) {
+        // size of ONE PACKED FACE RECORD (32 B for SOLID/CUTOUT), not a per-vertex stride.
+        int faceRecordBytes = layer.vertexBufferFaceSize();
+        int packedBytes = vertexBuffer.remaining();
+        if (faceRecordBytes <= 0 || packedBytes < faceRecordBytes * 3) {
+            // Native rejects anything with fewer than 3 records; skip before crossing JNI.
             skipSmall.incrementAndGet();
             return;
         }
-        int vertexCount = vertexBuffer.remaining() / stride;
-        if (vertexCount < 4) {
-            skipSmall.incrementAndGet();
-            return;
+        if (packedBytes % faceRecordBytes != 0 && loggedUnaligned.compareAndSet(false, true)) {
+            // The stream is face records + 128 B palette records, both multiples of 32, so a
+            // remainder means the caller changed shape. JNI would hand the decoder
+            // floor(bytes/stride)*stride bytes and silently drop the tail.
+            LOGGER.warn("[shaderpack] RT packed terrain buffer is {} B, not a multiple of the {} B"
+                + " face record: the trailing {} B will not reach the native decoder",
+                packedBytes, faceRecordBytes, packedBytes % faceRecordBytes);
         }
-        int indexCount;
-        boolean index32;
-        ByteBuffer indices;
-        if (draw.hasCustomIndexBuffer()) {
-            if (indexBuffer == null || draw.indexCount() < 3) {
-                skipMissing.incrementAndGet();
-                return;
-            }
-            indices = indexBuffer;
-            indexCount = draw.indexCount();
-            index32 = draw.indexType() == IndexType.INT;
-            int indexBytes = indexCount * (index32 ? 4 : 2);
-            if (indexBytes > indices.remaining()) {
-                skipSmall.incrementAndGet();
-                return;
-            }
-        } else {
-            int quads = vertexCount / 4;
-            indexCount = quads * 6;
-            index32 = vertexCount > 65535;
-            indices = buildQuadIndices(quads, index32);
-            synthesizedIndices.incrementAndGet();
-        }
+        uploadBytes.addAndGet(packedBytes);
         uploadAttempts.incrementAndGet();
         if (loggedFirstAttempt.compareAndSet(false, true)) {
-            LOGGER.info("[shaderpack] RT 首次捕获区块几何: node={} layer={} verts={} idx={}"
-                + " (stride={} 合成索引={})", node, layer, vertexCount, indexCount, stride,
-                !draw.hasCustomIndexBuffer());
+            LOGGER.info("[shaderpack] RT first chunk geometry: node={} layer={} packedBytes={}"
+                + " faceRecordBytes={} (native decodes the packed stream; indices are a placeholder)",
+                node, layer, packedBytes, faceRecordBytes);
         }
+        // draw.hasCustomIndexBuffer() cannot be true for SOLID/CUTOUT (26.4 expands faces from
+        // SV_VertexID; only TRANSLUCENT carries sorted indices, and that layer is skipped above).
+        // Native ignores the index buffer for packed terrain, so pass the shared placeholder.
+        placeholderIndexUploads.incrementAndGet();
         try {
             boolean ok = Dx12Native.dx12RtUpdateSection(node, layer.ordinal(),
                 SectionPos.x(node), SectionPos.y(node), SectionPos.z(node),
-                vertexBuffer, stride, vertexCount, indices, indexCount, index32);
+                vertexBuffer, faceRecordBytes, packedBytes / faceRecordBytes,
+                PLACEHOLDER_INDICES, PLACEHOLDER_INDEX_COUNT, PLACEHOLDER_INDEX32);
             if (ok) {
                 uploadAccepted.incrementAndGet();
                 if (loggedFirstAccepted.compareAndSet(false, true)) {
@@ -139,7 +144,7 @@ public final class Dx12RtScene {
                 uploadRejected.incrementAndGet();
                 if (loggedFirstRejected.compareAndSet(false, true)) {
                     LOGGER.warn("[shaderpack] RT native 拒绝 section 几何（返回 false）: node={} layer={}"
-                        + " verts={} idx={} —— 后续拒绝不再逐条记录", node, layer, vertexCount, indexCount);
+                        + " packedBytes={} —— 后续拒绝不再逐条记录", node, layer, packedBytes);
                 }
             }
         } catch (Throwable t) {
@@ -151,20 +156,22 @@ public final class Dx12RtScene {
         }
     }
 
-    /** 为四边形网格合成索引：每 4 顶点 6 索引（0-1-2 / 2-3-0），与官方排序索引一致。 */
-    private static ByteBuffer buildQuadIndices(int quads, boolean index32) {
-        ByteBuffer buffer = ByteBuffer.allocateDirect(quads * 6 * (index32 ? 4 : 2))
+    // -----------------------------------------------------------------------
+    // 26.4 packed terrain: native re-decodes the vertices AND the quad indices from the
+    // packed face stream (see decodePackedTerrain). The Java-side index buffer is therefore
+    // never read: the JNI contract only needs a non-null direct buffer with >= 3 indices.
+    // One shared 6-byte placeholder replaces a per-section direct ByteBuffer whose contents
+    // were interpreted nowhere (DX12-JAVA-AUDIT §2.13). Workers only ever pass its address
+    // to JNI, so sharing is safe.
+    // -----------------------------------------------------------------------
+    private static final int PLACEHOLDER_INDEX_COUNT = 3;
+    private static final boolean PLACEHOLDER_INDEX32 = false;
+    private static final ByteBuffer PLACEHOLDER_INDICES = buildPlaceholderIndices();
+
+    private static ByteBuffer buildPlaceholderIndices() {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(PLACEHOLDER_INDEX_COUNT * 2)
             .order(ByteOrder.LITTLE_ENDIAN);
-        for (int quad = 0; quad < quads; quad++) {
-            int base = quad * 4;
-            if (index32) {
-                buffer.putInt(base).putInt(base + 1).putInt(base + 2)
-                      .putInt(base + 2).putInt(base + 3).putInt(base);
-            } else {
-                buffer.putShort((short) base).putShort((short) (base + 1)).putShort((short) (base + 2))
-                      .putShort((short) (base + 2)).putShort((short) (base + 3)).putShort((short) base);
-            }
-        }
+        buffer.putShort((short) 0).putShort((short) 1).putShort((short) 2);
         buffer.flip();
         return buffer;
     }
@@ -189,10 +196,12 @@ public final class Dx12RtScene {
     /** 追加在 RT stats 日志行尾的诊断摘要。 */
     public static String debugSummary() {
         return "uploads[try=" + uploadAttempts.get() + " ok=" + uploadAccepted.get()
-            + " nativeFalse=" + uploadRejected.get() + " synthIdx=" + synthesizedIndices.get()
+            + " nativeFalse=" + uploadRejected.get() + " bytes=" + uploadBytes.get()
+            + " placeholderIdx=" + placeholderIndexUploads.get()
             + " skip(layer=" + skipLayer.get() + " miss=" + skipMissing.get()
             + " small=" + skipSmall.get() + ") removed=" + removedSections.get() + "]";
     }
 
     private static volatile boolean reportedUploadError = false;
+    private static final AtomicBoolean loggedUnaligned = new AtomicBoolean();
 }
