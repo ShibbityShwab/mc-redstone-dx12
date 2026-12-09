@@ -29,6 +29,66 @@ namespace {
 
 DeviceContext gCtx;
 
+// ---------------------------------------------------------------------------
+// ERROR 538 归因：D3D12 对象调试名。
+//
+// 调试层的资源状态/描述符消息只打印对象名；未命名的对象显示
+//   (0x...:'Unnamed ID3D12Resource Object') / 'Unnamed ID3D12GraphicsCommandList Object'
+// 归因不到具体资源。538（RTV 资源处于 0xC0 SRV 状态）之前就是这样无从下手。
+// 仅在调试层真正启用时命名（无层会话里 SetName 没有观察者；每帧新建的 staging
+// buffer / 命令列表也不该为它付字符串格式化的成本）。
+// ---------------------------------------------------------------------------
+bool gDebugObjectNames = false;
+// 指针 -> 名字镜像（本 SDK 的 ID3D12Object 没有 GetName；见 setDebugNameUtf8）。
+std::mutex gDebugNameMtx;
+std::unordered_map<const void*, std::string> gDebugNames;
+// 538 归因：资源序号（名字里带序号，dll-diag.log 里可用同一个序号查创建/绑定记录）。
+std::atomic<unsigned long long> gTextureSerial{0};
+std::atomic<unsigned long long> gBufferSerial{0};
+
+void setDebugNameUtf8(ID3D12Object* obj, const char* fmt, ...) {
+    if (!gDebugObjectNames || !obj) return;
+    char narrow[256];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(narrow, sizeof(narrow), fmt, ap);
+    va_end(ap);
+    wchar_t wide[256];
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, narrow, -1, wide,
+        (int)(sizeof(wide) / sizeof(wide[0])));
+    if (n > 0) obj->SetName(wide);
+    // 本 SDK 的 ID3D12Object 没有 GetName()，为了在诊断日志里回读名字，自己留一份
+    // 指针->名字的镜像（只在调试层会话里增长，对象销毁时留下的条目无害：地址复用
+    // 时会被新名字覆盖）。
+    {
+        std::lock_guard<std::mutex> lk(gDebugNameMtx);
+        gDebugNames[(const void*)obj] = narrow;
+    }
+}
+
+// 读回调试名（538 归因日志里用；未命名时返回 "(unnamed)"）。
+std::string objectDebugName(ID3D12Object* obj) {
+    if (!obj) return "(null)";
+    std::lock_guard<std::mutex> lk(gDebugNameMtx);
+    auto it = gDebugNames.find((const void*)obj);
+    if (it == gDebugNames.end()) return "(unnamed)";
+    return it->second;
+}
+
+// ERROR 538 root-cause tracing: ordered pass/barrier flow.
+// Env-gated (DX12_DBG_PASSFLOW=1) and only meaningful in a debug-layer session;
+// the 538 message alone says "RTV resource was in 0xC0 at draw" but not *which*
+// ordered API calls put it there. This trace logs, in program order, list begin /
+// pass begin / tracked state / barrier / pass end so the offending sequence can be
+// reconstructed. Volume: a handful of lines per render pass (debug sessions only).
+bool passFlowEnabled() {
+    static const bool sOn = []() {
+        const char* v = std::getenv("DX12_DBG_PASSFLOW");
+        return v && v[0] == '1';
+    }();
+    return sOn;
+}
+
 // P6：延迟销毁（官方 queueForDestroy 语义）。D3D12 资源若被一个"打开但
 // 未提交"的命令列表引用（如共享渲染 encoder 长时间打开期间 vanilla 临时
 // 创建并 close 的 staging buffer），立即释放会在 Close 时报 E_INVALIDARG
@@ -311,7 +371,11 @@ bool createHeap(ID3D12Device* dev, D3D12_DESCRIPTOR_HEAP_TYPE type,
     desc.Type = type;
     desc.NumDescriptors = count;
     desc.Flags = flags;
-    return SUCCEEDED(dev->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&out)));
+    if (FAILED(dev->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&out)))) return false;
+    // 538 归因：描述符堆也命名（消息里会打印 heap 名而不是 'Unnamed ...'）。
+    setDebugNameUtf8(out.Get(), "dx12-desc-heap type=%d flags=0x%x count=%u",
+        (int)type, (unsigned)flags, count);
+    return true;
 }
 
 std::string hrText(HRESULT hr) {
@@ -997,6 +1061,8 @@ bool ensureDevice(std::string& errorOut) {
     }
     gCtx.device = device;
     gCtx.adapterName = queryAdapterName(device.Get());
+    // 538 归因：只有调试层真正启用时才给对象命名（无层时没人读名字）。
+    gDebugObjectNames = debugEnabled;
     // 验证会话从设备创建成功开始：独立文件 + 去重计数（见文件头的设计说明）。
     if (debugEnabled) {
         if (!validationBeginSession(gpuValidationEnabled)) {
@@ -1010,7 +1076,12 @@ bool ensureDevice(std::string& errorOut) {
     }
     // NGX（DLSS）接入层：记录设备并在已配置 App ID 时尝试初始化。
     // 未配置时只写一条日志，不改变任何渲染路径。
+    // 1328 attribution: bracket the NGX init call — an SDK-internal
+    // CreateCommittedResource on our device is a candidate for the one residual
+    // "buffer created in UNORDERED_ACCESS state" warning (see §7 open items).
+    diagLogLine("dx12-device: ngxInitForDevice begin (1328 attribution)");
     ngxInitForDevice(device.Get());
+    diagLogLine("dx12-device: ngxInitForDevice done (1328 attribution)");
     // P66：探测 DX12 Ultimate（FL 12_2）能力。这一步只做查询，不改变任何渲染路径；
     // 目的是确认 DXR / Mesh Shader / VRS / Sampler Feedback 是否可用，为后续
     // 光线追踪实验提供入口（ID3D12Device5）。
@@ -1449,6 +1520,18 @@ Dx12Object* createTexture(int usage, int format, int width, int height,
     }
     // P6 诊断：只打印 RENDER_ATTACHMENT（usage & 8）纹理——GUI 中间渲染目标/
     // 主场景 RT 都带此标志，blit 源纹理也在其中（定位 54EE180 之类 handle）。
+    // ERROR 538 归因：调试层会话里给纹理命名（dims/fmt/usage/序号），并给
+    // RENDER_ATTACHMENT 纹理写一条创建记录，让验证消息里的对象能回查到来源。
+    const unsigned long long texSerial = ++gTextureSerial;
+    setDebugNameUtf8(obj->resource.Get(),
+        "dx12-tex#%llu %ux%u fmt=%d usage=0x%x mips=%u layers=%u",
+        texSerial, (unsigned)desc.Width, (unsigned)desc.Height, format, usage,
+        (unsigned)desc.MipLevels, (unsigned)desc.DepthOrArraySize);
+    if (gDebugObjectNames && (usage & 8)) {
+        diagLogLine("dx12-device: RTTEX#%llu created %ux%u fmt=%d usage=0x%x mips=%u layers=%u",
+            texSerial, (unsigned)desc.Width, (unsigned)desc.Height, format, usage,
+            (unsigned)desc.MipLevels, (unsigned)desc.DepthOrArraySize);
+    }
     if (usage & 8) {
         dbgLogInfo("createTexture: RTA handle=%p w=%d h=%d layers=%d mips=%d fmt=%d usage=0x%x",
             (void*)obj.get(), width, height, depthOrLayers, mipLevels, format, usage);
@@ -1514,6 +1597,23 @@ Dx12Object* createBuffer(int usage, long long size, std::string& err) {
             err += " — " + deviceStatusText();
         }
         return nullptr;
+    }
+    // 538/646 归因：调试层会话里给 buffer 命名（验证消息里的对象可回查）。
+    setDebugNameUtf8(obj->resource.Get(), "dx12-buf#%llu %lluB usage=0x%x heap=%d",
+        ++gBufferSerial, (unsigned long long)size, usage, (int)heapType);
+    // 1328 归因：调试层会话里记录前 12 次 buffer 创建的 heap/初始状态。修复后
+    // 合法的 buffer 创建一定是 COMMON（DEFAULT）或 GENERIC_READ(COPY_DEST)（UPLOAD/
+    // READBACK）；若调试层仍报 "Ignoring InitialState UNORDERED_ACCESS"，这条线能证明
+    // 它不来自 createBuffer()。
+    if (gDebugObjectNames) {
+        static std::atomic<int> sBufDbgCount{0};
+        const int dbgIndex = sBufDbgCount.fetch_add(1);
+        if (dbgIndex < 12) {
+            diagLogLine("dx12-device: createBuffer#%d %lldB heap=%d usage=0x%x "
+                        "initial=0x%x (1328 attribution)",
+                dbgIndex, (long long)size, (int)heapType, usage,
+                (unsigned)initialStateFor(heapType));
+        }
     }
     return obj.release();
 }
@@ -1717,14 +1817,21 @@ void unmapBuffer(Dx12Object* buffer) {
 std::string runResourceSelfTest() {
     std::string err;
     if (!ensureDevice(err)) return "SELF-TEST FAILED: " + err;
+    // WARNING 1328 attribution: the pre-fix inventory had one leftover "buffer created
+    // with UNORDERED_ACCESS initial state" at ~44 ms after device creation. Tag each
+    // self-test step so a debug session can localise it.
+    diagLogLine("dx12-device: self-test begin (1328 attribution)");
 
     // 1) texture: RGBA8_UNORM(6), 64x64, TEXTURE_BINDING|RENDER_ATTACHMENT
     Dx12Object* tex = createTexture(4 | 8, 6, 64, 64, 1, 1, err);
     if (!tex) return "SELF-TEST FAILED: texture - " + err;
+    diagLogLine("dx12-device: self-test step1 texture ok (1328 attribution)");
 
     // 2) buffer: VERTEX|COPY_DST|MAP_WRITE, 1024
     Dx12Object* buf = createBuffer(32 | 8 | 2, 1024, err);
     if (!buf) { destroyObject(tex); return "SELF-TEST FAILED: buffer - " + err; }
+    diagLogLine("dx12-device: self-test step2 buffer ok heap=%d initial=0x%x (1328 attribution)",
+        (int)buf->heapType, (unsigned)initialStateFor(buf->heapType));
 
     // 3) map 写入并读回验证
     void* p = mapBuffer(buf, 0, 1024, false, true, err);
@@ -2107,6 +2214,39 @@ void transitionTo(CommandContext* ctx, ID3D12Resource* res,
         if (!needTransition(from, to)) return;
     }
     if (from == to) return;
+    // ERROR 538 归因：把"本 pass 的颜色附件被转出 RENDER_TARGET（且不是收尾的
+    // COMMON 回退）"记录下来。下一次使用该 RTV 的 draw 必然触发调试层 ERROR 538
+    // （资源处于 0xC0 SRV 状态却被当作 render target）。调试层的 538 只打印对象名，
+    // 没有这条线就无法归因；修复后这条线必须不再出现。
+    // endRenderPass 的收尾回切 COMMON 发生在 inRenderPass 仍为 1 时，用 to!=COMMON 排除。
+    if (ctx->inRenderPass && to != D3D12_RESOURCE_STATE_COMMON &&
+        (to & D3D12_RESOURCE_STATE_RENDER_TARGET) == 0) {
+        for (Dx12Object* t : ctx->activeColorTargets) {
+            if (!t || t->resource.Get() != res) continue;
+            static std::mutex sEscMtx;
+            static std::unordered_set<const void*> sEscSeen;
+            bool first = false;
+            {
+                std::lock_guard<std::mutex> lk(sEscMtx);
+                first = sEscSeen.insert((const void*)res).second;
+            }
+            if (first) {
+                diagLogLine("dx12-device: WARN ACTIVE-RTV-STATE-ESCAPE res=%s %s -> %s "
+                    "fence=%llu pipeline=%p inRenderPass=1 : the next draw using this "
+                    "RTV will trigger ERROR 538", objectDebugName(t->resource.Get()).c_str(),
+                    stateNameFor(from), stateNameFor(to),
+                    (unsigned long long)ctx->fenceValue,
+                    (void*)ctx->currentPipeline);
+            }
+            break;
+        }
+    }
+    if (passFlowEnabled()) {
+        diagLogLine("dx12-flow: barrier ctx=%p fence=%llu res=%s %s -> %s inPass=%d pipe=%p",
+            (void*)ctx, (unsigned long long)ctx->fenceValue, objectDebugName(res).c_str(),
+            stateNameFor(from), stateNameFor(to), (int)ctx->inRenderPass,
+            (void*)ctx->currentPipeline);
+    }
     resourceBarrier(ctx->commandList, res, from, to);
     m[res] = to;
 }
@@ -2219,6 +2359,9 @@ CommandContext* createCommandEncoder(std::string& err) {
                 ctx->allocators[i].Get(), nullptr, IID_PPV_ARGS(&ctx->commandLists[i])))) {
             err = "createCommandEncoder: CreateCommandList failed"; return nullptr;
         }
+        // 538 归因：调试层消息里标识命令列表（含 ctx 指针，可回查 dll-diag.log）。
+        setDebugNameUtf8(ctx->commandLists[i].Get(), "dx12-cmdlist ctx=%p ring=%d",
+            (void*)ctx.get(), i);
         // 初始 closed 状态；beginCommandList 时 Reset。
         ctx->commandLists[i]->Close();
     }
@@ -2363,6 +2506,10 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     ctx->cachedPso = nullptr;
     ID3D12DescriptorHeap* drawHeaps[] = { gCtx.drawHeap.Get() };
     ctx->commandList->SetDescriptorHeaps(1, drawHeaps);
+    if (passFlowEnabled()) {
+        diagLogLine("dx12-flow: list-begin ctx=%p fence=%llu slot=%d", (void*)ctx,
+            (unsigned long long)ctx->fenceValue, (int)ctx->currentListSlot);
+    }
     return true;
 }
 
@@ -2754,13 +2901,27 @@ static bool frameRtvFor(CommandContext* ctx, Dx12Object* tex, int mip,
     RtvDsvKey key{ tex->resource.Get(), (UINT)mip };
     auto it = ctx->rtvCache.find(key);
     if (it != ctx->rtvCache.end()) { out = it->second; return true; }
-    if (gNextFrameRtv >= kFrameRtvHeapSize) {
+    // ERROR 538 fix：本 ctx 私有的 RTV 堆（见 dx12_device.h CommandContext 注释）。
+    // 共享堆 + 全局槽位计数的旧实现在多 ctx 交错录制时会把别的列表的视图写进
+    // 本列表已缓存的槽位，OMSetRenderTargets 于是在执行时绑到错误资源。
+    if (!ctx->frameRtvHeapOwn) {
+        if (!createHeap(gCtx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                CommandContext::kCtxFrameRtvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                ctx->frameRtvHeapOwn)) {
+            err = "frameRtvFor: per-ctx RTV heap create failed";
+            return false;
+        }
+        diagLogLine("dx12-device: per-ctx frame RTV heap created ctx=%p slots=%u "
+                    "(538 fix: was one shared heap + global slot counter)",
+            (void*)ctx, CommandContext::kCtxFrameRtvSlots);
+    }
+    if (ctx->nextFrameRtv >= CommandContext::kCtxFrameRtvSlots) {
         err = "frameRtvFor: frame rtv heap exhausted";
         return false;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = gCtx.frameRtvHeap->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += (SIZE_T)gNextFrameRtv * gCtx.rtvInc;
-    ++gNextFrameRtv;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = ctx->frameRtvHeapOwn->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += (SIZE_T)ctx->nextFrameRtv * gCtx.rtvInc;
+    ++ctx->nextFrameRtv;
     D3D12_RENDER_TARGET_VIEW_DESC desc = makeRtvDesc(tex, mip);
     gCtx.device->CreateRenderTargetView(tex->resource.Get(), &desc, cpu);
     ctx->rtvCache.emplace(key, cpu);
@@ -2768,19 +2929,30 @@ static bool frameRtvFor(CommandContext* ctx, Dx12Object* tex, int mip,
     return true;
 }
 
-// P64：DSV 版（语义同上，句柄来自 dsvHeap）。
+// P64：DSV 版（语义同上，句柄来自本 ctx 的私有 dsvHeapOwn）。
 static bool frameDsvFor(CommandContext* ctx, Dx12Object* tex, int mip,
     D3D12_CPU_DESCRIPTOR_HANDLE& out, std::string& err) {
     RtvDsvKey key{ tex->resource.Get(), (UINT)mip };
     auto it = ctx->dsvCache.find(key);
     if (it != ctx->dsvCache.end()) { out = it->second; return true; }
-    if (gNextDsv >= kDsvHeapSize) {
+    if (!ctx->dsvHeapOwn) {
+        if (!createHeap(gCtx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                CommandContext::kCtxFrameDsvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                ctx->dsvHeapOwn)) {
+            err = "frameDsvFor: per-ctx DSV heap create failed";
+            return false;
+        }
+        diagLogLine("dx12-device: per-ctx frame DSV heap created ctx=%p slots=%u "
+                    "(538 fix: was one shared heap + global slot counter)",
+            (void*)ctx, CommandContext::kCtxFrameDsvSlots);
+    }
+    if (ctx->nextDsv >= CommandContext::kCtxFrameDsvSlots) {
         err = "frameDsvFor: dsv heap exhausted";
         return false;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = gCtx.dsvHeap->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += (SIZE_T)gNextDsv * gCtx.dsvInc;
-    ++gNextDsv;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = ctx->dsvHeapOwn->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += (SIZE_T)ctx->nextDsv * gCtx.dsvInc;
+    ++ctx->nextDsv;
     D3D12_DEPTH_STENCIL_VIEW_DESC desc = makeDsvDesc(tex, mip);
     gCtx.device->CreateDepthStencilView(tex->resource.Get(), &desc, cpu);
     ctx->dsvCache.emplace(key, cpu);
@@ -3312,6 +3484,23 @@ bool beginRenderPass(CommandContext* ctx, Dx12Object* const* colorViews,
     D3D12_RECT scissor{ x, y, x + w, y + h };
     ctx->commandList->RSSetScissorRects(1, &scissor);
     ctx->inRenderPass = 1;
+    if (passFlowEnabled()) {
+        std::string cols;
+        for (Dx12Object* t : ctx->activeColorTargets) {
+            if (!t || !t->resource) continue;
+            D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COMMON;
+            auto it = ctx->resourceState.find(t->resource.Get());
+            if (it != ctx->resourceState.end()) st = it->second;
+            cols += " [" + objectDebugName(t->resource.Get()) + " tracked=" +
+                stateNameFor(st) + "]";
+        }
+        diagLogLine("dx12-flow: pass-begin ctx=%p fence=%llu area=%d,%d %dx%d "
+                    "depth=%s colors=%s", (void*)ctx,
+            (unsigned long long)ctx->fenceValue, x, y, w, h,
+            ctx->activeDepthTarget ? objectDebugName(ctx->activeDepthTarget->resource.Get()).c_str()
+                                   : "none",
+            cols.empty() ? "none" : cols.c_str());
+    }
     // P6 诊断：确认渲染 pass 绑定的附件（blit 源纹理应出现在 color[0]）。
     // P27：降级为 DBG_LOG_DEBUG（数千次 pass 调用 × 高频写文件拖死主线程）。
     DBG_LOG_DEBUG("beginRenderPass: ctx=%p colorCount=%d area=%d,%d %dx%d depth=%s",
@@ -3368,6 +3557,10 @@ bool endRenderPass(CommandContext* ctx, std::string& err) {
     ctx->activeColorTargetsTouched.clear();
     ctx->activeDepthTarget = nullptr;
     ctx->inRenderPass = 0;
+    if (passFlowEnabled()) {
+        diagLogLine("dx12-flow: pass-end ctx=%p fence=%llu",
+            (void*)ctx, (unsigned long long)ctx->fenceValue);
+    }
     return true;
 }
 
@@ -3514,6 +3707,76 @@ bool compileShaderBytecode(const std::vector<uint8_t>& src, const char* stageNam
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// ERROR 690 fix：编译后 DXBC 的资源寄存器反射。
+//
+// root signature 目前完全由 Java 侧 PipelineDesc::Binding 表构建。若着色器还
+// 静态使用了表里没有的 SRV/UAV 寄存器，CreateGraphicsPipelineState 直接以
+//   "Root Signature doesn't match Pixel Shader: Shader SRV descriptor range
+//    (BaseShaderRegister=N ...) is not fully bound in root signature"
+// 拒绝该 PSO（调试层 ERROR 690）。本机实测是 26.4 的三条可选管线
+// blit_depth_bounds / oit_composite / oit_depth_bounds_cull：它们的 GLSL 使用
+// subpassInput（input attachment），spvc 的 HLSL 后端把它输出成 Texture2D tN，
+// 而 Java 绑定表只列 bind-group uniform，没有 input attachment 条目。
+//
+// 修复必须成对：这里把缺失寄存器追加进 root signature 的 SRV/UAV 表；运行时
+// pushDescriptors 在表尾按同样顺序写 NULL 描述符（见 Dx12Pipeline::
+// extraSrvCount/extraUavCount）。只加 range 不填描述符 = 越界读堆，比 690 更糟。
+// ---------------------------------------------------------------------------
+struct ShaderRegUse {
+    UINT reg = 0;
+    std::string name;
+};
+
+struct ShaderResourceUse {
+    std::vector<ShaderRegUse> srv;      // register(tN)
+    std::vector<ShaderRegUse> uav;      // register(uN)
+    std::vector<ShaderRegUse> cbv;      // register(bN)
+    std::vector<ShaderRegUse> sampler;  // register(sN)
+};
+
+bool reflectShaderResourceUse(ID3DBlob* blob, ShaderResourceUse& out) {
+    if (!blob) return false;
+    ComPtr<ID3D11ShaderReflection> refl;
+    const HRESULT rhr = D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(),
+        IID_ID3D11ShaderReflection, reinterpret_cast<void**>(refl.GetAddressOf()));
+    if (FAILED(rhr) || !refl) return false;
+    D3D11_SHADER_DESC sd{};
+    if (FAILED(refl->GetDesc(&sd))) return false;
+    for (UINT i = 0; i < sd.BoundResources; ++i) {
+        D3D11_SHADER_INPUT_BIND_DESC bd{};
+        if (FAILED(refl->GetResourceBindingDesc(i, &bd))) continue;
+        ShaderRegUse use{};
+        use.reg = (UINT)bd.BindPoint;
+        use.name = bd.Name ? bd.Name : "";
+        switch (bd.Type) {
+            case D3D_SIT_CBUFFER:
+                out.cbv.push_back(use);
+                break;
+            case D3D_SIT_TEXTURE:
+            case D3D_SIT_STRUCTURED:
+            case D3D_SIT_BYTEADDRESS:
+            case D3D_SIT_TBUFFER:
+                out.srv.push_back(use);
+                break;
+            case D3D_SIT_SAMPLER:
+                out.sampler.push_back(use);
+                break;
+            case D3D_SIT_UAV_RWTYPED:
+            case D3D_SIT_UAV_RWSTRUCTURED:
+            case D3D_SIT_UAV_RWBYTEADDRESS:
+            case D3D_SIT_UAV_APPEND_STRUCTURED:
+            case D3D_SIT_UAV_CONSUME_STRUCTURED:
+            case D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER:
+                out.uav.push_back(use);
+                break;
+            default:
+                break;  // RTACCELERATIONSTRUCTURE 等此路径不出现
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 // D3D12 的混合只支持可混合格式（UNORM / SNORM / 16 位浮点 / sRGB 等）；整数格式和
@@ -3546,6 +3809,38 @@ static bool isBlendableFormat(DXGI_FORMAT fmt) {
         default:
             return true;
     }
+}
+
+// ERROR 690 fix 的收尾策略（配合 createGraphicsPipeline 里的 DXBC 反射）：
+// root signature 已按反射补齐、PSO 两个变体也都创建成功（690 消失，证明签名与
+// 着色器确实匹配），但若该管线额外需要的 SRV/UAV 是本后端无法提供真实数据的
+// （26.4 subpassInput / input-attachment 链：Java 绑定表没有条目，渲染 pass 后端
+// 也没有 subpass 通路），仍返回无效 handle，保持前端 "handle==0 -> 不绘制" 的既有
+// 契约。用 NULL 描述符把 oit_composite 之类单独画出来只会污染帧（D3D12 没有
+// depth-bounds 测试），比跳过更糟。PSO 由 unique_ptr 析构，不泄漏。
+static Dx12Pipeline* finishGraphicsPipeline(std::unique_ptr<Dx12Pipeline>& holder) {
+    Dx12Pipeline* p = holder.get();
+    if (!p) return nullptr;
+    // 538 归因：PSO 命名（调试层消息里可看到 pipeline 指针）。
+    if (gDebugObjectNames) {
+        setDebugNameUtf8(p->withDepth.Get(), "dx12-pso-withDepth pipeline=%p extraSrv=%u",
+            (void*)p, p->extraSrvCount);
+        setDebugNameUtf8(p->withoutDepth.Get(), "dx12-pso-withoutDepth pipeline=%p extraSrv=%u",
+            (void*)p, p->extraSrvCount);
+    }
+    if (p->extraSrvCount || p->extraUavCount) {
+        diagLogLine("dx12-device: createGraphicsPipeline SKIP-POLICY: root signature "
+                    "now covers the shader's extra SRV/UAV registers (extra_srv=%u "
+                    "extra_uav=%u) and the withDepth PSO was created successfully; "
+                    "pipeline still returns an invalid handle because this backend has "
+                    "no subpass/input-attachment binding path (frontend contract: "
+                    "handle==0 -> do not draw). ERROR 690 is gone because the root "
+                    "signature now matches the shader; only one PSO variant is built, "
+                    "so no new WARNING 680 from a DSV=UNKNOWN depth-writing PS.",
+            p->extraSrvCount, p->extraUavCount);
+        return nullptr;
+    }
+    return holder.release();
 }
 
 Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err) {
@@ -3645,6 +3940,105 @@ Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err)
             s.RegisterSpace = 0;
             s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             staticSamplers.push_back(s);
+        }
+    }
+    // ERROR 690 fix：反射编译后的 DXBC，把 Java 绑定表没有、但着色器静态使用的
+    // SRV/UAV 寄存器追加到下面的 descriptor table 尾部（pushDescriptors 在同样的
+    // 位置写 NULL 描述符，见 Dx12Pipeline::extraSrvCount/extraUavCount）。
+    std::vector<ShaderRegUse> extraSrvRegs;
+    std::vector<ShaderRegUse> extraUavRegs;
+    {
+        ShaderResourceUse vsUse, psUse;
+        const bool vsReflected = reflectShaderResourceUse(vsBlob.Get(), vsUse);
+        const bool psReflected = reflectShaderResourceUse(psBlob.Get(), psUse);
+        auto srvBound = [&srvRanges](UINT reg) {
+            for (const D3D12_DESCRIPTOR_RANGE& r : srvRanges) {
+                if (r.BaseShaderRegister == reg) return true;
+            }
+            return false;
+        };
+        auto uavBound = [&uavRanges](UINT reg) {
+            for (const D3D12_DESCRIPTOR_RANGE& r : uavRanges) {
+                if (r.BaseShaderRegister == reg) return true;
+            }
+            return false;
+        };
+        auto addRange = [](std::vector<D3D12_DESCRIPTOR_RANGE>& ranges, UINT reg,
+                            D3D12_DESCRIPTOR_RANGE_TYPE type) {
+            D3D12_DESCRIPTOR_RANGE r{};
+            r.NumDescriptors = 1;
+            r.RegisterSpace = 0;
+            r.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            r.BaseShaderRegister = reg;
+            r.RangeType = type;
+            ranges.push_back(r);
+        };
+        for (const ShaderResourceUse* use : {&vsUse, &psUse}) {
+            for (const ShaderRegUse& res : use->srv) {
+                if (srvBound(res.reg)) continue;
+                bool dup = false;
+                for (const ShaderRegUse& e : extraSrvRegs) dup = dup || (e.reg == res.reg);
+                if (dup) continue;
+                extraSrvRegs.push_back(res);
+                addRange(srvRanges, res.reg, D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
+            }
+            for (const ShaderRegUse& res : use->uav) {
+                if (uavBound(res.reg)) continue;
+                bool dup = false;
+                for (const ShaderRegUse& e : extraUavRegs) dup = dup || (e.reg == res.reg);
+                if (dup) continue;
+                extraUavRegs.push_back(res);
+                addRange(uavRanges, res.reg, D3D12_DESCRIPTOR_RANGE_TYPE_UAV);
+            }
+        }
+        // CBV/sampler 缺失不在本修复范围内（CBV 走 root descriptor、采样器必须是
+        // root signature 的静态采样器，两个都需要 Java 侧提供真实绑定才能填）。本机
+        // 实测没有出现；若未来出现，这条日志给出准确的名字而不是只留下 690。
+        {
+            std::string miss;
+            auto cbvKnown = [&cbvRegs](UINT reg) {
+                for (uint8_t r : cbvRegs) if (r == reg) return true;
+                return false;
+            };
+            auto samplerKnown = [&staticSamplers](UINT reg) {
+                for (const D3D12_STATIC_SAMPLER_DESC& s : staticSamplers) {
+                    if (s.ShaderRegister == reg) return true;
+                }
+                return false;
+            };
+            for (const ShaderResourceUse* use : {&vsUse, &psUse}) {
+                for (const ShaderRegUse& res : use->cbv) {
+                    if (!cbvKnown(res.reg)) {
+                        miss += " b" + std::to_string(res.reg) + "=" + res.name;
+                    }
+                }
+                for (const ShaderRegUse& res : use->sampler) {
+                    if (!samplerKnown(res.reg)) {
+                        miss += " s" + std::to_string(res.reg) + "=" + res.name;
+                    }
+                }
+            }
+            if (!miss.empty()) {
+                diagLogLine("dx12-device: RS-REFLECT createGraphicsPipeline: shader uses "
+                            "CBV/sampler registers not in the binding table:%s "
+                            "(NOT auto-fixed; PSO creation will report 690)", miss.c_str());
+            }
+        }
+        if (!extraSrvRegs.empty() || !extraUavRegs.empty()) {
+            std::string detail;
+            for (const ShaderRegUse& e : extraSrvRegs) {
+                detail += " t" + std::to_string(e.reg) + "=" + e.name;
+            }
+            for (const ShaderRegUse& e : extraUavRegs) {
+                detail += " u" + std::to_string(e.reg) + "=" + e.name;
+            }
+            diagLogLine("dx12-device: RS-REFLECT createGraphicsPipeline: vs_reflected=%d "
+                        "ps_reflected=%d bindings=%zu extra_srv=%zu extra_uav=%zu [%s] "
+                        "-> root signature SRV/UAV table extended, NULL descriptors "
+                        "appended at draw time (690 fix)",
+                vsReflected ? 1 : 0, psReflected ? 1 : 0, desc.bindings.size(),
+                extraSrvRegs.size(), extraUavRegs.size(),
+                detail.empty() ? " none" : detail.c_str());
         }
     }
     // srvRanges 必须先填满再取 data()（否则 params 内的指针会因扩容而悬空）。
@@ -3959,6 +4353,32 @@ Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err)
     auto pipeline = std::make_unique<Dx12Pipeline>();
     pipeline->rootSignature = rootSig;
     pipeline->topology = desc.topology;
+    // 690 fix：记录表尾追加的 NULL 描述符槽位数，pushDescriptors 按同一顺序填。
+    pipeline->extraSrvCount = (UINT)extraSrvRegs.size();
+    pipeline->extraUavCount = (UINT)extraUavRegs.size();
+    // 538/690 归因（仅调试层会话）：把 native pipeline 指针写进 dll-diag.log。
+    // Java latest.log 的 "COMPILE OK (handle=N)" 用的是同一个数字，两条日志合起来
+    // 就得到 PSO 的真实管线名 —— 这是不修改 Java 也能拿到 PSO label 的办法。
+    if (gDebugObjectNames) {
+        std::string extraNames;
+        for (const ShaderRegUse& e : extraSrvRegs) {
+            if (!extraNames.empty()) extraNames += ",";
+            extraNames += "t" + std::to_string(e.reg) + "=" + e.name;
+        }
+        for (const ShaderRegUse& e : extraUavRegs) {
+            if (!extraNames.empty()) extraNames += ",";
+            extraNames += "u" + std::to_string(e.reg) + "=" + e.name;
+        }
+        diagLogLine("dx12-device: pipeline=%p ps=%zuB vs=%zuB bindings=%zu srvRanges=%zu "
+                    "uavRanges=%zu extraSrv=%zu extraUav=%zu extra=[%s]",
+            (void*)pipeline.get(), psBytes.size(), vsBytes.size(),
+            desc.bindings.size(), srvRanges.size(), uavRanges.size(),
+            extraSrvRegs.size(), extraUavRegs.size(),
+            extraNames.empty() ? "none" : extraNames.c_str());
+        setDebugNameUtf8(pipeline->rootSignature.Get(),
+            "dx12-rootSig pipeline=%p extraSrv=%u extraUav=%u",
+            (void*)pipeline.get(), pipeline->extraSrvCount, pipeline->extraUavCount);
+    }
 
     // 记录 per-slot 修正 stride，供 setVertexBuffer 覆盖 Java 传入的错误值。
     for (const auto& ie : inputLayout) {
@@ -4215,6 +4635,14 @@ Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err)
         pipeline->withDepth, err)) {
         return nullptr;
     }
+    // 690 fix 的策略跳过：只需一个 PSO 变体就能证明 root signature 与着色器匹配
+    // （690 是 PS/VS 的静态检查，与深度变体无关）。而且这里必须**只建 withDepth**：
+    // 这些管线的 PS 写 gl_FragDepth，再建 DSV=UNKNOWN 的 withoutDepth 变体会让调试层
+    // 新报 WARNING 680（"pixel shader expects a Depth Stencil View, but none will be
+    // bound"）——那等于用一个新消息换掉 690。见 finishGraphicsPipeline 的说明。
+    if (pipeline->extraSrvCount || pipeline->extraUavCount) {
+        return finishGraphicsPipeline(pipeline);
+    }
     if (numRT == 0) {
         // 26.4 的 oit_depth_bounds_cull 只有深度附件（numRT==0），我们的
         // Java 前端又给它取了 unused 颜色槽。withoutDepth 变体此时会是
@@ -4223,13 +4651,13 @@ Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err)
         // 也不可能被用（没有颜色附件又没有深度附件的 pass 不存在）。
         // 直接复用 withDepth，既保留 setPipeline 的兜底，也不再制造无效 PSO。
         pipeline->withoutDepth = pipeline->withDepth;
-        return pipeline.release();
+        return finishGraphicsPipeline(pipeline);
     }
     if (!buildPso(DXGI_FORMAT_UNKNOWN, false, D3D12_DEPTH_WRITE_MASK_ZERO,
         D3D12_COMPARISON_FUNC_ALWAYS, pipeline->withoutDepth, err)) {
         return nullptr;
     }
-    return pipeline.release();
+    return finishGraphicsPipeline(pipeline);
 }
 
 void destroyPipeline(Dx12Pipeline* pipeline) {
@@ -4590,7 +5018,6 @@ bool setIndexBuffer(CommandContext* ctx, Dx12Object* buffer, int indexType, std:
 bool pushDescriptors(CommandContext* ctx, const std::vector<DrawBinding>& bindings, std::string& err) {
     if (!ctx || !ctx->listOpen) { err = "pushDescriptors: no open command list"; return false; }
     UINT count = (UINT)bindings.size();
-    if (count == 0) return true;
     // B：CBV 走 root descriptor（不占堆槽位），SRV / UAV 都需要写瞬时描述符堆。
     UINT cbvCount = 0;
     UINT srvCount = 0;
@@ -4604,11 +5031,22 @@ bool pushDescriptors(CommandContext* ctx, const std::vector<DrawBinding>& bindin
             ++srvCount;
         }
     }
-    if (ctx->nextDrawSlot + srvCount + uavCount > syncRingCapacity()) {
+    // ERROR 690 fix（与 createGraphicsPipeline 的 DXBC 反射成对）：root signature 的
+    // SRV/UAV 表尾部为"着色器静态使用、Java 绑定表没有"的寄存器追加了
+    // Dx12Pipeline::extraSrvCount/extraUavCount 个 1-descriptor range。这里必须在
+    // 每次 push 时也写这些槽位（NULL 描述符），顺序与 range 追加顺序一致；否则表尾
+    // 指向别的 draw 残留/未初始化描述符 —— 那比原来的 690 警告更糟（这正是
+    // docs/DX12-DEBUG-LAYER-TRIAGE.md §F2 警告过的坑）。
+    const UINT extraSrv = ctx->currentPipeline ? ctx->currentPipeline->extraSrvCount : 0;
+    const UINT extraUav = ctx->currentPipeline ? ctx->currentPipeline->extraUavCount : 0;
+    const UINT totalSrv = srvCount + extraSrv;
+    const UINT totalUav = uavCount + extraUav;
+    if (count == 0 && totalSrv == 0 && totalUav == 0) return true;
+    if (ctx->nextDrawSlot + totalSrv + totalUav > syncRingCapacity()) {
         // 诊断：带上槽位画像，便于定位是哪条路径的 burst 超限（图集上传等）。
         err = "pushDescriptors: draw descriptor heap exhausted for this frame (next="
             + std::to_string((long long)ctx->nextDrawSlot)
-            + " need=" + std::to_string((long long)(srvCount + uavCount))
+            + " need=" + std::to_string((long long)(totalSrv + totalUav))
             + " cap=" + std::to_string((long long)syncRingCapacity())
             + " section=" + std::to_string((long long)kDrawHeapPerFrame)
             + " fence=" + std::to_string((long long)ctx->fenceValue) + ")";
@@ -4825,13 +5263,34 @@ bool pushDescriptors(CommandContext* ctx, const std::vector<DrawBinding>& bindin
                 return false;
         }
     }
-    ctx->nextDrawSlot += srvCount + uavCount;
+    // 690 fix：反射出的额外 SRV/UAV range 的 NULL 描述符。位置紧跟真实 SRV/UAV
+    // 之后（slot = base + srvCount ... / base + totalSrv ...），顺序与
+    // createGraphicsPipeline 追加 range 的顺序一致。pResource=nullptr 即合法的
+    // NULL descriptor（采样读 0、Load 返回 0），不是未初始化槽位。
+    for (UINT k = 0; k < extraSrv; ++k) {
+        D3D12_CPU_DESCRIPTOR_HANDLE dst{ cpu.ptr + (SIZE_T)(srvCount + k) * gCtx.drawInc };
+        D3D12_SHADER_RESOURCE_VIEW_DESC nd{};
+        nd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        nd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        nd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        nd.Texture2D.MostDetailedMip = 0;
+        nd.Texture2D.MipLevels = 1;
+        gCtx.device->CreateShaderResourceView(nullptr, &nd, dst);
+    }
+    for (UINT k = 0; k < extraUav; ++k) {
+        D3D12_CPU_DESCRIPTOR_HANDLE dst{ cpu.ptr + (SIZE_T)(totalSrv + k) * gCtx.drawInc };
+        D3D12_UNORDERED_ACCESS_VIEW_DESC nd{};
+        nd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        nd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        gCtx.device->CreateUnorderedAccessView(nullptr, nullptr, &nd, dst);
+    }
+    ctx->nextDrawSlot += totalSrv + totalUav;
     // SRV 表位于 root 参数索引 cbvCount（在 CBV root descriptor 之后），
     // UAV 表紧随其后（cbvCount + 1，仅当本管线存在 SRV 表时偏移 1）。
     // gpuRoot 必须指向本帧实际写入位置（ring buffer 偏移 base），
     // 而不是 heap 起始处。否则多帧飞环时每帧的命令列表都把根表绑定到
     // 同一 GPU 地址（heap start），导致 GPU 读到前帧残留的描述符 → 黑屏。
-    if (srvCount > 0) {
+    if (totalSrv > 0) {
         D3D12_GPU_DESCRIPTOR_HANDLE gpuRoot =
             gCtx.drawHeap->GetGPUDescriptorHandleForHeapStart();
         gpuRoot.ptr += base;
@@ -4839,19 +5298,19 @@ bool pushDescriptors(CommandContext* ctx, const std::vector<DrawBinding>& bindin
         static UINT64 lastGpuFrame = 0;
         if ((UINT64)ctx->fenceValue != lastGpuFrame) {
             lastGpuFrame = (UINT64)ctx->fenceValue;
-            dbgLogDebug("pushDesc SET_ROOT_TABLE[%u]: heapBase=%llx writeBase=%llx slotCount=%u",
+            dbgLogDebug("pushDesc SET_ROOT_TABLE[%u]: heapBase=%llx writeBase=%llx slotCount=%u extra=%u",
                 cbvCount,
                 (unsigned long long)gCtx.drawHeap->GetGPUDescriptorHandleForHeapStart().ptr,
-                (unsigned long long)base, (unsigned)srvCount);
+                (unsigned long long)base, (unsigned)totalSrv, (unsigned)extraSrv);
         }
         ctx->commandList->SetGraphicsRootDescriptorTable(cbvCount, gpuRoot);
     }
-    if (uavCount > 0) {
+    if (totalUav > 0) {
         D3D12_GPU_DESCRIPTOR_HANDLE gpuRoot =
             gCtx.drawHeap->GetGPUDescriptorHandleForHeapStart();
-        gpuRoot.ptr += base + (SIZE_T)srvCount * gCtx.drawInc;
+        gpuRoot.ptr += base + (SIZE_T)totalSrv * gCtx.drawInc;
         ctx->commandList->SetGraphicsRootDescriptorTable(
-            cbvCount + (srvCount > 0 ? 1u : 0u), gpuRoot);
+            cbvCount + (totalSrv > 0 ? 1u : 0u), gpuRoot);
         // UAV 之间的写后读必须显式插 UAV barrier（状态过渡不覆盖这一语义）。
         for (UINT i = 0; i < count; ++i) {
             const DrawBinding& b = bindings[i];
@@ -5000,6 +5459,24 @@ bool drawInstanced(CommandContext* ctx, UINT vertexCount, UINT instanceCount,
     if (!ctx->inRenderPass) { err = "draw: no open render pass"; return false; }
     DBG_LOG_DEBUG("draw: vertexCount=%u instance=%u firstVertex=%u",
         vertexCount, instanceCount, firstVertex);
+    // ERROR 538 归因（仅 DX12_DBG_PASSFLOW=1 的排障会话，非索引 draw 在 GUI 里
+    // 数量很大）：记录本 draw 的管线指针 + 每个颜色附件的"本 list 跟踪状态"。
+    // 加上 pass-begin/barrier 的 flow 日志，就能重建"哪一步把 RTV 资源变成 0xC0"。
+    if (passFlowEnabled()) {
+        std::string attached;
+        for (Dx12Object* t : ctx->activeColorTargets) {
+            if (!t || !t->resource) continue;
+            D3D12_RESOURCE_STATES tracked = D3D12_RESOURCE_STATE_COMMON;
+            auto it = ctx->resourceState.find(t->resource.Get());
+            if (it != ctx->resourceState.end()) tracked = it->second;
+            attached += " [" + objectDebugName(t->resource.Get()) +
+                " tracked=" + stateNameFor(tracked) + "]";
+        }
+        diagLogLine("dx12-device: drawInstanced fence=%llu vtx=%u inst=%u pipeline=%p "
+                    "colorTargets=%s", (unsigned long long)ctx->fenceValue,
+            vertexCount, instanceCount, (void*)ctx->currentPipeline,
+            attached.empty() ? " none" : attached.c_str());
+    }
     ctx->commandList->DrawInstanced(vertexCount, instanceCount, firstVertex, startInstanceLocation);
     return true;
 }

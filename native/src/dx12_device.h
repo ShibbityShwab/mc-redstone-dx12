@@ -346,9 +346,30 @@ struct CommandContext {
     // P64：帧级瞬态 RTV/DSV 描述符缓存。beginRenderPass/clear* 在本命令列表内对同一
     // (资源, mip) 只创建一次视图；此前每次调用都 CreateRenderTargetView/
     // CreateDepthStencilView（数百次/帧的驱动调用）。beginCommandList 清空
-    // （gNextFrameRtv/gNextDsv 同点清零，句柄随之失效）。
+    // （本 ctx 的 nextFrameRtv/nextDsv 同点清零，句柄随之失效）。
     std::unordered_map<RtvDsvKey, D3D12_CPU_DESCRIPTOR_HANDLE, RtvDsvKeyHash> rtvCache;
     std::unordered_map<RtvDsvKey, D3D12_CPU_DESCRIPTOR_HANDLE, RtvDsvKeyHash> dsvCache;
+    // ERROR 538 fix：帧级 RTV/DSV 堆改为**每个 CommandContext 私有**。
+    //
+    // 此前所有 ctx 共用一个 gCtx.frameRtvHeap + 全局 gNextFrameRtv 计数：任何 ctx 的
+    // beginCommandList 都把全局计数清零并从头写描述符，于是**另一个仍在录制中的 ctx**
+    // 已经缓存在 rtvCache 里的槽位会被覆盖成不同资源的视图。OMSetRenderTargets 记录的是
+    // C PU 描述符句柄，GPU 执行时才读内容——主渲染列表的某个 pass 就会绑到一次性的
+    // 查询/截图/FSR 列表写进去的资源（如 512x512 中间目标），该资源此时已回 COMMON，
+    // 调试层报 ERROR 538 "RTV 资源状态 0x0/0xC0"。dbg2/flow 运行里观察到主 ctx 之外
+    // 有 20+ 个 CommandContext 的 list-begin 与主列表录制交错，正是这条路径。
+    // 私有堆之后，一个 ctx 的视图槽位不可能被另一个 ctx 改写。
+    // （堆懒创建：绝大多数一次性 ctx 从不绑定 RTV/DSV。）
+    // 容量必须覆盖**一次 command list** 内出现过的全部 (资源,mip)：资源加载期
+    // TextureAtlas.uploadAnimationFrames 会在一帧里对上千个动画帧纹理各开一次
+    // render pass（实测 RTTEX 序号到 ~4000），所以单 ctx 需要远大于旧的共享 256
+    // 槽。16384×32B = 512 KiB/ctx，只有真正绑定过 RTV 的 ctx 才创建。
+    static constexpr UINT kCtxFrameRtvSlots = 16384;
+    static constexpr UINT kCtxFrameDsvSlots = 4096;
+    ComPtr<ID3D12DescriptorHeap> frameRtvHeapOwn;  // RTV，kCtxFrameRtvSlots 槽
+    ComPtr<ID3D12DescriptorHeap> dsvHeapOwn;       // DSV，kCtxFrameDsvSlots 槽
+    UINT nextFrameRtv = 0;                          // 本 ctx 的帧内 RTV 槽（begin 时清零）
+    UINT nextDsv = 0;                               // 本 ctx 的帧内 DSV 槽（begin 时清零）
 
     ComPtr<ID3D12CommandAllocator>& currentAllocator() {
         return allocators[currentListSlot];
@@ -568,6 +589,15 @@ struct Dx12Pipeline {
     int topology = 4;  // MC PrimitiveTopology ordinal（setPipeline 时 IASetPrimitiveTopology 用）
     // P6：per-slot 修正 stride（由 inputElements 实际格式推算，覆盖 Java 侧 getVertexSize() 的错误值）
     std::unordered_map<int, UINT> vertexStrides;
+    // ERROR 690 fix（DXBC 反射）：着色器静态使用了 Java binding 表里没有的 SRV/UAV
+    // 寄存器（26.4 的 subpassInput/input-attachment 链：blit_depth_bounds / oit_*）。
+    // createGraphicsPipeline 在 root signature 的 SRV/UAV 表尾部为每个缺失寄存器追加
+    // 一个 1-descriptor range；pushDescriptors 按同样的顺序在表尾写 NULL 描述符。
+    // 两者必须同步（"加 range 不填描述符"比原来的警告更糟）。
+    // 该路径只对上述可选管线生效，它们的 PSO 建好后按策略仍返回无效 handle
+    // （本后端没有 subpass 输入绑定通路，绘制它们只会得到全 NULL 数据）。
+    UINT extraSrvCount = 0;
+    UINT extraUavCount = 0;
 };
 
 // Java 侧 dx12CreateGraphicsPipeline 的 desc 解析产物（字段语义见 Dx12Native Javadoc）。
