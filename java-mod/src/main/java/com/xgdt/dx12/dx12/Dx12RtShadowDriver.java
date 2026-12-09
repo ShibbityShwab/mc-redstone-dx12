@@ -1937,6 +1937,63 @@ public final class Dx12RtShadowDriver {
         System.err.flush();
     }
 
+    // ------------------------------------------------------------------
+    // harness-v2 scenario-matrix façade (inert unless bench_matrix=1)
+    //
+    // The scenario runner lives in com.xgdt.dx12.bench.Dx12BenchEntrypoint and
+    // sequences many scenarios in one session. To sample the same steady-state
+    // mask series the single-pass harness samples it needs the three mask
+    // textures; to switch the shared G-buffer it must recreate the ffx denoiser
+    // context exactly like the live poller does. These accessors only read
+    // existing state, and the matrix runner is the only caller, so normal
+    // rendering is untouched.
+    // ------------------------------------------------------------------
+
+    /** Visibility (raw sun-mask) handle, 0 before the RT pass allocated it. */
+    public long benchVisibilityHandle() {
+        return this.visibility == null ? 0L : this.visibility.handle();
+    }
+
+    /** Hand-denoised mask handle, 0 when rt_hand_denoise=0. */
+    public long benchHandDenoisedHandle() {
+        return this.handDenoised == null ? 0L : this.handDenoised.handle();
+    }
+
+    /** FSR denoised mask handle, 0 when rt_denoise=0 (the shipped default). */
+    public long benchDenoisedHandle() {
+        return this.denoised == null ? 0L : this.denoised.handle();
+    }
+
+    /**
+     * Applies a live {@code gbuffer} change and recreates the denoiser context,
+     * mirroring the block in {@link #pollSunConeLive()}. Unlike that poller this
+     * does not re-arm the mask series: the v2 runner samples on its own
+     * schedule, and an unexpected re-arm would put blocking readbacks inside a
+     * measured steady-state window.
+     */
+    public void benchApplyGbuffer(int enabled) {
+        final int gbuf = enabled == 1 ? 1 : 0;
+        try {
+            Dx12Native.dx12RtGbufferConfigure(gbuf == 1);
+            // Force the next denoise configure to re-create the ffx context with
+            // the other signal class; without this the denoiser keeps the old
+            // guidance and the A/B silently measures one path twice.
+            this.denoiseConfigured = false;
+            this.denoiseOk = 0;
+            this.denoiseFail = 0;
+            this.denoiseFirstOkLogged = false;
+            this.denoiseFailLogged = false;
+            this.gbufferConfigured = gbuf == 1;
+            System.err.println(TAG + " BENCH gbuffer=" + gbuf
+                + " applied for scenario matrix (denoiser context recreated) | "
+                + Dx12Native.dx12RtGbufferStatus());
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println(TAG + " BENCH gbuffer apply failed (ignored): " + t);
+            System.err.flush();
+        }
+    }
+
     /** Push every rt_nrc knob to native (startup). */
     private void pushNrcConfig() {
         Dx12Config c = Dx12Config.getInstance();

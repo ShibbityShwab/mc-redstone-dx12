@@ -43,6 +43,10 @@ namespace {
 
 // 原版地形 BLOCK 顶点：stride 40，position 为 RGB32_FLOAT @ offset 0。
 constexpr int kRtVertexStride = 40;
+// Raw dump of the first captured section (offline decoder replay, see
+// decodePackedTerrain).  Workspace root, same convention as dll-diag.log.
+constexpr const char* kSectionDumpPath =
+    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-section-raw.bin";
 // 每帧最多新建多少个 BLAS：初次进入世界时 section 数量很大，分帧构建避免
 // 长时间占用 scene 锁阻塞区块 worker 线程。
 constexpr int kBlasBuildsPerFrame = 24;
@@ -52,6 +56,16 @@ constexpr int kGeomFreeDelayFrames = 8;
 // TLAS 槽位轮换：槽位数必须大于引擎最大在飞帧数（交换链 3 缓冲，约 2-3 帧），
 // 否则重建会覆盖 GPU 仍在读取的 TLAS。原为 2 槽，重建频繁时必踩在飞帧。
 constexpr int kTlasSlotCount = 4;
+
+// DXR requires every shader-table StartAddress to be 64-byte aligned and every
+// record stride to be a multiple of 32.  D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES is
+// exactly 32, so packing the three records back-to-back put the miss table at
+// sbtAddr + 32 -- only 32-byte aligned.  The D3D12 validation layer flags that on
+// every DispatchRays (id=1161, "MissShaderTable.StartAddress must be 64-byte
+// aligned") and the specification calls it undefined behaviour, i.e. any driver may
+// stop delivering the miss path ("ray reached the sun").  Pad each record to 64 B
+// so raygen / miss / hit-group all start 64-byte aligned.
+constexpr UINT kSbtRecordStride = 64;
 
 bool rtAvailable(DeviceContext*& dev)
 {
@@ -158,6 +172,7 @@ long long gUpdateCount = 0;     // rtUpdateSection 成功次数
 long long gDispatchCount = 0;   // DispatchRays 成功次数
 long long gBuildFrames = 0;     // rtBuildAccelerationStructures 调用次数
 long long gTlasBuildFailures = 0;  // rebuildTlas 失败次数（S6：失败不再被丢弃，见下方 return）
+long long gDecodeFailures = 0;     // 26.4 packed terrain decode 失败的 section 数
 bool gLoggedFirstUpdate = false;
 bool gLoggedTlasReady = false;
 bool gLoggedFirstDispatch = false;
@@ -697,7 +712,10 @@ bool initPipeline(std::string& err)
     }
 
     // ---- SBT：raygen / miss / hitgroup ----
-    const UINT record = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
+    // 64-byte record stride: each table's StartAddress is then 64-byte aligned, as
+    // DXR requires (see kSbtRecordStride).  The 32-byte shader identifier occupies
+    // the head of each padded record; the padding is zero-initialised and ignored.
+    const UINT record = kSbtRecordStride;
     const UINT64 sbtSize = (UINT64)record * 3;
     if (!createRtBuffer(dev->device.Get(), sbtSize, D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
@@ -718,9 +736,10 @@ bool initPipeline(std::string& err)
         return false;
     }
     unsigned char* p = static_cast<unsigned char*>(mapped);
-    memcpy(p, rg, record);
-    memcpy(p + record, ms, record);
-    memcpy(p + record * 2, hg, record);
+    std::memset(p, 0, (size_t)sbtSize);
+    memcpy(p, rg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record, ms, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record * 2, hg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
     gPipeline.sbt->Unmap(0, nullptr);
     gPipeline.sbtAddr = gPipeline.sbt->GetGPUVirtualAddress();
 
@@ -743,6 +762,186 @@ bool initPipeline(std::string& err)
 // 场景登记（可在 worker 线程调用）
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// ===========================================================================
+// 26.4 packed terrain-vertex decode
+//
+// WHY THIS EXISTS
+// ---------------
+// Up to 26.3 a SOLID/CUTOUT chunk section arrived as a plain
+// DefaultVertexFormat.BLOCK stream (float3 position at offset 0, stride 40), so
+// the BLAS could consume those bytes directly.  26.4 replaced the terrain vertex
+// buffer with a *packed* format that the terrain shader reads through a
+// usamplerBuffer (client jar: assets/minecraft/shaders/core/terrain.vsh):
+//
+//   face record   32 B == 8 x u32 == 2 x RGBA32UI texels
+//       w0  = posPacked = x | y<<8 | z<<16, each byte decoded as (byte-7)/15
+//             (section-local block coordinate, 1/15 block quantum)
+//       w1  = packed colour, w2 = packed brightness, w3/w4 = light coords
+//       w5  = bakedQuadIndex  (u32 at byte offset 20)
+//   baked region  128 B per face == 4 corners x 32 B
+//       corner = float3 sub-quantum position offset (+ u, v)
+//
+//   position(corner) = unpackPosition(posPacked) + baked.xyz
+//
+// Feeding those bytes to a D3D12_RAYTRACING_GEOMETRY_DESC as
+// DXGI_FORMAT_R32G32B32_FLOAT at stride 32 reinterprets the *words* as floats:
+//   x = reinterpret(posPacked)  ~ 1e-38             (exponent comes from the z byte)
+//   y = reinterpret(colour)     ~ +/-1e8 .. +/-1e38 (RGBA8 alpha sets the sign)
+//   z = reinterpret(brightness) ~ +/-1e19, often NaN/Inf
+// The BLAS therefore held astronomically large sliver triangles pinned to each
+// section's x-plane.  A 55 deg sun cone crossed one of those planes within a few
+// blocks for *every* pixel, so the raw mask became "sky lit, every interior
+// geometry pixel shadowed" -- binary, 0 % penumbra, and almost independent of sun
+// angle (vertical rays never cross a plane, tilted ones always do).  That is the
+// whole defect; the raygen was fine.
+//
+// The face count is recovered from the data because the Java caller passes a
+// byte-derived vertex count, not a face count (Dx12RtScene.java:
+// vertexCount = remaining() / stride, where stride is bytes per FACE).
+// ===========================================================================
+
+constexpr float kDecodeLo = -1.0f;   // one 16-block section, plus slack
+constexpr float kDecodeHi = 17.0f;
+
+inline uint32_t loadU32(const uint8_t* p)
+{
+    uint32_t v = 0;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+inline float loadF32(const uint8_t* p)
+{
+    float v = 0.0f;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+// Turn the packed terrain stream into a float3 vertex buffer + quad indices.
+// Returns false when the buffer cannot be recognised as packed terrain at all.
+bool decodePackedTerrain(const void* raw, size_t size,
+    std::vector<float>& positions, std::vector<uint32_t>& indices,
+    int& outFaces, int& outMode, float outLo[3], float outHi[3], float& outInRange)
+{
+    positions.clear();
+    indices.clear();
+    outFaces = 0;
+    outMode = 2;
+    outInRange = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        outLo[k] = 0.0f;
+        outHi[k] = 0.0f;
+    }
+
+    const uint8_t* bytes = static_cast<const uint8_t*>(raw);
+    if (!bytes || size < 32u) {
+        return false;
+    }
+
+    // A packed position word never uses bits 24..31 (x/y/z are 8 bits each),
+    // while a baked-region float (e.g. 0.031f == 0x3CF5C28F) always sets one of
+    // them.  That is what separates the face region from the baked region, and it
+    // also bounds the scan when the caller's byte count runs past the real data.
+    const size_t faceCap = size / 32u;
+    size_t faces = 0;
+    while (faces < faceCap) {
+        const uint8_t* rec = bytes + faces * 32u;
+        if ((loadU32(rec) >> 24u) != 0u) {
+            break;
+        }
+        if (loadU32(rec + 20u) >= faceCap) {
+            break;
+        }
+        ++faces;
+    }
+    if (faces == 0) {
+        return false;
+    }
+    outFaces = (int)faces;
+
+    // The baked region is a PALETTE of unit quads, 128 B each (4 corners x 32 B),
+    // shared by every face with the same orientation -- NOT one record per face.
+    // The first captured section proves it: 29 face records carry bakedQuadIndex
+    // 0..5 and are followed by exactly 6 x 128 B of corner floats, i.e. the six
+    // faces of one cube.  So the palette size must be derived from the byte count
+    // that follows the face region, never from `faces`.
+    //
+    //   position(corner) = unpack(posPacked) + palette[bakedQuadIndex][corner]
+    //
+    // The base position alone collapses all four corners of a quad onto one point
+    // (degenerate triangles, zero occlusion), so a section without a usable
+    // palette is REJECTED rather than approximated -- "brighter because the BLAS
+    // is empty" must never be reported as a fix.
+    const size_t faceBytes = faces * 32u;
+    const size_t bakedQuads = (size - faceBytes) / 128u;
+    if (bakedQuads < 1u) {
+        return false;
+    }
+    const size_t bakedBase = faceBytes;
+
+    float lo[3] = { 1e30f, 1e30f, 1e30f };
+    float hi[3] = { -1e30f, -1e30f, -1e30f };
+    size_t inRange = 0;
+    positions.reserve(faces * 12u);
+    indices.reserve(faces * 6u);
+
+    for (size_t f = 0; f < faces; ++f) {
+        const uint8_t* rec = bytes + f * 32u;
+        const uint32_t packed = loadU32(rec);
+        const float base[3] = {
+            (float)((int)(packed & 0xFFu) - 7) / 15.0f,
+            (float)((int)((packed >> 8) & 0xFFu) - 7) / 15.0f,
+            (float)((int)((packed >> 16) & 0xFFu) - 7) / 15.0f,
+        };
+        const size_t bakedIndex = (size_t)loadU32(rec + 20u);
+        if (bakedIndex >= bakedQuads) {
+            return false;   // face references a palette entry that is not there
+        }
+        for (int c = 0; c < 4; ++c) {
+            const uint8_t* corner = bytes + bakedBase
+                + bakedIndex * 128u + (size_t)c * 32u;
+            const float px = base[0] + loadF32(corner + 0u);
+            const float py = base[1] + loadF32(corner + 4u);
+            const float pz = base[2] + loadF32(corner + 8u);
+            positions.push_back(px);
+            positions.push_back(py);
+            positions.push_back(pz);
+            if (px < lo[0]) lo[0] = px;
+            if (py < lo[1]) lo[1] = py;
+            if (pz < lo[2]) lo[2] = pz;
+            if (px > hi[0]) hi[0] = px;
+            if (py > hi[1]) hi[1] = py;
+            if (pz > hi[2]) hi[2] = pz;
+            if (px >= kDecodeLo && px <= kDecodeHi
+                && py >= kDecodeLo && py <= kDecodeHi
+                && pz >= kDecodeLo && pz <= kDecodeHi) {
+                ++inRange;
+            }
+        }
+
+        const uint32_t b = (uint32_t)f * 4u;
+        indices.push_back(b + 0u);
+        indices.push_back(b + 1u);
+        indices.push_back(b + 2u);
+        indices.push_back(b + 2u);
+        indices.push_back(b + 3u);
+        indices.push_back(b + 0u);
+    }
+
+    for (int k = 0; k < 3; ++k) {
+        outLo[k] = lo[k];
+        outHi[k] = hi[k];
+    }
+    outMode = 0;
+    const size_t total = faces * 4u;
+    outInRange = total ? (float)((double)inRange / (double)total) : 0.0f;
+    return outInRange >= 0.99f;
+}
+
+}  // namespace
+
 bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
     const void* vertices, int vertexBytes, int vertexStride, int vertexCount,
     const void* indices, int indexBytes, int indexCount, bool index32,
@@ -762,14 +961,86 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
         return false;
     }
 
+    // ---- 26.4 packed terrain buffer -> real float3 vertices ------------------
+    // The bytes arriving here are the packed terrain stream (see the note above
+    // `decodePackedTerrain`), NOT a float3 stream.  Handing them to the BLAS as
+    // R32G32B32_FLOAT is what made every shadow ray hit garbage geometry.
+    std::vector<float> positions;
+    std::vector<uint32_t> decodedIndices;
+    int packedFaces = 0;
+    int packedMode = 2;
+    float packedLo[3] = { 0.0f, 0.0f, 0.0f };
+    float packedHi[3] = { 0.0f, 0.0f, 0.0f };
+    float packedInRange = 0.0f;
+    if (!decodePackedTerrain(vertices, (size_t)vertexBytes, positions, decodedIndices,
+            packedFaces, packedMode, packedLo, packedHi, packedInRange)) {
+        ++gDecodeFailures;
+        err = "RT section is not the packed 26.4 terrain format";
+        return false;
+    }
+    const int decodedVerts = (int)(positions.size() / 3u);
+    const int decodedIdx = (int)decodedIndices.size();
+
+    // Bounds of the interpretation the BLAS used before this fix: the same bytes
+    // read as float3 at 32-byte stride.  This is the mechanism proof - expect
+    // astronomical values instead of section-local block coordinates.
+    float oldLo[3] = { 1e30f, 1e30f, 1e30f };
+    float oldHi[3] = { -1e30f, -1e30f, -1e30f };
+    size_t oldNaN = 0;
+    size_t oldVerts = std::min<size_t>((size_t)vertexCount, (size_t)vertexBytes / 32u);
+    for (size_t i = 0; i < oldVerts; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            const uint8_t* at = static_cast<const uint8_t*>(vertices)
+                + i * 32u + (size_t)k * 4u;
+            const float v = loadF32(at);
+            if (!(v == v) || v > 3.0e38f || v < -3.0e38f) {
+                ++oldNaN;
+                continue;
+            }
+            if (v < oldLo[k]) oldLo[k] = v;
+            if (v > oldHi[k]) oldHi[k] = v;
+        }
+    }
+
+    // Evidence first, before any D3D call: if the decode ever regresses, the last
+    // lines in dll-diag.log still say whether the vertices were sane.  The raw
+    // buffer of the very first section is also dumped so the decoder can be
+    // replayed off-box instead of costing another client launch.
+    bool firstDecode = false;
+    {
+        std::lock_guard<std::mutex> lock(gSceneMutex);
+        firstDecode = !gLoggedFirstUpdate;
+        gLoggedFirstUpdate = true;
+    }
+    if (firstDecode) {
+        diagLogLine("rt-shadow geometry #1: section=(%d,%d,%d) javaVerts=%d "
+            "javaStride=%d faces=%d mode=%d verts=%d idx=%d inRange=%.2f",
+            cx, cy, cz, vertexCount, vertexStride, packedFaces, packedMode,
+            decodedVerts, decodedIdx, packedInRange);
+        diagLogLine("rt-shadow geometry #1 bounds lo=(%.2f,%.2f,%.2f) "
+            "hi=(%.2f,%.2f,%.2f) | OLD-float3-read verts=%zu "
+            "lo=(%.3g,%.3g,%.3g) hi=(%.3g,%.3g,%.3g) nonFinite=%zu",
+            packedLo[0], packedLo[1], packedLo[2], packedHi[0], packedHi[1], packedHi[2],
+            oldVerts, oldLo[0], oldLo[1], oldLo[2], oldHi[0], oldHi[1], oldHi[2], oldNaN);
+        if (FILE* f = std::fopen(kSectionDumpPath, "wb")) {
+            std::fwrite(vertices, 1, (size_t)vertexBytes, f);
+            std::fclose(f);
+            diagLogLine("rt-shadow geometry #1: dumped %d raw bytes to %s "
+                "(offline decoder replay)", vertexBytes, kSectionDumpPath);
+        }
+    }
+
+    const UINT64 vbBytes = (UINT64)positions.size() * sizeof(float);
+    const UINT64 ibBytes = (UINT64)decodedIndices.size() * sizeof(uint32_t);
+
     ComPtr<ID3D12Resource> vb;
     ComPtr<ID3D12Resource> ib;
-    if (!createRtBuffer(dev->device.Get(), (UINT64)vertexBytes, D3D12_HEAP_TYPE_UPLOAD,
+    if (!createRtBuffer(dev->device.Get(), vbBytes, D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
             &vb, err, "RT section vb")) {
         return false;
     }
-    if (!createRtBuffer(dev->device.Get(), (UINT64)indexBytes, D3D12_HEAP_TYPE_UPLOAD,
+    if (!createRtBuffer(dev->device.Get(), ibBytes, D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
             &ib, err, "RT section ib")) {
         return false;
@@ -780,7 +1051,7 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
         err = "RT section vb Map 失败";
         return false;
     }
-    memcpy(dst, vertices, (size_t)vertexBytes);
+    memcpy(dst, positions.data(), (size_t)vbBytes);
     vb->Unmap(0, nullptr);
 
     dst = nullptr;
@@ -788,7 +1059,7 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
         err = "RT section ib Map 失败";
         return false;
     }
-    memcpy(dst, indices, (size_t)indexBytes);
+    memcpy(dst, decodedIndices.data(), (size_t)ibBytes);
     ib->Unmap(0, nullptr);
 
     auto section = std::make_unique<RtSection>();
@@ -797,16 +1068,15 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
     section->cx = cx;
     section->cy = cy;
     section->cz = cz;
-    section->vertexCount = vertexCount;
-    section->vertexStride = vertexStride;
-    section->indexCount = indexCount;
-    section->index32 = index32;
+    section->vertexCount = decodedVerts;
+    section->vertexStride = 12;   // float3, tightly packed
+    section->indexCount = decodedIdx;
+    section->index32 = true;
     section->vb = vb;
     section->ib = ib;
 
     const RtKey mapKey{key, layer};
     long long updateNo = 0;
-    bool firstUpdate = false;
     {
         std::lock_guard<std::mutex> lock(gSceneMutex);
         auto it = gSections.find(mapKey);
@@ -822,17 +1092,15 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
         gSections[mapKey] = std::move(section);
         gTlasDirty = true;
         updateNo = ++gUpdateCount;
-        firstUpdate = !gLoggedFirstUpdate;
-        gLoggedFirstUpdate = true;
     }
-    // 锁外写日志（diagLogLine 自己加锁，避免在场景临界区里做文件 I/O）。
-    if (firstUpdate) {
-        diagLogLine("rt-shadow geometry #1 reached rtUpdateSection: node=%lld layer=%d "
-            "section=(%d,%d,%d) verts=%d idx=%d stride=%d idx32=%d",
-            key, layer, cx, cy, cz, vertexCount, indexCount, vertexStride, index32 ? 1 : 0);
-    } else if ((updateNo % 600) == 0) {
-        diagLogLine("rt-shadow geometry updates=%lld (last node=%lld layer=%d verts=%d idx=%d)",
-            updateNo, key, layer, vertexCount, indexCount);
+    // NOTE: `section` is moved-from above - never touch it here.  An earlier
+    // revision logged section->vertexCount/indexCount after the move; those are
+    // offsets 0x18/0x20 of RtSection, so the log dereferenced a null unique_ptr
+    // (hs_err ACCESS_VIOLATION at 0x20).  Log the locals instead.
+    if ((updateNo % 600) == 0) {
+        diagLogLine("rt-shadow geometry updates=%lld faces=%d verts=%d idx=%d "
+            "decodeFail=%lld", updateNo, packedFaces, decodedVerts, decodedIdx,
+            gDecodeFailures);
     }
     return true;
 }
@@ -1401,7 +1669,8 @@ bool rtDispatch(CommandContext* ctx, Dx12Object* depthView,
 
     list4->SetPipelineState1(gPipeline.stateObject.Get());
 
-    const UINT record = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
+    // Every StartAddress below must be 64-byte aligned (kSbtRecordStride = 64).
+    const UINT record = kSbtRecordStride;
     D3D12_DISPATCH_RAYS_DESC dispatch{};
     dispatch.RayGenerationShaderRecord.StartAddress = gPipeline.sbtAddr;
     dispatch.RayGenerationShaderRecord.SizeInBytes = record;
@@ -1580,6 +1849,15 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
     double sum = 0.0;
     float vmin = 1e30f, vmax = -1e30f;
     size_t zero = 0, one = 0, mid = 0;
+    // Diagnostic channels written by the raygen (see rt_sun_cone_shadow.hlsl):
+    //   .g = guaranteed-miss probe (must be 1.0 when the miss path is delivered)
+    //   .b = N.L used for the ray bias (-1 for sky / no surface)
+    // They separate "the ray tracer is fine and the sun really is occluded" from
+    // "every traced ray is reported as a hit" and from "the normals face away".
+    double probeSum = 0.0;
+    size_t probeSeen = 0;
+    double ndlLitSum = 0.0, ndlDarkSum = 0.0;
+    size_t ndlLitN = 0, ndlDarkN = 0;
     for (UINT y = 0; y < h; ++y) {
         const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch);
         for (UINT x = 0; x < w; ++x) {
@@ -1593,6 +1871,23 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
             else if (v >= 0.999f) ++one;
             else ++mid;
             pgm[(size_t)y * w + x] = (uint8_t)std::lround(v * 255.0f);
+            if (components >= 4) {
+                const float probe = halfToFloat(row[x * components + 1]);
+                const float ndl = halfToFloat(row[x * components + 2]);
+                ++probeSeen;
+                if (probe > 0.5f) {
+                    probeSum += 1.0;
+                }
+                if (ndl >= 0.0f) {   // -1 marks "no surface"
+                    if (v >= 0.999f) {
+                        ndlLitSum += (double)ndl;
+                        ++ndlLitN;
+                    } else if (v <= 0.001f) {
+                        ndlDarkSum += (double)ndl;
+                        ++ndlDarkN;
+                    }
+                }
+            }
         }
     }
     staging->Unmap(0, nullptr);
@@ -1625,13 +1920,17 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
     const double gradMean = gradCount > 0 ? gradSum / (double)gradCount : 0.0;
 
     const double n = (double)w * (double)h;
-    char buf[640];
+    char buf[768];
     std::snprintf(buf, sizeof(buf),
         "%s %ux%u min=%.3f mean=%.3f max=%.3f | shadowed(0)=%.1f%% lit(1)=%.1f%% "
-        "penumbra=%.1f%% gradMean=%.4f edge(>0.25)=%.3f%% -> %s",
+        "penumbra=%.1f%% gradMean=%.4f edge(>0.25)=%.3f%% | missProbe=%.1f%% "
+        "ndlLit=%.3f ndlDark=%.3f -> %s",
         tag ? tag : "mask", w, h, vmin, sum / n, vmax, 100.0 * (double)zero / n,
         100.0 * (double)one / n, 100.0 * (double)mid / n, gradMean,
         100.0 * (double)edgeish / n,
+        probeSeen ? 100.0 * probeSum / (double)probeSeen : -1.0,
+        ndlLitN ? ndlLitSum / (double)ndlLitN : -1.0,
+        ndlDarkN ? ndlDarkSum / (double)ndlDarkN : -1.0,
         mid == 0 ? "HARD EDGES ONLY (no penumbra resolved)" : "penumbra present");
     summary = buf;
 

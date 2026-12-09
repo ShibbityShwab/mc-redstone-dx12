@@ -32,8 +32,8 @@ The mod is the **adapter**. The renderer is native. Game logic stays vanilla Jav
    `latest.log`. Choose the right channel or your evidence is invisible.
 5. **Never modify the user's save.** Copy it (`FrozenAB2` is the harness copy). Verify the original's
    `level.dat` hash is unchanged when you finish.
-6. **Verify with the harness, not with adjectives.** `scripts/bench-inproc.ps1` opens the world itself,
-   freezes time/weather, waits for BLAS/TLAS settle, samples a steady-state series, and writes JSON.
+6. **Verify with the harness, not with adjectives.** `scripts/bench-v2.ps1` opens the world itself,
+   freezes time/weather, waits for BLAS/TLAS settle, samples a steady-state series, and writes JSONL.
    Numbers or it didn't happen.
 7. **Measure at steady state.** Sampling inside a denoiser's warm-up produced a wrong conclusion that
    survived two rounds of reporting. The harness arms a 5-sample series for exactly this reason.
@@ -82,18 +82,28 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 #   - delete <instance>\.minecraft\dx12mod\dx12_mc.dll first so it re-extracts from the jar
 #   - paths at the top of the script are machine-specific
 
-# Benchmark (in-process, no computer-use)
-.\scripts\bench-inproc.ps1 -Tag mytag
-.\scripts\bench-inproc.ps1 -Tag mytag -Profile gbuffer1
-.\scripts\bench-inproc.ps1 -Tag final -UpdateBaseline -KeepClient
+# Benchmark (in-process, no computer-use). USE v2 — v1 is DEPRECATED.
+.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench/scenarios/sun-times.json -Tag mytag
+.\scripts\bench-v2.ps1 -Mode matrix -Determinism -Tag det
+.\scripts\bench-v2.ps1 -Mode parallel -Instances 2 -Tag ab
+
+# v1 (`bench-inproc.ps1`) is broken since the v2 entrypoint landed: it fatals with
+# "bench_scenarios is not set". Do not use it, and do not "fix" it by editing the
+# entrypoint — v2 is canonical, and its scenario matrix is ~13x faster
+# (3.3 s/scenario vs 40-55 s) with a 1e-3 determinism bound across launches.
 ```
 
 **Shipped profile** (restore this when you finish; the harness expects it):
 
 ```
 render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
-rt_denoise=1     rt_hand_denoise=1  gbuffer=0  amd_fg=0  rt_nrc=0  dx12_bench=0
+rt_denoise=0     rt_hand_denoise=1  gbuffer=0  amd_fg=0  rt_nrc=0  dx12_bench=0
 ```
+
+`rt_denoise=0` is deliberate: AMD's Ray Regeneration cannot be driven from our 1-spp binary sun mask
+(same-pose A/B leaves resolved visibility at 0.001 vs raw 0.211 — a 30.5% darker frame, and the best case
+leaves a noisy 0/1 sky). The hand denoiser stays on. Revisit only after the TLAS vertex-decode fix lands,
+because a physically meaningful visibility field may change this verdict.
 
 ---
 
@@ -137,30 +147,44 @@ Read these before touching the corresponding area — they are all real, and sev
 | Root-constant budget is 64 DWORDs | `CreateRootSignature` → `E_INVALIDARG` (0x80070057) with no message | bisect; prefer a CBV over fat root constants |
 | No D3D12 debug layer by default | spec violations are silent | enable the layer for validation runs; otherwise treat this file as the checklist |
 | Discarded `HRESULT`/`bool` from a fallible call | stale TLAS, missing chunks, silent shadow loss | log + counter + honest return |
+| **26.4 changed the terrain vertex format to packed 8-bit positions, 32 B per FACE** | `uploadSection` reads it as a per-vertex float3 stride → BLAS vertices are `reinterpret(pos, colour, brightness)` with Y ≈ ±1e8 → every shadow ray hits → terrain 100% shadowed, sky lit | decode the packed format (per-face base + baked float3 corner offsets, `(b-7)/15`) or the RT scene is meaningless. Check `vertexBufferFaceSize()` semantics on every MC bump |
+| **SBT tables must be 64-byte aligned** | `DispatchRays: MissShaderTable.StartAddress must be 64-byte aligned` (once per dispatch, 5.6k/session) | pad each table start to 64 B; 32-byte record stride is fine, the *start* is not |
+| Optimized clear values omitted | 23k `ClearRTV/ClearDSV` perf advisories under the validation layer | pass a matching `D3D12_CLEAR_VALUE` at resource creation |
 
 ---
 
 ## 7. Backlog (priority order, with acceptance)
 
-Each item lists the file group it will touch so parallel agents stay disjoint.
+Each item lists the file group it will touch so parallel agents stay disjoint. Status as of 2026-12-09 evening.
 
-1. **Ray Regeneration darkening (~35%)** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`.
-   Sky depth fix implemented; needs the verifying A/B via the harness. *Accept:* resolved visibility
-   lands in the raw/hand mask range and image brightness matches the `rt_denoise=0` reference; otherwise
-   ship `rt_denoise=0` and document why.
-2. **Item icons tiny** — `Dx12CommandEncoderBackend.java`, `Dx12RenderPassBackend.java`.
-   Viewport fix implemented; needs before/after hotbar measurement. *Accept:* icon pixel size matches
-   `16 × guiScale`; text/crosshair/PIP unchanged.
-3. **G-buffer direct-diffuse path** — `rt_gbuffer.*`, `fsr_ray_regeneration.cpp`.
-   Currently a no-op (radiance ring reads zero). *Accept:* make it real and better, or delete the path.
-4. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
-   footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). Built, not deployed.
-   *Accept:* diagnostics show the suppressed-barrier counter and `tlasFail=0` on a healthy scene.
-5. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`. *Accept:* per-frame allocation counts and the
-   dropped-callback bug measurable before/after.
-6. **Frame Generation** — `amd_fg.*`. Freezes on the first generated frame's present. *Accept:* either a
-   fix with 2.00× verified and no freeze, or a documented clean stop.
-7. **Soak / exposure / render-distance** — no code ownership; measurement only.
+1. **TLAS built from garbage vertices** — `native/src/dx12_rt_scene.cpp` (owner: rt-visibility).
+   **THE big one.** 26.4 packed the terrain vertex format; the BLAS gets `reinterpret(pos, colour,
+   brightness)` with Y ≈ ±1e8, so every shadow ray hits and terrain is 100% shadowed. Decoder written,
+   crashed twice on a NULL-deref codegen bug, being rewritten with plain locals. *Accept:* decoded bounds
+   sane per section, raw mask high-sun > 0.7 with real penumbra, before/after `rtMaskStats` + PGM +
+   screenshot. **Everything downstream of the RT mask is void until this lands** — including the
+   `rt_denoise` verdict.
+2. **Item icons tiny** — `Dx12CommandEncoderBackend.java`, `Dx12RenderPassBackend.java`. ✅ **DONE and
+   proven**: 48×48 px = 100% of `16 × guiScale`, was a 2–3 px speck (6.5%). Before/after in
+   `hud-icon-before-after.png`. Keep as a regression check.
+3. **Ray Regeneration darkening** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`. ✅ **ROOT-CAUSED, shipped
+   off.** Reversed-Z sky depth 0 → far-plane linear depth 1024 → denoiser returns 0 → frame 30.5% darker.
+   Sky sentinel + normal-facing fix + `rt_gbuffer` rebind are in the tree. `rt_denoise=0` ships.
+   *Re-open ONLY after item 1*, with one A/B leg: does resolved now land near raw/hand?
+4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). 5,658 layer disclosures per
+   session; fix alongside the decoder.
+5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
+   footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). Built and compiled; deployment
+   verification outstanding. *Accept:* suppressed-barrier counter > 0 in `dll-diag.log`, `tlasFail=0`,
+   atlas/font unchanged.
+6. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`: per-frame allocations, dropped
+   `copyTextureToBuffer` callbacks, `Dx12RtScene.java`'s `vertexCount = remaining()/32` (byte count, not
+   faces — native decode makes it inert but it is wrong). *Accept:* counters before/after.
+7. **Frame Generation** — `amd_fg.*`. Freezes on the first generated frame's present inside AMD's FI
+   swapchain. *Accept:* fix with 2.00× verified and no freeze, or a documented clean stop. Stays off.
+8. **G-buffer direct-diffuse** — `rt_gbuffer.*`. Proven no-op (radiance ring zero, 0% coverage) and it
+   moves the raw mask by ~0.0006. *Accept:* make it real and better, or delete the dead path.
+9. **Soak / exposure / render-distance** — measurement only; no code ownership.
 
 ---
 

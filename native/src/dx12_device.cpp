@@ -320,6 +320,241 @@ std::string hrText(HRESULT hr) {
     return buf;
 }
 
+// ---------------------------------------------------------------------------
+// D3D12 调试层验证消息的独立汇（与 dll-diag.log 分离）。
+//
+// 背景：原生 stderr 不会进入 Minecraft 日志；调试层消息实测可达每秒数百条，
+// 直接写 dll-diag.log 会淹没常规诊断。因此这里：
+//   1. 写到独立文件 <workspace>\dll-diag-validation.log（追加 + 逐行 fflush）；
+//   2. 按 (severity, messageID, description) 去重：每条唯一消息只写一次首行，
+//      计数按 2 的幂增量写、每 30s 写一份完整清单、按 severity 写总量；
+//   3. 默认只记录 CORRUPTION/ERROR/WARNING；INFO 需要 DX12_DEBUG_LAYER_INFO=1
+//      （INFO 数量大且基本没有可行动价值）。
+//
+// 开关：DX12_DEBUG_LAYER=1 启用调试层；DX12_DEBUG_GPU_VALIDATION=1 叠加
+// GPU-based validation。两者都只由环境变量控制，默认关闭（发布构建无验证开销）。
+// ---------------------------------------------------------------------------
+constexpr const char* kValidationLogPath =
+    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\dll-diag-validation.log";
+constexpr size_t kValMaxUnique = 512;   // 去重表上限：防止异常描述（含指针）无限增长
+constexpr size_t kValRecentMax = 16;    // 设备移除诊断保留的最近消息条数
+
+struct ValEntry {
+    int severity = 0;
+    int id = 0;
+    std::string desc;
+    UINT64 count = 0;
+    double lastCountLogMs = 0.0;
+};
+
+std::mutex gValMutex;
+std::vector<ValEntry> gValEntries;
+std::vector<std::string> gValRecent;
+UINT64 gValTotals[5] = {0, 0, 0, 0, 0};
+UINT64 gValTotalMessages = 0;
+UINT64 gValOverflowUnique = 0;
+UINT64 gValSinceTotals = 0;
+double gValLastTotalsMs = 0.0;
+double gValLastInventoryMs = 0.0;
+bool gValInfoEnabled = false;
+FILE* gValFile = nullptr;
+bool gValidationActive = false;
+bool gGpuValidationActive = false;
+// InfoQueue1 同步回调是否注册成功。失败时退回轮询 InfoQueue（见 dumpInfoQueueMessages）。
+bool gInfoQueueCallbackRegistered = false;
+
+double valNowMs() {
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point sStart = clock::now();
+    return std::chrono::duration<double, std::milli>(clock::now() - sStart).count();
+}
+
+const char* valSevName(int severity) {
+    static const char* kSev[] = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
+    return (severity >= 0 && severity <= 4) ? kSev[severity] : "?";
+}
+
+// 调试层描述是单行文本，但设备移除路径的描述可能带换行；压成单行便于 grep。
+std::string valOneLine(const char* text) {
+    std::string s = text ? text : "";
+    for (char& c : s) {
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    }
+    if (s.size() > 1400) s.resize(1400);
+    return s;
+}
+
+// 调用方必须持有 gValMutex。
+void valWriteLocked(const char* fmt, ...) {
+    if (!gValFile) return;
+    char msg[1800];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    msg[sizeof(msg) - 1] = '\0';
+    std::fprintf(gValFile, "[t=%9.1fms] %s\n", valNowMs(), msg);
+    std::fflush(gValFile);
+}
+
+// 调用方必须持有 gValMutex。
+void valWriteTotalsLocked(const char* why) {
+    valWriteLocked("[val-totals] %s total=%llu unique=%zu corruption=%llu error=%llu "
+                   "warning=%llu info=%llu overflow_unique=%llu",
+        why, (unsigned long long)gValTotalMessages, gValEntries.size(),
+        (unsigned long long)gValTotals[0], (unsigned long long)gValTotals[1],
+        (unsigned long long)gValTotals[2], (unsigned long long)gValTotals[3],
+        (unsigned long long)gValOverflowUnique);
+    gValLastTotalsMs = valNowMs();
+}
+
+// 调用方必须持有 gValMutex。完整清单（每条唯一消息一行最终计数）。
+void valWriteInventoryLocked(const char* why) {
+    valWriteLocked("[val-inventory] %s unique=%zu total=%llu", why, gValEntries.size(),
+        (unsigned long long)gValTotalMessages);
+    for (const ValEntry& e : gValEntries) {
+        valWriteLocked("[val] sev=%s id=%d count=%llu desc=%s", valSevName(e.severity),
+            e.id, (unsigned long long)e.count, e.desc.c_str());
+    }
+    valWriteTotalsLocked(why);
+    gValLastInventoryMs = valNowMs();
+}
+
+// 开始一次验证会话（设备创建成功后调用一次）。返回文件是否可写。
+bool validationBeginSession(bool gpuValidation) {
+    std::lock_guard<std::mutex> lk(gValMutex);
+    if (gValFile) {
+        std::fclose(gValFile);
+        gValFile = nullptr;
+    }
+    gValEntries.clear();
+    gValRecent.clear();
+    for (UINT64& v : gValTotals) v = 0;
+    gValTotalMessages = 0;
+    gValOverflowUnique = 0;
+    gValSinceTotals = 0;
+    gValLastTotalsMs = valNowMs();
+    gValLastInventoryMs = valNowMs();
+    gValidationActive = true;
+    gGpuValidationActive = gpuValidation;
+    gInfoQueueCallbackRegistered = false;  // 新设备需要重新注册 InfoQueue1 回调
+    const char* info = std::getenv("DX12_DEBUG_LAYER_INFO");
+    gValInfoEnabled = (info && info[0] == '1');
+    gValFile = std::fopen(kValidationLogPath, "a");
+    if (!gValFile) {
+        gValidationActive = false;
+        return false;
+    }
+    std::fprintf(gValFile, "=== dx12 validation log opened (append) pid=%lu gpu_validation=%d ===\n",
+        (unsigned long)GetCurrentProcessId(), gpuValidation ? 1 : 0);
+    std::fflush(gValFile);
+    valWriteLocked("[val-session] begin pid=%lu layer=1 gpu_validation=%d info=%d sink=%s",
+        (unsigned long)GetCurrentProcessId(), gpuValidation ? 1 : 0, gValInfoEnabled ? 1 : 0,
+        kValidationLogPath);
+    return true;
+}
+
+// 记录一条调试层消息。线程安全；去重 + 限频写盘。
+void validationRecord(int severity, int id, const char* description) {
+    if (severity < 0 || severity > 4) return;
+    std::lock_guard<std::mutex> lk(gValMutex);
+    if (!gValidationActive || !gValFile) return;
+    if (severity > 2 && !gValInfoEnabled) return;  // 默认丢弃 INFO/MESSAGE
+    ++gValTotals[severity];
+    ++gValTotalMessages;
+    ++gValSinceTotals;
+    const double now = valNowMs();
+    std::string desc = valOneLine(description);
+
+    ValEntry* found = nullptr;
+    for (ValEntry& e : gValEntries) {
+        if (e.severity == severity && e.id == id && e.desc == desc) {
+            found = &e;
+            break;
+        }
+    }
+    if (!found) {
+        if (gValEntries.size() >= kValMaxUnique) {
+            if (gValOverflowUnique++ == 0) {
+                valWriteLocked("[val] unique-message cap (%zu) reached; further unique "
+                               "messages are counted in overflow_unique, not listed",
+                    kValMaxUnique);
+            }
+        } else {
+            ValEntry e;
+            e.severity = severity;
+            e.id = id;
+            e.desc = desc;
+            e.count = 1;
+            e.lastCountLogMs = now;
+            gValEntries.push_back(e);
+            valWriteLocked("[val] first sev=%s id=%d count=1 desc=%s",
+                valSevName(severity), id, desc.c_str());
+            // 新唯一消息出现时顺手刷新一次总量，便于按时间定位。
+            valWriteTotalsLocked("new-unique");
+        }
+    } else {
+        ++found->count;
+        const UINT64 c = found->count;
+        // 2/4/8/... 的幂次 + 每 10s 最多一次：既有早期重复证据，又不会刷屏。
+        const bool powerOfTwo = (c & (c - 1)) == 0;
+        if (powerOfTwo || (now - found->lastCountLogMs) >= 10000.0) {
+            found->lastCountLogMs = now;
+            valWriteLocked("[val-count] sev=%s id=%d count=%llu desc=%s",
+                valSevName(found->severity), found->id, (unsigned long long)c,
+                found->desc.c_str());
+        }
+    }
+
+    // 设备移除诊断用最近消息（不参与去重统计）。
+    char recent[1600];
+    std::snprintf(recent, sizeof(recent), "%s#%d %s", valSevName(severity), id,
+        desc.c_str());
+    gValRecent.push_back(recent);
+    if (gValRecent.size() > kValRecentMax) gValRecent.erase(gValRecent.begin());
+
+    // 每 5s 至多一条 severity 总量；每 30s 一份完整清单（进程被强杀也不会丢计数）。
+    if ((gValSinceTotals >= 64 || (now - gValLastTotalsMs) >= 5000.0) &&
+        (now - gValLastTotalsMs) >= 5000.0) {
+        gValSinceTotals = 0;
+        valWriteTotalsLocked("periodic");
+    }
+    if ((now - gValLastInventoryMs) >= 30000.0) {
+        valWriteInventoryLocked("periodic");
+    }
+}
+
+// 最近消息的短文本（deviceStatusText 用）。
+std::string validationRecentText() {
+    std::lock_guard<std::mutex> lk(gValMutex);
+    if (gValRecent.empty()) return std::string();
+    std::string s;
+    for (const std::string& r : gValRecent) {
+        if (!s.empty()) s += " || ";
+        s += r;
+    }
+    return s;
+}
+
+// 结束验证会话：写最终清单并关闭文件（destroyDevice 调用；客户端保持 in-world
+// 时不会走到这里，周期清单已覆盖）。
+void validationEndSession() {
+    std::lock_guard<std::mutex> lk(gValMutex);
+    if (!gValidationActive) {
+        if (gValFile) { std::fclose(gValFile); gValFile = nullptr; }
+        return;
+    }
+    valWriteInventoryLocked("final");
+    valWriteLocked("[val-session] end pid=%lu total=%llu unique=%zu",
+        (unsigned long)GetCurrentProcessId(), (unsigned long long)gValTotalMessages,
+        gValEntries.size());
+    if (gValFile) {
+        std::fclose(gValFile);
+        gValFile = nullptr;
+    }
+    gValidationActive = false;
+}
+
 // 创建 adapter 查询用的 factory + LUID 适配器枚举
 std::string queryAdapterName(ID3D12Device* dev) {
     try {
@@ -359,33 +594,32 @@ std::string deviceStatusText() {
             }
         }
     }
+    // InfoQueue 每帧被清空（防止长期会话内存增长），因此这里再附上独立汇里
+    // 保留的最近消息——设备移除路径仍能看到导致移除的最后几条验证消息。
+    const std::string recent = validationRecentText();
+    if (!recent.empty()) s += " | validation-recent: " + recent;
     return s;
 }
 
-// P6 诊断：转储并清空调试层 InfoQueue 消息（每帧开始时调用）。验证错误
-// （ERROR/CORRUPTION）在 API 调用时写入 InfoQueue，但多数不导致崩溃，若
-// 不主动读就会静默累积；打印出来可定位非法调用（UPLOAD heap 非法 transition、
-// 未绑定/越界描述符、root 参数未设置、PSO 与 root signature 不匹配等）。
-void dumpInfoQueueMessages() {
+// P6 诊断：读取并清空调试层 InfoQueue。验证消息已经由 InfoQueue1 同步回调
+// 送进独立验证日志；这里每帧清空存储，避免调试层在数分钟会话里无限累积
+// 消息字符串（实测会到数十 MB）。若回调注册失败（旧系统缺少 InfoQueue1），
+// 则退回轮询：把最近 256 条读出来交给同一个去重记录器，再清空。
+void dumpInfoQueueMessages(bool forceRecord = false) {
     if (!gCtx.infoQueue) return;
-    UINT64 count = gCtx.infoQueue->GetNumStoredMessages();
+    const UINT64 count = gCtx.infoQueue->GetNumStoredMessages();
     if (count == 0) return;
-    UINT64 start = count > 16 ? count - 16 : 0;
-    for (UINT64 i = start; i < count; ++i) {
-        SIZE_T len = 0;
-        if (FAILED(gCtx.infoQueue->GetMessage((UINT)i, nullptr, &len))) continue;
-        std::vector<char> buf(len > 0 ? len : 1);
-        D3D12_MESSAGE* msg = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
-        if (SUCCEEDED(gCtx.infoQueue->GetMessage((UINT)i, msg, &len))) {
-            const char* sev = "?";
-            switch (msg->Severity) {
-                case D3D12_MESSAGE_SEVERITY_CORRUPTION: sev = "CORRUPTION"; break;
-                case D3D12_MESSAGE_SEVERITY_ERROR: sev = "ERROR"; break;
-                case D3D12_MESSAGE_SEVERITY_WARNING: sev = "WARNING"; break;
-                case D3D12_MESSAGE_SEVERITY_INFO: sev = "INFO"; break;
-                default: break;
+    if (forceRecord || !gInfoQueueCallbackRegistered) {
+        const UINT64 start = count > 256 ? count - 256 : 0;
+        for (UINT64 i = start; i < count; ++i) {
+            SIZE_T len = 0;
+            if (FAILED(gCtx.infoQueue->GetMessage((UINT)i, nullptr, &len))) continue;
+            std::vector<char> buf(len > 0 ? len : 1);
+            D3D12_MESSAGE* msg = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
+            if (SUCCEEDED(gCtx.infoQueue->GetMessage((UINT)i, msg, &len))) {
+                validationRecord((int)msg->Severity, (int)msg->ID,
+                    msg->pDescription ? msg->pDescription : "");
             }
-            dbgLog("InfoQueue[%s] %s", sev, msg->pDescription ? msg->pDescription : "");
         }
     }
     gCtx.infoQueue->ClearStoredMessages();
@@ -562,20 +796,14 @@ void setLogLevel(int level) {
 
 // P44 诊断：D3D12 调试层同步消息回调。
 // 调试层判定 CORRUPTION（severity=0）时默认 break——无调试器时表现为
-// RaiseException(0x87D) → 未处理异常 → 进程终止。此时 InfoQueue 轮询根本
-// 来不及，只有同步回调能在抛异常前抓到这条消息。仅打印 WARNING 及以上
-// （0=CORRUPTION 1=ERROR 2=WARNING），避免 INFO 级信息洪流拖慢帧率。
+// RaiseException(0x87D) → 未处理异常 → 进程终止。InfoQueue 轮询来不及，只有
+// 同步回调能在抛异常前抓到这条消息。现在统一交给 validationRecord()：去重后
+// 写独立验证文件（原生 stderr 不进入游戏日志，且逐条打印会拖慢帧率）。
 DWORD gInfoQueueCookie = 0;
 void CALLBACK dx12DebugMessageCallback(D3D12_MESSAGE_CATEGORY /*category*/,
     D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
     LPCSTR description, void* /*context*/) {
-    if ((int)severity > (int)D3D12_MESSAGE_SEVERITY_WARNING) return;
-    static const char* kSev[] = { "CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE" };
-    int si = (int)severity;
-    const char* sevName = (si >= 0 && si <= 4) ? kSev[si] : "?";
-    std::fprintf(stderr, "[dx12][D3D12 %s #%d] %s\n", sevName, (int)id,
-        description ? description : "(null)");
-    std::fflush(stderr);
+    validationRecord((int)severity, (int)id, description);
 }
 
 // ---------------------------------------------------------------------------
@@ -668,14 +896,60 @@ bool ensureDevice(std::string& errorOut) {
 
     // 诊断：D3D12 调试层默认**关闭**。调试层会对每次 API 调用做完整状态校验，
     // 实测使绘制热路径每 draw 多出约 3µs（~800ns/命令），是帧率的主要瓶颈之一。
-    // 需要排查设备移除 / 描述符越界 / 状态错误时，设 DX12_DEBUG_LAYER=1 重新启用。
+    // 需要排查设备移除 / 描述符越界 / 状态错误时设 DX12_DEBUG_LAYER=1 启用；
+    // 再设 DX12_DEBUG_GPU_VALIDATION=1 叠加 GPU-based validation（更慢，实测
+    // 开销见 docs/DX12-DEBUG-LAYER-TRIAGE.md）。
     bool debugEnabled = false;
+    bool gpuValidationEnabled = false;
     const char* dbgLayerEnv = std::getenv("DX12_DEBUG_LAYER");
-    if (dbgLayerEnv && dbgLayerEnv[0] == '1') {
+    const bool debugRequested = dbgLayerEnv && dbgLayerEnv[0] == '1';
+    const char* gpuValEnv = std::getenv("DX12_DEBUG_GPU_VALIDATION");
+    const bool gpuValidationRequested = gpuValEnv && gpuValEnv[0] == '1';
+    if (gpuValidationRequested && !debugRequested) {
+        static bool sLoggedGpuWithoutLayer = false;
+        if (!sLoggedGpuWithoutLayer) {
+            sLoggedGpuWithoutLayer = true;
+            diagLogLine("[dx12-val] DX12_DEBUG_GPU_VALIDATION=1 ignored: it requires "
+                        "DX12_DEBUG_LAYER=1 (GPU validation is a debug-layer feature)");
+        }
+    }
+    if (debugRequested) {
         ComPtr<ID3D12Debug> debug;
-        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+        const HRESULT dbgHr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+        if (SUCCEEDED(dbgHr) && debug) {
             debug->EnableDebugLayer();
             debugEnabled = true;
+            if (gpuValidationRequested) {
+                // GPU-based validation：优先 ID3D12Debug3（Win10 1809+）。GPU 验证
+                // 依赖同步命令队列验证；两者一起开。旧系统退回 ID3D12Debug1。
+                ComPtr<ID3D12Debug3> debug3;
+                ComPtr<ID3D12Debug1> debug1;
+                if (SUCCEEDED(debug.As(&debug3)) && debug3) {
+                    debug3->SetEnableSynchronizedCommandQueueValidation(TRUE);
+                    debug3->SetEnableGPUBasedValidation(TRUE);
+                    gpuValidationEnabled = true;
+                } else if (SUCCEEDED(debug.As(&debug1)) && debug1) {
+                    debug1->SetEnableGPUBasedValidation(TRUE);
+                    gpuValidationEnabled = true;
+                } else {
+                    diagLogLine("[dx12-val] DX12_DEBUG_GPU_VALIDATION=1 but "
+                                "ID3D12Debug3/ID3D12Debug1 unavailable; GPU validation "
+                                "NOT enabled");
+                }
+            }
+            diagLogLine("[dx12-val] D3D12 debug layer ENABLED (DX12_DEBUG_LAYER=1, "
+                        "gpu_validation=%d) -> messages go to %s",
+                gpuValidationEnabled ? 1 : 0, kValidationLogPath);
+        } else {
+            // d3d12SDKLayers.dll 不存在时 D3D12GetDebugInterface 失败。按要求只记
+            // 一次并继续：验证不可用绝不能让设备创建失败。
+            static bool sLoggedLayerAbsent = false;
+            if (!sLoggedLayerAbsent) {
+                sLoggedLayerAbsent = true;
+                diagLogLine("[dx12-val] DX12_DEBUG_LAYER=1 but D3D12GetDebugInterface "
+                            "failed (%s) — debug layer absent; continuing WITHOUT validation",
+                    hrText(dbgHr).c_str());
+            }
         }
     }
 
@@ -687,28 +961,48 @@ bool ensureDevice(std::string& errorOut) {
         D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
     };
     ComPtr<ID3D12Device> device;
+    HRESULT lastCreateHr = E_FAIL;
     for (auto level : levels) {
-        if (SUCCEEDED(D3D12CreateDevice(nullptr, level, IID_PPV_ARGS(&device)))) {
+        lastCreateHr = D3D12CreateDevice(nullptr, level, IID_PPV_ARGS(&device));
+        if (SUCCEEDED(lastCreateHr)) {
             gCtx.featureLevel = level;
             break;
         }
     }
     if (!device && debugEnabled) {
-        // 部分系统缺少 SDK 调试层：D3D12CreateDevice 会失败，回退到无调试层重试。
+        // 调试层已启用但设备创建失败（例如层与当前 WDDM/驱动不兼容）。回退到
+        // 无调试层重试，并明确记录——本次会话将没有验证消息。
+        diagLogLine("[dx12-val] D3D12CreateDevice failed with debug layer (%s); "
+                    "retrying WITHOUT the layer (validation disabled for this session)",
+            hrText(lastCreateHr).c_str());
         debugEnabled = false;
+        gpuValidationEnabled = false;
         for (auto level : levels) {
-            if (SUCCEEDED(D3D12CreateDevice(nullptr, level, IID_PPV_ARGS(&device)))) {
+            lastCreateHr = D3D12CreateDevice(nullptr, level, IID_PPV_ARGS(&device));
+            if (SUCCEEDED(lastCreateHr)) {
                 gCtx.featureLevel = level;
                 break;
             }
         }
     }
     if (!device) {
-        errorOut = "D3D12CreateDevice failed at all feature levels";
+        errorOut = "D3D12CreateDevice failed at all feature levels (" +
+                   hrText(lastCreateHr) + ")";
         return false;
     }
     gCtx.device = device;
     gCtx.adapterName = queryAdapterName(device.Get());
+    // 验证会话从设备创建成功开始：独立文件 + 去重计数（见文件头的设计说明）。
+    if (debugEnabled) {
+        if (!validationBeginSession(gpuValidationEnabled)) {
+            diagLogLine("[dx12-val] validation sink open FAILED (%s); layer stays on "
+                        "but validation messages will NOT be recorded", kValidationLogPath);
+        } else {
+            diagLogLine("[dx12-val] session begin: adapter=%s FL=%d gpu_validation=%d sink=%s",
+                gCtx.adapterName.c_str(), (int)gCtx.featureLevel,
+                gpuValidationEnabled ? 1 : 0, kValidationLogPath);
+        }
+    }
     // NGX（DLSS）接入层：记录设备并在已配置 App ID 时尝试初始化。
     // 未配置时只写一条日志，不改变任何渲染路径。
     ngxInitForDevice(device.Get());
@@ -774,12 +1068,19 @@ bool ensureDevice(std::string& errorOut) {
             if (SUCCEEDED(gCtx.infoQueue.As(&iq1)) && iq1) {
                 if (FAILED(iq1->RegisterMessageCallback(&dx12DebugMessageCallback,
                         D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &gInfoQueueCookie))) {
-                    dbgLog("infoQueue: RegisterMessageCallback failed");
+                    diagLogLine("[dx12-val] InfoQueue1::RegisterMessageCallback failed; "
+                                "falling back to per-frame InfoQueue polling");
                 } else {
+                    gInfoQueueCallbackRegistered = true;
                     dbgLogInfo("infoQueue: message callback registered cookie=%lu",
                         (unsigned long)gInfoQueueCookie);
                 }
             }
+            // 回调注册前（设备/队列/堆创建阶段）累积的消息补记一次，然后清空。
+            dumpInfoQueueMessages(/*forceRecord=*/true);
+        } else {
+            diagLogLine("[dx12-val] ID3D12InfoQueue unavailable despite debug layer; "
+                        "no validation messages can be recorded");
         }
     }
 
@@ -883,6 +1184,12 @@ void destroyDevice() {
     flushPendingDeletes(/*force=*/true);
     resetDxrDemo();
     rtResetAll();
+    // 验证会话收尾：写最终唯一消息清单 + 按 severity 的总量，然后关闭文件。
+    // （客户端保持 in-world 时不会走到这里；周期清单每 30s 已落盘。）
+    if (gValidationActive) {
+        validationEndSession();
+        diagLogLine("[dx12-val] session end (inventory written to %s)", kValidationLogPath);
+    }
     gCtx = DeviceContext{};
     dbgLog("destroyDevice: done");
 }
@@ -1105,9 +1412,28 @@ Dx12Object* createTexture(int usage, int format, int width, int height,
     obj->usage = usage;
     obj->size = (long long)desc.Width * desc.Height * (isVolume ? desc.DepthOrArraySize : 1);
     obj->dxgiFormat = dxgi;
+    // 调试层 WARNING 820/821：对"创建时未提供优化 clear 值"的 RT/DS 资源做
+    // ClearRenderTargetView/ClearDepthStencilView 会走较慢路径。提供一个与
+    // 资源格式一致的 D3D12_CLEAR_VALUE 即可消除；该字段只是性能提示，不改变
+    // 资源内容或状态（实际 clear 值仍由每次 Clear*View 调用决定）。
+    D3D12_CLEAR_VALUE optimizedClear{};
+    const D3D12_CLEAR_VALUE* pOptimizedClear = nullptr;
+    if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+        optimizedClear.Format = dxgi;
+        optimizedClear.Color[0] = 0.0f;
+        optimizedClear.Color[1] = 0.0f;
+        optimizedClear.Color[2] = 0.0f;
+        optimizedClear.Color[3] = 0.0f;
+        pOptimizedClear = &optimizedClear;
+    } else if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+        optimizedClear.Format = dxgi;
+        optimizedClear.DepthStencil.Depth = 0.0f;  // reverse-Z：远平面
+        optimizedClear.DepthStencil.Stencil = 0;
+        pOptimizedClear = &optimizedClear;
+    }
     HRESULT hr = gCtx.device->CreateCommittedResource(
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-        nullptr, IID_PPV_ARGS(&obj->resource));
+        pOptimizedClear, IID_PPV_ARGS(&obj->resource));
     if (FAILED(hr)) {
         err = "CreateCommittedResource(texture): " + hrText(hr);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
@@ -1957,8 +2283,9 @@ bool beginCommandList(CommandContext* ctx, std::string& err) {
 
 bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::string& err) {
     if (!ctx) { err = "beginCommandListWithWait: null ctx"; return false; }
-    // P6 诊断：转储上一帧累积的验证错误（Close 成功后不打印不代表无错）。
-    if (gLogLevel >= 3) dumpInfoQueueMessages();
+    // P6 诊断：每帧清空调试层 InfoQueue。消息已由同步回调去重写入独立验证
+    // 文件（回调注册失败时这里退回轮询），清空只为限制调试层自身的消息缓存。
+    dumpInfoQueueMessages();
     DBG_LOG_DEBUG("beginCommandListWithWait: fenceValue=%llu waitValue=%llu",
         (unsigned long long)ctx->fenceValue, (unsigned long long)waitForValue);
     // P33 async：若 waitForValue > 0，先等 GPU 完成对应提交后再 Reset allocator。

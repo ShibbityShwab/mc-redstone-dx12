@@ -1,0 +1,17 @@
+{
+  "_comment": "harness-v2 evidence matrix: 6-point sun sweep at one fixed pose + a gbuffer/denoise A/B + an in-session determinism repeat (duplicate id 'sun-325'). See docs/HARNESS-V2.md.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1, "gbuffer": 0 },
+  "scenarios": [
+    { "id": "sun-280", "sun": 280.0 },
+    { "id": "sun-300", "sun": 300.0 },
+    { "id": "sun-325", "sun": 325.401 },
+    { "id": "sun-325", "sun": 325.401 },
+    { "id": "sun-350", "sun": 350.0 },
+    { "id": "sun-015", "sun": 15.0 },
+    { "id": "sun-040", "sun": 40.0 },
+    { "id": "gbuffer-on", "sun": 325.401, "warmup": 160, "profile": { "gbuffer": 1 } },
+    { "id": "denoise-on", "sun": 325.401, "profile": { "rt_denoise": 1 } },
+    { "id": "sun-325-after-ab", "sun": 325.401 }
+  ]
+}

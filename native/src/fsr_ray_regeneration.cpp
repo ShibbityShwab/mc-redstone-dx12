@@ -2927,6 +2927,86 @@ bool rtDenoiseProbeStats(std::string& summary) {
                 dark > 0 ? darkDep / (double)dark : 0.0,
                 n > 0 ? 100.0 * (double)rawSky / (double)n : 0.0);
             out += line;
+
+            // Cross-tab: what the denoiser returned for the exact texels the
+            // "no surface" sentinel is supposed to pass through.
+            if (rawv) {
+                long long nZeroDepth = 0, nZeroDepthLit = 0, nRawSky = 0, nRawSkyLit = 0;
+                double zOut = 0.0, zSig = 0.0, rsOut = 0.0, rsSig = 0.0;
+                double bothOut = 0.0;
+                long long both = 0;
+                for (size_t k = 0; k < n; ++k) {
+                    const float s = sig[k * 4 + 0];
+                    const float o = outv[k * 4 + 0];
+                    const float d = dep[k * 4 + 0];
+                    const float rd = (*rawv)[k * 4 + 0];
+                    const bool litPx = hitDist ? (s > 32500.0f) : (s > 0.5f);
+                    const bool zDepth = (d <= 1e-4f);
+                    const bool rawSkyPx = (rd <= 1e-6f);
+                    if (zDepth) {
+                        ++nZeroDepth;
+                        zOut += o;
+                        zSig += s;
+                        if (litPx) ++nZeroDepthLit;
+                    }
+                    if (rawSkyPx) {
+                        ++nRawSky;
+                        rsOut += o;
+                        rsSig += s;
+                        if (litPx) ++nRawSkyLit;
+                    }
+                    if (zDepth && rawSkyPx) {
+                        ++both;
+                        bothOut += o;
+                    }
+                }
+                std::snprintf(line, sizeof(line),
+                    " | LINZ0 n=%.1f%% out=%.4f sig=%.0f lit=%.1f%% | RAWSKY n=%.1f%% "
+                    "out=%.4f sig=%.0f lit=%.1f%% | BOTH n=%.1f%% out=%.4f",
+                    n > 0 ? 100.0 * (double)nZeroDepth / (double)n : 0.0,
+                    nZeroDepth > 0 ? zOut / (double)nZeroDepth : 0.0,
+                    nZeroDepth > 0 ? zSig / (double)nZeroDepth : 0.0,
+                    nZeroDepth > 0 ? 100.0 * (double)nZeroDepthLit / (double)nZeroDepth : 0.0,
+                    n > 0 ? 100.0 * (double)nRawSky / (double)n : 0.0,
+                    nRawSky > 0 ? rsOut / (double)nRawSky : 0.0,
+                    nRawSky > 0 ? rsSig / (double)nRawSky : 0.0,
+                    nRawSky > 0 ? 100.0 * (double)nRawSkyLit / (double)nRawSky : 0.0,
+                    n > 0 ? 100.0 * (double)both / (double)n : 0.0,
+                    both > 0 ? bothOut / (double)both : 0.0);
+                out += line;
+            }
+
+            // PGM dumps: signal/, output/, depth, rawDepth so the masks can be
+            // compared as images offline (8-bit, fixed scales).
+            {
+                auto dumpPgm = [&](const char* name, const std::vector<float>& src,
+                                   double scale) {
+                    char path[512];
+                    std::snprintf(path, sizeof(path),
+                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\"
+                        "rt-probe-%s.pgm", name);
+                    FILE* f = std::fopen(path, "wb");
+                    if (!f) return;
+                    std::fprintf(f, "P5\n%u %u\n255\n", w, h);
+                    std::vector<unsigned char> row(w);
+                    for (UINT y = 0; y < h; ++y) {
+                        for (UINT x = 0; x < w; ++x) {
+                            double v = src[((size_t)y * w + x) * 4 + 0] * scale;
+                            v = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                            row[x] = (unsigned char)(v * 255.0 + 0.5);
+                        }
+                        std::fwrite(row.data(), 1, w, f);
+                    }
+                    std::fclose(f);
+                };
+                if (sigIdx != SIZE_MAX) {
+                    dumpPgm("signal", dec[sigIdx], hitDist ? 1.0 / 65504.0 : 1.0);
+                }
+                if (outIdx != SIZE_MAX) dumpPgm("output", dec[outIdx], 1.0);
+                if (depIdx != SIZE_MAX) dumpPgm("lindepth", dec[depIdx], 1.0 / 1024.0);
+                if (rawIdx != SIZE_MAX) dumpPgm("rawd", dec[rawIdx], 1.0 / 0.04);
+                out += " | wrote rt-probe-{signal,output,lindepth,rawd}.pgm";
+            }
         }
     }
     std::snprintf(line, sizeof(line),

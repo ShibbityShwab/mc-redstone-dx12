@@ -1,0 +1,500 @@
+# bench-v2.ps1 - harness-v2 for DX12-26.4: scenario matrix + parallel instances.
+#
+# Replaces the one-launch-one-scenario pattern of bench-inproc.ps1 for sweeps:
+# with -Mode matrix one client launch runs N scenarios in-process (config
+# overrides, pose, sun, TLAS settle, 5-point steady-state series, fps, capture,
+# one JSONL row each). -Mode parallel runs up to 3 instances with their own game
+# directory / save copy / config file for build-variant image comparison only:
+# it refuses to report fps or timing because GPU contention makes them
+# meaningless.
+#
+#   .\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
+#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
+#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
+#   .\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\gbuffer-ab.json
+#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -DryRun
+#
+# Rules baked in (see docs/HARNESS-V2.md):
+#   * matrix mode may compare fps and images; parallel mode may compare images
+#     only and says so out loud.
+#   * every row carries the effective config read back from the file after the
+#     setters ran, plus the DLL/jar hashes and the adapter name.
+#   * the VRAM guard reads the adapter's live DXGI budget before launching and
+#     refuses to over-subscribe instead of collecting DEVICE_REMOVED.
+param(
+    [ValidateSet('matrix', 'parallel')]
+    [string]$Mode = 'matrix',
+    [string]$Scenarios = '',
+    [int]$Instances = 2,
+    [ValidateSet('shipped', 'rawmask', 'denoise1', 'noshadow', 'gbuffer1')]
+    [string]$Profile = 'shipped',
+    [string]$Tag = '',
+    [switch]$KeepClient,
+    [switch]$UpdateBaseline,
+    [switch]$Determinism,
+    [switch]$NoBuild,
+    [switch]$DryRun,
+    [switch]$NoReport,
+    [int]$TimeoutSec = 900,
+    [int]$PerInstanceVramMb = 1800,
+    [string]$Baseline = ''
+)
+$ErrorActionPreference = 'Stop'
+$ws       = 'C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace'
+$proj     = Join-Path $ws 'dx12port-loom-26.4'
+$benchDir = Join-Path $ws 'bench'
+$instRoot = Join-Path $env:APPDATA 'PrismLauncher\instances'
+$primaryId = 'DX12-26.4'
+$repo     = Join-Path $ws 'mc-redstone-dx12'
+New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+
+function Log([string]$s) { Write-Host $s }
+function Die([string]$s) { Write-Host ("REFUSED: " + $s); exit 2 }
+
+if (-not $Tag) {
+    $Tag = if ($Mode -eq 'parallel') { 'par' } else { 'matrix' }
+}
+if ($Mode -eq 'matrix' -and $PSBoundParameters.ContainsKey('Instances') -and $Instances -gt 1) {
+    Log "note: -Instances is ignored in matrix mode (fps is only valid serially)"
+}
+if ($Mode -eq 'matrix') { $Instances = 1 }
+if ($Mode -eq 'parallel') {
+    if ($Instances -lt 2) { Die "-Mode parallel needs -Instances >= 2 (got $Instances)" }
+    if ($Instances -gt 3) {
+        Log "note: -Instances $Instances capped at 3 (capture serialisation + VRAM)"
+        $Instances = 3
+    }
+}
+if (-not $Scenarios) {
+    $Scenarios = Join-Path $benchDir 'scenarios\sun-sweep.json'
+}
+if (-not (Test-Path $Scenarios)) { Die "scenario file not found: $Scenarios" }
+$Scenarios = (Resolve-Path $Scenarios).Path
+
+# ---------------------------------------------------------------------------
+# Shipped profile. rt_denoise=0 is the shipped default (measured: the AMD
+# denoiser cannot be driven from a 1-spp binary sun mask without darkening the
+# frame ~30%; the hand denoiser is the working stage). rt_sun_cone_live is 1 in
+# the shipped config, but the harness turns the live poller OFF for the run:
+# the scenario runner owns sun/G-buffer pushes and a 1 s poller racing it would
+# re-arm the mask series inside a measured window. It is restored afterwards.
+# ---------------------------------------------------------------------------
+$profileKeys = [ordered]@{
+    'render_scale'       = '67'
+    'hud_native'         = '1'
+    'rt_shadows'         = '1'
+    'rt_samples'         = '4'
+    'rt_sun_angle'       = '0.267'
+    'rt_denoise'         = '0'
+    'rt_hand_denoise'    = '1'
+    'amd_fg'             = '0'
+    'rt_nrc'             = '0'
+    'rt_shadow_strength' = '55'
+    'gbuffer'            = '0'
+    'rt_sun_cone_live'   = '1'
+}
+switch ($Profile) {
+    'rawmask'  { $profileKeys['rt_denoise'] = '0' }
+    'denoise1' { $profileKeys['rt_denoise'] = '1' }
+    'noshadow' { $profileKeys['rt_shadows'] = '0' }
+    'gbuffer1' { $profileKeys['gbuffer'] = '1' }
+}
+$runProfile = [ordered]@{}
+foreach ($k in $profileKeys.Keys) { $runProfile[$k] = $profileKeys[$k] }
+# Harness session overrides (not the shipped profile).
+$runProfile['rt_sun_cone_live'] = '0'
+if ($Mode -eq 'parallel') {
+    $runProfile['render_scale'] = '50'
+}
+
+function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep = '=') {
+    if (-not (Test-Path $path)) { return }
+    $lines = [IO.File]::ReadAllLines($path)
+    $found = $false
+    $re = '^(\s*' + [regex]::Escape($key) + '\s*)([=:])(.*)$'
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $m = [regex]::Match($lines[$i], $re)
+        if ($m.Success) {
+            # Keep the file's own separator: options.txt uses ':', properties '='.
+            $lines[$i] = $m.Groups[1].Value + $m.Groups[2].Value + $value
+            $found = $true
+        }
+    }
+    if (-not $found) { $lines = @($lines) + @("$key$sep$value") }
+    [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$instance,
+    [int]$parallel, [string]$scenarioPath, [string]$outDir) {
+    # Forward slashes: Java Properties treats '\' as an escape, so Windows paths
+    # written with backslashes would be mangled the first time the mod saves.
+    $outFwd = $outDir.Replace('\', '/')
+    $scFwd = $scenarioPath.Replace('\', '/')
+    foreach ($k in $profileMap.Keys) { Set-KeyFile $cfg $k $profileMap[$k] }
+    Set-KeyFile $cfg 'dx12_bench' '0'
+    Set-KeyFile $cfg 'bench_matrix' '1'
+    Set-KeyFile $cfg 'bench_parallel' "$parallel"
+    Set-KeyFile $cfg 'bench_instance' "$instance"
+    Set-KeyFile $cfg 'bench_tag' $tagValue
+    Set-KeyFile $cfg 'bench_world' 'FrozenAB2'
+    Set-KeyFile $cfg 'bench_scenarios' $scFwd
+    Set-KeyFile $cfg 'bench_out' $outFwd
+    Set-KeyFile $cfg 'bench_capture' '1'
+    Set-KeyFile $cfg 'bench_warmup' '120'
+    Set-KeyFile $cfg 'bench_frames' '75'
+    Set-KeyFile $cfg 'bench_samples' '5'
+    Set-KeyFile $cfg 'bench_sample_stride' '14'
+    Set-KeyFile $cfg 'bench_adapter' $script:adapterName
+}
+
+function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
+    [bool]$audioOff) {
+    $opt = Join-Path $mcDir 'options.txt'
+    if (-not (Test-Path $opt)) { return }
+    Set-KeyFile $opt 'overrideWidth' "$width" ':'
+    Set-KeyFile $opt 'overrideHeight' "$height" ':'
+    Set-KeyFile $opt 'guiScale' "$guiScale" ':'
+    Set-KeyFile $opt 'pauseOnLostFocus' 'false' ':'
+    Set-KeyFile $opt 'maxFps' '120' ':'
+    if ($audioOff) {
+        foreach ($k in @('soundCategory_master', 'soundCategory_music', 'soundCategory_record',
+                'soundCategory_weather', 'soundCategory_block', 'soundCategory_hostile',
+                'soundCategory_neutral', 'soundCategory_player', 'soundCategory_ambient',
+                'soundCategory_voice', 'soundCategory_ui')) {
+            Set-KeyFile $opt $k '0.0' ':'
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# VRAM guard: read the adapter's live budget through DXGI before launching.
+# IDXGIAdapter3::QueryVideoMemoryInfo(LOCAL) gives Budget (what the OS will let
+# this process use) and CurrentUsage; DedicatedVideoMemory is the raw size.
+# ---------------------------------------------------------------------------
+function Get-GpuMemory {
+    if (-not ('DxgiVram' -as [type])) {
+        $cs = @'
+using System;
+using System.Runtime.InteropServices;
+public static class DxgiVram {
+    [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint Low; public int High; }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct DXGI_ADAPTER_DESC1 {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string Description;
+        public uint VendorId; public uint DeviceId; public uint SubSysId; public uint Revision;
+        public UIntPtr DedicatedVideoMemory; public UIntPtr DedicatedSystemMemory; public UIntPtr SharedSystemMemory;
+        public LUID AdapterLuid; public uint Flags;
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct DXGI_QUERY_VIDEO_MEMORY_INFO {
+        public ulong Budget; public ulong CurrentUsage; public ulong AvailableForReservation; public ulong CurrentReservation;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnEnumAdapters1(IntPtr self, uint i, out IntPtr a);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetDesc1(IntPtr self, out DXGI_ADAPTER_DESC1 d);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnQuery(IntPtr self, uint node, uint group, out DXGI_QUERY_VIDEO_MEMORY_INFO i);
+    [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid iid, out IntPtr f);
+    static Delegate Slot(IntPtr p, int i, Type t) {
+        IntPtr v = Marshal.ReadIntPtr(p);
+        return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(v, i * IntPtr.Size), t);
+    }
+    public static string Query() {
+        Guid iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+        IntPtr fac;
+        if (CreateDXGIFactory1(ref iid, out fac) != 0) return "ERR:factory";
+        IntPtr ad;
+        var enumA = (FnEnumAdapters1)Slot(fac, 12, typeof(FnEnumAdapters1));
+        if (enumA(fac, 0, out ad) != 0) return "ERR:enum";
+        DXGI_ADAPTER_DESC1 d;
+        var getDesc1 = (FnGetDesc1)Slot(ad, 10, typeof(FnGetDesc1));
+        if (getDesc1(ad, out d) != 0) return "ERR:desc1";
+        ulong budget = 0, usage = 0;
+        Guid iid3 = new Guid("645967A4-1392-4310-A798-8053CE3E93FD");
+        IntPtr ad3;
+        if (Marshal.QueryInterface(ad, ref iid3, out ad3) == 0) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO mi;
+            var q = (FnQuery)Slot(ad3, 14, typeof(FnQuery));
+            if (q(ad3, 0, 0, out mi) == 0) { budget = mi.Budget; usage = mi.CurrentUsage; }
+        }
+        return string.Format("{0}|{1}|{2}|{3}", (d.Description ?? "?").Trim(),
+            (ulong)d.DedicatedVideoMemory, budget, usage);
+    }
+}
+'@
+        Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop
+    }
+    $raw = [DxgiVram]::Query()
+    if ($raw -like 'ERR:*') { return $null }
+    $p = $raw -split '\|'
+    return [pscustomobject]@{
+        Name    = $p[0]
+        Dedicated = [double]$p[1]
+        Budget  = [double]$p[2]
+        Usage   = [double]$p[3]
+    }
+}
+
+function Get-RegistryVram {
+    # Fallback when DXGI cannot be queried: the adapter's own qwMemorySize.
+    try {
+        $base = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        $best = 0.0
+        foreach ($k in Get-ChildItem $base -ErrorAction Stop) {
+            $v = (Get-ItemProperty $k.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue)
+            if ($v -and $v.'HardwareInformation.qwMemorySize' -gt $best) { $best = [double]$v.'HardwareInformation.qwMemorySize' }
+        }
+        if ($best -gt 0) { return $best }
+    } catch { }
+    return 0.0
+}
+
+$gpu = Get-GpuMemory
+$script:adapterName = 'unknown'
+$budgetBytes = 0.0; $usageBytes = 0.0; $dedicatedBytes = 0.0
+if ($gpu) {
+    $script:adapterName = $gpu.Name
+    $budgetBytes = $gpu.Budget
+    $usageBytes = $gpu.Usage
+    $dedicatedBytes = $gpu.Dedicated
+    if ($budgetBytes -le 0) { $budgetBytes = $gpu.Dedicated }
+} else {
+    $dedicatedBytes = Get-RegistryVram
+    $budgetBytes = $dedicatedBytes * 0.9
+    $usageBytes = 0.0
+}
+if ($budgetBytes -le 0) {
+    Log "WARN: could not read the adapter budget (DXGI + registry both failed); skipping the VRAM guard"
+    $budgetBytes = 6GB   # conservative floor, guard still runs
+}
+
+$needBytes = [double]$Instances * [double]$PerInstanceVramMb * 1MB
+$availBytes = [Math]::Max(0.0, $budgetBytes - $usageBytes)
+$maxFit = if ($PerInstanceVramMb -gt 0) { [Math]::Floor(($availBytes * 0.90) / ($PerInstanceVramMb * 1MB)) } else { 0 }
+Log ("adapter   : {0}" -f $script:adapterName)
+Log ("vram      : dedicated={0:N2} GiB  live budget={1:N2} GiB  in use={2:N2} GiB  available={3:N2} GiB" -f `
+        ($dedicatedBytes / 1GB), ($budgetBytes / 1GB), ($usageBytes / 1GB), ($availBytes / 1GB))
+Log ("vram plan : {0} instance(s) x {1} MB = {2:N2} GiB ; {3:N0} instance(s) would fit at 90% of available" -f `
+        $Instances, $PerInstanceVramMb, ($needBytes / 1GB), $maxFit)
+if ($needBytes -gt ($availBytes * 0.90)) {
+    Die ("{0} instance(s) x {1} MB ({2:N2} GiB) does not fit in {3:N2} GiB of available adapter budget. " -f `
+            $Instances, $PerInstanceVramMb, ($needBytes / 1GB), ($availBytes / 1GB) +
+        "Reduce -Instances to $([Math]::Max(1,[int]$maxFit)) or lower -PerInstanceVramMb only if you have measured the real per-instance peak. " +
+        "Starting anyway is how a run earns DEVICE_REMOVED and gets blamed on the renderer.")
+}
+if ($Mode -eq 'parallel' -and $Instances -gt 1) {
+    Log "parallel : capture is serialised by a lock file; instance timing is NOT comparable (GPU contention)"
+}
+
+# ---------------------------------------------------------------------------
+# Instance directory for each slot. Slot 1 is the Prism instance the deploy
+# script owns; slots 2-3 are full copies with their own game directory, their
+# own copy of the FrozenAB2 save and their own gl4dx12.properties.
+# ---------------------------------------------------------------------------
+function Get-Slot([int]$n) {
+    $id = if ($n -eq 1) { $primaryId } else { "$primaryId-p$n" }
+    return [pscustomobject]@{ N = $n; Id = $id; Dir = (Join-Path $instRoot $id); Mc = (Join-Path (Join-Path $instRoot $id) '.minecraft') }
+}
+
+function New-InstanceCopy($slot) {
+    $src = Join-Path $instRoot $primaryId
+    if (-not (Test-Path $slot.Dir)) {
+        Log ("creating instance copy {0}" -f $slot.Id)
+        $null = robocopy $src $slot.Dir /E /NFL /NDL /NJH /NJS /XD logs crash-reports screenshots saves
+        if ($LASTEXITCODE -ge 8) { Die "robocopy failed for $($slot.Id) (exit $LASTEXITCODE)" }
+        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'name' $slot.Id
+        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'JoinWorldOnLaunch' ''
+    } else {
+        # Refresh the payload but never touch the copy's config/save.
+        $null = robocopy (Join-Path $src '.minecraft\mods') (Join-Path $slot.Mc 'mods') /MIR /NFL /NDL /NJH /NJS
+        $null = robocopy (Join-Path $src '.minecraft\dx12mod') (Join-Path $slot.Mc 'dx12mod') /MIR /NFL /NDL /NJH /NJS
+        $null = robocopy (Join-Path $src 'instance.cfg') (Join-Path $slot.Dir 'instance.cfg') /NFL /NDL /NJH /NJS
+        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'name' $slot.Id
+        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'JoinWorldOnLaunch' ''
+    }
+    # Own copy of the test save. The user's "New World" is never read.
+    $srcSave = Join-Path (Join-Path $instRoot $primaryId) '.minecraft\saves\FrozenAB2'
+    $dstSave = Join-Path $slot.Mc 'saves\FrozenAB2'
+    if (-not (Test-Path $dstSave)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $dstSave -Parent) | Out-Null
+        Log ("copying test save -> {0}" -f $dstSave)
+        Copy-Item $srcSave $dstSave -Recurse -Force
+    } else {
+        # session.lock must not be shared: it is per-copy by construction, but a
+        # stale lock from a killed client would block the next open.
+        $lock = Join-Path $dstSave 'session.lock'
+        if (Test-Path $lock) { Remove-Item $lock -Force -ErrorAction SilentlyContinue }
+    }
+    $lock1 = Join-Path $srcSave 'session.lock'
+    if (Test-Path $lock1) { Remove-Item $lock1 -Force -ErrorAction SilentlyContinue }
+    return $slot
+}
+
+function Stop-InstanceClient([string]$id) {
+    # Only processes launched for THIS instance: another agent's client (or the
+    # primary while a parallel run owns it) must not be collateral.
+    Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -like "*$id*" } |
+        ForEach-Object {
+            Log ("stopping {0} (pid {1})" -f $id, $_.ProcessId)
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+}
+
+function Wait-Done([string]$path, [int]$timeoutSec) {
+    $deadline = (Get-Date).AddSeconds($timeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $path) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Clear-Artifacts([string]$t) {
+    foreach ($pat in @("matrix-$t.jsonl", "matrix-$t.done", '*.capture.lock', '.capture.lock')) {
+        Get-ChildItem (Join-Path $benchDir $pat) -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-DeployRun([bool]$build) {
+    $deployArgs = @('-SkipBuild')
+    if ($build) { $deployArgs = @() }
+    $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+        (Join-Path $ws 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+    $text = $dep -join "`n"
+    if ($text -notmatch 'STATE: DX12 RUNNING') {
+        Log $text
+        Die "client did not reach DX12 RUNNING (deploy/launch failed)"
+    }
+    return $text
+}
+
+# ---------------------------------------------------------------------------
+# Launch plan
+# ---------------------------------------------------------------------------
+$slots = @()
+for ($i = 1; $i -le $Instances; $i++) { $slots += (Get-Slot $i) }
+
+Log ("=== bench-v2 mode={0} profile={1} tag={2} scenarios={3} {4} ===" -f `
+        $Mode, $Profile, $Tag, (Split-Path $Scenarios -Leaf), (Get-Date -Format s))
+Log ("profile   : " + (($runProfile.Keys | ForEach-Object { "$_=$($runProfile[$_])" }) -join ' '))
+if ($Mode -eq 'parallel') {
+    Log "mode note : parallel rows are valid for IMAGE/MASK comparison only. fps is not measured and"
+    Log "            must not be compared between instances: they share one GPU, so any timing delta"
+    Log "            is contention, not the build."
+}
+
+if ($DryRun) {
+    foreach ($s in $slots) {
+        Log ("slot {0}: id={1} dir={2} cfg={3}" -f $s.N, $s.Id, $s.Dir,
+            (Join-Path $s.Mc 'config\gl4dx12.properties'))
+    }
+    Log "dry run: no build, no launch"
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Configure, launch, wait
+# ---------------------------------------------------------------------------
+foreach ($s in $slots) {
+    if ($s.N -gt 1) { New-InstanceCopy $s | Out-Null }
+}
+
+$runTagFor = {
+    param($slot)
+    if ($Mode -eq 'parallel') { return ("{0}-i{1}" -f $Tag, $slot.N) }
+    return $Tag
+}
+
+if (-not $NoBuild) {
+    # Build through the deploy script's own path so a compile error fails here,
+    # before the client is disturbed.
+    Log "building (gradlew build via deploy-dx12-26.4.ps1) ..."
+}
+
+foreach ($s in $slots) {
+    $cfg = Join-Path $s.Mc 'config\gl4dx12.properties'
+    $rt = & $runTagFor $s
+    Clear-Artifacts $rt
+    Write-Profile $cfg $runProfile $rt $s.N $([int]($Mode -eq 'parallel')) $Scenarios $benchDir
+    if ($Mode -eq 'parallel') {
+        Set-Options $s.Mc 640 360 2 $true
+    } else {
+        Set-Options $s.Mc 1280 720 0 $false
+    }
+    Log ("configured {0}: tag={1} cfg={2}" -f $s.Id, $rt, $cfg)
+}
+
+# Deploy + launch slot 1 (the deploy script packages the jar and launches).
+$null = Invoke-DeployRun (-not $NoBuild)
+
+# Parallel slots 2..N: payload came from the deploy; launch them directly.
+for ($i = 1; $i -lt $slots.Count; $i++) {
+    $s = $slots[$i]
+    $null = robocopy (Join-Path $slots[0].Mc 'mods') (Join-Path $s.Mc 'mods') /MIR /NFL /NDL /NJH /NJS
+    $null = robocopy (Join-Path $slots[0].Mc 'dx12mod') (Join-Path $s.Mc 'dx12mod') /MIR /NFL /NDL /NJH /NJS
+    Log ("launching {0} ..." -f $s.Id)
+    Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\PrismLauncher\prismlauncher.exe') `
+        -ArgumentList '--launch', $s.Id | Out-Null
+}
+
+# Wait for every instance's done file.
+$allOk = $true
+$results = @()
+foreach ($s in $slots) {
+    $rt = & $runTagFor $s
+    $done = Join-Path $benchDir ("matrix-{0}.done" -f $rt)
+    $jsonl = Join-Path $benchDir ("matrix-{0}.jsonl" -f $rt)
+    $ok = Wait-Done $done $TimeoutSec
+    if (-not $ok) {
+        Log ("TIMEOUT waiting for {0}" -f $done)
+        $allOk = $false
+        continue
+    }
+    $d = Get-Content $done -Raw | ConvertFrom-Json
+    Log ("{0}: rows={1}/{2} ok={3} jsonl={4}" -f $s.Id, $d.rows, $d.scenarios, $d.ok, $jsonl)
+    if ($d.error) { Log ("  error: " + $d.error); $allOk = $false }
+    if (-not $d.ok) { $allOk = $false }
+    $results += [pscustomobject]@{ Slot = $s; Tag = $rt; Done = $d; Jsonl = $jsonl }
+}
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+$reportPy = Join-Path $ws 'bench-matrix-report.py'
+$py = 'C:\Users\ShibbityShwab\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+if (-not (Test-Path $py)) { $py = 'python' }
+
+if (-not $NoReport -and (Test-Path $reportPy) -and $results.Count -gt 0) {
+    foreach ($r in $results) {
+        if (-not (Test-Path $r.Jsonl)) { continue }
+        $pyArgs = @($reportPy, '--current', $r.Jsonl)
+        if ($Baseline) { $pyArgs += @('--baseline', $Baseline) }
+        elseif (Test-Path (Join-Path $benchDir ("baseline-{0}.jsonl" -f $Mode))) {
+            $pyArgs += @('--baseline', (Join-Path $benchDir ("baseline-{0}.jsonl" -f $Mode)))
+        }
+        Log ("--- report {0} ---" -f (Split-Path $r.Jsonl -Leaf))
+        & $py @pyArgs
+    }
+    if ($UpdateBaseline -and $Mode -eq 'matrix' -and $results.Count -eq 1) {
+        Copy-Item $results[0].Jsonl (Join-Path $benchDir 'baseline-matrix.jsonl') -Force
+        Log ("baseline updated: " + (Join-Path $benchDir 'baseline-matrix.jsonl'))
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Leave the fixture clean
+# ---------------------------------------------------------------------------
+function Restore-Shipped([string]$cfg) {
+    foreach ($k in $profileKeys.Keys) { Set-KeyFile $cfg $k $profileKeys[$k] }
+    Set-KeyFile $cfg 'dx12_bench' '0'
+    Set-KeyFile $cfg 'bench_matrix' '0'
+}
+foreach ($s in $slots) { Restore-Shipped (Join-Path $s.Mc 'config\gl4dx12.properties') }
+
+if (-not $KeepClient) {
+    foreach ($s in $slots) { Stop-InstanceClient $s.Id }
+    Log "clients stopped (use -KeepClient to leave one in-world)"
+} else {
+    Log "client(s) left running; shipped profile restored (rt_sun_cone_live applies next launch)"
+}
+
+if (-not $allOk) { Log "BENCH-V2 RESULT: CHECK -> at least one instance did not finish cleanly"; exit 1 }
+Log "BENCH-V2 RESULT: PASS (artifacts written under $benchDir)"

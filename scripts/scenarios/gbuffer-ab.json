@@ -1,0 +1,12 @@
+{
+  "_comment": "harness-v2 gbuffer A/B at one pose and one sun, shipped denoise settings. Each path appears twice so within-session determinism is visible per id.",
+  "pose": [45.56, 65.56, -396.01, 12.0],
+  "sun": 325.401,
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "legacy-a", "profile": { "gbuffer": 0 } },
+    { "id": "legacy-b", "profile": { "gbuffer": 0 } },
+    { "id": "gbuffer-a", "warmup": 160, "profile": { "gbuffer": 1 } },
+    { "id": "gbuffer-b", "warmup": 160, "profile": { "gbuffer": 1 } }
+  ]
+}

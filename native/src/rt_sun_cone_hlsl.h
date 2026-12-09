@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/rt_sun_cone_shadow.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-hlsl.ps1
 //
-// source sha256 = dec90064f7f324e6bf149c80d014178ba23193daa64e7a46b24b01f2292dcdf1
+// source sha256 = e852184a761115615f67987e31708ec7f581d679a8ca74974e73c4adf4448b66
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the RT pipeline).
-constexpr const char* kRtSunConeHlslSha256 = "dec90064f7f324e6bf149c80d014178ba23193daa64e7a46b24b01f2292dcdf1";
+constexpr const char* kRtSunConeHlslSha256 = "e852184a761115615f67987e31708ec7f581d679a8ca74974e73c4adf4448b66";
 
 // Compiled at runtime by DXC into a lib_6_3 DXIL library.
 static const char kRtSunConeHlsl[] = R"RTSC(
@@ -84,6 +84,18 @@ struct ShadowPayload
 {
     float visible;
 };
+
+// Channel layout of the mask UAV.  Only .r is consumed (fsr_ray_regeneration and
+// rt_hand_denoise both read `.r`), so the other three channels carry diagnostics
+// that rtMaskStats() aggregates into dll-diag.log.  They answer "why is this pixel
+// shadowed?" without another dispatch:
+//   .r  visibility in [0,1]  - the mask itself
+//   .g  guaranteed-miss probe result (1 = the miss path is alive)
+//   .b  N.L used for the bias (-1 = sky pixel, no surface)
+//   .a  1.0 (left as before; nothing may depend on it being otherwise)
+#define RT_SHADOW_MASK_RGBA(v, probe, ndl) float4((v), (probe), (ndl), 1.0)
+// Sky / no-surface pixels: lit, probe trivially 1, N.L marked "absent".
+#define RT_SHADOW_MASK_SKY() float4(1.0, 1.0, -1.0, 1.0)
 
 // Same reconstruction as the embedded shader: x/y are pixel centres, the y
 // axis is flipped into D3D NDC, depth is used verbatim as NDC z (the game
@@ -177,7 +189,7 @@ void RayGen()
     // Reversed-Z sky, exactly the embedded shader's test.
     if (!(depth > 1e-6))
     {
-        OutColor[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutColor[pix] = RT_SHADOW_MASK_SKY();
         return;
     }
 
@@ -194,7 +206,7 @@ void RayGen()
     float depthD = LoadDepth(pxD, maxPx);
     if (!(depthR > 1e-6 && depthL > 1e-6 && depthU > 1e-6 && depthD > 1e-6))
     {
-        OutColor[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutColor[pix] = RT_SHADOW_MASK_SKY();
         return;
     }
 
@@ -211,7 +223,7 @@ void RayGen()
     float nLen = length(N);
     if (nLen < 1e-12)
     {
-        OutColor[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutColor[pix] = RT_SHADOW_MASK_SKY();
         return;
     }
     N /= nLen;
@@ -224,7 +236,7 @@ void RayGen()
     float sLen = length(S);
     if (sLen < 1e-6)
     {
-        OutColor[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutColor[pix] = RT_SHADOW_MASK_SKY();
         return;
     }
     S /= sLen;
@@ -232,7 +244,7 @@ void RayGen()
     // Sun below the horizon: no direct light to occlude (embedded behaviour).
     if (S.y <= 0.0)
     {
-        OutColor[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutColor[pix] = RT_SHADOW_MASK_SKY();
         return;
     }
 
@@ -300,7 +312,28 @@ void RayGen()
     }
 
     float visibility = visibleSum / (float)samples;
-    OutColor[pix] = float4(visibility, visibility, visibility, 1.0);
+
+    // ---- diagnostics -------------------------------------------------------
+    // A ray that cannot hit anything: 400 blocks above the surface, pointing
+    // straight up, 1 block long.  With a sane TLAS this always misses, so the
+    // miss shader must report 1.0.  A 0 here means the "reached the sun" path is
+    // not being delivered (bad SBT / miss shader / acceleration structure), which
+    // would make EVERY traced ray look occluded - the exact failure mode this
+    // mask was showing.  rtMaskStats() reports the mean of this channel.
+    ShadowPayload probe;
+    probe.visible = 0.0;
+    RayDesc probeRay;
+    probeRay.Origin = P + float3(0.0, 400.0, 0.0);
+    probeRay.Direction = float3(0.0, 1.0, 0.0);
+    probeRay.TMin = 0.0;
+    probeRay.TMax = 1.0;
+    TraceRay(Scene,
+        RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+        RAY_FLAG_SKIP_CLOSEST_HIT_SHADER |
+        RAY_FLAG_FORCE_OPAQUE,
+        0xFF, 0, 0, 0, probeRay, probe);
+
+    OutColor[pix] = RT_SHADOW_MASK_RGBA(visibility, probe.visible, nDotL);
 }
 
 // Exported for the hit group. With RAY_FLAG_SKIP_CLOSEST_HIT_SHADER this never

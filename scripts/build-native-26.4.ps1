@@ -13,7 +13,7 @@ $vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Aux
 if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
 if ($Clean) { & $cmake --build $build --target clean }
 
-$cmd = 'call "{0}" >nul 2>&1 && "{1}" -C "{2}"' -f $vcvars, $cmake, $build
+$cmd = 'call "{0}" >nul 2>&1 && "{1}" -C "{2}"' -f $vcvars, $ninja, $build
 $out = & cmd.exe /c $cmd 2>&1
 $rc = $LASTEXITCODE
 $out | ForEach-Object { if ($_ -match 'error|FAILED') { "  $_" } }

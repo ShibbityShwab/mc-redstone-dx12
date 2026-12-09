@@ -1,0 +1,17 @@
+{
+  "_comment": "harness-v2 evidence matrix. Sky state is set by exact world time, not by angle, because sunAngle is not linear in ticks (measured 0.0096 deg/tick near noon vs ~0.016 in the afternoon). The achieved sun angle is recorded per row. Includes an in-session determinism repeat (duplicate id 't-09000') and a gbuffer/denoise A/B at the same time and pose, on the un-saturated 09:00 sky (raw mask ~0.30, not ~0.96 at noon).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1, "gbuffer": 0 },
+  "scenarios": [
+    { "id": "t-02000", "time": 2000 },
+    { "id": "t-04000", "time": 4000 },
+    { "id": "t-06000", "time": 6000 },
+    { "id": "t-09000", "time": 9000 },
+    { "id": "t-09000", "time": 9000 },
+    { "id": "t-12000", "time": 12000 },
+    { "id": "t-15000", "time": 15000 },
+    { "id": "gbuffer-on", "time": 9000, "warmup": 160, "profile": { "gbuffer": 1 } },
+    { "id": "denoise-on", "time": 9000, "profile": { "rt_denoise": 1 } },
+    { "id": "t-09000-after-ab", "time": 9000 }
+  ]
+}

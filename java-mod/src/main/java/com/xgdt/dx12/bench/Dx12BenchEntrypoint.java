@@ -1,127 +1,1446 @@
 package com.xgdt.dx12.bench;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.Dx12Native;
+import com.xgdt.dx12.dx12.Dx12RtShadowDriver;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.state.GameRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.permissions.PermissionSet;
 
 /**
- * Unattended test entrypoint: loads the benchmark world from inside the game.
+ * Unattended test entrypoint: harness-v2 scenario matrix + parallel instances.
  *
- * <p>Why this exists: driving the client from outside (Prism quickplay, menu
- * clicks, chat commands) was unreliable - Prism's {@code JoinWorldOnLaunch}
- * works only intermittently and the menu automation races the UI. This
- * entrypoint opens the world through {@code WorldOpenFlows.openWorld(levelId)}
- * on the render thread, so a benchmark pass needs no launcher feature, no mouse
- * and no keyboard input at all.
+ * <p>Why this exists: a single in-process pass used to cost ~40-55 s, of which
+ * ~85 % was JVM start, world load and chunk settle. Relaunching per scenario is
+ * therefore the dominant cost of an A/B sweep. With {@code bench_matrix=1} this
+ * class opens the world once and then runs <b>N scenarios sequentially in the
+ * same session</b>: apply config overrides, move the camera to a fixed pose,
+ * set the sun (world time), wait for the TLAS to settle, sample the same
+ * 5-point steady-state mask series the single-pass harness uses, measure fps,
+ * capture a PNG, and append one JSONL row per scenario.
  *
- * <p>Activation: {@code dx12_bench=1} in {@code gl4dx12.properties}. The world
- * folder is {@code bench_world} (default {@code FrozenAB2}); the rest of the
- * scenario (time/weather/gamemode, steady-state mask series, fps measurement,
- * screenshot, JSON) is handled by {@code Dx12RtShadowDriver.benchTick} once the
- * world is up. With the flag off this class only reads one file and registers an
- * empty tick callback.
+ * <p>What this class does <b>not</b> own: the renderer. Every value it reports
+ * comes from the same native readbacks the single-pass harness used
+ * ({@code dx12RtMaskStats}, {@code dx12RtDenoiseRadianceStats},
+ * {@code dx12RtStats}); the only driver cooperation is three texture handles
+ * and one G-buffer apply that mirrors the existing live poller, added as an
+ * inert façade. Rendering is unchanged: with {@code bench_matrix} absent or 0
+ * this class behaves exactly like the old entrypoint (and with
+ * {@code dx12_bench=1} it only opens the world, as before).
+ *
+ * <p>Determinism contract: the world is frozen (advance_time/advance_weather
+ * off, weather clear), the camera is re-locked to the scenario pose on every
+ * tick, the TLAS must stop growing before sampling starts, and the mask series
+ * starts only after a warm-up. Two rows for the same scenario id in one run,
+ * or the same scenario id across two launches, must agree on the mask
+ * statistics; the report script enforces that and fails loudly if they do not.
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12BenchEntrypoint implements ClientModInitializer {
-    private static final String TAG = "[rt-shadow]";
+    private static final String TAG = "[bench-v2]";
+    private static final String SCHEMA = "harness-v2/1";
+    private static final String DEFAULT_OUT =
+        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\bench";
+
+    /** Phases of the per-scenario state machine (tick driven, 20 Hz). */
+    private static final int P_IDLE = 0;
+    private static final int P_PREAMBLE = 1;
+    private static final int P_CALIBRATE = 2;
+    private static final int P_SETTLE = 3;
+    private static final int P_WARMUP = 4;
+    private static final int P_SAMPLE = 5;
+    private static final int P_FPS = 6;
+    private static final int P_CAPTURE = 7;
+    private static final int P_NEXT = 8;
+    private static final int P_DONE = 9;
 
     private int ticks;
-    private boolean tried;
+
+    // ---- gate / mode ---------------------------------------------------
+    private boolean gateRead;
     private boolean enabled;
+    private boolean matrix;
+    private boolean legacy;
+    private boolean parallel;
+    private boolean done;
+    private String tag = "matrix";
     private String world = "FrozenAB2";
+    private String scenariosPath;
+    private String adapterName = "unknown";
+    private Path outDir = Path.of(DEFAULT_OUT);
+    private int instance = 1;
+    private int benchFrames = 90;
+    private int warmupFrames = 100;
+    private int sampleStride = 16;
+    private int sampleCount = 5;
+    private boolean captureEnabled = true;
+    private int maxPhaseSeconds = 45;
+
+    // ---- plan ----------------------------------------------------------
+    private List<Scenario> plan = new ArrayList<>();
+    private int index = -1;
+    private int phase = P_IDLE;
+    private long phaseStartNanos;
+    private int rowCount;
+    private String runTag = "";
+
+    // ---- per-scenario state --------------------------------------------
+    private long scenarioStartNanos;
+    private int scenarioStartFrame;
+    private int settleStartFrame;
+    private int warmupStartFrame;
+    private int nextSampleFrame;
+    private int nextCheckFrame;
+    private int samplesTaken;
+    private int lastBuilt = -1;
+    private int stableCount;
+    private int fpsStartFrame = -1;
+    private int fpsFrame0 = -1;
+    private long fpsStartNanos;
+    private double fps;
+    private boolean fpsValid;
+    private int captureStartFrame = -1;
+    private boolean captureStarted;
+    private volatile boolean captureDone;
+    private volatile boolean captureOk;
+    private boolean captureLockHeld;
+    private String captureFile = "";
+    private double sunRequested = Double.NaN;
+    private Integer timeRequested;
+    private double sunMeasured = Double.NaN;
+    private String camPose = "n/a";
+    private String poseRequested = "n/a";
+    private int builtAtFinish;
+    private final StringBuilder rawSeries = new StringBuilder();
+    private final StringBuilder handSeries = new StringBuilder();
+    private final StringBuilder denSeries = new StringBuilder();
+    private String radiance = "";
+    private String rt = "";
+    private final List<String> warnings = new ArrayList<>();
+
+    // ---- session state -------------------------------------------------
+    private int frames;
+    private int sessionStartFrame;
+    private int calibStep;
+    private int calibFrame;
+    private double calibA0;
+    private double calibA1;
+    private double sunSlope;
+    private boolean sunCalibrated;
+    private float lastConeDeg = Float.NaN;
+    private int lastConeSpp = -1;
+    private double fpsSeconds;
+    private boolean sessionStarted;
+    private LinkedHashMap<String, String> configSnapshot = new LinkedHashMap<>();
+    private String dllSha = "missing";
+    private String jarName = "missing";
+    private String jarSha = "missing";
+    private boolean overridesActive;
+
+    // ---- pose lock -----------------------------------------------------
+    private boolean poseActive;
+    private double poseX;
+    private double poseY;
+    private double poseZ;
+    private float poseYaw;
+    private float posePitch;
+    private double origX;
+    private double origY;
+    private double origZ;
+    private float origYaw;
+    private float origPitch;
+    private boolean origNoGravity;
+    private boolean origSaved;
+
     private int retries;
+    private boolean worldRequested;
 
     @Override
     public void onInitializeClient() {
+        // Per-frame counter only: no native calls, no state changes. Cheap.
+        // Wrapped so a Fabric API reorganisation can never stop the client from
+        // starting for everyone else; without the counter the matrix runner
+        // fails its phase timeouts and reports that instead of guessing.
+        try {
+            LevelRenderEvents.END_MAIN.register(ctx -> {
+                if (this.enabled) {
+                    this.frames++;
+                }
+            });
+        } catch (Throwable t) {
+            log("per-frame hook unavailable (" + t + "); bench_matrix would time out");
+        }
         ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
     }
 
+    // ------------------------------------------------------------------
+    // Gate + world open
+    // ------------------------------------------------------------------
+
     private void onEndTick(Minecraft client) {
-        if (this.tried) {
+        if (this.done) {
             return;
         }
         this.ticks++;
-        if (!this.enabled) {
-            if (this.ticks < 20) {
+        int tick = this.ticks;
+        if (!this.gateRead) {
+            if (tick < 20) {
                 return;
             }
-            // Read the flag once the config object exists (a few ticks in).
-            if (!readFlag()) {
-                this.tried = true;
+            this.gateRead = true;
+            readGate();
+            if (!this.enabled) {
+                this.done = true;
+                return;
+            }
+        }
+        if (client.level == null) {
+            openWorldTick(client);
+            return;
+        }
+        if (!this.sessionStarted) {
+            beginSession(client);
+            return;
+        }
+        if (!this.matrix) {
+            // Legacy single-pass mode: the driver owns everything from here.
+            this.done = true;
+            return;
+        }
+        try {
+            tickStateMachine(client);
+        } catch (Throwable t) {
+            fail("state machine threw: " + t);
+        }
+    }
+
+    private void readGate() {
+        try {
+            Path path = configPath();
+            if (path == null || !Files.isRegularFile(path)) {
+                this.enabled = false;
+                return;
+            }
+            String text = Files.readString(path);
+            this.matrix = readInt(text, "bench_matrix", 0) == 1;
+            this.legacy = readInt(text, "dx12_bench", 0) == 1;
+            if (!this.matrix && !this.legacy) {
+                this.enabled = false;
                 return;
             }
             this.enabled = true;
-            System.err.println(TAG + " BENCH world-open enabled (dx12_bench=1, world='"
-                + this.world + "')");
-            System.err.flush();
+            String w = readString(text, "bench_world", null);
+            if (w != null && !w.isEmpty()) {
+                this.world = w;
+            }
+            if (!this.matrix) {
+                log("BENCH world-open enabled (dx12_bench=1, world='" + this.world + "')");
+                return;
+            }
+            this.tag = sanitize(readString(text, "bench_tag", "matrix"));
+            this.scenariosPath = readString(text, "bench_scenarios", null);
+            String out = readString(text, "bench_out", null);
+            if (out != null && !out.isEmpty()) {
+                this.outDir = Path.of(out);
+            }
+            this.parallel = readInt(text, "bench_parallel", 0) == 1;
+            this.instance = clamp(readInt(text, "bench_instance", 1), 1, 9);
+            this.benchFrames = clamp(readInt(text, "bench_frames", 90), 30, 900);
+            this.warmupFrames = clamp(readInt(text, "bench_warmup", 100), 20, 900);
+            this.sampleStride = clamp(readInt(text, "bench_sample_stride", 16), 4, 240);
+            this.sampleCount = clamp(readInt(text, "bench_samples", 5), 1, 8);
+            this.captureEnabled = readInt(text, "bench_capture", 1) == 1;
+            this.maxPhaseSeconds = clamp(readInt(text, "bench_phase_timeout_sec", 45), 5, 300);
+            String ad = readString(text, "bench_adapter", null);
+            if (ad != null && !ad.isEmpty()) {
+                this.adapterName = ad;
+            }
+            if (this.legacy) {
+                log("WARN both bench_matrix=1 and dx12_bench=1; matrix wins, driver pass suppressed");
+            }
+            log("matrix gate: tag=" + this.tag + " scenarios=" + this.scenariosPath
+                + " instance=" + this.instance + " parallel=" + this.parallel
+                + " out=" + this.outDir);
+        } catch (Throwable t) {
+            this.enabled = false;
+            log("gate read failed (ignored): " + t);
         }
-        if (client.level != null) {
-            this.tried = true;
+    }
+
+    private void openWorldTick(Minecraft client) {
+        if (!this.matrix && !this.legacy) {
             return;
         }
-        // No public screen accessor in 26.4, so gate on time instead: the client
-        // tick loop starts before resource loading finishes. Start early (tick
-        // 100) and retry every 100 ticks; a too-early attempt throws and is
-        // absorbed by the retry, so the world opens as soon as it is possible.
         if (this.ticks < 100) {
             return;
         }
         if (this.retries > 0 && (this.ticks % 100) != 0) {
             return;
         }
-        if (this.retries > 8) {
-            this.tried = true;
-            System.err.println(TAG + " BENCH openWorld gave up after retries");
-            System.err.flush();
+        if (this.retries > 12) {
+            fail("openWorld gave up after retries");
             return;
         }
         this.retries++;
         try {
-            System.err.println(TAG + " BENCH openWorld('" + this.world + "') attempt "
-                + this.retries + " at tick " + this.ticks);
-            System.err.flush();
+            log("BENCH openWorld('" + this.world + "') attempt " + this.retries
+                + " at tick " + this.ticks);
             client.createWorldOpenFlows().openWorld(this.world, () -> {
-                System.err.println(TAG + " BENCH openWorld FAILED for '" + this.world + "'");
-                System.err.flush();
+                log("BENCH openWorld FAILED for '" + this.world + "'");
             });
-            this.tried = true;
         } catch (Throwable t) {
-            this.tried = false;
-            System.err.println(TAG + " BENCH openWorld threw (will retry): " + t);
-            System.err.flush();
+            log("BENCH openWorld threw (will retry): " + t);
         }
     }
 
-    private boolean readFlag() {
+    // ------------------------------------------------------------------
+    // Session start
+    // ------------------------------------------------------------------
+
+    private void beginSession(Minecraft client) {
+        this.sessionStarted = true;
+        this.sessionStartFrame = this.frames;
         try {
-            Path path = Dx12Config.getInstance().configPathForDiagnostics();
-            if (path == null || !Files.isRegularFile(path)) {
+            if (!loadPlan()) {
+                return;
+            }
+            snapshotConfig();
+            hashBuild(client);
+            captureOriginalPose(client);
+            applyBaselineCommands(client);
+            if (this.matrix) {
+                // A fresh run must not append to a previous run's file.
+                Files.deleteIfExists(jsonlPath());
+                Files.deleteIfExists(donePath());
+            }
+            this.runTag = this.tag;
+            this.phase = P_PREAMBLE;
+            this.phaseStartNanos = System.nanoTime();
+            log("session start: world='" + this.world + "' scenarios=" + this.plan.size()
+                + " profileKeys=" + this.configSnapshot.size() + " dll=" + this.dllSha.substring(0, 12)
+                + " jar=" + this.jarName);
+        } catch (Throwable t) {
+            fail("session start failed: " + t);
+        }
+    }
+
+    private boolean loadPlan() {
+        try {
+            if (this.scenariosPath == null || this.scenariosPath.isEmpty()) {
+                fail("bench_scenarios is not set");
                 return false;
             }
-            String text = Files.readString(path);
-            if (readInt(text, "dx12_bench", 0) != 1) {
+            Path p = Path.of(this.scenariosPath);
+            if (!Files.isRegularFile(p)) {
+                fail("scenario file not found: " + p);
                 return false;
             }
-            String w = readString(text, "bench_world");
-            if (w != null && !w.isEmpty()) {
-                this.world = w;
+            JsonObject root = JsonParser.parseString(Files.readString(p)).getAsJsonObject();
+            LinkedHashMap<String, String> baseProfile = new LinkedHashMap<>();
+            if (root.has("profile")) {
+                baseProfile.putAll(profileOf(root.getAsJsonObject("profile")));
             }
+            double[] basePose = root.has("pose") ? poseOf(root.getAsJsonArray("pose")) : null;
+            JsonArray arr = root.getAsJsonArray("scenarios");
+            if (arr == null || arr.isEmpty()) {
+                fail("scenario file has no scenarios[]");
+                return false;
+            }
+            List<Scenario> list = new ArrayList<>();
+            for (JsonElement el : arr) {
+                JsonObject o = el.getAsJsonObject();
+                Scenario s = new Scenario();
+                s.id = o.has("id") ? o.get("id").getAsString() : ("s" + list.size());
+                s.safeId = sanitize(s.id);
+                s.pose = o.has("pose") ? poseOf(o.getAsJsonArray("pose")) : basePose;
+                if (o.has("sun")) {
+                    s.sun = o.get("sun").getAsDouble();
+                }
+                if (o.has("time")) {
+                    s.time = o.get("time").getAsInt();
+                }
+                if (o.has("samples")) {
+                    s.samples = o.get("samples").getAsInt();
+                }
+                if (o.has("capture")) {
+                    s.capture = o.get("capture").getAsBoolean();
+                }
+                if (o.has("warmup")) {
+                    s.warmup = o.get("warmup").getAsInt();
+                }
+                s.profile.putAll(baseProfile);
+                if (o.has("profile")) {
+                    s.profile.putAll(profileOf(o.getAsJsonObject("profile")));
+                }
+                list.add(s);
+            }
+            this.plan = list;
+            log("loaded " + list.size() + " scenarios from " + p);
             return true;
         } catch (Throwable t) {
+            fail("scenario file parse failed: " + t);
             return false;
         }
     }
 
+    private static Map<String, String> profileOf(JsonObject o) {
+        LinkedHashMap<String, String> m = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonElement> e : o.entrySet()) {
+            m.put(e.getKey(), e.getValue().getAsString());
+        }
+        return m;
+    }
+
+    private static double[] poseOf(JsonArray a) {
+        double[] pose = new double[Math.min(5, a.size())];
+        for (int i = 0; i < pose.length; i++) {
+            pose[i] = a.get(i).getAsDouble();
+        }
+        return pose;
+    }
+
+    private void applyBaselineCommands(Minecraft client) {
+        // Same frozen scenario the single-pass harness applies, but once per
+        // session instead of once per launch. 26.4 gamerule names.
+        cmd(client, "gamerule minecraft:advance_time false");
+        cmd(client, "gamerule minecraft:advance_weather false");
+        cmd(client, "gamerule minecraft:spawn_mobs false");
+        cmd(client, "weather clear");
+        cmd(client, "gamemode creative");
+        cmd(client, "time set 6000");
+        cmd(client, "save-all");
+        log("baseline commands applied (frozen time/weather, creative)");
+    }
+
+    private void captureOriginalPose(Minecraft client) {
+        if (client.player == null) {
+            return;
+        }
+        this.origX = client.player.getX();
+        this.origY = client.player.getY();
+        this.origZ = client.player.getZ();
+        this.origYaw = client.player.getYRot();
+        this.origPitch = client.player.getXRot();
+        this.origNoGravity = client.player.isNoGravity();
+        this.origSaved = true;
+        log(String.format(Locale.ROOT, "original pose %.2f,%.2f,%.2f yaw=%.1f pitch=%.1f",
+            this.origX, this.origY, this.origZ, this.origYaw, this.origPitch));
+    }
+
+    // ------------------------------------------------------------------
+    // State machine
+    // ------------------------------------------------------------------
+
+    private void tickStateMachine(Minecraft client) {
+        switch (this.phase) {
+            case P_PREAMBLE -> tickPreamble(client);
+            case P_CALIBRATE -> tickCalibrate(client);
+            case P_SETTLE -> tickSettle(client);
+            case P_WARMUP -> tickWarmup(client);
+            case P_SAMPLE -> tickSample(client);
+            case P_FPS -> tickFps(client);
+            case P_CAPTURE -> tickCapture(client);
+            case P_NEXT -> startScenario(client, this.index + 1);
+            case P_DONE -> finishAll(client);
+            default -> {
+                // nothing
+            }
+        }
+    }
+
+    private void tickPreamble(Minecraft client) {
+        int since = this.frames - this.sessionStartFrame;
+        if (since >= 60 && this.frames >= this.nextCheckFrame) {
+            this.nextCheckFrame = this.frames + 10;
+            int built = parseBuilt();
+            if (built > 0 && built == this.lastBuilt) {
+                this.stableCount++;
+            } else {
+                this.stableCount = 0;
+                this.lastBuilt = built;
+            }
+        }
+        // 380 frames: the driver's own session-start mask series samples at
+        // frames 120/180/240/300/360 and does a blocking readback each time.
+        // Starting scenario 1 inside that window would put five deviceWaitIdle
+        // stalls inside its fps measurement, so the preamble waits it out.
+        boolean settled = this.stableCount >= 3 && since >= 380;
+        if (!settled) {
+            if (since > 1800) {
+                warn("preamble settle timeout; starting anyway");
+            } else {
+                return;
+            }
+        }
+        if (!this.sunCalibrated) {
+            this.phase = P_CALIBRATE;
+            this.phaseStartNanos = System.nanoTime();
+            this.calibStep = 0;
+            this.calibFrame = this.frames;
+            cmd(client, "time set 6000");
+            return;
+        }
+        startScenario(client, 0);
+    }
+
+    private void tickCalibrate(Minecraft client) {
+        int since = this.frames - this.calibFrame;
+        if (since < 8) {
+            return;
+        }
+        if (this.calibStep == 0) {
+            this.calibA0 = readSunDeg();
+            cmd(client, "time set 6100");
+            this.calibStep = 1;
+            this.calibFrame = this.frames;
+            return;
+        }
+        this.calibA1 = readSunDeg();
+        double d = wrapDelta(this.calibA1 - this.calibA0) / 100.0;
+        this.sunSlope = Math.abs(d) < 1e-5 ? 0.0 : d;
+        this.sunCalibrated = true;
+        if (this.sunSlope == 0.0) {
+            warn("sun calibration failed (sunAngle did not move with /time set);"
+                + " scenarios with a sun angle will not control the sun");
+        } else {
+            log(String.format(Locale.ROOT,
+                "sun calibrated: a(6000)=%.4fdeg a(6100)=%.4fdeg slope=%+.6f deg/tick",
+                this.calibA0, this.calibA1, this.sunSlope));
+        }
+        startScenario(client, 0);
+    }
+
+    private void startScenario(Minecraft client, int i) {
+        if (i >= this.plan.size()) {
+            this.phase = P_DONE;
+            return;
+        }
+        this.index = i;
+        Scenario s = this.plan.get(i);
+        this.phaseStartNanos = System.nanoTime();
+        this.scenarioStartNanos = System.nanoTime();
+        this.scenarioStartFrame = this.frames;
+        this.settleStartFrame = this.frames;
+        this.nextCheckFrame = this.frames;
+        this.lastBuilt = -1;
+        this.stableCount = 0;
+        this.samplesTaken = 0;
+        this.nextSampleFrame = Integer.MAX_VALUE;
+        this.fpsStartFrame = -1;
+        this.fpsFrame0 = -1;
+        this.fpsStartNanos = 0L;
+        this.fps = 0.0;
+        this.fpsValid = false;
+        this.captureStartFrame = -1;
+        this.captureStarted = false;
+        this.captureDone = false;
+        this.captureOk = false;
+        this.captureFile = "";
+        this.captureLockHeld = false;
+        this.rawSeries.setLength(0);
+        this.handSeries.setLength(0);
+        this.denSeries.setLength(0);
+        this.radiance = "";
+        this.rt = "";
+        this.sunMeasured = Double.NaN;
+        this.timeRequested = null;
+        this.camPose = "n/a";
+        this.builtAtFinish = 0;
+        this.warnings.clear();
+        this.overridesActive = false;
+
+        log("scenario[" + i + "] '" + s.id + "' apply");
+        applyOverrides(client, s);
+        applyPose(client, s);
+        applySun(client, s);
+        this.phase = P_SETTLE;
+    }
+
+    private void applyOverrides(Minecraft client, Scenario s) {
+        Dx12Config cfg = Dx12Config.getInstance();
+        boolean gbufferTouched = false;
+        for (Map.Entry<String, String> e : s.profile.entrySet()) {
+            String key = e.getKey();
+            String val = e.getValue();
+            try {
+                switch (key) {
+                    case "render_scale" -> cfg.setRenderScale(Integer.parseInt(val));
+                    case "hud_native" -> cfg.setHudNative(Integer.parseInt(val));
+                    case "rt_shadows" -> cfg.setRtShadows(Integer.parseInt(val));
+                    case "rt_samples" -> cfg.setRtSamples(Integer.parseInt(val));
+                    case "rt_sun_angle" -> cfg.setRtSunAngle(Float.parseFloat(val));
+                    case "rt_denoise" -> cfg.setRtDenoise(Integer.parseInt(val));
+                    case "rt_hand_denoise" -> cfg.setRtHandDenoise(Integer.parseInt(val));
+                    case "rt_shadow_strength" -> cfg.setRtShadowStrength(Integer.parseInt(val));
+                    case "gbuffer" -> {
+                        int g = Integer.parseInt(val) == 1 ? 1 : 0;
+                        if (cfg.getGbuffer() != g) {
+                            gbufferTouched = true;
+                        }
+                        cfg.setGbuffer(g);
+                    }
+                    case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
+                    case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
+                    default -> {
+                        this.warnings.add("unknown profile key '" + key + "' ignored");
+                        log("WARN unknown profile key '" + key + "'");
+                    }
+                }
+                this.overridesActive = true;
+            } catch (Throwable t) {
+                this.warnings.add("profile key '" + key + "=" + val + "' failed: " + t);
+            }
+        }
+        // Sun cone (penumbra half-angle) is a compile-time-ish native push; do it
+        // once per scenario after all overrides so rt_samples is final. Only when
+        // it actually moved: the native side rebuilds the RTPSO on every push and
+        // that one-frame hitch would land inside a steady-state window.
+        try {
+            float deg = cfg.getRtSunAngle();
+            int spp = cfg.getRtSamples();
+            if (deg != this.lastConeDeg || spp != this.lastConeSpp) {
+                Dx12Native.dx12RtSetSunCone(deg, spp);
+                this.lastConeDeg = deg;
+                this.lastConeSpp = spp;
+            }
+        } catch (Throwable t) {
+            this.warnings.add("dx12RtSetSunCone failed: " + t);
+        }
+        // The G-buffer toggle recreates the ffx denoiser context. Calling
+        // setGbuffer() alone would leave the denoiser bound to the old signal
+        // class, which is exactly the silent wrong measurement the live poller
+        // exists to avoid. Reuse the driver's own apply path.
+        if (gbufferTouched) {
+            try {
+                Dx12RtShadowDriver.getInstance().benchApplyGbuffer(cfg.getGbuffer());
+            } catch (Throwable t) {
+                this.warnings.add("benchApplyGbuffer failed: " + t);
+            }
+        }
+    }
+
+    private void applyPose(Minecraft client, Scenario s) {
+        if (s.pose == null || s.pose.length < 3) {
+            this.poseRequested = this.poseActive ? "inherited" : "unchanged";
+            return;
+        }
+        this.poseX = s.pose[0];
+        this.poseY = s.pose[1];
+        this.poseZ = s.pose[2];
+        this.poseYaw = s.pose.length > 3 ? (float) s.pose[3] : 0.0f;
+        this.posePitch = s.pose.length > 4 ? (float) s.pose[4] : 0.0f;
+        this.poseActive = true;
+        this.poseRequested = String.format(Locale.ROOT, "%.2f,%.2f,%.2f", this.poseX,
+            this.poseY, this.poseZ);
+        if (client.player != null) {
+            String name = client.player.getName().getString();
+            cmd(client, String.format(Locale.ROOT, "tp %s %.3f %.3f %.3f %.1f %.1f",
+                name, this.poseX, this.poseY, this.poseZ, this.poseYaw, this.posePitch));
+            client.player.setNoGravity(true);
+            lockPose(client);
+        }
+    }
+
+    private void applySun(Minecraft client, Scenario s) {
+        if (s.time != null) {
+            // Exact world time: the only way to hit a precise sky state, because
+            // sunAngle is not linear in ticks (measured: 0.0096 deg/tick near
+            // noon, ~0.016 deg/tick in the afternoon), so an angle->time inverse
+            // from a short calibration is not accurate.
+            this.timeRequested = s.time;
+            cmd(client, "time set " + Math.floorMod(s.time, 24000));
+            if (s.sun != null) {
+                this.warnings.add("both time and sun requested; time wins");
+            }
+            this.sunRequested = Double.NaN;
+            return;
+        }
+        this.timeRequested = null;
+        if (s.sun == null) {
+            this.sunRequested = Double.NaN;
+            return;
+        }
+        this.sunRequested = s.sun;
+        if (!this.sunCalibrated || this.sunSlope == 0.0) {
+            this.warnings.add("sun requested but calibration is unavailable");
+            return;
+        }
+        double ticksOff = wrapDelta(s.sun - this.calibA0) / this.sunSlope;
+        int t = (int) Math.round(6000.0 + ticksOff);
+        int wrapped = Math.floorMod(t, 24000);
+        cmd(client, "time set " + wrapped);
+        this.warnings.add("sun-by-angle is approximate (non-linear mapping);"
+            + " prefer \"time\" for exact sky states");
+    }
+
+    private void lockPose(Minecraft client) {
+        if (!this.poseActive || client.player == null) {
+            return;
+        }
+        client.player.setPos(this.poseX, this.poseY, this.poseZ);
+        client.player.setDeltaMovement(0.0, 0.0, 0.0);
+        client.player.setYRot(this.poseYaw);
+        client.player.setXRot(this.posePitch);
+        client.player.setNoGravity(true);
+    }
+
+    private void tickSettle(Minecraft client) {
+        lockPose(client);
+        int since = this.frames - this.scenarioStartFrame;
+        if (since >= 40 && this.frames >= this.nextCheckFrame) {
+            this.nextCheckFrame = this.frames + 10;
+            int built = parseBuilt();
+            if (built > 0 && built == this.lastBuilt) {
+                this.stableCount++;
+            } else {
+                this.stableCount = 0;
+                this.lastBuilt = built;
+            }
+            if (this.stableCount >= 3) {
+                this.warmupStartFrame = this.frames;
+                this.builtAtFinish = built;
+                this.phase = P_WARMUP;
+                log("scenario[" + this.index + "] settled built=" + built
+                    + " after " + since + " frames");
+                return;
+            }
+        }
+        if (since > 600) {
+            this.warmupStartFrame = this.frames;
+            this.warnings.add("settle timeout (TLAS never stopped growing)");
+            this.phase = P_WARMUP;
+        } else if (phaseTimedOut()) {
+            fail("settle phase timed out");
+        }
+    }
+
+    private int warmupFor(Scenario s) {
+        return s != null && s.warmup > 0 ? s.warmup : this.warmupFrames;
+    }
+
+    private int samplesFor(Scenario s) {
+        return s != null && s.samples > 0 ? clamp(s.samples, 1, 8) : this.sampleCount;
+    }
+
+    private void tickWarmup(Minecraft client) {
+        lockPose(client);
+        Scenario s = this.plan.get(this.index);
+        if (this.frames - this.warmupStartFrame >= warmupFor(s)) {
+            this.nextSampleFrame = this.frames;
+            this.samplesTaken = 0;
+            this.phase = P_SAMPLE;
+        } else if (phaseTimedOut()) {
+            fail("warmup phase timed out");
+        }
+    }
+
+    private void tickSample(Minecraft client) {
+        lockPose(client);
+        Scenario s = this.plan.get(this.index);
+        int want = samplesFor(s);
+        if (this.samplesTaken < want && this.frames >= this.nextSampleFrame) {
+            sampleOnce(this.samplesTaken);
+            this.samplesTaken++;
+            this.nextSampleFrame = this.frames + this.sampleStride;
+        }
+        if (this.samplesTaken >= want) {
+            this.sunMeasured = readSunDeg();
+            this.camPose = readCamPose();
+            if (!Double.isNaN(this.sunRequested)) {
+                double err = Math.abs(wrapDelta(this.sunMeasured - this.sunRequested));
+                if (err > 0.15) {
+                    this.warnings.add(String.format(Locale.ROOT,
+                        "sun mismatch requested=%.3f measured=%.3f", this.sunRequested,
+                        this.sunMeasured));
+                }
+            }
+            if (this.parallel) {
+                this.captureStartFrame = -1;
+                this.phase = P_CAPTURE;
+            } else {
+                this.fpsStartFrame = this.frames + 10;
+                this.phase = P_FPS;
+            }
+        } else if (phaseTimedOut()) {
+            fail("sample phase timed out");
+        }
+    }
+
+    private void tickFps(Minecraft client) {
+        lockPose(client);
+        if (this.frames < this.fpsStartFrame) {
+            return;
+        }
+        if (this.fpsFrame0 < 0) {
+            this.fpsFrame0 = this.frames;
+            this.fpsStartNanos = System.nanoTime();
+            return;
+        }
+        int measured = this.frames - this.fpsFrame0;
+        if (measured >= this.benchFrames) {
+            this.fpsSeconds = (System.nanoTime() - this.fpsStartNanos) / 1.0e9;
+            this.fps = this.fpsSeconds > 0.0 ? measured / this.fpsSeconds : 0.0;
+            this.fpsValid = true;
+            this.captureStartFrame = -1;
+            this.phase = P_CAPTURE;
+            return;
+        }
+        if (System.nanoTime() - this.fpsStartNanos > 8_000_000_000L) {
+            this.fpsValid = false;
+            this.warn("fps window timed out after " + measured + " frames");
+            this.captureStartFrame = -1;
+            this.phase = P_CAPTURE;
+        }
+    }
+
+    private void tickCapture(Minecraft client) {
+        if (!this.captureStarted) {
+            this.captureStarted = true;
+            this.captureStartFrame = this.frames;
+            startCapture(client);
+            return;
+        }
+        if (this.captureDone) {
+            finishScenario(client);
+            return;
+        }
+        if (this.frames - this.captureStartFrame > 120) {
+            this.warn("capture callback did not arrive within 120 frames");
+            releaseCaptureLock();
+            this.captureDone = true;
+            finishScenario(client);
+        }
+    }
+
+    private void sampleOnce(int sampleIndex) {
+        try {
+            Dx12RtShadowDriver driver = Dx12RtShadowDriver.getInstance();
+            Dx12Config cfg = Dx12Config.getInstance();
+            // Gate every stage on the config that is active for THIS scenario: the
+            // driver keeps the last allocated texture around after a path is turned
+            // off, and reading it would report the previous scenario's denoise
+            // output as if it belonged to this one.
+            boolean rtOn = cfg.isRtShadowActive();
+            boolean handOn = rtOn && cfg.isRtHandDenoiseActive();
+            boolean denOn = rtOn && cfg.isRtDenoiseActive();
+            String id = this.plan.get(this.index).safeId;
+            String suffix = String.format(Locale.ROOT, "-f%04d", sampleIndex);
+            long vis = rtOn ? driver.benchVisibilityHandle() : 0L;
+            String raw = vis != 0L
+                ? Dx12Native.dx12RtMaskStats(vis, "bench", id + "-raw" + suffix) : null;
+            long hand = handOn ? driver.benchHandDenoisedHandle() : 0L;
+            String handS = hand != 0L
+                ? Dx12Native.dx12RtMaskStats(hand, "bench", id + "-hand" + suffix) : null;
+            long den = denOn ? driver.benchDenoisedHandle() : 0L;
+            String denS = den != 0L
+                ? Dx12Native.dx12RtMaskStats(den, "bench", id + "-resolved" + suffix) : null;
+            appendSeries(this.rawSeries, this.frames, raw);
+            appendSeries(this.handSeries, this.frames, handS);
+            appendSeries(this.denSeries, this.frames, denS);
+            String r = Dx12Native.dx12RtDenoiseRadianceStats();
+            if (r != null && !r.isEmpty()) {
+                this.radiance = r;
+            }
+            this.rt = Dx12Native.dx12RtStats();
+            if (raw == null && handS == null && denS == null) {
+                this.warn("no mask texture available for sampling (rt_shadows off?)");
+            }
+        } catch (Throwable t) {
+            this.warn("sample " + sampleIndex + " failed: " + t);
+        }
+    }
+
+    private void startCapture(Minecraft client) {
+        if (!this.captureEnabled || Boolean.FALSE.equals(this.plan.get(this.index).capture)) {
+            this.captureDone = true;
+            this.captureOk = false;
+            return;
+        }
+        if (this.parallel && !acquireCaptureLock()) {
+            this.warn("capture lock timeout - another instance held it for too long");
+            this.captureDone = true;
+            return;
+        }
+        try {
+            this.captureFile = this.outDir.resolve("matrix-" + this.tag + "-"
+                + this.plan.get(this.index).safeId + ".png").toString();
+            RenderTarget target = client.gameRenderer.mainRenderTarget();
+            final String dest = this.captureFile;
+            Screenshot.takeScreenshot(target, image -> {
+                try {
+                    image.writeToFile(Path.of(dest));
+                    this.captureOk = true;
+                } catch (Throwable t) {
+                    this.warn("png write failed: " + t);
+                } finally {
+                    releaseCaptureLock();
+                    this.captureDone = true;
+                }
+            });
+        } catch (Throwable t) {
+            this.warn("screenshot failed: " + t);
+            releaseCaptureLock();
+            this.captureDone = true;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Parallel capture lock (cross-process, one capture at a time)
+    // ------------------------------------------------------------------
+
+    private boolean acquireCaptureLock() {
+        Path lock = this.outDir.resolve(".capture.lock");
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            try {
+                Files.writeString(lock, "inst=" + this.instance + " pid="
+                    + ProcessHandle.current().pid() + " at=" + Instant.now(),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                this.captureLockHeld = true;
+                return true;
+            } catch (java.nio.file.FileAlreadyExistsException e) {
+                try {
+                    // A crashed instance must not wedge the others.
+                    if (Files.getLastModifiedTime(lock).toMillis()
+                        < System.currentTimeMillis() - 90_000L) {
+                        Files.deleteIfExists(lock);
+                        continue;
+                    }
+                } catch (Throwable ignored) {
+                    // Another instance may have released it; retry.
+                }
+                try {
+                    Thread.sleep(50L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            } catch (Throwable t) {
+                this.warn("capture lock failed: " + t);
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void releaseCaptureLock() {
+        if (!this.captureLockHeld) {
+            return;
+        }
+        this.captureLockHeld = false;
+        try {
+            Files.deleteIfExists(this.outDir.resolve(".capture.lock"));
+        } catch (Throwable ignored) {
+            // Best effort; the stale-lock timeout covers a failure here.
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Row emission
+    // ------------------------------------------------------------------
+
+    private void finishScenario(Minecraft client) {
+        Scenario s = this.plan.get(this.index);
+        double wall = (System.nanoTime() - this.scenarioStartNanos) / 1.0e9;
+        LinkedHashMap<String, Object> row = new LinkedHashMap<>();
+        row.put("schema", SCHEMA);
+        row.put("mode", this.parallel ? "parallel" : "matrix");
+        row.put("runTag", this.runTag);
+        row.put("instance", this.instance);
+        row.put("index", this.index);
+        row.put("id", s.id);
+        row.put("timestamp", Instant.now().toString());
+        row.put("wallSec", round6(wall));
+        row.put("frames", this.frames - this.scenarioStartFrame);
+        if (this.parallel) {
+            row.put("fps", null);
+            row.put("fpsValid", Boolean.FALSE);
+            row.put("seconds", null);
+        } else {
+            row.put("fps", this.fpsValid ? round6(this.fps) : null);
+            row.put("fpsValid", this.fpsValid);
+            row.put("seconds", this.fpsValid ? round6(this.fpsSeconds) : null);
+        }
+        row.put("poseRequested", this.poseRequested);
+        row.put("camPose", this.camPose);
+        row.put("yaw", round6(this.poseYaw));
+        row.put("pitch", round6(this.posePitch));
+        row.put("sunRequested", Double.isNaN(this.sunRequested) ? null
+            : round6(this.sunRequested));
+        row.put("worldTime", this.timeRequested);
+        row.put("sunDeg", Double.isNaN(this.sunMeasured) ? null : round6(this.sunMeasured));
+        row.put("warmupFrames", warmupFor(s));
+        row.put("sampleCount", samplesFor(s));
+        row.put("sampleStride", this.sampleStride);
+        row.put("maskRaw", this.rawSeries.toString());
+        row.put("maskHand", this.handSeries.toString());
+        row.put("maskResolved", this.denSeries.toString());
+        row.put("radiance", this.radiance);
+        row.put("rt", this.rt);
+        row.put("built", this.builtAtFinish);
+        row.put("effectiveConfig", effectiveConfig());
+        LinkedHashMap<String, Object> build = new LinkedHashMap<>();
+        build.put("dllSha256", this.dllSha);
+        build.put("jarName", this.jarName);
+        build.put("jarSha256", this.jarSha);
+        build.put("adapter", this.adapterName);
+        build.put("java", System.getProperty("java.version", "?"));
+        row.put("build", build);
+        LinkedHashMap<String, Object> capture = new LinkedHashMap<>();
+        capture.put("png", this.captureFile);
+        capture.put("ok", this.captureOk);
+        row.put("capture", capture);
+        row.put("warnings", new ArrayList<>(this.warnings));
+
+        String line = json(row);
+        try {
+            Files.createDirectories(this.outDir);
+            Files.writeString(jsonlPath(), line + "\n", StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            this.rowCount++;
+        } catch (Throwable t) {
+            log("FATAL jsonl write failed: " + t);
+        }
+        log(String.format(Locale.ROOT,
+            "scenario '%s' done wall=%.2fs fps=%s cam=%s sun=%s raw=%s hand=%s resolved=%s",
+            s.id, wall,
+            this.parallel ? "n/a(parallel)" : (this.fpsValid
+                ? String.format(Locale.ROOT, "%.1f", this.fps) : "invalid"),
+            this.camPose, Double.isNaN(this.sunMeasured) ? "n/a"
+                : String.format(Locale.ROOT, "%.3f", this.sunMeasured),
+            briefSeries(this.rawSeries), briefSeries(this.handSeries),
+            briefSeries(this.denSeries)));
+        if (!this.warnings.isEmpty()) {
+            log("scenario '" + s.id + "' warnings: " + this.warnings);
+        }
+        this.phase = P_NEXT;
+    }
+
+    private void finishAll(Minecraft client) {
+        try {
+            restoreConfig();
+            if (this.origSaved && client.player != null) {
+                cmd(client, String.format(Locale.ROOT, "tp %s %.3f %.3f %.3f %.1f %.1f",
+                    client.player.getName().getString(), this.origX, this.origY, this.origZ,
+                    this.origYaw, this.origPitch));
+                client.player.setNoGravity(this.origNoGravity);
+                this.poseActive = false;
+            }
+            cmd(client, "save-all");
+            patchConfigFile("bench_matrix", "0");
+            LinkedHashMap<String, Object> done = new LinkedHashMap<>();
+            done.put("schema", SCHEMA);
+            done.put("mode", this.parallel ? "parallel" : "matrix");
+            done.put("runTag", this.runTag);
+            done.put("instance", this.instance);
+            done.put("rows", this.rowCount);
+            done.put("scenarios", this.plan.size());
+            done.put("jsonl", jsonlPath().toString());
+            done.put("ok", this.rowCount == this.plan.size());
+            done.put("timestamp", Instant.now().toString());
+            Files.createDirectories(this.outDir);
+            Files.writeString(donePath(), json(done) + "\n", StandardCharsets.UTF_8);
+            log("DONE rows=" + this.rowCount + "/" + this.plan.size() + " jsonl="
+                + jsonlPath());
+        } catch (Throwable t) {
+            log("finishAll failed: " + t);
+        }
+        this.done = true;
+    }
+
+    private void fail(String why) {
+        log("FATAL " + why);
+        try {
+            Files.createDirectories(this.outDir);
+            LinkedHashMap<String, Object> done = new LinkedHashMap<>();
+            done.put("schema", SCHEMA);
+            done.put("mode", this.parallel ? "parallel" : "matrix");
+            done.put("runTag", this.runTag);
+            done.put("instance", this.instance);
+            done.put("rows", this.rowCount);
+            done.put("scenarios", this.plan.size());
+            done.put("jsonl", jsonlPath().toString());
+            done.put("ok", Boolean.FALSE);
+            done.put("error", why);
+            done.put("timestamp", Instant.now().toString());
+            Files.writeString(donePath(), json(done) + "\n", StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            // Nothing left to report to.
+        }
+        this.done = true;
+    }
+
+    // ------------------------------------------------------------------
+    // Config snapshot / restore / provenance
+    // ------------------------------------------------------------------
+
+    private void snapshotConfig() throws java.io.IOException {
+        Path p = configPath();
+        LinkedHashMap<String, String> map = new LinkedHashMap<>();
+        if (p != null && Files.isRegularFile(p)) {
+            for (String line : Files.readAllLines(p)) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("#")) {
+                    continue;
+                }
+                int eq = t.indexOf('=');
+                if (eq <= 0) {
+                    eq = t.indexOf(':');
+                }
+                if (eq <= 0) {
+                    continue;
+                }
+                map.put(t.substring(0, eq).trim(), t.substring(eq + 1).trim());
+            }
+        }
+        this.configSnapshot = map;
+    }
+
+    /**
+     * The config that was actually applied, read back from the properties file
+     * after the setters ran - not the requested profile name. This is what a
+     * later reader needs to answer "what was running when this number was
+     * produced", after profile drift invalidated an earlier comparison.
+     */
+    private LinkedHashMap<String, Object> effectiveConfig() {
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        try {
+            Path p = configPath();
+            if (p == null || !Files.isRegularFile(p)) {
+                out.put("_error", "config file unreadable");
+                return out;
+            }
+            for (String line : Files.readAllLines(p)) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("#")) {
+                    continue;
+                }
+                int eq = t.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String k = t.substring(0, eq).trim();
+                if (k.startsWith("bench_")) {
+                    continue;   // harness knobs, not renderer state
+                }
+                out.put(k, t.substring(eq + 1).trim());
+            }
+        } catch (Throwable t) {
+            out.put("_error", String.valueOf(t));
+        }
+        return out;
+    }
+
+    private void restoreConfig() {
+        if (!this.overridesActive) {
+            return;
+        }
+        log("restoring config snapshot (" + this.configSnapshot.size() + " keys)");
+        for (Map.Entry<String, String> e : this.configSnapshot.entrySet()) {
+            try {
+                applyConfigRaw(e.getKey(), e.getValue());
+            } catch (Throwable t) {
+                log("restore key '" + e.getKey() + "' failed: " + t);
+            }
+        }
+    }
+
+    private void applyConfigRaw(String key, String val) {
+        Dx12Config cfg = Dx12Config.getInstance();
+        switch (key) {
+            case "render_scale" -> cfg.setRenderScale(Integer.parseInt(val));
+            case "hud_native" -> cfg.setHudNative(Integer.parseInt(val));
+            case "rt_shadows" -> cfg.setRtShadows(Integer.parseInt(val));
+            case "rt_samples" -> cfg.setRtSamples(Integer.parseInt(val));
+            case "rt_sun_angle" -> cfg.setRtSunAngle(Float.parseFloat(val));
+            case "rt_denoise" -> cfg.setRtDenoise(Integer.parseInt(val));
+            case "rt_hand_denoise" -> cfg.setRtHandDenoise(Integer.parseInt(val));
+            case "rt_shadow_strength" -> cfg.setRtShadowStrength(Integer.parseInt(val));
+            case "gbuffer" -> {
+                int g = Integer.parseInt(val) == 1 ? 1 : 0;
+                if (cfg.getGbuffer() != g) {
+                    cfg.setGbuffer(g);
+                    Dx12RtShadowDriver.getInstance().benchApplyGbuffer(g);
+                }
+            }
+            case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
+            case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
+            default -> {
+                // Unknown keys are left exactly as they are: we never changed them.
+            }
+        }
+        try {
+            Dx12Native.dx12RtSetSunCone(cfg.getRtSunAngle(), cfg.getRtSamples());
+            this.lastConeDeg = cfg.getRtSunAngle();
+            this.lastConeSpp = cfg.getRtSamples();
+        } catch (Throwable ignored) {
+            // Restoring the cone is best effort.
+        }
+    }
+
+    private void hashBuild(Minecraft client) {
+        try {
+            Path gameDir = client.gameDirectory.toPath();
+            this.dllSha = sha256(gameDir.resolve("dx12mod").resolve("dx12_mc.dll"));
+            Path newest = null;
+            long best = -1L;
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(gameDir.resolve("mods"),
+                "DirectXmod*.jar")) {
+                for (Path p : ds) {
+                    long m = Files.getLastModifiedTime(p).toMillis();
+                    if (m > best) {
+                        best = m;
+                        newest = p;
+                    }
+                }
+            }
+            if (newest != null) {
+                this.jarName = newest.getFileName().toString();
+                // Content id, not a file hash: the deploy script re-zips the jar
+                // on every launch, so the same build produces a different file
+                // hash every time and would falsely invalidate every baseline.
+                this.jarSha = jarContentId(newest);
+            }
+        } catch (Throwable t) {
+            log("build hash failed (ignored): " + t);
+        }
+    }
+
+    /** Stable across re-zipping: SHA-256 over sorted name:crc:size of every entry. */
+    private static String jarContentId(Path jar) {
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile())) {
+            java.util.List<String> ids = new java.util.ArrayList<>();
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                java.util.zip.ZipEntry e = en.nextElement();
+                ids.add(e.getName() + ":" + Long.toHexString(e.getCrc()) + ":" + e.getSize());
+            }
+            java.util.Collections.sort(ids);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (String s : ids) {
+                md.update((s + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : md.digest()) {
+                sb.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    private static String sha256(Path p) {
+        try {
+            if (!Files.isRegularFile(p)) {
+                return "missing";
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (var in = Files.newInputStream(p)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    md.update(buf, 0, n);
+                }
+            }
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : md.digest()) {
+                sb.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Small helpers
+    // ------------------------------------------------------------------
+
+    private boolean phaseTimedOut() {
+        return System.nanoTime() - this.phaseStartNanos > this.maxPhaseSeconds * 1_000_000_000L;
+    }
+
+    private void cmd(Minecraft client, String command) {
+        try {
+            MinecraftServer server = client.getSingleplayerServer();
+            if (server == null) {
+                this.warnings.add("command without server: " + command);
+                return;
+            }
+            CommandSourceStack src = server.createCommandSourceStack()
+                .withPermission(PermissionSet.ALL_PERMISSIONS)
+                .withSuppressedOutput();
+            server.getCommands().performPrefixedCommand(src, command);
+        } catch (Throwable t) {
+            this.warnings.add("command failed '" + command + "': " + t);
+        }
+    }
+
+    private static int parseBuilt() {
+        try {
+            Matcher m = Pattern.compile("built=(\\d+)").matcher(Dx12Native.dx12RtStats());
+            return m.find() ? Integer.parseInt(m.group(1)) : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** Sky sun angle in degrees, same source the renderer uses. */
+    private static double readSunDeg() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            GameRenderState rs = (mc == null || mc.gameRenderer == null)
+                ? null : mc.gameRenderer.gameRenderState();
+            LevelRenderState level = rs == null ? null : rs.levelRenderState;
+            SkyRenderState sky = level == null ? null : level.skyRenderState;
+            return sky == null ? Double.NaN : Math.toDegrees(sky.sunAngle);
+        } catch (Throwable t) {
+            return Double.NaN;
+        }
+    }
+
+    private static String readCamPose() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            GameRenderState rs = (mc == null || mc.gameRenderer == null)
+                ? null : mc.gameRenderer.gameRenderState();
+            LevelRenderState level = rs == null ? null : rs.levelRenderState;
+            CameraRenderState cam = level == null ? null : level.cameraRenderState;
+            if (cam == null || cam.pos == null) {
+                return "n/a";
+            }
+            return String.format(Locale.ROOT, "%.2f,%.2f,%.2f", cam.pos.x, cam.pos.y, cam.pos.z);
+        } catch (Throwable t) {
+            return "n/a";
+        }
+    }
+
+    private static void appendSeries(StringBuilder sb, int frame, String summary) {
+        if (summary == null) {
+            return;
+        }
+        Matcher m = Pattern.compile("mean=([-+0-9.eE]+)").matcher(summary);
+        if (m.find()) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(frame).append('=').append(m.group(1));
+        }
+    }
+
+    private static String briefSeries(StringBuilder sb) {
+        return sb.length() == 0 ? "(none)" : sb.toString();
+    }
+
+    private Path configPath() {
+        try {
+            return Dx12Config.getInstance().configPathForDiagnostics();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private Path jsonlPath() {
+        return this.outDir.resolve("matrix-" + this.tag + ".jsonl");
+    }
+
+    private Path donePath() {
+        return this.outDir.resolve("matrix-" + this.tag + ".done");
+    }
+
+    /** Direct text edit for keys Dx12Config does not own (bench_matrix itself). */
+    private void patchConfigFile(String key, String value) {
+        try {
+            Path p = configPath();
+            if (p == null || !Files.isRegularFile(p)) {
+                return;
+            }
+            List<String> lines = new ArrayList<>(Files.readAllLines(p));
+            boolean found = false;
+            for (int i = 0; i < lines.size(); i++) {
+                String t = lines.get(i).trim();
+                if (t.startsWith(key + "=") || t.startsWith(key + ":")) {
+                    lines.set(i, key + "=" + value);
+                    found = true;
+                }
+            }
+            if (!found) {
+                lines.add(key + "=" + value);
+            }
+            Files.write(p, lines, StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            // The wrapper clears the flag too.
+        }
+    }
+
+    private void log(String s) {
+        System.err.println(TAG + " " + s);
+        System.err.flush();
+    }
+
+    private void warn(String s) {
+        this.warnings.add(s);
+        log("WARN " + s);
+    }
+
+    private static double wrapDelta(double deg) {
+        double r = deg % 360.0;
+        if (r > 180.0) {
+            r -= 360.0;
+        }
+        if (r < -180.0) {
+            r += 360.0;
+        }
+        return r;
+    }
+
+    private static double round6(double v) {
+        return Math.round(v * 1.0e6) / 1.0e6;
+    }
+
+    private static String sanitize(String s) {
+        return s == null || s.isEmpty() ? "s" : s.replaceAll("[^A-Za-z0-9._-]", "-");
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
     private static int readInt(String text, String key, int fallback) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("(?m)^\\s*" + java.util.regex.Pattern.quote(key)
-                + "\\s*[=:]\\s*(-?\\d+)")
-            .matcher(text);
+        Matcher m = Pattern.compile("(?m)^\\s*" + Pattern.quote(key)
+            + "\\s*[=:]\\s*(-?\\d+)").matcher(text);
         if (m.find()) {
             try {
                 return Integer.parseInt(m.group(1));
@@ -132,11 +1451,98 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return fallback;
     }
 
-    private static String readString(String text, String key) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("(?m)^\\s*" + java.util.regex.Pattern.quote(key) + "\\s*[=:]\\s*(\\S+)")
-            .matcher(text);
-        return m.find() ? m.group(1).trim() : null;
+    private static String readString(String text, String key, String fallback) {
+        // Values may contain spaces (adapter names, paths). Capture to end of line.
+        Matcher m = Pattern.compile("(?m)^[ \\t]*" + Pattern.quote(key)
+            + "[ \\t]*[=:][ \\t]*(.*?)[ \\t]*$").matcher(text);
+        return m.find() ? m.group(1).trim() : fallback;
+    }
+
+    // ---- minimal JSON writer (avoids a dependency on serializer settings) ----
+
+    private static String json(Object o) {
+        StringBuilder sb = new StringBuilder(2048);
+        writeJson(sb, o);
+        return sb.toString();
+    }
+
+    private static void writeJson(StringBuilder sb, Object o) {
+        if (o == null) {
+            sb.append("null");
+        } else if (o instanceof String s) {
+            quote(sb, s);
+        } else if (o instanceof Boolean) {
+            sb.append(o);
+        } else if (o instanceof Double d) {
+            // NaN/Infinity are not JSON; a row must never be unparseable.
+            if (d.isNaN() || d.isInfinite()) {
+                sb.append("null");
+            } else {
+                sb.append(d);
+            }
+        } else if (o instanceof Number) {
+            sb.append(o);
+        } else if (o instanceof Map<?, ?> m) {
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                quote(sb, String.valueOf(e.getKey()));
+                sb.append(':');
+                writeJson(sb, e.getValue());
+            }
+            sb.append('}');
+        } else if (o instanceof Collection<?> c) {
+            sb.append('[');
+            boolean first = true;
+            for (Object v : c) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                writeJson(sb, v);
+            }
+            sb.append(']');
+        } else {
+            quote(sb, String.valueOf(o));
+        }
+    }
+
+    private static void quote(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    /** One scenario from the matrix file. */
+    private static final class Scenario {
+        String id = "s";
+        String safeId = "s";
+        double[] pose;
+        Double sun;
+        Integer time;
+        int samples = -1;
+        int warmup = -1;
+        Boolean capture;
+        final LinkedHashMap<String, String> profile = new LinkedHashMap<>();
     }
 }
-
