@@ -1,0 +1,12 @@
+{
+  "_comment": "S5 render-distance leg (task-5 leg 3). Fixed GPU-bound pose/time (the S1-validated open-water pose, measured 97.9 fps at rd16 with the shipped profile - the committed sun-times pose is fps-limiter-bound at 119.9 and cannot show an rd gradient), shipped DX12 profile, shipped options.txt except renderDistance which scripts/s5-render-distance.ps1 sets per launch (bench-v2 does not expose it). Five identical rows give ~20 s of steady in-world time so latest.log emits 2-4 [dx12-diag] draws= lines at the 5 s cadence. warmup is frame-based, so a faster leg just takes less wall time.",
+  "pose": [-25.5, 64.0, -400.5, 200.0, -15.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "rd-a", "time": 9000, "samples": 1, "warmup": 300, "capture": false },
+    { "id": "rd-b", "time": 9000, "samples": 1, "warmup": 300, "capture": false },
+    { "id": "rd-c", "time": 9000, "samples": 1, "warmup": 300, "capture": false },
+    { "id": "rd-d", "time": 9000, "samples": 1, "warmup": 300, "capture": false },
+    { "id": "rd-e", "time": 9000, "samples": 1, "warmup": 300, "capture": false }
+  ]
+}

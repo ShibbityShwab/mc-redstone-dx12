@@ -394,3 +394,21 @@ remains the shipped default.**
   evidence is the 10-entry `terrain_translucent_improved_fog` uniform table containing `WaterMaskSampler`,
   zero `setUniform ... out of range`, zero required-sampler substitutions, on a water-visible shore pose
   (`bench/scenarios/water-pose.json`).
+### 8.7 Measurement stream (S5, `docs/MEASURE-S5-2026-12-09.md`)
+Pinned payload: native DLL 4b8b7b94 (the merged build), jar content id ec59f951.
+* **Soak PASS (with stated shortfall):** 80 rows, in-world 419.8 s (7.0 min - window-bounded, not the
+  10 min target), 4 poses ~300 blocks apart. fps mean 119.50 (min 118.83, max 119.99, stdev 0.267;
+  GPU 3D util 15-27 % - the 120 fps limiter, not the GPU). Per-process VRAM 836 MB first / 1046 MB last /
+  peak 1062 MB of a 15.06 GiB budget, tail-120 s mean 925.8 vs previous 1003.7 (-77.9 MB), late slope
+  +1.23 MB/min; working set 3136.8 MB peak, late slope +4.69 MB/min. TLAS/BLAS census grows while the
+  regions first generate (754k -> 2,514k tris) then is identical at rest (sections=2664 built=2664);
+  tlasFail=0 on every line; 0 DEVICE_REMOVED/HUNG, 0 crash reports. No leak pattern.
+* **Render distance = clean negative:** the 26.4 client ignores `options.txt` renderDistance (file read
+  back 8 while the client logs "Changing view distance to 16, from 10"); all four launch legs produced
+  identical draws/frame and RT census. The four equal fps rows are not a curve. Settlement: in-process
+  harness override or an in-game readback of `options.renderDistance`, then re-run.
+* **Exposure A/B vs OpenGL = not run** (window budget); capture/OGL-copy scripts are validated and the
+  method + FSR-67%-vs-OpenGL-100% caveat are documented for one ~6 min window.
+* Environment facts for future automation: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` is 30 fps
+  after >1 min idle, tooltip-confirmed in the 26.4 jar - long legs must set "minimized"), and Prism writes
+  forward-slash command lines (javaw PID matching must normalise separators).

@@ -247,7 +247,20 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    path is automatic inside `rt_denoise=1` (which stays off). A falling-edge stale-guide leak
    (`rt_denoise` 1→0 left the guide pass enabled) was fixed in the same stream. Evidence:
    `docs/G-BUFFER-2026-12-09.md`; scenario `bench/scenarios/s3-p2.json`.
-9. **Soak / exposure / render-distance** — measurement only; no code ownership.
+9. **Soak / exposure / render-distance** — measurement only; no code ownership. **DONE (S5, 2026-12-09
+   evening; `docs/MEASURE-S5-2026-12-09.md`, scripts `scripts/s5-*.ps1|py`, scenarios
+   `bench/scenarios/s5-*.json`).** Soak PASS with a stated duration shortfall: 80 rows / 419.8 s (7.0 min,
+   not 10) at 119.50 fps mean (stdev 0.267); VRAM plateau (tail-120 s delta −77.9 MB, late slope
+   +1.23 MB/min; working set +4.69 MB/min, no upward trend), TLAS census grows while four 300-block-apart
+   poses generate then is stable at rest (`sections=2664 built=2664`), `tlasFail=0`, 0 DEVICE_REMOVED/HUNG,
+   0 crash reports. Render-distance is a **clean negative**: the 26.4 client ignores `options.txt
+   renderDistance` (probe: file 8, client logs "Changing view distance to 16"; all legs identical draws
+   and RT census), so the four equal fps rows are NOT a curve — needs an in-process harness override or an
+   in-game readback before re-running `scripts/s5-render-distance.ps1`. Exposure A/B vs OpenGL is **not
+   run** (window budget); scripts validated but the OGL leg needs one ~6 min window.
+   Environment facts worth propagating: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` → 30 fps
+   after >1 min idle; long automated legs must set "minimized"), and Prism writes forward-slash command
+   lines so javaw PID matching must normalise separators.
 
 ---
 
