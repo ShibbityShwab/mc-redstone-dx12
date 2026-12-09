@@ -1,7 +1,9 @@
 # FRAME GENERATION — 26.4 cold-start freeze: root cause and fix
 
 **Stream:** S4 (framegen) · **Branch:** `s4-framegen` (from `main` @ `63b62d8`) · **Date:** 2026-12-09 evening
-**Status:** root-caused and fixed on the branch. The shipped profile does **not** change (see below).
+**Status:** root-caused and fixed on the branch. Verified twice: the client-free probe (3/3 runs) and a
+26.4 client run — ~140 s in world at `amd_fg=1`, `uplift=2.00x` presented, HUD composed on every
+presented frame `fails=0`, no freeze / TDR / crash. The shipped profile does **not** change (see below).
 
 > **Shipping status: `amd_fg=0` remains the default by owner decision.** This document records that
 > the 26.4 cold-start freeze — the reason the feature stays off — is no longer a blocker, and gives
@@ -147,15 +149,82 @@ return) on the FFX present thread. Presented/rendered = 360/180 = **2.00x**. (Th
 shadow copies, so `hudDraws=0` there by construction; HUD-on-generated-frame evidence is the
 in-game section.)
 
-### 5.2 In-game verification — 26.4 client, `amd_fg=1`, `hud_native=1`
+### 5.2 In-game verification — 26.4 client, `amd_fg=1` + `hud_native=1`
 
-*(filled in by the client run — in-world stats lines, callback counters, HUD captures, no
-freeze/TDR, then the shipped-profile no-regression block.)*
+Client `Minecraft* 26.4`, DX12-26.4 instance, 1280x720 window, FIFO, render 857x482, shipped profile
+with only `amd_fg=1` changed. DLL sha256 `161a999f5363d236` (branch HEAD `7e2e6f8`), packaged jar
+`4718ea452af7dfb6…`. In-world via the harness's own world-open mode (`dx12_bench=1`, matrix off —
+this only opens FrozenAB2; no benchmark overrides), total in-world time **~140 s**.
+
+```
+# callback route arms on the first rendered frame and the blit stops drawing the HUD
+[dx12-fg] HUD present-callback route ARMED at call #1 (frameID=1 gen=0, copied=1 drew=1)
+[dx12-hud] composite skipped in blit: HUD is composited after FG interpolation (route=callback …)
+
+# per-5 s uplift, in world (real captured depth + camera MVs, not the title screen)
+[dx12-fg] stats: rendered=300 presented=601 in 5.0s (59.9/s rendered vs 120.0/s presented, uplift=2.00x)
+[dx12-fg] stats: rendered=597 presented=1194 in 5.0s (119.2/s rendered vs 238.5/s presented, uplift=2.00x) frameID=10784 prepareFail=0
+[dx12-fg] stats: rendered=596 presented=1192 in 5.0s (119.1/s rendered vs 238.1/s presented, uplift=2.00x) frameID=12575 prepareFail=0
+    hudRoute=callback hudCbPresents=25213 hudCbCopies=25213 hudCbHudDraws=25213 hudUi=0
+
+# every presented frame (rendered AND generated) was composed in the callback
+[dx12-fg] presentCallback stats: calls=25200 rendered=12600 generated=12600 copies=25200 hudDraws=25200 sameBuffer=0 fails=0 armed=1 shadowCopies=12568
+
+# the FG inputs in world were the real capture, not synthesised fallbacks
+[dx12-fg] prepare #12600 frameID=12601 render=857x482 … inputs=captured depth(R32_FLOAT) + camera MV(R16G16_FLOAT) render-res pixel-space -> OK
+[dx12-fsr] blit-path dispatch ok #600: src=857x482 out=1280x720 inputs=captured depth(MV-compute copy, R32_FLOAT 857x482) + camera MV (R16G16_FLOAT 857x482), jitter=(0.17,0.43)
+rt-shadow scene: sections=1077 built=1077 tris=838200 tlasSlot=3 tlasFail=0
+```
+
+* `presented/rendered = 2.00x` at every 5 s sample (steady state 119.1–119.2 rendered, 238.1–238.5
+  presented — the same numbers the 26.3 verification recorded: 119.6 / 239.2).
+* `prepareFail=0`, `fails=0`, `armed=1`, `copies == hudDraws == calls` — the HUD was composed on
+  every presented frame, including all 12,600 generated ones.
+* **No freeze, no TDR, no crash report.** The process stayed responsive for the whole run, the
+  present counters kept advancing, the System log has no Display 4101/4102 event, and no new
+  `crash-reports\*.txt` was written. (This is the direct before/after: the same client froze here
+  before the fix at callback #2, gen=1.)
+
+**HUD-on-generated-frames image evidence.** PrintWindow(PW_RENDERFULLCONTENT) captures of the
+in-world window; real walking was induced by a focused W hold (`bring_to_front`, then
+`keybd_event`), not by posted messages. Frames on disk (`.probe/shots/`):
+`fg-wstill-1.png` (standing) vs `fg-walk-1.png`, `fg-walk-2.png` (walking).
+
+| measurement (same display, same HUD) | still → walk1 | walk1 → walk2 |
+|---|---|---|
+| world region (top 70 %), mean \|ΔL\| | **44.93** (world moves) | **31.93** |
+| hearts element mask (R>170,G<90,B<90), 2619 px | 2619/2619 common → **0.00 % mismatch** | **0.00 % mismatch** |
+| hotbar slot-border mask (neutral gray, 5315 px) | 5315/5315 common → **0.00 % mismatch** | **0.00 % mismatch** |
+
+The HUD elements are pixel-identical across still→motion frames while the world behind them moves
+(world-crop contrast on the same pair: 67.6 % of a color mask changes). That is the same claim the
+26.3 report made, measured directly.
+
+**No regression at the shipped profile** (`amd_fg=0` restored, `check.ps1 -Fast`, exit 0):
+
+```
+== numeric gate: 1 current row(s), 10 baseline row(s) ==
+  [0] smoke  fps 119.8 (+0.6%)  maskRaw 0.695 (+0.1%)  maskHand 0.695 (+0.1%)
+ok:   1 row(s) within tolerance
+ok:   latest.log: dx12 backend up / RT first dispatch / hand-denoise dispatch / sun cone ratio=1.00
+ok:   dll-diag: FSR4 blit-path dispatch / HUD composite / TLAS built, tlasFail=0
+CHECK RESULT: PASS
+```
+
+The harness report labels the run `CHECK (baseline invalidated)` because the branch build has a new
+DLL/jar hash (expected after any rebuild); the numeric gate above is the regression signal and it
+passes. `[dx12-fg]` lines in the whole `amd_fg=0` session: **0** (the module is inert).
+Profile after the run: `amd_fg=0 hud_native=1 render_scale=67 rt_shadows=1 rt_samples=4
+rt_sun_angle=0.267 rt_denoise=0 rt_hand_denoise=1 rt_nrc=0 dx12_bench=0`. Client stopped; only the
+harness copy `FrozenAB2` was ever used.
 
 ## 6. Files changed
 
-* `native/src/amd_fg.cpp` — instrumentation (`beaaa45`) + the fix (`384c5ba`).
+* `native/src/amd_fg.cpp` — instrumentation (`beaaa45`) + the fix (`384c5ba`) + comment fix (`7e2e6f8`).
 * `docs/FRAMEGEN-26.4-COLDSTART-FIX.md` — this document.
+* Evidence kept on disk (not committed, too large): `<repo>/.probe/evidence/` (`fg-leg1-title-screen.log`,
+  `fg-leg2-inworld.log`, `fg-leg2-latest.log`, `check-fast.out`, probe stdout/stderr) and
+  `<repo>/.probe/shots/` (the four PrintWindow captures + `fg-capture.json`).
 
 ## 7. Fallback: clean-stop material (if this ever regresses)
 
