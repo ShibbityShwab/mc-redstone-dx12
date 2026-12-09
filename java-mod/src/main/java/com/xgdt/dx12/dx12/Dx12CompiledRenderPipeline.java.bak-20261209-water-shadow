@@ -1,0 +1,158 @@
+package com.xgdt.dx12.dx12;
+
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+/**
+ * DX12 编译后的渲染管线：持有一条 {@link RenderPipeline} 对应的原生
+ * {@code Dx12Pipeline*}（已含 D3DCompile 字节码 + root signature + PSO）。
+ * 由 {@link Dx12Device#precompilePipeline} 创建，{@link Dx12Device#clearPipelineCache}
+ * 统一销毁。
+ *
+ * bindings 不再在编译期固化，而是由 {@link #buildBindings()} 从
+ * {@link RenderPipeline#getBindGroupLayouts()} + shader modules 动态推导，
+ * 与官方 Blaze3D 的 BindGroupLayout 体系保持一致。
+ */
+@Environment(EnvType.CLIENT)
+public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline, BackendRenderPipeline {
+    private final RenderPipeline info;
+    private final long handle;                 // native Dx12Pipeline*
+    private final Dx12IntermediaryShaderModule vertexShader;  // 用于 buildBindings() 推导
+    private final Dx12IntermediaryShaderModule fragmentShader; // 用于 buildBindings() 推导
+    private final String vertexHlsl;
+    private final String fragmentHlsl;
+    /** 26.4: attachment formats per colour slot, captured from the render pass layout. */
+    private final List<com.mojang.renderpearl.api.GpuFormat> colorFormats;
+    /** True for the offscreen-GUI Y-flip variant (see Dx12ShaderCompiler.injectVertexYFlip). */
+    private final boolean flipY;
+    /**
+     * 26.4: uniform names in the exact index order {@code FrontendRenderPass} uses. The frontend
+     * builds its name-to-index map from {@code CompiledRenderPipeline.CreateInfo.uniforms()}, which
+     * is not guaranteed to match {@code BindGroupLayout.flattenUniforms()} order.
+     */
+    private final List<String> uniformNames;
+    /** P59：bindings 在管线生命周期内恒定，缓存以避免每帧重复构建（含 stream/集合分配）。 */
+    private volatile List<Dx12BindGroupEntry> cachedBindings;
+
+    public Dx12CompiledRenderPipeline(RenderPipeline info, long handle,
+        Dx12IntermediaryShaderModule vertexShader,
+        Dx12IntermediaryShaderModule fragmentShader,
+        String vertexHlsl, String fragmentHlsl,
+        List<com.mojang.renderpearl.api.GpuFormat> colorFormats, boolean flipY,
+        List<String> uniformNames) {
+        this.info = info;
+        this.handle = handle;
+        this.vertexShader = vertexShader;
+        this.fragmentShader = fragmentShader;
+        this.vertexHlsl = vertexHlsl;
+        this.fragmentHlsl = fragmentHlsl;
+        this.colorFormats = colorFormats == null ? List.of() : List.copyOf(colorFormats);
+        this.flipY = flipY;
+        this.uniformNames = uniformNames == null ? List.of() : List.copyOf(uniformNames);
+    }
+
+    /** 26.4: uniform names indexed exactly like {@code FrontendRenderPass.setUniform(int, ...)}. */
+    public List<String> uniformNamesByBinding() {
+        return this.uniformNames;
+    }
+
+    /** 26.4: whether this is the offscreen-GUI Y-flip variant of the pipeline. */
+    public boolean isFlipY() {
+        return this.flipY;
+    }
+
+    /** 26.4: per-colour-slot attachment formats used to build the native PSO. */
+    public List<com.mojang.renderpearl.api.GpuFormat> colorFormats() {
+        return this.colorFormats;
+    }
+
+    public RenderPipeline info() {
+        return this.info;
+    }
+
+    public long handle() {
+        return this.handle;
+    }
+
+    /**
+     * 从 pipeline info 的 BindGroupLayout + shader modules 动态推导绑定条目列表，
+     * 逻辑镜像 {@link Dx12ShaderCompiler#addToBindGroup}。
+     */
+    public List<Dx12BindGroupEntry> buildBindings() {
+        List<Dx12BindGroupEntry> cached = this.cachedBindings;
+        if (cached != null) {
+            return cached;
+        }
+        List<BindGroupLayout.UniformDescription> allUniforms =
+            BindGroupLayout.flattenUniforms(this.info.getBindGroupLayouts());
+        List<String> allSamplers = flattenSamplers(this.info.getBindGroupLayouts());
+        Set<String> allNames = new HashSet<>();
+        allUniforms.forEach(u -> allNames.add(u.name()));
+        allNames.addAll(allSamplers);
+
+        List<Dx12BindGroupEntry> entries = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Dx12IntermediaryShaderModule shader : List.of(vertexShader, fragmentShader)) {
+            for (Dx12IntermediaryShaderModule.SpvUniformBuffer buf : shader.uniformBuffers()) {
+                String name = buf.name();
+                if (!allNames.contains(name) || !seen.add(name)) continue;
+                entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.UNIFORM_BUFFER, name, null));
+            }
+            for (Dx12IntermediaryShaderModule.SpvSampler sampler : shader.samplers()) {
+                String name = sampler.name();
+                if (!allNames.contains(name) || !seen.add(name)) continue;
+                BindGroupLayout.UniformDescription utbDesc = allUniforms.stream()
+                    .filter(d -> d.name().equals(name)).findFirst().orElse(null);
+                if (utbDesc != null && utbDesc.type() == UniformType.TEXEL_BUFFER) {
+                    entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.TEXEL_BUFFER, name,
+                        utbDesc.gpuFormat()));
+                } else {
+                    entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.SAMPLED_IMAGE, name, null));
+                }
+            }
+        }
+        List<Dx12BindGroupEntry> result = List.copyOf(entries);
+        this.cachedBindings = result;
+        return result;
+    }
+
+    /**
+     * 26.3 removed BindGroupLayout.flattenSamplers; sampled textures are simply
+     * the COMBINED_IMAGE_SAMPLER uniforms of the flattened layouts.
+     */
+    public static List<String> flattenSamplers(List<BindGroupLayout> layouts) {
+        List<String> names = new ArrayList<>();
+        for (BindGroupLayout.UniformDescription description : BindGroupLayout.flattenUniforms(layouts)) {
+            if (description.type() == UniformType.COMBINED_IMAGE_SAMPLER) {
+                names.add(description.name());
+            }
+        }
+        return names;
+    }
+
+    /** Not part of the 26.3 CompiledRenderPipeline contract any more; kept for callers. */
+    public boolean isValid() {
+        return this.handle != 0;
+    }
+
+    @Override
+    public boolean isClosed() {
+        return this.handle == 0;
+    }
+
+    @Override
+    public void close() {
+        if (this.handle != 0) {
+            Dx12Native.dx12DestroyPipeline(this.handle);
+        }
+    }
+}

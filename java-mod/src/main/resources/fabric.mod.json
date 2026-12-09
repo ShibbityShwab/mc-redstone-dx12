@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "gl4dx12",
+  "version": "${version}",
+  "name": "DirectXMod",
+  "description": "åœ¨å®˜æ–¹ GPU åŽç«¯æž¶æž„ä¸ŠåµŒå…¥åŽŸç”Ÿ D3D12 æ¸²æŸ“åŽç«¯ï¼ˆå­¦ä¹ å®˜æ–¹ Vulkan å®žçŽ°ï¼‰",
+  "authors": [
+    "xiaozi Graphics Development Team"
+  ],
+    "contributors": [
+      "Lelouch"
+  ],
+  "contact": {},
+  "license": "Apache 2.0",
+  "icon": "assets/dx12mod/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "client": [
+      "com.xgdt.dx12.Dx12Mod",
+      "com.xgdt.dx12.bench.Dx12BenchEntrypoint"
+    ],
+    "modmenu": [
+      "com.xgdt.dx12.ModMenuIntegration"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=26.2",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "mixins": [
+    "gl4dx12.mixins.json"
+  ],
+  "suggests": {
+    "flamingo": "*"
+  }
+}

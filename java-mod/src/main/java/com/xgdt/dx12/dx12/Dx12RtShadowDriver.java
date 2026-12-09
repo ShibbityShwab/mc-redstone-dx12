@@ -1,0 +1,2320 @@
+package com.xgdt.dx12.dx12;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.shaderpack.ShaderPackManager;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.state.GameRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.permissions.PermissionSet;
+import org.joml.Matrix4f;
+
+/**
+ * 内置光追太阳阴影（不依赖第三方 HLSL 光影包）。
+ *
+ * <p>原生侧的两块拼图早就齐了：{@code dx12_rt_scene.cpp} 里完整的 DXR 管线
+ * （per-section BLAS / TLAS / 内嵌 DXIL 的 RTPSO / {@code rtDispatch}），以及
+ * {@code Dx12ShaderPackRenderer} 里被验证过的 uniform 布局与调用顺序。缺的只是
+ * 一个"自己就会跑"的驱动：以前只有光影包声明 {@code type: "raytrace"} 的 pass 时，
+ * {@code updateRaytracing()} 才会打开 {@link Dx12RtScene#enabled}。
+ *
+ * <p>本类每帧（{@code LevelRenderer.render} 返回后、深度仍有效时）做四件事：
+ * <ol>
+ *   <li>{@code rt_shadows=1} 时打开 {@link Dx12RtScene#enabled}，让 Mixin 把区块
+ *       网格的 CPU 顶点送进原生场景（flag=0 时<b>一行代码都不执行</b>：不开捕获、
+ *       不建 BLAS/TLAS、不 dispatch、不分配任何 RT 纹理，命令流与未接入时一致）；</li>
+ *   <li>{@code dx12RtBuildScene}：分帧构建 BLAS + 脏时重建 TLAS；</li>
+ *   <li>{@code dx12RtDispatch}：深度重建世界位置 → 太阳 shadow ray → 可见性纹理
+ *       （RGBA16_FLOAT + UAV，与光影包 {@code fx:N} 输出槽完全同规格）；</li>
+ *   <li>合成：把可见性乘到世界颜色上（FSR 之前，见 {@link #COMPOSITE_PS} 注释）。</li>
+ * </ol>
+ *
+ * <p><b>uniform 布局</b>：与 {@link Dx12ShaderPackRenderer#UNIFORM_HEADER} 完全一致
+ * （raygen 只读 CameraPosition@32 / SunDirection@48 / PassParams@64 /
+ * InvViewProj@144），这里不发明新布局，只是把自己那份 1024 字节槽位按同样偏移填好。
+ * {@code PassParams} 的语义由这个 DXIL 决定：{@code y} = shadow ray 最大长度，
+ * {@code z} = 沿法线的起点偏移；{@code x} 留给合成阶段的阴影强度。
+ *
+ * <p><b>任何失败都不影响客户端</b>：{@code dx12RtBuildScene} / {@code dx12RtDispatch}
+ * 返回 false、管线创建失败、本类内部抛异常——一律记录一次并由调用方继续普通的
+ * 世界渲染（世界颜色没有被触碰，因为合成步骤在 dispatch 成功之后才会录制）。
+ */
+@Environment(EnvType.CLIENT)
+public final class Dx12RtShadowDriver {
+    private static final String TAG = "[rt-shadow]";
+    private static final Dx12RtShadowDriver INSTANCE = new Dx12RtShadowDriver();
+
+    /** shadow ray 最大长度（方块）。超出后按"受光"处理——只影响近处阴影。 */
+    private static final float MAX_RAY_DISTANCE = 256.0f;
+    /** 沿几何法线的起点偏移（方块），避免自阴影（shadow acne）。 */
+    private static final float NORMAL_OFFSET = 0.05f;
+
+    /**
+     * 合成 pass。在 FSR 之前把可见性乘进世界颜色。
+     *
+     * <p><b>它近似了什么</b>：没有 G-Buffer，因此无法把"太阳直射"从像素辐射里
+     * 分离出来。这里假设太阳直射在像素亮度中占固定比例 {@code s}（{@code PassParams.x}，
+     * 配置项 {@code rt_shadow_strength}/100）：被遮挡的像素整体乘
+     * {@code 1 - s}，受光像素乘 1（即原样写回，画面不变）。等价于
+     * {@code color *= 1 - s * (1 - visibility)}。
+     *
+     * <p>它不使用可见性做任何空间滤波，也不区分材质：阴影边缘是 1 个像素的硬边
+     * （ray 只取一次命中，payload 为 0/1），水面/玻璃/植被这些不该投阴影的层
+     * 没有参与 BLAS（只捕获 SOLID/CUTOUT），因此不会产生错误的阴影。
+     */
+    private static final String COMPOSITE_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float4> Visibility : register(t1);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float visible = saturate(Visibility.Sample(InSampler, uv).r);
+            float occlusion = (1.0 - visible) * saturate(PassParams.x);
+            return float4(scene.rgb * (1.0 - occlusion), scene.a);
+        }
+        """;
+
+    /**
+     * Composite with the NRC GI term.
+     *
+     * <p>This is NOT "add the prediction on top of the tonemapped colour" (that
+     * was the 2026-12-09 defect: it lifted every pixel, including blacks, by the
+     * same amount and only showed red bilinear bleed at silhouettes).  Stage D2
+     * in nrc_gi.hlsl already turned the quarter-res prediction into two
+     * full-resolution terms from real depth:
+     * <pre>
+     *   GiTex.rgb = prediction * albedo * gain   (linear radiance to ADD)
+     *   GiTex.a   = 1 - giFraction * gain * mask (attenuation of what was there)
+     * </pre>
+     * so the composite's job is only to evaluate, in LINEAR light:
+     * <pre>
+     *   out = scene * (1 - giFraction) + prediction * albedo
+     * </pre>
+     * The colour target is RGBA8_UNORM and the world shaders have already
+     * gamma-encoded it, so this de-gammas, adds, and re-encodes.  That is the
+     * "invert the tonemap for the addition" option: the preferred "add before
+     * tonemapping" is unreachable because this pass runs after the whole world
+     * render.  {@code Misc.x} carries the gamma (nrc_display_gamma).
+     *
+     * <p>Debug views need no separate shader: for those, Stage D2 writes the
+     * display-ready value into rgb with a = 0, so the same body shows it alone.
+     */
+    private static String nrcCompositeShader(boolean denoised) {
+        String shadowRead = denoised
+            ? "float visible = saturate(Denoised.Sample(InSampler, uv).r);"
+            : "float visible = saturate(Visibility.Sample(InSampler, uv).r);";
+        String shadowDecl = denoised
+            ? "Texture2D<float> Denoised : register(t1);"
+            : "Texture2D<float4> Visibility : register(t1);";
+        return "Texture2D<float4> SceneColor : register(t0);\n"
+            + shadowDecl + "\n"
+            + "Texture2D<float4> GiTex : register(t2);\n"
+            + "SamplerState InSampler : register(s0);\n"
+            + "\n"
+            + "float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET\n"
+            + "{\n"
+            + "    float4 scene = SceneColor.Sample(InSampler, uv);\n"
+            + "    " + shadowRead + "\n"
+            + "    float occlusion = (1.0 - visible) * saturate(PassParams.x);\n"
+            + "    float gamma = max(Misc.x, 1.0);\n"
+            + "    // Full-res, 1:1: Load() so no resampling can re-introduce bleeding.\n"
+            + "    float4 gi = GiTex.Load(int3((int2)position.xy, 0));\n"
+            + "    float3 baseLin = pow(max(scene.rgb * (1.0 - occlusion), 0.0), gamma);\n"
+            + "    float3 outLin = baseLin * saturate(gi.a) + max(gi.rgb, 0.0);\n"
+            + "    return float4(pow(max(outLin, 0.0), 1.0 / gamma), scene.a);\n"
+            + "}\n";
+    }
+
+    private static final int USAGE_UAV = Dx12ShaderPackRenderer.USAGE_UNORDERED_ACCESS;
+
+    /**
+     * 降噪路径的合成 pass（{@code rt_denoise=1} 时使用）。
+     *
+     * <p>数学与 {@link #COMPOSITE_PS} 完全相同（{@code color *= 1 - s*(1-vis)}，
+     * {@code s = rt_shadow_strength/100}），只是被降噪的可见性替换了原始掩码。
+     * 两条路径的差异仅在输入纹理：这里读 R16_FLOAT 的降噪结果。
+     *
+     * <p>单独成一个 shader 是刻意的：{@code rt_denoise=0} 时用的是未经改动的
+     * {@link #COMPOSITE_PS}，所以关闭时的命令流与像素输出与加入降噪之前逐字节一致。
+     */
+    private static final String COMPOSITE_DENOISED_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float> Denoised : register(t1);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float occlusion = (1.0 - visible) * saturate(PassParams.x);
+            return float4(scene.rgb * (1.0 - occlusion), scene.a);
+        }
+        """;
+
+    /**
+     * 把 {@code rt_sun_angle} / {@code rt_samples} 推给原生侧（每会话一次）。
+     *
+     * <p>原生侧把这两个值当编译期宏（半影角是常量、采样数是循环上界），所以
+     * 真正生效在建 RTPSO 时；这里必须早于任何 dispatch。JNI 失败/库未加载都
+     * 只是让圆锥退回默认值，不影响画面（原生侧自己会夹紧并记日志）。
+     */
+    private void sendSunConeConfig() {
+        if (this.sunConeSent || !Dx12Native.isLoaded()) {
+            return;
+        }
+        this.sunConeSent = true;
+        try {
+            Dx12Config config = Dx12Config.getInstance();
+            Dx12Native.dx12RtSetSunCone(config.getRtSunAngle(), config.getRtSamples());
+            // P0 reconciliation (2026-12-09). The raygen integrates a cone of half-angle
+            // rt_sun_angle; the FSR Ray Regeneration denoiser is told the sun's angular radius
+            // (DENOISE_ANGULAR_RADIUS_RAD, 0.00465 rad, fsr_ray_regeneration.h:66) and its contract
+            // says that value controls penumbra width. If the two disagree, one of them is lying
+            // about the sun. They now agree by construction (0.267 deg == 0.00465 rad); this line
+            // makes the agreement visible in latest.log every session.
+            final float denoiserRad = 0.00465f;
+            float denoiserDeg = (float) Math.toDegrees(denoiserRad);
+            float coneDeg = config.getRtSunAngle();
+            float ratio = denoiserDeg > 1e-6f ? coneDeg / denoiserDeg : Float.NaN;
+            System.err.println(String.format(java.util.Locale.ROOT,
+                TAG + " sun cone: rt_sun_angle=%.4fdeg rt_samples=%d | denoiser angularRadius="
+                    + "%.4frad=%.4fdeg -> ratio=%s (must be ~1.0; it was 1.5/0.267=5.62 before"
+                    + " the P0 fix)", coneDeg, config.getRtSamples(), denoiserRad, denoiserDeg,
+                Float.isNaN(ratio) ? "n/a" : String.format(java.util.Locale.ROOT, "%.2f", ratio)));
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println(TAG + " sun-cone config push failed (ignored): " + t);
+            System.err.flush();
+        }
+    }
+
+    /** 内置阴影是否已接管 {@link Dx12RtScene#enabled}（避免与光影包互相开关）。 */
+    private boolean ownsScene;
+    /** rt_sun_angle / rt_samples 是否已推给原生侧（每会话一次）。 */
+    private boolean sunConeSent;
+    /** 世界尺寸 / 目标句柄变化时重建的 RT 资源。 */
+    private Dx12GpuTexture visibility;
+    private Dx12GpuTextureView visibilityView;
+    private Dx12GpuTexture colorCopy;
+    private Dx12GpuTextureView colorCopyView;
+    private Dx12GpuTextureView depthView;
+    private int width;
+    private int height;
+    private long colorHandle;
+    private long depthHandle;
+    private GpuFormat colorFormat;
+    private int compositeFormat = -1;
+    private long compositePipeline;
+
+    // ---- NRC GI sampling loop (rt_nrc=1, requires rt_shadows=1) -------------
+    /** Reduced-res predicted radiance, RGBA16_FLOAT + UAV. Allocated only when on. */
+    private Dx12GpuTexture nrcPred;
+    private Dx12GpuTextureView nrcPredView;
+    /** Full-res composite terms (rgb = lin radiance, a = attenuation). */
+    private Dx12GpuTexture nrcGi;
+    private Dx12GpuTextureView nrcGiView;
+    private int nrcGridW;
+    private int nrcGridH;
+    private boolean nrcConfigured;
+    private boolean nrcReady;
+    private boolean nrcFailed;
+    private boolean nrcFailLogged;
+    private long nrcOk;
+    private long nrcFail;
+    private boolean nrcFirstOkLogged;
+    private long nrcLastDiagNanos;
+    /**
+     * Diagnostics only: when the env var DX12_NRC_LIVE=1 is present, rt_nrc and
+     * nrc_debug_view are re-read from the properties file once a second so an
+     * A/B can be captured inside ONE launch (the config singleton is otherwise
+     * load-time only).  Without the env var nothing is polled and the flag is
+     * exactly the config value.
+     */
+    private int nrcLiveRtNrc = -1;
+    /** 0 = undecided, 1 = polling enabled, -1 = permanently off (key absent). */
+    private int nrcLiveEnabled;
+    private int nrcLiveDebugView = -1;
+    private long nrcLivePollNanos;
+    /**
+     * Signature of the live-tunable rt_nrc knob values last pushed to native.
+     * When any of them changes in the properties file the whole config is
+     * re-pushed; changing a learning-rate value also resets the cache natively
+     * (nrcGiConfigure), so each tuning phase is an independent run.
+     *
+     * <p>Capacity-defining knobs (nrc_res_div / nrc_train_samples / nrc_holdout)
+     * are deliberately NOT in this set: the provider bakes its dispatch budgets
+     * in at ffxCreateContext time, so changing them live could not work.
+     */
+    private String nrcLiveSig;
+
+    /** Cache of the two NRC composite pipelines keyed by (denoised, debug). */
+    private final long[] nrcCompositePipeline = new long[4];
+    private final int[] nrcCompositeFormat = new int[4];
+
+    private Dx12GpuBuffer uniformBuffer;
+    private GpuBufferSlice.MappedView uniformView;
+    private ByteBuffer uniformMapped;
+
+    private long frameIndex;
+    private long lastNanos;
+    private float deltaSeconds;
+    private long dispatchOk;
+    private long dispatchFail;
+    private long compositeOk;
+    private long lastFrameLogNanos;
+    private boolean firstDispatchLogged;
+    private boolean pipelineProbeDone;
+    private boolean pipelineProbeFailed;
+    /** 光影包已激活时本驱动让位（包自己那条链负责 RT）。 */
+    private boolean packNoticeLogged;
+
+    // ---- FSR Ray Regeneration（rt_denoise=1）--------------------------------
+    /** 降噪输出：R16_FLOAT + UAV，只在开关打开时分配。 */
+    private Dx12GpuTexture denoised;
+    private Dx12GpuTextureView denoisedView;
+    private long compositeDenoisedPipeline;
+    private int compositeDenoisedFormat = -1;
+    /** 86 个 float 的相机块（布局与 Dx12Native.dx12RtDenoiseDispatch 一致）。 */
+    private final float[] cameraBlock = new float[86];
+    private final Matrix4f curViewProj = new Matrix4f();
+    private final Matrix4f prevViewProj = new Matrix4f();
+    private boolean havePrevViewProj;
+    private boolean denoiseConfigured;
+    private long denoiseOk;
+    private long denoiseFail;
+    private boolean denoiseFirstOkLogged;
+    private boolean denoiseFailLogged;
+
+    // ---- P1 shared G-buffer --------------------------------------------------
+    private boolean gbufferConfigured;
+    private long gbufferOk;
+    private long gbufferFail;
+    private boolean gbufferFirstOkLogged;
+    private boolean gbufferFailLogged;
+    /** Last gbuffer value the live poller applied (-1 = not decided yet). */
+    private int gbufLiveValue = -1;
+
+    // ---- mask evidence + live sun-cone A/B (2026-12-09) ----------------------
+    /**
+     * Steady-state mask sampling plan (rev 2, 2026-12-09).
+     *
+     * <p>The first version fired ONE dump 45 composites after (re)arm. That is inside the
+     * denoiser's temporal warm-up, and whenever the sample also followed a fresh denoiser
+     * context (session start, live {@code gbuffer} toggle) the "denoised" stage was still
+     * ramping up from zero: measured mean 0.000 at 17:30:03 and 0.055 at 17:33:43 in the same
+     * session, while the denoiser had already converged to ~1.0x its input in the earlier P0
+     * runs. Those warm-up numbers are what made {@code gbuffer=1} look like a brightness bug.
+     *
+     * <p>The sampler now waits {@link #MASK_STATS_FIRST} composites and then reports a
+     * <b>series</b> of {@link #MASK_STATS_SAMPLES} snapshots {@link #MASK_STATS_STRIDE}
+     * composites apart (120/180/240/300/360 by default), so a trend is visible instead of one
+     * number, and a verdict is taken only at steady state. Every stage of every sample is
+     * written to its own {@code rt-shadow-mask-<tag>-f<frame>.pgm}, so the samples (and the two
+     * legs of a live A/B) no longer overwrite each other.
+     */
+    private static final int MASK_STATS_FIRST = 120;
+    private static final int MASK_STATS_STRIDE = 60;
+    private static final int MASK_STATS_SAMPLES = 5;
+    /** -1 = unarmed; otherwise the number of composites seen since the arm. */
+    private int maskStatsFrames = -1;
+    private int maskStatsTaken;
+    private boolean maskStatsCompleted;
+    /** Last value of the rt_mask_arm bench trigger (transition into 1 arms a series). */
+    private int maskArmLive = -1;
+    private final StringBuilder maskSeriesRaw = new StringBuilder();
+    private final StringBuilder maskSeriesHand = new StringBuilder();
+    private final StringBuilder maskSeriesDen = new StringBuilder();
+    /**
+     * Live {@code rt_sun_angle} polling (diagnostics only): enabled by
+     * {@code rt_sun_cone_live=1} in gl4dx12.properties. Lets a single launch A/B the sun cone
+     * (1.5 deg vs 0.267 deg) at the *same pose and sun angle*, which is the P0 proof.
+     * -1 = off/undecided, 0 = never enabled, 1 = polling.
+     */
+    private int sunConeLive = 0;
+    private long sunConeLivePollNanos;
+    private float sunConeLiveAngle = -1.0f;
+    private int sunConeLiveSamples = -1;
+
+    // ---- 手写降噪器（rt_hand_denoise=1）--------------------------------------
+    /**
+     * 手写滤波输出：R16_FLOAT + UAV，只在开关打开时分配。它同时是 AMD FSR Ray
+     * Regeneration 的信号输入（先手写、后 ML，正是 FSR 链路规定的顺序），
+     * {@code rt_denoise=0} 时则直接进合成，用来单独比较"只有手写滤波"与原始掩码。
+     */
+    private Dx12GpuTexture handDenoised;
+    private Dx12GpuTextureView handDenoisedView;
+    private boolean handConfigured;
+    private long handOk;
+    private long handFail;
+    private boolean handFirstOkLogged;
+    private boolean handFailLogged;
+
+    private Dx12RtShadowDriver() {
+    }
+
+    public static Dx12RtShadowDriver getInstance() {
+        return INSTANCE;
+    }
+
+    /**
+     * 每帧 {@code GameRenderer.render} 头部调用一次：只创建 RTPSO，不录任何命令。
+     *
+     * <p>主菜单没有区块几何 → 不会有 dispatch，但"光追管线能不能在这台机器上建起来"
+     * 是可以立刻证明的（DXR 1.1 + 内嵌 DXIL）。旗标关闭时这里只是一次字段读取。
+     */
+    public void preparePipeline() {
+        if (!Dx12Config.getInstance().isRtShadowActive()) {
+            return;
+        }
+        sendSunConeConfig();
+        if (this.pipelineProbeDone || this.pipelineProbeFailed) {
+            return;
+        }
+        if (!Dx12Native.isLoaded() || !Dx12Device.isInitialized()) {
+            return;
+        }
+        // 光影包自己会建 RTPSO（如果它声明了 raytrace pass），这里不跟它抢。
+        if (ShaderPackManager.getInstance().activeIfEnabled() != null) {
+            return;
+        }
+        this.pipelineProbeDone = true;
+        try {
+            boolean ok = Dx12Native.dx12RtEnsurePipeline();
+            if (ok) {
+                System.err.println(TAG + " RTPSO ready (built-in shadow mode, no shader pack)");
+            } else {
+                this.pipelineProbeFailed = true;
+                System.err.println(TAG + " RTPSO creation failed — rt_shadows falls back to "
+                    + "plain rendering (details in dll-diag.log)");
+            }
+            System.err.flush();
+        } catch (Throwable t) {
+            this.pipelineProbeFailed = true;
+            System.err.println(TAG + " RTPSO probe failed (ignored): " + t);
+            System.err.flush();
+        }
+    }
+
+    /**
+     * 每帧世界渲染完成后调用（{@code LevelRenderer.render} 返回、深度尚未被清零）。
+     * 旗标为 0 时立即返回，且不改变任何状态。
+     */
+    public void renderFrame() {
+        Dx12Config config = Dx12Config.getInstance();
+        if (!config.isRtShadowActive()) {
+            disableScene();
+            return;
+        }
+        // 光影包激活时让位：包自己的 pass 链拥有场景与颜色，本驱动不参与，
+        // 也不去改 Dx12RtScene.enabled（否则会把包的 raytrace pass 关掉）。
+        if (ShaderPackManager.getInstance().activeIfEnabled() != null) {
+            if (this.ownsScene) {
+                // 只放弃所有权，不碰 enabled：由光影包的 updateRaytracing 决定。
+                this.ownsScene = false;
+            }
+            if (!this.packNoticeLogged) {
+                this.packNoticeLogged = true;
+                System.err.println(TAG + " shader pack active — built-in RT shadows stand down");
+                System.err.flush();
+            }
+            return;
+        }
+        this.packNoticeLogged = false;
+        if (!Dx12Native.isLoaded() || !Dx12Device.isInitialized()) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.gameRenderer == null) {
+            return;
+        }
+        RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
+        if (target == null) {
+            return;
+        }
+        if (!(target.getColorTexture() instanceof Dx12GpuTexture color)
+            || !(target.getDepthTexture() instanceof Dx12GpuTexture depth)) {
+            return;
+        }
+        Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
+        if (encoder == null) {
+            return;
+        }
+        int colorWidth = color.getWidth(0);
+        int colorHeight = color.getHeight(0);
+        if (colorWidth <= 0 || colorHeight <= 0) {
+            return;
+        }
+
+        enableScene(minecraft);
+        sendSunConeConfig();
+        pollSunConeLive();
+
+        long now = System.nanoTime();
+        if (this.lastNanos != 0L) {
+            this.deltaSeconds = (now - this.lastNanos) / 1_000_000_000.0f;
+        }
+        this.lastNanos = now;
+        this.frameIndex++;
+
+        try {
+            execute(encoder.nativeHandle(), minecraft, color, depth, colorWidth, colorHeight);
+        } catch (Throwable t) {
+            // 光追阴影失败绝不能打断客户端：本帧的合成尚未录制，画面就是普通渲染。
+            noteFailure("frame failed: " + t);
+        } finally {
+            logPeriodic(colorWidth, colorHeight);
+        }
+    }
+
+    /** 每 5 秒一条状态行（无论 dispatch 成功与否），用于确认"跑了/为什么没跑"。 */
+    private void logPeriodic(int colorWidth, int colorHeight) {
+        long now = System.nanoTime();
+        if (now - this.lastFrameLogNanos < 5_000_000_000L) {
+            return;
+        }
+        this.lastFrameLogNanos = now;
+        System.err.println(TAG + " status: dispatches=" + this.dispatchOk
+            + " failed=" + this.dispatchFail + " composites=" + this.compositeOk
+            + " size=" + colorWidth + "x" + colorHeight
+            + " gbuf=" + this.gbufferOk + "/" + (this.gbufferOk + this.gbufferFail)
+            + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
+            + " hand=" + this.handOk + "/" + (this.handOk + this.handFail)
+            + " stats=" + Dx12Native.dx12RtStats()
+            + " | " + Dx12RtScene.debugSummary());
+        System.err.flush();
+    }
+
+    private void execute(long ctx, Minecraft minecraft, Dx12GpuTexture color,
+                         Dx12GpuTexture depth, int colorWidth, int colorHeight) {
+        // 1) 本帧的 BLAS/TLAS（BuildRaytracingAccelerationStructure 不能录在 render pass 内）。
+        if (!Dx12Native.dx12RtBuildScene(ctx)) {
+            this.dispatchFail++;
+            return;
+        }
+        // 2) 输出纹理 / 深度视图 / 颜色副本：尺寸或句柄变化时重建。
+        ensureTargets(color, depth, colorWidth, colorHeight);
+        // 3) 填 uniform（与光影包同一个布局）→ DispatchRays
+        int slot = uniformSlot();
+        writeUniforms(minecraft, colorWidth, colorHeight, slot);
+        if (!Dx12Native.dx12RtDispatch(ctx, this.depthView.handle(), this.visibility.handle(),
+                this.uniformBuffer.handle(), slot, colorWidth, colorHeight)) {
+            this.dispatchFail++;
+            return;
+        }
+        this.dispatchOk++;
+        if (!this.firstDispatchLogged) {
+            this.firstDispatchLogged = true;
+            System.err.println(TAG + " first dispatch ok: " + colorWidth + "x" + colorHeight
+                + " depthView=0x" + Long.toHexString(this.depthView.handle())
+                + " visibility=0x" + Long.toHexString(this.visibility.handle())
+                + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%");
+            System.err.flush();
+        }
+        // 4) 合成：颜色读不出来（同一资源不能既当 RT 又当 SRV），先整幅拷一份。
+        Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), this.colorCopy.handle(),
+            0, 0, 0, 0, 0, 0, colorWidth, colorHeight);
+
+        // 4a) P1: the shared G-buffer. Built ONCE per frame, right after the
+        //     colour copy, and consumed by both denoisers below. Every guide
+        //     they read (normal / albedo / roughness / material) comes from this
+        //     one set of textures instead of three separate reconstructions.
+        //     rt_shadows=1 already gated; gbuffer=0 keeps the pre-P1 path.
+        boolean gbufRan = false;
+        if (gbufferActive()) {
+            gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight);
+        }
+
+        // 4b) 可选：先跑手写降噪器（rt_hand_denoise=1），再跑 AMD FSR Ray
+        //     Regeneration（rt_denoise=1）。两者都是 compute，必须在 render pass
+        //     之前录制。任何一步失败都返回 false，下面自动回退到原始掩码的合成
+        //     路径 —— 只是没有半影，不报错、不崩溃。
+        boolean handRan = false;
+        if (Dx12Config.getInstance().isRtHandDenoiseActive()) {
+            handRan = tryHandDenoise(ctx, minecraft, colorWidth, colorHeight);
+        }
+        boolean rrRan = false;
+        if (Dx12Config.getInstance().isRtDenoiseActive()) {
+            // P2: with the G-buffer up the ML stage is fed a direct-diffuse
+            // RADIANCE signal built from the shared guides, so it no longer
+            // wants the pre-smoothed mask: the hand stage's output would destroy
+            // exactly the 1-spp noise the radiance contract resolves into a
+            // penumbra. The chain stays hand -> RR on the legacy path only.
+            Dx12GpuTexture rrSource;
+            if (gbufRan) {
+                rrSource = this.visibility;
+            } else {
+                rrSource = handRan ? this.handDenoised : this.visibility;
+            }
+            rrRan = tryDenoise(ctx, minecraft, colorWidth, colorHeight, rrSource);
+        }
+
+        // 4c) NRC GI sampling loop (rt_nrc=1). It consumes the depth buffer (which
+        //     rtDispatch just left in NON_PIXEL_SHADER_RESOURCE) and the same TLAS,
+        //     and writes the reduced-res predicted radiance that the composite
+        //     below samples. Any failure latches NRC off for the session; the rest
+        //     of the frame is unaffected.
+        boolean nrcRan = false;
+        Dx12Config nrcConfig = Dx12Config.getInstance();
+        pollNrcLive();
+        if (nrcActive()) {
+            nrcRan = tryNrc(ctx, minecraft, colorWidth, colorHeight);
+        }
+
+        long pipeline;
+        Dx12GpuTexture shadowTex;
+        Dx12GpuTextureView shadowView;
+        int shadowFormat;
+        final boolean useDenoised = rrRan || handRan;
+        if (nrcRan) {
+            // One shader for every rt_nrc debug view: Stage D2 decides what goes
+            // into GiTex.rgb and whether GiTex.a attenuates (0) or not.
+            pipeline = nrcCompositePipeline(useDenoised, color.getFormat().ordinal());
+        } else if (useDenoised) {
+            // 两条降噪路径的输出都是 R16_FLOAT（ML 优先），共用同一条合成管线。
+            pipeline = compositeDenoisedPipeline(color.getFormat().ordinal());
+        } else {
+            pipeline = compositePipeline(color.getFormat().ordinal());
+        }
+        if (useDenoised) {
+            shadowTex = rrRan ? this.denoised : this.handDenoised;
+            shadowView = rrRan ? this.denoisedView : this.handDenoisedView;
+            shadowFormat = GpuFormat.R16_FLOAT.ordinal();
+        } else {
+            shadowTex = this.visibility;
+            shadowView = this.visibilityView;
+            shadowFormat = GpuFormat.RGBA16_FLOAT.ordinal();
+        }
+        if (pipeline == 0L) {
+            noteFailure("composite pipeline creation failed");
+            return;
+        }
+        Dx12Native.dx12BeginRenderPass(ctx, new long[]{color.handle()}, new int[]{0},
+            new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, colorWidth, colorHeight);
+        try {
+            Dx12Native.dx12SetPipeline(ctx, pipeline, false);
+            if (nrcRan) {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
+                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
+                        shadowFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.nrcGi,
+                        this.nrcGiView, GpuFormat.RGBA16_FLOAT.ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+            } else {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
+                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
+                        shadowFormat, 3)),
+                    this.uniformBuffer.handle(), slot);
+            }
+            Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
+        } finally {
+            Dx12Native.dx12EndRenderPass(ctx);
+        }
+        this.compositeOk++;
+        maybeDumpMaskStats();
+        benchTick(minecraft);
+        long now = System.nanoTime();
+        if (now - this.lastFrameLogNanos >= 5_000_000_000L) {
+            this.lastFrameLogNanos = now;
+            System.err.println(TAG + " ok dispatches=" + this.dispatchOk
+                + " composites=" + this.compositeOk + " size=" + colorWidth + "x" + colorHeight
+                + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%"
+                + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
+                + " stats="
+                + Dx12Native.dx12RtStats() + " | " + Dx12RtScene.debugSummary());
+            System.err.flush();
+        }
+    }
+
+    /** {@code Dx12ShaderPackRenderer} 用它判断世界几何捕获是否被内置阴影模式接管。 */
+    boolean isSceneOwner() {
+        return this.ownsScene;
+    }
+
+    /**
+     * Records the water mask the frontend binds for {@code terrain_translucent}
+     * so the G-buffer can mark water as material class 2 / roughness 0.05.
+     *
+     * <p>Called from {@code Dx12RenderPassBackend.pushDescriptors} at the one
+     * place that already special-cases {@code WaterMaskSampler}, so it costs a
+     * field write on a cold path and nothing per frame.
+     */
+    static void noteWaterMask(Dx12GpuTexture texture) {
+        if (texture == null) {
+            return;
+        }
+        synchronized (WATER_MASK_LOCK) {
+            if (WATER_MASK_TEX == texture) {
+                return;
+            }
+            WATER_MASK_TEX = texture;
+        }
+    }
+
+    /**
+     * The water mask handle to hand the G-buffer, or 0 when there is none that
+     * is safe to read this frame.
+     *
+     * <p>The mask lives in the level target bundle, so it is closed when the
+     * level unloads or the render target is recreated. The native side keeps a
+     * raw handle, so it may only ever see a handle we have proved is still open
+     * and is the format the G-buffer pass expects.
+     */
+    private static long safeWaterMaskHandle() {
+        Dx12GpuTexture tex;
+        synchronized (WATER_MASK_LOCK) {
+            tex = WATER_MASK_TEX;
+        }
+        if (tex == null || tex.isClosed()) {
+            return 0L;
+        }
+        return tex.getFormat() == GpuFormat.R32_FLOAT ? tex.handle() : 0L;
+    }
+
+    private static final Object WATER_MASK_LOCK = new Object();
+    private static volatile Dx12GpuTexture WATER_MASK_TEX;
+
+    // ------------------------------------------------------------------
+    // FSR Ray Regeneration（AMD FSR SDK 2.4 denoiser，FSR 1.2.1）
+    //
+    // 引导输入的真实性（详见 native/src/fsr_ray_regeneration.cpp）：
+    //   深度 / 运动矢量  真实 —— 与 FSR 4 用的是同一份逐帧捕获（ngx_dlss_render
+    //                    的 MV compute 输出），没有第二条路径。
+    //   线性深度 / 法线  由上面的真实深度在 compute shader 里推导（八面体编码 +
+    //                    合成常数粗糙度与材质 0）。
+    //   albedo          合成常数（本渲染器没有 G-buffer；仅 dominant-light 需要）。
+    //   可见性           RT 掩码本身，按逐像素逐帧旋转的圆盘抖动采样，把确定性
+    //                    硬边变成随机可见性 —— AMD 的降噪器是保边的，对确定性硬
+    //                    边会原样透传（已实测），只有随机输入它才会真正积分出半影。
+    // ------------------------------------------------------------------
+
+    /**
+     * 录制一帧降噪。返回 true 表示 {@link #denoised} 里有可用的降噪结果，
+     * 调用方应使用降噪合成；false 表示回退到原始掩码。
+     *
+     * <p>绝不抛异常：所有失败都计数、记录一次，然后返回 false。
+     */
+    private boolean tryDenoise(long ctx, Minecraft minecraft, int width, int height,
+                               Dx12GpuTexture source) {
+        try {
+            if (!ensureDenoiseTargets(width, height)) {
+                return false;
+            }
+            Dx12Config config = Dx12Config.getInstance();
+            if (!this.denoiseConfigured) {
+                this.denoiseConfigured = true;
+                // Signal 2 = FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, the
+                // legacy visibility contract. With gbuffer=1 the native side
+                // ignores it and creates the context with
+                // FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE instead (see
+                // fsr_ray_regeneration.cpp). Penumbra dither stays available for
+                // the legacy path only; the direct-diffuse signal carries real
+                // cone noise, so dithering it would double-count.
+                final boolean gbuf = gbufferActive();
+                Dx12Native.dx12RtDenoiseConfigure(true, 2,
+                    config.getRtDenoisePenumbra(), gbuf);
+                System.err.println(TAG + " denoise enabled: FSR Ray Regeneration 1.2.1,"
+                    + " signal=" + (gbuf ? "direct-diffuse (P2, G-buffer guides)"
+                        : "dominant-light-visibility (legacy)")
+                    + ", penumbra=" + (config.getRtDenoisePenumbra() / 10.0f) + "px | "
+                    + Dx12Native.dx12RtDenoiseStatus());
+                System.err.flush();
+            }
+            buildCameraBlock(minecraft);
+            boolean ok = Dx12Native.dx12RtDenoiseDispatch(ctx, source.handle(),
+                this.denoised.handle(), this.cameraBlock, width, height);
+            if (!ok) {
+                this.denoiseFail++;
+                if (!this.denoiseFailLogged) {
+                    this.denoiseFailLogged = true;
+                    System.err.println(TAG + " denoise unavailable — falling back to the"
+                        + " raw mask composite (details in dll-diag.log)");
+                    System.err.flush();
+                }
+                return false;
+            }
+            this.denoiseOk++;
+            if (!this.denoiseFirstOkLogged) {
+                this.denoiseFirstOkLogged = true;
+                // Say what the ML denoiser was actually fed: with the hand stage on
+                // this is the R16_FLOAT hand-denoised signal, otherwise the raw
+                // RGBA16_FLOAT RT mask (today's path).
+                System.err.println(TAG + " first denoised dispatch ok: " + width + "x"
+                    + height + " in="
+                    + (source == this.handDenoised ? "R16_FLOAT(hand-denoised)"
+                        : "RGBA16_FLOAT(raw mask)")
+                    + " out=R16_FLOAT");
+                System.err.flush();
+            }
+            return true;
+        } catch (Throwable t) {
+            this.denoiseFail++;
+            if (!this.denoiseFailLogged) {
+                this.denoiseFailLogged = true;
+                System.err.println(TAG + " denoise threw (ignored, raw composite): " + t);
+                System.err.flush();
+            }
+            return false;
+        }
+    }
+
+    /** 降噪输出纹理：R16_FLOAT + UAV，只在功能打开时分配。 */
+    private boolean ensureDenoiseTargets(int width, int height) {
+        if (this.denoised != null && this.width == width && this.height == height) {
+            return true;
+        }
+        if (this.denoisedView != null) {
+            this.denoisedView.close();
+            this.denoisedView = null;
+        }
+        if (this.denoised != null) {
+            this.denoised.close();
+            this.denoised = null;
+        }
+        this.denoised = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-shadow denoised",
+            GpuFormat.R16_FLOAT, width, height, 1, 1);
+        this.denoisedView = new Dx12GpuTextureView(this.denoised, 0, 1);
+        System.err.println(TAG + " denoised target created " + width + "x" + height
+            + " fmt=R16_FLOAT(uav)");
+        System.err.flush();
+        return true;
+    }
+
+    /** 手写滤波输出纹理：R16_FLOAT + UAV，只在 rt_hand_denoise=1 时分配。 */
+    private boolean ensureHandTargets(int width, int height) {
+        if (this.handDenoised != null && this.width == width && this.height == height) {
+            return true;
+        }
+        if (this.handDenoisedView != null) {
+            this.handDenoisedView.close();
+            this.handDenoisedView = null;
+        }
+        if (this.handDenoised != null) {
+            this.handDenoised.close();
+            this.handDenoised = null;
+        }
+        this.handDenoised = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-shadow hand denoised",
+            GpuFormat.R16_FLOAT, width, height, 1, 1);
+        this.handDenoisedView = new Dx12GpuTextureView(this.handDenoised, 0, 1);
+        System.err.println(TAG + " hand-denoise target created " + width + "x" + height
+            + " fmt=R16_FLOAT(uav)");
+        System.err.flush();
+        return true;
+    }
+
+    /**
+     * 录制一帧手写降噪（{@code rt_hand_denoise=1}）。返回 true 表示
+     * {@link #handDenoised} 里有可用的滤波结果。
+     *
+     * <p>顺序上它必须排在 {@link #tryDenoise} 之前：AMD FSR Ray Regeneration 的
+     * 信号输入就是这里的结果（FSR 链路规定 hand denoiser 在 ML 降噪之前）。
+     * 任何失败都只计数一次然后返回 false，调用方回退到原始掩码。
+     */
+    /** True when the shared G-buffer should be built (respects the live A/B value). */
+    private boolean gbufferActive() {
+        Dx12Config config = Dx12Config.getInstance();
+        if (config.getRtShadows() != 1) {
+            return false;
+        }
+        if (this.gbufLiveValue >= 0) {
+            return this.gbufLiveValue == 1;
+        }
+        return config.isGbufferActive();
+    }
+
+    /**
+     * Builds the shared G-buffer for this frame (P1). Returns true when the
+     * guides are ready and both denoisers should read them.
+     *
+     * <p>Deliberately tiny on the Java side: the pass, its resources and the
+     * guide provenance all live in {@code rt_gbuffer.cpp}, so there is exactly
+     * one implementation of the guides and no chance of a consumer drifting
+     * from it. Any failure logs once and returns false, which makes Ray
+     * Regeneration fall back to its legacy visibility path.
+     */
+    private boolean tryGbuffer(long ctx, Minecraft minecraft, int width, int height) {
+        try {
+            if (!this.gbufferConfigured) {
+                this.gbufferConfigured = true;
+                Dx12Native.dx12RtGbufferConfigure(true);
+                System.err.println(TAG + " gbuffer enabled: shared G-buffer for every "
+                    + "consumer | " + Dx12Native.dx12RtGbufferStatus());
+                System.err.flush();
+            }
+            buildCameraBlock(minecraft);
+            boolean ok = Dx12Native.dx12RtGbufferFrame(ctx, this.colorCopy.handle(),
+                this.visibility.handle(), safeWaterMaskHandle(), this.cameraBlock,
+                width, height);
+            if (!ok) {
+                this.gbufferFail++;
+                if (!this.gbufferFailLogged) {
+                    this.gbufferFailLogged = true;
+                    System.err.println(TAG + " gbuffer unavailable — denoiser falls back to "
+                        + "its legacy synthesised guides (details in dll-diag.log)");
+                    System.err.flush();
+                }
+                return false;
+            }
+            this.gbufferOk++;
+            if (!this.gbufferFirstOkLogged) {
+                this.gbufferFirstOkLogged = true;
+                System.err.println(TAG + " first gbuffer frame ok: " + width + "x" + height
+                    + " in=depth(REAL)+mv(REAL)+colour+visibility out=normals/albedo/"
+                    + "roughness/material | " + Dx12Native.dx12RtGbufferStatus());
+                System.err.flush();
+            }
+            return true;
+        } catch (Throwable t) {
+            this.gbufferFail++;
+            if (!this.gbufferFailLogged) {
+                this.gbufferFailLogged = true;
+                System.err.println(TAG + " gbuffer threw (ignored, legacy guides): " + t);
+                System.err.flush();
+            }
+            return false;
+        }
+    }
+
+    private boolean tryHandDenoise(long ctx, Minecraft minecraft, int width, int height) {
+        try {
+            if (!ensureHandTargets(width, height)) {
+                return false;
+            }
+            Dx12Config config = Dx12Config.getInstance();
+            if (!this.handConfigured) {
+                this.handConfigured = true;
+                Dx12Native.dx12RtHandDenoiseConfigure(true,
+                    config.getRtHandDenoiseStrength());
+                System.err.println(TAG + " hand denoiser enabled: spatial(joint-bilateral"
+                    + " depth+normal) + temporal(MV reprojection, 3x3 neighbourhood clamp),"
+                    + " strength=" + config.getRtHandDenoiseStrength() + "% | "
+                    + Dx12Native.dx12RtHandDenoiseStatus());
+                System.err.flush();
+            }
+            buildCameraBlock(minecraft);
+            boolean ok = Dx12Native.dx12RtHandDenoiseDispatch(ctx, this.visibility.handle(),
+                this.handDenoised.handle(), this.cameraBlock, width, height);
+            if (!ok) {
+                this.handFail++;
+                if (!this.handFailLogged) {
+                    this.handFailLogged = true;
+                    System.err.println(TAG + " hand denoiser unavailable — falling back to"
+                        + " the raw mask (details in dll-diag.log)");
+                    System.err.flush();
+                }
+                return false;
+            }
+            this.handOk++;
+            if (!this.handFirstOkLogged) {
+                this.handFirstOkLogged = true;
+                System.err.println(TAG + " first hand-denoised dispatch ok: " + width + "x"
+                    + height + " in=RGBA16_FLOAT out=R16_FLOAT");
+                System.err.flush();
+            }
+            return true;
+        } catch (Throwable t) {
+            this.handFail++;
+            if (!this.handFailLogged) {
+                this.handFailLogged = true;
+                System.err.println(TAG + " hand denoiser threw (ignored, raw composite): "
+                    + t);
+                System.err.flush();
+            }
+            return false;
+        }
+    }
+
+    private long compositeDenoisedPipeline(int formatOrdinal) {        if (this.compositeDenoisedPipeline != 0L
+            && this.compositeDenoisedFormat == formatOrdinal) {
+            return this.compositeDenoisedPipeline;
+        }
+        if (this.compositeDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeDenoisedPipeline);
+            this.compositeDenoisedPipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_DENOISED_PS, formatOrdinal,
+            new int[]{3, 3}, 0, 0);
+        this.compositeDenoisedPipeline = handle;
+        this.compositeDenoisedFormat = formatOrdinal;
+        return handle;
+    }
+
+    /**
+     * 填 86-float 相机块（布局与 {@code dx12RtDenoiseDispatch} 一致）。
+     *
+     * <p>矩阵用 JOML 的 {@code Matrix4f.get(float[])}（列主序）直接写入，正是
+     * ffx-api DX12 后端要求的 "column-major with column vectors → 直接 memcpy"。
+     * 光方向按 ffx 约定由光源指向目标，因此取太阳方向的负向。
+     */
+    private void buildCameraBlock(Minecraft minecraft) {
+        GameRenderState renderState = minecraft.gameRenderer == null ? null
+            : minecraft.gameRenderer.gameRenderState();
+        LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
+        CameraRenderState camera = levelState == null ? null : levelState.cameraRenderState;
+        SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
+
+        float camX = 0.0f, camY = 0.0f, camZ = 0.0f;
+        if (camera != null && camera.pos != null) {
+            camX = (float) camera.pos.x;
+            camY = (float) camera.pos.y;
+            camZ = (float) camera.pos.z;
+        }
+
+        Matrix4f projection = new Matrix4f();
+        Matrix4f viewProj = new Matrix4f();
+        if (camera != null) {
+            projection.set(Dx12ShaderPackRenderer.levelProjection(camera, renderState));
+            viewProj.set(projection).mul(camera.viewRotationMatrix);
+        }
+        if (!this.havePrevViewProj) {
+            this.prevViewProj.set(viewProj);
+            this.havePrevViewProj = true;
+        }
+        Matrix4f invViewProj = new Matrix4f(viewProj).invert();
+        Matrix4f view = new Matrix4f();
+        if (camera != null) {
+            view.set(camera.viewRotationMatrix).translate(-camX, -camY, -camZ);
+        }
+
+        float[] m = this.cameraBlock;
+        int o = 0;
+        viewProj.get(m, o); o += 16;
+        invViewProj.get(m, o); o += 16;
+        this.prevViewProj.get(m, o); o += 16;
+        view.get(m, o); o += 16;
+        projection.get(m, o); o += 16;
+        m[o++] = camX;
+        m[o++] = camY;
+        m[o++] = camZ;
+
+        // 太阳方向：与原版 SkyRenderer 一致（Axis.YP(-90) 后绕 X 轴旋转 sunAngle）。
+        float sunAngle = sky == null ? 0.0f : sky.sunAngle;
+        float sx = -(float) Math.sin(sunAngle);
+        float sy = (float) Math.cos(sunAngle);
+        double len = Math.sqrt(sx * sx + sy * sy);
+        if (len < 1e-6) {
+            len = 1.0;
+        }
+        // 光源 -> 目标 = -(表面 -> 太阳)
+        m[o++] = (float) (-sx / len);
+        m[o++] = (float) (-sy / len);
+        m[o] = 0.0f;
+
+        this.prevViewProj.set(viewProj);
+    }
+
+    // ------------------------------------------------------------------
+    // 场景开关（Dx12RtScene.enabled 的所有权只在本驱动与光影包之间交接）
+    // ------------------------------------------------------------------
+
+    private void enableScene(Minecraft minecraft) {
+        if (Dx12RtScene.enabled) {
+            return;
+        }
+        Dx12RtScene.clear();
+        Dx12RtScene.enabled = true;
+        this.ownsScene = true;
+        Dx12Native.dx12RtSetBuiltinMode(true);
+        System.err.println(TAG + " enabled (built-in mode, no shader pack) — capturing chunk geometry");
+        System.err.flush();
+        // 已经建好的区块不会重新上传：让原版丢弃并重编译全部 section（下一个 tick）。
+        if (minecraft.level != null) {
+            minecraft.execute(() -> {
+                try {
+                    if (Dx12RtScene.enabled && minecraft.level != null) {
+                        minecraft.levelRenderer.invalidateCompiledGeometry(minecraft.level,
+                            minecraft.options, minecraft.gameRenderer.mainCamera(),
+                            minecraft.getBlockColors());
+                        System.err.println(TAG + " invalidateCompiledGeometry scheduled "
+                            + "(rebuilding all section meshes for RT capture)");
+                        System.err.flush();
+                    }
+                } catch (Throwable t) {
+                    // 重建失败只影响光追几何，不影响地形渲染。
+                    System.err.println(TAG + " invalidateCompiledGeometry failed (ignored): " + t);
+                    System.err.flush();
+                }
+            });
+        }
+    }
+
+    /** 旗标关闭 / 光影包接管时释放场景（BLAS 全部回收，之后零 RT 开销）。 */
+    private void disableScene() {
+        if (!this.ownsScene) {
+            return;
+        }
+        this.ownsScene = false;
+        Dx12RtScene.enabled = false;
+        Dx12RtScene.clear();
+        Dx12Native.dx12RtSetBuiltinMode(false);
+        // 释放本驱动持有的 RT 纹理 / uniform 缓冲 / 合成管线：关闭后零 RT 资源。
+        // 只在原生库仍存活时销毁句柄（设备已销毁时资源本来就没了）。
+        if (Dx12Native.isLoaded()) {
+            invalidate();
+        }
+        System.err.println(TAG + " disabled (rt_shadows=0) — RT scene released, plain rendering");
+        System.err.flush();
+    }
+
+    // ------------------------------------------------------------------
+    // uniform（布局 = Dx12ShaderPackRenderer.UNIFORM_HEADER，见类注释）
+    // ------------------------------------------------------------------
+
+    private int uniformSlot() {
+        return (int) (this.frameIndex % Dx12ShaderPackRenderer.UNIFORM_FRAMES)
+            * Dx12ShaderPackRenderer.UNIFORM_SLOT;
+    }
+
+    private void ensureUniformBuffer() {
+        if (this.uniformBuffer != null && !this.uniformBuffer.isClosed()) {
+            return;
+        }
+        int bytes = Dx12ShaderPackRenderer.UNIFORM_SLOT * Dx12ShaderPackRenderer.UNIFORM_FRAMES;
+        this.uniformBuffer = new Dx12GpuBuffer(GpuBuffer.USAGE_MAP_WRITE, bytes);
+        this.uniformView = this.uniformBuffer.map(0L, bytes, false, true);
+        this.uniformMapped = this.uniformView.data();
+        this.uniformMapped.order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    /** 按 {@code UNIFORM_HEADER} 的偏移写入 raygen 需要的字段 + 合成强度。 */
+    private void writeUniforms(Minecraft minecraft, int width, int height, int base) {
+        ensureUniformBuffer();
+        ByteBuffer buffer = this.uniformMapped;
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+
+        GameRenderState renderState = minecraft.gameRenderer == null ? null
+            : minecraft.gameRenderer.gameRenderState();
+        LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
+        CameraRenderState camera = levelState == null ? null : levelState.cameraRenderState;
+        SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
+
+        float cameraX = 0.0f, cameraY = 0.0f, cameraZ = 0.0f;
+        if (camera != null && camera.pos != null) {
+            cameraX = (float) camera.pos.x;
+            cameraY = (float) camera.pos.y;
+            cameraZ = (float) camera.pos.z;
+        }
+
+        // Viewport / Time（raygen 不读，但保持与光影包槽位一致，便于对比排查）
+        buffer.putFloat(base, width);
+        buffer.putFloat(base + 4, height);
+        buffer.putFloat(base + 8, 1.0f / Math.max(1, width));
+        buffer.putFloat(base + 12, 1.0f / Math.max(1, height));
+        long gameTime = minecraft.level == null ? 0L : minecraft.level.getGameTime();
+        buffer.putFloat(base + 16, gameTime / 20.0f);
+        buffer.putFloat(base + 20, (float) this.frameIndex);
+        buffer.putFloat(base + 24, this.deltaSeconds);
+        buffer.putFloat(base + 28, gameTime / 20.0f);
+
+        // CameraPosition（raygen 用它把相机相对坐标变回世界坐标）
+        buffer.putFloat(base + 32, cameraX);
+        buffer.putFloat(base + 36, cameraY);
+        buffer.putFloat(base + 40, cameraZ);
+        buffer.putFloat(base + 44, 1.0f);
+
+        // SunDirection：与原版 SkyRenderer 一致（Axis.YP(-90) 后绕 X 轴旋转 sunAngle）。
+        float sunAngle = sky == null ? 0.0f : sky.sunAngle;
+        float sunX = -(float) Math.sin(sunAngle);
+        float sunY = (float) Math.cos(sunAngle);
+        buffer.putFloat(base + 48, sunX);
+        buffer.putFloat(base + 52, sunY);
+        buffer.putFloat(base + 56, 0.0f);
+        buffer.putFloat(base + 60, sunY);
+
+        // PassParams：x = 阴影强度（合成用），y = shadow ray 最大长度，z = 法线偏移。
+        buffer.putFloat(base + 64, Dx12Config.getInstance().rtShadowStrength01());
+        buffer.putFloat(base + 68, MAX_RAY_DISTANCE);
+        buffer.putFloat(base + 72, NORMAL_OFFSET);
+        // PassParams.w = NRC composite blend (0 = untouched image, 1 = full).
+        // The NRC composite shader does not read it any more (the scene-unit
+        // conversion is measured on the GPU), but keeping it filled makes the
+        // uniform block self-describing in a capture.
+        buffer.putFloat(base + 76, nrcActive() ? Dx12Native.dx12NrcIndirectGain()
+            : 0.0f);
+
+        // 其余字段 raygen 不读；清零避免上一帧残留（同一槽位 3 帧后才复用）。
+        for (int offset = 80; offset < 144; offset += 4) {
+            buffer.putFloat(base + offset, 0.0f);
+        }
+        // Misc.x (offset 128) is borrowed by the built-in NRC composite shader
+        // for the display gamma: it is the only way that shader can de-gamma
+        // before adding and re-encode after. No shader pack is active in this
+        // path (the driver stands down when one is), so no pack reads Misc.
+        if (nrcActive()) {
+            buffer.putFloat(base + 128,
+                Dx12Config.getInstance().nrcDisplayGamma());
+        }
+
+        // InvViewProj（深度 → 世界）
+        float[] matrix = new float[16];
+        Matrix4f viewProj = new Matrix4f();
+        if (camera != null) {
+            viewProj.set(Dx12ShaderPackRenderer.levelProjection(camera, renderState))
+                .mul(camera.viewRotationMatrix);
+        }
+        Matrix4f invViewProj = new Matrix4f(viewProj).invert();
+        invViewProj.get(matrix);
+        for (int i = 0; i < 16; i++) {
+            buffer.putFloat(base + 144 + i * 4, matrix[i]);
+        }
+        // ViewRotation
+        if (camera != null) {
+            camera.viewRotationMatrix.get(matrix);
+        } else {
+            new Matrix4f().get(matrix);
+        }
+        for (int i = 0; i < 16; i++) {
+            buffer.putFloat(base + 208 + i * 4, matrix[i]);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // GPU 资源
+    // ------------------------------------------------------------------
+
+    private void ensureTargets(Dx12GpuTexture color, Dx12GpuTexture depth,
+                               int colorWidth, int colorHeight) {
+        if (this.visibility != null && this.width == colorWidth && this.height == colorHeight
+            && this.colorHandle == color.handle() && this.depthHandle == depth.handle()
+            && this.colorFormat == color.getFormat()) {
+            return;
+        }
+        closeTargets();
+        GpuFormat format = color.getFormat();
+        // 可见性纹理：UAV（自定义位 32）+ SRV，格式与光影包 fx:N 输出槽一致。
+        this.visibility = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-shadow visibility",
+            GpuFormat.RGBA16_FLOAT, colorWidth, colorHeight, 1, 1);
+        this.visibilityView = new Dx12GpuTextureView(this.visibility, 0, 1);
+        // 颜色副本：合成 pass 需要读原色（同一资源不能同时当 RT 和 SRV）。
+        this.colorCopy = new Dx12GpuTexture(GpuTexture.USAGE_TEXTURE_BINDING,
+            "rt-shadow color copy", format, colorWidth, colorHeight, 1, 1);
+        this.colorCopyView = new Dx12GpuTextureView(this.colorCopy, 0, 1);
+        this.depthView = new Dx12GpuTextureView(depth, 0, depth.getMipLevels());
+        this.width = colorWidth;
+        this.height = colorHeight;
+        this.colorHandle = color.handle();
+        this.depthHandle = depth.handle();
+        this.colorFormat = format;
+        this.compositeFormat = format.ordinal();
+        System.err.println(TAG + " targets created " + colorWidth + "x" + colorHeight
+            + " colorFmt=" + format + " visibility=RGBA16_FLOAT(uav)"
+            + " depth=0x" + Long.toHexString(depth.handle()));
+        System.err.flush();
+    }
+
+    // ------------------------------------------------------------------
+    // NRC GI sampling loop (AMD FidelityFX Radiance Caching 0.9.0)
+    //
+    // Plumbed exactly like the denoisers above: one native call per frame,
+    // recording into the same command list, and a flag-gendered fallback to the
+    // plain composite on any failure.  The prediction is a QUARTER-RES
+    // (1/nrc_res_div) RGBA16F texture; the composite samples it bilinearly, so
+    // the upscaling is free.
+    //
+    // What is real vs approximated (see nrc_gi.h for the full statement):
+    //   position  real  - reconstructed from the real depth buffer
+    //   normal    synth - derived from depth derivatives; this client has no
+    //                     normal G-buffer, so per-material normals are lost
+    //   viewDir   real  - from the camera position
+    //   albedo    const - nrc_albedo (default 0.6); using the rendered colour
+    //                     would feed the cache its own output
+    //   roughness const - nrc_roughness (default 0.9)
+    //   radiance  approx- 2 diffuse bounces against the chunk TLAS, smooth sky
+    //                     gradient + analytic sun NEE, clamped at 10
+    // ------------------------------------------------------------------
+
+    /** Effective rt_nrc (live override wins when DX12_NRC_LIVE=1). */
+    private boolean nrcActive() {
+        Dx12Config config = Dx12Config.getInstance();
+        if (config.getRtShadows() != 1) {
+            return false;
+        }
+        if (this.nrcLiveRtNrc >= 0) {
+            return this.nrcLiveRtNrc == 1;
+        }
+        return config.getRtNrc() == 1;
+    }
+
+    /** Effective debug-view mode (0 = composite, 1..7 = see nrc_gi.hlsl). */
+    private int nrcDebugView() {
+        if (this.nrcLiveDebugView >= 0) {
+            return this.nrcLiveDebugView;
+        }
+        return Dx12Config.getInstance().getNrcDebugView();
+    }
+
+    /**
+     * Poll the properties file for rt_nrc / nrc_debug_view (DX12_NRC_LIVE=1 only).
+     * Turning rt_nrc off releases every NRC resource immediately, so the A/B is
+     * a true "zero NRC work" frame.
+     */
+    private void pollNrcLive() {
+        if (this.nrcLiveEnabled < 0) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - this.nrcLivePollNanos < 1_000_000_000L) {
+            return;
+        }
+        this.nrcLivePollNanos = now;
+        try {
+            java.nio.file.Path path = Dx12Config.getInstance().configPathForDiagnostics();
+            if (path == null || !java.nio.file.Files.isRegularFile(path)) {
+                return;
+            }
+            String text = java.nio.file.Files.readString(path);
+            if (this.nrcLiveEnabled == 0) {
+                // Diagnostics-only switch, read from the config file (not the
+                // environment, so it survives any launcher wrapper).  A shipped
+                // config has no nrc_live key, so this costs ONE file read and
+                // then turns itself off for the rest of the session.
+                this.nrcLiveEnabled = readIntProperty(text, "nrc_live", 0) == 1 ? 1 : -1;
+                if (this.nrcLiveEnabled < 0) {
+                    return;
+                }
+                System.err.println(TAG + " NRC live A/B polling enabled (nrc_live=1)");
+                System.err.flush();
+            }
+            int rt = readIntProperty(text, "rt_nrc", this.nrcLiveRtNrc >= 0
+                ? this.nrcLiveRtNrc : Dx12Config.getInstance().getRtNrc());
+            int dbg = readIntProperty(text, "nrc_debug_view",
+                this.nrcLiveDebugView >= 0 ? this.nrcLiveDebugView
+                    : Dx12Config.getInstance().getNrcDebugView());
+            if (rt != this.nrcLiveRtNrc) {
+                this.nrcLiveRtNrc = rt;
+                System.err.println(TAG + " LIVE rt_nrc=" + rt
+                    + " (config file changed)");
+                System.err.flush();
+                if (rt == 0) {
+                    this.nrcReady = false;
+                    this.nrcFailed = false;
+                    releaseNrc();
+                }
+            }
+            if (dbg != this.nrcLiveDebugView) {
+                this.nrcLiveDebugView = dbg;
+                System.err.println(TAG + " LIVE nrc_debug_view=" + dbg);
+                System.err.flush();
+            }
+
+            // Live tuning knobs (2026-12-09).  Only knobs that cannot change the
+            // ffx context's baked-in capacity are read here.  A learning-rate
+            // change resets the cache on the native side, so a sequence of
+            // phases in one session is a sequence of independent runs.
+            final String[] liveKeys = { "nrc_learning_rate", "nrc_lr_halflife",
+                "nrc_lr_floor", "nrc_gain", "nrc_train_every", "nrc_bbox_snap",
+                "nrc_reset_bbox", "nrc_reset_camera", "nrc_reset_sun",
+                "nrc_reset_cooldown",
+                // GI composite knobs (2026-12-09): every one of them can be
+                // swept live, which is what makes a gain/fraction sweep possible
+                // inside a single launch.
+                "nrc_gi_frac", "nrc_mask_depth", "nrc_mask_normal",
+                "nrc_display_gamma", "nrc_albedo_prior" };
+            StringBuilder sig = new StringBuilder();
+            for (String key : liveKeys) {
+                sig.append(key).append('=').append(readProperty(text, key)).append(';');
+            }
+            String signature = sig.toString();
+            if (this.nrcConfigured && !signature.equals(this.nrcLiveSig)) {
+                this.nrcLiveSig = signature;
+                Dx12Config c = Dx12Config.getInstance();
+                float lr = liveFloat(text, "nrc_learning_rate", c.getNrcLearningRate());
+                int halfLife = liveInt(text, "nrc_lr_halflife", c.getNrcLrHalfLife());
+                float floor = liveFloat(text, "nrc_lr_floor",
+                    c.nrcLrFloor01() * 100.0f) / 100.0f;
+                float gain01 = liveFloat(text, "nrc_gain", c.nrcGain01() * 100.0f)
+                    / 100.0f;
+                int trainEvery = liveInt(text, "nrc_train_every", c.getNrcTrainEvery());
+                int snap = liveInt(text, "nrc_bbox_snap", c.getNrcBboxSnap());
+                float rb = liveFloat(text, "nrc_reset_bbox", c.getNrcResetBbox());
+                float rc = liveFloat(text, "nrc_reset_camera", c.getNrcResetCamera());
+                float rs = liveFloat(text, "nrc_reset_sun", c.getNrcResetSun());
+                int cd = liveInt(text, "nrc_reset_cooldown", c.getNrcResetCooldown());
+                float giFrac = liveFloat(text, "nrc_gi_frac",
+                    c.nrcGiFrac01() * 100.0f) / 100.0f;
+                float maskD = liveFloat(text, "nrc_mask_depth",
+                    c.nrcMaskDepth01() * 100.0f) / 100.0f;
+                float maskN = liveFloat(text, "nrc_mask_normal",
+                    c.nrcMaskNormal01() * 100.0f) / 100.0f;
+                float gamma = liveFloat(text, "nrc_display_gamma",
+                    c.nrcDisplayGamma() * 100.0f) / 100.0f;
+                float prior = liveFloat(text, "nrc_albedo_prior",
+                    c.nrcAlbedoPrior01() * 100.0f) / 100.0f;
+                pushNrcConfig(Math.max(1, trainEvery), nrcDebugView(),
+                    Math.max(0.0f, gain01), Math.max(0.0f, lr),
+                    Math.max(0, halfLife), Math.min(Math.max(floor, 0.0f), 1.0f),
+                    Math.max(0, snap), rb, rc, rs, Math.max(0, cd),
+                    Math.min(Math.max(giFrac, 0.0f), 1.0f), maskD, maskN,
+                    Math.max(1.0f, gamma), prior);
+                System.err.println(TAG + " LIVE nrc knobs pushed: lr=" + lr
+                    + " halfLife=" + halfLife + " floor=" + floor + " gain="
+                    + gain01 + " trainEvery=" + trainEvery + " snap=" + snap
+                    + " reset(bbox=" + rb + " cam=" + rc + " sun=" + rs
+                    + " cooldown=" + cd + ") giFrac=" + giFrac + " maskD="
+                    + maskD + " maskN=" + maskN + " gamma=" + gamma + " prior="
+                    + prior + " mode=" + nrcDebugView()
+                    + " (a learning-rate change resets the cache; details in"
+                    + " dll-diag.log)");
+                System.err.flush();
+            }
+        } catch (Throwable t) {
+            // Diagnostics only: never let the poller break a frame.
+        }
+    }
+
+    private static int readIntProperty(String text, String key, int fallback) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?m)^\\s*" + java.util.regex.Pattern.quote(key)
+                + "\\s*[=:]\\s*(\\d+)")
+            .matcher(text);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    /** Raw value of one property line (null when the key is absent). */
+    private static String readProperty(String text, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?m)^\\s*" + java.util.regex.Pattern.quote(key)
+                + "\\s*[=:]\\s*(\\S+)")
+            .matcher(text);
+        return m.find() ? m.group(1).trim() : null;
+    }
+
+    private static int liveInt(String text, String key, int fallback) {
+        String v = readProperty(text, key);
+        if (v == null) return fallback;
+        try { return Integer.parseInt(v); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    private static float liveFloat(String text, String key, float fallback) {
+        String v = readProperty(text, key);
+        if (v == null) return fallback;
+        try { return Float.parseFloat(v); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    // ------------------------------------------------------------------
+    // Mask evidence (2026-12-09): prove the RT sun mask is non-trivial and
+    // reaches the composite, and dump it for a pixel diff.
+    // ------------------------------------------------------------------
+
+    /** Sun angle (radians -> degrees) from the same render state the RT uniform uses. */
+    private static float currentSunAngleDeg() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            GameRenderState renderState = (minecraft == null || minecraft.gameRenderer == null)
+                ? null : minecraft.gameRenderer.gameRenderState();
+            LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
+            SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
+            return sky == null ? 0.0f : (float) Math.toDegrees(sky.sunAngle);
+        } catch (Throwable t) {
+            return 0.0f;
+        }
+    }
+
+    /** Camera position, so an A/B leg can prove it was captured at the same pose. */
+    private static String currentPose() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            GameRenderState renderState = (minecraft == null || minecraft.gameRenderer == null)
+                ? null : minecraft.gameRenderer.gameRenderState();
+            LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
+            CameraRenderState camera = levelState == null ? null : levelState.cameraRenderState;
+            if (camera == null || camera.pos == null) {
+                return "n/a";
+            }
+            return String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f",
+                camera.pos.x, camera.pos.y, camera.pos.z);
+        } catch (Throwable t) {
+            return "n/a";
+        }
+    }
+
+    /**
+     * One-shot {@code rt-shadow mask stats} readback.
+     *
+     * <p>The question this answers is "does the mask actually reach the composite with real
+     * content": non-zero (near 1) on sun-lit ground, exactly 0 under an occluder, and a non-empty
+     * penumbra band in between. The same call writes {@code rt-shadow-mask.pgm} plus a
+     * label-specific {@code rt-shadow-mask-<tag>-f<frame>.pgm}, so two samples (or two A/B legs)
+     * at the same pose can be diffed as images without clobbering each other.
+     *
+     * <p>Runs a <b>series</b> of samples starting {@link #MASK_STATS_FIRST} composites after
+     * (re)arm (see the field block), because a single early readback sits inside the denoiser's
+     * warm-up and is not steady state. Blocking readback (deviceWaitIdle) per sample.
+     */
+    private void maybeDumpMaskStats() {
+        if (this.maskStatsFrames < 0) {
+            if (this.maskStatsCompleted) {
+                return;
+            }
+            // First successful composite of the session: arm the steady-state series.
+            armMaskStats("session start");
+            return;
+        }
+        final int frame = this.maskStatsFrames++;
+        if (frame < MASK_STATS_FIRST) {
+            return;
+        }
+        final int target = MASK_STATS_FIRST + this.maskStatsTaken * MASK_STATS_STRIDE;
+        if (frame < target) {
+            return;
+        }
+        if (this.maskStatsTaken >= MASK_STATS_SAMPLES) {
+            finishMaskSeries();
+            return;
+        }
+        final int sample = this.maskStatsTaken;
+        this.maskStatsTaken++;
+        final String suffix = String.format(java.util.Locale.ROOT, "-f%04d", frame);
+        final boolean last = this.maskStatsTaken >= MASK_STATS_SAMPLES;
+        try {
+            // Same-pose / same-world-time evidence for the A/B: the sun angle and the camera
+            // position of THIS sample, so two legs can be shown to share both.
+            System.err.println(String.format(java.util.Locale.ROOT,
+                TAG + " MASK SAMPLE frame=%d pose=%s sunDeg=%.3f",
+                frame, currentPose(), currentSunAngleDeg()));
+            // Three stages of the same frame: the raw RT mask, the hand-denoised signal and the
+            // FSR Ray Regeneration output. If the raw mask has shadow but the final one does not,
+            // the shadow is being lost in the denoiser chain, not in the raygen.
+            final String raw = dumpMaskStage(this.visibility, "rt-mask", "raw" + suffix);
+            final String hand = this.handDenoised != null
+                ? dumpMaskStage(this.handDenoised, "rt-mask-hand", "hand" + suffix) : null;
+            final String den = this.denoised != null
+                ? dumpMaskStage(this.denoised, "rt-mask-denoised", "resolved" + suffix) : null;
+            appendSeries(this.maskSeriesRaw, frame, raw);
+            appendSeries(this.maskSeriesHand, frame, hand);
+            appendSeries(this.maskSeriesDen, frame, den);
+            // Radiance-space transfer ratio: proves whether the denoiser preserves the scale the
+            // resolve divides by (1.0 = correct) and shows the warm-up ramp directly.
+            final String rad = Dx12Native.dx12RtDenoiseRadianceStats();
+            if (rad != null) {
+                System.err.println(TAG + " MASK RADIANCE " + rad);
+            }
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println(TAG + " mask readback threw (ignored): " + t);
+            System.err.flush();
+        }
+        if (last) {
+            finishMaskSeries();
+        }
+    }
+
+    /** Arms the steady-state sampling series. Called at session start and on every live change. */
+    private void armMaskStats(String reason) {
+        this.maskStatsFrames = 0;
+        this.maskStatsTaken = 0;
+        this.maskStatsCompleted = false;
+        this.maskSeriesRaw.setLength(0);
+        this.maskSeriesHand.setLength(0);
+        this.maskSeriesDen.setLength(0);
+        System.err.println(TAG + " MASK SERIES armed (" + reason + "): " + MASK_STATS_SAMPLES
+            + " samples at frames " + MASK_STATS_FIRST + ".."
+            + (MASK_STATS_FIRST + MASK_STATS_STRIDE * (MASK_STATS_SAMPLES - 1))
+            + " (+" + MASK_STATS_STRIDE + " each) - steady state, not warm-up");
+        System.err.flush();
+    }
+
+    /** Logs the accumulated time series, one line per stage. */
+    private void finishMaskSeries() {
+        this.maskStatsFrames = -1;
+        this.maskStatsCompleted = true;
+        System.err.println(TAG + " MASK SERIES rt-mask          " + this.maskSeriesRaw);
+        System.err.println(TAG + " MASK SERIES rt-mask-hand     " + this.maskSeriesHand);
+        System.err.println(TAG + " MASK SERIES rt-mask-denoised " + this.maskSeriesDen);
+        System.err.flush();
+    }
+
+    /** Appends "frame=mean" to a series builder; no-op when the stage was absent. */
+    private static void appendSeries(StringBuilder sb, int frame, String summary) {
+        if (summary == null) {
+            return;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("mean=([-+0-9.eE]+)").matcher(summary);
+        if (m.find()) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(frame).append('=').append(m.group(1));
+        }
+    }
+
+    /** Returns the one-line summary (null on failure) after logging it. */
+    private String dumpMaskStage(Dx12GpuTexture texture, String tag, String label) {
+        try {
+            String summary = Dx12Native.dx12RtMaskStats(texture.handle(), tag, label);
+            if (summary != null) {
+                System.err.println(TAG + " MASK EVIDENCE " + summary);
+                return summary;
+            }
+            System.err.println(TAG + " mask readback unavailable for " + tag + " (ignored)");
+            return null;
+        } catch (Throwable t) {
+            System.err.println(TAG + " mask readback threw for " + tag + " (ignored): " + t);
+            return null;
+        }
+    }
+
+    /**
+     * Diagnostics-only live {@code rt_sun_angle} / {@code rt_samples} polling, enabled by
+     * {@code rt_sun_cone_live=1} in gl4dx12.properties.
+     *
+     * <p>Why it exists: the P0 acceptance test is an A/B of the sun cone at the <b>same pose and
+     * sun angle</b>. Relaunching cannot guarantee that (the world ticks and the player moves), so a
+     * live knob lets one session capture 1.5 deg and 0.267 deg seconds apart. The native side
+     * rebuilds the RTPSO and retires the old state object for a few frames (see rtEnsurePipeline),
+     * so this is safe but costs a one-frame hitch.
+     */
+    private void pollSunConeLive() {
+        if (this.sunConeLive < 0) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - this.sunConeLivePollNanos < 1_000_000_000L) {
+            return;
+        }
+        this.sunConeLivePollNanos = now;
+        try {
+            java.nio.file.Path path = Dx12Config.getInstance().configPathForDiagnostics();
+            if (path == null || !java.nio.file.Files.isRegularFile(path)) {
+                return;
+            }
+            String text = java.nio.file.Files.readString(path);
+            if (this.sunConeLive == 0) {
+                this.sunConeLive = readIntProperty(text, "rt_sun_cone_live", 0) == 1 ? 1 : -1;
+                if (this.sunConeLive < 0) {
+                    return;
+                }
+                System.err.println(TAG + " live sun-cone polling enabled (rt_sun_cone_live=1):"
+                    + " write rt_sun_angle / rt_samples to gl4dx12.properties to A/B in one session");
+                System.err.flush();
+            }
+            Dx12Config c = Dx12Config.getInstance();
+            float angle = liveFloat(text, "rt_sun_angle", c.getRtSunAngle());
+            int samples = liveInt(text, "rt_samples", c.getRtSamples());
+            if (angle != this.sunConeLiveAngle) {
+                boolean first = this.sunConeLiveAngle < 0.0f;
+                this.sunConeLiveAngle = angle;
+                if (!first) {
+                    Dx12Native.dx12RtSetSunCone(angle, samples);
+                    // Re-run the steady-state series at the new cone: a live cone change rebuilds
+                    // the RTPSO but keeps the denoiser's temporal history, so this series is warm
+                    // from its first sample.
+                    armMaskStats("rt_sun_angle=" + angle + "deg");
+                    System.err.println(TAG + " LIVE rt_sun_angle=" + angle + "deg rt_samples="
+                        + samples + " (config file changed; RTPSO rebuilds on the next dispatch,"
+                        + " mask snapshot re-armed)");
+                    System.err.flush();
+                }
+            }
+            if (samples != this.sunConeLiveSamples) {
+                boolean first = this.sunConeLiveSamples < 0;
+                this.sunConeLiveSamples = samples;
+                if (!first) {
+                    Dx12Native.dx12RtSetSunCone(angle, samples);
+                    System.err.println(TAG + " LIVE rt_samples=" + samples
+                        + " (config file changed; RTPSO rebuilds on the next dispatch)");
+                    System.err.flush();
+                }
+            }
+            // P1/P2 A/B: the same live mechanism also toggles the shared
+            // G-buffer, so gbuffer=0 and gbuffer=1 can be captured at the SAME
+            // pose and world time. Each change recreates the denoiser context
+            // (different signal class), re-arms the mask snapshot, and pushes
+            // the flag to native so both paths are real.
+            int gbuf = liveInt(text, "gbuffer",
+                c.isGbufferActive() ? 1 : 0) == 1 ? 1 : 0;
+            if (this.gbufLiveValue < 0) {
+                this.gbufLiveValue = gbuf;
+            } else if (gbuf != this.gbufLiveValue) {
+                this.gbufLiveValue = gbuf;
+                try {
+                    Dx12Native.dx12RtGbufferConfigure(gbuf == 1);
+                    // Force the next denoise configure to re-create the ffx
+                    // context with the other signal class.
+                    this.denoiseConfigured = false;
+                    this.denoiseOk = 0;
+                    this.denoiseFail = 0;
+                    this.denoiseFirstOkLogged = false;
+                    this.denoiseFailLogged = false;
+                    this.gbufferConfigured = gbuf == 1;
+                    // The gbuffer toggle recreates the ffx context, so the denoiser starts from a
+                    // fresh history: this is exactly the case the old 45-frame dump mis-measured.
+                    // The series now starts at frame 120 and shows the convergence.
+                    armMaskStats("live gbuffer=" + gbuf);
+                    System.err.println(TAG + " LIVE gbuffer=" + gbuf
+                        + " (denoiser context recreated, mask snapshot re-armed) | "
+                        + Dx12Native.dx12RtGbufferStatus());
+                    System.err.flush();
+                } catch (Throwable t) {
+                    System.err.println(TAG + " LIVE gbuffer push failed (ignored): " + t);
+                    System.err.flush();
+                }
+            }
+            // Benchmark trigger: rt_mask_arm=1 in gl4dx12.properties re-arms the
+            // steady-state mask series on demand, so a benchmark run gets a fresh
+            // 5-sample series (and the radiance transfer readback) without
+            // relaunching and without toggling a rendering path. Only a transition
+            // into 1 arms, so writing 1 twice is harmless; the harness writes 1,
+            // waits for the series, then writes 0.
+            int arm = liveInt(text, "rt_mask_arm", 0);
+            if (arm == 1 && this.maskArmLive != 1) {
+                armMaskStats("bench rt_mask_arm");
+            }
+            this.maskArmLive = arm;
+        } catch (Throwable t) {
+            // Diagnostics only: never let the poller break a frame.
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // In-process benchmark harness (dx12_bench=1)
+    //
+    // Why it exists: driving the client from outside (mouse clicks through the
+    // menus, chat commands, PrintWindow screenshots) is slow and fragile. With
+    // this switch the MOD runs the whole scenario itself: it applies the fixed
+    // world state through the server command dispatcher (no chat input), arms
+    // the steady-state mask series, measures the framerate from its own frame
+    // counter, grabs the frame with vanilla's Screenshot API and writes a JSON
+    // artifact. The outer script only launches the game and waits for the file,
+    // so a benchmark pass needs no computer use at all.
+    // ------------------------------------------------------------------
+    /** -1 = undecided, 0 = off, 1 = running. */
+    private int benchMode = -1;
+    private int benchFrame;
+    private int benchPhase;                 // 0 = settling, 1 = measuring
+    private int benchBuilt;
+    private int benchStable;
+    private int benchSeriesEndFrame = -1;
+    private int benchFpsStartFrame = -1;
+    private long benchFpsStartNanos;
+    private int benchFpsEndFrame = -1;
+    private long benchFpsEndNanos;
+    private boolean benchWrote;
+    private String benchTag = "bench";
+    private int benchWarmup = 400;
+    private int benchMeasureFrames = 600;
+
+    private static final String BENCH_DIR =
+        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\bench";
+
+    /** Called once per successful in-world composite, after the mask sampler. */
+    private void benchTick(Minecraft minecraft) {
+        if (this.benchWrote) {
+            return;
+        }
+        if (this.benchMode < 0) {
+            benchInitIfNeeded(minecraft);
+            return;
+        }
+        if (this.benchMode == 0) {
+            return;
+        }
+        this.benchFrame++;
+        if (this.benchPhase == 0) {
+            // Settle: chunk sections stream into the TLAS for a few frames after
+            // the world loads, and the RT mask (and therefore every measurement)
+            // moves while that happens. Wait until the built-section count has
+            // been unchanged for three consecutive checks 30 frames apart before
+            // applying the scenario and arming the steady-state series.
+            if (this.benchFrame >= 60 && (this.benchFrame % 30) == 0) {
+                int built = parseBuiltSections();
+                if (built > 0 && built == this.benchBuilt) {
+                    this.benchStable++;
+                } else {
+                    this.benchStable = 0;
+                    this.benchBuilt = built;
+                }
+                if (this.benchStable >= 3) {
+                    benchApplyScenarioAndArm(minecraft);
+                    this.benchPhase = 1;
+                }
+            }
+            return;
+        }
+        if (this.benchSeriesEndFrame < 0 && this.maskStatsCompleted) {
+            this.benchSeriesEndFrame = this.benchFrame;
+            System.err.println(TAG + " BENCH mask series complete at frame " + this.benchFrame);
+            System.err.flush();
+        }
+        if (this.benchSeriesEndFrame < 0) {
+            // No denoiser series (e.g. rt_denoise=0 re-arms then completes too,
+            // but be safe): fall back to a fixed warm-up from the bench start.
+            if (this.benchFrame > 900) {
+                this.benchSeriesEndFrame = 0;
+            }
+            return;
+        }
+        if (this.benchFpsStartFrame < 0) {
+            if (this.benchFrame >= this.benchSeriesEndFrame + this.benchWarmup) {
+                this.benchFpsStartFrame = this.benchFrame;
+                this.benchFpsStartNanos = System.nanoTime();
+            }
+            return;
+        }
+        if (this.benchFpsEndFrame < 0
+            && this.benchFrame >= this.benchFpsStartFrame + this.benchMeasureFrames) {
+            this.benchFpsEndFrame = this.benchFrame;
+            this.benchFpsEndNanos = System.nanoTime();
+            benchFinish(minecraft);
+        }
+    }
+
+    private void benchInitIfNeeded(Minecraft minecraft) {
+        this.benchMode = 0;
+        try {
+            Path path = Dx12Config.getInstance().configPathForDiagnostics();
+            if (path == null || !Files.isRegularFile(path)) {
+                return;
+            }
+            String text = Files.readString(path);
+            if (readIntProperty(text, "dx12_bench", 0) != 1) {
+                return;
+            }
+            String tag = readProperty(text, "bench_tag");
+            if (tag != null && !tag.isEmpty()) {
+                this.benchTag = tag.replaceAll("[^A-Za-z0-9._-]", "-");
+            }
+            this.benchWarmup = Math.max(30, readIntProperty(text, "bench_warmup", 400));
+            this.benchMeasureFrames = Math.max(120, readIntProperty(text, "bench_frames", 600));
+
+            this.benchMode = 1;
+            this.benchFrame = 0;
+            this.benchPhase = 0;
+            System.err.println(TAG + " BENCH enabled tag=" + this.benchTag + " warmup="
+                + this.benchWarmup + " measure=" + this.benchMeasureFrames
+                + " frames - settling the TLAS before arming");
+            System.err.flush();
+        } catch (Throwable t) {
+            this.benchMode = 0;
+            System.err.println(TAG + " BENCH init failed (ignored): " + t);
+            System.err.flush();
+        }
+    }
+
+    /** Built-section count from the native RT stats line, 0 if unavailable. */
+    private static int parseBuiltSections() {
+        try {
+            String s = Dx12Native.dx12RtStats();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("built=(\\d+)").matcher(s);
+            return m.find() ? Integer.parseInt(m.group(1)) : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * Applies the fixed scenario and arms the steady-state series. Runs once the
+     * TLAS has stopped growing, so every pass measures the same geometry.
+     */
+    private void benchApplyScenarioAndArm(Minecraft minecraft) {
+        // Fixed scenario, applied IN PROCESS through the server command
+        // dispatcher: no chat, no keystrokes, no timing races. 26.4 renamed
+        // the gamerules (doDaylightCycle -> minecraft:advance_time, etc.).
+        MinecraftServer server = minecraft.getSingleplayerServer();
+        if (server != null) {
+            CommandSourceStack src = server.createCommandSourceStack()
+                .withPermission(PermissionSet.ALL_PERMISSIONS)
+                .withSuppressedOutput();
+            String[] cmds = {
+                "gamerule minecraft:advance_time false",
+                "gamerule minecraft:advance_weather false",
+                "gamerule minecraft:spawn_mobs false",
+                "weather clear",
+                "gamemode creative",
+                "time set 3000",
+                "save-all"
+            };
+            for (String cmd : cmds) {
+                try {
+                    server.getCommands().performPrefixedCommand(src, cmd);
+                } catch (Throwable ignored) {
+                }
+            }
+            System.err.println(TAG + " BENCH scenario applied in-process (time 3000,"
+                + " advance_time=false, weather clear, creative) at frame " + this.benchFrame);
+        }
+        armMaskStats("bench in-process");
+        System.err.println(TAG + " BENCH armed after settle (built=" + this.benchBuilt
+            + ") at frame " + this.benchFrame);
+        System.err.flush();
+    }
+
+    private void benchFinish(Minecraft minecraft) {
+        this.benchWrote = true;
+        final double seconds = (this.benchFpsEndNanos - this.benchFpsStartNanos) / 1.0e9;
+        final int frames = this.benchFpsEndFrame - this.benchFpsStartFrame;
+        final double fps = seconds > 0.0 ? frames / seconds : 0.0;
+        String radiance = "";
+        try {
+            String r = Dx12Native.dx12RtDenoiseRadianceStats();
+            radiance = r == null ? "" : r;
+        } catch (Throwable ignored) {
+        }
+        // Persist the world state so the next pass starts from the same fixture.
+        try {
+            MinecraftServer server = minecraft.getSingleplayerServer();
+            if (server != null) {
+                server.getCommands().performPrefixedCommand(server.createCommandSourceStack()
+                    .withPermission(PermissionSet.ALL_PERMISSIONS).withSuppressedOutput(),
+                    "save-all");
+            }
+        } catch (Throwable ignored) {
+        }
+        final String json = "{\n"
+            + "  \"tag\": \"" + this.benchTag + "\",\n"
+            + "  \"timestamp\": \"" + java.time.Instant.now() + "\",\n"
+            + "  \"fps\": " + String.format(java.util.Locale.ROOT, "%.2f", fps) + ",\n"
+            + "  \"frames\": " + frames + ",\n"
+            + "  \"seconds\": " + String.format(java.util.Locale.ROOT, "%.3f", seconds) + ",\n"
+            + "  \"pose\": \"" + currentPose() + "\",\n"
+            + "  \"sunDeg\": " + String.format(java.util.Locale.ROOT, "%.3f", currentSunAngleDeg()) + ",\n"
+            + "  \"maskRaw\": \"" + this.maskSeriesRaw + "\",\n"
+            + "  \"maskHand\": \"" + this.maskSeriesHand + "\",\n"
+            + "  \"maskResolved\": \"" + this.maskSeriesDen + "\",\n"
+            + "  \"radiance\": \"" + radiance.replace("\\", "\\\\").replace("\"", "\\\"") + "\",\n"
+            + "  \"rt\": \"" + Dx12Native.dx12RtStats().replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n"
+            + "}\n";
+        try {
+            Files.createDirectories(Path.of(BENCH_DIR));
+            Files.writeString(Path.of(BENCH_DIR, "inproc-" + this.benchTag + ".json"), json);
+            System.err.println(TAG + " BENCH wrote inproc-" + this.benchTag + ".json (fps="
+                + String.format(java.util.Locale.ROOT, "%.2f", fps) + ")");
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println(TAG + " BENCH json write failed: " + t);
+            System.err.flush();
+        }
+        // Frame capture through the engine's own screenshot path (no PrintWindow,
+        // no window focus, no compositor): writes the shaded world as PNG.
+        try {
+            RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
+            final String tag = this.benchTag;
+            Screenshot.takeScreenshot(target, image -> {
+                try {
+                    image.writeToFile(Path.of(BENCH_DIR, "inproc-" + tag + ".png"));
+                    System.err.println(TAG + " BENCH wrote inproc-" + tag + ".png");
+                } catch (Throwable t) {
+                    System.err.println(TAG + " BENCH png write failed: " + t);
+                }
+            });
+        } catch (Throwable t) {
+            System.err.println(TAG + " BENCH screenshot failed: " + t);
+        }
+        System.err.flush();
+    }
+
+    /** Push every rt_nrc knob to native (startup). */
+    private void pushNrcConfig() {
+        Dx12Config c = Dx12Config.getInstance();
+        pushNrcConfig(c.getNrcTrainEvery(), nrcDebugView(), c.nrcGain01(),
+            c.getNrcLearningRate(), c.getNrcLrHalfLife(), c.nrcLrFloor01(),
+            c.getNrcBboxSnap(), c.getNrcResetBbox(), c.getNrcResetCamera(),
+            c.getNrcResetSun(), c.getNrcResetCooldown(), c.nrcGiFrac01(),
+            c.nrcMaskDepth01(), c.nrcMaskNormal01(), c.nrcDisplayGamma(),
+            c.nrcAlbedoPrior01());
+    }
+
+    /**
+     * Push the tunable rt_nrc knobs. Capacity-defining values (res_div,
+     * train_samples, holdout) always come from the config object: the provider
+     * bakes its dispatch budgets in at ffxCreateContext time, so changing them
+     * mid-session could not take effect anyway.
+     */
+    private void pushNrcConfig(int trainEvery, int debugView, float gain01,
+                               float learningRate, int lrHalfLife, float lrFloor,
+                               int bboxSnap, float resetBbox, float resetCamera,
+                               float resetSun, int cooldown, float giFrac,
+                               float maskDepth, float maskNormal, float gamma,
+                               float albedoPrior) {
+        Dx12Config c = Dx12Config.getInstance();
+        Dx12Native.dx12NrcConfigure(1, c.getNrcResDiv(), c.getNrcTrainSamples(),
+            trainEvery, c.getNrcHoldout(), debugView, gain01, c.nrcAlbedo01(),
+            c.nrcRoughness01(), learningRate, lrHalfLife, lrFloor, bboxSnap,
+            resetBbox, resetCamera, resetSun, cooldown, giFrac, maskDepth,
+            maskNormal, gamma, albedoPrior);
+    }
+
+    /** Returns true when the prediction texture holds this frame's result. */
+    private boolean tryNrc(long ctx, Minecraft minecraft, int width, int height) {
+        Dx12Config config = Dx12Config.getInstance();
+        if (this.nrcFailed) {
+            return false;
+        }
+        try {
+            if (!this.nrcConfigured) {
+                this.nrcConfigured = true;
+                pushNrcConfig();
+                Dx12Native.dx12NrcPrewarm(width, height);
+                System.err.println(TAG + " NRC enabled: FidelityFX Radiance Caching"
+                    + " 0.9.0, grid=1/" + config.getNrcResDiv()
+                    + ", train=" + config.getNrcTrainSamples() + " samples every "
+                    + config.getNrcTrainEvery() + " frame(s), holdout="
+                    + config.getNrcHoldout() + ", netAlbedo=" + config.nrcAlbedo01()
+                    + " (constant), roughness=" + config.nrcRoughness01()
+                    + " (constant), debugView=" + config.getNrcDebugView()
+                    + ", lr=" + config.getNrcLearningRate()
+                    + (config.getNrcLrHalfLife() > 0
+                        ? (" halving every " + config.getNrcLrHalfLife()
+                            + " training frames, floor " + config.nrcLrFloor01())
+                        : " (constant)")
+                    + ", box snap=" + config.getNrcBboxSnap() + " blocks"
+                    + ", resets: box>" + config.getNrcResetBbox()
+                    + " cam>" + config.getNrcResetCamera() + "blk sun>"
+                    + config.getNrcResetSun() + "deg cooldown="
+                    + config.getNrcResetCooldown()
+                    + " | GI composite: " + Math.round(config.nrcGiFrac01() * 100.0f)
+                    + "% in place, gain="
+                    + config.nrcGain01() + ", mask(depth=" + config.nrcMaskDepth01()
+                    + " normal=" + config.nrcMaskNormal01() + "), gamma="
+                    + config.nrcDisplayGamma() + ", albedoPerPixel=measured"
+                    + " | the FIRST ffx context in a process compiles the"
+                    + " provider kernels and takes ~20 s");
+                System.err.flush();
+            }
+            if (!this.nrcReady) {
+                if (!Dx12Native.dx12NrcEnsure(width, height)) {
+                    // Usually "still compiling the context"; the native side logs
+                    // the real reason once. Latch after a generous number of tries
+                    // so a permanent failure cannot loop forever.
+                    if (++this.nrcFail > 3000) {
+                        noteNrcFailure("stage never became ready");
+                    }
+                    return false;
+                }
+                ensureNrcTargets(width, height);
+                this.nrcReady = true;
+                System.err.println(TAG + " NRC ready: grid " + this.nrcGridW + "x"
+                    + this.nrcGridH + " (" + (this.nrcGridW * this.nrcGridH)
+                    + " samples) | " + Dx12Native.dx12NrcStatus());
+                System.err.flush();
+            }
+            // The camera block is needed for invViewProj + camera position. The
+            // denoisers build it too; only build it when neither of them ran so
+            // prevViewProj is not advanced twice in one frame.
+            if (!config.isRtHandDenoiseActive() && !config.isRtDenoiseActive()) {
+                buildCameraBlock(minecraft);
+            }
+            if (!Dx12Native.dx12NrcFrame(ctx, this.depthView.handle(),
+                    this.nrcPred.handle(), this.nrcGi.handle(),
+                    this.colorCopy.handle(), this.cameraBlock, width, height)) {
+                noteNrcFailure("frame recording failed");
+                return false;
+            }
+            this.nrcOk++;
+            if (!this.nrcFirstOkLogged) {
+                this.nrcFirstOkLogged = true;
+                System.err.println(TAG + " first NRC frame ok: " + width + "x" + height
+                    + " depth=0x" + Long.toHexString(this.depthView.handle())
+                    + " pred=0x" + Long.toHexString(this.nrcPred.handle())
+                    + " grid=" + this.nrcGridW + "x" + this.nrcGridH
+                    + " -> " + Dx12Native.dx12NrcStatus());
+                System.err.flush();
+            }
+            logNrcDiag();
+            return true;
+        } catch (Throwable t) {
+            noteNrcFailure("threw: " + t);
+            return false;
+        }
+    }
+
+    /** Predicted-radiance texture at the reduced grid size, plus its view. */
+    private void ensureNrcTargets(int width, int height) {
+        int div = Math.max(1, Dx12Config.getInstance().getNrcResDiv());
+        int gw = Math.max(1, (width + div - 1) / div);
+        int gh = Math.max(1, (height + div - 1) / div);
+        if (this.nrcPred != null && this.nrcGridW == gw && this.nrcGridH == gh
+            && this.nrcGi != null && this.nrcGi.getWidth(0) == width) {
+            return;
+        }
+        releaseNrcTargets();
+        this.nrcPred = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "nrc predicted radiance",
+            GpuFormat.RGBA16_FLOAT, gw, gh, 1, 1);
+        this.nrcPredView = new Dx12GpuTextureView(this.nrcPred, 0, 1);
+        // Full-resolution composite terms written by Stage D2: rgb = linear
+        // radiance to add, a = attenuation. Full res on purpose: the bilateral
+        // upsample is done natively against the depth buffer, and the composite
+        // reads it 1:1, so nothing re-bilinearises the prediction.
+        this.nrcGi = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "nrc gi composite terms",
+            GpuFormat.RGBA16_FLOAT, width, height, 1, 1);
+        this.nrcGiView = new Dx12GpuTextureView(this.nrcGi, 0, 1);
+        this.nrcGridW = gw;
+        this.nrcGridH = gh;
+        System.err.println(TAG + " NRC prediction target " + gw + "x" + gh
+            + " fmt=RGBA16_FLOAT(uav) for render " + width + "x" + height
+            + " + composite terms " + width + "x" + height);
+        System.err.flush();
+    }
+
+    private void releaseNrcTargets() {
+        if (this.nrcPredView != null) {
+            this.nrcPredView.close();
+            this.nrcPredView = null;
+        }
+        if (this.nrcPred != null) {
+            this.nrcPred.close();
+            this.nrcPred = null;
+        }
+        if (this.nrcGiView != null) {
+            this.nrcGiView.close();
+            this.nrcGiView = null;
+        }
+        if (this.nrcGi != null) {
+            this.nrcGi.close();
+            this.nrcGi = null;
+        }
+        this.nrcGridW = 0;
+        this.nrcGridH = 0;
+    }
+
+    /**
+     * Releases everything the NRC stage owns. Called when rt_nrc turns off and
+     * on device recreation, so "off" really is zero resources.
+     */
+    private void releaseNrc() {
+        releaseNrcTargets();
+        for (int i = 0; i < this.nrcCompositePipeline.length; i++) {
+            if (this.nrcCompositePipeline[i] != 0L) {
+                Dx12Native.dx12DestroyPipeline(this.nrcCompositePipeline[i]);
+                this.nrcCompositePipeline[i] = 0L;
+            }
+            this.nrcCompositeFormat[i] = -1;
+        }
+        if (this.nrcConfigured && Dx12Native.isLoaded()) {
+            try {
+                Dx12Native.dx12NrcShutdown();
+            } catch (Throwable ignored) {
+                // The device may already be gone.
+            }
+        }
+        this.nrcConfigured = false;
+        this.nrcReady = false;
+        this.nrcFailed = false;
+        this.nrcFailLogged = false;
+        this.nrcFirstOkLogged = false;
+        this.nrcOk = 0;
+        this.nrcFail = 0;
+    }
+
+    /** Latch NRC off for the session after a real failure (logged once). */
+    private void noteNrcFailure(String what) {
+        this.nrcFail++;
+        this.nrcFailed = true;
+        this.nrcReady = false;
+        if (!this.nrcFailLogged) {
+            this.nrcFailLogged = true;
+            System.err.println(TAG + " NRC DISABLED for this session: " + what
+                + " — frames keep rendering without indirect light"
+                + " (details in dll-diag.log)");
+            System.err.flush();
+        }
+    }
+
+    /** One diag line every 10 s: counters + measured held-out error. */
+    private void logNrcDiag() {
+        long now = System.nanoTime();
+        if (now - this.nrcLastDiagNanos < 10_000_000_000L) {
+            return;
+        }
+        float[] d = Dx12Native.dx12NrcDiag();
+        if (d == null) {
+            return;
+        }
+        this.nrcLastDiagNanos = now;
+        // [0]=counterInference [1]=counterTraining [2]=gridSamples [3]=nHeldout
+        // [4]=relL1 heldout [5]=absL1 [6]=meanTarget [7]=relL1 train
+        // [8]=absL1 train [9]=meanTarget train [10]=nTrain [11]=canary
+        // [12]=resets [13]=learningRate [14]=rolling relL1
+        // [15]=target drift (MC noise floor) [16]=drift samples
+        String extra = d.length > 16
+            ? (" roll=" + String.format("%.4f", d[14]) + " lr="
+                + String.format("%.6f", d[13]) + " resets=" + (int) d[12]
+                + " drift=" + String.format("%.4f", d[15]) + " n=" + (int) d[16])
+            : "";
+        // GI composite accounting: measured conversion ratio, measured
+        // illuminant, and the term/scene pairs per region.  This is the evidence
+        // for "is the added light correlated with geometry".
+        String gi = d.length > 31
+            ? (" | GI ratio=" + String.format("%.4f", d[17])
+                + " kAmb=" + String.format("%.4f", d[18])
+                + " kSun=" + String.format("%.4f", d[19])
+                + " flat=" + String.format("%.3f/%.3f", d[20], d[21])
+                + " sh=" + String.format("%.3f/%.3f", d[22], d[23])
+                + " side=" + String.format("%.3f/%.3f", d[24], d[25])
+                + " cor=" + String.format("%.3f/%.3f", d[26], d[27])
+                + " sceneLit/Sh=" + String.format("%.3f/%.3f", d[28], d[29])
+                + " n=" + (int) d[30])
+            : "";
+        System.err.println(TAG + " nrc diag: counters=" + (int) d[0] + "/"
+            + (int) d[1] + " canary=0x" + Integer.toHexString((int) d[11])
+            + " | heldout relL1=" + String.format("%.4f", d[4]) + " absL1="
+            + String.format("%.4f", d[5]) + " meanTarget="
+            + String.format("%.4f", d[6]) + " n=" + (int) d[3]
+            + " | train relL1=" + String.format("%.4f", d[7]) + " n=" + (int) d[10]
+            + extra + gi + " | frames=" + this.nrcOk);
+        System.err.flush();
+    }
+
+    /** NRC composite pipeline, keyed by (denoised shadow, target format). */
+    private long nrcCompositePipeline(boolean denoised, int formatOrdinal) {
+        int idx = denoised ? 2 : 0;
+        if (this.nrcCompositePipeline[idx] != 0L
+            && this.nrcCompositeFormat[idx] == formatOrdinal) {
+            return this.nrcCompositePipeline[idx];
+        }
+        if (this.nrcCompositePipeline[idx] != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.nrcCompositePipeline[idx]);
+            this.nrcCompositePipeline[idx] = 0L;
+        }
+        // THREE texture entries: t0 scene colour, t1 shadow signal, t2 the
+        // Stage-D2 composite terms.  With {3,3} the pipeline's root signature
+        // only covered t0/t1, so CreateGraphicsPipeline failed EVERY frame and
+        // the NRC composite silently fell back to plain rendering — which is why
+        // rt_nrc=1 never changed the image before 2026-12-09.
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised),
+            formatOrdinal, new int[]{3, 3, 3}, 0, 0);
+        this.nrcCompositePipeline[idx] = handle;
+        this.nrcCompositeFormat[idx] = formatOrdinal;
+        return handle;
+    }
+
+    private long compositePipeline(int formatOrdinal) {
+        if (this.compositePipeline != 0L && this.compositeFormat == formatOrdinal) {
+            return this.compositePipeline;
+        }
+        if (this.compositePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositePipeline);
+            this.compositePipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
+            new int[]{3, 3}, 0, 0);
+        this.compositePipeline = handle;
+        this.compositeFormat = formatOrdinal;
+        return handle;
+    }
+
+    private void closeTargets() {
+        if (this.denoisedView != null) {
+            this.denoisedView.close();
+            this.denoisedView = null;
+        }
+        if (this.denoised != null) {
+            this.denoised.close();
+            this.denoised = null;
+        }
+        if (this.visibilityView != null) {
+            this.visibilityView.close();
+            this.visibilityView = null;
+        }
+        if (this.visibility != null) {
+            this.visibility.close();
+            this.visibility = null;
+        }
+        if (this.colorCopyView != null) {
+            this.colorCopyView.close();
+            this.colorCopyView = null;
+        }
+        if (this.colorCopy != null) {
+            this.colorCopy.close();
+            this.colorCopy = null;
+        }
+        if (this.depthView != null) {
+            this.depthView.close();
+            this.depthView = null;
+        }
+        this.width = 0;
+        this.height = 0;
+        this.colorHandle = 0L;
+        this.depthHandle = 0L;
+        this.colorFormat = null;
+    }
+
+    /**
+     * 释放全部本驱动持有的 GPU 资源。设备重建时用不到它（资源随设备一起销毁），
+     * 但功能在运行中被关闭时由 {@link #disableScene()} 调用：关掉之后本驱动连
+     * 可见性纹理、颜色副本、uniform 缓冲和合成管线都不留，回到零 RT 资源状态。
+     */
+    private void invalidate() {
+        releaseNrc();
+        closeTargets();
+        if (this.compositePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositePipeline);
+            this.compositePipeline = 0L;
+        }
+        if (this.compositeDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeDenoisedPipeline);
+            this.compositeDenoisedPipeline = 0L;
+        }
+        this.denoiseConfigured = false;
+        this.denoiseFailLogged = false;
+        this.denoiseFirstOkLogged = false;
+        this.havePrevViewProj = false;
+        this.sunConeSent = false;
+        if (this.uniformView != null) {
+            try {
+                this.uniformView.close();
+            } catch (Throwable ignored) {
+                // 资源可能已随设备销毁。
+            }
+            this.uniformView = null;
+            this.uniformMapped = null;
+        }
+        if (this.uniformBuffer != null) {
+            try {
+                this.uniformBuffer.close();
+            } catch (Throwable ignored) {
+                // 同上。
+            }
+            this.uniformBuffer = null;
+        }
+        this.firstDispatchLogged = false;
+    }
+
+    private long failureCount;
+
+    private void noteFailure(String what) {
+        long n = ++this.failureCount;
+        if (n == 1 || (n % 600) == 0) {
+            System.err.println(TAG + " " + what + " (#" + n + ") — frame falls back to plain rendering");
+            System.err.flush();
+        }
+    }
+}

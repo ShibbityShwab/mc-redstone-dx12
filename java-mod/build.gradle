@@ -1,0 +1,62 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.7'
+    id 'java'
+}
+
+version = project.mod_version
+group = 'com.xgdt.dx12'
+
+base {
+    archivesName = 'DirectXmod'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'Fabric'
+        url = 'https://maven.fabricmc.net/'
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+loom {
+    // Fabric Loom's default merged-jar provider produces a broken 22-byte
+    // minecraft-merged.jar in this environment; the client-only jar is used
+    // instead so compilation sees Minecraft classes.
+    clientOnlyMinecraftJar()
+}
+
+dependencies {
+    // Minecraft 26.3 is non-obfuscated: no `mappings` dependency is declared.
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version
+    }
+}
+
+// Emits the resolved compile classpath so plain javac can be run for fast,
+// unwrapped diagnostics during the porting loop.
+tasks.register('writeCompileClasspath') {
+    def out = layout.buildDirectory.file('compile-cp.txt')
+    def files = configurations.compileClasspath
+    doLast {
+        out.get().asFile.parentFile.mkdirs()
+        out.get().asFile.text = files.files.collect { it.absolutePath }.join(File.pathSeparator)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = 25
+}

@@ -1,0 +1,200 @@
+﻿Dx12Backend.java	9	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12Backend.java	28	cannot find symbol	symbol=class RenderPipelines | location=package net.minecraft.client.renderer
+Dx12Device.java	10	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	13	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	29	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Device.java	30	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Backend.java	536	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Device.java	117	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12CompiledRenderPipeline.java	5	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	276	cannot find symbol	symbol=class RenderPipeline | location=class FlipYKey
+Dx12ShaderCompiler.java	6	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12ShaderCompiler.java	8	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12ShaderCompiler.java	9	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Device.java	130	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	132	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	285	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	294	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	295	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	352	cannot find symbol	symbol=class CreateInfo | location=interface BackendRenderPipeline
+Dx12Device.java	458	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	459	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	497	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	503	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	537	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	586	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12ShaderCompiler.java	241	cannot find symbol	symbol=class RenderPipeline | location=class Dx12ShaderCompiler
+Dx12ShaderCompiler.java	462	cannot find symbol	symbol=class RenderPipeline | location=class Dx12ShaderCompiler
+Dx12CompiledRenderPipeline.java	27	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12CompiledRenderPipeline.java	36	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12CompiledRenderPipeline.java	48	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12RenderPassBackend.java	6	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12RenderPassBackend.java	163	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12FrontendDevice.java	5	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12FrontendDevice.java	6	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12FrontendDevice.java	43	cannot find symbol	symbol=class RenderPipeline | location=class Dx12FrontendDevice
+Dx12FrontendDevice.java	44	cannot find symbol	symbol=class ShaderSource | location=class Dx12FrontendDevice
+Dx12FrontendDevice.java	57	cannot find symbol	symbol=class RenderPipeline | location=class Dx12FrontendDevice
+Dx12Backend.java	49	Dx12Backend is not abstract and does not override abstract method 	
+Dx12Backend.java	96	method does not override or implement a method from a supertype	
+Dx12Backend.java	106	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Backend.java	536	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Backend.java	551	package ShaderSource does not exist	
+Dx12Backend.java	537	method does not override or implement a method from a supertype	
+Dx12Backend.java	550	method does not override or implement a method from a supertype	
+Dx12Backend.java	556	method does not override or implement a method from a supertype	
+Dx12Backend.java	571	cannot find symbol	symbol=variable RenderPipelines | location=class Dx12Backend
+Dx12Backend.java	573	cannot find symbol	symbol=variable RenderPipelines | location=class Dx12Backend
+Dx12Backend.java	597	incompatible types: Dx12Device cannot be converted to FrontendGpuDevice	
+Dx12Device.java	63	Dx12Device is not abstract and does not override abstract method 	
+Dx12Device.java	227	method does not override or implement a method from a supertype	
+Dx12Device.java	301	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	541	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	542	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	543	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	543	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	549	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	552	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12Device
+Dx12Device.java	562	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	566	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12Device
+Dx12Device.java	716	cannot find symbol	symbol=method format() | location=variable state of type ColorTargetState
+Dx12Device.java	777	constructor DeviceFeatures in record DeviceFeatures cannot be applied to given types;	
+Dx12CommandEncoderBackend.java	36	Dx12CommandEncoderBackend is not abstract and does not override abstract 	
+Dx12CommandEncoderBackend.java	186	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	187	cannot find symbol	symbol=method colorAttachments() | location=variable descriptor of type RenderPassDescriptor
+Dx12CommandEncoderBackend.java	194	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	221	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	221	cannot find symbol	symbol=method depthAttachment() | location=variable descriptor of type RenderPassDescriptor
+Dx12CommandEncoderBackend.java	268	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	358	method does not override or implement a method from a supertype	
+Dx12CommandEncoderBackend.java	451	method does not override or implement a method from a supertype	
+Dx12CommandEncoderBackend.java	458	method does not override or implement a method from a supertype	
+Dx12ShaderCompiler.java	254	cannot find symbol	symbol=class VertexFormat | location=class Dx12ShaderCompiler
+Dx12ShaderCompiler.java	256	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12ShaderCompiler
+Dx12RenderPassBackend.java	39	Dx12RenderPassBackend is not abstract and does not override abstract method 	
+Dx12RenderPassBackend.java	172	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12RenderPassBackend.java	495	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12RenderPassBackend.java	827	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	827	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	828	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	828	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	840	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	842	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	846	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1229	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1229	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1230	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1230	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1235	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1235	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1238	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1241	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12FrontendDevice.java	38	constructor FrontendGpuDevice in class FrontendGpuDevice cannot be applied to 	
+Dx12FrontendDevice.java	42	method does not override or implement a method from a supertype	
+Dx12GpuSurface.java	26	Dx12GpuSurface is not abstract and does not override abstract method isDXGI() in 	
+Dx12LodRenderer.java	1068	cannot find symbol	symbol=method clamp(int,int,int) | location=class Mth
+Dx12LodRenderer.java	1070	cannot find symbol	symbol=method clamp(int,int,int) | location=class Mth
+Dx12LodRenderer.java	1214	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2004	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2034	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2979	cannot find symbol	symbol=method getTextureView() | location=variable atlas of type TextureAtlas
+Dx12Backend.java	9	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12Backend.java	28	cannot find symbol	symbol=class RenderPipelines | location=package net.minecraft.client.renderer
+Dx12Device.java	10	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	13	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	29	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Device.java	30	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Backend.java	536	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Device.java	117	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12CompiledRenderPipeline.java	5	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12Device.java	276	cannot find symbol	symbol=class RenderPipeline | location=class FlipYKey
+Dx12ShaderCompiler.java	6	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12ShaderCompiler.java	8	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12ShaderCompiler.java	9	package com.mojang.renderpearl.api.vertex does not exist	
+Dx12Device.java	130	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	132	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	285	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	294	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	295	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	352	cannot find symbol	symbol=class CreateInfo | location=interface BackendRenderPipeline
+Dx12Device.java	458	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	459	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	497	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	503	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	537	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12Device.java	586	cannot find symbol	symbol=class RenderPipeline | location=class Dx12Device
+Dx12ShaderCompiler.java	241	cannot find symbol	symbol=class RenderPipeline | location=class Dx12ShaderCompiler
+Dx12ShaderCompiler.java	462	cannot find symbol	symbol=class RenderPipeline | location=class Dx12ShaderCompiler
+Dx12CompiledRenderPipeline.java	27	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12CompiledRenderPipeline.java	36	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12CompiledRenderPipeline.java	48	cannot find symbol	symbol=class RenderPipeline | location=class Dx12CompiledRenderPipeline
+Dx12RenderPassBackend.java	6	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12RenderPassBackend.java	163	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12FrontendDevice.java	5	cannot find symbol	symbol=class RenderPipeline | location=package com.mojang.renderpearl.api.pipeline
+Dx12FrontendDevice.java	6	cannot find symbol	symbol=class ShaderSource | location=package com.mojang.renderpearl.api.pipeline
+Dx12FrontendDevice.java	43	cannot find symbol	symbol=class RenderPipeline | location=class Dx12FrontendDevice
+Dx12FrontendDevice.java	44	cannot find symbol	symbol=class ShaderSource | location=class Dx12FrontendDevice
+Dx12FrontendDevice.java	57	cannot find symbol	symbol=class RenderPipeline | location=class Dx12FrontendDevice
+Dx12Backend.java	49	Dx12Backend is not abstract and does not override abstract method 	
+Dx12Backend.java	96	method does not override or implement a method from a supertype	
+Dx12Backend.java	106	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Backend.java	536	cannot find symbol	symbol=class ShaderSource | location=class Dx12Backend
+Dx12Backend.java	551	package ShaderSource does not exist	
+Dx12Backend.java	537	method does not override or implement a method from a supertype	
+Dx12Backend.java	550	method does not override or implement a method from a supertype	
+Dx12Backend.java	556	method does not override or implement a method from a supertype	
+Dx12Backend.java	571	cannot find symbol	symbol=variable RenderPipelines | location=class Dx12Backend
+Dx12Backend.java	573	cannot find symbol	symbol=variable RenderPipelines | location=class Dx12Backend
+Dx12Backend.java	597	incompatible types: Dx12Device cannot be converted to FrontendGpuDevice	
+Dx12Device.java	63	Dx12Device is not abstract and does not override abstract method 	
+Dx12Device.java	227	method does not override or implement a method from a supertype	
+Dx12Device.java	301	cannot find symbol	symbol=class ShaderSource | location=class Dx12Device
+Dx12Device.java	541	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	542	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	543	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	543	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	549	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	552	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12Device
+Dx12Device.java	562	cannot find symbol	symbol=class VertexFormat | location=class Dx12Device
+Dx12Device.java	566	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12Device
+Dx12Device.java	716	cannot find symbol	symbol=method format() | location=variable state of type ColorTargetState
+Dx12Device.java	777	constructor DeviceFeatures in record DeviceFeatures cannot be applied to given types;	
+Dx12CommandEncoderBackend.java	36	Dx12CommandEncoderBackend is not abstract and does not override abstract 	
+Dx12CommandEncoderBackend.java	186	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	187	cannot find symbol	symbol=method colorAttachments() | location=variable descriptor of type RenderPassDescriptor
+Dx12CommandEncoderBackend.java	194	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	221	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	221	cannot find symbol	symbol=method depthAttachment() | location=variable descriptor of type RenderPassDescriptor
+Dx12CommandEncoderBackend.java	268	type Attachment does not take parameters	
+Dx12CommandEncoderBackend.java	358	method does not override or implement a method from a supertype	
+Dx12CommandEncoderBackend.java	451	method does not override or implement a method from a supertype	
+Dx12CommandEncoderBackend.java	458	method does not override or implement a method from a supertype	
+Dx12ShaderCompiler.java	254	cannot find symbol	symbol=class VertexFormat | location=class Dx12ShaderCompiler
+Dx12ShaderCompiler.java	256	cannot find symbol	symbol=class VertexFormatElement | location=class Dx12ShaderCompiler
+Dx12RenderPassBackend.java	39	Dx12RenderPassBackend is not abstract and does not override abstract method 	
+Dx12RenderPassBackend.java	172	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12RenderPassBackend.java	495	cannot find symbol	symbol=class RenderPipeline | location=class Dx12RenderPassBackend
+Dx12RenderPassBackend.java	827	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	827	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	828	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	828	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	840	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	842	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	846	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1229	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1229	cannot find symbol	symbol=method indexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1230	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1230	cannot find symbol	symbol=method indexType() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1235	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1235	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1238	cannot find symbol	symbol=method vertexBuffer() | location=variable draw of type Draw<T>
+Dx12RenderPassBackend.java	1241	cannot find symbol	symbol=method slot() | location=variable draw of type Draw<T>
+Dx12FrontendDevice.java	38	constructor FrontendGpuDevice in class FrontendGpuDevice cannot be applied to 	
+Dx12FrontendDevice.java	42	method does not override or implement a method from a supertype	
+Dx12GpuSurface.java	26	Dx12GpuSurface is not abstract and does not override abstract method isDXGI() in 	
+Dx12LodRenderer.java	1068	cannot find symbol	symbol=method clamp(int,int,int) | location=class Mth
+Dx12LodRenderer.java	1070	cannot find symbol	symbol=method clamp(int,int,int) | location=class Mth
+Dx12LodRenderer.java	1214	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2004	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2034	cannot find symbol	symbol=method clamp(float,float,float) | location=class Mth
+Dx12LodRenderer.java	2979	cannot find symbol	symbol=method getTextureView() | location=variable atlas of type TextureAtlas

@@ -1,0 +1,915 @@
+// rt_gbuffer.cpp - the canonical G-buffer (see rt_gbuffer.h for the contract,
+// the layout and the provenance of every guide).
+//
+// One compute dispatch per frame at render resolution:
+//
+//   t0 raw depth (R32F, reversed-Z)      -> linear depth, world position
+//   t1 motion vectors (R16G16F, px)      -> UV motion + linear depth delta
+//   t2 RT sun visibility (RGBA16F/R16F)  -> illuminant term of the albedo estimate
+//   t3 world colour copy (RGBA8/... )    -> albedo estimate
+//   t4 water mask (R32F, optional)       -> material class 2 / roughness .05
+//
+//   u0 normals (RGBA16F)  u1 diffuse albedo  u2 specular albedo
+//   u3 linear depth (R32F)  u4 motion (RGBA16F)
+//
+// Everything downstream (fsr_ray_regeneration's prepare pass, rt_hand_denoise)
+// binds THESE textures; nothing re-derives the guides from depth any more.
+
+#include "rt_gbuffer.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include "dx12_diag_log.h"
+#include "dx12_device.h"
+#include "ngx_dlss_render.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace dx12mc {
+namespace {
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+std::mutex gMtx;
+GbufConfig gCfg;
+long long gWaterMaskHandle = 0;
+
+// One guide set per command-list slot: a frame still in flight is never
+// rewritten (same ring convention as the denoiser's own guide textures).
+constexpr int kSlots = 3;
+
+struct GbufTex {
+    ComPtr<ID3D12Resource> tex;
+    UINT w = 0, h = 0;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+};
+
+struct GbufSlot {
+    GbufTex normals;         // RGBA16F
+    GbufTex diffuseAlbedo;   // RGBA16F
+    GbufTex specularAlbedo;  // RGBA16F
+    GbufTex linearDepth;     // R32F
+    GbufTex motion;          // RGBA16F
+};
+
+GbufSlot gSlots[kSlots];
+UINT gW = 0, gH = 0;
+// Slot written by the most recent successful gbufFrame. Every consumer in the
+// same frame (denoiser prepare, hand denoiser) reads exactly this set, so there
+// is one G-buffer per frame, not one per consumer.
+int gCurrentSlot = 0;
+
+ComPtr<ID3D12Resource> gDummyWhite;   // 1x1 RGBA16F = 1 (missing colour)
+ComPtr<ID3D12Resource> gDummyBlack;   // 1x1 R32F    = 0 (missing mask)
+
+ComPtr<ID3D12RootSignature> gRootSig;
+ComPtr<ID3D12PipelineState> gPipeline;
+ComPtr<ID3D12DescriptorHeap> gHeap;
+UINT gHeapInc = 0;
+constexpr UINT kSrvBase = 0;
+constexpr UINT kSrvCount = 5;
+constexpr UINT kUavBase = kSrvCount;
+constexpr UINT kUavCount = 5;
+
+std::string gStatus = "gbuffer: idle";
+long long gFrames = 0;
+long long gFailures = 0;
+bool gWaterAvailable = false;
+bool gEnvApplied = false;
+float gGammaOverride = -1.0f;
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+void applyEnvOverridesOnce() {
+    if (gEnvApplied) return;
+    gEnvApplied = true;
+    char buf[64] = {};
+    if (GetEnvironmentVariableA("DX12_GBUF_GAMMA", buf, 64) > 0) {
+        const float v = (float)std::atof(buf);
+        if (v > 0.0f) gGammaOverride = v;
+    }
+    if (GetEnvironmentVariableA("DX12_GBUF_DEFAULT_ROUGHNESS", buf, 64) > 0) {
+        const float v = (float)std::atof(buf);
+        if (v > 0.0f) gCfg.defaultRoughness = v;
+    }
+    if (GetEnvironmentVariableA("DX12_GBUF_AMBIENT", buf, 64) > 0) {
+        const float v = (float)std::atof(buf);
+        if (v >= 0.0f) gCfg.ambient = v;
+    }
+    if (GetEnvironmentVariableA("DX12_GBUF_SUN", buf, 64) > 0) {
+        const float v = (float)std::atof(buf);
+        if (v >= 0.0f) gCfg.sunStrength = v;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU helpers
+// ---------------------------------------------------------------------------
+
+std::string hrText(HRESULT hr) {
+    char b[32];
+    std::snprintf(b, sizeof(b), "0x%08x", (unsigned)hr);
+    return b;
+}
+
+bool createGbufTexture(ID3D12Device* dev, DXGI_FORMAT fmt, UINT w, UINT h,
+    D3D12_RESOURCE_FLAGS flags, GbufTex& out, std::string& err) {
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = std::max<UINT>(w, 1);
+    desc.Height = std::max<UINT>(h, 1);
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = fmt;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = flags;
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = 1;
+    heap.VisibleNodeMask = 1;
+
+    const HRESULT hr = dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(out.tex.GetAddressOf()));
+    if (FAILED(hr)) {
+        err = "gbuffer: CreateCommittedResource(" + std::to_string(w) + "x"
+            + std::to_string(h) + " fmt=" + std::to_string((int)fmt) + ") failed "
+            + hrText(hr);
+        return false;
+    }
+    out.w = desc.Width;
+    out.h = desc.Height;
+    out.fmt = fmt;
+    return true;
+}
+
+void releaseResources() {
+    for (int i = 0; i < kSlots; ++i) {
+        gSlots[i].normals.tex.Reset();
+        gSlots[i].diffuseAlbedo.tex.Reset();
+        gSlots[i].specularAlbedo.tex.Reset();
+        gSlots[i].linearDepth.tex.Reset();
+        gSlots[i].motion.tex.Reset();
+    }
+    gW = 0;
+    gH = 0;
+}
+
+// ---------------------------------------------------------------------------
+// The pass
+// ---------------------------------------------------------------------------
+//
+// Bindings, matching the root signature below:
+//   SRV table t0..t4, UAV table u0..u4 (one table, UAVs start at descriptor 5).
+const char* kGbufShader = R"(
+cbuffer Params : register(b0)
+{
+    // Only the W row of each world->clip matrix is needed (clip.w IS view-space
+    // z), so the root-constant block stays well inside the 64-dword limit that
+    // a single root parameter allows.
+    row_major float4x4 gInvVP;      // clip -> world (current)
+    float4 gCurW;                   // W row of the current  world->clip
+    float4 gPrevW;                  // W row of the previous world->clip
+    float4 gCameraPos;              // xyz = world camera position, w = 1
+    float4 gSun;                    // xyz = towards the sun (unit), w = sun strength
+    float4 gSize;                   // xy = render size, zw = 1/size
+    float4 gMat;                    // x = default roughness
+                                    // y = water roughness
+                                    // z = colour gamma of the world target
+                                    // w = ambient weight of the illuminant model
+    float4 gFlags;                  // x = colour available
+                                    // y = visibility available
+                                    // z = water mask available
+                                    // w = water material type
+};
+
+Texture2D<float>   tDepth  : register(t0);
+Texture2D<float2>  tMv     : register(t1);
+Texture2D<float4>  tVis    : register(t2);
+Texture2D<float4>  tColour : register(t3);
+Texture2D<float>   tWater  : register(t4);
+
+RWTexture2D<float4> uNormals  : register(u0);
+RWTexture2D<float4> uDiffAlb  : register(u1);
+RWTexture2D<float4> uSpecAlb  : register(u2);
+RWTexture2D<float>  uLinDepth : register(u3);
+RWTexture2D<float4> uMotion   : register(u4);
+
+float3 WorldFromPixel(int2 px, float depthValue)
+{
+    float2 uv = (float2(px) + 0.5) / gSize.xy;
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depthValue, 1.0);
+    float4 w = mul(clip, gInvVP);
+    if (abs(w.w) < 1e-7) return float3(0.0, 0.0, 0.0);
+    return w.xyz / w.w;
+}
+
+// Octahedral encoding exactly as documented by AMD (denoising.md 5.3.1).
+float2 NormalToOctahedronUv(float3 N)
+{
+    N.xy /= abs(N.x) + abs(N.y) + abs(N.z);
+    float2 k = sign(N.xy);
+    if (N.z < 0.0) N.xy = (1.0 - abs(N.yx)) * k;
+    return N.xy * 0.5 + 0.5;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    const uint w = (uint)gSize.x;
+    const uint h = (uint)gSize.y;
+    if (tid.x >= w || tid.y >= h) return;
+    const int2 px = int2((int)tid.x, (int)tid.y);
+    const int2 zero2 = int2(0, 0);
+    const int2 maxPx = int2((int)w - 1, (int)h - 1);
+
+    const float d = tDepth.Load(int3(px, 0));
+    const bool isSky = !(d > 1e-6);
+
+    // ---- signed linear depth (clip.w IS view-space z) -----------------------
+    // Sky (reversed-Z depth exactly 0) has NO surface: pushing 0 through the
+    // inverse projection gives the FAR-PLANE point (far = 1024 here), i.e. a
+    // huge finite depth INSIDE the denoiser's bounds, which makes it emit 0 for
+    // every sky texel. 0 is the "no surface" sentinel: abs(linearDepth) is then
+    // outside linearDepthBounds and ffx_denoiser.h's documented passthrough
+    // applies (ray hit distance -> visibility). Same rule as the legacy prepare.
+    const float3 P = WorldFromPixel(px, d);
+    const float linZ = isSky ? 0.0f : dot(gCurW, float4(P, 1.0));
+    const float prevLinZ = isSky ? 0.0f : dot(gPrevW, float4(P, 1.0));
+    uLinDepth[px] = linZ;
+
+    // ---- motion: XY verbatim from the FSR4 capture, Z derived --------------
+    const float2 mvPx = tMv.Load(int3(px, 0));
+    uMotion[px] = float4(mvPx * gSize.zw, prevLinZ - linZ, 0.0);
+
+    // ---- normals -----------------------------------------------------------
+    // Depth-derived (the P1 brief's sanctioned fallback), but silhouette
+    // guarded: a neighbour separated by a depth jump is discarded instead of
+    // being folded into the cross product, which is what used to produce
+    // garbage normals along every edge and let the denoiser smear across them.
+    const int2 pxR = clamp(px + int2(1, 0), zero2, maxPx);
+    const int2 pxL = clamp(px - int2(1, 0), zero2, maxPx);
+    const int2 pxU = clamp(px + int2(0, 1), zero2, maxPx);
+    const int2 pxD = clamp(px - int2(0, 1), zero2, maxPx);
+    const float dR = tDepth.Load(int3(pxR, 0));
+    const float dL = tDepth.Load(int3(pxL, 0));
+    const float dU = tDepth.Load(int3(pxU, 0));
+    const float dD = tDepth.Load(int3(pxD, 0));
+
+    float3 N = float3(0.0, 1.0, 0.0);
+    float3 V = -float3(0.0, 0.0, 1.0);
+    if (!isSky)
+    {
+        // P is camera-RELATIVE (gInvVP = inverse(projection * viewRotation), see
+        // the renderer's camera-relative convention). The camera is at the
+        // ORIGIN of this space, so the camera->point vector is just P.
+        // Subtracting gCameraPos (the ABSOLUTE world position) mixed the two
+        // spaces: the facing test then flipped normals per pixel depending on
+        // where the camera happened to be in the world, and the denoiser's
+        // guide stopped describing the real surface orientation.
+        V = normalize(P);
+        float3 dX = float3(0.0, 0.0, 0.0);
+        float3 dY = float3(0.0, 0.0, 0.0);
+        bool okX = false;
+        bool okY = false;
+        if (dR > 1e-6) { float3 a = WorldFromPixel(pxR, dR) - P; dX = a; okX = true; }
+        if (dL > 1e-6) { float3 b = P - WorldFromPixel(pxL, dL);
+                         if (!okX || dot(b, b) < dot(dX, dX)) { dX = b; okX = true; } }
+        if (dU > 1e-6) { float3 a = WorldFromPixel(pxU, dU) - P; dY = a; okY = true; }
+        if (dD > 1e-6) { float3 b = P - WorldFromPixel(pxD, dD);
+                         if (!okY || dot(b, b) < dot(dY, dY)) { dY = b; okY = true; } }
+        float3 n = float3(0.0, 0.0, 0.0);
+        if (okX && okY)
+        {
+            n = cross(dY, dX);
+        }
+        else if (okX)
+        {
+            n = cross(dX, V);
+        }
+        else if (okY)
+        {
+            n = cross(dY, V);
+        }
+        float len = length(n);
+        if (len < 1e-12)
+        {
+            n = -V;
+            len = length(n);
+        }
+        N = n / len;
+        if (dot(N, -V) < 0.0) N = -N;   // always face the camera
+    }
+
+    // ---- material class / roughness ---------------------------------------
+    // 0 = default opaque block, 1 = reserved (foliage, no per-pixel signal yet),
+    // 2 = water. Water is the one material class this client can identify from a
+    // REAL per-pixel signal: the R32_FLOAT water mask the frontend already binds
+    // for terrain_translucent.
+    float materialType = 0.0;
+    float roughness = gMat.x;
+    if (!isSky && gFlags.z > 0.5)
+    {
+        const float wm = tWater.Load(int3(px, 0));
+        // The mask stores the water SURFACE depth (reversed-Z, 0 = no water at
+        // this pixel). Water is at or in front of the opaque surface.
+        if (wm > 0.0 && wm >= d)
+        {
+            materialType = gFlags.w;
+            roughness = gMat.y;
+        }
+    }
+    if (isSky)
+    {
+        roughness = 1.0;
+        N = float3(0.0, 1.0, 0.0);
+    }
+    uNormals[px] = float4(NormalToOctahedronUv(N), roughness, materialType);
+
+    // ---- albedo estimate ---------------------------------------------------
+    // Illuminant model: a lit pixel is sun * (N.S) * visibility + ambient.
+    // Dividing the (de-gamma'd) rendered colour by that recovers a reflectance
+    // field with the right per-pixel chroma and luminance structure.  It is an
+    // ESTIMATE, not the block-atlas texel - see rt_gbuffer.h and the report.
+    float3 albedo;
+    if (isSky)
+    {
+        albedo = float3(1.0, 1.0, 1.0);
+    }
+    else
+    {
+        float3 c = float3(0.4, 0.4, 0.4);
+        if (gFlags.x > 0.5)
+        {
+            c = saturate(tColour.Load(int3(px, 0)).rgb);
+            c = pow(c, float3(gMat.z, gMat.z, gMat.z));   // de-gamma
+            const float3 S = normalize(gSun.xyz);
+            const float ndl = saturate(dot(N, S));
+            float vis = 1.0;
+            if (gFlags.y > 0.5) vis = saturate(tVis.Load(int3(px, 0)).x);
+            const float illum = saturate(gSun.w) * ndl * vis + gMat.w;
+            c = saturate(c / max(illum, 0.10));
+        }
+        albedo = c;
+        if (materialType > 1.5)
+        {
+            // Water is a tinted translucent block: the colour behind it is not
+            // the water's own reflectance, so the table wins.
+            albedo = float3(0.10, 0.20, 0.30);
+        }
+    }
+    uDiffAlb[px] = float4(sqrt(albedo), 1.0);
+
+    // ---- specular albedo ---------------------------------------------------
+    // Dielectrics: F0 = 0.04, attenuated by roughness (rough surfaces put less
+    // energy into the specular lobe).  Approximated from the roughness class -
+    // there is no metallic/ORM signal in this renderer.
+    // HLSL has no single-argument vector constructor (that is a C++ habit):
+    // splat with an explicit cast or an implicit scalar->vector conversion.
+    const float3 f0 = (float3)(0.04 * (1.0 - 0.5 * roughness));
+    uSpecAlb[px] = float4(sqrt(f0), 1.0);
+}
+)";
+
+// Prepare-pass constants; laid out exactly like the HLSL cbuffer above.
+// 44 dwords, under the 64-dword limit of a single 32-bit root-constant param.
+struct GbufConstants {
+    float invVP[16];
+    float curW[4];
+    float prevW[4];
+    float cameraPos[4];
+    float sun[4];
+    float size[4];
+    float mat[4];
+    float flags[4];
+};
+
+bool ensurePipeline(std::string& err) {
+    DeviceContext& dc = deviceContextForJni();
+    if (!dc.device) {
+        err = "gbuffer: device not initialized";
+        return false;
+    }
+    if (gPipeline && gRootSig && gHeap) return true;
+
+    if (!gRootSig) {
+        D3D12_DESCRIPTOR_RANGE ranges[2]{};
+        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[0].NumDescriptors = kSrvCount;
+        ranges[0].BaseShaderRegister = 0;
+        ranges[0].RegisterSpace = 0;
+        ranges[0].OffsetInDescriptorsFromTableStart = 0;
+        ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ranges[1].NumDescriptors = kUavCount;
+        ranges[1].BaseShaderRegister = 0;
+        ranges[1].RegisterSpace = 0;
+        ranges[1].OffsetInDescriptorsFromTableStart = kUavBase;
+
+        D3D12_ROOT_PARAMETER params[2]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[0].Constants.ShaderRegister = 0;
+        params[0].Constants.RegisterSpace = 0;
+        params[0].Constants.Num32BitValues = (UINT)(sizeof(GbufConstants) / 4);
+        params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1].DescriptorTable.NumDescriptorRanges = 2;
+        params[1].DescriptorTable.pDescriptorRanges = ranges;
+        params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+        D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+        rsDesc.NumParameters = 2;
+        rsDesc.pParameters = params;
+        rsDesc.NumStaticSamplers = 0;
+        rsDesc.pStaticSamplers = nullptr;
+        rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+        ComPtr<ID3DBlob> sigBlob, sigErr;
+        HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1_0,
+            &sigBlob, &sigErr);
+        if (FAILED(hr)) {
+            err = "gbuffer: serialize root signature failed " + hrText(hr);
+            return false;
+        }
+        hr = dc.device->CreateRootSignature(0, sigBlob->GetBufferPointer(),
+            sigBlob->GetBufferSize(), IID_PPV_ARGS(gRootSig.GetAddressOf()));
+        if (FAILED(hr)) {
+            err = "gbuffer: CreateRootSignature failed " + hrText(hr);
+            return false;
+        }
+    }
+
+    if (!gHeap) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        hd.NumDescriptors = kSrvCount + kUavCount;
+        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        const HRESULT hr = dc.device->CreateDescriptorHeap(&hd,
+            IID_PPV_ARGS(gHeap.GetAddressOf()));
+        if (FAILED(hr)) {
+            err = "gbuffer: CreateDescriptorHeap failed " + hrText(hr);
+            return false;
+        }
+        gHeapInc = dc.device->GetDescriptorHandleIncrementSize(
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+
+    if (!gPipeline) {
+        ComPtr<ID3DBlob> cs;
+        ComPtr<ID3DBlob> errBlob;
+        const HRESULT hr = D3DCompile(kGbufShader, std::strlen(kGbufShader),
+            "rt_gbuffer.hlsl", nullptr, nullptr, "main", "cs_5_1",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, cs.GetAddressOf(), errBlob.GetAddressOf());
+        if (FAILED(hr) || !cs) {
+            err = "gbuffer: D3DCompile failed: "
+                + std::string(errBlob ? (const char*)errBlob->GetBufferPointer() : "?");
+            return false;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
+        pso.pRootSignature = gRootSig.Get();
+        pso.CS.pShaderBytecode = cs->GetBufferPointer();
+        pso.CS.BytecodeLength = cs->GetBufferSize();
+        const HRESULT hr2 = dc.device->CreateComputePipelineState(&pso,
+            IID_PPV_ARGS(gPipeline.GetAddressOf()));
+        if (FAILED(hr2)) {
+            err = "gbuffer: CreateComputePipelineState failed " + hrText(hr2);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ensureDummies(std::string& err) {
+    DeviceContext& dc = deviceContextForJni();
+    if (!gDummyWhite) {
+        GbufTex t;
+        if (!createGbufTexture(dc.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1,
+                D3D12_RESOURCE_FLAG_NONE, t, err)) {
+            return false;
+        }
+        gDummyWhite = t.tex;
+    }
+    if (!gDummyBlack) {
+        GbufTex t;
+        if (!createGbufTexture(dc.device.Get(), DXGI_FORMAT_R32_FLOAT, 1, 1,
+                D3D12_RESOURCE_FLAG_NONE, t, err)) {
+            return false;
+        }
+        gDummyBlack = t.tex;
+    }
+    return true;
+}
+
+bool ensureResources(UINT w, UINT h, std::string& err) {
+    if (!ensurePipeline(err)) return false;
+    if (!ensureDummies(err)) return false;
+    if (gW == w && gH == h && gSlots[0].normals.tex) return true;
+
+    if (gW != 0) {
+        std::string waitErr;
+        deviceWaitIdle(waitErr);
+    }
+    releaseResources();
+
+    DeviceContext& dc = deviceContextForJni();
+    const D3D12_RESOURCE_FLAGS ua = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    for (int i = 0; i < kSlots; ++i) {
+        GbufSlot& s = gSlots[i];
+        if (!createGbufTexture(dc.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, ua,
+                s.normals, err)
+            || !createGbufTexture(dc.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, ua,
+                s.diffuseAlbedo, err)
+            || !createGbufTexture(dc.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, ua,
+                s.specularAlbedo, err)
+            || !createGbufTexture(dc.device.Get(), DXGI_FORMAT_R32_FLOAT, w, h, ua,
+                s.linearDepth, err)
+            || !createGbufTexture(dc.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, ua,
+                s.motion, err)) {
+            releaseResources();
+            return false;
+        }
+    }
+    gW = w;
+    gH = h;
+
+    // The albedo estimate is the only guide whose source can be missing; say so
+    // once instead of silently degrading.
+    diagLogLine("gbuffer: resources created %ux%u x%d slots (normals=R16G16B16A16F "
+                "diffuseAlbedo=R16G16B16A16F specularAlbedo=R16G16B16A16F "
+                "linearDepth=R32F motion=R16G16B16A16F; %.1f MB total)",
+        w, h, kSlots, (double)((UINT64)w * h * 36 * kSlots) / (1024.0 * 1024.0));
+    return true;
+}
+
+void writeDescriptors(GbufSlot& s, ID3D12Resource* depth, ID3D12Resource* mv,
+    ID3D12Resource* visibility, ID3D12Resource* colour, ID3D12Resource* water) {
+    DeviceContext& dc = deviceContextForJni();
+    ID3D12Device* dev = dc.device.Get();
+    const D3D12_CPU_DESCRIPTOR_HANDLE cpu = gHeap->GetCPUDescriptorHandleForHeapStart();
+    auto at = [&](UINT index) {
+        return D3D12_CPU_DESCRIPTOR_HANDLE{ cpu.ptr + (SIZE_T)gHeapInc * index };
+    };
+
+    auto srv = [&](UINT index, ID3D12Resource* res) {
+        if (!res) res = gDummyBlack.Get();
+        D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+        d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        d.Texture2D.MipLevels = 1;
+        d.Format = res->GetDesc().Format;
+        dev->CreateShaderResourceView(res, &d, at(kSrvBase + index));
+    };
+    srv(0, depth);
+    srv(1, mv);
+    srv(2, visibility);
+    srv(3, colour ? colour : gDummyWhite.Get());
+    srv(4, water ? water : gDummyBlack.Get());
+
+    auto uav = [&](UINT index, ID3D12Resource* res) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
+        d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        dev->CreateUnorderedAccessView(res, nullptr, &d, at(kUavBase + index));
+    };
+    uav(0, s.normals.tex.Get());
+    uav(1, s.diffuseAlbedo.tex.Get());
+    uav(2, s.specularAlbedo.tex.Get());
+    uav(3, s.linearDepth.tex.Get());
+    uav(4, s.motion.tex.Get());
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+void gbufSetConfig(const GbufConfig& cfg) {
+    applyEnvOverridesOnce();
+    std::lock_guard<std::mutex> lk(gMtx);
+    GbufConfig next = cfg;
+    if (!(next.defaultRoughness >= 0.0f)) next.defaultRoughness = 0.70f;
+    if (!(next.waterRoughness >= 0.0f)) next.waterRoughness = 0.05f;
+    if (!(next.colourGamma > 0.0f)) next.colourGamma = 2.2f;
+    if (!(next.ambient >= 0.0f)) next.ambient = 0.30f;
+    if (!(next.sunStrength >= 0.0f)) next.sunStrength = 0.85f;
+    if (gGammaOverride > 0.0f) next.colourGamma = gGammaOverride;
+    const bool changed = next.enabled != gCfg.enabled
+        || next.defaultRoughness != gCfg.defaultRoughness
+        || next.waterRoughness != gCfg.waterRoughness
+        || next.colourGamma != gCfg.colourGamma
+        || next.ambient != gCfg.ambient
+        || next.sunStrength != gCfg.sunStrength;
+    gCfg = next;
+    if (changed) {
+        diagLogLine("gbuffer: config enabled=%d defaultRoughness=%.2f waterRoughness=%.2f "
+                    "gamma=%.2f ambient=%.2f sun=%.2f",
+            (int)gCfg.enabled, (double)gCfg.defaultRoughness, (double)gCfg.waterRoughness,
+            (double)gCfg.colourGamma, (double)gCfg.ambient, (double)gCfg.sunStrength);
+    }
+}
+
+GbufConfig gbufGetConfig() {
+    std::lock_guard<std::mutex> lk(gMtx);
+    return gCfg;
+}
+
+bool gbufIsEnabled() {
+    std::lock_guard<std::mutex> lk(gMtx);
+    return gCfg.enabled;
+}
+
+bool gbufIsReady() {
+    std::lock_guard<std::mutex> lk(gMtx);
+    // Resources existing is not enough: the guides are only meaningful once at
+    // least one frame has actually been built into them.
+    return gSlots[0].normals.tex != nullptr && gFrames > 0;
+}
+
+void gbufSetWaterMask(long long handle) {
+    std::lock_guard<std::mutex> lk(gMtx);
+    if (handle != 0 && gWaterMaskHandle != handle) {
+        gWaterMaskHandle = handle;
+        diagLogLine("gbuffer: water mask handle recorded 0x%llx (material class 2 enabled)",
+            (unsigned long long)handle);
+    }
+}
+
+bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visibility,
+    const GbufCamera& cam, UINT w, UINT h, std::string& err) {
+    applyEnvOverridesOnce();
+    bool enabled = false;
+    GbufConfig cfg;
+    long long waterHandle = 0;
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        enabled = gCfg.enabled;
+        cfg = gCfg;
+        waterHandle = gWaterMaskHandle;
+    }
+    if (!enabled) {
+        err = "gbuffer: disabled by gbuffer=0";
+        return false;
+    }
+    if (!ctx || !ctx->listOpen || !ctx->commandList) {
+        err = "gbuffer: invalid command list";
+        return false;
+    }
+    if (w == 0 || h == 0) {
+        err = "gbuffer: zero render size";
+        return false;
+    }
+    if (!colour) {
+        // The albedo estimate needs the world colour; without it we still build
+        // the rest of the guide set (documented degradation, not a failure).
+        cfg.enabled = true;
+    }
+    if (!ensureResources(w, h, err)) {
+        const long long n = ++gFailures;
+        if (n == 1 || (n % 600) == 0) {
+            diagLogLine("gbuffer FAILED #%lld: %s", n, err.c_str());
+        }
+        return false;
+    }
+
+    // Depth and motion vectors must come from the same capture FSR 4 uses: one
+    // depth/MV source, no second path.
+    NgxDlssCapturedInputs inputs{};
+    if (!ngxDlssGetCapturedInputs(ctx, inputs) || !inputs.depth || !inputs.mv) {
+        err = "gbuffer: no depth/motion-vector capture for this frame";
+        const long long n = ++gFailures;
+        if (n == 1 || (n % 600) == 0) {
+            diagLogLine("gbuffer FAILED #%lld: %s", n, err.c_str());
+        }
+        return false;
+    }
+    if (inputs.renderW != w || inputs.renderH != h) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "capture is %ux%u but render is %ux%u",
+            inputs.renderW, inputs.renderH, w, h);
+        err = std::string("gbuffer: ") + b;
+        const long long n = ++gFailures;
+        if (n == 1 || (n % 600) == 0) {
+            diagLogLine("gbuffer FAILED #%lld: %s", n, err.c_str());
+        }
+        return false;
+    }
+
+    ID3D12Resource* water = nullptr;
+    if (waterHandle != 0) {
+        // The handle is a Dx12Object* (the same thing every other JNI handle
+        // is), NOT the ID3D12Resource. Resolving it through the object also lets
+        // us reject anything that is not a live Texture2D, which matters
+        // because the water mask belongs to the level target bundle and can be
+        // recreated when the level changes.
+        Dx12Object* obj = reinterpret_cast<Dx12Object*>(static_cast<uintptr_t>(waterHandle));
+        if (obj && obj->kind == Dx12Object::Kind::Texture && obj->resource) {
+            const D3D12_RESOURCE_DESC wd = obj->resource->GetDesc();
+            if (wd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && wd.Format == DXGI_FORMAT_R32_FLOAT) {
+                water = obj->resource.Get();
+            }
+        }
+    }
+    bool firstFrame = false;
+    bool waterWasAvailable = false;
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        waterWasAvailable = gWaterAvailable;
+    }
+
+    const int slotIdx = (int)(ctx->currentListSlot % kSlots);
+    GbufSlot& slot = gSlots[slotIdx];
+    writeDescriptors(slot, inputs.depth, inputs.mv, visibility, colour, water);
+    GbufConstants pc{};
+    std::memcpy(pc.invVP, cam.invViewProj, sizeof(float) * 16);
+    // Floats 12..15 of a JOML column-major matrix ARE its W row (the array is
+    // the transposed storage of the row-vector form), which is exactly what
+    // clip.w = dot(rowW, (P,1)) needs.
+    std::memcpy(pc.curW, cam.viewProj + 12, sizeof(float) * 4);
+    std::memcpy(pc.prevW, cam.prevViewProj + 12, sizeof(float) * 4);
+    pc.cameraPos[0] = cam.position[0];
+    pc.cameraPos[1] = cam.position[1];
+    pc.cameraPos[2] = cam.position[2];
+    pc.cameraPos[3] = 1.0f;
+    // The camera block carries light->target; the shader wants towards-the-sun.
+    float sx = -cam.lightDirection[0];
+    float sy = -cam.lightDirection[1];
+    float sz = -cam.lightDirection[2];
+    const float sl = std::sqrt(sx * sx + sy * sy + sz * sz);
+    if (sl < 1e-6f) {
+        sx = 0.0f;
+        sy = 1.0f;
+        sz = 0.0f;
+    } else {
+        sx /= sl;
+        sy /= sl;
+        sz /= sl;
+    }
+    pc.sun[0] = sx;
+    pc.sun[1] = sy;
+    pc.sun[2] = sz;
+    pc.sun[3] = cfg.sunStrength;
+    pc.size[0] = (float)w;
+    pc.size[1] = (float)h;
+    pc.size[2] = 1.0f / (float)w;
+    pc.size[3] = 1.0f / (float)h;
+    pc.mat[0] = cfg.defaultRoughness;
+    pc.mat[1] = cfg.waterRoughness;
+    pc.mat[2] = cfg.colourGamma;
+    pc.mat[3] = cfg.ambient;
+    pc.flags[0] = colour ? 1.0f : 0.0f;
+    pc.flags[1] = visibility ? 1.0f : 0.0f;
+    pc.flags[2] = water ? 1.0f : 0.0f;
+    pc.flags[3] = (float)cfg.waterMaterialType;
+
+    for (GbufTex* t : { &slot.normals, &slot.diffuseAlbedo, &slot.specularAlbedo,
+             &slot.linearDepth, &slot.motion }) {
+        transitionTo(ctx, t->tex.Get(), D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    if (visibility) {
+        transitionTo(ctx, visibility, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (colour) {
+        transitionTo(ctx, colour, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (water) {
+        transitionTo(ctx, water, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    ID3D12DescriptorHeap* heaps[] = { gHeap.Get() };
+    ctx->commandList->SetDescriptorHeaps(1, heaps);
+    ctx->commandList->SetComputeRootSignature(gRootSig.Get());
+    ctx->commandList->SetPipelineState(gPipeline.Get());
+    ctx->commandList->SetComputeRoot32BitConstants(0,
+        (UINT)(sizeof(GbufConstants) / 4), &pc, 0);
+    ctx->commandList->SetComputeRootDescriptorTable(1,
+        gHeap->GetGPUDescriptorHandleForHeapStart());
+    ctx->commandList->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+
+    {
+        D3D12_RESOURCE_BARRIER ub{};
+        ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        for (GbufTex* t : { &slot.normals, &slot.diffuseAlbedo, &slot.specularAlbedo,
+                 &slot.linearDepth, &slot.motion }) {
+            ub.UAV.pResource = t->tex.Get();
+            ctx->commandList->ResourceBarrier(1, &ub);
+        }
+    }
+    for (GbufTex* t : { &slot.normals, &slot.diffuseAlbedo, &slot.specularAlbedo,
+             &slot.linearDepth, &slot.motion }) {
+        transitionTo(ctx, t->tex.Get(), D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    // This pass installs its own descriptor heap + compute root signature + PSO.
+    // Nothing downstream (blitBindRawTextureSRV / pushDescriptors) re-binds the
+    // draw heap, so it must be handed back here - the P24 note in this file
+    // records the first time leaving it bound broke later draws. Same contract as
+    // the six other call sites (fsr4_upscale / fsr_ray_regeneration / amd_fg).
+    rebindOwnDrawState(ctx);
+
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        ++gFrames;
+        gStatus = "gbuffer: ready";
+        gCurrentSlot = slotIdx;
+        if (water) gWaterAvailable = true;
+        firstFrame = (gFrames == 1);
+    }
+    if (water && !waterWasAvailable) {
+        diagLogLine("gbuffer: material class 2 (water) ACTIVE from the R32_FLOAT water mask");
+    }
+    if (firstFrame) {
+        const std::string prov = gbufProvenanceLine();
+        diagLogLine("gbuffer: first frame built %ux%u colour=%s visibility=%s water=%s | %s",
+            w, h, colour ? "REAL" : "MISSING", visibility ? "REAL" : "MISSING",
+            water ? "REAL" : "absent", prov.c_str());
+    }
+    return true;
+}
+
+ID3D12Resource* gbufNormals() {
+    return gSlots[gCurrentSlot].normals.tex.Get();
+}
+ID3D12Resource* gbufDiffuseAlbedo() {
+    return gSlots[gCurrentSlot].diffuseAlbedo.tex.Get();
+}
+ID3D12Resource* gbufSpecularAlbedo() {
+    return gSlots[gCurrentSlot].specularAlbedo.tex.Get();
+}
+ID3D12Resource* gbufLinearDepth() {
+    return gSlots[gCurrentSlot].linearDepth.tex.Get();
+}
+ID3D12Resource* gbufMotion() {
+    return gSlots[gCurrentSlot].motion.tex.Get();
+}
+int gbufCurrentSlot() {
+    return gCurrentSlot;
+}
+
+UINT gbufWidth() {
+    return gW;
+}
+UINT gbufHeight() {
+    return gH;
+}
+
+std::string gbufProvenanceLine() {
+    std::lock_guard<std::mutex> lk(gMtx);
+    char b[512];
+    std::snprintf(b, sizeof(b),
+        "guides normal=DERIVED(depth,silhouette-guarded,SHARED) "
+        "albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) "
+        "roughness=TABLE(default %.2f%s) material=TABLE(0=opaque%s) "
+        "depth=REAL motion=REAL(camera-only) signal=direct-diffuse",
+        (double)gCfg.defaultRoughness,
+        gWaterAvailable ? "/water 0.05" : " (water mask absent)",
+        gWaterAvailable ? "/2=water" : "");
+    return b;
+}
+
+std::string gbufStatusText() {
+    std::lock_guard<std::mutex> lk(gMtx);
+    char b[320];
+    std::snprintf(b, sizeof(b),
+        "gbuffer enabled=%d frames=%lld fail=%lld %ux%u water=%s | %s",
+        (int)gCfg.enabled, gFrames, gFailures, gW, gH,
+        gWaterAvailable ? "REAL" : "absent", gStatus.c_str());
+    return b;
+}
+
+void gbufShutdown() {
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        gWaterMaskHandle = 0;
+        gWaterAvailable = false;
+        gStatus = "gbuffer: shut down";
+    }
+    releaseResources();
+    gRootSig.Reset();
+    gPipeline.Reset();
+    gHeap.Reset();
+    gDummyWhite.Reset();
+    gDummyBlack.Reset();
+}
+
+}  // namespace dx12mc

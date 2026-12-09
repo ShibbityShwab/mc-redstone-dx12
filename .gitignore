@@ -1,0 +1,30 @@
+# Build outputs
+build/
+build-native/
+out/
+run/
+.gradle/
+.gradle-local/
+*.jar
+!**/gradle-wrapper.jar
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+*.ilk
+
+# Diagnostics / evidence (regenerate with the harness)
+*.log
+*.pgm
+bench/*.png
+bench/*.json
+*.tmp
+.tmp/
+
+# Local environment
+.env
+instance.cfg
+options.txt
+gl4dx12.properties
+saves/

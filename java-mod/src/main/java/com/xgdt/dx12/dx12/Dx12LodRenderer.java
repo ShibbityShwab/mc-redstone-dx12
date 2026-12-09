@@ -1,0 +1,3187 @@
+package com.xgdt.dx12.dx12;
+
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.lod.LodRegionCache;
+import com.xgdt.dx12.lod.LodVoxelCache;
+import com.xgdt.dx12.lod.LodVoxelMesher;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.state.GameRenderState;
+import net.minecraft.client.renderer.state.LightmapRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
+import net.minecraft.data.AtlasIds;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.MapColor;
+import org.joml.Matrix4f;
+import org.joml.Vector3fc;
+import org.joml.Vector4f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 远视距 LOD：用一张连续的、格宽随距离逐级放大的高度场网格把原版视距之外的地形补出来。
+ *
+ * <p>几何不是「每格一个独立平面」，而是一张<b>共享顶点</b>的规则网格：
+ * 坐标轴以相机为中心，每一级把格宽翻倍、走若干格再翻倍，于是近处密（8 方块以下）、
+ * 远处疏（上千方块），中间没有任何环形拼接缝，也不会出现「一格一堵假墙」。
+ *
+ * <p>每个顶点的 y 取自真实高度图（已加载区块用 {@link Heightmap.Types#WORLD_SURFACE}，
+ * 之外用 {@link LodRegionCache} 后台读存档 region 文件），颜色取该列表层方块的
+ * {@link MapColor}，再按局部坡度做一次方向光明暗烘焙进顶点色，远景因此有起伏与体积感，
+ * 而不是整片纯色。
+ *
+ * <p>深度沿用本帧世界深度（反向 Z，{@code GREATER_THAN_OR_EQUAL} + LOAD），原版地形
+ * 天然遮住 LOD；LOD 自身也写深度，因此后接的 DLSS 深度捕获与光影链都能看到它。
+ *
+ * <p>投影矩阵按原版公式重建（相同 fov/aspect/近平面、更远的远平面），只改深度映射，
+ * 屏幕空间位置与原版地形严格一致，接缝不会错位。
+ */
+@Environment(EnvType.CLIENT)
+public final class Dx12LodRenderer {
+    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-lod");
+
+    private static final Dx12LodRenderer INSTANCE = new Dx12LodRenderer();
+
+    /** 顶点步长：position(float3, 12B) + color(RGBA8, 4B)。 */
+    private static final int VERTEX_STRIDE = 16;
+    /** 体素顶点步长：position(12B) + color(4B) + LOD 格空间 uv(8B) + 图集矩形 4×UNORM16(8B) = 32B。 */
+    private static final int VOXEL_VERTEX_STRIDE = 32;
+    /** 顶点格式 ordinal：46 = RGB32_FLOAT，6 = RGBA8_UNORM，45 = R32G32_FLOAT，14 = RGBA16_UNORM。 */
+    private static final int FORMAT_POSITION = 46;
+    private static final int FORMAT_COLOR = 6;
+    private static final int FORMAT_UV = 45;
+    private static final int FORMAT_RECT = 14;
+
+    /** native 侧 kBufferUsageUav：DEFAULT 堆 + ALLOW_UNORDERED_ACCESS，compute 可写。 */
+    private static final int BUFFER_USAGE_UAV = 1024;
+    /** compute 线程组大小，必须与 HLSL 的 {@code [numthreads]} 一致。 */
+    private static final int COMPUTE_GROUP_SIZE = 64;
+    /** 建网根常量个数：N / 顶点容量 / 海平面 / 雪线 / Pass / 内圈半径 / 相机相对网格中心 x,z。 */
+    private static final int COMPUTE_CONST_COUNT = 12;
+    /** 角点输入布局：int height + int rgb。 */
+    private static final int CORNER_STRIDE = 8;
+    /**
+     * quad 模式的顶点缓冲硬上限（顶点数，约 101 MB）。
+     *
+     * <p>每格 8 个顶点（压平顶面 4 个 + 两条竖直墙各补 2 个），必须有上限兜底：
+     * 超过时 compute 会丢弃后续格子，而不是把缓冲写爆。
+     *
+     * <p>坐标轴环数由这个上限反推（见 {@link #AXIS_RINGS}），所以网格规模恒定为
+     * 上限能装下的最大值：{@code (2*441)² = 777,924} 格 × 8 = 6,223,392 顶点，
+     * 留约 1.2% 余量给等比段的取整误差。
+     */
+    private static final int MAX_QUAD_VERTS = 6_300_000;
+
+    /**
+     * uniform 槽位大小（CBV 偏移需 256 对齐）与环大小。
+     *
+     * <p>一帧最多写两次：高度场一次、体素一次。命令列表三帧在飞，所以环必须至少
+     * 是 {@code 3 帧 × 2 次 = 6} 个槽位。以前按「3 帧」只开 3 个槽位，第二帧的
+     * 高度场 uniform 就会覆盖第一帧的体素 uniform（两者 CameraPos 的参考中心不同），
+     * GPU 晚一帧执行时整片体素地形会瞬移到错误位置 —— 表现就是全屏闪烁。
+     * 留到 8 个槽位，给后续新增的 uniform 写入留余量。
+     */
+    private static final int UNIFORM_SLOT = 256;
+    private static final int UNIFORM_RING = 8;
+    /**
+     * 实际写入字节数：float4x4 + CameraPos + FogParams + FogColor + LightTint + Params
+     * + PbrParams（PBR 高光参数）。
+     */
+    private static final int UNIFORM_DATA_BYTES = 160;
+
+    /** 几何环：与命令列表的帧在飞数一致，避免覆写 GPU 仍在读取的顶点缓冲。 */
+    private static final int GEOMETRY_SLOTS = 3;
+
+    /** 最远 LOD 半径（方块）。同时是 lod_distance 滑块的最大值对应的半径。 */
+    private static final int MAX_RADIUS_BLOCKS = 16384;
+    /**
+     * 无位移时的兜底重建冷却（毫秒）。
+     *
+     * <p>以前这里按「帧」计时（{@code framesSinceBuild > 20}），但进世界/读图时渲染线程
+     * 会被加载卡住，几十秒内根本跑不满 20 帧；第一次建网必然全是未知（区块还没读盘），
+     * 之后就一直不再重建，几何永久冻结成一片空洞 —— 日志里整局只有一条
+     * {@code 已采样=0} 的建网记录就是这么来的。改成按墙上时间冷却，低帧率/卡顿下也能
+     * 保证数据补上后一定重采样。
+     */
+    private static final long REBUILD_COOLDOWN_MS = 250L;
+    /**
+     * 高度场仍有角点采不到（未生成区块 / 临时读失败）且后台已空闲时，最多每隔
+     * 这么久重试一次。missing 的 TTL 是 15 秒，30 秒足够覆盖一轮「当时没落盘、
+     * 现在已经写进 region」的区块，又不会把重建线程一直压在重复 IO 上。
+     */
+    private static final long HEIGHTFIELD_RETRY_NS = 30_000_000_000L;
+
+    /**
+     * 远景雾的完全遮挡距离（方块）。
+     *
+     * <p>雾必须跟着「实际看得清的地形」走，而不是跟着 {@code lod_distance} 的几何半径走：
+     * {@code lod_distance=1024}（不限制）时高度场铺到 16384 方块，那里的格宽已有上百方块，
+     * 只剩一片锐利的惨白色块。
+     *
+     * <p>这个值不能按「几何半径」的量级取。透视下 0～200 方块就占了屏幕的大半，
+     * 600 方块外全部挤在地平线附近的一条窄带里：雾的终点取到 1600 时，画面上占面积
+     * 最大的那一段根本没有雾，雪原就是一张白纸。voxy 参考图里整个画面都被蓝灰雾
+     * 压住，所以这里收到 720 方块。
+     */
+    private static final float LOD_FOG_FAR_BLOCKS = 720.0f;
+    /**
+     * 雾开始变浓的距离占 {@link #LOD_FOG_FAR_BLOCKS} 的比例。
+     *
+     * <p>voxy 的远景在可视范围内几乎没有雾：它的 LOD 片元着色器不写雾，只在最后
+     * 合成时按原版 {@code FOG_START/END_DISTANCE}（默认 0/1024）叠一层，且最多只
+     * 叠到 54%。以前这里从 13%（约 94 方块）就开始压雾，200~600 方块全被蓝灰雾
+     * 盖住，看起来就是「糊」。现在只让最后约 28%（518~720）淡出，既保留 voxy
+     * 那种清晰的远景，又能把 720 处的体素/高度场接缝藏进雾里。
+     */
+    private static final float LOD_FOG_START_RATIO = 0.72f;
+
+    /**
+     * 高度场几何的实际铺开半径（方块），只比雾终点稍远一点。
+     *
+     * <p>雾终点以外的格子会被雾 100% 覆盖，铺出去纯属浪费坐标轴的环数预算：
+     * 以前环数一直分到 16384 方块，其中 95% 落在看不见的地方，看得见的那 720 方块
+     * 反而只能用剩下的零头，远景全是几十方块宽的大块。现在把几何截到雾终点外侧
+     * 一点，同样的环数全部用在能看见的范围里。
+     */
+    private static final float LOD_GEOMETRY_RADIUS_BLOCKS = LOD_FOG_FAR_BLOCKS * 1.15f;
+
+    /** 采样失败：高 32 位是 {@link Integer#MIN_VALUE}。 */
+    private static final long UNKNOWN_SAMPLE = (long) Integer.MIN_VALUE << 32;
+    private static final int UNKNOWN_HEIGHT = Integer.MIN_VALUE;
+    /** 颜色未知时的兜底灰。 */
+    private static final int FALLBACK_COLOR = 0x8A8A8A;
+
+    /**
+     * 远景降噪：格宽超过 {@link #SMOOTH_START} 方块后，把角点高度往邻域均值拉，
+     * 混合比例随格宽线性增长到 {@link #SMOOTH_MAX}。
+     *
+     * <p>以前阈值是 64 方块，而坐标轴退化后整张网格的格宽只有 1~2 方块，这个分支
+     * 从来没生效过，远景山体就是一片刀片尖刺。现在格宽从 1 长到 20，阈值收到 6，
+     * 300 方块以外开始只保留宏观山形（与「Voxy 远景只剩山形」一致），近处仍不动。
+     */
+    private static final float SMOOTH_START = 6.0f;
+    private static final float SMOOTH_SPAN = 24.0f;
+    private static final float SMOOTH_MAX = 0.6f;
+    /** 平滑后仍允许偏离邻域均值的幅度：{@code max(MIN, 格宽 * SCALE)}。 */
+    private static final float SMOOTH_LIMIT_MIN = 6.0f;
+    private static final float SMOOTH_LIMIT_SCALE = 0.5f;
+
+    /** 孤立尖刺判据：比四周最高点还高出这么多格才算「孤立」，见 {@link #removeIsolatedSpikes}。 */
+    private static final int PEAK_TOLERANCE = 3;
+
+    /** 世界亮度下限：深夜远景仍能辨认，不会全黑。取值过小时整个远景会沉进雾色的蓝。 */
+    private static final float MIN_BRIGHTNESS = 0.45f;
+    /** 天空光颜色（夜里偏蓝）只做染色，不作为整体亮度系数。 */
+    private static final float SKY_TINT_STRENGTH = 0.15f;
+
+    /**
+     * 原版视距圈之外、保持最小格宽的那一段长度（方块）。
+     *
+     * <p>这一段是玩家最先盯着的远景，也是 LOD 和原版地形的接缝，必须用最细的格宽
+     * 才不露馅；再往外就交给等比放大的段。
+     *
+     * <p>体素 LOD 已经把原版视距外最近的三百多方块铺成真实方块面，细格段再铺
+     * 128 方块只会整段落在体素覆盖矩形里、被剔除掉，白白占掉环数预算。取 64
+     * 仍能罩住「体素没建好时」的近景接缝，把省下的环数全部让给等比段。
+     */
+    private static final int NEAR_DETAIL_BAND = 64;
+
+    /**
+     * 坐标轴单侧环数（固定值，不再由顶点上限反推）。
+     *
+     * <p>以前按 {@link #MAX_QUAD_VERTS} 反推出 625 环：高度场半径只有 828 方块，
+     * 625 环意味着平均每环 1.3 方块 —— 整张远景退化成「1 方块分辨率的全分辨率
+     * 高度场」。后果有三：
+     * <ul>
+     *   <li>任何陡坡在 compute 里都被算成「一格内落差好几格」的 slope，直接刷成灰；</li>
+     *   <li>降噪（{@code cell < 64} 不处理）对全部格子失效，山体全是刀片状尖刺；</li>
+     *   <li>顶点预算顶满（625 万顶点 / 300MB 三缓冲），每次重建要采样 156 万个角点，
+     *       重建本身就把后台区块补齐的节奏拖死了。</li>
+     * </ul>
+     *
+     * <p>后来固定成 192 环，近处 1 方块、最远处约 20 方块。体素圈把近景接走以后，
+     * 192 环的问题变成「体素外缘 300~700 方块这一段还有 6~34 方块宽的大格」，
+     * 正好是玩家一眼能看出粗糙的距离。现在改成 320 环 + 细格段 64：网格
+     * 641×641（约 41 万顶点），体素外缘约 3 方块一格，雾终点 720 处约 5 方块，
+     * 重建采样量只有 625 环方案的四分之一，仍然落在交互可接受的范围。
+     */
+    private static final int AXIS_RINGS = 320;
+
+    /** 分层配色：陡坡露岩、水边显沙、高处积雪，避免整片纯绿/纯蓝。 */
+    private static final float ROCK_SLOPE = 2.0f;
+    private static final float ROCK_SPAN = 3.0f;
+    private static final float ROCK_MAX = 0.35f;
+    private static final int ROCK_COLOR = 0x8C8C8C;
+    private static final int SAND_COLOR = 0xE2D6A8;
+    private static final int SNOW_COLOR = 0xE8EEF4;
+    /** 远景水体的配色：MapColor.WATER 的纯蓝铺满整片湖太假，换成偏灰的青蓝深水色。 */
+    private static final int WATER_DEEP_COLOR = 0x2B5C86;
+    /** 积雪起始高度（相对海平面）。 */
+    private static final int SNOW_ABOVE_SEA = 75;
+
+    private static final String UNIFORM_HEADER =
+        "cbuffer LodUniforms : register(b0)\n"
+        + "{\n"
+        + "    float4x4 ViewProj;   // 世界(相机相关) -> clip\n"
+        + "    float4 CameraPos;    // xyz = 相机世界坐标\n"
+        + "    float4 FogParams;    // x = 雾起点, y = 雾终点, z = 世界亮度\n"
+        + "    float4 FogColor;     // rgb = 雾色\n"
+        + "    float4 LightTint;    // rgb = 天空光染色（夜里偏蓝）\n"
+        + "    float4 Params;       // x = 海平面高度\n"
+        + "    float4 PbrParams;    // x = 高光强度, y = 粗糙度, z = 金属度\n"
+        + "};\n";
+
+    private static final String VERTEX_SHADER =
+        "struct VSInput\n"
+        + "{\n"
+        + "    float3 position : POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "};\n"
+        + "struct VSOutput\n"
+        + "{\n"
+        + "    float4 position : SV_POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "    float3 world    : TEXCOORD0;\n"
+        + "};\n"
+        + "VSOutput main(VSInput input)\n"
+        + "{\n"
+        + "    VSOutput output;\n"
+        + "    float3 relative = input.position - CameraPos.xyz;\n"
+        + "    output.position = mul(ViewProj, float4(relative, 1.0));\n"
+        + "    output.color = input.color;\n"
+        + "    output.world = relative;\n"
+        + "    return output;\n"
+        + "}\n";
+
+    private static final String PIXEL_SHADER =
+        "struct VSOutput\n"
+        + "{\n"
+        + "    float4 position : SV_POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "    float3 world    : TEXCOORD0;\n"
+        + "};\n"
+        + "float hash21(float2 p)\n"
+        + "{\n"
+        + "    p = frac(p * float2(0.1031, 0.1030));\n"
+        + "    p += dot(p, p.yx + 33.33);\n"
+        + "    return frac((p.x + p.y) * p.x);\n"
+        + "}\n"
+        + "// 三维哈希：远景细节噪声必须用三维坐标，见下面 px 那段注释。\n"
+        + "float hash31(float3 p)\n"
+        + "{\n"
+        + "    p = frac(p * 0.1031);\n"
+        + "    p += dot(p, p.yzx + 33.33);\n"
+        + "    return frac((p.x + p.y) * p.z);\n"
+        + "}\n"
+        + "float4 main(VSOutput input) : SV_TARGET\n"
+        + "{\n"
+        + "    // input.world 已经在顶点着色器里减掉了相机位置，就是相机相对坐标\n"
+        + "    float3 rel = input.world;\n"
+        + "    float3 world = rel + CameraPos.xyz;\n"
+        + "    float dist = length(rel);\n"
+        + "    float fog = saturate((dist - FogParams.x) / max(FogParams.y - FogParams.x, 1.0));\n"
+        + "    float3 top = input.color.rgb;\n"
+        + "\n"
+        + "    // 面法线：屏幕空间导数重建。顶面把 y 取绝对值强制朝上（反向 Z 下叉积符号\n"
+        + "    // 会随三角形绕序翻转，直接拿它算光会一亮一暗）；墙面只保留水平分量，并对\n"
+        + "    // x/z 取绝对值，保证同一条墙的两半不会一明一暗。\n"
+        + "    float3 face = cross(ddx(rel), ddy(rel));\n"
+        + "    float faceLen = length(face);\n"
+        + "    float3 normal = faceLen > 1e-8 ? face / faceLen : float3(0.0, 1.0, 0.0);\n"
+        + "    if (abs(normal.y) < 0.5)\n"
+        + "    {\n"
+        + "        normal = float3(abs(normal.x), 0.0, abs(normal.z));\n"
+        + "        normal = length(normal) > 1e-6 ? normalize(normal) : float3(0.0, 1.0, 0.0);\n"
+        + "    }\n"
+        + "    else\n"
+        + "    {\n"
+        + "        normal.y = abs(normal.y);\n"
+        + "        normal = normalize(normal);\n"
+        + "    }\n"
+        + "\n"
+        + "    // 顶面就是地表本色。以前还按「绿色占比」往泥土色拉一部分，结果每级台阶的\n"
+        + "    // 边缘都刷成一条棕带，远景整片是竖条纹。草坡就该是草色，露岩交给坡度分层。\n"
+        + "    float3 albedo = top;\n"
+        + "    float3 rgb = albedo;\n"
+        + "\n"
+        + "    // 方块面明暗：原版是顶面 1.0、南北墙 0.8、东西墙 0.6。LOD 的墙全是竖直面，\n"
+        + "    // 按法线主轴挑一个固定系数，否则竖直墙和顶面的亮度只差几个百分点，压平的\n"
+        + "    // 顶面和侧壁会糊成一整片，完全看不出方块台阶。\n"
+        + "    float vertical = 1.0 - saturate(abs(normal.y));\n"
+        + "    float faceShade = 1.0 - vertical * (abs(normal.x) > abs(normal.z) ? 0.30 : 0.15);\n"
+        + "    // 方向光：光源固定在西侧上方，顶面最亮、陡面暗，接近原版的方块面明暗\n"
+        + "    float lambert = saturate(dot(normal, normalize(float3(0.42, 0.80, -0.42))) * 0.5 + 0.5);\n"
+        + "    // 光照系数整体压在 1.0 以内：以前是 0.88+0.20*lambert（最高 1.08），\n"
+        + "    // 再叠后面几层提亮，浅色地形（冰/雪/沙）会被推过 1.4 倍，整片钳成纯白。\n"
+        + "    // 也不能压太狠：0.70+0.30 时墙面最低到 0.49，整片远景会沉成一面深灰墙。\n"
+        + "    rgb *= (0.82 + 0.18 * lambert) * faceShade;\n"
+        + "\n"
+        + "    // 逐方块颗粒：按 1 方块网格取三维哈希。靠近时才有、像素跨度大到看不见\n"
+        + "    // 单一方块时淡出，否则远处会出现整屏闪烁的噪点。\n"
+        + "    float px = max(max(length(ddx(world.xz)), length(ddy(world.xz))), 0.02);\n"
+        + "    float fine = saturate(1.0 - px * 0.55);\n"
+        + "    float n1 = hash31(floor(world)) - 0.5;\n"
+        + "    float n2 = hash31(floor(world * 0.25) + 19.0) - 0.5;\n"
+        + "    float n3 = hash31(floor(world * 0.0625) + 71.0) - 0.5;\n"
+        + "    rgb *= 1.0 + n1 * 0.06 * fine + n2 * 0.04 + n3 * 0.03;\n"
+        + "\n"
+        + "    // 大尺度色块抖动：只抖亮度、不往某个色相偏\n"
+        + "    rgb *= 1.0 + (hash31(floor(world * 0.125) + 5.0) - 0.5) * 0.06;\n"
+        + "\n"
+        + "    // 高度明暗：高处略亮、低地略暗，远景才有体积而不是一张平色\n"
+        + "    rgb *= 0.98 + saturate((world.y - Params.x) * 0.006) * 0.04;\n"
+        + "\n"
+        + "    // 顶点色 alpha = 0 是水体标记。水面是平的，不该跟着地表颗粒噪点抖，\n"
+        + "    // 只用大尺度波光把水体本色提亮一点。墙面不会命中这里（alpha 由更高格决定，\n"
+        + "    // 通常仍是 255），竖直水墙极少见。\n"
+        + "    float water = 1.0 - saturate(input.color.a * 2.0);\n"
+        + "    if (water > 0.01)\n"
+        + "    {\n"
+        + "        float ripple = hash31(floor(world * 0.0625) + 13.0) - 0.5;\n"
+        + "        float ripple2 = hash31(floor(world * 0.015625) + 41.0) - 0.5;\n"
+        + "        float3 surface = top * (1.02 + ripple * 0.10 + ripple2 * 0.12);\n"
+        + "        rgb = lerp(rgb, surface, water);\n"
+        + "    }\n"
+        + "\n"
+        + "    // ---- PBR 近似（高度场 / 体素两套像素着色器必须逐字一致）----\n"
+        + "    // 场景只有一路固定方向光，用 Blinn-Phong 高光瓣 + Fresnel 环境项近似：\n"
+        + "    //   PbrParams.x = 高光强度, y = 粗糙度（0 光滑 / 1 全粗糙）, z = 金属度\n"
+        + "    float3 lightDir = normalize(float3(0.42, 0.80, -0.42));\n"
+        + "    float3 viewDir = normalize(-rel);\n"
+        + "    float3 halfDir = normalize(lightDir + viewDir);\n"
+        + "    float rough = saturate(PbrParams.y);\n"
+        + "    float waterHint = 1.0 - saturate(input.color.a * 2.0);\n"
+        + "    // 水面永远是光滑镜面\n"
+        + "    rough = lerp(rough, 0.05, waterHint);\n"
+        + "    float shininess = 2.0 / max(rough * rough, 0.0025) - 2.0;\n"
+        + "    // (n+8)/(8π)：让不同粗糙度下的高光总能量大致守恒\n"
+        + "    float spec = saturate(pow(saturate(dot(normal, halfDir)), shininess)\n"
+        + "        * (shininess + 8.0) * 0.0397887);\n"
+        + "    float ndl = saturate(dot(normal, lightDir));\n"
+        + "    float fresnel = pow(1.0 - saturate(dot(normal, viewDir)), 5.0);\n"
+        + "    // 电介质高光偏白，金属高光带本体色\n"
+        + "    float3 specTint = lerp(float3(1.0, 1.0, 1.0), albedo, saturate(PbrParams.z));\n"
+        + "    rgb += specTint * spec * PbrParams.x * ndl * (1.0 - rough * 0.5);\n"
+        + "    // 环境反射：用雾色/天空光近似，掠射角靠 Fresnel 增强\n"
+        + "    float3 envColor = FogColor.rgb * FogParams.z + LightTint.rgb * 0.10;\n"
+        + "    rgb += envColor * specTint * fresnel * PbrParams.x\n"
+        + "        * (0.04 + saturate(PbrParams.z) * 0.5);\n"
+        + "\n"
+        + "    rgb *= FogParams.z * LightTint.rgb;\n"
+        + "    // 浅色地形（冰/雪/沙）叠加光照后仍可能越过 1.0，钳一下避免整片钳成纯白\n"
+        + "    rgb = saturate(rgb);\n"
+        + "    return float4(lerp(rgb, FogColor.rgb, fog), 1.0);\n"
+        + "}\n";
+
+    /**
+     * 体素 LOD 专用顶点着色器：多传「LOD 格空间 uv」与「图集矩形」（4×UNORM16）。
+     *
+     * <p>uv 是 LOD 格空间坐标（一格 = 1.0，一个 {@code 2^shift} 方块宽的 LOD 格就是 1），
+     * 像素着色器 {@code frac} 回落到单个 LOD 格，再用矩形还原进图集里那一格——和 voxy
+     * 的 {@code quadSizeAddin = quadSize} 一致：每个 LOD 格铺一张完整贴图，而不是每个
+     * 方块铺一张。远处若按方块重复，16px 贴图会缩到亚像素并被 mip 平均成纯色。
+     */
+    private static final String VOXEL_VERTEX_SHADER =
+        "struct VSInput\n"
+        + "{\n"
+        + "    float3 position : POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "    float2 uv       : TEXCOORD0;\n"
+        + "    float4 rect     : TEXCOORD1;\n"
+        + "};\n"
+        + "struct VSOutput\n"
+        + "{\n"
+        + "    float4 position : SV_POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "    float3 world    : TEXCOORD0;\n"
+        + "    float2 uv       : TEXCOORD1;\n"
+        + "    float4 rect     : TEXCOORD2;\n"
+        + "};\n"
+        + "VSOutput main(VSInput input)\n"
+        + "{\n"
+        + "    VSOutput output;\n"
+        + "    float3 relative = input.position - CameraPos.xyz;\n"
+        + "    output.position = mul(ViewProj, float4(relative, 1.0));\n"
+        + "    output.color = input.color;\n"
+        + "    output.world = relative;\n"
+        + "    output.uv = input.uv;\n"
+        + "    output.rect = input.rect;\n"
+        + "    return output;\n"
+        + "}\n";
+
+    /**
+     * 体素 LOD 专用像素着色器：按 voxy 的做法采样方块纹理图集。
+     *
+     * <ul>
+     *   <li>{@code frac(uv)} 把大面回落到单个 LOD 格，再乘图集矩形——每格都是完整一张贴图；</li>
+     *   <li>{@code SampleGrad} 用格空间 uv 的屏幕导数选 mip（不用 bias），远处贴图不闪；</li>
+     *   <li>alpha 裁剪要用 mip0 精确采样，粗 mip 会把透明边缘糊进来（voxy 同做法）；</li>
+     *   <li>矩形全 0 表示没有 sprite（空气/未知方块），退回顶点色。</li>
+     * </ul>
+     */
+    private static final String VOXEL_PIXEL_SHADER =
+        "Texture2D BlockTex : register(t0);\n"
+        + "SamplerState  BlockSampler : register(s0);\n"
+        + "struct VSOutput\n"
+        + "{\n"
+        + "    float4 position : SV_POSITION;\n"
+        + "    float4 color    : COLOR;\n"
+        + "    float3 world    : TEXCOORD0;\n"
+        + "    float2 uv       : TEXCOORD1;\n"
+        + "    float4 rect     : TEXCOORD2;\n"
+        + "};\n"
+        + "float4 main(VSOutput input) : SV_TARGET\n"
+        + "{\n"
+        + "    float3 rel = input.world;\n"
+        + "    float dist = length(rel);\n"
+        + "    float fog = saturate((dist - FogParams.x) / max(FogParams.y - FogParams.x, 1.0));\n"
+        + "    float2 rectSize = input.rect.zw - input.rect.xy;\n"
+        + "    bool hasTex = rectSize.x > 0.0 && rectSize.y > 0.0;\n"
+        + "    // LOD 格空间 uv → 格内 0..1 → 图集矩形内 0..1\n"
+        + "    float2 tiled = frac(input.uv);\n"
+        + "    float2 atlasUv = input.rect.xy + tiled * rectSize;\n"
+        + "    float4 tex = float4(1.0, 1.0, 1.0, 1.0);\n"
+        + "    if (hasTex)\n"
+        + "    {\n"
+        + "        // 导数取自连续的格空间 uv（frac 会跳变），乘矩形宽高换算到图集空间\n"
+        + "        float2 duvdx = ddx(input.uv) * rectSize;\n"
+        + "        float2 duvdy = ddy(input.uv) * rectSize;\n"
+        + "        tex = BlockTex.SampleGrad(BlockSampler, atlasUv, duvdx, duvdy);\n"
+        + "    }\n"
+        + "    // 有贴图时：贴图 × 该面的生物群系染色（顶点色 rgb 是染色值，白 = 不染色）。\n"
+        + "    // 草方块顶面 / 草 / 树叶的 PNG 本身是灰白色，颜色全靠这一步乘回来，\n"
+        + "    // 照搬 voxy 的 tintingFunction；没有 sprite 时才退回顶点色兜底。\n"
+        + "    float3 albedo = hasTex ? tex.rgb * input.color.rgb : input.color.rgb;\n"
+        + "    float3 rgb = albedo;\n"
+        + "    // 面法线：同高度场着色器（屏幕空间导数重建）\n"
+        + "    float3 face = cross(ddx(rel), ddy(rel));\n"
+        + "    float faceLen = length(face);\n"
+        + "    float3 normal = faceLen > 1e-8 ? face / faceLen : float3(0.0, 1.0, 0.0);\n"
+        + "    if (abs(normal.y) < 0.5)\n"
+        + "    {\n"
+        + "        normal = float3(abs(normal.x), 0.0, abs(normal.z));\n"
+        + "        normal = length(normal) > 1e-6 ? normalize(normal) : float3(0.0, 1.0, 0.0);\n"
+        + "    }\n"
+        + "    else\n"
+        + "    {\n"
+        + "        normal.y = abs(normal.y);\n"
+        + "        normal = normalize(normal);\n"
+        + "    }\n"
+        + "    // 面明暗：顶面 1.0、东西墙 0.7、南北墙 0.85。必须和高度场那边完全一致，\n"
+        + "    // 否则体素（<=256 方块）和高度场（>256）的接缝处会有一圈亮度跳变。\n"
+        + "    float vertical = 1.0 - saturate(abs(normal.y));\n"
+        + "    float faceShade = 1.0 - vertical * (abs(normal.x) > abs(normal.z) ? 0.30 : 0.15);\n"
+        + "    float lambert = saturate(dot(normal, normalize(float3(0.42, 0.80, -0.42))) * 0.5 + 0.5);\n"
+        + "    // 系数必须和高度场那边一模一样（0.82 + 0.18），否则体素圈外缘和高度场\n"
+        + "    // 内缘会在接缝处出现一圈亮度跳变。\n"
+        + "    rgb *= (0.82 + 0.18 * lambert) * faceShade;\n"
+        + "    // ---- PBR 近似（高度场 / 体素两套像素着色器必须逐字一致）----\n"
+        + "    // 场景只有一路固定方向光，用 Blinn-Phong 高光瓣 + Fresnel 环境项近似：\n"
+        + "    //   PbrParams.x = 高光强度, y = 粗糙度（0 光滑 / 1 全粗糙）, z = 金属度\n"
+        + "    float3 lightDir = normalize(float3(0.42, 0.80, -0.42));\n"
+        + "    float3 viewDir = normalize(-rel);\n"
+        + "    float3 halfDir = normalize(lightDir + viewDir);\n"
+        + "    float rough = saturate(PbrParams.y);\n"
+        + "    float waterHint = 1.0 - saturate(input.color.a * 2.0);\n"
+        + "    // 水面永远是光滑镜面\n"
+        + "    rough = lerp(rough, 0.05, waterHint);\n"
+        + "    float shininess = 2.0 / max(rough * rough, 0.0025) - 2.0;\n"
+        + "    // (n+8)/(8π)：让不同粗糙度下的高光总能量大致守恒\n"
+        + "    float spec = saturate(pow(saturate(dot(normal, halfDir)), shininess)\n"
+        + "        * (shininess + 8.0) * 0.0397887);\n"
+        + "    float ndl = saturate(dot(normal, lightDir));\n"
+        + "    float fresnel = pow(1.0 - saturate(dot(normal, viewDir)), 5.0);\n"
+        + "    // 电介质高光偏白，金属高光带本体色\n"
+        + "    float3 specTint = lerp(float3(1.0, 1.0, 1.0), albedo, saturate(PbrParams.z));\n"
+        + "    rgb += specTint * spec * PbrParams.x * ndl * (1.0 - rough * 0.5);\n"
+        + "    // 环境反射：用雾色/天空光近似，掠射角靠 Fresnel 增强\n"
+        + "    float3 envColor = FogColor.rgb * FogParams.z + LightTint.rgb * 0.10;\n"
+        + "    rgb += envColor * specTint * fresnel * PbrParams.x\n"
+        + "        * (0.04 + saturate(PbrParams.z) * 0.5);\n"
+        + "    // 天空光染色 + 世界亮度（白天白、夜里偏蓝，同 voxy lightmap）\n"
+        + "    rgb *= FogParams.z * LightTint.rgb;\n"
+        + "    // 水体：顶点 alpha = 0 是水体标记，纹理 alpha 通道混入做半透明\n"
+        + "    float water = 1.0 - saturate(input.color.a * 2.0);\n"
+        + "    if (water > 0.01)\n"
+        + "    {\n"
+        + "        rgb *= tex.a;\n"
+        + "    }\n"
+        + "    else if (hasTex)\n"
+        + "    {\n"
+        + "        // 树叶/草等镂空方块：必须用 mip0 精确采样判断，粗 mip 会把透明边糊掉\n"
+        + "        if (BlockTex.SampleLevel(BlockSampler, atlasUv, 0).a <= 0.1)\n"
+        + "        {\n"
+        + "            discard;\n"
+        + "        }\n"
+        + "    }\n"
+        + "    // 浅色方块（雪/冰/石英）叠上光照后可能越过 1.0，钳一下避免整片糊成纯白\n"
+        + "    rgb = saturate(rgb);\n"
+        + "    return float4(lerp(rgb, FogColor.rgb, fog), 1.0);\n"
+        + "}\n";
+
+    /**
+     * 顶点生成的 compute 着色器：<b>一个线程 = 一个格子</b>。
+     *
+     * <p>每个有效格子用 {@code InterlockedAdd} 在顶点缓冲里抢 4 个槽位，把<b>四个角
+     * 各自的高度</b>写进顶面（{@code x0z0=h00, x1z0=h10, x1z1=h11, x0z1=h01}），
+     * 于是整张高度场是一张连续的斜四边形网格。
+     *
+     * <p>为什么不是「压平顶面 + 竖直墙」：坐标轴是等比放大的，2000 方块外一格就有
+     * 几十方块宽。压平顶面会让整片山坡变成一圈圈巨大的等高线台阶；更致命的是顶面
+     * 高度取自<b>单个角点</b> {@code h00}，跨山谷的格子会把整个山谷抬到山脊高度，
+     * 变成一块悬空的大平板挡住近处地形，反向则把小山整片埋掉。相邻格共享同一对角点
+     * 高度，斜顶面天然水密，也就不需要竖墙。
+     *
+     * <p>抢到的槽位总数写进计数器，第二个 dispatch（{@code Pass == 1}，单线程）
+     * 把它翻译成 ExecuteIndirect 的参数 {@code {indexCount, 1, 0, 0}} 并顺手把计数器
+     * 清零。主线程完全不需要回读，也不需要预先知道这帧有多少个可见格子，画多少个
+     * 由 GPU 自己决定。
+     */
+    private static final String COMPUTE_SHADER =
+        "cbuffer Build : register(b0)\n"
+        + "{\n"
+        + "    uint N;            // 每边角点数（格子数 = (N-1)^2）\n"
+        + "    uint MaxVerts;     // 顶点缓冲容量（顶点数）\n"
+        + "    int SeaLevel;\n"
+        + "    int SnowLine;\n"
+        + "    uint Mode;         // 0 = 展开 quad, 1 = 收尾写 args, 2 = 清计数\n"
+        + "    float InnerRadius; // 原版视距圈半径（方块）\n"
+        + "    int CamRelX;       // 相机相对网格中心的方块偏移\n"
+        + "    int CamRelZ;\n"
+        + "    // 体素 LOD 实际覆盖的矩形（相对网格中心）。区块是 16 方块对齐的，覆盖区\n"
+        + "    // 通常不以相机为中心，用单个半径只能取最保守的并集，会在某些方向多叠十几格。\n"
+        + "    // 这里直接给矩形，整格都落在矩形里才跳过；跨边界的格子照画，接缝最多重叠一格。\n"
+        + "    int VoxelMinX;\n"
+        + "    int VoxelMaxX;\n"
+        + "    int VoxelMinZ;\n"
+        + "    int VoxelMaxZ;\n"
+        + "};\n"
+        + "struct Corner\n"
+        + "{\n"
+        + "    int height;      // 未知用 -2147483648\n"
+        + "    int rgb;         // 0xRRGGBB，-1 表示未采样到颜色\n"
+        + "};\n"
+        + "StructuredBuffer<Corner> Corners : register(t0);\n"
+        + "StructuredBuffer<int> Axis : register(t1);\n"
+        + "RWStructuredBuffer<uint4> OutVerts : register(u0);\n"
+        + "RWStructuredBuffer<uint> Counter : register(u1);\n"
+        + "RWStructuredBuffer<uint> Args : register(u2);\n"
+        + "static const int UNKNOWN = (int)0x80000000;\n"
+        + "int RawH(uint i, uint j) { return Corners[j * N + i].height; }\n"
+        + "int CellW(uint i, uint j)\n"
+        + "{\n"
+        + "    int w = 0;\n"
+        + "    if (i > 0) { w = max(w, Axis[i] - Axis[i - 1]); }\n"
+        + "    if (i + 1 < N) { w = max(w, Axis[i + 1] - Axis[i]); }\n"
+        + "    if (j > 0) { w = max(w, Axis[j] - Axis[j - 1]); }\n"
+        + "    if (j + 1 < N) { w = max(w, Axis[j + 1] - Axis[j]); }\n"
+        + "    return w;\n"
+        + "}\n"
+        + "// 按格宽把角点高度往四邻域均值拉（远处一格的宽度几十方块，单个山峰会被\n"
+        + "// 拉成一根巨锥）。格宽小于 6 时完全不动，保证和原版地形贴合；参数必须与\n"
+        + "// Java 侧 SMOOTH_START / SMOOTH_SPAN / SMOOTH_LIMIT_* 保持一致。\n"
+        + "int SmoothH(uint i, uint j)\n"
+        + "{\n"
+        + "    int h = RawH(i, j);\n"
+        + "    if (h == UNKNOWN) { return UNKNOWN; }\n"
+        + "    int cell = CellW(i, j);\n"
+        + "    if (cell < 6) { return h; }\n"
+        + "    int sum = 0;\n"
+        + "    int count = 0;\n"
+        + "    if (i > 0) { int v = RawH(i - 1, j); if (v != UNKNOWN) { sum += v; count++; } }\n"
+        + "    if (i + 1 < N) { int v = RawH(i + 1, j); if (v != UNKNOWN) { sum += v; count++; } }\n"
+        + "    if (j > 0) { int v = RawH(i, j - 1); if (v != UNKNOWN) { sum += v; count++; } }\n"
+        + "    if (j + 1 < N) { int v = RawH(i, j + 1); if (v != UNKNOWN) { sum += v; count++; } }\n"
+        + "    if (count == 0) { return h; }\n"
+        + "    float average = (float)sum / (float)count;\n"
+        + "    float blend = min(0.6, (cell - 6.0) / 24.0);\n"
+        + "    float mixed = h + (average - h) * blend;\n"
+        + "    float limit = max(6.0, (float)cell * 0.5);\n"
+        + "    mixed = clamp(mixed, average - limit, average + limit);\n"
+        + "    return (int)round(mixed);\n"
+        + "}\n"
+        + "int ClampByte(int v) { return v < 0 ? 0 : min(v, 255); }\n"
+        + "int MixColor(int from, int to, float t)\n"
+        + "{\n"
+        + "    if (t <= 0.0) { return from; }\n"
+        + "    if (t >= 1.0) { return to; }\n"
+        + "    int fr = (from >> 16) & 0xFF;\n"
+        + "    int fg = (from >> 8) & 0xFF;\n"
+        + "    int fb = from & 0xFF;\n"
+        + "    int r = ClampByte((int)round(fr + (float)(((to >> 16) & 0xFF) - fr) * t));\n"
+        + "    int g = ClampByte((int)round(fg + (float)(((to >> 8) & 0xFF) - fg) * t));\n"
+        + "    int b = ClampByte((int)round(fb + (float)((to & 0xFF) - fb) * t));\n"
+        + "    return (r << 16) | (g << 8) | b;\n"
+        + "}\n"
+        + "// 四个角点颜色的算术平均。远景一格的宽度可达几十方块，四角各自取所在地表方块的\n"
+        + "// MapColor 再做 Gouraud 插值，会在地面上拉出一条条放射状的彩色条纹（草地绿、\n"
+        + "// 泥土棕、原木深棕沿着三角形互相涂抹）。格宽越大越先把四角色收敛到格内均值。\n"
+        + "int AvgColor(int a, int b, int c, int d)\n"
+        + "{\n"
+        + "    int r = (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF) + ((c >> 16) & 0xFF) + ((d >> 16) & 0xFF)) >> 2;\n"
+        + "    int g = (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF) + ((c >> 8) & 0xFF) + ((d >> 8) & 0xFF)) >> 2;\n"
+        + "    int bl = ((a & 0xFF) + (b & 0xFF) + (c & 0xFF) + (d & 0xFF)) >> 2;\n"
+        + "    return (r << 16) | (g << 8) | bl;\n"
+        + "}\n"
+        + "// 单个角点的最终颜色：分层配色（露岩 / 沙滩 / 积雪 / 水体）全部按这个角点自己的\n"
+        + "// 高度算，不再是整格一个平均色。一格上百方块时四角各给一个颜色，插值出来的地面\n"
+        + "// 会跟着地形变，而不是糊成一块纯色。\n"
+        + "int ShadeCorner(int rgb, int height, float slope, out int alpha)\n"
+        + "{\n"
+        + "    // rgb < 0 是「未采样到颜色」的哨兵值。必须先处理它：-1 的补码里 bit 24\n"
+        + "    // 也是 1，直接查水体标记会把整片未知区域误判成水面。\n"
+        + "    if (rgb < 0) { rgb = 0x8A8A8A; }\n"
+        + "    // 水体标记（bit 24）在解包地表方块时就按方块名打好了，不靠颜色猜：\n"
+        + "    // MapColor.WATER 的色值随版本变过，按颜色相等判断会把整片水面漏掉。\n"
+        + "    else if ((rgb & 0x01000000) != 0)\n"
+        + "    {\n"
+        + "        alpha = 0;\n"
+        + "        return 0x2B5C86;\n"
+        + "    }\n"
+        + "    rgb = MixColor(rgb, 0x8C8C8C, smoothstep(2.0, 5.0, slope) * 0.35);\n"
+        + "    if (slope < 0.45 && height <= SeaLevel + 4 && height >= SeaLevel - 4)\n"
+        + "    {\n"
+        + "        rgb = MixColor(rgb, 0xE2D6A8, 0.35);\n"
+        + "    }\n"
+        + "    // 不再按高度硬刷「积雪」：色值完全来自地表方块自己的 MapColor（雪块本来就是\n"
+        + "    // 白色）。voxy 从不凭空加雪，凭空刷白会让非雪原的高地在远景里糊成一片白。\n"
+        + "    alpha = 255;\n"
+        + "    return rgb;\n"
+        + "}\n"
+        + "// 顶点格式是 R8G8B8A8_UNORM（日志 ord=6 -> dxgi_fmt=28），R 在最低字节。\n"
+        + "// rgb 是 0xRRGGBB，所以红必须写到最低 8 位，蓝写到第 16..23 位，和 CPU 侧 putVertex 一致。\n"
+        + "uint PackColor(int rgb, int alpha)\n"
+        + "{\n"
+        + "    return (uint)((rgb >> 16) & 0xFF)\n"
+        + "        | ((uint)((rgb >> 8) & 0xFF) << 8)\n"
+        + "        | ((uint)(rgb & 0xFF) << 16)\n"
+        + "        | ((uint)alpha << 24);\n"
+        + "}\n"
+        + "uint4 Vertex(int x, int z, int height, uint packed)\n"
+        + "{\n"
+        + "    // height 是「首个空气方块的 y」，也就是地表顶面所在的层，直接用\n"
+        + "    return uint4(asuint((float)x), asuint((float)height),\n"
+        + "        asuint((float)z), packed);\n"
+        + "}\n"
+        + "[numthreads(64, 1, 1)]\n"
+        + "void main(uint3 tid : SV_DispatchThreadID)\n"
+        + "{\n"
+        + "    // Mode 2：先把计数器清零（首帧缓冲内容是未定义的，不能直接 InterlockedAdd）\n"
+        + "    if (Mode == 2)\n"
+        + "    {\n"
+        + "        if (tid.x == 0) { Counter[0] = 0; }\n"
+        + "        return;\n"
+        + "    }\n"
+        + "    // Mode 1：把计数翻译成 ExecuteIndirect 的参数（索引绘制），顺手清回 0\n"
+        + "    if (Mode == 1)\n"
+        + "    {\n"
+        + "        if (tid.x == 0)\n"
+        + "        {\n"
+        + "            uint cells = Counter[0] / 4;\n"
+        + "            uint maxCells = MaxVerts / 4;\n"
+        + "            if (cells > maxCells) { cells = maxCells; }\n"
+        + "            Args[0] = cells * 6;  // 每格 6 个索引：一个斜顶面两个三角形\n"
+        + "            Args[1] = 1;\n"
+        + "            Args[2] = 0;\n"
+        + "            Args[3] = 0;\n"
+        + "            Args[4] = 0;\n"
+        + "            Counter[0] = 0;\n"
+        + "        }\n"
+        + "        return;\n"
+        + "    }\n"
+        + "    uint span = N - 1;\n"
+        + "    uint cell = tid.x;\n"
+        + "    if (cell >= span * span) { return; }\n"
+        + "    uint i = cell % span;\n"
+        + "    uint j = cell / span;\n"
+        + "    // 四个角的高度必须全部已知，否则这一格留给 CPU 兜底/不画\n"
+        + "    int h00 = SmoothH(i, j);\n"
+        + "    int h10 = SmoothH(i + 1, j);\n"
+        + "    int h01 = SmoothH(i, j + 1);\n"
+        + "    int h11 = SmoothH(i + 1, j + 1);\n"
+        + "    if (h00 == UNKNOWN || h10 == UNKNOWN || h01 == UNKNOWN || h11 == UNKNOWN) { return; }\n"
+        + "    int x0 = Axis[i];\n"
+        + "    int x1 = Axis[i + 1];\n"
+        + "    int z0 = Axis[j];\n"
+        + "    int z1 = Axis[j + 1];\n"
+        + "    // 内圈（原版视距圈 / 体素 LOD 的方形覆盖区）里已经画过了，跳过。\n"
+        + "    // 用「方形 + 最远角」：完全落在方形内的格子才跳过，跨在边界上的格子照画，\n"
+        + "    // 于是接缝最多重叠一格（1 方块），不会因为用圆形/最近点判定而空出一整圈。\n"
+        + "    int fx = max(abs(CamRelX - x0), abs(CamRelX - x1));\n"
+        + "    int fz = max(abs(CamRelZ - z0), abs(CamRelZ - z1));\n"
+        + "    if (max(fx, fz) < (int)InnerRadius) { return; }\n"
+        + "    // 体素覆盖区（按实际区块矩形，可能不对称）：整格都在矩形里才跳过。\n"
+        + "    // 跨在边界上的格子必须照画，否则体素/高度场之间会空出一条缝。\n"
+        + "    if (min(x0, x1) >= VoxelMinX && max(x0, x1) <= VoxelMaxX\n"
+        + "        && min(z0, z1) >= VoxelMinZ && max(z0, z1) <= VoxelMaxZ) { return; }\n"
+        + "    // 抢 4 个顶点槽位（顶面四角）；越界就把这一格丢掉（远处优先，保证缓冲不会写爆）。\n"
+        + "    uint slot;\n"
+        + "    InterlockedAdd(Counter[0], 4, slot);\n"
+        + "    if (slot + 4 > MaxVerts) { return; }\n"
+        + "    // 坡度逐格算（四点差分），颜色逐角点算：整格涂一个平均色等于把地表纹理糊\n"
+        + "    // 成一团，近景一格就是一方块时四角同色还看不出来，远景一格上百方块就成了\n"
+        + "    // 一块巨大的纯色补丁 —— 「太糊」主要就出在这里。\n"
+        + "    float dhx = (float)(h10 + h11 - h00 - h01) * 0.5 / (float)max(1, x1 - x0);\n"
+        + "    float dhz = (float)(h01 + h11 - h00 - h10) * 0.5 / (float)max(1, z1 - z0);\n"
+        + "    float slope = sqrt(dhx * dhx + dhz * dhz);\n"
+        + "    int r00 = Corners[j * N + i].rgb;\n"
+        + "    int r10 = Corners[j * N + i + 1].rgb;\n"
+        + "    int r01 = Corners[(j + 1) * N + i].rgb;\n"
+        + "    int r11 = Corners[(j + 1) * N + i + 1].rgb;\n"
+        + "    // 格宽 6 方块以内完全不混（近景保持逐方块配色）；24 方块以上四角完全同色，\n"
+        + "    // 大格只剩一块干净的地表色，不再有放射状条纹。水体/未知角点不参与均值，\n"
+        + "    // 否则一条海岸线会把整格的水蓝涂到岸上。\n"
+        + "    int cellW = max(x1 - x0, z1 - z0);\n"
+        + "    float colorBlend = saturate((float)(cellW - 6) / 18.0);\n"
+        + "    if (colorBlend > 0.0 && r00 >= 0 && r10 >= 0 && r01 >= 0 && r11 >= 0\n"
+        + "        && (((r00 | r10 | r01 | r11) & 0x01000000) == 0))\n"
+        + "    {\n"
+        + "        int avg = AvgColor(r00, r10, r01, r11);\n"
+        + "        r00 = MixColor(r00, avg, colorBlend);\n"
+        + "        r10 = MixColor(r10, avg, colorBlend);\n"
+        + "        r01 = MixColor(r01, avg, colorBlend);\n"
+        + "        r11 = MixColor(r11, avg, colorBlend);\n"
+        + "    }\n"
+        + "    int a00, a10, a11, a01;\n"
+        + "    int c00 = ShadeCorner(r00, h00, slope, a00);\n"
+        + "    int c10 = ShadeCorner(r10, h10, slope, a10);\n"
+        + "    int c01 = ShadeCorner(r01, h01, slope, a01);\n"
+        + "    int c11 = ShadeCorner(r11, h11, slope, a11);\n"
+        + "    // 四个角各用自己的高度：相邻格共享同一对角点，面与面之间天然对齐，\n"
+        + "    // 不会出现台阶、悬空平板或裂缝。\n"
+        + "    OutVerts[slot + 0] = Vertex(x0, z0, h00, PackColor(c00, a00));\n"
+        + "    OutVerts[slot + 1] = Vertex(x1, z0, h10, PackColor(c10, a10));\n"
+        + "    OutVerts[slot + 2] = Vertex(x1, z1, h11, PackColor(c11, a11));\n"
+        + "    OutVerts[slot + 3] = Vertex(x0, z1, h01, PackColor(c01, a01));\n"
+        + "}\n";
+
+    private final Slot[] slots = new Slot[GEOMETRY_SLOTS];
+    private final Map<Integer, Long> pipelines = new HashMap<>();
+
+    // ------------------------------------------------------------------
+    // 3D 体素 LOD
+    // ------------------------------------------------------------------
+
+    /**
+     * 体素 LOD 覆盖的半径（方块）。这一圈内不再用高度场，而是画真实方块面，
+     * 于是房屋有屋顶和墙、树有树干树冠、悬崖是真正的竖直岩壁。
+     *
+     * <p>直接铺到雾终点（720）。以前只铺到 448，外面 448~720 仍然是插值高度场：
+     * 那一圈在屏幕上占的面积比体素圈还大，看起来就是「稍微细一点、远处还是一整片
+     * 粗斜面」。体素铺满雾终点后，画面上能看清的地形全部是真实方块面。
+     */
+    private static final int VOXEL_RADIUS_BLOCKS = 720;
+    /**
+     * 保持 1 方块精度的半径。再往外按 2/4/8 方块逐级降采样。
+     * 房屋、围墙这类几格宽的结构只有在这一圈里才认得出来。
+     */
+    private static final int VOXEL_FULL_DETAIL_RADIUS = 224;
+    /**
+     * shift 0→1 的过渡带宽度（方块）。
+     *
+     * <p>硬切换时贴图密度在边界处瞬间翻倍，相机跨过就闪一下（"从外面往里闪"的观感来源）。
+     * 照搬 voxy 的连续层级思路：在 {@code VOXEL_FULL_DETAIL_RADIUS} 附近留一段过渡带，
+     * 贴图密度随距离线性衰减，消除跳变。过渡带外圈仍按 shift=1 建网，但内圈保留
+     * shift=0，相机移动时新旧环平滑交叠，不再有密度突变。
+     */
+    private static final int VOXEL_TRANSITION_WIDTH = 64;
+    /** shift 1→2 的分界（方块）。1 方块精度到 288，2 方块精度到 448。 */
+    private static final int VOXEL_MEDIUM_DETAIL_RADIUS = 448;
+    /** shift 2→3 的分界（方块）。4 方块精度到 576，再往外 8 方块精度直到雾终点。 */
+    private static final int VOXEL_COARSE_DETAIL_RADIUS = 576;
+    /**
+     * 体素顶点缓冲的硬上限（约 320 MB），按「由近到远」填，放不下的远处区块直接跳过。
+     *
+     * <p>贪心合并后每区块的面数约为逐格发面的 1/4（真实存档抽样：shift0 平均 500、
+     * shift1 216、shift2 118、shift3 64 面）。按 720 方块四级环布局推算约 144 万面；
+     * 玩家所在山区比存档平均更密（448 实测比推算高约 36%），最坏接近 195 万面。
+     * 上限给到 1000 万顶点（250 万面），留出约 28% 余量，避免外圈被预算截断。
+     */
+    private static final int VOXEL_MAX_VERTICES = 10_000_000;
+    /** 有新区块建好时，最多每隔这么多帧重拼一次顶点缓冲（相机跨区块时不受此限）。 */
+    private static final int VOXEL_REBUILD_INTERVAL = 32;
+    /**
+     * 体素环中心吸附的区块数（4 区块 = 64 方块）。相机在同一格内走动时环集合和
+     * 高度场剔除矩形都不变，避免每跨 16 方块就重新采样整张远景。
+     */
+    private static final int VOXEL_CENTER_SNAP_CHUNKS = 4;
+    /**
+     * 后台空闲且体素覆盖不完整时，重试「读不到」区块的间隔（60 秒）。
+     *
+     * <p>体素区块只能从 region 文件读：原版视距边缘那一圈区块虽然已经生成，但还
+     * 活着、没落盘，第一次读必然 miss。等它们卸载/自动存档写进 region 后再给一次
+     * 机会；间隔太短会把建网线程一直压在重复 IO 上。
+     */
+    private static final long VOXEL_RETRY_INTERVAL_NS = 60_000_000_000L;
+
+    /**
+     * 体素顶点缓冲槽位数。
+     *
+     * <p>命令列表三帧在飞：写第 N 帧的顶点数据时，第 N-1、N-2 帧的 GPU 命令可能
+     * 还在读同一块 UPLOAD 缓冲。单缓冲原地重写会让在飞帧读到写了一半的顶点，
+     * 表现就是整片体素地形撕裂/闪烁。这里按高度场同样的三槽轮换，写入的槽位
+     * 至少三帧内不会被 GPU 引用。
+     */
+    private static final int VOXEL_VERTEX_SLOTS = 3;
+    /** 体素顶点缓冲（CPU 映射写入），按帧轮换。 */
+    private final Dx12GpuBuffer[] voxelVertexBuffers = new Dx12GpuBuffer[VOXEL_VERTEX_SLOTS];
+    private final GpuBufferSlice.MappedView[] voxelVertexViews =
+        new GpuBufferSlice.MappedView[VOXEL_VERTEX_SLOTS];
+    private final ByteBuffer[] voxelVertexData = new ByteBuffer[VOXEL_VERTEX_SLOTS];
+    private final int[] voxelVertexCapacity = new int[VOXEL_VERTEX_SLOTS];
+    /** 当前正在绘制的顶点槽位。 */
+    private int voxelVertexSlot;
+    /** 共享静态索引（内容不变，不需要按帧轮换）。 */
+    private Dx12GpuBuffer voxelIndexBuffer;
+    private GpuBufferSlice.MappedView voxelIndexView;
+    private int voxelIndexCapacity;
+    private int voxelFaceCount;
+    /** 上次重拼时的完成计数与半径：任一变化才需要重拼。 */
+    private int voxelBuiltCompleted = -1;
+    private int voxelBuiltRadius = -1;
+    private int voxelBuiltChunkX = Integer.MIN_VALUE;
+    private int voxelBuiltChunkZ = Integer.MIN_VALUE;
+    private int voxelFrames;
+    /** 体素连续铺满的半径（方块）；0 表示没有可用的体素几何。高度场从它外缘接上。 */
+    private float voxelCoverRadius;
+    /**
+     * 当前正在显示的连续完整环数。新区块还没建好时覆盖会暂时变小，这时保留旧几何，
+     * 只等后台补齐后再换 —— 否则远景会随着每一圈的补齐/失效反复重建、疯狂闪烁。
+     */
+    private int voxelDrawnOuterRing;
+    /** 当前这份体素几何是按多大的目标半径拼出来的；配置缩小到比它小时要立刻放弃旧几何。 */
+    private int voxelDrawnRadius;
+    /** 上次拼几何时的缓存代次；换世界/维度/锚点后必须整份重拼。 */
+    private int voxelBuiltGeneration;
+    /** 当前正在显示的体素几何中心（方块坐标，64 对齐）。高度场中心也跟着它。 */
+    private int voxelDrawnCenterX;
+    private int voxelDrawnCenterZ;
+    /**
+     * 体素几何实际覆盖的世界方块矩形（右/下边界为开区间）。区块按 16 对齐、且覆盖
+     * 是否完整按环判定，所以这个矩形通常不以相机为中心；高度场按这个矩形精确跳过，
+     * 而不是用一个偏保守的半径在某些方向多叠十几格。{@code min > max} 表示没有几何。
+     */
+    private int voxelMinBlockX = 1;
+    private int voxelMaxBlockX = 0;
+    private int voxelMinBlockZ = 1;
+    private int voxelMaxBlockZ = 0;
+    /** 重拼时的区块网格暂存，避免每帧分配。 */
+    private LodVoxelMesher.Mesh[] voxelMeshScratch = new LodVoxelMesher.Mesh[0];
+
+    private int rebuildIndex;
+    private Slot geometry;
+    /**
+     * 共享的静态索引模式：第 k 格用 {@code 8k+{...}} 拼顶面和两面墙。
+     * 所有 quad 槽位的顶点布局都是「每格 8 个顶点（顶面 + 两面墙）」，
+     * 因此一份索引足够所有槽位复用。
+     */
+    private Dx12GpuBuffer quadIndexBuffer;
+    private GpuBufferSlice.MappedView quadIndexView;
+    private int quadIndexCells;
+    /** 上次重建的时刻（{@link System#nanoTime()}），用于按墙上时间做重建冷却。 */
+    private long lastBuildNanos;
+    /**
+     * 上次重建自身的耗时（纳秒）。
+     *
+     * <p>刚进世界时区块在后台陆续读完，{@code cachedChunks} 每帧都在变，固定 250ms 的
+     * 冷却会让「采样十几万角点」的重建几乎连成一片（一次 200ms 以上），帧率掉到个位数。
+     * 冷却时间取 {@code max(250ms, 本次耗时 × 4)}，把重建占用压到 25% 以内。
+     */
+    private long lastBuildCostNanos;
+
+    /** 上次建网时的网格参数，任一变化都要重建。 */
+    private int builtBase = -1;
+    private int builtRadius = -1;
+    /** 上次建网时的原版视距半径：坐标轴的细格段和它绑定，视距一改就得重建。 */
+    private float builtVanillaInner = -1.0f;
+    /** 上次建网时坐标轴细格段的起点（体素外缘或原版视距圈）。 */
+    private float builtFineStart = -1.0f;
+    private int builtCellX = Integer.MIN_VALUE;
+    private int builtCellZ = Integer.MIN_VALUE;
+    /**
+     * 上次建网时的列数据版本。用单调递增的版本号而不是缓存条目数：缓存满了之后
+     * 条目数不再变化，高度场会永久冻结在第一次采样到的 47% 角点上。
+     */
+    private long builtColumnVersion = -1L;
+    /** 上次建网的总角点数与有效角点数，用于「还有空洞时定期重试」。 */
+    private int builtTotal;
+    /**
+     * 雾终点以内仍然采不到数据的角点数。
+     *
+     * <p>不能用 {@code builtTotal - builtKnown}：坐标轴是方的，四角在雾终点以外，
+     * 未探索区域永远补不上，会把「补洞重试」变成每 30 秒一次的永久重建。只有
+     * 相机 720 方块以内（真正看得见）的洞才值得重试。
+     */
+    private int builtVisibleHoles;
+    /** 高度场重建次数与上次「补洞重试」的时刻。 */
+    private int heightfieldBuilds;
+    private long lastHeightRetryNanos;
+    /**
+     * 上次建网时有效采样的角点数（{@code -1} = 还没建过）。
+     *
+     * <p>为 0 说明整张网格一个角点都没采到（世界刚加载、区块还没进缓存），此时
+     * {@link #builtCachedChunks} 之后即使不再变化，几何也会永久停在「全空」状态 ——
+     * 日志里只有一条建网记录、已采样=0 就是这么来的。重建判据据此加一条定期重试。
+     */
+    private int builtKnown = -1;
+    /** 上次建网时体素覆盖矩形（相对网格中心），变化也要重建高度场剔除区。 */
+    private int builtVoxelMinX = 1;
+    private int builtVoxelMaxX = 0;
+    private int builtVoxelMinZ = 1;
+    private int builtVoxelMaxZ = 0;
+
+    /** 建网时复用的采样缓冲，避免每秒分配上万个 int。 */
+    private int[] heightScratch = new int[0];
+    private int[] colorScratch = new int[0];
+    private int[] spikeScratch = new int[0];
+    private int[] smoothScratch = new int[0];
+    /** 单个角点的高度梯度暂存（x, z），避免每次建网分配。 */
+    private final float[] gradientScratch = new float[2];
+
+    private Dx12GpuBuffer uniformBuffer;
+    private GpuBufferSlice.MappedView uniformView;
+    private ByteBuffer uniformMapped;
+    private int uniformSlotIndex;
+
+    private boolean failureLogged;
+
+    /** 首次真正进入 LOD 渲染时打一条日志，便于确认该功能在正式整合包里确实在跑。 */
+    private boolean activeLogged;
+
+    private long lastDiagnosticNanos;
+
+    /** 体素诊断日志的节流时刻（与高度场重建解耦，站着不动也能看到体素状态）。 */
+    private long lastVoxelDiagnosticNanos;
+
+    /** 上次定时重试 missing 区块的时刻（{@link System#nanoTime()}）。 */
+    private long lastVoxelRetryNanos;
+
+    /** 体素专用管线（32B 顶点 + SRV t0）：首次调用 {@link #createVoxelPipeline} 时缓存。 */
+    private final Map<Integer, Long> voxelPipelines = new HashMap<>();
+    /** 方块纹理图集 SRV handle（{@link Dx12GpuTextureView#handle()}）。{@code 0L} = 尚未初始化。 */
+    private long voxelAtlasViewHandle;
+    /** 首次绑定图集时打一条日志，之后不再重复。 */
+    private boolean voxelAtlasViewLogged;
+
+    /** 角点输入（int height + int rgb）：UPLOAD 堆，作为 compute 的 t0 只读。 */
+    private Dx12GpuBuffer cornerBuffer;
+    private GpuBufferSlice.MappedView cornerView;
+    private ByteBuffer cornerData;
+    private int cornerCapacity;
+
+    /** 坐标轴（int 方块偏移）：UPLOAD 堆，作为 compute 的 t1 只读。 */
+    private Dx12GpuBuffer axisBuffer;
+    private GpuBufferSlice.MappedView axisView;
+    private ByteBuffer axisData;
+    private int axisCapacity;
+
+    private long computePipeline;
+    /** compute 建网任一环节失败后永久回退 CPU 路径，不再重试。 */
+    private boolean computeFailed;
+
+    private Dx12LodRenderer() {
+    }
+
+    public static Dx12LodRenderer getInstance() {
+        return INSTANCE;
+    }
+
+    public void renderFrame() {
+        if (!Dx12Config.getInstance().isLodActive() || !Dx12Device.isInitialized()) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        ClientLevel level = minecraft.level;
+        if (level == null || minecraft.gameRenderer == null) {
+            return;
+        }
+        // 绑定当前存档的 region 目录（只比路径，不做 IO）
+        LodRegionCache.getInstance().prepare(level);
+        Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
+        if (encoder == null) {
+            return;
+        }
+        RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
+        GpuTexture colorTexture = target.getColorTexture();
+        GpuTexture depthTexture = target.getDepthTexture();
+        if (!(colorTexture instanceof Dx12GpuTexture color)
+            || !(depthTexture instanceof Dx12GpuTexture depth)) {
+            return;
+        }
+        int width = color.getWidth(0);
+        int height = color.getHeight(0);
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        GameRenderState renderState = minecraft.gameRenderer.gameRenderState();
+        LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
+        CameraRenderState camera = levelState == null ? null : levelState.cameraRenderState;
+        if (camera == null || camera.pos == null) {
+            return;
+        }
+        if (!this.activeLogged) {
+            this.activeLogged = true;
+            LOGGER.info("[lod] 远视距 LOD 已启用：distance={} quality={}",
+                Dx12Config.getInstance().getLodDistance(),
+                Dx12Config.getInstance().getLodQuality());
+        }
+        try {
+            execute(encoder.nativeHandle(), minecraft, level, color, depth, width, height,
+                camera, renderState, levelState);
+            this.failureLogged = false;
+        } catch (Throwable t) {
+            if (!this.failureLogged) {
+                this.failureLogged = true;
+                LOGGER.error("[lod] 执行远视距 LOD 失败，本帧跳过", t);
+            }
+        }
+    }
+
+    private void execute(long ctx, Minecraft minecraft, ClientLevel level, Dx12GpuTexture color,
+                         Dx12GpuTexture depth, int width, int height, CameraRenderState camera,
+                         GameRenderState renderState, LevelRenderState levelState) {
+        Dx12Config config = Dx12Config.getInstance();
+        // quality 只决定近处格宽（网格密度），远处按坐标轴分段放宽
+        int quality = Math.clamp(config.getLodQuality(), 0, 2);
+        int base = quality == 0 ? 16 : quality == 1 ? 8 : 4;
+        int radiusBlocks = Math.clamp(config.getLodDistance() * 16, 256, MAX_RADIUS_BLOCKS);
+        // 几何只铺到雾终点外侧一点：更远的格子被雾完全盖住，铺出去只是白占环数预算。
+        int geomRadius = Math.min(radiusBlocks,
+            Math.max(256, Math.round(LOD_GEOMETRY_RADIUS_BLOCKS)));
+
+        int cameraBlockX = Mth.floor(camera.pos.x);
+        int cameraBlockZ = Mth.floor(camera.pos.z);
+        // 相机所在的 64 方块格。高度场中心最终不一定用它：体素几何还停在旧中心
+        // 时（覆盖只增不减），高度场也跟着停在旧中心，避免相机每跨 64 方块就
+        // 白白重采样一次整张远景。
+        int snap = Math.max(base, 64);
+        int snapCenterX = Math.floorDiv(cameraBlockX, snap) * snap;
+        int snapCenterZ = Math.floorDiv(cameraBlockZ, snap) * snap;
+
+        int renderDistance = Math.max(2, minecraft.options.renderDistance().get());
+        // 原版实际画到的方块半径就是 renderDistance 个区块（不是 -1）。以前按
+        // (renderDistance-1)*16 算，高度场从 64 方块就开始画，而原版地形一直铺到
+        // 80 方块：两张表面在 64~80 之间重叠，高度场是插值出来的斜平面，原版是
+        // 方块台阶，于是近处地形上会出现一层「切进去」的 LOD 面 —— 这就是穿模。
+        float vanillaInner = renderDistance * 16.0f;
+        // 体素 LOD 占住原版视距外最近的一圈，高度场从它外缘开始。
+        int voxelRadius = Math.min(VOXEL_RADIUS_BLOCKS, radiusBlocks);
+        if (voxelRadius <= vanillaInner) {
+            // LOD 整个落在原版视距圈里，体素没有存在的意义
+            voxelRadius = 0;
+        }
+        updateVoxelMesh(cameraBlockX, cameraBlockZ, voxelRadius, renderDistance);
+        logVoxelDiagnostic(voxelRadius);
+        // 高度场中心：有体素几何时跟着体素几何的中心走。体素覆盖只增不减，
+        // 所以相机在覆盖矩形内走动时中心不动，远景不会因为跨 64 方块而重采样；
+        // 等体素几何真正换中心（或关闭）时再一起换。
+        // 但视距很短时不能让中心落后太远，否则前方的远景会被截掉，所以加一个
+        // 与视距成比例的滞回上限。
+        int centerX;
+        int centerZ;
+        // 中心滞回上限必须跟着几何半径走：几何只铺到 geomRadius，中心一旦落后超过
+        // 一小截，相机前方的远景就会被整片截掉。以前按 radiusBlocks/8 = 2048 算，
+        // 几何半径收到 828 后这个滞后量足以把可见地形全部推出视野。
+        int maxLag = Math.max(64, geomRadius / 4);
+        if (this.voxelFaceCount > 0
+            && Math.abs(cameraBlockX - this.voxelDrawnCenterX) <= maxLag
+            && Math.abs(cameraBlockZ - this.voxelDrawnCenterZ) <= maxLag) {
+            centerX = this.voxelDrawnCenterX;
+            centerZ = this.voxelDrawnCenterZ;
+        } else {
+            centerX = snapCenterX;
+            centerZ = snapCenterZ;
+        }
+        // 坐标轴细格段的起点：固定取原版视距圈内侧一格宽处，不再跟着体素覆盖量化。
+        // 圈内完全被原版地形/体素盖住，粗格不可见；圈外一律保持最细格宽，保证
+        // 近景和体素外缘不会出现 32 方块宽的巨幅斜平板。
+        // 以前跟着 voxelCoverRadius 量化（272→fineStart 256 / 240→128），既让 32
+        // 方块粗格带侵入 176~256 的可见近景，又让 fineStart 每抖动一次就整张重建。
+        int fineStart = Math.max(0, (int) vanillaInner - 16);
+        // 高度场要跳过两块区域：原版视距圈（方形）和体素实际覆盖的区块矩形。
+        // 矩形可能不以相机为中心，所以不能只用一个半径 —— 那只能取并集，某些方向
+        // 会多叠十几格粗地形，把刚画好的体素面盖住。
+        int voxelMinX = this.voxelMaxBlockX > this.voxelMinBlockX
+            ? this.voxelMinBlockX - centerX : 1;
+        int voxelMaxX = this.voxelMaxBlockX > this.voxelMinBlockX
+            ? this.voxelMaxBlockX - centerX : 0;
+        int voxelMinZ = this.voxelMaxBlockZ > this.voxelMinBlockZ
+            ? this.voxelMinBlockZ - centerZ : 1;
+        int voxelMaxZ = this.voxelMaxBlockZ > this.voxelMinBlockZ
+            ? this.voxelMaxBlockZ - centerZ : 0;
+
+        // 后台陆续读到新区块时才需要定时重建；站着不动且没有新数据就不重建，
+        // 免得每 250ms 白采样一次十几万个角点造成卡顿。
+        LodRegionCache cache = LodRegionCache.getInstance();
+        long columnVersion = cache.columnVersion();
+        long now = System.nanoTime();
+        boolean cooldownReady = now - this.lastBuildNanos
+            > Math.max(REBUILD_COOLDOWN_MS * 1_000_000L, this.lastBuildCostNanos * 4L);
+        // 补洞重试：仍有角点采不到（未生成区块或临时读失败）且后台已空闲时，
+        // 每 30 秒重建一次。MISSING_TTL 是 15 秒，30 秒足够让「当时读不到、
+        // 现在已经落盘」的区块重新进队列；否则高度场会永久停在第一次的 47% 覆盖率。
+        boolean holesRemain = this.builtVisibleHoles > 0;
+        boolean retryHoles = holesRemain && cache.pendingCount() == 0
+            && now - this.lastHeightRetryNanos > HEIGHTFIELD_RETRY_NS;
+        boolean rebuild = this.geometry == null
+            || base != this.builtBase
+            || radiusBlocks != this.builtRadius
+            || vanillaInner != this.builtVanillaInner
+            || fineStart != this.builtFineStart
+            || centerX != this.builtCellX
+            || centerZ != this.builtCellZ
+            || voxelMinX != this.builtVoxelMinX
+            || voxelMaxX != this.builtVoxelMaxX
+            || voxelMinZ != this.builtVoxelMinZ
+            || voxelMaxZ != this.builtVoxelMaxZ
+            // 列数据版本单调递增：任何一次读盘完成（含确认无数据）都会触发重建。
+            || (cooldownReady && columnVersion != this.builtColumnVersion)
+            // 还有区块在排队读盘：第一次采样几乎全是 miss，pending 归零前持续重建，
+            // 让地形一圈圈长出来。
+            || (cooldownReady && cache.pendingCount() > 0)
+            // 上一次建网一个角点都没采到（刚进世界、区块还没就绪）：不重试就永远空着
+            || (cooldownReady && this.builtKnown == 0)
+            || (cooldownReady && retryHoles);
+        if (rebuild) {
+            long buildStart = System.nanoTime();
+            this.heightfieldBuilds++;
+            rebuildGeometry(ctx, level, centerX, centerZ, geomRadius, base,
+                fineStart, vanillaInner, voxelMinX, voxelMaxX, voxelMinZ, voxelMaxZ,
+                cameraBlockX, cameraBlockZ);
+            this.lastBuildCostNanos = System.nanoTime() - buildStart;
+            this.lastBuildNanos = System.nanoTime();
+            this.lastHeightRetryNanos = this.lastBuildNanos;
+            this.builtBase = base;
+            this.builtRadius = radiusBlocks;
+            this.builtVanillaInner = vanillaInner;
+            this.builtFineStart = fineStart;
+            this.builtCellX = centerX;
+            this.builtCellZ = centerZ;
+            this.builtVoxelMinX = voxelMinX;
+            this.builtVoxelMaxX = voxelMaxX;
+            this.builtVoxelMinZ = voxelMinZ;
+            this.builtVoxelMaxZ = voxelMaxZ;
+            this.builtColumnVersion = columnVersion;
+        }
+
+        Slot slot = this.geometry;
+        boolean hasHeightfield = slot != null
+            && (slot.quadMode ? this.quadIndexBuffer != null : slot.indexCount > 0);
+
+        long pipeline = pipelineFor(color.getFormat().ordinal());
+        if (pipeline == 0L) {
+            return;
+        }
+
+        // 投影必须和原版世界共用同一套深度映射。
+        //
+        // 原版 {@code Projection.getMatrix} 把 zNear/zFar 交换后才喂给 setPerspective，
+        // 也就是反向 Z：离得越近深度越大，d 处的深度约为 zNear / d。之前这里写的是普通
+        // 透视（近平面 0.05、远平面几千），远景顶点深度全程接近 1，而原版地形只有 0 附近，
+        // {@code GREATER_THAN_OR_EQUAL} 永远成立 —— 远景于是盖住所有近处地形，完全没有遮挡。
+        //
+        // 这里直接把深度改成 {@code depth = k / d}（第三行清成 m22 = 0、m32 = k，w 仍等于
+        // 视距）：深度随距离严格单调，所以 LOD 自己之间也有正确的前后关系，远处的深度也
+        // 不会退化成 0 而整片 z-fighting。k 按原版在 LOD 起始圈上的深度取，接缝处两边
+        // 深度相等，近处方块地形依旧能正常遮住后面的 LOD。
+        float far = Math.max(camera.depthFar, radiusBlocks * 1.6f);
+        float zNear = 0.05f;
+        // 接缝只跟原版视距绑定：体素覆盖会一圈圈长大，不能让它影响深度映射。
+        float seamDistance = Math.max(vanillaInner, zNear * 4.0f);
+        float depthScale = zNear * Math.clamp((camera.depthFar - seamDistance) / camera.depthFar,
+            0.2f, 1.0f);
+        Matrix4f projection = new Matrix4f().setPerspective(
+            fovY(camera.projectionMatrix), aspect(camera.projectionMatrix), zNear, far, true);
+        projection.m22(0.0f);
+        projection.m32(depthScale);
+        float[] viewProj = new float[16];
+        Dx12ShaderPackRenderer.applyCameraBob(projection, camera, renderState)
+            .mul(camera.viewRotationMatrix)
+            .get(viewProj);
+
+        // 雾：从原版视距外开始，外缘完全融进天空色，远景因此没有一条硬切边。
+        //
+        // 这里的距离必须和「实际看得清的几何」对齐，不能直接用 radiusBlocks：
+        // lod_distance=1024 时 radiusBlocks 被钳到 16384，雾起点会跑到 9000 方块外，
+        // 250~9000 方块之间的地形等于完全没有雾，远景就是一片锐利的惨白色块。
+        // 所以取 min(几何半径, 视觉上合理的远景距离)，让雾在 LOD_FOG_FAR_BLOCKS 内收尾。
+        float fogFar = Math.min(radiusBlocks, LOD_FOG_FAR_BLOCKS);
+        float fogStart = Math.max(vanillaInner, fogFar * LOD_FOG_START_RATIO);
+        float fogEnd = Math.max(fogStart + 1.0f, fogFar);
+        int uniformOffset = writeUniforms(viewProj, camera, renderState, levelState, fogStart, fogEnd,
+            centerX, centerZ, level.getSeaLevel());
+
+        Dx12Native.dx12BeginRenderPass(ctx, new long[]{color.handle()}, new int[]{0},
+            new byte[]{0}, null, depth.handle(), 0, (byte) 0, 0.0, 0, 0, width, height);
+        try {
+            Dx12Native.dx12SetPipeline(ctx, pipeline, true);
+            // 体素 LOD 先画：顶点坐标是「世界坐标 − 锚点」，所以参考中心传锚点，
+            // 和高度场（相对网格中心）用的 uniform 不是同一个槽位。
+            Dx12GpuBuffer voxelBuffer = this.voxelVertexBuffers[this.voxelVertexSlot];
+            if (this.voxelFaceCount > 0 && voxelBuffer != null
+                && this.voxelIndexBuffer != null) {
+                LodVoxelCache voxelCache = LodVoxelCache.getInstance();
+                int voxelUniform = writeUniforms(viewProj, camera, renderState, levelState,
+                    fogStart, fogEnd, voxelCache.anchorX(), voxelCache.anchorZ(), level.getSeaLevel());
+                long voxelPipeline = voxelPipelineFor(color.getFormat().ordinal());
+                if (voxelPipeline != 0L) {
+                    Dx12Native.dx12SetPipeline(ctx, voxelPipeline, true);
+                    Dx12Native.dx12SetVertexBuffer(ctx, 0, voxelBuffer.handle(),
+                        0L, VOXEL_VERTEX_STRIDE);
+                    Dx12Native.dx12SetIndexBuffer(ctx, this.voxelIndexBuffer.handle(), 1);
+                    // 图集 SRV 可用时推 CBV+SRV 两条；不可用时只推 CBV。
+                    // 不能先调 pushUniform 再调 pushVoxelTexture：native 侧每次
+                    // dx12PushDescriptors 都会写一条新的 descriptor table，两次调用
+                    // 互相覆盖导致 SRV 槽位错乱。pushVoxelTexture 本身已带 CBV。
+                    long atlasHandle = ensureVoxelAtlasView(minecraft);
+                    if (atlasHandle != 0L) {
+                        pushVoxelTexture(ctx, voxelUniform, atlasHandle);
+                    } else {
+                        pushVoxelNoTexture(ctx, voxelUniform);
+                    }
+                    Dx12Native.dx12DrawIndexed(ctx, this.voxelFaceCount * 6, 1, 0, 0, 0);
+                }
+            }
+            if (hasHeightfield) {
+                Dx12Native.dx12SetPipeline(ctx, pipeline, true);
+                Dx12Native.dx12SetVertexBuffer(ctx, 0, slot.vertexBuffer.handle(), 0L, VERTEX_STRIDE);
+                pushUniform(ctx, uniformOffset);
+                if (slot.quadMode) {
+                    // 索引数由 compute 写进参数缓冲：主线程不回读，GPU 说画多少就画多少。
+                    Dx12Native.dx12SetIndexBuffer(ctx, this.quadIndexBuffer.handle(), 1);
+                    Dx12Native.dx12DrawIndexedIndirect(ctx, slot.argsBuffer.handle(), 0L, 1);
+                } else {
+                    Dx12Native.dx12SetIndexBuffer(ctx, slot.indexBuffer.handle(), 1);
+                    Dx12Native.dx12DrawIndexed(ctx, slot.indexCount, 1, 0, 0, 0);
+                }
+            }
+        } finally {
+            Dx12Native.dx12EndRenderPass(ctx);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 几何
+    // ------------------------------------------------------------------
+
+    /**
+     * 重拼体素 LOD 的顶点缓冲。
+     *
+     * <p>区块网格在后台线程上建好并缓存，这里只做「按距离由近到远拼接」。还没建好的
+     * 区块先跳过，等后台补齐后再拼一次，所以地形是一圈一圈长出来的，不会卡住一帧。
+     *
+     * <p>顶点是「世界坐标 − 锚点」，缓存不随玩家移动失效；但可见区块集合会变，所以
+     * 相机跨过一个区块就立即重拼一次。后台陆续建好新区块时则按
+     * {@link #VOXEL_REBUILD_INTERVAL} 帧节流，避免每帧复制几十 MB。
+     */
+    private void updateVoxelMesh(int cameraBlockX, int cameraBlockZ, int voxelRadius,
+                                 int renderDistance) {
+        this.voxelFrames++;
+        LodVoxelCache cache = LodVoxelCache.getInstance();
+        cache.ensureAnchor(cameraBlockX, cameraBlockZ);
+        // 换世界/维度、或锚点漂移超过阈值时，缓存代次会变：旧顶点是相对旧锚点/
+        // 旧存档的，必须整份丢掉，否则会整片错位。
+        int generation = cache.generation();
+        if (generation != this.voxelBuiltGeneration) {
+            clearVoxelCover();
+            this.voxelBuiltGeneration = generation;
+            this.voxelBuiltCompleted = -1;
+            this.voxelBuiltRadius = -1;
+            this.voxelBuiltChunkX = Integer.MIN_VALUE;
+            this.voxelBuiltChunkZ = Integer.MIN_VALUE;
+        }
+        // 定时重试「读不到」的区块：玩家走动时新生成的区块会陆续写进 region 文件，
+        // 只靠跨区块时清 missing，站着不动或原地挂机就永远补不上外圈。这里在后台
+        // 完全空闲（pending=0）且覆盖还不完整时每 60 秒清一次 missing，让下一轮
+        // 重建重新读盘。间隔足够长，不会把建网线程一直压在重复 IO 上。
+        long nowNanos = System.nanoTime();
+        if (voxelRadius > 0 && cache.pendingCount() == 0
+            && nowNanos - this.lastVoxelRetryNanos > VOXEL_RETRY_INTERVAL_NS
+            && (this.voxelDrawnOuterRing <= 0
+                || this.voxelCoverRadius < voxelRadius - 16.0f)) {
+            this.lastVoxelRetryNanos = nowNanos;
+            cache.retryMissing();
+        }
+        int completed = cache.completedCount();
+        // 环中心吸附到 64 方块网格：相机在同一格内走动时几何不动，高度场的剔除
+        // 矩形也保持不变。rect 和高度场中心都用 64 对齐，接缝因此始终落在网格线上。
+        int camChunkX = Math.floorDiv(cameraBlockX >> 4, VOXEL_CENTER_SNAP_CHUNKS)
+            * VOXEL_CENTER_SNAP_CHUNKS;
+        int camChunkZ = Math.floorDiv(cameraBlockZ >> 4, VOXEL_CENTER_SNAP_CHUNKS)
+            * VOXEL_CENTER_SNAP_CHUNKS;
+        boolean moved = camChunkX != this.voxelBuiltChunkX || camChunkZ != this.voxelBuiltChunkZ;
+        boolean stale = completed != this.voxelBuiltCompleted || voxelRadius != this.voxelBuiltRadius;
+        if (!moved && !stale) {
+            return;
+        }
+        // 相机跨区块必须立刻重拼，否则前方会露出一条 16 方块宽的天空缝；
+        // 只是后台又建好几块的话，攒够一批再拼，省掉几十 MB 的重复拷贝。
+        if (!moved && this.voxelBuiltCompleted >= 0
+            && this.voxelFrames < VOXEL_REBUILD_INTERVAL) {
+            return;
+        }
+        this.voxelFrames = 0;
+        this.voxelBuiltCompleted = completed;
+        this.voxelBuiltRadius = voxelRadius;
+        this.voxelBuiltChunkX = camChunkX;
+        this.voxelBuiltChunkZ = camChunkZ;
+        if (moved) {
+            // 走动后新生成的区块可能刚写进 region 文件，给之前读不到的区块一次机会
+            cache.retryMissing();
+        }
+
+        if (voxelRadius <= 0) {
+            clearVoxelCover();
+            return;
+        }
+        // 多人游戏没有 region 文件，体素路径直接关掉，别把几千个区块都塞进 missing
+        if (!LodRegionCache.getInstance().isAvailable()) {
+            clearVoxelCover();
+            return;
+        }
+        int chunkRadius = Math.max(1, voxelRadius >> 4);
+        int cameraChunkX = cameraBlockX >> 4;
+        int cameraChunkZ = cameraBlockZ >> 4;
+        int maxFaces = VOXEL_MAX_VERTICES / 4;
+        LodVoxelMesher.Mesh[] selected = this.voxelMeshScratch;
+        int count = 0;
+        int totalFaces = 0;
+        // 已经「完整铺满」的环数。只把连续的完整环画出来：某一环里还有区块没建好，
+        // 就从这一环起停画，高度场从上一环的外缘接上 —— 否则会露出半圈天空。
+        int outerRing = 0;
+        boolean drawing = true;
+        // 按 Chebyshev 距离一圈一圈铺：近处的区块先占顶点预算，超限时丢的是远处。
+        // 只铺到 chunkRadius - 1，保证体素覆盖半径约为 voxelRadius。
+        for (int d = 0; d < chunkRadius; d++) {
+            int ringCount = count;
+            int ringFaces = totalFaces;
+            boolean ringComplete = true;
+            boolean budgetHit = false;
+            for (int dz = -d; dz <= d; dz++) {
+                for (int dx = -d; dx <= d; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != d) {
+                        continue;
+                    }
+                    // 整块都落在原版实际渲染的区块方阵内：原版已经画过这块地形，
+                    // 重复画只是浪费；而且这一圈区块通常还活着、没写进 region 文件，
+                    // 读不到数据会卡住「连续完整环」的判定，让体素永远长不出来。
+                    // 原版覆盖的是以相机所在区块为中心的 renderDistance 区块方阵，
+                    // 不是以吸附中心为圆心的方块半径 —— 相机在 4 区块吸附格里偏移
+                    // 最多 48 方块，按半径跳会漏掉一侧、又重画另一侧。
+                    int worldChunkX = camChunkX + dx;
+                    int worldChunkZ = camChunkZ + dz;
+                    if (Math.max(Math.abs(worldChunkX - cameraChunkX),
+                        Math.abs(worldChunkZ - cameraChunkZ)) <= renderDistance) {
+                        continue;
+                    }
+                    // 四级 LOD：1 方块到 288（含 64 方块过渡带）、2 方块到 448、
+                    // 4 方块到 576、再往外 8 方块直到雾终点 720。相机跨过边界时
+                    // 贴图密度逐级减半，配合雾衰减不会出现明显跳变。
+                    int ringRadius = d * 16;
+                    int shift;
+                    if (ringRadius <= VOXEL_FULL_DETAIL_RADIUS + VOXEL_TRANSITION_WIDTH) {
+                        shift = 0;
+                    } else if (ringRadius <= VOXEL_MEDIUM_DETAIL_RADIUS) {
+                        shift = 1;
+                    } else if (ringRadius <= VOXEL_COARSE_DETAIL_RADIUS) {
+                        shift = 2;
+                    } else {
+                        shift = 3;
+                    }
+                    // 即使已经停止绘制也要继续 get()：否则外圈永远不会排队建网，
+                    // 体素就再也长不回去了。
+                    LodVoxelMesher.Mesh mesh = cache.get(camChunkX + dx, camChunkZ + dz, shift);
+                    if (mesh == null || mesh == LodVoxelMesher.Mesh.UNAVAILABLE) {
+                        ringComplete = false;
+                        continue;
+                    }
+                    if (!drawing || mesh.faces() == 0) {
+                        continue;
+                    }
+                    if (totalFaces + mesh.faces() > maxFaces) {
+                        budgetHit = true;
+                        continue;
+                    }
+                    if (count == selected.length) {
+                        int grown = Math.max(64, Math.min(selected.length * 2, 16384));
+                        selected = Arrays.copyOf(selected, grown);
+                        this.voxelMeshScratch = selected;
+                    }
+                    selected[count++] = mesh;
+                    totalFaces += mesh.faces();
+                }
+            }
+            if (drawing) {
+                if (!ringComplete || budgetHit) {
+                    // 本环不完整：整环回滚，只保留前面完整的环
+                    count = ringCount;
+                    totalFaces = ringFaces;
+                    drawing = false;
+                } else {
+                    outerRing = d + 1;
+                }
+            }
+        }
+        // 覆盖只增不减：相机跨区块时，新进来的那一环往往还没建好，如果这时把
+        // outerRing 缩回 0，远景就会在「有体素 / 没体素」之间反复切换。只要上一份
+        // 几何还盖着相机，就先保留它，等后台补齐后再一次性换过去。
+        boolean haveCover = this.voxelFaceCount > 0 && this.voxelCoverRadius > 0.0f;
+        if (haveCover && voxelRadius >= this.voxelDrawnRadius
+            && outerRing < this.voxelDrawnOuterRing
+            && this.voxelRectContains(cameraBlockX, cameraBlockZ)) {
+            return;
+        }
+        this.voxelDrawnOuterRing = outerRing;
+        this.voxelDrawnRadius = voxelRadius;
+        this.voxelCoverRadius = outerRing > 0 ? outerRing * 16.0f : 0.0f;
+        if (totalFaces == 0 || outerRing == 0) {
+            // 没有实际几何就退回高度场：否则高度场会以为这一圈已被体素盖住而空出大洞
+            clearVoxelCover();
+            return;
+        }
+        // 写入下一槽位，而不是当前正在绘制的槽位：上一帧/上上帧的 GPU 命令可能
+        // 还在读当前槽位，原地重写会让远景读到一半新一半旧的顶点。
+        int writeSlot = (this.voxelVertexSlot + 1) % VOXEL_VERTEX_SLOTS;
+        try {
+            ensureVoxelBuffers(writeSlot, totalFaces * 4, totalFaces * 6);
+        } catch (Throwable t) {
+            LOGGER.error("[lod] 体素顶点缓冲创建失败，本帧跳过体素 LOD", t);
+            clearVoxelCover();
+            return;
+        }
+        ByteBuffer vertexData = this.voxelVertexData[writeSlot];
+        if (vertexData == null) {
+            clearVoxelCover();
+            return;
+        }
+        int vertex = 0;
+        for (int k = 0; k < count; k++) {
+            LodVoxelMesher.Mesh mesh = selected[k];
+            vertexData.position(vertex * VOXEL_VERTEX_STRIDE);
+            vertexData.put(mesh.vertices(), 0, mesh.vertices().length);
+            vertex += mesh.faces() * 4;
+        }
+        this.voxelVertexSlot = writeSlot;
+        this.voxelFaceCount = totalFaces;
+        this.voxelDrawnCenterX = camChunkX * 16;
+        this.voxelDrawnCenterZ = camChunkZ * 16;
+        // 只把「连续完整环」算进覆盖矩形：高度场会精确跳过这块矩形，多算一格就会
+        // 露出没有几何的天空，少算一格只是多叠一格粗地形。
+        int minChunkX = camChunkX - (outerRing - 1);
+        int minChunkZ = camChunkZ - (outerRing - 1);
+        this.voxelMinBlockX = minChunkX * 16;
+        this.voxelMaxBlockX = (camChunkX + outerRing) * 16;
+        this.voxelMinBlockZ = minChunkZ * 16;
+        this.voxelMaxBlockZ = (camChunkZ + outerRing) * 16;
+    }
+
+    /**
+     * 每 5 秒打一条体素缓存诊断。
+     *
+     * <p>以前体素状态只跟着高度场重建日志一起打：站着不动、高度场不再重建时，
+     * 日志里完全看不到「体素到底建了没有」。这条日志独立节流，直接回答四个问题：
+     * 后台建好了多少块（已建）、还有多少块确认读不到（缺）、多少块在排队（排队）、
+     * 以及图集 UV 闸门是否已经打开（UV）。体素不显示时先看这几个数。
+     */
+    private void logVoxelDiagnostic(int voxelRadius) {
+        if (voxelRadius <= 0) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - this.lastVoxelDiagnosticNanos < 5_000_000_000L) {
+            return;
+        }
+        this.lastVoxelDiagnosticNanos = now;
+        LodVoxelCache cache = LodVoxelCache.getInstance();
+        LodRegionCache region = LodRegionCache.getInstance();
+        LOGGER.info("[lod] 体素: 目标半径={} 覆盖半径={} 完整环={} 面={} 缓存[已建={} 缺={} 排队={} 完成={}] 高度场[重建={} 采样={}/{} 可见洞={}] UV={} 存储[{}]",
+            voxelRadius, (int) this.voxelCoverRadius, this.voxelDrawnOuterRing,
+            this.voxelFaceCount, cache.readyCount(), cache.missingCount(),
+            cache.pendingCount(), cache.completedCount(),
+            this.heightfieldBuilds, this.builtKnown, this.builtTotal, this.builtVisibleHoles,
+            region.isSpriteUvReady() ? "就绪" : "未就绪", region.storeStats());
+    }
+
+    /** 相机是否还落在上一份体素几何覆盖的区块矩形内。 */
+    private boolean voxelRectContains(int blockX, int blockZ) {
+        return this.voxelMaxBlockX > this.voxelMinBlockX
+            && this.voxelMaxBlockZ > this.voxelMinBlockZ
+            && blockX >= this.voxelMinBlockX && blockX < this.voxelMaxBlockX
+            && blockZ >= this.voxelMinBlockZ && blockZ < this.voxelMaxBlockZ;
+    }
+
+    /** 关掉体素几何，并让高度场重新覆盖整圈（否则会留下一个没有几何的空洞）。 */
+    private void clearVoxelCover() {
+        this.voxelFaceCount = 0;
+        this.voxelCoverRadius = 0.0f;
+        this.voxelDrawnOuterRing = 0;
+        this.voxelDrawnRadius = 0;
+        this.voxelDrawnCenterX = 0;
+        this.voxelDrawnCenterZ = 0;
+        this.voxelMinBlockX = 1;
+        this.voxelMaxBlockX = 0;
+        this.voxelMinBlockZ = 1;
+        this.voxelMaxBlockZ = 0;
+    }
+
+    /** 体素顶点缓冲（CPU 映射，按槽位轮换）与 4 顶点/面的共享静态索引。 */
+    private void ensureVoxelBuffers(int slot, int vertexCapacity, int indexCapacity) {
+        if (this.voxelVertexBuffers[slot] == null || this.voxelVertexBuffers[slot].isClosed()
+            || this.voxelVertexCapacity[slot] < vertexCapacity) {
+            // 12.5% 余量：体素面数会随相机中心换环小幅波动，留一点余量避免每次
+            // 重建都重新分配两百多 MB 的缓冲；比翻倍增长省下约 1/4 显存/内存。
+            int wanted = vertexCapacity + (vertexCapacity >> 3);
+            int capacity = Math.min(VOXEL_MAX_VERTICES,
+                Math.max(wanted, Math.max(this.voxelVertexCapacity[slot], 65536)));
+            closeVoxelVertex(slot);
+            long bytes = (long) capacity * VOXEL_VERTEX_STRIDE;
+            Dx12GpuBuffer buffer = new Dx12GpuBuffer(
+                GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_VERTEX, bytes);
+            GpuBufferSlice.MappedView view = buffer.map(0L, bytes, false, true);
+            this.voxelVertexBuffers[slot] = buffer;
+            this.voxelVertexViews[slot] = view;
+            ByteBuffer data = view.data();
+            data.order(ByteOrder.LITTLE_ENDIAN);
+            this.voxelVertexData[slot] = data;
+            this.voxelVertexCapacity[slot] = capacity;
+        }
+        if (this.voxelIndexBuffer == null || this.voxelIndexBuffer.isClosed()
+            || this.voxelIndexCapacity < indexCapacity) {
+            int capacity = Math.min(VOXEL_MAX_VERTICES / 4 * 6,
+                Math.max(indexCapacity, Math.max(this.voxelIndexCapacity * 2, 65536 * 6)));
+            closeVoxelIndex();
+            long bytes = (long) capacity * 4L;
+            Dx12GpuBuffer buffer = new Dx12GpuBuffer(
+                GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDEX, bytes);
+            GpuBufferSlice.MappedView view = buffer.map(0L, bytes, false, true);
+            IntBuffer indices = view.data().asIntBuffer();
+            int quads = capacity / 6;
+            for (int k = 0; k < quads; k++) {
+                int v = k * 4;
+                int o = k * 6;
+                indices.put(o, v);
+                indices.put(o + 1, v + 1);
+                indices.put(o + 2, v + 2);
+                indices.put(o + 3, v);
+                indices.put(o + 4, v + 2);
+                indices.put(o + 5, v + 3);
+            }
+            this.voxelIndexBuffer = buffer;
+            this.voxelIndexView = view;
+            this.voxelIndexCapacity = capacity;
+        }
+    }
+
+    private void closeVoxelVertex(int slot) {
+        if (this.voxelVertexViews[slot] != null) {
+            try {
+                this.voxelVertexViews[slot].close();
+            } catch (Throwable ignored) {
+            }
+            this.voxelVertexViews[slot] = null;
+        }
+        this.voxelVertexData[slot] = null;
+        if (this.voxelVertexBuffers[slot] != null) {
+            try {
+                this.voxelVertexBuffers[slot].close();
+            } catch (Throwable ignored) {
+            }
+            this.voxelVertexBuffers[slot] = null;
+        }
+        this.voxelVertexCapacity[slot] = 0;
+    }
+
+    private void closeVoxelIndex() {
+        if (this.voxelIndexView != null) {
+            try {
+                this.voxelIndexView.close();
+            } catch (Throwable ignored) {
+            }
+            this.voxelIndexView = null;
+        }
+        if (this.voxelIndexBuffer != null) {
+            try {
+                this.voxelIndexBuffer.close();
+            } catch (Throwable ignored) {
+            }
+            this.voxelIndexBuffer = null;
+        }
+        this.voxelIndexCapacity = 0;
+    }
+
+    /**
+     * 建一张以相机为中心的高度场网格。
+     *
+     * <p>坐标轴从 0 向两侧生长：视距圈内用粗格宽（反正会被剔除），圈外先细后按固定
+     * 张角等比放大（见 {@link #buildAxis}）。整张网格共享顶点，不存在拼接缝。
+     */
+    private void rebuildGeometry(long ctx, ClientLevel level, int centerX, int centerZ,
+                                 int radiusBlocks, int base, float fineStart,
+                                 float vanillaInner, int voxelMinX, int voxelMaxX,
+                                 int voxelMinZ, int voxelMaxZ,
+                                 int cameraBlockX, int cameraBlockZ) {
+        long startNanos = System.nanoTime();
+        int[] axis = buildAxis(radiusBlocks, base, fineStart);
+        // 让坐标轴落在体素覆盖矩形的四条边上。否则最外一圈格子会横跨接缝：
+        // 高度场（插值斜平面）和体素（真实方块面）同时画同一段地形，在体素外缘
+        // 形成一圈互相穿插的锯齿。体素覆盖越大，这一格越宽（400 方块外一格
+        // 十几方块），穿模就越明显。对齐后格子要么完全在矩形内（跳过），要么
+        // 完全在外（高度场画），接缝是干净的一条线。
+        axis = alignAxisToVoxelRect(axis, voxelMinX, voxelMaxX, voxelMinZ, voxelMaxZ);
+        int n = axis.length;
+        int vertexCount = n * n;
+        int cellCount = (n - 1) * (n - 1);
+        // GPU 建网开关：一旦失败就永久回退 CPU（每帧重试只会刷日志）
+        boolean gpu = !this.computeFailed && ensureCompute(n, axis);
+        // quad 模式每格 4 个顶点（斜顶面四个角）+ 共享静态索引，容量按硬上限截断
+        // （compute 会丢弃放不下的格子）
+        int quadVerts = Math.min(cellCount * 4, MAX_QUAD_VERTS);
+
+        Slot slot = this.slots[this.rebuildIndex % GEOMETRY_SLOTS];
+        if (slot == null) {
+            slot = new Slot();
+            this.slots[this.rebuildIndex % GEOMETRY_SLOTS] = slot;
+        }
+        this.rebuildIndex++;
+        slot.ensure(gpu ? quadVerts : vertexCount, gpu ? 0 : cellCount * 6, gpu);
+        if (gpu) {
+            // 索引模式与地形无关，所有槽位共用一份；建不出来的话这一帧就退回 CPU
+            ensureQuadIndex(quadVerts / 4);
+            if (this.quadIndexBuffer == null) {
+                gpu = false;
+                slot.ensure(vertexCount, cellCount * 6, false);
+            }
+        }
+
+        int[] heights = this.heightScratch;
+        int[] colors = this.colorScratch;
+        if (heights.length < vertexCount) {
+            heights = new int[vertexCount];
+            colors = new int[vertexCount];
+            this.heightScratch = heights;
+            this.colorScratch = colors;
+        }
+
+        // 1) 采样每个角点的真实高度与地表方块颜色
+        int minBuildY = level.getMinY();
+        int maxBuildY = level.getMaxY();
+        int known = 0;
+        // 「可见洞」按相机距离算：坐标轴是方的，四角在雾终点之外，那里的未探索
+        // 区块永远补不上，不能算进补洞重试的判据。
+        int camOffX = cameraBlockX - centerX;
+        int camOffZ = cameraBlockZ - centerZ;
+        long holeRadius = (long) (LOD_FOG_FAR_BLOCKS + 32.0f) * (long) (LOD_FOG_FAR_BLOCKS + 32.0f);
+        int visibleHoles = 0;
+        LodRegionCache.getInstance().resetSampleStats();
+        for (int j = 0; j < n; j++) {
+            int z = centerZ + axis[j];
+            int dz = axis[j] - camOffZ;
+            for (int i = 0; i < n; i++) {
+                int x = centerX + axis[i];
+                int index = j * n + i;
+                long sample = sampleCorner(level, x, z);
+                int height = (int) (sample >> 32);
+                if (height < minBuildY || height > maxBuildY) {
+                    // 未探索到 / 高度图损坏：当作未知，绝不写进顶点
+                    heights[index] = UNKNOWN_HEIGHT;
+                    colors[index] = -1;
+                    int dx = axis[i] - camOffX;
+                    if ((long) dx * dx + (long) dz * dz <= holeRadius) {
+                        visibleHoles++;
+                    }
+                    continue;
+                }
+                heights[index] = height;
+                colors[index] = (int) sample;
+                known++;
+            }
+        }
+
+        // 1a) 先削掉孤立的单点尖刺/凹坑，否则树干会在远景里变成一根根锥子
+        removeIsolatedSpikes(heights, n, vertexCount);
+
+        int seaLevel = level.getSeaLevel();
+        int snowLine = seaLevel + SNOW_ABOVE_SEA;
+
+        // 1b) 顶点：GPU 可用时把降噪 / 分层配色 / 方向光烘焙整段交给 compute，
+        // 主线程只负责采样与索引；compute 失败则本帧立刻回退 CPU，之后永久走 CPU。
+        boolean gpuOk = false;
+        if (gpu) {
+            String failure = dispatchVertexBuild(ctx, slot, heights, colors, vertexCount, n,
+                seaLevel, snowLine, quadVerts, vanillaInner,
+                cameraBlockX - centerX, cameraBlockZ - centerZ,
+                voxelMinX, voxelMaxX, voxelMinZ, voxelMaxZ);
+            if (failure == null) {
+                gpuOk = true;
+            } else {
+                LOGGER.error("[lod] GPU 建网失败，永久回退 CPU 路径：{}", failure);
+                this.computeFailed = true;
+                // 顶点缓冲换回 CPU 可映射的 UPLOAD 资源
+                slot.ensure(vertexCount, cellCount * 6, false);
+            }
+        }
+        if (!gpuOk) {
+            smoothHeights(axis, heights, n, vertexCount);
+            writeVerticesCpu(axis, heights, colors, n, slot.vertexData, seaLevel, snowLine);
+        }
+
+        // 2) 索引：quad 模式的索引是共享的静态模式（GPU 写顶点、GPU 给绘制参数），
+        //    CPU 路径才连三角形，且整块落在原版视距内的跳过、四个角都有效才画。
+        int indexCount = 0;
+        int emitted = 0;
+        if (!gpuOk) {
+            ByteBuffer indices = slot.indexData;
+            for (int j = 0; j < n - 1; j++) {
+                int z0 = centerZ + axis[j];
+                int z1 = centerZ + axis[j + 1];
+                int dz = Math.max(Math.abs(z0 - cameraBlockZ), Math.abs(z1 - cameraBlockZ));
+                for (int i = 0; i < n - 1; i++) {
+                    int a = j * n + i;
+                    int b = a + 1;
+                    int d = a + n;
+                    int c = d + 1;
+                    if (heights[a] == UNKNOWN_HEIGHT || heights[b] == UNKNOWN_HEIGHT
+                        || heights[c] == UNKNOWN_HEIGHT || heights[d] == UNKNOWN_HEIGHT) {
+                        continue;
+                    }
+                    int x0 = centerX + axis[i];
+                    int x1 = centerX + axis[i + 1];
+                    int dx = Math.max(Math.abs(x0 - cameraBlockX), Math.abs(x1 - cameraBlockX));
+                    // 与 compute 着色器保持一致：原版视距方形 + 体素覆盖矩形，
+                    // 两块都用「最远角」判定，跨边界的格子照画，接缝最多重叠一格。
+                    if (Math.max(dx, dz) < vanillaInner) {
+                        // 原版地形已经画过
+                        continue;
+                    }
+                    int rx0 = axis[i];
+                    int rx1 = axis[i + 1];
+                    int rz0 = axis[j];
+                    int rz1 = axis[j + 1];
+                    if (rx0 >= voxelMinX && rx1 <= voxelMaxX
+                        && rz0 >= voxelMinZ && rz1 <= voxelMaxZ) {
+                        // 体素 LOD 已经画过
+                        continue;
+                    }
+                    putIndex(indices, indexCount, a);
+                    putIndex(indices, indexCount + 1, b);
+                    putIndex(indices, indexCount + 2, c);
+                    putIndex(indices, indexCount + 3, a);
+                    putIndex(indices, indexCount + 4, c);
+                    putIndex(indices, indexCount + 5, d);
+                    indexCount += 6;
+                    emitted++;
+                }
+            }
+        }
+
+        slot.indexCount = indexCount;
+        this.geometry = slot;
+        // 供重建判据判断「这次是不是一个角点都没采到」，需要定期重试
+        this.builtKnown = known;
+        this.builtTotal = vertexCount;
+        this.builtVisibleHoles = visibleHoles;
+
+        long now = System.nanoTime();
+        // 前 10 次重建全部打印（进世界后地形一圈圈长出来的过程），之后恢复 5 秒节流。
+        if (this.heightfieldBuilds <= 10 || now - this.lastDiagnosticNanos > 5_000_000_000L) {
+            this.lastDiagnosticNanos = now;
+            // GPU 路径的可见 quad 数由 compute 阶段的 InterlockedAdd 决定，CPU 侧拿不到，
+            // 这里打的是容量（quadVerts / 4），不要再显示成 0。
+            // 真实接缝格宽 = 细格段<b>第一格</b>的宽度。以前的判定取的是
+            // axis[k] - axis[k-1]，命中的是粗格段（32 方块）的最后一格，于是日志
+            // 一直显示 32，看起来像接缝处有 32 方块的大台阶。
+            int seamCell = 0;
+            for (int k = 1; k + 1 < n; k++) {
+                if (axis[k] >= fineStart) {
+                    seamCell = axis[k + 1] - axis[k];
+                    break;
+                }
+            }
+            // 远端格宽不能取 axis[n-1] - axis[n-2]：等比段收尾时最后一环被硬夹到
+            // maxRadius，会截成 1 方块，日志于是谎报「远端格宽=1」。取细格段起点
+            // 之后的最大格宽，才是真正能代表远景精度的数字；不能把细格段之前的
+            // 32 方块粗格（被原版/体素盖住、不可见）算进来。
+            int farCell = 0;
+            for (int k = n / 2; k + 1 < n; k++) {
+                if (axis[k] >= fineStart) {
+                    farCell = Math.max(farCell, axis[k + 1] - axis[k]);
+                }
+            }
+            LOGGER.info("[lod] 网格={}x{} 重建={} 接缝格宽={} 远端格宽={} {} 已采样={}/{} 可见洞={} 地形格={} 顶点容量={} 索引={} 缓存区块={} 列版本={} 体素面={} 体素半径={} 磁盘采样[{}] 存储[{}] 耗时={}ms",
+                n - 1, n - 1, this.heightfieldBuilds, seamCell, farCell, gpuOk ? "GPU-block" : "CPU",
+                known, vertexCount, visibleHoles,
+                gpuOk ? quadVerts / 4 : emitted,
+                gpuOk ? quadVerts : vertexCount, gpuOk ? quadVerts / 4 * 6 : indexCount,
+                LodRegionCache.getInstance().cachedCount(),
+                LodRegionCache.getInstance().columnVersion(),
+                this.voxelFaceCount, (int) this.voxelCoverRadius,
+                LodRegionCache.getInstance().sampleStats(),
+                LodRegionCache.getInstance().storeStats(),
+                (System.nanoTime() - startNanos) / 1_000_000L);
+        }
+    }
+
+    /**
+     * 削掉「孤立」的单点尖刺与凹坑。
+     *
+     * <p>高度取的是 {@code MOTION_BLOCKING_NO_LEAVES}：它跳过树叶，但树干本身挡光，
+     * 所以树干那一列仍比周围地面高出四到七格。这一列一旦正好落在采样点上，远景里
+     * 就是一根一格宽的锥子，再被侧面的泥土配色一刷，整片森林变成满地深棕色尖刺。
+     *
+     * <p>判据是「八个邻居全都比它低（或全都比它高）」：真实的地形台阶、山脊、悬崖
+     * 至少在某一侧有同高的邻居，因此不会被误削；而树干是孤立的一根，四周必然是地面。
+     */
+    private void removeIsolatedSpikes(int[] heights, int n, int vertexCount) {
+        int[] src = this.spikeScratch;
+        if (src.length < vertexCount) {
+            src = new int[vertexCount];
+            this.spikeScratch = src;
+        }
+        System.arraycopy(heights, 0, src, 0, vertexCount);
+        for (int j = 1; j < n - 1; j++) {
+            for (int i = 1; i < n - 1; i++) {
+                int index = j * n + i;
+                int height = src[index];
+                if (height == UNKNOWN_HEIGHT) {
+                    continue;
+                }
+                int maxNeighbor = Integer.MIN_VALUE;
+                int minNeighbor = Integer.MAX_VALUE;
+                boolean allKnown = true;
+                for (int dj = -1; dj <= 1 && allKnown; dj++) {
+                    for (int di = -1; di <= 1; di++) {
+                        if (di == 0 && dj == 0) {
+                            continue;
+                        }
+                        int nh = src[index + dj * n + di];
+                        if (nh == UNKNOWN_HEIGHT) {
+                            allKnown = false;
+                            break;
+                        }
+                        if (nh > maxNeighbor) {
+                            maxNeighbor = nh;
+                        }
+                        if (nh < minNeighbor) {
+                            minNeighbor = nh;
+                        }
+                    }
+                }
+                if (!allKnown) {
+                    continue;
+                }
+                if (height > maxNeighbor + PEAK_TOLERANCE) {
+                    heights[index] = maxNeighbor;
+                } else if (height < minNeighbor - PEAK_TOLERANCE) {
+                    heights[index] = minNeighbor;
+                }
+            }
+        }
+    }
+
+    /**
+     * 远景降噪：格宽达到上百方块时，单个角点的山峰会被拉成一根巨锥，因此把角点高度
+     * 往四邻域均值按格宽混合，并硬性限制偏离幅度。近处（格宽 &lt; {@link #SMOOTH_START}）
+     * 完全不动，保证和原版地形贴合。
+     *
+     * <p>与 {@link #COMPUTE_SHADER} 中的 {@code SmoothH} 等价，仅在 GPU 建网不可用时使用。
+     */
+    private void smoothHeights(int[] axis, int[] heights, int n, int vertexCount) {
+        int[] smoothed = this.smoothScratch;
+        if (smoothed.length < vertexCount) {
+            smoothed = new int[vertexCount];
+            this.smoothScratch = smoothed;
+        }
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                int index = j * n + i;
+                int height = heights[index];
+                if (height == UNKNOWN_HEIGHT) {
+                    smoothed[index] = UNKNOWN_HEIGHT;
+                    continue;
+                }
+                int cell = cellWidth(axis, i, j);
+                if (cell < SMOOTH_START) {
+                    smoothed[index] = height;
+                    continue;
+                }
+                int sum = 0;
+                int count = 0;
+                if (i > 0 && heights[index - 1] != UNKNOWN_HEIGHT) {
+                    sum += heights[index - 1];
+                    count++;
+                }
+                if (i + 1 < n && heights[index + 1] != UNKNOWN_HEIGHT) {
+                    sum += heights[index + 1];
+                    count++;
+                }
+                if (j > 0 && heights[index - n] != UNKNOWN_HEIGHT) {
+                    sum += heights[index - n];
+                    count++;
+                }
+                if (j + 1 < n && heights[index + n] != UNKNOWN_HEIGHT) {
+                    sum += heights[index + n];
+                    count++;
+                }
+                if (count == 0) {
+                    smoothed[index] = height;
+                    continue;
+                }
+                float average = sum / (float) count;
+                float blend = Math.min(SMOOTH_MAX, (cell - SMOOTH_START) / SMOOTH_SPAN);
+                float mixed = height + (average - height) * blend;
+                float limit = Math.max(SMOOTH_LIMIT_MIN, cell * SMOOTH_LIMIT_SCALE);
+                if (mixed > average + limit) {
+                    mixed = average + limit;
+                } else if (mixed < average - limit) {
+                    mixed = average - limit;
+                }
+                smoothed[index] = Math.round(mixed);
+            }
+        }
+        System.arraycopy(smoothed, 0, heights, 0, vertexCount);
+    }
+
+    /**
+     * CPU 写顶点：真实高度 + 真实地表色，再按坡度/高度分层（岩、沙、雪、水）并烘焙方向光。
+     *
+     * <p><b>注意：CPU 兜底仍然是一张平滑高度场</b>（每个角点一个共享顶点，不做压平顶面
+     * 和竖直墙）。GPU compute 建网失败时才会走到这里，优先保证「能画出来、不崩」；
+     * Voxy 风格的方块面（压平顶面 + 竖直墙）只在 {@link #COMPUTE_SHADER} 路径里实现。
+     */
+    private void writeVerticesCpu(int[] axis, int[] heights, int[] colors, int n,
+                                  ByteBuffer vertices, int seaLevel, int snowLine) {
+        float[] gradient = this.gradientScratch;
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                int index = j * n + i;
+                int height = heights[index];
+                if (height == UNKNOWN_HEIGHT) {
+                    // 未探索到的角点：不写顶点，也不会有任何索引引用它
+                    continue;
+                }
+                int rgb = colors[index];
+                // 大格先向邻域均值色收敛，和 compute 的 AvgColor 同参数：不这样做，
+                // 远景几十方块一格的四角各带一种地表色，插值出来就是放射状涂抹条纹。
+                rgb = blendCellColor(axis, colors, n, i, j, rgb);
+                gradient(axis, heights, n, i, j, gradient);
+                float dhx = gradient[0];
+                float dhz = gradient[1];
+                float slope = (float) Math.sqrt(dhx * dhx + dhz * dhz);
+                int alpha;
+                if (LodRegionCache.isWater(rgb)) {
+                    // 水体：换成偏暗的青蓝，并把 alpha 打成 0 交给像素着色器加水波
+                    rgb = WATER_DEEP_COLOR;
+                    alpha = 0;
+                } else {
+                    if (rgb < 0) {
+                        rgb = FALLBACK_COLOR;
+                    }
+                    // 陡坡露岩：坡度越大越接近石头色，悬崖不再是「被拉长的草地」。
+                    // 用平滑过渡而不是线性斜坡，相邻格不会一灰一绿地跳变（那就是竖条纹）。
+                    float rock = Math.clamp((slope - ROCK_SLOPE) / ROCK_SPAN, 0.0f, 1.0f);
+                    rgb = mixColor(rgb, ROCK_COLOR,
+                        rock * rock * (3.0f - 2.0f * rock) * ROCK_MAX);
+                    // 海平面附近的低平地带带一点沙色，海岸线因此看得出来
+                    if (slope < 0.45f && height <= seaLevel + 4 && height >= seaLevel - 4) {
+                        rgb = mixColor(rgb, SAND_COLOR, 0.35f);
+                    }
+                    // 不再按高度硬刷「积雪」：颜色来自地表方块自己的 MapColor。
+                    alpha = 0xFF;
+                }
+                // 顶点坐标是相对网格中心的局部坐标（见 writeUniforms 里的 CameraPos），
+                // 这样大世界坐标不会因为 float 精度产生抖动。方向光改由像素着色器按
+                // 逐面法线计算（见 PIXEL_SHADER），这里只保留地表本色。
+                putVertex(vertices, index, axis[i], height, axis[j], rgb, alpha);
+            }
+        }
+    }
+
+    /**
+     * 把大格的角点颜色往 3×3 邻域均值收敛。
+     *
+     * <p>远景一格宽可达几十方块，四个角各取自己位置的地表方块 {@code MapColor} 再线性
+     * 插值，会在地面上拉出一条条放射状彩色条纹。格宽 6 方块以内不混（近景保持逐方块
+     * 配色），24 方块以上完全用均值色。水体与未知列不参与均值，避免整格被水蓝带偏。
+     * 参数与 {@code COMPUTE_SHADER} 的 {@code AvgColor} 保持一致。
+     */
+    private static int blendCellColor(int[] axis, int[] colors, int n, int i, int j, int rgb) {
+        if (rgb < 0 || LodRegionCache.isWater(rgb)) {
+            return rgb;
+        }
+        float blend = Math.clamp((cellWidth(axis, i, j) - 6.0f) / 18.0f, 0.0f, 1.0f);
+        if (blend <= 0.0f) {
+            return rgb;
+        }
+        int sumR = 0;
+        int sumG = 0;
+        int sumB = 0;
+        int count = 0;
+        for (int dz = -1; dz <= 1; dz++) {
+            int z = j + dz;
+            if (z < 0 || z >= n) {
+                continue;
+            }
+            for (int dx = -1; dx <= 1; dx++) {
+                int x = i + dx;
+                if (x < 0 || x >= n) {
+                    continue;
+                }
+                int c = colors[z * n + x];
+                if (c < 0 || LodRegionCache.isWater(c)) {
+                    continue;
+                }
+                sumR += (c >> 16) & 0xFF;
+                sumG += (c >> 8) & 0xFF;
+                sumB += c & 0xFF;
+                count++;
+            }
+        }
+        if (count == 0) {
+            return rgb;
+        }
+        int average = ((sumR / count) << 16) | ((sumG / count) << 8) | (sumB / count);
+        return mixColor(rgb, average, blend);
+    }
+
+    // ------------------------------------------------------------------
+    // GPU 建网
+    // ------------------------------------------------------------------
+
+    /**
+     * 准备 compute 资源：管线、坐标轴（t1）与角点（t0）。
+     *
+     * <p>两个输入都是 UPLOAD 堆上的可映射缓冲（SRV 允许），只有输出顶点缓冲必须落在
+     * DEFAULT 堆并带 ALLOW_UNORDERED_ACCESS —— 因此顶点缓冲一律不可 map。
+     */
+    private boolean ensureCompute(int n, int[] axis) {
+        try {
+            if (this.computePipeline == 0L) {
+                long handle;
+                try {
+                    handle = Dx12Native.dx12CreateComputePipeline(
+                        COMPUTE_SHADER.getBytes(StandardCharsets.UTF_8), 2, 3, COMPUTE_CONST_COUNT);
+                } catch (Throwable t) {
+                    LOGGER.error("[lod] compute 管线创建失败，回退 CPU 建网：{}", t.getMessage());
+                    this.computeFailed = true;
+                    return false;
+                }
+                if (handle == 0L) {
+                    LOGGER.error("[lod] compute 管线创建失败，回退 CPU 建网");
+                    this.computeFailed = true;
+                    return false;
+                }
+                this.computePipeline = handle;
+            }
+
+            if (this.axisBuffer == null || this.axisBuffer.isClosed()
+                || this.axisCapacity < n) {
+                closeAxis();
+                long bytes = (long) n * 4L;
+                this.axisBuffer = new Dx12GpuBuffer(GpuBuffer.USAGE_MAP_WRITE, bytes);
+                this.axisView = this.axisBuffer.map(0L, bytes, false, true);
+                this.axisData = this.axisView.data();
+                this.axisData.order(ByteOrder.LITTLE_ENDIAN);
+                this.axisCapacity = n;
+            }
+            for (int i = 0; i < n; i++) {
+                this.axisData.putInt(i * 4, axis[i]);
+            }
+
+            long vertexCount = (long) n * n;
+            if (this.cornerBuffer == null || this.cornerBuffer.isClosed()
+                || this.cornerCapacity < vertexCount) {
+                closeCorners();
+                long bytes = vertexCount * CORNER_STRIDE;
+                this.cornerBuffer = new Dx12GpuBuffer(GpuBuffer.USAGE_MAP_WRITE, bytes);
+                this.cornerView = this.cornerBuffer.map(0L, bytes, false, true);
+                this.cornerData = this.cornerView.data();
+                this.cornerData.order(ByteOrder.LITTLE_ENDIAN);
+                this.cornerCapacity = (int) vertexCount;
+            }
+            return true;
+        } catch (Throwable t) {
+            LOGGER.error("[lod] GPU 建网资源准备失败，回退 CPU 建网", t);
+            this.computeFailed = true;
+            return false;
+        }
+    }
+
+    /**
+     * 保证共享静态索引模式够 {@code cells} 格用：第 k 格写
+     * {@code 4k+{0,1,2, 0,2,3}}（一个顶面两个三角形，顶点就是四个角）。
+     *
+     * <p>整份模式与具体地形无关，所以只分配一次、所有槽位共用；容量不够时才重建。
+     */
+    private void ensureQuadIndex(int cells) {
+        if (cells <= this.quadIndexCells && this.quadIndexBuffer != null
+            && !this.quadIndexBuffer.isClosed()) {
+            return;
+        }
+        int capacity = Math.max(cells, Math.max(this.quadIndexCells * 2, 1024));
+        long bytes = (long) capacity * 6L * 4L;
+        try {
+            if (this.quadIndexView != null) {
+                try {
+                    this.quadIndexView.close();
+                } catch (Throwable ignored) {
+                }
+                this.quadIndexView = null;
+            }
+            if (this.quadIndexBuffer != null) {
+                try {
+                    this.quadIndexBuffer.close();
+                } catch (Throwable ignored) {
+                }
+                this.quadIndexBuffer = null;
+            }
+            this.quadIndexCells = 0;
+            Dx12GpuBuffer buffer = new Dx12GpuBuffer(
+                GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDEX, bytes);
+            GpuBufferSlice.MappedView view = buffer.map(0L, bytes, false, true);
+            IntBuffer indices = view.data().asIntBuffer();
+            for (int k = 0; k < capacity; k++) {
+                int v = k * 4;
+                int o = k * 6;
+                // 顶面：0,1,2 / 0,2,3
+                indices.put(o, v);
+                indices.put(o + 1, v + 1);
+                indices.put(o + 2, v + 2);
+                indices.put(o + 3, v);
+                indices.put(o + 4, v + 2);
+                indices.put(o + 5, v + 3);
+            }
+            this.quadIndexBuffer = buffer;
+            this.quadIndexView = view;
+            this.quadIndexCells = capacity;
+        } catch (Throwable t) {
+            LOGGER.error("[lod] 共享静态索引缓冲创建失败，回退 CPU 建网", t);
+            this.computeFailed = true;
+        }
+    }
+
+    /**
+     * 把采样好的角点交给 compute 展开成顶点。
+     *
+     * <p>分三个 pass：先把计数器清零（缓冲首帧内容未定义）、再让每个格子抢 4 个槽位
+     * 写一个四角各自取高的斜顶面、最后把总顶点数翻译成 {@code ExecuteIndirect} 的参数。
+     * 主线程全程不回读。
+     *
+     * @return {@code null} 表示成功，否则为失败原因（调用方据此永久回退 CPU）
+     */
+    private String dispatchVertexBuild(long ctx, Slot slot, int[] heights, int[] colors,
+                                       int vertexCount, int n, int seaLevel, int snowLine,
+                                       int maxVerts, float vanillaInner, int camRelX, int camRelZ,
+                                       int voxelMinX, int voxelMaxX, int voxelMinZ, int voxelMaxZ) {
+        ByteBuffer corners = this.cornerData;
+        for (int k = 0; k < vertexCount; k++) {
+            int offset = k * CORNER_STRIDE;
+            corners.putInt(offset, heights[k]);
+            corners.putInt(offset + 4, colors[k]);
+        }
+        int span = n - 1;
+        int cellCount = span * span;
+        long[] uavs = {
+            slot.vertexBuffer.handle(),
+            slot.counterBuffer.handle(),
+            slot.argsBuffer.handle()
+        };
+        int[] uavOffsets = {0, 0, 0};
+        // Args 是 DRAW_INDEXED 参数：indexCount / instanceCount / startIndex / baseVertex / startInstance
+        int[] uavCounts = {maxVerts, 1, 5};
+        int[] uavStrides = {VERTEX_STRIDE, 4, 4};
+        int innerBits = Float.floatToIntBits(vanillaInner);
+
+        // Pass 2 = 清计数（1 组）→ Pass 0 = 展开 quad（每格一线程）→ Pass 1 = 写 args（1 组）
+        int[][] passes = {
+            {2, 1},
+            {0, (cellCount + COMPUTE_GROUP_SIZE - 1) / COMPUTE_GROUP_SIZE},
+            {1, 1}
+        };
+        for (int[] pass : passes) {
+            String failure = Dx12Native.dx12DispatchCompute(ctx, this.computePipeline,
+                new int[]{n, maxVerts, seaLevel, snowLine, pass[0], innerBits, camRelX, camRelZ,
+                    voxelMinX, voxelMaxX, voxelMinZ, voxelMaxZ},
+                new long[]{this.cornerBuffer.handle(), this.axisBuffer.handle()},
+                new int[]{0, 0},
+                new int[]{vertexCount, n},
+                new int[]{CORNER_STRIDE, 4},
+                uavs, uavOffsets, uavCounts, uavStrides,
+                pass[1], 1, 1);
+            if (failure != null) {
+                return failure;
+            }
+        }
+        return null;
+    }
+
+    private void closeAxis() {
+        if (this.axisView != null) {
+            try {
+                this.axisView.close();
+            } catch (Throwable ignored) {
+            }
+            this.axisView = null;
+        }
+        this.axisData = null;
+        if (this.axisBuffer != null) {
+            try {
+                this.axisBuffer.close();
+            } catch (Throwable ignored) {
+            }
+            this.axisBuffer = null;
+        }
+        this.axisCapacity = 0;
+    }
+
+    private void closeCorners() {
+        if (this.cornerView != null) {
+            try {
+                this.cornerView.close();
+            } catch (Throwable ignored) {
+            }
+            this.cornerView = null;
+        }
+        this.cornerData = null;
+        if (this.cornerBuffer != null) {
+            try {
+                this.cornerBuffer.close();
+            } catch (Throwable ignored) {
+            }
+            this.cornerBuffer = null;
+        }
+        this.cornerCapacity = 0;
+    }
+
+    /** 角点 (i,j) 周边最大格宽（方块），用来决定降噪强度。 */
+    private static int cellWidth(int[] axis, int i, int j) {
+        int width = 0;
+        if (i > 0) {
+            width = Math.max(width, axis[i] - axis[i - 1]);
+        }
+        if (i + 1 < axis.length) {
+            width = Math.max(width, axis[i + 1] - axis[i]);
+        }
+        if (j > 0) {
+            width = Math.max(width, axis[j] - axis[j - 1]);
+        }
+        if (j + 1 < axis.length) {
+            width = Math.max(width, axis[j + 1] - axis[j]);
+        }
+        return width;
+    }
+
+    /**
+     * 生成以 0 为中心、对称的坐标轴。整张网格因此是一张连续的高度场，没有拼接缝。
+     *
+     * <p>分三段：
+     * <ol>
+     *   <li><b>原版视距圈以内</b>：这些格子会被建网阶段整片按距离剔除，永远画不出来，
+     *       所以只用大格宽铺过去，不占环数预算。以前这一段也铺 1 方块，白吃掉近一半
+     *       的坐标轴，远景只能退到 256 方块一格。</li>
+     *   <li><b>视距圈外 {@link #NEAR_DETAIL_BAND} 方块</b>：保持最小格宽，保证 LOD
+     *       起始处和原版地形贴合、接缝不露。</li>
+     *   <li><b>再往外</b>：格宽按固定比率等比放大。等比级数的格宽与距离成正比，
+     *       也就是<b>固定张角</b> —— 远处的台阶在屏幕上始终是差不多大小，不会出现
+     *       4096 方块处一格 256 方块、张角 3.6° 的巨型平台。</li>
+     * </ol>
+     *
+     * <p>等比段的增长率由「剩余环数」反解，总是把 {@link #AXIS_RINGS} 用满，
+     * 所以无论视距调到多少，远景细节都是同样的屏幕密度。
+     */
+    private static int[] buildAxis(int maxRadius, int base, float fineStart) {
+        int[] forward = new int[512];
+        int count = 1;
+        forward[0] = 0;
+        int coord = 0;
+
+        int nearWidth = Math.max(1, base / 4);
+        // 第一段：细格段起点以内，粗格宽铺过去（这些格子大多被原版地形/体素盖住，
+        // 只占坐标轴）。必须夹到 maxRadius，否则视距很小时会冲过网格边界。
+        int fineStartCoord = Math.min(maxRadius, Math.max(0, (int) fineStart));
+        int coarseWidth = Math.max(32, nearWidth * 8);
+        while (coord < fineStartCoord) {
+            coord = Math.min(coord + coarseWidth, fineStartCoord);
+            if (count == forward.length) {
+                forward = Arrays.copyOf(forward, count * 2);
+            }
+            forward[count++] = coord;
+        }
+        // 第二段：细格段从原版视距圈内侧开始，宽度固定 NEAR_DETAIL_BAND 方块。
+        // 环数按格宽换算（quality=2 是 128 环，quality=0 只要 32 环），并给远景
+        // 等比段留出至少 8 环 —— 否则细格段会吃掉全部环数，远景退化成 1 方块
+        // 分辨率的一整片平板（以前的「灰墙」）。
+        int fineRingCap = Math.max(0, AXIS_RINGS - (count - 1) - 8);
+        int fineRings = Math.min(NEAR_DETAIL_BAND / nearWidth, fineRingCap);
+        int fineEnd = Math.min(maxRadius, coord + fineRings * nearWidth);
+        while (coord < fineEnd) {
+            coord = Math.min(coord + nearWidth, fineEnd);
+            if (count == forward.length) {
+                forward = Arrays.copyOf(forward, count * 2);
+            }
+            forward[count++] = coord;
+        }
+        // 第三段：等比放大到最远半径，格宽与距离成正比（固定张角）
+        int remaining = AXIS_RINGS - (count - 1);
+        double growth = solveGrowth(maxRadius - coord, nearWidth, remaining);
+        double widthAcc = nearWidth;
+        // 用 double 累计坐标再取整：以前是每次 Math.round(宽度) 后加进 int 坐标，
+        // 取整误差逐环累加，等比段会提前撞到 maxRadius，最后一格被截成 2 方块的碎片。
+        double coordAcc = coord;
+        while (coord < maxRadius) {
+            widthAcc *= growth;
+            coordAcc += widthAcc;
+            int next = coordAcc >= maxRadius ? maxRadius : (int) Math.round(coordAcc);
+            if (next <= coord) {
+                next = coord + 1;
+            }
+            coord = next;
+            if (count == forward.length) {
+                forward = Arrays.copyOf(forward, count * 2);
+            }
+            forward[count++] = coord;
+        }
+
+        int[] axis = new int[count * 2 - 1];
+        for (int i = 0; i < count; i++) {
+            axis[count - 1 - i] = -forward[i];
+            axis[count - 1 + i] = forward[i];
+        }
+        return axis;
+    }
+
+    /**
+     * 把体素覆盖矩形的四条边并入坐标轴，保证没有格子横跨体素/高度场接缝。
+     *
+     * <p>高度场的剔除判据是「整格都在矩形里才跳过」，所以没对齐时最外一圈格子
+     * 必然同时被体素和高度场画一遍。近处格子只有 1 方块，重叠看不出来；体素外缘
+     * （几百方块外）一格有十几方块，插值出来的高度场斜面和真实方块面就会互相
+     * 穿插。把 {@code minX/maxX/minZ/maxZ} 插进轴里，边界两侧都是完整格子，
+     * 接缝只剩一条线。
+     *
+     * <p>轴是对称的（{@code -maxRadius .. +maxRadius}），所以每个边界值以及它的
+     * 相反数都要插入；矩形本身不一定对称（{@code -outerRing+1 .. outerRing}）。
+     */
+    private static int[] alignAxisToVoxelRect(int[] axis, int minX, int maxX,
+                                              int minZ, int maxZ) {
+        if (maxX <= minX || maxZ <= minZ) {
+            return axis;
+        }
+        int limit = Math.max(Math.abs(axis[0]), Math.abs(axis[axis.length - 1]));
+        int[] extra = {minX, maxX, minZ, maxZ, -minX, -maxX, -minZ, -maxZ};
+        int[] all = Arrays.copyOf(axis, axis.length + extra.length);
+        System.arraycopy(extra, 0, all, axis.length, extra.length);
+        Arrays.sort(all);
+        int count = 0;
+        for (int value : all) {
+            if (value < -limit || value > limit) {
+                continue;
+            }
+            if (count == 0 || all[count - 1] != value) {
+                all[count++] = value;
+            }
+        }
+        return count == all.length ? all : Arrays.copyOf(all, count);
+    }
+
+    /**
+     * 解出等比增长率 {@code r}，使从 {@code startWidth} 起连续乘 {@code rings} 次、
+     * 每环推进当前格宽，累计正好走到 {@code span}：
+     * {@code startWidth * (r^rings - 1) / (r - 1) = span}。
+     *
+     * <p>用二分求数值解（{@code r} 在 1.0~1.5 之间，60 次足够收敛到 1e-12）。
+     * 环数不足以铺完时直接给一个足够大的比率兜底，保证循环一定终止。
+     */
+    private static double solveGrowth(double span, double startWidth, int rings) {
+        if (span <= 0.0) {
+            return 1.0;
+        }
+        if (rings <= 0 || startWidth <= 0.0) {
+            return 1.5;
+        }
+        double lo = 1.0 + 1e-9;
+        double hi = 1.5;
+        for (int it = 0; it < 60; it++) {
+            double mid = (lo + hi) * 0.5;
+            double sum = mid <= 1.0 + 1e-9
+                ? startWidth * rings
+                : startWidth * (Math.pow(mid, rings) - 1.0) / (mid - 1.0);
+            if (sum > span) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return (lo + hi) * 0.5;
+    }
+
+    /**
+     * 取一个角点的高度与地表颜色（打包成 long：高 32 位高度，低 32 位 RGB）。
+     *
+     * <p>已加载的区块优先用客户端里的高度图，保证和原版地形严丝合缝；之外回退到
+     * {@link LodRegionCache} 后台读盘的结果。
+     */
+    private static long sampleCorner(ClientLevel level, int x, int z) {
+        LevelChunk chunk = level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false);
+        if (chunk != null) {
+            int height = surfaceHeight(chunk, x & 15, z & 15);
+            if (height != UNKNOWN_HEIGHT) {
+                // 树干挡光，会被 MOTION_BLOCKING_NO_LEAVES 算进地表，往下跳过原木
+                height = stripLogs(chunk, x, height, z, level.getMinY());
+                int rgb = LodRegionCache.getInstance().colorAt(x, z);
+                if (rgb < 0) {
+                    // 颜色必须取这张高度场真正画出来的那一层（压过树干的地面顶面），
+                    // 不能取 WORLD_SURFACE 树冠色：森林里角点颜色会在树叶深绿和草地绿
+                    // 之间逐点跳变，跨几十方块的大格插值后就是山坡上的放射状涂抹。
+                    rgb = blockColorAt(level, x, height, z);
+                }
+                return ((long) height << 32) | (rgb & 0xFFFFFFFFL);
+            }
+        }
+        long sample = LodRegionCache.getInstance().sample(x, z);
+        return sample == LodRegionCache.NO_SAMPLE ? UNKNOWN_SAMPLE : sample;
+    }
+
+    /**
+     * 取一列的地表高度，<b>避开树叶与雪层</b>。
+     *
+     * <p>原来用 {@code WORLD_SURFACE}（最高非空气方块），树冠会把高度抬高十几格：森林在
+     * 远景里变成一根根尖刺，颜色还是树叶的深绿，和周围草地拼在一起就是一片噪点。
+     * {@code MOTION_BLOCKING_NO_LEAVES} 跳过树叶、仍把水面算作地表，正合适。
+     */
+    private static int surfaceHeight(LevelChunk chunk, int x, int z) {
+        int height = heightOf(chunk, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        if (height == UNKNOWN_HEIGHT) {
+            height = heightOf(chunk, Heightmap.Types.WORLD_SURFACE, x, z);
+        }
+        return height;
+    }
+
+    /**
+     * 树干挡光，会被 {@code MOTION_BLOCKING_NO_LEAVES} 算成地表：树干那一列比周围
+     * 地面高出十几格，在 LOD 里就是一根整格宽的红棕色柱子（丛林、深色橡木这类
+     * 2×2 粗干尤其明显）。这里从高度图往下跳过连续的原木，取真正的地面高度。
+     *
+     * <p>和磁盘侧 {@code LodRegionCache.stripLogColumns} 是同一套规则，两条来源
+     * 拼在一起才不会在已加载区块的边界上出现高度跳变。
+     */
+    private static int stripLogs(LevelChunk chunk, int x, int height, int z, int minY) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int y = height - 1;
+        for (int guard = 0; guard < 32 && y > minY; guard++) {
+            pos.set(x, y, z);
+            if (!chunk.getBlockState(pos).is(BlockTags.LOGS)) {
+                break;
+            }
+            y--;
+        }
+        return y + 1;
+    }
+
+    private static int heightOf(LevelChunk chunk, Heightmap.Types type, int x, int z) {
+        try {
+            return chunk.getHeight(type, x, z);
+        } catch (Throwable t) {
+            return UNKNOWN_HEIGHT;
+        }
+    }
+
+    /**
+     * 取某一列真正的地表方块颜色。
+     *
+     * <p>传进来的 {@code y} 是高度图里的「首个空气方块的 y」（{@code WORLD_SURFACE} 那种），
+     * 直接拿它查方块只会查到空气：{@code MapColor.NONE} 的色值是 0，于是整片已加载区块的
+     * 近景都被刷成灰色兜底色。这里从 y 往下探，跳过空气，取第一个真正有颜色的方块。
+     */
+    private static int blockColorAt(ClientLevel level, int x, int y, int z) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, y, z);
+        try {
+            int minY = level.getMinY();
+            for (int probe = y; probe >= minY && probe > y - 32; probe--) {
+                pos.set(x, probe, z);
+                BlockState state = level.getBlockState(pos);
+                if (!state.getFluidState().isEmpty()) {
+                    // 水体按流体状态判定（不靠颜色猜），带标记返回给着色器
+                    return LodRegionCache.FLAG_WATER | (MapColor.WATER.col & 0xFFFFFF);
+                }
+                if (state.isAir()) {
+                    continue;
+                }
+                MapColor color = state.getMapColor(level, pos);
+                int rgb = color == null ? 0 : color.col;
+                if (rgb == 0) {
+                    continue;
+                }
+                return LodRegionCache.adjustMapColor(rgb);
+            }
+        } catch (Throwable t) {
+            return -1;
+        }
+        return FALLBACK_COLOR;
+    }
+
+    /**
+     * 用相邻角点的高差估计角点 (i,j) 的高度梯度（方块 / 方块），结果写进 {@code out}。
+     * 邻居未知时按「同高」处理，边缘点退化为单侧差分。
+     */
+    private static void gradient(int[] axis, int[] heights, int n, int i, int j, float[] out) {
+        int center = heights[j * n + i];
+        float dhx = 0.0f;
+        float dhz = 0.0f;
+        if (i > 0 && i + 1 < n) {
+            int left = heights[j * n + i - 1];
+            int right = heights[j * n + i + 1];
+            if (left != UNKNOWN_HEIGHT && right != UNKNOWN_HEIGHT) {
+                dhx = (right - left) / (float) (axis[i + 1] - axis[i - 1]);
+            }
+        } else if (i + 1 < n) {
+            int right = heights[j * n + i + 1];
+            if (right != UNKNOWN_HEIGHT) {
+                dhx = (right - center) / (float) (axis[i + 1] - axis[i]);
+            }
+        } else if (i > 0) {
+            int left = heights[j * n + i - 1];
+            if (left != UNKNOWN_HEIGHT) {
+                dhx = (center - left) / (float) (axis[i] - axis[i - 1]);
+            }
+        }
+        if (j > 0 && j + 1 < n) {
+            int down = heights[(j - 1) * n + i];
+            int up = heights[(j + 1) * n + i];
+            if (down != UNKNOWN_HEIGHT && up != UNKNOWN_HEIGHT) {
+                dhz = (up - down) / (float) (axis[j + 1] - axis[j - 1]);
+            }
+        } else if (j + 1 < n) {
+            int up = heights[(j + 1) * n + i];
+            if (up != UNKNOWN_HEIGHT) {
+                dhz = (up - center) / (float) (axis[j + 1] - axis[j]);
+            }
+        } else if (j > 0) {
+            int down = heights[(j - 1) * n + i];
+            if (down != UNKNOWN_HEIGHT) {
+                dhz = (center - down) / (float) (axis[j] - axis[j - 1]);
+            }
+        }
+        out[0] = dhx;
+        out[1] = dhz;
+    }
+
+    /** 按比例 {@code t} 混合两个 RGB 颜色。 */
+    private static int mixColor(int from, int to, float t) {
+        if (t <= 0.0f) {
+            return from;
+        }
+        if (t >= 1.0f) {
+            return to;
+        }
+        int fr = (from >> 16) & 0xFF;
+        int fg = (from >> 8) & 0xFF;
+        int fb = from & 0xFF;
+        int r = clampByte(Math.round(fr + (((to >> 16) & 0xFF) - fr) * t));
+        int g = clampByte(Math.round(fg + (((to >> 8) & 0xFF) - fg) * t));
+        int b = clampByte(Math.round(fb + ((to & 0xFF) - fb) * t));
+        return r << 16 | g << 8 | b;
+    }
+
+    private static int clampByte(int value) {
+        return value < 0 ? 0 : Math.min(value, 255);
+    }
+
+    /**
+     * 写一个顶点。alpha 是给像素着色器的材质标记：255 = 普通陆地，0 = 水体。
+     */
+    private static void putVertex(ByteBuffer buffer, int vertexIndex, float x, float y, float z,
+                                  int rgb, int alpha) {
+        int offset = vertexIndex * VERTEX_STRIDE;
+        buffer.putFloat(offset, x);
+        buffer.putFloat(offset + 4, y);
+        buffer.putFloat(offset + 8, z);
+        // RGBA8_UNORM 在显存里按 R,G,B,A 排列，小端 int 写入即 b0=R
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        buffer.putInt(offset + 12, r | (g << 8) | (b << 16) | ((alpha & 0xFF) << 24));
+    }
+
+    private static void putIndex(ByteBuffer buffer, int indexOffset, int value) {
+        buffer.putInt(indexOffset * 4, value);
+    }
+
+    // ------------------------------------------------------------------
+    // uniform / pipeline
+    // ------------------------------------------------------------------
+
+    private int writeUniforms(float[] viewProj, CameraRenderState camera, GameRenderState gameState,
+                              LevelRenderState levelState, float fogStart, float fogEnd,
+                              int centerX, int centerZ, int seaLevel) {
+        ensureUniformBuffer();
+        int offset = (this.uniformSlotIndex++ % UNIFORM_RING) * UNIFORM_SLOT;
+        ByteBuffer buffer = this.uniformMapped;
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+
+        for (int i = 0; i < 16; i++) {
+            buffer.putFloat(offset + i * 4, viewProj[i]);
+        }
+        // 顶点用的是相对网格中心的局部坐标（避免大世界坐标转换成 float 后的抖动），
+        // 相机的相对位置也要跟着减去同一个中心
+        buffer.putFloat(offset + 64, (float) (camera.pos.x - centerX));
+        buffer.putFloat(offset + 68, (float) camera.pos.y);
+        buffer.putFloat(offset + 72, (float) (camera.pos.z - centerZ));
+        buffer.putFloat(offset + 76, 1.0f);
+
+        buffer.putFloat(offset + 80, fogStart);
+        buffer.putFloat(offset + 84, fogEnd);
+        buffer.putFloat(offset + 88, worldBrightness(gameState, levelState));
+        buffer.putFloat(offset + 92, 0.0f);
+
+        SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
+        int skyColor = sky == null ? 0x8090C0 : packSkyColor(sky.skyColor);
+        // 雾色优先用原版这一帧算好的 camera.fogData.color：它已经把生物群系雾色、
+        // 日出日落的橙红混色都算进去了。只取 sky.skyColor 的话，日落时天空是橙的、
+        // 远景雾是蓝灰的，地平线上会出现一条硬邦邦的色带（截图里那道橙色/蓝灰分界）。
+        // 找不到渲染状态时才退回天空色。
+        float fogR = ((skyColor >> 16) & 0xFF) / 255.0f;
+        float fogG = ((skyColor >> 8) & 0xFF) / 255.0f;
+        float fogB = (skyColor & 0xFF) / 255.0f;
+        Vector4f vanillaFog = camera == null || camera.fogData == null ? null : camera.fogData.color;
+        if (vanillaFog != null && vanillaFog.w() > 0.0f) {
+            fogR = vanillaFog.x();
+            fogG = vanillaFog.y();
+            fogB = vanillaFog.z();
+        }
+        // 直接用原版这一帧的雾色，不再往灰里混。voxy 的合成 pass 也是直接
+        // mix(colour, fogColour, fogLerp)，雾色和天空/地平线同源；以前混 45% 亮度
+        // 会把远景压成灰紫色，和蓝色天空之间出现一条硬邦邦的灰带。
+        buffer.putFloat(offset + 96, fogR);
+        buffer.putFloat(offset + 100, fogG);
+        buffer.putFloat(offset + 104, fogB);
+        buffer.putFloat(offset + 108, 1.0f);
+
+        // 天空光染色：白天白、夜里偏蓝，只调色不动整体亮度
+        float tintR = 1.0f;
+        float tintG = 1.0f;
+        float tintB = 1.0f;
+        LightmapRenderState lightmap = gameState == null ? null : gameState.lightmapRenderState;
+        if (lightmap != null && lightmap.skyLightColor != null) {
+            Vector3fc color = lightmap.skyLightColor;
+            tintR = 1.0f + (color.x() - 1.0f) * SKY_TINT_STRENGTH;
+            tintG = 1.0f + (color.y() - 1.0f) * SKY_TINT_STRENGTH;
+            tintB = 1.0f + (color.z() - 1.0f) * SKY_TINT_STRENGTH;
+        }
+        buffer.putFloat(offset + 112, tintR);
+        buffer.putFloat(offset + 116, tintG);
+        buffer.putFloat(offset + 120, tintB);
+        buffer.putFloat(offset + 124, 1.0f);
+
+        // Params.x = 海平面：像素着色器据此做高度明暗
+        buffer.putFloat(offset + 128, (float) seaLevel);
+        buffer.putFloat(offset + 132, 0.0f);
+        buffer.putFloat(offset + 136, 0.0f);
+        buffer.putFloat(offset + 140, 0.0f);
+
+        // PbrParams：远景地形整体偏粗糙，只在陡面/水面留下一点方向性高光。
+        // x = 高光强度, y = 粗糙度, z = 金属度（地形全是电介质，0）
+        buffer.putFloat(offset + 144, 0.35f);
+        buffer.putFloat(offset + 148, 0.85f);
+        buffer.putFloat(offset + 152, 0.0f);
+        buffer.putFloat(offset + 156, 0.0f);
+        return offset;
+    }
+
+    /**
+     * 世界亮度：取原版 lightmap 的 {@code skyFactor}（白天 1.0、深夜 0.24），
+     * 因此远景的黑夜程度和近处地形一致；取不到时退回按天空色亮度估算。
+     */
+    private static float worldBrightness(GameRenderState gameState, LevelRenderState levelState) {
+        LightmapRenderState lightmap = gameState == null ? null : gameState.lightmapRenderState;
+        if (lightmap != null && lightmap.skyFactor > 0.0f) {
+            return Math.min(1.0f, Math.max(MIN_BRIGHTNESS, lightmap.skyFactor));
+        }
+        SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
+        int skyColor = sky == null ? 0x8090C0 : packSkyColor(sky.skyColor);
+        float r = ((skyColor >> 16) & 0xFF) / 255.0f;
+        float g = ((skyColor >> 8) & 0xFF) / 255.0f;
+        float b = (skyColor & 0xFF) / 255.0f;
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        return Math.min(1.0f, Math.max(MIN_BRIGHTNESS, luma));
+    }
+
+    /**
+     * 26.3: {@code SkyRenderState.skyColor} is a linear 0..1 {@code Vector3fc} instead of the
+     * packed 0xRRGGBB int the 26.2 render state carried. Pack it the same way the 26.2 code
+     * consumed it, so the fog/lighting math downstream is unchanged.
+     */
+    private static int packSkyColor(org.joml.Vector3fc color) {
+        int r = Math.round(Math.min(1.0f, Math.max(0.0f, color.x())) * 255.0f);
+        int g = Math.round(Math.min(1.0f, Math.max(0.0f, color.y())) * 255.0f);
+        int b = Math.round(Math.min(1.0f, Math.max(0.0f, color.z())) * 255.0f);
+        return (r << 16) | (g << 8) | b;
+    }
+
+    private void ensureUniformBuffer() {
+        if (this.uniformBuffer != null && !this.uniformBuffer.isClosed()) {
+            return;
+        }
+        this.uniformBuffer = new Dx12GpuBuffer(GpuBuffer.USAGE_MAP_WRITE,
+            (long) UNIFORM_SLOT * UNIFORM_RING);
+        this.uniformView = this.uniformBuffer.map(0L, (long) UNIFORM_SLOT * UNIFORM_RING,
+            false, true);
+        this.uniformMapped = this.uniformView.data();
+        this.uniformMapped.order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private void pushUniform(long ctx, int offset) {
+        if (!Dx12Native.dx12PushDescriptors(ctx, 1, new int[]{0},
+            new long[]{this.uniformBuffer.handle()}, new long[]{offset},
+            new long[]{UNIFORM_DATA_BYTES}, new int[]{0}, new long[]{0L})) {
+            throw new IllegalStateException("dx12PushDescriptors 失败");
+        }
+    }
+
+    private long pipelineFor(int colorFormat) {
+        Long cached = this.pipelines.get(colorFormat);
+        if (cached != null) {
+            return cached;
+        }
+        long handle = createPipeline(colorFormat);
+        this.pipelines.put(colorFormat, handle);
+        if (handle == 0L) {
+            LOGGER.error("[lod] LOD 管线创建失败（颜色格式 ordinal={}）", colorFormat);
+        }
+        return handle;
+    }
+
+    private static long createPipeline(int colorFormat) {
+        byte[] vs = (UNIFORM_HEADER + VERTEX_SHADER).getBytes(StandardCharsets.UTF_8);
+        byte[] ps = (UNIFORM_HEADER + PIXEL_SHADER).getBytes(StandardCharsets.UTF_8);
+        String[] semantics = {"POSITION", "COLOR"};
+
+        int size = 4 + vs.length + 4 + ps.length;
+        size += 4 + 12;          // colorCount + 一个颜色目标
+        size += 1 + 6;           // hasDepth + 深度状态
+        size += 4 + 1 + 4;       // topology / cull / polygonMode
+        size += 4 + 24 * 2;      // inputElementCount + 两个元素
+        size += 4;               // semanticCount
+        for (String semantic : semantics) {
+            size += 4 + semantic.length();
+        }
+        size += 4 + 2;           // entryCount + 一条 CBV b0
+
+        ByteBuffer desc = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN);
+        desc.putInt(vs.length);
+        desc.put(vs);
+        desc.putInt(ps.length);
+        desc.put(ps);
+
+        desc.putInt(1);
+        desc.putInt(colorFormat);
+        desc.put((byte) 0x0F);   // 写 RGBA
+        desc.put((byte) 0);      // 不混合
+        for (int i = 0; i < 6; i++) {
+            desc.put((byte) 0);
+        }
+
+        desc.put((byte) 1);      // hasDepth
+        desc.putInt(51);         // GpuFormat.D32_FLOAT
+        desc.put((byte) 1);      // 写深度
+        desc.put((byte) 5);      // CompareOp.GREATER_THAN_OR_EQUAL（反向 Z）
+
+        desc.putInt(4);          // PrimitiveTopology.TRIANGLES
+        desc.put((byte) 0);      // 不剔除：网格方块两侧都可见
+        desc.putInt(0);          // PolygonMode.FILL
+
+        desc.putInt(2);          // inputElementCount
+        // location, binding, format, offset, stride, stepRate
+        desc.putInt(0);
+        desc.putInt(0);
+        desc.putInt(FORMAT_POSITION);
+        desc.putInt(0);
+        desc.putInt(VERTEX_STRIDE);
+        desc.putInt(0);
+        desc.putInt(1);
+        desc.putInt(0);
+        desc.putInt(FORMAT_COLOR);
+        desc.putInt(12);
+        desc.putInt(VERTEX_STRIDE);
+        desc.putInt(0);
+
+        desc.putInt(semantics.length);
+        for (String semantic : semantics) {
+            byte[] bytes = semantic.getBytes(StandardCharsets.UTF_8);
+            desc.putInt(bytes.length);
+            desc.put(bytes);
+        }
+
+        desc.putInt(1);          // entryCount
+        desc.put((byte) 0);      // CBV
+        desc.put((byte) 0);      // register b0
+
+        desc.flip();
+        return Dx12Native.dx12CreateGraphicsPipeline(desc);
+    }
+
+    /**
+     * 体素 LOD 专用管线：32B 顶点（POSITION + COLOR + TEXCOORD0 + TEXCOORD1）+ SRV t0（POINT 放大 + LINEAR mip + CLAMP）。
+     * 按颜色格式缓存。{@code 0L} = 创建失败（本帧跳过体素绘制）。
+     */
+    private long voxelPipelineFor(int colorFormat) {
+        Long cached = this.voxelPipelines.get(colorFormat);
+        if (cached != null) {
+            return cached;
+        }
+        long handle = createVoxelPipeline(colorFormat);
+        this.voxelPipelines.put(colorFormat, handle);
+        if (handle == 0L) {
+            LOGGER.error("[lod] 体素 LOD 管线创建失败（颜色格式 ordinal={}）", colorFormat);
+        }
+        return handle;
+    }
+
+    /**
+     * 体素管线：4 个输入元素（position float3 / color rgba8 / uv float2 / rect 4×UNORM16）
+     * + CBV b0 + SRV t0。SRV 类型 = 4（POINT 放大 + LINEAR mip + CLAMP 静态采样器，
+     * 按 binding reg=0 声明）。对齐 voxy：{@code GL_NEAREST} 放大保留方块像素感，
+     * {@code GL_NEAREST_MIPMAP_LINEAR} 缩小避免远处闪烁。
+     */
+    private static long createVoxelPipeline(int colorFormat) {
+        byte[] vs = (UNIFORM_HEADER + VOXEL_VERTEX_SHADER).getBytes(StandardCharsets.UTF_8);
+        byte[] ps = (UNIFORM_HEADER + VOXEL_PIXEL_SHADER).getBytes(StandardCharsets.UTF_8);
+        String[] semantics = {"POSITION", "COLOR", "TEXCOORD0", "TEXCOORD1"};
+
+        int size = 4 + vs.length + 4 + ps.length;
+        size += 4 + 12;              // colorCount + 一个颜色目标
+        size += 1 + 6;               // hasDepth + 深度状态
+        size += 4 + 1 + 4;           // topology / cull / polygonMode
+        size += 4 + 24 * 4;          // inputElementCount + 四个元素
+        size += 4;                   // semanticCount
+        for (String semantic : semantics) {
+            size += 4 + semantic.length();
+        }
+        // entryCount：CBV b0 + SRV t0（type=4, reg=0）
+        size += 4 + 2 + 2;
+
+        ByteBuffer desc = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN);
+        desc.putInt(vs.length);
+        desc.put(vs);
+        desc.putInt(ps.length);
+        desc.put(ps);
+
+        desc.putInt(1);
+        desc.putInt(colorFormat);
+        desc.put((byte) 0x0F);
+        desc.put((byte) 0);
+        for (int i = 0; i < 6; i++) {
+            desc.put((byte) 0);
+        }
+
+        desc.put((byte) 1);
+        desc.putInt(51);
+        desc.put((byte) 1);
+        desc.put((byte) 5);
+
+        desc.putInt(4);
+        desc.put((byte) 0);
+        desc.putInt(0);
+
+        // 四个输入元素：location, binding, format, offset, stride, stepRate
+        desc.putInt(4);
+        // position: location=0, binding=0, FORMAT_POSITION, offset=0, stride=VOXEL_VERTEX_STRIDE
+        desc.putInt(0);
+        desc.putInt(0);
+        desc.putInt(FORMAT_POSITION);
+        desc.putInt(0);
+        desc.putInt(VOXEL_VERTEX_STRIDE);
+        desc.putInt(0);
+        // color: location=1, binding=0, FORMAT_COLOR, offset=12
+        desc.putInt(1);
+        desc.putInt(0);
+        desc.putInt(FORMAT_COLOR);
+        desc.putInt(12);
+        desc.putInt(VOXEL_VERTEX_STRIDE);
+        desc.putInt(0);
+        // uv: location=2, binding=0, FORMAT_UV, offset=16
+        desc.putInt(2);
+        desc.putInt(0);
+        desc.putInt(FORMAT_UV);
+        desc.putInt(16);
+        desc.putInt(VOXEL_VERTEX_STRIDE);
+        desc.putInt(0);
+        // rect: location=3, binding=0, FORMAT_RECT(4×UNORM16), offset=24
+        desc.putInt(3);
+        desc.putInt(0);
+        desc.putInt(FORMAT_RECT);
+        desc.putInt(24);
+        desc.putInt(VOXEL_VERTEX_STRIDE);
+        desc.putInt(0);
+
+        desc.putInt(semantics.length);
+        for (String semantic : semantics) {
+            byte[] bytes = semantic.getBytes(StandardCharsets.UTF_8);
+            desc.putInt(bytes.length);
+            desc.put(bytes);
+        }
+
+        // 根参数：CBV b0 + SRV t0（type=4 是 POINT 放大 + LINEAR mip + CLAMP）
+        desc.putInt(2);
+        desc.put((byte) 0);
+        desc.put((byte) 0);
+        desc.put((byte) 4);
+        desc.put((byte) 0);
+
+        desc.flip();
+        return Dx12Native.dx12CreateGraphicsPipeline(desc);
+    }
+
+    /**
+     * 惰性初始化方块纹理图集 SRV handle。
+     *
+     * <p>取 {@code Minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS)} 的
+     * {@link GpuTextureView}，调 {@code ((Dx12GpuTextureView) view).handle()} 得到
+     * 可直接塞进 {@code dx12PushDescriptors} 的 native 描述符指针。
+     *
+     * <p>注意：{@code AtlasManager} 按「图集定义 id」（{@code AtlasIds.BLOCKS} =
+     * {@code minecraft:blocks}）索引，不是按纹理路径（{@code TextureAtlas.LOCATION_BLOCKS}
+     * = {@code minecraft:textures/atlas/blocks.png}）。用错会抛
+     * {@code IllegalArgumentException: Invalid atlas id}，SRV 永远是 0，
+     * 体素绘制就会沿用上一条 draw 残留的描述符表 —— 表现为远景只剩顶点色。
+     *
+     * <p>图集还没上传时（加载阶段）{@code getTextureView()} 可能返回 null，
+     * 此时返回 0，调用方跳过 SRV 绑定，下一帧再试。
+     */
+    private long ensureVoxelAtlasView(Minecraft minecraft) {
+        if (this.voxelAtlasViewHandle != 0L) {
+            return this.voxelAtlasViewHandle;
+        }
+        try {
+            TextureAtlas atlas = minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
+            // 26.4: TextureAtlas.getTexture() now returns TextureResources (texture+view+sampler).
+            com.mojang.renderpearl.api.textures.GpuTextureView view = atlas.getTexture().textureView();
+            if (view instanceof Dx12GpuTextureView dx12View) {
+                this.voxelAtlasViewHandle = dx12View.handle();
+                if (!this.voxelAtlasViewLogged) {
+                    this.voxelAtlasViewLogged = true;
+                    GpuTexture texture = atlas.getTexture().texture();
+                    LOGGER.info("[lod] 体素图集 SRV 已绑定：{}x{} mips={}",
+                        texture == null ? -1 : texture.getWidth(0),
+                        texture == null ? -1 : texture.getHeight(0),
+                        texture == null ? -1 : texture.getMipLevels());
+                }
+                return this.voxelAtlasViewHandle;
+            }
+            if (!this.voxelAtlasViewLogged) {
+                this.voxelAtlasViewLogged = true;
+                LOGGER.warn("[lod] 体素图集 view 类型不符：{}",
+                    view == null ? "null" : view.getClass().getName());
+            }
+        } catch (Throwable t) {
+            // 图集尚未初始化（加载阶段），下次再试；只记录第一次，避免刷屏
+            if (!this.voxelAtlasViewLogged) {
+                this.voxelAtlasViewLogged = true;
+                LOGGER.warn("[lod] 体素图集 SRV 获取失败", t);
+            }
+        }
+        return 0L;
+    }
+
+    /**
+     * 推 CBV（uniform）+ SRV（图集纹理）两条根参数。
+     * 这里的 type=3 是描述符类型（SRV），reg=0 与 {@code createVoxelPipeline} 的 t0 一致；
+     * 采样器过滤方式由管线里的 type=4 静态采样器决定。
+     */
+    private void pushVoxelTexture(long ctx, int uniformOffset, long atlasViewHandle) {
+        if (!Dx12Native.dx12PushDescriptors(ctx, 2,
+            new int[]{0, 3},
+            new long[]{this.uniformBuffer.handle(), atlasViewHandle},
+            new long[]{uniformOffset, 0L},
+            new long[]{UNIFORM_DATA_BYTES, 0L},
+            new int[]{0, 0},
+            new long[]{0L, 0L})) {
+            throw new IllegalStateException("体素 LOD 描述符推送失败");
+        }
+    }
+
+    /** 图集不可用：只推 CBV，但 native 侧 srvCount=0 不绑表，GPU 读上一帧残留。
+     *  因此改为推一个「空 SRV」占位（type=3, view=null）让 native 写 0 描述符，
+     *  像素着色器采到黑，再 lerp 回顶点色。 */
+    private void pushVoxelNoTexture(long ctx, int uniformOffset) {
+        if (!Dx12Native.dx12PushDescriptors(ctx, 1,
+            new int[]{0},
+            new long[]{this.uniformBuffer.handle()},
+            new long[]{uniformOffset},
+            new long[]{UNIFORM_DATA_BYTES},
+            new int[]{0},
+            new long[]{0L})) {
+            throw new IllegalStateException("体素 LOD 描述符推送失败（无纹理）");
+        }
+    }
+
+    private static float fovY(Matrix4f projection) {
+        float m11 = projection.m11();
+        return Math.abs(m11) < 1.0e-6f ? (float) (Math.PI / 2.0) : 2.0f * (float) Math.atan(1.0 / m11);
+    }
+
+    private static float aspect(Matrix4f projection) {
+        float m00 = projection.m00();
+        float m11 = projection.m11();
+        if (Math.abs(m00) < 1.0e-6f || Math.abs(m11) < 1.0e-6f) {
+            return 1.0f;
+        }
+        return m11 / m00;
+    }
+
+    /** 顶点/索引缓冲槽位：{@code ensure} 只在容量不足时重建缓冲。 */
+    private static final class Slot {
+        private Dx12GpuBuffer vertexBuffer;
+        private Dx12GpuBuffer indexBuffer;
+        private GpuBufferSlice.MappedView vertexView;
+        private GpuBufferSlice.MappedView indexView;
+        private ByteBuffer vertexData;
+        private ByteBuffer indexData;
+        /** 容量按“顶点数/索引数”计，字节数由 VERTEX_STRIDE 换算。 */
+        private int vertexCapacity;
+        private int indexCapacity;
+        private int indexCount;
+        /** 顶点缓冲是否由 compute（UAV）写入：DEFAULT 堆，不可 map。 */
+        private boolean vertexUav;
+        /** 顶点是否按「每格 8 个顶点（顶面 + 两面墙）」的 quad 方式生成，索引走共享静态模式 + ExecuteIndirect 绘制。 */
+        private boolean quadMode;
+        /** ExecuteIndirect 参数：{vertexCount, instanceCount, startVertex, startInstance}。 */
+        private Dx12GpuBuffer argsBuffer;
+        /** compute 抢槽计数器（Pass 2 清零 / Pass 0 累加 / Pass 1 读回写 args）。 */
+        private Dx12GpuBuffer counterBuffer;
+
+        void ensure(int vertexCount, int indexCount, boolean gpu) {
+            // 缓冲类型必须和本帧的建网方式一致，否则 GPU→CPU 回退时容量已够、
+            // 会被误判为“无需重建”，vertexData 仍是 null。
+            if (vertexBuffer == null || vertexBuffer.isClosed()
+                || this.vertexCapacity < vertexCount || this.vertexUav != gpu) {
+                closeVertex();
+                long bytes = (long) vertexCount * VERTEX_STRIDE;
+                if (gpu) {
+                    // compute 只能写 DEFAULT 堆，而 DEFAULT 堆不可 map
+                    this.vertexBuffer = new Dx12GpuBuffer(
+                        BUFFER_USAGE_UAV | GpuBuffer.USAGE_VERTEX, bytes);
+                    this.vertexView = null;
+                    this.vertexData = null;
+                    this.vertexUav = true;
+                } else {
+                    this.vertexBuffer = new Dx12GpuBuffer(
+                        GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_VERTEX, bytes);
+                    this.vertexView = this.vertexBuffer.map(0L, bytes, false, true);
+                    this.vertexData = this.vertexView.data();
+                    this.vertexData.order(ByteOrder.LITTLE_ENDIAN);
+                    this.vertexUav = false;
+                }
+                this.vertexCapacity = vertexCount;
+            }
+            this.quadMode = gpu;
+            if (gpu) {
+                // quad 模式：参数与计数器都是 compute 的 UAV，各给 256B（对齐友好）
+                if (this.argsBuffer == null || this.argsBuffer.isClosed()) {
+                    this.argsBuffer = new Dx12GpuBuffer(BUFFER_USAGE_UAV, 256L);
+                }
+                if (this.counterBuffer == null || this.counterBuffer.isClosed()) {
+                    this.counterBuffer = new Dx12GpuBuffer(BUFFER_USAGE_UAV, 256L);
+                }
+                // quad 模式每格 8 个顶点（顶面 + 两条墙），索引由全局共享的静态模式提供，
+                // 槽位自己不留索引
+                if (this.indexBuffer != null) {
+                    closeIndex();
+                }
+                this.indexCount = 0;
+                return;
+            }
+            closeQuadSupport();
+            if (indexCount > 0
+                && (indexBuffer == null || indexBuffer.isClosed() || this.indexCapacity < indexCount)) {
+                closeIndex();
+                long bytes = (long) indexCount * 4L;
+                this.indexBuffer = new Dx12GpuBuffer(
+                    GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDEX, bytes);
+                this.indexView = this.indexBuffer.map(0L, bytes, false, true);
+                this.indexData = this.indexView.data();
+                this.indexData.order(ByteOrder.LITTLE_ENDIAN);
+                this.indexCapacity = indexCount;
+            }
+        }
+
+        private void closeVertex() {
+            if (this.vertexView != null) {
+                try {
+                    this.vertexView.close();
+                } catch (Throwable ignored) {
+                }
+                this.vertexView = null;
+            }
+            this.vertexData = null;
+            if (this.vertexBuffer != null) {
+                try {
+                    this.vertexBuffer.close();
+                } catch (Throwable ignored) {
+                }
+                this.vertexBuffer = null;
+            }
+            this.vertexCapacity = 0;
+            this.vertexUav = false;
+            this.quadMode = false;
+        }
+
+        private void closeQuadSupport() {
+            if (this.argsBuffer != null) {
+                try {
+                    this.argsBuffer.close();
+                } catch (Throwable ignored) {
+                }
+                this.argsBuffer = null;
+            }
+            if (this.counterBuffer != null) {
+                try {
+                    this.counterBuffer.close();
+                } catch (Throwable ignored) {
+                }
+                this.counterBuffer = null;
+            }
+        }
+
+        private void closeIndex() {
+            if (this.indexView != null) {
+                try {
+                    this.indexView.close();
+                } catch (Throwable ignored) {
+                }
+                this.indexView = null;
+            }
+            this.indexData = null;
+            if (this.indexBuffer != null) {
+                try {
+                    this.indexBuffer.close();
+                } catch (Throwable ignored) {
+                }
+                this.indexBuffer = null;
+            }
+            this.indexCapacity = 0;
+        }
+    }
+}

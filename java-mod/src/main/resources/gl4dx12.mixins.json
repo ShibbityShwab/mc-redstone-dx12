@@ -1,0 +1,43 @@
+{
+    "required": true,
+    "package": "com.xgdt.dx12.mixin",
+    "compatibilityLevel": "JAVA_25",
+    "client": [
+        "PreferredGraphicsApiMixin",
+        "PipelineBuilderCaptureMixin",
+        "GameRendererRenderDebugMixin",
+        "GameRendererRenderScaleMixin",
+        "GuiRendererScissorClampMixin",
+        "GuiRendererHudTargetMixin",
+        "GameRendererShaderPackMixin",
+        "CloudRendererShaderPackMixin",
+        "MinecraftRunDebugMixin",
+        "MinecraftRunTickDebugMixin",
+        "MinecraftSetLevelDebugMixin",
+        "MinecraftResourceLoadDebugMixin",
+        "ClientPacketListenerLoginDebugMixin",
+        "MinecraftDoWorldLoadDebugMixin",
+        "LevelRendererPrepareChunksDebugMixin",
+        "CameraUpdateDebugMixin",
+        "FogRendererUpdateDebugMixin",
+        "SectionRenderDispatcherGetSliceDebugMixin",
+        "SectionRenderDispatcherRtGeometryMixin",
+        "MinecraftRenderFrameProfMixin",
+        "GameRendererProfMixin",
+        "GuiRendererProfMixin",
+        "LevelRendererProfMixin",
+        "SectionRenderDispatcherProfMixin",
+        "ChunkSectionsToRenderProfMixin",
+        "SectionOcclusionGraphProfMixin",
+        "FeatureRenderDispatcherProfMixin",
+        "PreparedFrameProfMixin",
+        "FrameGraphBuilderProfMixin",
+        "KonkreteRenderUtilsMixin",
+        "GuiSetScreenMixin",
+        "OptionsListRowMixin",
+        "OptionsListHeaderMixin"
+    ],
+    "injectors": {
+        "defaultRequire": 1
+    }
+}

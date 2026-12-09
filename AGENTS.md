@@ -1,0 +1,193 @@
+# AGENTS.md — handoff for automated work on this repository
+
+This document exists so a fresh agent (or a swarm of them) can work here without repeating the mistakes
+that cost this project the most time. Read it fully before editing anything.
+
+---
+
+## 1. What this project is (30 seconds)
+
+A **D3D12 renderer for Minecraft Java 26.4**, delivered as a Fabric mod (`java-mod/`) that implements
+Minecraft's GPU-abstraction API, plus a native C++ DLL (`native/` → `dx12_mc.dll`) that does the actual
+rendering and hosts AMD's FSR "Redstone" features.
+
+The mod is the **adapter**. The renderer is native. Game logic stays vanilla Java.
+
+**Do not** try to "port the client to Rust/C++": the game is Java. A Rust rewrite is only sensible for the
+**DLL** (same JNI ABI, 173 exports) and is a separate, large project.
+
+---
+
+## 2. Ground rules (each one is a scar)
+
+1. **One agent owns the client at a time.** Two agents deploying to the same Prism instance produce
+   "Unable to redirect command to already running instance", killed in-world runs, and mixed jars. Ask the
+   coordinator for a window; do not launch, deploy, or kill `javaw` outside it.
+2. **Never deploy or rebuild when you only need to read code.** Builds are cheap; a lost in-world session
+   is not.
+3. **Edit Java with a real editor tool, never a PowerShell round-trip.** `[System.IO.File]::WriteAllText`
+   with a BOM has broken the Gradle build more than once.
+4. **Native `fprintf(stderr)` / `dbgLog` never reach Minecraft's log.** They go to the file sink
+   `<workspace>\dll-diag.log` via `native/src/dx12_diag_log.h`. Java `System.err` *does* reach
+   `latest.log`. Choose the right channel or your evidence is invisible.
+5. **Never modify the user's save.** Copy it (`FrozenAB2` is the harness copy). Verify the original's
+   `level.dat` hash is unchanged when you finish.
+6. **Verify with the harness, not with adjectives.** `scripts/bench-inproc.ps1` opens the world itself,
+   freezes time/weather, waits for BLAS/TLAS settle, samples a steady-state series, and writes JSON.
+   Numbers or it didn't happen.
+7. **Measure at steady state.** Sampling inside a denoiser's warm-up produced a wrong conclusion that
+   survived two rounds of reporting. The harness arms a 5-sample series for exactly this reason.
+8. **Automation cannot drive Minecraft's raw mouse input reliably.** SDL ignores posted input; the first
+   action after a focus change is consumed by activation. Use in-process hooks (the bench entrypoint) or
+   `bring_to_front` before interacting, and never conclude "the code is broken" from a failed synthetic
+   click — check `guiScale` first (auto = 4 → 1 GUI px = 4 physical px).
+
+---
+
+## 3. Repository map and file ownership
+
+Use this to pick **disjoint** file sets when running several agents at once.
+
+| Area | Files | Notes |
+|---|---|---|
+| Java backend core | `java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12RenderPassBackend.java`, `Dx12CommandEncoderBackend.java`, `Dx12GpuSurface.java`, `Dx12GpuTexture.java`, `Dx12GpuBuffer.java`, `Dx12Device.java` | one owner at a time |
+| RT / denoise driver (Java) | `dx12/Dx12RtShadowDriver.java`, `Dx12RtScene.java`, `Dx12HudTarget.java`, `DlssFrameCapture.java` | one owner |
+| Config / UI | `config/Dx12Config.java`, `gui/Dx12SettingsScreen.java`, `gui/Dx12VideoSettingsScreen.java`, `Dx12Mod.java`, `lang/*.json` | UI work groups here |
+| Mixins | `mixin/*.java` + `resources/gl4dx12.mixins.json` | 33 mixins; every target must be `javap`-verified |
+| Native device layer | `native/src/dx12_device.{h,cpp}` | device, heaps, PSOs, barriers, copies |
+| Native passes | `dx12_surface.cpp`, `dx12_renderpass.cpp` (if present), `dx12_rt_scene.cpp`, `rt_gbuffer.*`, `rt_hand_denoise.*` | one owner per pass family |
+| AMD integrations | `fsr4_upscale.*`, `fsr_ray_regeneration.*`, `amd_fg.*`, `fsr_radiance_cache.*`, `nrc_gi.*`, `nrc_contract.*` | one owner per integration |
+| Shaders | `native/shaders/*.hlsl` + generated `*_hlsl.h` (via `shaders/embed-hlsl.ps1`) | regenerate the header, never hand-edit it |
+| JNI | `native/src/jni_bridge*.cpp` + `Dx12Native.java` | signatures must match both sides |
+
+Nothing under `docs/` is executable; feel free to correct it.
+
+---
+
+## 4. Build / deploy / benchmark
+
+```powershell
+# Java
+cd java-mod
+$env:JAVA_HOME       = "<jdk-25>"
+$env:GRADLE_USER_HOME= "<gradle-home>"
+.\gradlew.bat build --no-daemon
+
+# Native
+.\scripts\build-native-26.4.ps1        # vcvarsall x64 + cmake --build build-native
+# output: native/build-native/bin/dx12_mc.dll
+
+# Deploy (packages jar + DLL into a Prism instance and relaunches)
+.\scripts\deploy-dx12-26.4.ps1 -SkipBuild
+#   - delete <instance>\.minecraft\dx12mod\dx12_mc.dll first so it re-extracts from the jar
+#   - paths at the top of the script are machine-specific
+
+# Benchmark (in-process, no computer-use)
+.\scripts\bench-inproc.ps1 -Tag mytag
+.\scripts\bench-inproc.ps1 -Tag mytag -Profile gbuffer1
+.\scripts\bench-inproc.ps1 -Tag final -UpdateBaseline -KeepClient
+```
+
+**Shipped profile** (restore this when you finish; the harness expects it):
+
+```
+render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
+rt_denoise=1     rt_hand_denoise=1  gbuffer=0  amd_fg=0  rt_nrc=0  dx12_bench=0
+```
+
+---
+
+## 5. Verification protocol
+
+A change is not done until you can show all three:
+
+1. **Mechanism** — the log line that proves your code ran (file sink or `latest.log`, whichever sees it),
+   with numbers.
+2. **Effect** — harness JSON delta or a measured image difference (icon pixels, mask mean, brightness,
+   fps). "Looks better" is not evidence.
+3. **No regression** — at minimum:
+   ```
+   [dx12-fsr]  blit-path dispatch ok … src=857x482 out=1280x720
+   [dx12-hud]  composite ok hud=1280x720 backbuf=1280x720
+   [rt-shadow] ok … shader=authored spp=4 sunAngle=0.27deg   ratio=1.00
+   [rt-hand]   ok … depth=REAL mv=REAL
+   [rt-denoise] ok … (or a documented reason why it is off)
+   water:      WaterMaskSampler RESOLVED … fmt=R32_FLOAT
+   fps:        ~118-120 in world (60 on the title screen is vanilla's cap, not a bug)
+   ```
+
+Leave the client **running in-world**, config restored, and write your findings to
+`docs/STATUS-26.4-d3d12.md` (or a new dated doc) with the evidence inline.
+
+---
+
+## 6. Hazards this renderer has actually hit
+
+Read these before touching the corresponding area — they are all real, and several look impossible.
+
+| Hazard | Symptom | Rule |
+|---|---|---|
+| `ffxDispatch` leaves *its* root signature + descriptor heap bound | `DEVICE_HUNG`, wild UAV writes | call `rebindOwnDrawState(ctx)` after every provider dispatch, success **or** failure |
+| `setPipeline` PSO fast-path compares only the pointer | silent foreign root signature | never assume the fast path restores state |
+| D3D12 buffers require `Height == 1`; `ffxApiGetResourceDX12` derives `stride` from it | buffers behave as stride 1 → nonsense + apparent non-determinism | set `description.stride`/`size` explicitly; there is a hardened contract helper |
+| Reversed-Z depth: sky writes `0` | far-plane linear depth (1024) fed to a denoiser → output 0 → image 35% darker | sky must convert to `0`/sentinel, not a huge finite distance |
+| Viewport vs scissor | sub-rect passes (only `GuiItemAtlas`) draw at the wrong scale — item icons tiny | viewport = **full attachment**, scissor = render area |
+| Pipelines keyed by name, built twice with different binding tables (`CHECK_WATER_MASK`) | `setUniform(9)` out of range → water mask replaced by the block atlas | key pipeline capture by `CreateInfo` identity |
+| `DeviceLimits` field order changed in 26.4 | `0` in `maxTexelBufferElements` → zero-size staging buffer | check the record against `javap` each migration |
+| Root-constant budget is 64 DWORDs | `CreateRootSignature` → `E_INVALIDARG` (0x80070057) with no message | bisect; prefer a CBV over fat root constants |
+| No D3D12 debug layer by default | spec violations are silent | enable the layer for validation runs; otherwise treat this file as the checklist |
+| Discarded `HRESULT`/`bool` from a fallible call | stale TLAS, missing chunks, silent shadow loss | log + counter + honest return |
+
+---
+
+## 7. Backlog (priority order, with acceptance)
+
+Each item lists the file group it will touch so parallel agents stay disjoint.
+
+1. **Ray Regeneration darkening (~35%)** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`.
+   Sky depth fix implemented; needs the verifying A/B via the harness. *Accept:* resolved visibility
+   lands in the raw/hand mask range and image brightness matches the `rt_denoise=0` reference; otherwise
+   ship `rt_denoise=0` and document why.
+2. **Item icons tiny** — `Dx12CommandEncoderBackend.java`, `Dx12RenderPassBackend.java`.
+   Viewport fix implemented; needs before/after hotbar measurement. *Accept:* icon pixel size matches
+   `16 × guiScale`; text/crosshair/PIP unchanged.
+3. **G-buffer direct-diffuse path** — `rt_gbuffer.*`, `fsr_ray_regeneration.cpp`.
+   Currently a no-op (radiance ring reads zero). *Accept:* make it real and better, or delete the path.
+4. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
+   footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). Built, not deployed.
+   *Accept:* diagnostics show the suppressed-barrier counter and `tlasFail=0` on a healthy scene.
+5. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`. *Accept:* per-frame allocation counts and the
+   dropped-callback bug measurable before/after.
+6. **Frame Generation** — `amd_fg.*`. Freezes on the first generated frame's present. *Accept:* either a
+   fix with 2.00× verified and no freeze, or a documented clean stop.
+7. **Soak / exposure / render-distance** — no code ownership; measurement only.
+
+---
+
+## 8. Environment bootstrap
+
+* JDK 25, MSVC 2022 BuildTools, CMake, Ninja, DXC (x64).
+* A Prism Launcher instance with Minecraft 26.4 + Fabric loader 0.20.1 + Fabric API 0.169.2+26.4.
+* AMD FSR SDK 2.4.0 signed DLLs beside `dx12_mc.dll` (see README — not committed).
+* D3D12 debug layer: install the Windows optional capability `Tools.Graphics.DirectX` for validation runs.
+* Set `pauseOnLostFocus:false` and `guiScale` deliberately in `options.txt` when automating; remember the
+  title screen is capped at 60 fps by vanilla.
+
+---
+
+## 9. Reporting format
+
+When you finish, report:
+
+```
+Files changed: <paths>
+Mechanism:     <log lines proving the code ran>
+Effect:        <harness JSON delta / measured numbers>
+Regression:    <the no-regression block above, verbatim>
+Default:       <what ships, flag-gated or not, and why>
+Open:          <what you could not settle, and what would settle it>
+```
+
+A clean negative with numbers is a valid and valuable outcome. Overstating a result is the only
+unacceptable one — the project's worst regressions were shipped on the strength of "verified" claims that
+had measured the wrong thing.
