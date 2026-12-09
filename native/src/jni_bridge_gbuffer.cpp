@@ -96,8 +96,15 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferFrame
 
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferStatus(
     JNIEnv* env, jclass) {
-    const std::string s = dx12mc::gbufStatusText() + " | "
+    std::string s = dx12mc::gbufStatusText() + " | "
         + dx12mc::gbufProvenanceLine();
+    // One-shot guide readback. The status text is the only evidence channel that
+    // exists without adding a new Dx12Native declaration, and the Java driver
+    // already calls it at the mask-evidence cadence, so the probe rides along.
+    std::string guides;
+    if (dx12mc::gbufGuideStatsIfDue(guides)) {
+        s += " | " + guides;
+    }
     return env->NewStringUTF(s.c_str());
 }
 

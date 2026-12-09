@@ -309,6 +309,8 @@ public final class Dx12RtShadowDriver {
     private long gbufferFail;
     private boolean gbufferFirstOkLogged;
     private boolean gbufferFailLogged;
+    /** One-shot latch for the MASK GBUFFER guide-readback line. */
+    private boolean gbufferStatsPrinted;
     /** Last gbuffer value the live poller applied (-1 = not decided yet). */
     private int gbufLiveValue = -1;
 
@@ -633,6 +635,7 @@ public final class Dx12RtShadowDriver {
         }
         this.compositeOk++;
         maybeDumpMaskStats();
+        maybeDumpGbufferStats();
         benchTick(minecraft);
         long now = System.nanoTime();
         if (now - this.lastFrameLogNanos >= 5_000_000_000L) {
@@ -859,6 +862,7 @@ public final class Dx12RtShadowDriver {
         try {
             if (!this.gbufferConfigured) {
                 this.gbufferConfigured = true;
+                this.gbufferStatsPrinted = false;
                 Dx12Native.dx12RtGbufferConfigure(true);
                 System.err.println(TAG + " gbuffer enabled: shared G-buffer for every "
                     + "consumer | " + Dx12Native.dx12RtGbufferStatus());
@@ -1521,6 +1525,19 @@ public final class Dx12RtShadowDriver {
             if (rad != null) {
                 System.err.println(TAG + " MASK RADIANCE " + rad);
             }
+            // One-shot readback of the guides the G-buffer pass actually WROTE. The native side
+            // attaches it once (>= 30 frames after enable), so this prints a single MASK GBUFFER
+            // line per enable instead of on every sample. It answers "did the UAV write land, and
+            // is the albedo the direct-diffuse prepare consumes actually non-zero".
+            if (gbufferActive()) {
+                final String st = Dx12Native.dx12RtGbufferStatus();
+                if (st != null) {
+                    final int at = st.indexOf("gbuffer guides");
+                    if (at >= 0) {
+                        System.err.println(TAG + " MASK GBUFFER " + st.substring(at));
+                    }
+                }
+            }
             System.err.flush();
         } catch (Throwable t) {
             System.err.println(TAG + " mask readback threw (ignored): " + t);
@@ -1531,9 +1548,43 @@ public final class Dx12RtShadowDriver {
         }
     }
 
+    /**
+     * One-shot readback of the guides the G-buffer pass actually WROTE.
+     *
+     * <p>Why this is separate from {@link #maybeDumpMaskStats()}: the harness-v2
+     * scenario runner never arms the mask-evidence series, so a probe that only
+     * ran there would be invisible in every matrix row. This is called every
+     * frame while the G-buffer is active; the native side performs the blocking
+     * (deviceWaitIdle) readback ONCE, >= 30 frames after the feature was enabled,
+     * so the cost lands during warm-up and never inside a sampled window.
+     */
+    private void maybeDumpGbufferStats() {
+        if (this.gbufferStatsPrinted || !gbufferActive()) {
+            return;
+        }
+        if ((this.frameIndex & 7) != 0) {
+            return;
+        }
+        try {
+            final String st = Dx12Native.dx12RtGbufferStatus();
+            if (st == null) {
+                return;
+            }
+            final int at = st.indexOf("gbuffer guides");
+            if (at >= 0) {
+                this.gbufferStatsPrinted = true;
+                System.err.println(TAG + " MASK GBUFFER " + st.substring(at));
+                System.err.flush();
+            }
+        } catch (Throwable t) {
+            this.gbufferStatsPrinted = true;
+            System.err.println(TAG + " gbuffer guide readback failed (ignored): " + t);
+            System.err.flush();
+        }
+    }
+
     /** Arms the steady-state sampling series. Called at session start and on every live change. */
-    private void armMaskStats(String reason) {
-        this.maskStatsFrames = 0;
+    private void armMaskStats(String reason) {        this.maskStatsFrames = 0;
         this.maskStatsTaken = 0;
         this.maskStatsCompleted = false;
         this.maskSeriesRaw.setLength(0);
@@ -1984,6 +2035,10 @@ public final class Dx12RtShadowDriver {
             this.denoiseFirstOkLogged = false;
             this.denoiseFailLogged = false;
             this.gbufferConfigured = gbuf == 1;
+            if (gbuf == 1) {
+                // A fresh enable starts a fresh native readback window.
+                this.gbufferStatsPrinted = false;
+            }
             System.err.println(TAG + " BENCH gbuffer=" + gbuf
                 + " applied for scenario matrix (denoiser context recreated) | "
                 + Dx12Native.dx12RtGbufferStatus());
