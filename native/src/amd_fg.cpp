@@ -961,7 +961,7 @@ bool ensureHudShadow(std::string& err) {
 //
 // 纯诊断代码。S4 26.4 调查：它是在 presentCallback **内部**调 swapchain 的
 // GetBuffer。26.4 上生成帧的 present 回调里这个调用会让 present 线程 100% CPU
-// 空转（见 docs/FRAMEGEN-26.4-CLEAN-STOP.md）；DIAG 宏把每一步的前后都写进
+// 空转（见 docs/FRAMEGEN-26.4-COLDSTART-FIX.md）；DIAG 宏把每一步的前后都写进
 // dll-diag.log，冻结时最后一行就是卡住的那一步。
 #define FG_DIAG(callNum, genFlag, ...) do { \
     if ((callNum) <= 8) { \
