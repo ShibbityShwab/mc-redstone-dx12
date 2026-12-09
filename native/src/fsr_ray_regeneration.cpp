@@ -921,6 +921,7 @@ Texture2D<float4> tNormals  : register(t0);   // octa RG, roughness B, material 
 Texture2D<float4> tDiffAlb  : register(t1);   // sqrt(diffuse albedo)
 Texture2D<float4> tVis      : register(t2);   // raw RT sun visibility (fallback)
 Texture2D<float4> tDenRad   : register(t4);   // denoised direct-diffuse radiance
+Texture2D<float>   tLinDepth: register(t5);   // G-buffer signed linear depth (0 = sky)
 
 RWTexture2D<float> uVisOut : register(u1);
 
@@ -963,7 +964,17 @@ void main(uint3 tid : SV_DispatchThreadID)
     // behaviour of the previous mapping in its fallback.
     const float v0 = saturate(tVis.Load(int3(px, 0)).x);
     const float v = (expected > gParams.y) ? saturate(gParams.z * denL / expected) : v0;
-    uVisOut[px] = v;
+
+    // Sky has no surface: the G-buffer stores the 0 linear-depth sentinel there
+    // (reversed-Z depth 0), the forward model is not invertible, and the denoiser
+    // output must not modulate it. Before this guard the sky picked up a noisy
+    // visibility (sky patch 0.828 mean / 0.0375 std all-off -> 0.805 / 0.0670 with
+    // RR on) because the estimated albedo of the bright sky made `expected` large
+    // enough to take the division path. Visibility 1 = sky untouched by the
+    // composite's 1 - s*(1-visibility) term.
+    const float linZ = tLinDepth.Load(int3(px, 0));
+    const bool isSky = !(abs(linZ) > 1e-6);
+    uVisOut[px] = isSky ? 1.0 : v;
 }
 )";
 
@@ -972,8 +983,8 @@ ComPtr<ID3D12PipelineState> gPsoGbPrepare;
 ComPtr<ID3D12PipelineState> gPsoGbResolve;
 ComPtr<ID3D12DescriptorHeap> gHeapGb;
 UINT gHeapGbInc = 0;
-constexpr UINT kGbSrvCount = 5;
-constexpr UINT kGbUavBase = 5;
+constexpr UINT kGbSrvCount = 6;
+constexpr UINT kGbUavBase = 6;   // table offset of the UAV range == SRV count
 // Descriptors owned by ONE pass: 5 SRV (t0..t4) + 2 UAV (u0,u1). The heap holds
 // two such ranges (prepare = 0, resolve = 1) so recording one pass cannot change
 // the descriptors the other pass reads at execution time. See the heap comment
@@ -1644,12 +1655,14 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
 
         // prepare bindings: t0 normals, t1 diffuse albeodo, t2 visibility,
         // t3/t4 unused (reuse two already-bound SRVs - never a resource that is
-        // also a UAV in the same dispatch).
+        // also a UAV in the same dispatch), t5 G-buffer linear depth (read only
+        // by the resolve kernel's sky guard; bound here to keep the table dense).
         gbSrv(0, gbN);
         gbSrv(1, gbA);
         gbSrv(2, visibilityRes);
         gbSrv(3, gbN);
         gbSrv(4, gbA);
+        gbSrv(5, gbD);
         gbUav(0, slot.signalRad.tex.Get());
         gbUav(1, outRes);   // unused by the prepare kernel; keeps the table valid
 
@@ -2056,12 +2069,14 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         // SAME sun vector and radiance scale the prepare pass used. It reads t4
         // (denoised radiance) and writes u1 (visibility). t2 stays bound as the
         // raw-mask fallback for pixels where the forward model is not
-        // invertible; t3 keeps the descriptor table dense but is unused.
+        // invertible; t3 keeps the descriptor table dense; t5 is the G-buffer
+        // linear depth the sky guard tests (0 = sky sentinel -> visibility 1).
         srvAt(0, gbufNormals());
         srvAt(1, gbufDiffuseAlbedo());
         srvAt(2, visibilityRes);
         srvAt(3, ffxSignalIn);
         srvAt(4, ffxSignalOut);
+        srvAt(5, gbufLinearDepth());
         uavAt(0, slot.denoised.tex.Get());
         uavAt(1, outRes);
 
@@ -2084,6 +2099,8 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         transitionTo(ctx, ffxSignalIn, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transitionTo(ctx, ffxSignalOut, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transitionTo(ctx, gbufLinearDepth(), D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         ID3D12DescriptorHeap* heapsR[] = { gHeapGb.Get() };
@@ -2113,7 +2130,8 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         if (!sResolveLogged) {
             sResolveLogged = true;
             diagLogLine("rt-denoise: gb-resolve first dispatch slot=%d gain=%.3f "
-                        "(v = denoisedRadiance / (albedo*N.L*sun))", slotIdx,
+                        "(v = denoisedRadiance / (albedo*N.L*sun); "
+                        "skyGuard=linearDepth0->v=1)", slotIdx,
                 (double)resolveGain);
         }
 

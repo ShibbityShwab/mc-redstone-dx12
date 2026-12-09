@@ -206,6 +206,8 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    The legacy dominant-light-visibility contract is the broken one (resolved 0.083–0.114 vs raw 0.689).
    **Enabled in the shipped profile** as of the 2026-12-09 late all-on owner decision
    (`docs/ALL-REDSTONE-ON-2026-12-09.md`); the direct-diffuse path is automatic for `rt_denoise=1`.
+   Sky passthrough is a contract: the resolve kernel writes visibility 1 where the G-buffer linear depth
+   is the 0 sky sentinel (`dll-diag`: `skyGuard=linearDepth0->v=1`); probe `bench/scenarios/sky-guard.json`.
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
    from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,

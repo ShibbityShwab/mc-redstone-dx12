@@ -447,7 +447,11 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
 * **Environment:** the live instance keeps `inactivityFpsLimit:"minimized"` for the demo (original value
   was `"afk"`); revert if the power-saving behaviour is preferred.
 * **Baseline:** `bench/baseline-matrix.jsonl` re-recorded on the all-on build (9 rows, fps 68.99-80.44,
-  raw mask 0.400-1.000, resolved mask 0.390-0.983).* **Visual artifact of the all-on profile:** Ray Regeneration is full-screen, so the sky (no material) is
-  visibly grained/streaky: sky patch std 0.0375 -> 0.0670 and p99-p1 0.095 -> 0.467 vs all-off; NRC lowers
-  the sky mean by a further ~3%. Evidence `docs/evidence/all-on-inworld.png` and section 4 of
-  `docs/ALL-REDSTONE-ON-2026-12-09.md`. Fix candidate (sky mask in the RR composite) is open.
+  raw mask 0.400-1.000, resolved mask 0.390-0.983).* **Visual artifact of the all-on profile (corrected 2026-12-09 late):** the no-material sky is NOT grained
+  by Ray Regeneration. A single-session probe (`bench/scenarios/sky-guard.json`) measures deep-sky
+  mean|diff| 1.1e-5 between RR-off and RR-on (cloud-free corner); a sky guard was added to make that a
+  contract - the resolve kernel writes visibility 1 where the G-buffer linear depth is the 0 sky sentinel
+  (`dll-diag`: `rt-denoise: gb-resolve first dispatch ... skyGuard=linearDepth0->v=1`). The visible grain
+  is in **cloud pixels** (clouds have depth, so RR denoises them: HF metric 0.0094 -> 0.019), and
+  **NRC darkens the sky** by 2.9% at 09:00 and 7-8% at 12:00 - an open defect (next probe:
+  `nrc_debug_view=3` on the deep-sky patch). Evidence: section 4 of `docs/ALL-REDSTONE-ON-2026-12-09.md`.

@@ -66,6 +66,8 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
    Radiance Caching (`rt_nrc=1`). Cost and caveats are measured in
    `docs/ALL-REDSTONE-ON-2026-12-09.md`: all-on is ~74 fps mean vs ~119.5 all-off; Ray Regeneration
    alone and Frame Generation alone are free, the RR+FG pair costs ~31% (open item), NRC adds ~10%.
+   NRC also darkens the no-material sky by 2.9% (09:00) to 7-8% (12:00) - an open defect; the visible
+   sky speckle is in cloud pixels, not the no-material sky (deep-sky passthrough measured, 1e-5).
 2. ~~Item icons in the hotbar render tiny.~~ Fixed: viewport = full attachment, 48x48 px item icons.
 3. ~~Frame Generation freezes on the first generated frame's present.~~ **Fixed 2026-12-09** (our
    `logLiveSwapchainIndex` diagnostic called the FI swapchain's `GetBuffer()` from inside FFX's present

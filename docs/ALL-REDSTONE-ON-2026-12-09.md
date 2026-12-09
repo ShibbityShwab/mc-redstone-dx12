@@ -85,29 +85,38 @@ item: candidate causes are FFX denoiser-context vs FI-swapchain queue serializat
 (the present callback runs on FFX's present queue and waits for the render queue's RR dispatch), or GPU
 cost not visible at the rendered-fps counter. It is documented, not fixed.
 
-## 4. Image effect
+## 4. Image effect (corrected measurements, 2026-12-09 late follow-up)
 
-**Ray Regeneration sky artifact (visible).** RR is a full-screen denoiser; the sky has no material, so it
-comes out grained/streaky. Measured on the t-09000 capture sky patch (bottom 15% of the vertically-flipped
-capture, x 5-40%):
+**Ray Regeneration does NOT touch the no-material sky (corrected; the earlier "RR sky grain" claim was a
+cross-run cloud confound).** In a single session with clouds identical between rows (`bench/scenarios/sky-guard.json`),
+the cloud-free deep-sky corner (image rows 96.5-99.5%, cols 1-9% of the vertically-flipped capture) measures:
 
-| configuration | sky mean | sky std | p99-p1 |
+| row | deep-sky mean | std | mean abs diff vs RR-off |
 |---|---|---|---|
-| all off | 0.8280 | 0.0375 | 0.0954 |
-| RR only | 0.8048 | 0.0670 | 0.4667 |
-| RR+FG | 0.8044 | 0.0660 | 0.4667 |
-| all on (RR+FG+NRC) | 0.7807 | 0.0823 | (same range) |
+| RR off | 0.76300 | 0.00092 | 0 |
+| RR on (sky guard) | 0.76299 | 0.00091 | 1.1e-5 |
+| RR on + composite identity (`rt_shadow_strength=0`) | 0.76296 | 0.00089 | 3.8e-5 |
 
-So the sky grain belongs to **Ray Regeneration** (not NRC/FG); NRC additionally lowers the sky mean by
-~3%. In-world presented screenshot: `docs/evidence/all-on-inworld.png`. Fix candidate (not done): mask sky
-pixels (depth sentinel / no-material) out of the RR composite. Recorded as an open visual item of the
-all-on decision.
+A guard was added anyway to make that a contract: the resolve kernel reads the G-buffer linear depth
+(`t5`) and writes visibility 1 where the depth is the 0 sky sentinel, instead of dividing by an
+estimated-albedo way of constructing `expected`. Mechanism line in `dll-diag.log`:
+`rt-denoise: gb-resolve first dispatch slot=N gain=1.000 (v = ...; skyGuard=linearDepth0->v=1)`.
+The visible speckle that motivated this item is in **cloud pixels** (clouds DO have depth, so RR denoises
+them as geometry; HF metric on cloud regions: 0.0094 all-off -> 0.019 RR-on). The no-material sky between
+clouds is clean, exactly as the guard now guarantees.
 
-**NRC composite lift.** NRC's composite brightens low-sun frames (it "lifts blacks" additively rather than
-adding physically correct light, a known property from the NRC work): capture means vs the all-off
-baseline: t-09000 +4.3%, t-12000 +14.0%, t-09000-after-ab +5.0%, denoise-on +7.9%, the remaining rows
-within +-1.1%. Ray Regeneration otherwise stays within 2.5% of the shipped look (image 0.4525 vs 0.4642 in
-the S3 A/B).
+**NRC darkens the sky (real, open).** In the same session, deep-sky mean is 0.8059 with NRC off and
+0.7822 with NRC on at 09:00 (**-2.9%**); across the t-12000 rows it is 0.684 with NRC off and 0.626-0.640
+with NRC on (**-7 to -8%**). The NRC composite shader is supposed to be neutral on sky (`NrcGiModulate`
+writes `GiTex=(0,0,0,1)` when `SurfaceAtPixel` reports sky), so this is a defect: the likely cause is the
+depth input / sky detection of `NrcGiModulate`, not the composite math. Next probe: `nrc_debug_view=3`
+(masking weight) measured on the deep-sky patch; if the mask is non-zero on sky, the depth fed to
+`dx12NrcFrame` is not the reversed-Z buffer the shader assumes.
+
+**NRC composite also lifts low-sun frames** (it "lifts blacks" additively): capture means vs the all-off
+baseline: t-09000 +4.3%, t-12000 +14.0%, t-09000-after-ab +5.0%, denoise-on +7.9%, remaining rows within
++-1.1%. Ray Regeneration itself stays within 2.5% of the shipped look (image 0.4525 vs 0.4642 in the S3
+A/B).
 ## 5. Harness / repo changes
 
 * `scripts/bench-v2.ps1`: shipped profile is all-on; AFK throttle forced to `minimized` during runs and
@@ -115,6 +124,7 @@ the S3 A/B).
 * `bench/scenarios/sun-times.json`, `sun-sweep.json`, `smoke.json`, `water-pose.json`: top-level
   `rt_denoise=0` pins removed so scenarios inherit the shipped profile; the sun sweep gained an explicit
   `denoise-off` control row.
+* `bench/scenarios/sky-guard.json` (new): in-session RR-off vs RR-on deep-sky passthrough regression probe.
 * `scripts/check.ps1`: full gate now also asserts liveness lines for Ray Regeneration
   (`signal=direct-diffuse`), Frame Generation (`uplift=2.00x`, `presentCallback … fails=0`) and Radiance
   Caching (`[dx12-nrc-gi] metric`).
@@ -132,10 +142,13 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
 
 ## 7. Open
 
+* **NRC sky darkening** (-2.9% at 09:00, -7 to -8% at 12:00): next probe is `nrc_debug_view=3` on the
+  deep-sky patch to see whether `NrcGiModulate` classifies sky as surface (expected: a depth-input bug).
 * **RR+FG interaction cost** (~31 %): individually free, jointly expensive. Needs a queue/timing trace
   (render vs present queue serialization around the FG callback) before a fix is attempted.
 * **NRC composite brightness lift** (+14 % at low sun): expected implementation gap (no real material
-  albedo), documented; a future real G-buffer/albedo path would change it.
+  albedo), documented; a future real G-buffer/albedo path would change it. The sky darkening above is a
+  separate, fixable defect.
 * FG's known limits from `docs/FRAMEGEN-26.4-COLDSTART-FIX.md` still apply (added latency, UI at render
   rate, shadow shimmer under motion).
 * Ray Regeneration remains 2.5 % darker than no-denoise on the same pose (direct-diffuse contract); it is
