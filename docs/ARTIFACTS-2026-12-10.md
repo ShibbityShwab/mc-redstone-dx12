@@ -349,3 +349,23 @@ Conclusion: reset count is insensitive to the threshold band (32-128 px) for har
 driven by motion magnitude, and only disabling resets entirely changes it (at the cost of ghosting). RC
 pop-in therefore requires a **history-reprojection fix** (rotation-aware rewarp/rejection using the
 camera-only MVs), not threshold tuning. This closes the RR tunable-knob work item.
+
+## FG windowed rectangle - code lead (2026-12-10)
+
+`native/src/amd_fg.cpp` already documents this exact failure class (comment block ~lines 719-740):
+the FFX present callback MUST copy `currentBackBuffer -> outputSwapChainBuffer` and render the UI
+into it because "the swapchain will not copy for us"; the earlier callback path "world vanished leaving
+only HUD" was exactly a missing copy step, i.e. **stale/empty content left in the output swapchain
+buffer**. A rectangular region of stale or offset world content - the owner's windowed Native AA
+rectangle - is the same class of defect: part of `outputSwapChainBuffer` not written for that frame
+(or written from the wrong source/region), while fullscreen happens to be clean.
+
+Next concrete steps for a fresh session:
+1. Read the `presentCallback` implementation (same file, after the HudRoute enum ~line 740) and list
+   the exact copy rect / source state for both the rendered and generated frames; check it against
+   `generationRect` and against `renderW/H` vs `displayW/H` at 1:1 Native AA in a 1280x720 window.
+2. Reproduce with the documented acceptance test: capture presented frames during camera motion in a
+   1280x720 window (`FG on`, Native AA), diff against `FG off` at identical poses; a rectangle with
+   stale content should appear at the same place as the owner's screenshot.
+3. Candidate knobs while reading: `DX12_FG_UI_NO_DOUBLE_BUFFER`, `DX12_FG_TRY_WRAP`,
+   `fg_interp_gate_px`, and the `hudRoute` choice (`callback` vs `ui` vs `blit`).
