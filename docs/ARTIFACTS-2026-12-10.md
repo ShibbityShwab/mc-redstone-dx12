@@ -252,3 +252,22 @@ Same rotation-heavy scenario (yaw 45->75->105->135->45) with RR on, FG/NRC off, 
 was active. Conclusion: the shipped graduated-rejection default is already the better behaviour and
 this knob is NOT the pop-in fix; remaining candidates are a larger `DX12_RT_DENOISE_ANGULAR_RADIUS`
 (reject more history under rotation) and the `MOTION_RESET`/`_COOLDOWN`/`_SOFT` variants.
+
+## RR motion-policy knob correction (2026-12-10)
+
+Two corrections to the queued RR sweep, from reading the native source:
+
+* `DX12_RT_DENOISE_ANGULAR_RADIUS` / `gCfg.angularRadius` (default 0.00465 rad) is the **sun angular
+  radius that sets penumbra width** (it matches `rt_sun_angle=0.267`), NOT a camera-motion history
+  knob. Sweeping it would change shadow softness, not pop-in.
+* The real motion-history knob is the **config key `rt_denoise_motion_reset`**, whose native side is
+  `rtDenoiseSetMotionResetPixels(float px)` in `native/src/fsr_ray_regeneration.cpp` (line ~3129);
+  the canonical policy lives in `ngx_dlss_render` and is shared by every temporal stage. The current
+  `rt-motion` diagnostic prints `threshold=64.0px`, i.e. that key is what the graduated rejection and
+  reset decisions compare against.
+* Next sweep (one launch per value, same yaw-step scenario, counting `rt-motion` resets): set
+  `rt_denoise_motion_reset` to a lower value (e.g. 32 / 16 px - reject stale history sooner, expected
+  fewer visible pops at the cost of more resets) and a higher value (e.g. 128 px - fewer resets but
+  more stale-history ghosting), against the committed default baseline of **5 resets / 30 deg step**.
+  Candidate env aliases `DX12_RT_DENOISE_MOTION_RESET/_COOLDOWN/_SOFT` are applied once via
+  `applyMotionTuneEnvOnce()`; the config key is the canonical path.
