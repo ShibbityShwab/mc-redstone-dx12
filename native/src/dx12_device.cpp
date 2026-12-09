@@ -3613,6 +3613,49 @@ unsigned long long getTimestampFrequency() {
     return gCtx.timestampFrequency;
 }
 
+// ---- reusable GPU timer (see dx12_device.h) --------------------------------
+bool gpuTimerBegin(CommandContext* ctx, GpuTimer& t, int slot0) {
+    if (!ctx || !ctx->listOpen) return false;
+    if (t.t0Written) return false;
+    if (!t.pool) {
+        std::string e;
+        t.pool = createQueryPool(8, e);
+        if (!t.pool) return false;
+    }
+    if ((t.tick++ % 120u) != 0u) return false;
+    std::string e;
+    if (!writeTimestampToPool(ctx, t.pool, slot0, e)) return false;
+    t.t0Written = true;
+    return true;
+}
+
+void gpuTimerEnd(CommandContext* ctx, GpuTimer& t, int slot1) {
+    if (!t.t0Written || !ctx || !ctx->listOpen) return;
+    std::string e;
+    if (writeTimestampToPool(ctx, t.pool, slot1, e)) {
+        t.t0Written = false;
+        t.pending = true;
+    }
+}
+
+void gpuTimerPoll(GpuTimer& t) {
+    if (!t.pending || !t.pool) return;
+    long long v[2] = {0, 0};
+    std::string e;
+    if (readQueryValues(t.pool, 0, 2, v, e)) {
+        const unsigned long long f = getTimestampFrequency();
+        if (f > 0 && v[1] >= v[0]) {
+            const double ms = (double)(v[1] - v[0]) * 1000.0 / (double)f;
+            if (ms >= 0.0 && ms < 1000.0) {
+                t.lastMs = ms;
+                t.sumMs += ms;
+                ++t.n;
+            }
+        }
+    }
+    t.pending = false;
+}
+
 // ---------------------------------------------------------------------------
 // P4: 图形管线（D3DCompile + root signature + 双 PSO）
 // ---------------------------------------------------------------------------

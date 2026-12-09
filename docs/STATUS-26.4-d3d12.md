@@ -469,4 +469,12 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
   `nrc_debug_view=8` probe and the band-resolved `nrcGi` readback. Same-session A/B now gives deep-sky
   **0.7630 / 0.7630 / 0.7630** for NRC on/off/on. A tighter 1.7e-4 threshold regressed to 0.689 and is
   documented; the working 3e-4 also treats real surfaces beyond ~167 blocks as no-surface (beyond the
-  shipped render-distance fog/horizon). NRC's geometry black-lift is unchanged (full image 0.479 vs 0.458).
+  shipped render-distance fog/horizon). NRC's geometry black-lift is unchanged (full image 0.479 vs 0.458).* **RR+FG attribution (round 3):** all software-serialization candidates are ruled out by measurement - CPU
+  staging (`prepare=0.03-0.04ms/call`, `presentCb=0.01-0.02ms/call`), FG `PrepareV2` GPU **0.05 ms**, the
+  present/blit draw chain **~0.00 ms**, and the RR chain GPU **0.99 ms** (857x482, opt-in timestamp pair).
+  In-session RR cost with FG on is ~1.9 ms (80.3 vs 92.7 fps). The old "~31%" figure is partly a 120 fps
+  cap artifact (FG-only sits at the cap, hiding FG's own cost). The clean 2x2 (FG off/on x RR off/on) above
+  the cap at render_scale=100 was started and **cancelled** this round - it is the remaining measurement.
+  Also found: only the FIRST per-session `render_scale` scenario override is honoured (one launch per
+  scale for sweeps). Instrumentation committed: reusable GPU timer in `dx12_device`, FG prepare and
+  present/blit GPU timers.

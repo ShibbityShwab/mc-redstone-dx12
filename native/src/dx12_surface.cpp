@@ -877,6 +877,7 @@ UINT gFsrHintRenderW = 0;
 UINT gFsrHintRenderH = 0;
 bool gFsrHintLogged = false;
 UINT64 gFsrBlitPathSuccesses = 0;
+GpuTimer gBlitGpu;   // GPU ms of the whole blit chain (FSR4 upscale + present blit, round 3)
 
 // ---------------------------------------------------------------------------
 // HUD-after-upscale：Java 每帧推送的原生分辨率 GUI 颜色纹理。
@@ -1162,9 +1163,12 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
     static UINT64 sDiagCount = 0;
     ++sDiagCount;
     if (sDiagCount <= 3 || (sDiagCount % 600) == 0) {
-        diagLogLine("[dx12-blit] enter #%llu srcTex=%p idx=%d listOpen=%d",
+        gpuTimerPoll(gBlitGpu);
+        diagLogLine("[dx12-blit] enter #%llu srcTex=%p idx=%d listOpen=%d | gpu blit last=%.2fms avg=%.2fms n=%lld",
             (unsigned long long)sDiagCount, (void*)srcTex,
-            s ? s->currentImageIndex : -99, ctx ? (int)ctx->listOpen : -1);
+            s ? s->currentImageIndex : -99, ctx ? (int)ctx->listOpen : -1,
+            gBlitGpu.lastMs,
+            gBlitGpu.n > 0 ? gBlitGpu.sumMs / (double)gBlitGpu.n : 0.0, gBlitGpu.n);
     }
     return blitSurfaceReal(ctx, s, srcTex, err);
 }
@@ -1183,6 +1187,12 @@ static bool blitSurfaceReal(CommandContext* ctx, Dx12Surface* s, Dx12Object* src
         err = "command list not open (call dx12BeginCommandList first)";
         return false;
     }
+    struct BlitGpuScope {
+        CommandContext* c;
+        bool armed;
+        explicit BlitGpuScope(CommandContext* cc) : c(cc), armed(gpuTimerBegin(cc, gBlitGpu, 2)) {}
+        ~BlitGpuScope() { if (armed) gpuTimerEnd(c, gBlitGpu, 3); }
+    } blitGpuScope(ctx);
     // srcTex 为 null 时仅做纯红色 clear（无 copy），用于渲染循环自检。
     if (!srcTex || !srcTex->resource) {
         srcTex = nullptr;  // 标记为无源纹理，走纯 clear 路径

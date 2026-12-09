@@ -554,6 +554,22 @@ bool beginRenderPass(CommandContext* ctx, Dx12Object* const* colorViews,
 bool endRenderPass(CommandContext* ctx, std::string& err);
 
 // ---------------------------------------------------------------------------
+// Small reusable GPU timer for per-pass attribution (RR+FG interaction, round 3).
+// Samples one frame every 120; the readback is done by gpuTimerPoll() from a
+// periodic log site (blocking device wait there, not in the hot path).
+struct QueryPool;  // defined below with the timestamp query API
+struct GpuTimer {
+    QueryPool* pool = nullptr;
+    bool t0Written = false;
+    bool pending = false;
+    double sumMs = 0.0;
+    double lastMs = 0.0;
+    long long n = 0;
+    unsigned tick = 0;
+};
+bool gpuTimerBegin(CommandContext* ctx, GpuTimer& t, int slot0);
+void gpuTimerEnd(CommandContext* ctx, GpuTimer& t, int slot1);
+void gpuTimerPoll(GpuTimer& t);
 // Timestamp query pool（P3）
 // ---------------------------------------------------------------------------
 struct QueryPool {

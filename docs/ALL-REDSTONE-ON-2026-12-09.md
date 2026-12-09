@@ -152,14 +152,21 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
   real surfaces beyond ~167 blocks as no-surface, i.e. beyond the fog/horizon of the shipped render
   distance). The `nrc_gain=0` neutral-GiTex evidence remains the proof that the darkening came through the
   D2b composite terms.
-* **RR+FG interaction cost** (~31 %): **CPU staging is ruled out** (measured with new per-stage
-  timers: `[dx12-fg] cpu: prepare=0.03-0.04ms/call, presentCb=0.01-0.02ms/call`, interval tracks the frame
-  rate). The **RR chain GPU cost is ~1.0 ms** at 857x482 (0.77 ms at 640x360) measured with an in-frame
-  D3D12 timestamp pair. The cost scales with render pixels (67%->50% render scale: 80.6->112.7 fps) and is
-  unchanged by `hud_native=0` (80.3) or `rt_samples=1` (83.2), so it is GPU-side render-resolution work,
-  not the FG present path or the RT sample count. Open: fresh-launch A/B (toggling RR mid-session leaves
-  FG-only at 94.3 fps vs 119.5 when FG starts without an RR context, so a lingering reset/state effect is
-  suspected); next instrument the FG interpolation dispatch GPU time and the whole-frame GPU time.
+* **RR+FG interaction cost - still open, but every plausible software serialization is now ruled out by
+  measurement.** (a) CPU staging: `[dx12-fg] cpu: prepare=0.03-0.04ms/call, presentCb=0.01-0.02ms/call`,
+  interval tracks fps. (b) RR chain GPU (in-frame timestamp pair, opt-in `DX12_RR_GPU_TIMING=1`):
+  **0.99 ms** at 857x482, 0.77 ms at 640x360. (c) FG `PrepareV2` GPU (`[dx12-fg] gpu: prepare`): **0.05 ms**
+  and flat. (d) The whole present/blit chain GPU (`[dx12-blit] ... gpu blit`): **~0.00 ms** (the FSR4
+  upscale itself runs in a separate call, so this brackets only the blit draw). Cost still scales with
+  render pixels (67%->50%: 80.6->112.7 fps) and is unchanged by `hud_native=0` (80.3) or `rt_samples=1`
+  (83.2). **Key finding: the old "~31 % interaction" number is partly a *_120 fps cap artifact_*:** the
+  FG-only benchmark sits exactly at the cap (119.5), so FG's own GPU cost is invisible there, while an
+  in-session RR-on->off row reads 92.7 fps and RR+FG reads 80.3 (RR adds ~1.9 ms in-session). The clean
+  decomposition needs a 2x2 matrix (FG off/on x RR off/on) at a render scale high enough to exceed the
+  cap (render_scale=100). That experiment was started and then **cancelled** this round; it remains the
+  next step. Harness quirk found meanwhile: only the FIRST per-session `render_scale` scenario override
+  is honoured (later rows still report the earlier effective scale), so a scale sweep needs one launch
+  per scale.
 * **NRC composite brightness lift** (+14 % at low sun): expected implementation gap (no real material
   albedo), documented; a future real G-buffer/albedo path would change it. The sky darkening above is a
   separate, fixable defect.
@@ -190,6 +197,12 @@ Measured values that constrain the open items:
 | render-scale scaling (FG+S4, RR on) | 67% -> **80.6 fps**, 50% -> **112.7 fps** (+40%) -> GPU-bound on render-resolution work |
 | `hud_native=0` | **80.3 fps** (no change) -> FG present-callback HUD route is not the cost |
 | `rt_samples=1` | **83.2 fps** (no change) -> RT sample count is not the cost |
+| FG PrepareV2 GPU | **0.05 ms**, flat -> not the cost |
+| present/blit chain GPU | **~0.00 ms** (bracket covers the blit draw; FSR4 upscale is a separate call) -> not the cost |
+| in-session RR cost with FG on | 80.3 fps (RR on) vs 92.7 fps (RR off) -> RR adds ~1.9 ms, consistent with the ~1 ms RR chain GPU |
+| FG-only cap artifact | FG-only benchmark sits at the 120 fps cap (119.5), hiding FG's own GPU cost; 2x2 above-cap experiment cancelled this round |
+| harness quirk | only the FIRST per-session ender_scale scenario override is honoured; later rows report the earlier effective scale |
+
 | RR on vs off (same session, FG on) | **82.8 vs 94.3 fps** (1.5 ms difference, consistent with the ~1 ms RR GPU chain) |
 | FG-only fresh launch vs after an RR toggle | 119.5 fps fresh vs 94.3 fps after an RR-on row -> suspected lingering reset/state effect, open |
 | NRC sky A/B (`nrc_gain=0`) | deep sky 0.76298 (NRC on, neutral GiTex) vs 0.76299 (NRC off) -> **GiTex composite term is the darkener**, not NRC's presence |

@@ -557,6 +557,7 @@ UINT64 gPrepareFail = 0;
 // each stage alone is free; these counters say whether the render thread is being
 // serialised by the FG present path instead of guessing.
 UINT64 gPrepCpuUs = 0, gPrepTimed = 0;
+GpuTimer gFgPrepGpu;   // GPU ms of the FFX PrepareV2 dispatch (round 3 instrumentation)
 UINT64 gCbCpuUs = 0, gCbTimed = 0;
 double gCbIntervalMsSum = 0.0;
 UINT64 gCbIntervalN = 0;
@@ -2175,6 +2176,7 @@ bool amdFgPrepare(CommandContext* ctx, Dx12Surface* s, std::string& err) {
     std::memcpy(prep.cameraRight, camRight, sizeof(camRight));
     std::memcpy(prep.cameraForward, camFwd, sizeof(camFwd));
 
+    gpuTimerBegin(ctx, gFgPrepGpu, 0);
     const uint32_t prepRc = gApi.dispatch(&gFgContext, &prep.header);
 
     // ffxDispatch(PrepareV2) leaves the provider's descriptor heap / root
@@ -2184,6 +2186,7 @@ bool amdFgPrepare(CommandContext* ctx, Dx12Surface* s, std::string& err) {
     // recorded afterwards (transitions are safe, but a draw or a bundle) would
     // run against a foreign root signature. Centralised in dx12_device.cpp.
     rebindOwnDrawState(ctx);
+    gpuTimerEnd(ctx, gFgPrepGpu, 1);
 
     transitionTo(ctx, depthRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         D3D12_RESOURCE_STATE_COMMON);
@@ -2334,7 +2337,11 @@ void amdFgLogStatsIfDue() {
             prepMs, (unsigned long long)dPrepN,
             winMs > 0.0 ? 100.0 * prepMs * (double)dPrepN / winMs : 0.0,
             cbMs, (unsigned long long)dCbN,
-            winMs > 0.0 ? 100.0 * cbMs * (double)dCbN / winMs : 0.0, cbIntMs);
+            winMs > 0.0 ? 100.0 * (double)cbMs * (double)dCbN / winMs : 0.0, cbIntMs);
+        gpuTimerPoll(gFgPrepGpu);
+        dbgLog("gpu: prepare last=%.2fms avg=%.2fms n=%lld (FFX PrepareV2 on the game queue)",
+            gFgPrepGpu.lastMs,
+            gFgPrepGpu.n > 0 ? gFgPrepGpu.sumMs / (double)gFgPrepGpu.n : 0.0, gFgPrepGpu.n);
     }
 }
 
