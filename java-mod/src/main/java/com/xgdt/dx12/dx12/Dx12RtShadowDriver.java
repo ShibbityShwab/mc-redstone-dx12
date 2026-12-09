@@ -542,6 +542,19 @@ public final class Dx12RtShadowDriver {
         boolean gbufRan = false;
         if (guidesNeeded()) {
             gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight);
+        } else if (this.gbufferConfigured) {
+            // The consumer went away (e.g. a scenario/row with rt_denoise=0 after
+            // one with rt_denoise=1). Tell native to stop: without this the pass
+            // stays "enabled" and the hand denoiser keeps reading the last
+            // direct-diffuse frame's guides, i.e. the shipped profile would not be
+            // byte-identical to the pre-G-buffer path.
+            this.gbufferConfigured = false;
+            this.gbufferStatsPrinted = false;
+            try {
+                Dx12Native.dx12RtGbufferConfigure(false);
+            } catch (Throwable t) {
+                noteFailure("shared G-buffer disable failed: " + t);
+            }
         }
 
         // 4b) 可选：先跑手写降噪器（rt_hand_denoise=1），再跑 AMD FSR Ray

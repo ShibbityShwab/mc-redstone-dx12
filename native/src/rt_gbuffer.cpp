@@ -651,8 +651,12 @@ bool gbufIsEnabled() {
 bool gbufIsReady() {
     std::lock_guard<std::mutex> lk(gMtx);
     // Resources existing is not enough: the guides are only meaningful once at
-    // least one frame has actually been built into them.
-    return gSlots[0].normals.tex != nullptr && gFrames > 0;
+    // least one frame has actually been built into them, AND only while a
+    // consumer still needs them. Without the enabled check a disabled pass left
+    // `ready` true forever, so the hand denoiser kept reading the last
+    // direct-diffuse frame's guides after rt_denoise went back to 0 - i.e. a
+    // stale-guide leak into the shipped profile.
+    return gCfg.enabled && gSlots[0].normals.tex != nullptr && gFrames > 0;
 }
 
 void gbufSetWaterMask(long long handle) {
