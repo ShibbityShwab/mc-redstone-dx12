@@ -223,9 +223,18 @@ bool ensureDxc() {
     resolved = true;
     const std::wstring md = moduleDir();
     if (!md.empty() && tryLoadDxc(md + L"\\dxcompiler.dll")) return ok = true;
-    if (tryLoadDxc(L"C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness"
-                   L"\\default-workspace\\tools\\dxc\\bin\\x64\\dxcompiler.dll")) {
-        return ok = true;
+    // 工作区自带的 DXC 发行包：$DX12_DXC_DIR，否则 <workspace>\tools\dxc\bin\x64\dxcompiler.dll
+    {
+        const char* envDir = std::getenv("DX12_DXC_DIR");
+        const std::string path = (envDir && envDir[0])
+            ? std::string(envDir)
+            : diagArtifactPath("tools\\dxc\\bin\\x64\\dxcompiler.dll");
+        wchar_t wpath[1024] = {};
+        const int wn = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath,
+            static_cast<int>(sizeof(wpath) / sizeof(wpath[0])));
+        if (wn > 0 && tryLoadDxc(std::wstring(wpath))) {
+            return ok = true;
+        }
     }
     wchar_t pf86[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, MAX_PATH)) {

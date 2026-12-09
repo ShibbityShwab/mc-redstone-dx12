@@ -53,6 +53,9 @@ $benchDir = $BenchDir
 $instRoot = Resolve-Dx12PrismInstances $PrismInstances
 $primaryId = Resolve-Dx12Instance $InstanceId
 New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+# Native diagnostics (dll-diag.log, PGM dumps) land in the workspace root; default it to
+# the repo (native/src/dx12_diag_log.h). Inherited by every client this script launches.
+if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
 
 function Log([string]$s) { Write-Host $s }
 function Die([string]$s) { Write-Host ("REFUSED: " + $s); exit 2 }

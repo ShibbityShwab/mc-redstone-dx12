@@ -115,8 +115,7 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadian
 // denoiser chain end to end and to emit the raw-vs-denoised evidence images.
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseSmokeTest(
     JNIEnv* env, jclass) {
-    const std::string prefix =
-        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-denoise-smoke";
+    const std::string prefix = dx12mc::diagArtifactPath("rt-denoise-smoke");
     std::string err;
     if (!dx12mc::ensureDevice(err)) {
         return env->NewStringUTF(("ensureDevice failed: " + err).c_str());

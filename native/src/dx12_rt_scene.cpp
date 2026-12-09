@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <functional>
@@ -44,9 +45,7 @@ namespace {
 // 原版地形 BLOCK 顶点：stride 40，position 为 RGB32_FLOAT @ offset 0。
 constexpr int kRtVertexStride = 40;
 // Raw dump of the first captured section (offline decoder replay, see
-// decodePackedTerrain).  Workspace root, same convention as dll-diag.log.
-constexpr const char* kSectionDumpPath =
-    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-section-raw.bin";
+// decodePackedTerrain). Lives in the diag workspace root (see dx12_diag_log.h).
 // 每帧最多新建多少个 BLAS：初次进入世界时 section 数量很大，分帧构建避免
 // 长时间占用 scene 锁阻塞区块 worker 线程。
 constexpr int kBlasBuildsPerFrame = 24;
@@ -418,9 +417,19 @@ bool ensureDxc()
         return true;
     }
     // 本工作区自带的 DXC 发行包（与 dx12_diag_log.cpp 一样，诊断/开发机专用路径）。
-    if (tryLoadDxc(L"C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace"
-                   L"\\tools\\dxc\\bin\\x64\\dxcompiler.dll")) {
-        return true;
+    // 工作区自带的 DXC 发行包：$DX12_DXC_DIR，否则 <workspace>\tools\dxc\bin\x64\dxcompiler.dll
+    // （workspace 解析见 dx12_diag_log.h；以前这里写死作者机器的绝对路径）。
+    {
+        const char* envDir = std::getenv("DX12_DXC_DIR");
+        const std::string path = (envDir && envDir[0])
+            ? std::string(envDir)
+            : diagArtifactPath("tools\\dxc\\bin\\x64\\dxcompiler.dll");
+        wchar_t wpath[1024] = {};
+        const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath,
+            static_cast<int>(sizeof(wpath) / sizeof(wpath[0])));
+        if (n > 0 && tryLoadDxc(std::wstring(wpath))) {
+            return true;
+        }
     }
     return false;
 }
@@ -1022,11 +1031,12 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
             "lo=(%.3g,%.3g,%.3g) hi=(%.3g,%.3g,%.3g) nonFinite=%zu",
             packedLo[0], packedLo[1], packedLo[2], packedHi[0], packedHi[1], packedHi[2],
             oldVerts, oldLo[0], oldLo[1], oldLo[2], oldHi[0], oldHi[1], oldHi[2], oldNaN);
-        if (FILE* f = std::fopen(kSectionDumpPath, "wb")) {
+        const std::string sectionDumpPath = diagArtifactPath("rt-section-raw.bin");
+        if (FILE* f = std::fopen(sectionDumpPath.c_str(), "wb")) {
             std::fwrite(vertices, 1, (size_t)vertexBytes, f);
             std::fclose(f);
             diagLogLine("rt-shadow geometry #1: dumped %d raw bytes to %s "
-                "(offline decoder replay)", vertexBytes, kSectionDumpPath);
+                "(offline decoder replay)", vertexBytes, sectionDumpPath.c_str());
         }
     }
 
@@ -1739,13 +1749,7 @@ float halfToFloat(uint16_t h)
     return sign ? -v : v;
 }
 
-// 工作区固定绝对路径（与 dx12_diag_log.cpp 同样的约定）。
-constexpr const char* kMaskPgmPath =
-    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-shadow-mask.pgm";
-// Label-specific dumps live next to it (one file per stage per sample, so a
-// sampling series / A/B keeps every leg).
-constexpr const char* kMaskPgmDir =
-    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace";
+// RT-mask dumps live in the diag workspace root (see dx12_diag_log.h).
 
 }  // namespace
 
@@ -1939,7 +1943,8 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
     // (e.g. "rt-mask-denoised-f0120"), so a steady-state sampling series or a
     // live A/B never overwrites the evidence it just produced - which is how
     // the previous single-file dump lost one leg of every comparison.
-    FILE* f = std::fopen(kMaskPgmPath, "wb");
+    const std::string maskPgmPath = diagArtifactPath("rt-shadow-mask.pgm");
+    FILE* f = std::fopen(maskPgmPath.c_str(), "wb");
     if (f) {
         std::fprintf(f, "P5\n%u %u\n255\n", w, h);
         std::fwrite(pgm.data(), 1, pgm.size(), f);
@@ -1955,7 +1960,8 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
                 ? ch : '-';
         }
         if (safe.empty()) safe = "mask";
-        const std::string path = std::string(kMaskPgmDir) + "\\rt-shadow-mask-" + safe + ".pgm";
+        const std::string leaf = "rt-shadow-mask-" + safe + ".pgm";
+        const std::string path = diagArtifactPath(leaf.c_str());
         FILE* lf = std::fopen(path.c_str(), "wb");
         if (lf) {
             std::fprintf(lf, "P5\n%u %u\n255\n", w, h);

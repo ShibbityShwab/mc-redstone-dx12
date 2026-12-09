@@ -28,8 +28,11 @@ The mod is the **adapter**. The renderer is native. Game logic stays vanilla Jav
 3. **Edit Java with a real editor tool, never a PowerShell round-trip.** `[System.IO.File]::WriteAllText`
    with a BOM has broken the Gradle build more than once.
 4. **Native `fprintf(stderr)` / `dbgLog` never reach Minecraft's log.** They go to the file sink
-   `<workspace>\dll-diag.log` via `native/src/dx12_diag_log.h`. Java `System.err` *does* reach
-   `latest.log`. Choose the right channel or your evidence is invisible.
+   `<workspace>\dll-diag.log` via `native/src/dx12_diag_log.h`. `<workspace>` is `$DX12_WORKSPACE` if
+   set (the deploy and bench scripts set it to the repo root), else the directory containing
+   `dx12_mc.dll`, else the process working directory. Java `System.err` *does* reach `latest.log`.
+   Choose the right channel or your evidence is invisible. The validation sink
+   (`DX12_DEBUG_LAYER=1`) writes `dll-diag-validation.log` to the same workspace.
 5. **Never modify the user's save.** Copy it (`FrozenAB2` is the harness copy). Verify the original's
    `level.dat` hash is unchanged when you finish.
 6. **Verify with the harness, not with adjectives.** `scripts/bench-v2.ps1` opens the world itself,
@@ -172,25 +175,25 @@ Read these before touching the corresponding area — they are all real, and sev
 Each item lists the file group it will touch so parallel agents stay disjoint. Status as of 2026-12-09 evening.
 
 1. **TLAS built from garbage vertices** — `native/src/dx12_rt_scene.cpp` (owner: rt-visibility).
-   **THE big one.** 26.4 packed the terrain vertex format; the BLAS gets `reinterpret(pos, colour,
-   brightness)` with Y ≈ ±1e8, so every shadow ray hits and terrain is 100% shadowed. Decoder written,
-   crashed twice on a NULL-deref codegen bug, being rewritten with plain locals. *Accept:* decoded bounds
-   sane per section, raw mask high-sun > 0.7 with real penumbra, before/after `rtMaskStats` + PGM +
-   screenshot. **Everything downstream of the RT mask is void until this lands** — including the
-   `rt_denoise` verdict.
+   ✅ **DONE and proven** (2026-12-09 evening, `docs/TRIAGE-2026-12-09-EVENING.md`): the 26.4 packed vertex
+   format is decoded; the repo build reproduces raw mask **0.696 mean at t-09000** (was 0.306 garbage /
+   0.211 pre-decode) with real penumbra (`penumbra=0.2%`, `edge(>0.25)=10.3%`), `tris=1,481,544`,
+   `tlasFail=0`, fps 119.2–119.9. Everything downstream of the RT mask can be re-opened (item 3).
 2. **Item icons tiny** — `Dx12CommandEncoderBackend.java`, `Dx12RenderPassBackend.java`. ✅ **DONE and
    proven**: 48×48 px = 100% of `16 × guiScale`, was a 2–3 px speck (6.5%). Before/after in
    `hud-icon-before-after.png`. Keep as a regression check.
 3. **Ray Regeneration darkening** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`. ✅ **ROOT-CAUSED, shipped
    off.** Reversed-Z sky depth 0 → far-plane linear depth 1024 → denoiser returns 0 → frame 30.5% darker.
    Sky sentinel + normal-facing fix + `rt_gbuffer` rebind are in the tree. `rt_denoise=0` ships.
-   *Re-open ONLY after item 1*, with one A/B leg: does resolved now land near raw/hand?
-4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). 5,658 layer disclosures per
-   session; fix alongside the decoder.
+   *Re-open ONLY after item 1* (now landed): one A/B leg — does resolved now land near raw/hand? The
+   triage's non-shipped `denoise-on` leg resolved 0.114 vs raw 0.693; not yet re-adjudicated.
+4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
+   from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
    footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). Built and compiled; deployment
    verification outstanding. *Accept:* suppressed-barrier counter > 0 in `dll-diag.log`, `tlasFail=0`,
-   atlas/font unchanged.
+   atlas/font unchanged. **Suppressed counter and tlasFail=0 are now confirmed** in the repo-build triage
+   (`[S3 guard] … suppressed_total=1`); atlas/font check still owed by the S1 sweep.
 6. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`: per-frame allocations, dropped
    `copyTextureToBuffer` callbacks, `Dx12RtScene.java`'s `vertexCount = remaining()/32` (byte count, not
    faces — native decode makes it inert but it is wrong). *Accept:* counters before/after.

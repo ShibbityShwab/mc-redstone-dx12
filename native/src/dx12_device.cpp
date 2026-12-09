@@ -334,8 +334,13 @@ std::string hrText(HRESULT hr) {
 // 开关：DX12_DEBUG_LAYER=1 启用调试层；DX12_DEBUG_GPU_VALIDATION=1 叠加
 // GPU-based validation。两者都只由环境变量控制，默认关闭（发布构建无验证开销）。
 // ---------------------------------------------------------------------------
-constexpr const char* kValidationLogPath =
-    "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\dll-diag-validation.log";
+// Validation sink lives in the same workspace as dll-diag.log (resolved from
+// $DX12_WORKSPACE / DLL directory, see dx12_diag_log.h). The path used to be a
+// hardcoded absolute path to the author's default-workspace.
+const char* validationLogPath() {
+    static const std::string sPath = diagArtifactPath("dll-diag-validation.log");
+    return sPath.c_str();
+}
 constexpr size_t kValMaxUnique = 512;   // 去重表上限：防止异常描述（含指针）无限增长
 constexpr size_t kValRecentMax = 16;    // 设备移除诊断保留的最近消息条数
 
@@ -440,7 +445,7 @@ bool validationBeginSession(bool gpuValidation) {
     gInfoQueueCallbackRegistered = false;  // 新设备需要重新注册 InfoQueue1 回调
     const char* info = std::getenv("DX12_DEBUG_LAYER_INFO");
     gValInfoEnabled = (info && info[0] == '1');
-    gValFile = std::fopen(kValidationLogPath, "a");
+    gValFile = std::fopen(validationLogPath(), "a");
     if (!gValFile) {
         gValidationActive = false;
         return false;
@@ -450,7 +455,7 @@ bool validationBeginSession(bool gpuValidation) {
     std::fflush(gValFile);
     valWriteLocked("[val-session] begin pid=%lu layer=1 gpu_validation=%d info=%d sink=%s",
         (unsigned long)GetCurrentProcessId(), gpuValidation ? 1 : 0, gValInfoEnabled ? 1 : 0,
-        kValidationLogPath);
+        validationLogPath());
     return true;
 }
 
@@ -939,7 +944,7 @@ bool ensureDevice(std::string& errorOut) {
             }
             diagLogLine("[dx12-val] D3D12 debug layer ENABLED (DX12_DEBUG_LAYER=1, "
                         "gpu_validation=%d) -> messages go to %s",
-                gpuValidationEnabled ? 1 : 0, kValidationLogPath);
+                gpuValidationEnabled ? 1 : 0, validationLogPath());
         } else {
             // d3d12SDKLayers.dll 不存在时 D3D12GetDebugInterface 失败。按要求只记
             // 一次并继续：验证不可用绝不能让设备创建失败。
@@ -996,11 +1001,11 @@ bool ensureDevice(std::string& errorOut) {
     if (debugEnabled) {
         if (!validationBeginSession(gpuValidationEnabled)) {
             diagLogLine("[dx12-val] validation sink open FAILED (%s); layer stays on "
-                        "but validation messages will NOT be recorded", kValidationLogPath);
+                        "but validation messages will NOT be recorded", validationLogPath());
         } else {
             diagLogLine("[dx12-val] session begin: adapter=%s FL=%d gpu_validation=%d sink=%s",
                 gCtx.adapterName.c_str(), (int)gCtx.featureLevel,
-                gpuValidationEnabled ? 1 : 0, kValidationLogPath);
+                gpuValidationEnabled ? 1 : 0, validationLogPath());
         }
     }
     // NGX（DLSS）接入层：记录设备并在已配置 App ID 时尝试初始化。
@@ -1188,7 +1193,7 @@ void destroyDevice() {
     // （客户端保持 in-world 时不会走到这里；周期清单每 30s 已落盘。）
     if (gValidationActive) {
         validationEndSession();
-        diagLogLine("[dx12-val] session end (inventory written to %s)", kValidationLogPath);
+        diagLogLine("[dx12-val] session end (inventory written to %s)", validationLogPath());
     }
     gCtx = DeviceContext{};
     dbgLog("destroyDevice: done");

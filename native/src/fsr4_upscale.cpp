@@ -1016,9 +1016,8 @@ enum class DepthMode { CopyToR32, Synthetic, Raw, Off };
 
 DepthMode readDepthMode() {
     static const DepthMode sMode = []() {
-        const char* path =
-            "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\dll-fsr4-cfg.txt";
-        FILE* f = std::fopen(path, "r");
+        const std::string path = dx12mc::diagArtifactPath("dll-fsr4-cfg.txt");
+        FILE* f = std::fopen(path.c_str(), "r");
         if (!f) return DepthMode::CopyToR32;
         char buf[128] = {};
         size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);

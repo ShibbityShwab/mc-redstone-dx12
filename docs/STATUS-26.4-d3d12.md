@@ -5,6 +5,11 @@ This revision **re-verified the three reported "26.4 regressions" against measur
 what was actually broken in the backend. Two of the three turned out to be measurement artifacts of
 the **title screen**; the evidence is recorded below so nobody has to re-derive it.
 
+> **2026-12-09 evening — repo self-sufficiency + baseline triage** (see
+> `docs/TRIAGE-2026-12-09-EVENING.md`): the repo now builds and runs from its own layout; the triage
+> matrix reproduces the post-TLAS-fix baseline (raw mask 0.696 at t-09000, fps 119.2–119.9, all mask
+> deltas ≤0.6%). Sections below describe the state before that pass where they differ.
+
 > **2026-12-09 17:0x — water + shadow fixes (this pass).** Two rendering-correctness bugs were found
 > and fixed after this status was written; see §6 and §7 at the end. Profile is now
 > `rt_samples=4, rt_sun_angle=0.267` (the physical solar radius; P0 reconciliation).

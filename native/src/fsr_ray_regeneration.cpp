@@ -2981,11 +2981,9 @@ bool rtDenoiseProbeStats(std::string& summary) {
             {
                 auto dumpPgm = [&](const char* name, const std::vector<float>& src,
                                    double scale) {
-                    char path[512];
-                    std::snprintf(path, sizeof(path),
-                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\"
-                        "rt-probe-%s.pgm", name);
-                    FILE* f = std::fopen(path, "wb");
+                    const std::string leaf = std::string("rt-probe-") + name + ".pgm";
+                    const std::string path = dx12mc::diagArtifactPath(leaf.c_str());
+                    FILE* f = std::fopen(path.c_str(), "wb");
                     if (!f) return;
                     std::fprintf(f, "P5\n%u %u\n255\n", w, h);
                     std::vector<unsigned char> row(w);
@@ -3670,9 +3668,8 @@ extern "C" __declspec(dllexport) int rtDenoiseSmokeTestStandalone() {
         std::fprintf(stderr, "[rt-denoise-standalone] ensureDevice failed: %s\n", err.c_str());
         return 1;
     }
-    const char* prefix =
-        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-denoise-smoke";
-    const std::string result = dx12mc::rtDenoiseSmokeTest(prefix);
+    const std::string prefix = dx12mc::diagArtifactPath("rt-denoise-smoke");
+    const std::string result = dx12mc::rtDenoiseSmokeTest(prefix.c_str());
     std::fprintf(stderr, "[rt-denoise-standalone] %s\n", result.c_str());
     return result.find("PASS") != std::string::npos ? 0 : 2;
 }

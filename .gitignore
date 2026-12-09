@@ -34,3 +34,5 @@ instance.cfg
 options.txt
 gl4dx12.properties
 saves/
+# Diagnostic dumps written to the diag workspace root
+rt-*.bin

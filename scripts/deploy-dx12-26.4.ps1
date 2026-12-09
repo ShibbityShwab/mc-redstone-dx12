@@ -214,6 +214,11 @@ if ($NoLaunch) {
 }
 
 $prismExe = Resolve-Dx12PrismExe $PrismExe
+# Native diagnostics (dll-diag.log, PGM/BIN dumps, the validation sink) resolve their
+# workspace from this env var; default it to the repo so evidence lands beside the code.
+# The variable is inherited by prismlauncher -> javaw -> dx12_mc.dll.
+if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
+Write-Dx12Step ("diag workspace: " + $env:DX12_WORKSPACE)
 Write-Dx12Step ("launching: " + $prismExe + " --launch " + $instance)
 Start-Process -FilePath $prismExe -ArgumentList '--launch', $instance | Out-Null
 

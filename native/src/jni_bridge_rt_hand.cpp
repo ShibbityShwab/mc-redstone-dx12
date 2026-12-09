@@ -86,8 +86,7 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseSt
 // Writes its numbers to dll-diag.log and returns the one-line summary.
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseMeasure(
     JNIEnv* env, jclass) {
-    const std::string prefix =
-        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-hand-measure";
+    const std::string prefix = dx12mc::diagArtifactPath("rt-hand-measure");
     const std::string r = dx12mc::rtHandDenoiseSmokeTest(prefix.c_str());
     return env->NewStringUTF(r.c_str());
 }

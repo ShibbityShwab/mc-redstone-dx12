@@ -1043,10 +1043,9 @@ int runNrcGiSelfTest(int frames, bool dumpImage, std::string& summaryOut) {
                     void* p = nullptr;
                     D3D12_RANGE all{ 0, (SIZE_T)bytes };
                     if (SUCCEEDED(rb->Map(0, &all, &p)) && p) {
-                        const char* outPath =
-                            "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness"
-                            "\\default-workspace\\nrc-gi-selftest-predicted.ppm";
-                        FILE* f = std::fopen(outPath, "wb");
+                        const std::string outPath =
+                            dx12mc::diagArtifactPath("nrc-gi-selftest-predicted.ppm");
+                        FILE* f = std::fopen(outPath.c_str(), "wb");
                         if (f) {
                             std::fprintf(f, "P6\n%d %d\n255\n", gw, gh);
                             const auto* half = (const uint16_t*)p;

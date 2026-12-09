@@ -976,9 +976,8 @@ extern "C" __declspec(dllexport) int rtHandDenoiseMeasureStandalone() {
         std::fprintf(stderr, "[rt-hand-standalone] ensureDevice failed: %s\n", err.c_str());
         return 1;
     }
-    const char* prefix =
-        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\rt-hand-measure";
-    const std::string r = dx12mc::rtHandDenoiseSmokeTest(prefix);
+    const std::string prefix = dx12mc::diagArtifactPath("rt-hand-measure");
+    const std::string r = dx12mc::rtHandDenoiseSmokeTest(prefix.c_str());
     std::fprintf(stderr, "[rt-hand-standalone] %s\n", r.c_str());
     return r.find("PASS") != std::string::npos ? 0
         : (r.find("WEAK") != std::string::npos ? 2 : 3);
