@@ -219,3 +219,22 @@ Client launched with `fullscreen=true`, Native AA (`render_scale=100`), `amd_fg=
 `rt_nrc=1`, **`nrc_gain=25`** for owner visual judgment (veil -67 % vs default, GI retained to be
 confirmed). If accepted: profile becomes NRC-on at gain=25; if too subtle, try 40; if veil still
 visible, try 10.
+
+## RR pop-in baseline measured (2026-12-10, rotation-heavy scenario, RR on, FG/NRC off, Native AA 1280x720)
+
+Scenario: same pose, yaw 45->75->105->135->45 deg (30 deg steps), 5 rows, `rt_denoise=1`. From the
+stage's own `rt-motion` diagnostics:
+
+* **Motion resets: 5 total, exactly one per yaw step** (counter deltas 0,0,...,1,0,...); relax rises
+  1.00 -> falls to 0.5 during the jumps.
+* Baseline `rt-motion` line: `maxPx=0.3 p99Px=0.3 reset=0 frame=1 1280x720 near=4.0px planes=3
+  samples=273 extreme=0 relax=1.00 threshold=64.0px resets=0 src=capture` (graduated rejection ENABLED,
+  backend disocclusion threshold 0.010000).
+* Inputs healthy: `rt-denoise ok ... in=1280x720 out=1280x720 signal=direct-diffuse depth=REAL
+  mv=REAL(camera-only) normal=REAL* albedo=REAL*sqrt roughness=REAL material=REAL`.
+
+This is the number the knob sweep must beat: one reset per hard 30 deg yaw step. Candidate settings to
+test (one launch per env setting): `DX12_RT_DENOISE_MOTION_TUNE=0` (hard reset only),
+`DX12_RT_DENOISE_ANGULAR_RADIUS` larger (reject more history under rotation), and
+`MOTION_RESET`/`_COOLDOWN`/`_SOFT` variants parsed in `native/src/fsr_ray_regeneration.cpp`
+(~line 1360-1520).
