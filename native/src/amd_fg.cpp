@@ -973,33 +973,6 @@ bool ensureHudShadow(std::string& err) {
     } \
 } while (0)
 
-void logLiveSwapchainIndex(ID3D12Resource* dst, UINT64 callNum, int genFlag) {
-    static uintptr_t sSeen[kHudShadowCount] = {};
-    static int sN = 0;
-    const uintptr_t v = reinterpret_cast<uintptr_t>(dst);
-    for (int i = 0; i < sN; ++i) if (sSeen[i] == v) return;
-    if (sN >= (int)kHudShadowCount) return;
-    FG_DIAG(callNum, genFlag, "swapchain-index probe BEGIN (dst=%p, first GetBuffer "
-        "call inside the FFX present callback)", (void*)dst);
-    int idx = -1;
-    if (gWrappedSc) {
-        for (UINT i = 0; i < kHudShadowCount; ++i) {
-            ID3D12Resource* bb = nullptr;
-            FG_DIAG(callNum, genFlag, "GetBuffer(%u) BEGIN", i);
-            const HRESULT gbHr = gWrappedSc->GetBuffer(i, IID_PPV_ARGS(&bb));
-            FG_DIAG(callNum, genFlag, "GetBuffer(%u) -> hr=0x%08x bb=%p", i,
-                (unsigned)gbHr, (void*)bb);
-            if (SUCCEEDED(gbHr) && bb) {
-                if (bb == dst) idx = (int)i;
-                bb->Release();
-            }
-        }
-    }
-    sSeen[sN++] = v;
-    dbgLog("presentCallback: output buffer %p == swapchain buffer index %d "
-           "(distinct output buffers seen so far: %d)", (void*)dst, idx, sN);
-}
-
 
 
 // FG 对每个上屏帧调用：拷贝本帧图像，再把 HUD 画到输出缓冲上。
@@ -1045,10 +1018,17 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
         }
         return FFX_API_RETURN_OK;
     }
-    FG_DIAG(call, (int)p->isGeneratedFrame, "checks done (cmd=%p dst=%p src=%p) -> "
-        "diagnostic swapchain-index probe next", (void*)cmd, (void*)dst, (void*)src);
-    if (call <= 4) logLiveSwapchainIndex(dst, call, (int)p->isGeneratedFrame);
-    FG_DIAG(call, (int)p->isGeneratedFrame, "swapchain-index probe returned -> barriers");
+    // 26.4 cold-start hang (S4, 2026-12-09): the old diagnostic below called
+    // gWrappedSc->GetBuffer() from inside FFX's own present callback. On a
+    // GENERATED frame that call never returns (the FI swapchain's GetBuffer spins
+    // on state the present path itself holds) -> the present thread burns 100% CPU
+    // and the process freezes with no TDR/crash. Proven with the standalone probe
+    // (strategy 5): the last log line is "GetBuffer(0) BEGIN". Removed: the buffer
+    // identity it reported is diagnostic only and the FI swapchain does not allow
+    // re-entering it from its callback. Never call back into the swapchain/FG
+    // context between callback entry and return.
+    FG_DIAG(call, (int)p->isGeneratedFrame, "FFX present callback body (no swapchain "
+        "re-entry) -> barriers/copy next");
 
     const D3D12_RESOURCE_STATES dstState = toD3D12State(p->outputSwapChainBuffer.state);
     const D3D12_RESOURCE_STATES srcState = toD3D12State(p->currentBackBuffer.state);
