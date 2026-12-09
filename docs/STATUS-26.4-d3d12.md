@@ -1,6 +1,6 @@
 # STATUS — Minecraft 26.4 on DirectX 12
 
-Last verified: 2026-12-09 16:30 local. Client `Minecraft* 26.4`, DX12 backend, FSR 4 + RT shadows.
+Last verified: 2026-12-09 21:30 local (evening program - see section 8). Client `Minecraft* 26.4`, DX12 backend, FSR 4 + RT shadows.
 This revision **re-verified the three reported "26.4 regressions" against measurements** and fixed
 what was actually broken in the backend. Two of the three turned out to be measurement artifacts of
 the **title screen**; the evidence is recorded below so nobody has to re-derive it.
@@ -309,3 +309,88 @@ Diagnostics added (all inert unless triggered):
   (diagnostics only; the RTPSO is rebuilt at a frame boundary and the previous one is retired for
   8 frames before release).
 
+---
+
+## 8. 2026-12-09 evening - swarm program: validation, Java audit, G-buffer, Frame Generation
+
+All numbers below are from the merged repo build (`main` @ `e272e2c`); native DLL
+`4b8b7b94d4e0971e`, mod jar content hash `ec59f951613b2b1a`, harness baseline
+`bench/baseline-matrix.jsonl` refreshed on that build (9 rows). The old `gbuffer` key is gone from the
+shipped profile - the G-buffer is automatic inside `rt_denoise=1` only, so the shipped configuration
+builds no G-buffer (the old `gbuffer=0` behaviour by construction). Everything else in the shipped
+profile is unchanged: render_scale=67 hud_native=1 rt_shadows=1 rt_samples=4 rt_sun_angle=0.267
+rt_denoise=0 rt_hand_denoise=1 amd_fg=0 rt_nrc=0 dx12_bench=0.
+
+### 8.1 Repo self-sufficiency
+Every script now derives its paths from this checkout (`scripts/common.ps1`: parameter > env >
+repo-relative default > legacy layout > error); `build-native-26.4.ps1`, `deploy-dx12-26.4.ps1`,
+`bench-v2.ps1` and the new `check.ps1` work from the repo layout alone. Native diagnostics resolve
+`$DX12_WORKSPACE` (scripts set it to the repo root) so `dll-diag.log`/`dll-diag-validation.log` land
+beside the code, not in a hardcoded author path. `scripts/check.ps1` = build + matrix vs committed
+baseline + no-regression log grep, non-zero on any failure: **PASS** on the merged build.
+
+### 8.2 Validation violations (S1, `docs/S1-VALIDATION-2026-12-09.md`)
+Debug-layer inventory at the same profile/duration: unique messages **7 -> 4**, ERROR **9 -> 3**,
+WARNING **8050 -> 3432**, CORRUPTION **0**.
+
+| ID | reference section 9 | this pass | reading |
+|---|---|---|---|
+| ERROR 690 (PSO root sig vs PS SRV) | 1+2=3 | **0** | fixed: DXBC reflection extends the root-signature SRV/UAV ranges AND `pushDescriptors` writes the matching NULL descriptors at the table tail, in lockstep |
+| ERROR 538 (RTV state 0xC0 at draw) | 3 | **0** | fixed: one global frame RTV/DSV heap + global counter reset by every `beginCommandList`; the game context interleaves with 20+ transient contexts, so a transient reset overwrote descriptors an open list had cached (blur/0,2,4 drew into a COMMON target). Per-context lazy RTV (16384) / DSV (4096) heaps + per-context counters |
+| WARNING 1328 (buffer UAV initial state) | 1,482 | **1** | both listed BLAS/TLAS scratch sites now COMMON; the residual is the pre-existing startup buffer created outside our `createBuffer` paths (identical first occurrence in the reference), documented not claimed fixed |
+| ERROR 646 / 1161 | 2 / 1 | 2 / 1 | unchanged: provider-internal ClearUAV, startup SBT residual (backlog items 4/5) |
+| WARNING 820 | 6,568 | 3,430 | unchanged advisory class (section 4.1 residual) |
+
+The merged-build regression check found one defect in the 538 fix, fixed in this revision: the reset site
+still zeroed the old globals instead of the new per-context counters, so a context leaked RTV/DSV slots
+until `frameDsvFor: dsv heap exhausted` (~9 s in-world). The lead's acceptance run caught it (`e272e2c`);
+after the fix the 9-row matrix runs clean.
+
+### 8.3 Java audit (S2)
+Verified already fixed (no re-fix): 2.1 pushDescriptors scratch arrays, 2.3 copyTextureToBuffer callbacks
+(26.4's `CommandEncoderBackend.copyTextureToBuffer` has no Runnable param at all), 2.2 setUniform hot path
+(cached `uniformNamesByBinding()`). Fixed with counters: RtScene packed-face contract
+(`vertexCount = remaining()/stride` time bomb -> explicit `packedBytes` + shared placeholder index;
+0 direct ByteBuffers/session, was ~1.5 k), dead staging-pool/UBO-ring machinery deleted (clean negative:
+`avgBlocksPerSubmit=1.01`, one 512 KiB block per submit), per-draw diag clock 1 per 256 calls
+(`clockReads=19593` of `diagCalls=5015808`), exit watchdog no longer walks all thread stacks every 5 s,
+2.7 caches now match their thread-safety comment, 2.8 present-path FSR fallback **0 calls** (was every
+frame; the real path is the blit-path FSR dispatch, unchanged). Still open (reported, not fixed): 2.9
+async-timeout latch, 2.10 dead parallel-bundle subsystem + 8 threads, 2.17 P38 lightmap handle.
+
+### 8.4 G-buffer / Ray Regeneration contract (S3, `docs/G-BUFFER-2026-12-09.md`)
+The all-zero radiance was a real descriptor bug: the P2 prepare/resolve wrote UAV views at descriptor-table
+offsets 0/1 while the UAV range starts at `kGbUavBase=5`, clobbering the t0/t1 SRVs and leaving u0/u1
+uninitialised. Two-line fix -> radiance ring **meanRaw 0.699/0.716, meanDen 0.667/0.679, coverage
+50.6%/52.2%**, "denoiser preserves radiance scale"; `denoise-on` resolved **0.6464** vs raw 0.695
+(was 0.083-0.114 under the legacy contract). Under the shipped profile `gbuffer=1` vs `0` moved nothing
+measurable (raw <=0.0078, image 0.0006), so the user switch was deleted and the path is automatic inside
+`rt_denoise=1`; a falling-edge stale-guide leak (rt_denoise 1->0 left guides enabled) was fixed in the same
+pass. **`rt_denoise=0` remains the shipped decision** - this is now an owner decision, not a technical
+impossibility.
+
+### 8.5 Frame Generation (S4, `docs/FRAMEGEN-26.4-COLDSTART-FIX.md`)
+Root cause: `logLiveSwapchainIndex()` - a pure diagnostic added after the 26.3 verification - called the
+FFX FrameInterpolationSwapchain's `GetBuffer()` **from inside FFX's present callback**; on a generated
+frame it never returns (present thread 100% CPU, GPU idle, no TDR). Not a 26.4 driver regression. The probe
+is removed and the rule is encoded in a comment (never re-enter the swapchain/FG context inside the present
+callback). Client-free probe: freeze -> **3/3 PASS** (180 rendered / 180 generated / 360 presented, uplift
+2.00x). 26.4 client `amd_fg=1+hud_native=1`, ~140 s in world: `rendered=597 presented=1194 in 5.0s
+(119.2/s vs 238.5/s, uplift=2.00x, prepareFail=0)`, `presentCallback copies==hudDraws==presents`,
+`fails=0`, HUD hearts/hotbar 0.00 % mismatch on generated frames, no freeze/TDR/crash. **`amd_fg=0`
+remains the shipped default.**
+
+### 8.6 Harness notes (do not re-derive)
+* Same-session raw-mask determinism is the documented noise floor: duplicate `t-09000` max per-sample
+  delta raw 0.021 (the harness prints NON-DETERMINISTIC at its 2e-3 gate; row means agree to ~0.0005).
+  Effects >0.1 are safe; narrow A/Bs need more samples or a fixed sample seed.
+* The RT scene census (`sections=/built=/tris=`) varies between launches (chunk-upload timing:
+  1,280,926 vs 1,481,548 vs 2,420,450 tris at the same pose) while the mask mean is stable; it is not a
+  stable cross-launch metric and should not be gated.
+* Harness captures are written vertically flipped for every run, including the committed baseline PNGs -
+  a pre-existing harness artifact, not a renderer issue (means/statistics unaffected).
+* The literal `WaterMaskSampler RESOLVED ... fmt=R32_FLOAT` line quoted in earlier sections of this
+  document is from the pre-26.4 delivered build and does not exist in the current tree. The current water
+  evidence is the 10-entry `terrain_translucent_improved_fog` uniform table containing `WaterMaskSampler`,
+  zero `setUniform ... out of range`, zero required-sampler substitutions, on a water-visible shore pose
+  (`bench/scenarios/water-pose.json`).
