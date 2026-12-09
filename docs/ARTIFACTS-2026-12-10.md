@@ -150,3 +150,23 @@ Owner confirmed the fullscreen session was **clean**: `fullscreen=true`, 2560x14
 generated-frame composition and not in the renderer content. Chosen playable configuration:
 **fullscreen + FSR 4 Native AA + Frame Generation on + Ray Regeneration and Radiance Caching off**
 until their own defects are fixed (all-on remains opt-in, documented here).
+
+## NRC veil quantified (2026-12-10, Native AA 1280x720 window, RR/FG off, identical pose/time)
+
+Captured rows toggling `rt_nrc` at identical content (bench `matrix-nrcveil-*`), NRC contribution to
+the presented image, i.e. the camera-parallaxed veil:
+
+| row | mean image | NRC delta vs off | fraction of pixels > +0.02 | p99 delta |
+|---|---|---|---|---|
+| nrc-off | 0.4679 | - | - | - |
+| nrc-default | 0.4846 | **+0.0166 (+3.6 % mean)** | **31.3 %** | +0.133 |
+| nrc-gain50 row | 0.4877 | +0.0198 | 32.0 % | +0.126 |
+| nrc-gain25 row | 0.4811 | +0.0131 | 31.5 % | +0.122 |
+| nrc-resdiv1 row | 0.4866 | +0.0187 | 33.6 % | +0.149 |
+
+The composite is a large-area, spatially smooth additive lift over ~1/3 of the frame - exactly the
+"translucent mask/glare" the owner reported. Caveat: the `nrc_gain` / `nrc_res_div` scenario overrides
+did not take effect live (`effectiveConfig` stayed `gain=100 res_div=2`, all rows show the same NRC
+behaviour), so those rows only re-confirm the baseline; the gain/res_div sweep needs one launch per
+setting (config read at NRC init). `dll-diag` at Native AA shows `grid=1280x720 cells`
+(NRC grid equals the render target at 100 %).
