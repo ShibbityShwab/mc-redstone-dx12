@@ -295,3 +295,24 @@ A09C073CE371ECA0... unchanged. Last full gate PASS at fefb1ef; only docs changed
 Remaining work: (a) owner verdict on NRC gain=25 (then 40/10 if needed) and lock the value;
 (b) RR env-alias sweep for fewer/less-visible motion resets; (c) FG windowed rectangle
 (windowed-present-path only; fullscreen is clean and remains the safe configuration).
+
+## RR motion-policy env formats resolved (2026-12-10)
+
+`native/src/ngx_dlss_render.cpp` (lines ~733-750) parses, in px/frames:
+
+| env var | meaning | default |
+|---|---|---|
+| `DX12_RT_DENOISE_MOTION_RESET` | reset threshold px, 0 disables | 64 |
+| `DX12_RT_DENOISE_MOTION_SOFT` | graduated-rejection start px | 32 |
+| `DX12_RT_DENOISE_MOTION_COOLDOWN` | min frames between resets, same stage | 6 |
+| `DX12_RT_DENOISE_MOTION_TUNE=0` | disables graduated rejection (tested: doubles resets) | enabled |
+
+These names also appear in `fsr_ray_regeneration.h` (~line 205) and `rt_motion_policy.h` (~line 97:
+"native default 64 px, env override DX12_RT_DENOISE_MOTION_RESET, 0 = off"). So the RR sweep is ready
+to run with real values:
+* reset=32 / soft=16 / cooldown=2 -> reject stale history sooner (expected: fewer visible pops,
+  more resets)
+* reset=128 -> fewer resets, more stale-history ghosting
+* reset=0 -> movement never resets history (control / worst ghosting)
+Each row: same yaw-step scenario (45/75/105/135/45), count `rt-motion` resets against the committed
+baseline of 5 resets (one per step).
