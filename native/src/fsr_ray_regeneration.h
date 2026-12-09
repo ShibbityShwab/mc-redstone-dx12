@@ -20,7 +20,7 @@
 //                 SYNTH Z   prev.w - cur.w computed in the prepare pass
 //   normals       REAL*     *from rt_gbuffer: depth-derived but written ONCE and
 //                           shared with the hand denoiser (P1). The legacy path
-//                           (gbuffer=0) still derives its own copy.
+//                           (the legacy fallback) still derives its own copy.
 //   roughness     TABLE     0.70 default block / 0.05 water, from rt_gbuffer
 //   materialType  TABLE     0 = default opaque, 2 = water
 //   albedo        ESTIMATED from the rendered colour / illuminant model, then
@@ -71,14 +71,15 @@ struct RtDenoiseConfig {
     //   DX12_RT_DENOISE_ANGULAR_RADIUS = <radians, default 0.00465 = the sun>
     int signal = (int)RtDenoiseSignal::DominantLight;
     float angularRadius = 0.00465f;
-    // P2: when true (Dx12Config gbuffer=1) the context is created with
-    // FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE instead of a visibility signal, the
-    // guides come from rt_gbuffer (real shared G-buffer), the albedo is
-    // sqrt-encoded per the ffx_denoiser.h contract, and the denoised radiance is
-    // resolved back to a visibility multiplier before the composite. When false
-    // the module runs its original dominant-light-visibility path unchanged, so
-    // the two are A/B-able in one session.
-    bool useGbuffer = false;
+    // The direct-diffuse route is AUTOMATIC, not a switch: whenever rt_gbuffer
+    // has built this frame's guides (the Java driver builds them only while the
+    // denoiser is active, i.e. rt_denoise=1) this module creates/uses the
+    // FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE contract, the albedo is sqrt-encoded per
+    // the ffx_denoiser.h contract, and the denoised radiance is resolved back to
+    // a visibility multiplier before the composite. When no guides exist (first
+    // frames, a failed build, or the standalone smoke test) the original
+    // dominant-light-visibility path runs unchanged, which is the fallback.
+    // Verified 2026-12-09: see docs/G-BUFFER-2026-12-09.md.
     // Diagnostics-only calibration of the radiance->visibility resolve:
     //   visibility = gain * denoised_radiance / (albedo * N.L * sun)
     // The shipped value is exactly 1.0 (the inverse of the forward model). Any
@@ -151,9 +152,10 @@ bool rtDenoiseDispatch(CommandContext* ctx, Dx12Object* visibility,
 std::string rtDenoiseLastDispatchSummary();
 
 // ---------------------------------------------------------------------------
-// P2 / gbuffer=1 diagnostic: read back the CURRENT slot's radiance ring (the
-// direct-diffuse signal that was fed to the denoiser and the radiance it
-// returned) and report their means plus the per-pixel transfer ratio.
+// Direct-diffuse diagnostic: read back the CURRENT slot's radiance ring (the
+// signal that was fed to the denoiser and the radiance it returned) and report
+// their means plus the per-pixel transfer ratio. Only valid after a
+// direct-diffuse dispatch.
 //
 // Why this exists: the resolved visibility is `denoised_radiance /
 // expected_lit_radiance`, so if the denoiser systematically rescales its output
@@ -163,7 +165,7 @@ std::string rtDenoiseLastDispatchSummary();
 // shows as a ratio well below 1 that climbs across the sampling series.
 //
 // Blocking (deviceWaitIdle) - diagnostics only. Returns false with a reason when
-// there is no gbuffer-mode dispatch yet (legacy path).
+// there is no direct-diffuse dispatch yet (legacy path).
 // ---------------------------------------------------------------------------
 bool rtDenoiseRadianceStats(std::string& summary);
 

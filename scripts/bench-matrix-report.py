@@ -50,7 +50,7 @@ DET_TOL_ABS = 2.0e-3      # absolute, mask values are 0..1
 # difference (the denoiser A/B moves the mask by ~0.16).
 CONFIG_KEYS = [
     "render_scale", "hud_native", "rt_shadows", "rt_samples", "rt_sun_angle",
-    "rt_denoise", "rt_hand_denoise", "rt_shadow_strength", "gbuffer", "amd_fg",
+    "rt_denoise", "rt_hand_denoise", "rt_shadow_strength", "amd_fg",
     "rt_nrc", "dx12_fog", "rt_sun_cone_live",
 ]
 

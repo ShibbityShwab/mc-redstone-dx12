@@ -202,11 +202,11 @@ public final class Dx12Native {
     public static native String dx12RtMaskStats(long texHandle, String tag, String label);
 
     /**
-     * P2 diagnostics: read back the current frame's radiance ring (the direct-diffuse signal fed
+     * Direct-diffuse diagnostics: read back the current frame's radiance ring (the signal fed
      * to FSR Ray Regeneration and the radiance it returned) and report their means plus the
      * per-pixel transfer ratio.
      *
-     * <p>Why: with {@code gbuffer=1} the resolved visibility is
+     * <p>Why: on the direct-diffuse path the resolved visibility is
      * {@code denoised_radiance / (albedo * N.L * sun)}. If the denoiser systematically rescales
      * its output, the visibility is wrong by exactly that factor. A converged denoiser on a
      * static pose reports {@code ratio(means) ~= 1.00}; a warm-up ramp reports a ratio well below
@@ -217,26 +217,35 @@ public final class Dx12Native {
     public static native String dx12RtDenoiseRadianceStats();
 
     /**
-     * AMD FSR Ray Regenerationï¼ˆFSR SDK 2.4 é™å™ªå™¨ï¼‰é…ç½®ã€‚
+     * AMD FSR Ray Regeneration（FSR SDK 2.4 降噪器）配置。
+     *
+     * <p>The shared G-buffer / FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE contract is
+     * automatic: the driver builds rt_gbuffer's guides immediately before the
+     * dispatch whenever the denoiser is active, and native selects the contract
+     * from their presence. {@code signal} is the FALLBACK contract used only
+     * when no guides are available.
      *
      * @param enabled        {@code rt_shadows=1 && rt_denoise=1}
-     * @param signal         0 = specular-occlusionï¼Œ1 = ambient-occlusionï¼Œ
-     *                       2 = dominant-light-visibilityï¼ˆå¸¦åŠå½±è§’åŠå¾„ï¼‰
-     * @param penumbraTenths äºŒå€¼å¯è§æ€§æŽ©ç çš„æŠ–åŠ¨åœ†ç›˜åŠå¾„ï¼ˆ0.1 æ¸²æŸ“åƒç´ ï¼›0 = æŠ–åŠ¨å…³é—­ï¼‰
+     * @param signal         0 = specular-occlusion，1 = ambient-occlusion，
+     *                       2 = dominant-light-visibility（带半影角半径）
+     * @param penumbraTenths 二值可见性掩码的抖动圆盘半径（0.1 渲染像素；0 = 抖动关闭）
      */
     public static native void dx12RtDenoiseConfigure(boolean enabled, int signal,
-        int penumbraTenths, boolean useGbuffer);
+        int penumbraTenths);
 
     // ------------------------------------------------------------------
-    // Shared G-buffer (P1/P2): one render-resolution guide set that every
-    // consumer reads (Ray Regeneration, hand denoiser). Native side:
+    // Shared G-buffer: one render-resolution guide set that every consumer
+    // reads (Ray Regeneration, hand denoiser). Native side:
     // dx12native/native/src/rt_gbuffer.cpp.
     //
-    // Provenance of each guide is printed once per session to dll-diag.log
-    // (gbufProvenanceLine) and to latest.log through dx12RtGbufferStatus().
+    // NOT a user switch: the driver enables it exactly while rt_denoise=1 needs
+    // it, and leaves it off for the shipped rt_denoise=0 profile (measured
+    // identical to the pre-G-buffer path). Provenance of each guide is printed
+    // once per session to dll-diag.log (gbufProvenanceLine) and to latest.log
+    // through dx12RtGbufferStatus().
     // ------------------------------------------------------------------
 
-    /** {@code gbuffer=1 && rt_shadows=1}. */
+    /** Enabled by the driver when the denoiser needs guides; not a user setting. */
     public static native void dx12RtGbufferConfigure(boolean enabled);
 
     /**

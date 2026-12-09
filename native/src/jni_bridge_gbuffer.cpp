@@ -35,7 +35,9 @@ constexpr int kCameraFloats = 86;
 
 extern "C" {
 
-// enabled: gbuffer=1 AND rt_shadows=1.
+// enabled: driver-controlled. The shared G-buffer is an automatic internal part
+// of the rt_denoise=1 path; the driver enables it exactly while the denoiser
+// needs the guides and leaves it off for the shipped rt_denoise=0 profile.
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferConfigure(
     JNIEnv*, jclass, jboolean enabled) {
     dx12mc::GbufConfig cfg = dx12mc::gbufGetConfig();

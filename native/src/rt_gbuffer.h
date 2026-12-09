@@ -102,7 +102,8 @@ struct GbufCamera {
 // Tuning knobs. All have env overrides so a build can be A/B'd without a
 // rebuild; the defaults are the shipped ones.
 struct GbufConfig {
-    // Mirrors Dx12Config.isGbufferActive() (gbuffer=1 AND rt_shadows=1).
+    // Enabled by the driver exactly while rt_denoise=1 needs the guides; it is
+    // an automatic internal part of that path, not a user switch.
     bool enabled = false;
     // Roughness of the default opaque-block class.
     float defaultRoughness = 0.70f;

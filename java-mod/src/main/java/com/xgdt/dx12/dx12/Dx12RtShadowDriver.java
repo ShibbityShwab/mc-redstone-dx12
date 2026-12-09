@@ -311,8 +311,6 @@ public final class Dx12RtShadowDriver {
     private boolean gbufferFailLogged;
     /** One-shot latch for the MASK GBUFFER guide-readback line. */
     private boolean gbufferStatsPrinted;
-    /** Last gbuffer value the live poller applied (-1 = not decided yet). */
-    private int gbufLiveValue = -1;
 
     // ---- mask evidence + live sun-cone A/B (2026-12-09) ----------------------
     /**
@@ -320,10 +318,11 @@ public final class Dx12RtShadowDriver {
      *
      * <p>The first version fired ONE dump 45 composites after (re)arm. That is inside the
      * denoiser's temporal warm-up, and whenever the sample also followed a fresh denoiser
-     * context (session start, live {@code gbuffer} toggle) the "denoised" stage was still
+     * context (session start, or a toggle that recreated it) the "denoised" stage was still
      * ramping up from zero: measured mean 0.000 at 17:30:03 and 0.055 at 17:33:43 in the same
      * session, while the denoiser had already converged to ~1.0x its input in the earlier P0
-     * runs. Those warm-up numbers are what made {@code gbuffer=1} look like a brightness bug.
+     * runs. Those warm-up numbers are what made the direct-diffuse path look like a brightness
+     * bug; the descriptor bug behind it is documented in docs/G-BUFFER-2026-12-09.md.
      *
      * <p>The sampler now waits {@link #MASK_STATS_FIRST} composites and then reports a
      * <b>series</b> of {@link #MASK_STATS_SAMPLES} snapshots {@link #MASK_STATS_STRIDE}
@@ -496,8 +495,7 @@ public final class Dx12RtShadowDriver {
         System.err.println(TAG + " status: dispatches=" + this.dispatchOk
             + " failed=" + this.dispatchFail + " composites=" + this.compositeOk
             + " size=" + colorWidth + "x" + colorHeight
-            + " gbuf=" + this.gbufferOk + "/" + (this.gbufferOk + this.gbufferFail)
-            + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
+            + " guides=" + this.gbufferOk + "/" + (this.gbufferOk + this.gbufferFail)            + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
             + " hand=" + this.handOk + "/" + (this.handOk + this.handFail)
             + " stats=" + Dx12Native.dx12RtStats()
             + " | " + Dx12RtScene.debugSummary());
@@ -538,9 +536,11 @@ public final class Dx12RtShadowDriver {
         //     colour copy, and consumed by both denoisers below. Every guide
         //     they read (normal / albedo / roughness / material) comes from this
         //     one set of textures instead of three separate reconstructions.
-        //     rt_shadows=1 already gated; gbuffer=0 keeps the pre-P1 path.
+        //     rt_shadows=1 already gated; it is built only when the denoiser
+        //     that needs it is active (rt_denoise=1), never for the shipped
+        //     rt_denoise=0 profile.
         boolean gbufRan = false;
-        if (gbufferActive()) {
+        if (guidesNeeded()) {
             gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight);
         }
 
@@ -728,18 +728,18 @@ public final class Dx12RtShadowDriver {
             if (!this.denoiseConfigured) {
                 this.denoiseConfigured = true;
                 // Signal 2 = FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, the
-                // legacy visibility contract. With gbuffer=1 the native side
-                // ignores it and creates the context with
-                // FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE instead (see
-                // fsr_ray_regeneration.cpp). Penumbra dither stays available for
-                // the legacy path only; the direct-diffuse signal carries real
-                // cone noise, so dithering it would double-count.
-                final boolean gbuf = gbufferActive();
+                // legacy visibility contract, used only as the documented
+                // fallback when the shared G-buffer is not ready. When the guides
+                // exist (they are built automatically for this path) the native
+                // side creates the context with FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
+                // instead (see fsr_ray_regeneration.cpp). Penumbra dither stays
+                // available for the legacy path only; the direct-diffuse signal
+                // carries real cone noise, so dithering it would double-count.
                 Dx12Native.dx12RtDenoiseConfigure(true, 2,
-                    config.getRtDenoisePenumbra(), gbuf);
+                    config.getRtDenoisePenumbra());
                 System.err.println(TAG + " denoise enabled: FSR Ray Regeneration 1.2.1,"
-                    + " signal=" + (gbuf ? "direct-diffuse (P2, G-buffer guides)"
-                        : "dominant-light-visibility (legacy)")
+                    + " signal=direct-diffuse (automatic shared G-buffer guides; legacy"
+                    + " dominant-light-visibility only if the guides are unavailable)"
                     + ", penumbra=" + (config.getRtDenoisePenumbra() / 10.0f) + "px | "
                     + Dx12Native.dx12RtDenoiseStatus());
                 System.err.flush();
@@ -836,16 +836,18 @@ public final class Dx12RtShadowDriver {
      * 信号输入就是这里的结果（FSR 链路规定 hand denoiser 在 ML 降噪之前）。
      * 任何失败都只计数一次然后返回 false，调用方回退到原始掩码。
      */
-    /** True when the shared G-buffer should be built (respects the live A/B value). */
-    private boolean gbufferActive() {
-        Dx12Config config = Dx12Config.getInstance();
-        if (config.getRtShadows() != 1) {
-            return false;
-        }
-        if (this.gbufLiveValue >= 0) {
-            return this.gbufLiveValue == 1;
-        }
-        return config.isGbufferActive();
+    /**
+     * True when Ray Regeneration needs this frame's shared G-buffer.
+     *
+     * <p>The G-buffer is not a user switch any more: it is built automatically
+     * when its only consumer ({@code rt_denoise=1}) is active, and not at all
+     * otherwise. That keeps the shipped profile ({@code rt_denoise=0})
+     * byte-identical to the pre-G-buffer path — no pass, no resources, no
+     * dispatch. {@code isRtDenoiseActive()} already requires
+     * {@code rt_shadows=1}.
+     */
+    private boolean guidesNeeded() {
+        return Dx12Config.getInstance().isRtDenoiseActive();
     }
 
     /**
@@ -864,8 +866,9 @@ public final class Dx12RtShadowDriver {
                 this.gbufferConfigured = true;
                 this.gbufferStatsPrinted = false;
                 Dx12Native.dx12RtGbufferConfigure(true);
-                System.err.println(TAG + " gbuffer enabled: shared G-buffer for every "
-                    + "consumer | " + Dx12Native.dx12RtGbufferStatus());
+                System.err.println(TAG + " shared G-buffer enabled (automatic for Ray"
+                    + " Regeneration): one guide set for every consumer | "
+                    + Dx12Native.dx12RtGbufferStatus());
                 System.err.flush();
             }
             buildCameraBlock(minecraft);
@@ -876,8 +879,9 @@ public final class Dx12RtShadowDriver {
                 this.gbufferFail++;
                 if (!this.gbufferFailLogged) {
                     this.gbufferFailLogged = true;
-                    System.err.println(TAG + " gbuffer unavailable — denoiser falls back to "
-                        + "its legacy synthesised guides (details in dll-diag.log)");
+                    System.err.println(TAG + " shared G-buffer unavailable — denoiser"
+                        + " falls back to its legacy synthesised guides (details in"
+                        + " dll-diag.log)");
                     System.err.flush();
                 }
                 return false;
@@ -885,9 +889,9 @@ public final class Dx12RtShadowDriver {
             this.gbufferOk++;
             if (!this.gbufferFirstOkLogged) {
                 this.gbufferFirstOkLogged = true;
-                System.err.println(TAG + " first gbuffer frame ok: " + width + "x" + height
-                    + " in=depth(REAL)+mv(REAL)+colour+visibility out=normals/albedo/"
-                    + "roughness/material | " + Dx12Native.dx12RtGbufferStatus());
+                System.err.println(TAG + " first shared G-buffer frame ok: " + width + "x"
+                    + height + " in=depth(REAL)+mv(REAL)+colour+visibility out=normals/"
+                    + "albedo/roughness/material | " + Dx12Native.dx12RtGbufferStatus());
                 System.err.flush();
             }
             return true;
@@ -895,7 +899,8 @@ public final class Dx12RtShadowDriver {
             this.gbufferFail++;
             if (!this.gbufferFailLogged) {
                 this.gbufferFailLogged = true;
-                System.err.println(TAG + " gbuffer threw (ignored, legacy guides): " + t);
+                System.err.println(TAG + " shared G-buffer threw (ignored, legacy"
+                    + " guides): " + t);
                 System.err.flush();
             }
             return false;
@@ -1529,7 +1534,7 @@ public final class Dx12RtShadowDriver {
             // attaches it once (>= 30 frames after enable), so this prints a single MASK GBUFFER
             // line per enable instead of on every sample. It answers "did the UAV write land, and
             // is the albedo the direct-diffuse prepare consumes actually non-zero".
-            if (gbufferActive()) {
+            if (guidesNeeded()) {
                 final String st = Dx12Native.dx12RtGbufferStatus();
                 if (st != null) {
                     final int at = st.indexOf("gbuffer guides");
@@ -1559,7 +1564,7 @@ public final class Dx12RtShadowDriver {
      * so the cost lands during warm-up and never inside a sampled window.
      */
     private void maybeDumpGbufferStats() {
-        if (this.gbufferStatsPrinted || !gbufferActive()) {
+        if (this.gbufferStatsPrinted || !guidesNeeded()) {
             return;
         }
         if ((this.frameIndex & 7) != 0) {
@@ -1697,40 +1702,6 @@ public final class Dx12RtShadowDriver {
                     Dx12Native.dx12RtSetSunCone(angle, samples);
                     System.err.println(TAG + " LIVE rt_samples=" + samples
                         + " (config file changed; RTPSO rebuilds on the next dispatch)");
-                    System.err.flush();
-                }
-            }
-            // P1/P2 A/B: the same live mechanism also toggles the shared
-            // G-buffer, so gbuffer=0 and gbuffer=1 can be captured at the SAME
-            // pose and world time. Each change recreates the denoiser context
-            // (different signal class), re-arms the mask snapshot, and pushes
-            // the flag to native so both paths are real.
-            int gbuf = liveInt(text, "gbuffer",
-                c.isGbufferActive() ? 1 : 0) == 1 ? 1 : 0;
-            if (this.gbufLiveValue < 0) {
-                this.gbufLiveValue = gbuf;
-            } else if (gbuf != this.gbufLiveValue) {
-                this.gbufLiveValue = gbuf;
-                try {
-                    Dx12Native.dx12RtGbufferConfigure(gbuf == 1);
-                    // Force the next denoise configure to re-create the ffx
-                    // context with the other signal class.
-                    this.denoiseConfigured = false;
-                    this.denoiseOk = 0;
-                    this.denoiseFail = 0;
-                    this.denoiseFirstOkLogged = false;
-                    this.denoiseFailLogged = false;
-                    this.gbufferConfigured = gbuf == 1;
-                    // The gbuffer toggle recreates the ffx context, so the denoiser starts from a
-                    // fresh history: this is exactly the case the old 45-frame dump mis-measured.
-                    // The series now starts at frame 120 and shows the convergence.
-                    armMaskStats("live gbuffer=" + gbuf);
-                    System.err.println(TAG + " LIVE gbuffer=" + gbuf
-                        + " (denoiser context recreated, mask snapshot re-armed) | "
-                        + Dx12Native.dx12RtGbufferStatus());
-                    System.err.flush();
-                } catch (Throwable t) {
-                    System.err.println(TAG + " LIVE gbuffer push failed (ignored): " + t);
                     System.err.flush();
                 }
             }
@@ -2013,40 +1984,6 @@ public final class Dx12RtShadowDriver {
     /** FSR denoised mask handle, 0 when rt_denoise=0 (the shipped default). */
     public long benchDenoisedHandle() {
         return this.denoised == null ? 0L : this.denoised.handle();
-    }
-
-    /**
-     * Applies a live {@code gbuffer} change and recreates the denoiser context,
-     * mirroring the block in {@link #pollSunConeLive()}. Unlike that poller this
-     * does not re-arm the mask series: the v2 runner samples on its own
-     * schedule, and an unexpected re-arm would put blocking readbacks inside a
-     * measured steady-state window.
-     */
-    public void benchApplyGbuffer(int enabled) {
-        final int gbuf = enabled == 1 ? 1 : 0;
-        try {
-            Dx12Native.dx12RtGbufferConfigure(gbuf == 1);
-            // Force the next denoise configure to re-create the ffx context with
-            // the other signal class; without this the denoiser keeps the old
-            // guidance and the A/B silently measures one path twice.
-            this.denoiseConfigured = false;
-            this.denoiseOk = 0;
-            this.denoiseFail = 0;
-            this.denoiseFirstOkLogged = false;
-            this.denoiseFailLogged = false;
-            this.gbufferConfigured = gbuf == 1;
-            if (gbuf == 1) {
-                // A fresh enable starts a fresh native readback window.
-                this.gbufferStatsPrinted = false;
-            }
-            System.err.println(TAG + " BENCH gbuffer=" + gbuf
-                + " applied for scenario matrix (denoiser context recreated) | "
-                + Dx12Native.dx12RtGbufferStatus());
-            System.err.flush();
-        } catch (Throwable t) {
-            System.err.println(TAG + " BENCH gbuffer apply failed (ignored): " + t);
-            System.err.flush();
-        }
     }
 
     /** Push every rt_nrc knob to native (startup). */

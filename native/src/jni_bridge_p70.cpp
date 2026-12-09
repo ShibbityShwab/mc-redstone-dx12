@@ -30,18 +30,20 @@ dx12mc::CommandContext* toContext(jlong h) {
 extern "C" {
 
 // enabled: 0/1 (rt_shadows=1 AND rt_denoise=1). signal: 0=specular-occlusion,
-// 1=ambient-occlusion, 2=dominant-light-visibility. penumbraTenths: radius of
-// the dithered disk tap in tenths of a render pixel (0 disables it).
-// useGbuffer (P2): route the denoiser through the shared G-buffer and AMD's
-// documented DIRECT_DIFFUSE contract instead of a visibility mask.
+// 1=ambient-occlusion, 2=dominant-light-visibility - the FALLBACK contract used
+// only when the shared G-buffer is unavailable. penumbraTenths: radius of the
+// dithered disk tap in tenths of a render pixel (0 disables it).
+//
+// The direct-diffuse contract is automatic: the Java driver builds rt_gbuffer's
+// guides immediately before this dispatch whenever the denoiser is active, and
+// the native side selects FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE from their
+// presence. There is no useGbuffer switch any more.
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseConfigure(
-    JNIEnv*, jclass, jboolean enabled, jint signal, jint penumbraTenths,
-    jboolean useGbuffer) {
+    JNIEnv*, jclass, jboolean enabled, jint signal, jint penumbraTenths) {
     dx12mc::RtDenoiseConfig cfg = dx12mc::rtDenoiseGetConfig();
     cfg.enabled = enabled != JNI_FALSE;
     cfg.signal = (int)signal;
     cfg.penumbraPixels = penumbraTenths <= 0 ? 0.0f : (float)penumbraTenths / 10.0f;
-    cfg.useGbuffer = useGbuffer != JNI_FALSE;
     dx12mc::rtDenoiseSetConfig(cfg);
 }
 

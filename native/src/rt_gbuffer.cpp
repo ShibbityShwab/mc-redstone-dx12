@@ -91,7 +91,7 @@ long long gFrames = 0;
 long long gFailures = 0;
 // Diagnostics for the one-shot guide readback (gbufGuideStatsIfDue). The frame
 // counter resets whenever the feature is (re-)enabled, so a session that starts
-// with gbuffer=1 reads the guides back after the pass has actually run, never on
+// with the automatic guide pass reads the guides back after the pass has run, never on
 // its first frame (which would report zero-initialised textures).
 long long gFramesSinceEnable = 0;
 bool gStatsDone = true;                 // true = no readback pending
@@ -677,7 +677,7 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
         waterHandle = gWaterMaskHandle;
     }
     if (!enabled) {
-        err = "gbuffer: disabled by gbuffer=0";
+        err = "gbuffer: not enabled for this frame (no consumer active)";
         return false;
     }
     if (!ctx || !ctx->listOpen || !ctx->commandList) {

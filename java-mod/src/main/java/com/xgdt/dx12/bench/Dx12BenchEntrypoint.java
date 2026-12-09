@@ -589,7 +589,6 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
 
     private void applyOverrides(Minecraft client, Scenario s) {
         Dx12Config cfg = Dx12Config.getInstance();
-        boolean gbufferTouched = false;
         for (Map.Entry<String, String> e : s.profile.entrySet()) {
             String key = e.getKey();
             String val = e.getValue();
@@ -604,11 +603,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     case "rt_hand_denoise" -> cfg.setRtHandDenoise(Integer.parseInt(val));
                     case "rt_shadow_strength" -> cfg.setRtShadowStrength(Integer.parseInt(val));
                     case "gbuffer" -> {
-                        int g = Integer.parseInt(val) == 1 ? 1 : 0;
-                        if (cfg.getGbuffer() != g) {
-                            gbufferTouched = true;
-                        }
-                        cfg.setGbuffer(g);
+                        // Removed user switch: the shared G-buffer is automatic for
+                        // rt_denoise=1. Tolerated so existing scenario files still run;
+                        // the value is deliberately ignored (no warning, no effect).
                     }
                     case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
                     case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
@@ -637,17 +634,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         } catch (Throwable t) {
             this.warnings.add("dx12RtSetSunCone failed: " + t);
         }
-        // The G-buffer toggle recreates the ffx denoiser context. Calling
-        // setGbuffer() alone would leave the denoiser bound to the old signal
-        // class, which is exactly the silent wrong measurement the live poller
-        // exists to avoid. Reuse the driver's own apply path.
-        if (gbufferTouched) {
-            try {
-                Dx12RtShadowDriver.getInstance().benchApplyGbuffer(cfg.getGbuffer());
-            } catch (Throwable t) {
-                this.warnings.add("benchApplyGbuffer failed: " + t);
-            }
-        }
+        // The G-buffer toggle no longer exists: it is automatic for rt_denoise=1,
+        // so switching rt_denoise in a scenario is enough to exercise both paths.
+        // (The old 'gbuffer' profile key is ignored by the switch above.)
     }
 
     private void applyPose(Minecraft client, Scenario s) {
@@ -1188,11 +1177,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             case "rt_hand_denoise" -> cfg.setRtHandDenoise(Integer.parseInt(val));
             case "rt_shadow_strength" -> cfg.setRtShadowStrength(Integer.parseInt(val));
             case "gbuffer" -> {
-                int g = Integer.parseInt(val) == 1 ? 1 : 0;
-                if (cfg.getGbuffer() != g) {
-                    cfg.setGbuffer(g);
-                    Dx12RtShadowDriver.getInstance().benchApplyGbuffer(g);
-                }
+                // Removed switch (tolerated in old config snapshots): ignored.
             }
             case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
             case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
