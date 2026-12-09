@@ -11,7 +11,7 @@
 #   .\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
 #   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
 #   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
-#   .\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\gbuffer-ab.json
+#   .\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 #   .\bench-v2.ps1 -Mode matrix -Scenarios ... -DryRun
 #
 # Rules baked in (see docs/HARNESS-V2.md):

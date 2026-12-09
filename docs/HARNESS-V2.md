@@ -51,10 +51,10 @@ JSON, read once at session start from `bench_scenarios`.
 {
   "pose": [20.17, 68.62, -381.82, 45.0],
   "sun": 325.401,
-  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1, "gbuffer": 0 },
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
   "scenarios": [
     { "id": "sun-280", "sun": 280.0 },
-    { "id": "gbuffer-on", "profile": { "gbuffer": 1 }, "warmup": 160 },
+    { "id": "denoise-on", "profile": { "rt_denoise": 1 }, "warmup": 160 },
     { "id": "sun-325", "sun": 325.401, "capture": false }
   ]
 }
@@ -79,8 +79,12 @@ Allowed `profile` keys (the only ones applied in-session):
 
 ```
 render_scale hud_native rt_shadows rt_samples rt_sun_angle rt_denoise
-rt_hand_denoise rt_shadow_strength gbuffer amd_fg rt_nrc
+rt_hand_denoise rt_shadow_strength amd_fg rt_nrc
 ```
+
+`gbuffer` was removed from the allowed keys on 2026-12-09 together with its dead switch: the shared
+G-buffer/direct-diffuse path is automatic inside `rt_denoise=1` (see `docs/G-BUFFER-2026-12-09.md`). A
+stale scenario file that still carries `"gbuffer"` runs unchanged (the key is an inert no-op).
 
 `sun` vs `time` vs `rt_sun_angle`: `time` sets world time exactly (a sky state);
 `sun` asks for a **sky sun angle** in degrees and solves for the time, which is
@@ -123,7 +127,7 @@ brightness and content, fps.
   mask series (frames 120–360) to finish. That series does a blocking readback per
   sample; starting earlier would put five `deviceWaitIdle` stalls inside row 1's
   fps window. The preamble is one-time and not counted in per-scenario time.
-* A scenario that toggles `gbuffer` recreates the ffx denoiser context. Its warm-up
+* A scenario that toggles `rt_denoise` recreates the ffx denoiser context. Its warm-up
   must be long enough (160 frames is the value used in the examples); a 120-frame
   warm-up may still show denoiser convergence in `maskResolved`.
 * `rt_denoise=0` is the shipped default. `rt_denoise=1` is measurable but is not a
@@ -133,7 +137,7 @@ brightness and content, fps.
 
 ## 5. Mode `parallel` — image comparison only
 
-`.\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\gbuffer-ab.json`
+`.\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json`
 
 Two (max three) clients run at once. Each gets:
 

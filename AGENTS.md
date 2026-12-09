@@ -114,13 +114,20 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 
 ```
 render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
-rt_denoise=0     rt_hand_denoise=1  gbuffer=0  amd_fg=0  rt_nrc=0  dx12_bench=0
+rt_denoise=0     rt_hand_denoise=1  amd_fg=0  rt_nrc=0  dx12_bench=0
 ```
 
-`rt_denoise=0` is deliberate: AMD's Ray Regeneration cannot be driven from our 1-spp binary sun mask
-(same-pose A/B leaves resolved visibility at 0.001 vs raw 0.211 — a 30.5% darker frame, and the best case
-leaves a noisy 0/1 sky). The hand denoiser stays on. Revisit only after the TLAS vertex-decode fix lands,
-because a physically meaningful visibility field may change this verdict.
+The old `gbuffer` switch was **removed** on 2026-12-09 (it had no shipped-profile consumer; measured
+gbuffer=1 vs 0 delta: raw mask ≤0.0078, image 0.0006). The shared G-buffer is now generated
+automatically inside `rt_denoise=1` only — the shipped profile builds no G-buffer at all, which is the
+old `gbuffer=0` behaviour by construction. A stale `gbuffer=` line in an existing properties file is
+tolerated on load and dropped on the next save.
+
+`rt_denoise=0` remains the shipped decision. The original reason — AMD's Ray Regeneration cannot be
+driven from our 1-spp binary sun mask (resolved 0.001 vs raw 0.211, 30.5% darker) — was superseded on
+2026-12-09 by the P2 descriptor fix: the DIRECT_DIFFUSE contract now resolves 0.644 vs raw 0.689 with the
+image 2.5% off the shipped look (`docs/G-BUFFER-2026-12-09.md`). Shipping it is an **owner decision**, not
+a technical impossibility; flip it only with the owner's approval and a full A/B + no-regression sweep.
 
 ---
 
@@ -184,9 +191,12 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    `hud-icon-before-after.png`. Keep as a regression check.
 3. **Ray Regeneration darkening** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`. ✅ **ROOT-CAUSED, shipped
    off.** Reversed-Z sky depth 0 → far-plane linear depth 1024 → denoiser returns 0 → frame 30.5% darker.
-   Sky sentinel + normal-facing fix + `rt_gbuffer` rebind are in the tree. `rt_denoise=0` ships.
-   *Re-open ONLY after item 1* (now landed): one A/B leg — does resolved now land near raw/hand? The
-   triage's non-shipped `denoise-on` leg resolved 0.114 vs raw 0.693; not yet re-adjudicated.
+   Sky sentinel + normal-facing fix are in the tree. **Item-3 re-open answer (2026-12-09, S3):** after the
+   P2 UAV-descriptor fix, the AMD DIRECT_DIFFUSE contract works — resolved 0.644 vs raw 0.689 (93%), image
+   2.5% off the shipped look, radiance coverage 51%, "denoiser preserves radiance scale". The legacy
+   dominant-light-visibility contract is the broken one (resolved 0.083–0.114 vs raw 0.689). `rt_denoise=0`
+   still ships (do not change without the owner's decision); the direct-diffuse path is now automatic for
+   `rt_denoise=1`. See `docs/G-BUFFER-2026-12-09.md`.
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
    from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
@@ -194,13 +204,27 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    verification outstanding. *Accept:* suppressed-barrier counter > 0 in `dll-diag.log`, `tlasFail=0`,
    atlas/font unchanged. **Suppressed counter and tlasFail=0 are now confirmed** in the repo-build triage
    (`[S3 guard] … suppressed_total=1`); atlas/font check still owed by the S1 sweep.
-6. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`: per-frame allocations, dropped
-   `copyTextureToBuffer` callbacks, `Dx12RtScene.java`'s `vertexCount = remaining()/32` (byte count, not
-   faces — native decode makes it inert but it is wrong). *Accept:* counters before/after.
+6. **Java audit findings** — `docs/DX12-JAVA-AUDIT.md`. ✅ **CLOSED (S2, 2026-12-09 evening).**
+   Verified already-fixed (no re-fix): §2.1 pushDescriptors scratch arrays (line refs in the commit),
+   §2.3 copyTextureToBuffer callbacks (26.4 has no Runnable param in `CommandEncoderBackend.copyTextureToBuffer`),
+   §2.2 setUniform hot path uses cached `uniformNamesByBinding()`. Fixed with counters: RtScene
+   packed-face contract (`vertexCount=remaining()/stride` time bomb → explicit packedBytes + shared
+   placeholder index; 0 direct ByteBuffers/session, was ~1.5 k), staging-pool/-UBO-ring dead machinery
+   deleted (clean negative: `avgBlocksPerSubmit=1.01`, one 512 KiB block per submit), diag clock 1/256
+   (`clockReads=19593` of `diagCalls=5015808`), watchdog no per-5-s stack walk, §2.7 caches now match
+   their comment, §2.8 present-path FSR fallback 0 calls (was every frame). Open (reported, not fixed):
+   §2.9 async-timeout latch, §2.10 dead parallel-bundle subsystem + 8 threads, §2.17 P38 lightmap handle.
 7. **Frame Generation** — `amd_fg.*`. Freezes on the first generated frame's present inside AMD's FI
    swapchain. *Accept:* fix with 2.00× verified and no freeze, or a documented clean stop. Stays off.
-8. **G-buffer direct-diffuse** — `rt_gbuffer.*`. Proven no-op (radiance ring zero, 0% coverage) and it
-   moves the raw mask by ~0.0006. *Accept:* make it real and better, or delete the dead path.
+8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
+   evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
+   the P2 prepare/resolve wrote UAV views at descriptor-table offsets 0/1 while the range starts at
+   `kGbUavBase=5` — clobbering the t0/t1 SRVs and leaving u0/u1 uninitialised (radiance meanRaw 0.0000,
+   coverage 0.0%). Two-line fix → meanRaw 0.699/0.716, coverage 50.6%/52.2%, resolved 0.644 vs raw 0.689.
+   Under the shipped profile `gbuffer=1` vs `0` was within noise, so the user switch was removed and the
+   path is automatic inside `rt_denoise=1` (which stays off). A falling-edge stale-guide leak
+   (`rt_denoise` 1→0 left the guide pass enabled) was fixed in the same stream. Evidence:
+   `docs/G-BUFFER-2026-12-09.md`; scenario `bench/scenarios/s3-p2.json`.
 9. **Soak / exposure / render-distance** — measurement only; no code ownership.
 
 ---
