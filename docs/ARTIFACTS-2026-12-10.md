@@ -118,3 +118,26 @@ copy path (`hudRoute=callback`), and the FG composition knobs `DX12_FG_UI_NO_DOU
 Status: three independent presentation defects now isolated - NRC veil, RR pop-in, FG rectangle.
 The clean playable configuration on disk is Native AA + FG OFF + RR/NRC off; the fullscreen FG-on
 session is under evaluation as a possible fast configuration with FG kept on.
+
+## Addendum 2 - Frame Generation rectangle: next tests (queued)
+
+Pending owner observation: is the rectangle visible in **fullscreen** at 2560x1440 (FG on, Native AA,
+RR/NRC off)? That single answer splits the remaining work:
+
+* **Not visible fullscreen** -> the defect is in the windowed present path. Focus: the FFX
+  FrameInterpolationSwapchain buffer copy/region path used only in windowed mode, DWM composition
+  interaction, and `presentCallback` HUD shadow-ring copy destination size/rect
+  (`amdFgHudShadowCopy`, `hudRoute=callback`). Reproduce by capturing presented frames during camera
+  motion in a 1280x720 window and diffing against FG-off captures at identical poses.
+* **Visible fullscreen too** -> it is FG generated-frame composition. Focus: FFX FG dispatch inputs
+  (`motionVectorScale`, jitter sign, depth convention), `generationRect`, and the FG knobs
+  `DX12_FG_UI_NO_DOUBLE_BUFFER`, `DX12_FG_TRY_WRAP`, `fg_interp_gate_px`,
+  `DX12_FG_MV_JITTER_CANCEL`, `DX12_FG_MV_DISPLAY_RES`, `DX12_FG_FLAGS`.
+
+Both branches end in the same acceptance test: a presented-frame capture during camera motion must
+show no rectangular stale/offset region, while `[dx12-fg] stats` keeps `uplift~2.00x`,
+`prepareFail=0`, `presentCallback copies==hudDraws==presents fails=0`.
+
+Current evaluation session: `fullscreen=true`, 2560x1440, `render_scale=100` (Native AA),
+`amd_fg=1`, `rt_denoise=0`, `rt_nrc=0`; measured 94.2/s rendered, 188.4/s presented.
+Known-clean fallback on disk: windowed, Native AA, **FG off**, RR/NRC off (owner confirmed clean).
