@@ -1,7 +1,7 @@
 {
-  "_comment": "harness-v2 evidence matrix: 6-point sun sweep at one fixed pose + a rt_denoise A/B + an in-session determinism repeat (duplicate id 'sun-325'). See docs/HARNESS-V2.md. The old 'gbuffer-on' row was removed on 2026-12-09 with the dead gbuffer switch (the G-buffer is automatic inside rt_denoise=1).",
+  "_comment": "harness-v2 evidence matrix: 6-point sun sweep at one fixed pose + a Ray Regeneration A/B + an in-session determinism repeat (duplicate id 'sun-325'). See docs/HARNESS-V2.md. As of 2026-12-09 late the shipped profile is all-Redstone-on (rt_denoise=1, amd_fg=1, rt_nrc=1); the 'denoise-on' row repeats the inherited value and 'denoise-off' is the explicit Ray-Regeneration-off control.",
   "pose": [20.17, 68.62, -381.82, 45.0],
-  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
     { "id": "sun-280", "sun": 280.0 },
     { "id": "sun-300", "sun": 300.0 },
@@ -11,6 +11,7 @@
     { "id": "sun-015", "sun": 15.0 },
     { "id": "sun-040", "sun": 40.0 },
     { "id": "denoise-on", "sun": 325.401, "profile": { "rt_denoise": 1 }, "warmup": 160 },
+    { "id": "denoise-off", "sun": 325.401, "profile": { "rt_denoise": 0 }, "warmup": 160 },
     { "id": "sun-325-after-ab", "sun": 325.401 }
   ]
 }

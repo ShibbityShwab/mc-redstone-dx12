@@ -1,7 +1,7 @@
 {
-  "_comment": "One-scenario smoke test at the committed baseline pose/time with the shipped profile. Use it to prove a build launches, reaches the world, produces shadow/dispatch statistics and writes to the right evidence channels in ~15 s; the full regression gate is sun-times.json.",
+  "_comment": "One-scenario smoke test at the committed baseline pose/time with the shipped profile (all Redstone features on as of 2026-12-09 late: rt_denoise=1 amd_fg=1 rt_nrc=1). Use it to prove a build launches, reaches the world, produces shadow/dispatch statistics and writes to the right evidence channels in ~15 s; the full regression gate is sun-times.json.",
   "pose": [20.17, 68.62, -381.82, 45.0],
-  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
     { "id": "smoke", "time": 9000, "samples": 3, "warmup": 120, "capture": false }
   ]

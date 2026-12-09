@@ -1,7 +1,7 @@
 {
-  "_comment": "harness-v2 evidence matrix. Sky state is set by exact world time, not by angle, because sunAngle is not linear in ticks (measured 0.0096 deg/tick near noon vs ~0.016 in the afternoon). The achieved sun angle is recorded per row. Includes an in-session determinism repeat (duplicate id 't-09000') and a rt_denoise A/B at the same time and pose, on the un-saturated 09:00 sky (raw mask ~0.69). The old 'gbuffer-on' row was removed on 2026-12-09 together with the dead gbuffer switch: the shared G-buffer/direct-diffuse path is now automatic inside rt_denoise=1 (see docs/G-BUFFER-2026-12-09.md).",
+  "_comment": "harness-v2 evidence matrix. Sky state is set by exact world time, not by angle, because sunAngle is not linear in ticks (measured 0.0096 deg/tick near noon vs ~0.016 in the afternoon). The achieved sun angle is recorded per row. Includes an in-session determinism repeat (duplicate id 't-09000') and a Ray Regeneration A/B at the same time and pose on the un-saturated 09:00 sky. As of 2026-12-09 late the shipped profile is all-Redstone-on (rt_denoise=1, amd_fg=1, rt_nrc=1), so this file no longer forces rt_denoise=0 at the top level; the 'denoise-on' row repeats the inherited value.",
   "pose": [20.17, 68.62, -381.82, 45.0],
-  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1 },
+  "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
     { "id": "t-02000", "time": 2000 },
     { "id": "t-04000", "time": 4000 },
@@ -14,3 +14,4 @@
     { "id": "t-09000-after-ab", "time": 9000 }
   ]
 }
+

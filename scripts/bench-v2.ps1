@@ -81,12 +81,14 @@ if (-not (Test-Path $Scenarios)) { Die "scenario file not found: $Scenarios" }
 $Scenarios = (Resolve-Path $Scenarios).Path
 
 # ---------------------------------------------------------------------------
-# Shipped profile. rt_denoise=0 is the shipped default (measured: the AMD
-# denoiser cannot be driven from a 1-spp binary sun mask without darkening the
-# frame ~30%; the hand denoiser is the working stage). rt_sun_cone_live is 1 in
-# the shipped config, but the harness turns the live poller OFF for the run:
-# the scenario runner owns sun/G-buffer pushes and a 1 s poller racing it would
-# re-arm the mask series inside a measured window. It is restored afterwards.
+# Shipped profile. All AMD Redstone SDK features are ON as of 2026-12-09 late
+# (owner decision): FSR 4 upscaling (render_scale=67 + FSR4 blit path),
+# Ray Regeneration (rt_denoise=1, direct-diffuse G-buffer contract),
+# Frame Generation (amd_fg=1, FI swapchain at startup), Radiance Caching
+# (rt_nrc=1), plus the hand denoiser. rt_sun_cone_live is 1 in the shipped
+# config, but the harness turns the live poller OFF for the run: the scenario
+# runner owns sun/G-buffer pushes and a 1 s poller racing it would re-arm the
+# mask series inside a measured window. It is restored afterwards.
 # ---------------------------------------------------------------------------
 $profileKeys = [ordered]@{
     'render_scale'       = '67'
@@ -94,10 +96,10 @@ $profileKeys = [ordered]@{
     'rt_shadows'         = '1'
     'rt_samples'         = '4'
     'rt_sun_angle'       = '0.267'
-    'rt_denoise'         = '0'
+    'rt_denoise'         = '1'
     'rt_hand_denoise'    = '1'
-    'amd_fg'             = '0'
-    'rt_nrc'             = '0'
+    'amd_fg'             = '1'
+    'rt_nrc'             = '1'
     'rt_shadow_strength' = '55'
     'rt_sun_cone_live'   = '1'
 }
@@ -154,6 +156,7 @@ function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$insta
     Set-KeyFile $cfg 'bench_adapter' $script:adapterName
 }
 
+$script:origInactivity = @{}
 function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     [bool]$audioOff) {
     $opt = Join-Path $mcDir 'options.txt'
@@ -163,6 +166,13 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     Set-KeyFile $opt 'guiScale' "$guiScale" ':'
     Set-KeyFile $opt 'pauseOnLostFocus' 'false' ':'
     Set-KeyFile $opt 'maxFps' '120' ':'
+    # 26.4's vanilla AFK throttle ("inactivityFpsLimit":"afk" -> 30 fps after ~1 min
+    # without input) silently caps long automated runs; with Frame Generation on it
+    # shows up as rendered=30/presented=60. Force "minimized" for the run and restore
+    # the player's value afterwards (see the restore block at the end).
+    $m = Select-String -Path $opt -Pattern '^inactivityFpsLimit:(.*)$' | Select-Object -First 1
+    if ($m) { $script:origInactivity[$opt] = $m.Matches[0].Groups[1].Value }
+    Set-KeyFile $opt 'inactivityFpsLimit' '"minimized"' ':'
     if ($audioOff) {
         foreach ($k in @('soundCategory_master', 'soundCategory_music', 'soundCategory_record',
                 'soundCategory_weather', 'soundCategory_block', 'soundCategory_hostile',
@@ -495,6 +505,9 @@ function Restore-Shipped([string]$cfg) {
     Set-KeyFile $cfg 'bench_matrix' '0'
 }
 foreach ($s in $slots) { Restore-Shipped (Join-Path $s.Mc 'config\gl4dx12.properties') }
+foreach ($k in $script:origInactivity.Keys) {
+    Set-KeyFile $k 'inactivityFpsLimit' $script:origInactivity[$k] ':'
+}
 
 if (-not $KeepClient) {
     foreach ($s in $slots) { Stop-InstanceClient $s.Id }

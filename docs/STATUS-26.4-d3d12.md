@@ -412,3 +412,42 @@ Pinned payload: native DLL 4b8b7b94 (the merged build), jar content id ec59f951.
 * Environment facts for future automation: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` is 30 fps
   after >1 min idle, tooltip-confirmed in the 26.4 jar - long legs must set "minimized"), and Prism writes
   forward-slash command lines (javaw PID matching must normalise separators).
+---
+
+## 9. All AMD Redstone features enabled (owner decision, 2026-12-09 late)
+
+The shipped profile is now **all-Redstone-on** - the four AMD FSR features plus our hand denoiser:
+
+```
+render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
+rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1  dx12_bench=0
+```
+
+Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
+
+* **Activation proven per feature** in `dll-diag.log`: Ray Regeneration
+  `rt-denoise ok #N ... signal=direct-diffuse`; Frame Generation
+  `[dx12-fg] stats: ... uplift=2.00x prepareFail=0` and
+  `presentCallback stats: ... copies==hudDraws==presents fails=0`; Radiance Caching
+  `[dx12-nrc-gi] metric ... / gi ...`; HUD `composite ok #1` then
+  `composite skipped in blit: HUD is composited after FG interpolation (route=callback)`.
+* **Cost** (9-row matrix, AFK throttle controlled): all-on fps **69.0-80.4 (mean ~74.3)** vs **119.5**
+  all-off. Attribution: Ray Regeneration alone and Frame Generation alone are individually free
+  (~119.5); the RR+FG pair costs ~31% (~82.7) - an **open performance item** (likely FFX denoiser vs
+  FI-swapchain queue serialization in the present path); NRC adds ~10% more.
+* **NRC image effect:** its composite lifts blacks additively: capture mean +4.3% at t-09000, +14.0% at
+  t-12000, the other rows within +-1.1% - accepted as part of the all-on decision, not a regression
+  against the new baseline.
+* **Gate:** `scripts/check.ps1` now also asserts RR/FG/NRC liveness lines and passes against the
+  re-recorded all-on baseline; its fps tolerance is 10% for this profile because the FG present path
+  widens run-to-run fps spread to ~9% (masks stay at 10%).
+* **Harness:** `scripts/bench-v2.ps1` forces `inactivityFpsLimit:"minimized"` during runs and restores
+  the player's value - vanilla 26.4's AFK throttle otherwise caps long runs at 30 rendered / 60 presented
+  once Frame Generation doubles the present rate.
+* **Environment:** the live instance keeps `inactivityFpsLimit:"minimized"` for the demo (original value
+  was `"afk"`); revert if the power-saving behaviour is preferred.
+* **Baseline:** `bench/baseline-matrix.jsonl` re-recorded on the all-on build (9 rows, fps 68.99-80.44,
+  raw mask 0.400-1.000, resolved mask 0.390-0.983).* **Visual artifact of the all-on profile:** Ray Regeneration is full-screen, so the sky (no material) is
+  visibly grained/streaky: sky patch std 0.0375 -> 0.0670 and p99-p1 0.095 -> 0.467 vs all-off; NRC lowers
+  the sky mean by a further ~3%. Evidence `docs/evidence/all-on-inworld.png` and section 4 of
+  `docs/ALL-REDSTONE-ON-2026-12-09.md`. Fix candidate (sky mask in the RR composite) is open.

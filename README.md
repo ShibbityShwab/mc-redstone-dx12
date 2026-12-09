@@ -55,22 +55,26 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 | In-game settings screen | ✅ | F9 or Video Settings → "DirectXmod Settings…", 27 wired controls |
 | Water mask | ✅ | real `R32_FLOAT` mask from `LevelTargetBundle.waterMask` |
 | In-process benchmark harness | ✅ | `scripts/bench-v2.ps1` (scenario matrix, steady-state series, committed baseline) |
-| FSR Frame Generation (4.0.2) | ✅ fixed, off by decision | 2.00× presented rate in-world, no freeze; the old cold-start freeze was our own diagnostic re-entering the FI swapchain from inside its present callback (`docs/FRAMEGEN-26.4-COLDSTART-FIX.md`); `amd_fg=0` ships |
-| FSR Radiance Caching (0.9.0) | ⛔ off | converges in-engine, but its composite lifts blacks instead of adding light |
-| G-buffer + direct-diffuse denoise | ✅ internal (rt_denoise only) | P2 UAV-descriptor fix made the radiance ring real (mean 0.70, coverage 51%, resolved 0.644 vs raw 0.689); the dead `gbuffer` switch is gone — the path is automatic inside `rt_denoise=1` (off by decision) |
+| FSR Frame Generation (4.0.2) | ✅ enabled (all-on profile) | 2.00× present rate in-world, no freeze; the old cold-start freeze was our own diagnostic re-entering the FI swapchain from inside its present callback (`docs/FRAMEGEN-26.4-COLDSTART-FIX.md`); known latency/UI-at-render-rate/shadow-shimmer caveats |
+| FSR Radiance Caching (0.9.0) | ✅ enabled (all-on profile) | trains in-engine; composite lifts blacks (up to +14% image mean at low sun) rather than adding light — accepted in the all-on decision (`docs/ALL-REDSTONE-ON-2026-12-09.md`) |
+| G-buffer + direct-diffuse denoise | ✅ internal (Ray Regeneration) | P2 UAV-descriptor fix made the radiance ring real (mean 0.70, coverage 51%, resolved 0.644 vs raw 0.689); the dead `gbuffer` switch is gone — the path is automatic inside `rt_denoise=1`, now enabled |
 
 ## Known issues
 
-1. **AMD Ray Regeneration is off by owner decision, not because it is broken any more.** The original
-   darkening (~35%) was root-caused to reversed-Z sky depth and fixed; the remaining collapse was a
-   descriptor bug in the G-buffer direct-diffuse contract (UAV table offsets), fixed 2026-12-09. The
-   direct-diffuse path now resolves 0.644 vs raw 0.689 with the image 2.5% off the shipped look. Shipping
-   `rt_denoise=1` is an owner decision; `rt_denoise=0` is what ships.
-2. ~~Item icons in the hotbar render tiny.~~ Fixed: viewport = full attachment, 48×48 px item icons.
-3. ~~Frame Generation freezes on the first generated frame's present.~~ **Fixed 2026-12-09**: our `logLiveSwapchainIndex` diagnostic called the FI swapchain's `GetBuffer()` from inside FFX's present callback and deadlocked on generated frames. Removed; 2.00× verified in-world. `amd_fg=0` remains the shipped default.
-4. **Radiance Caching** cannot be shipped without a real material G-buffer (its input record needs albedo
-   the renderer does not produce) — `rt_nrc=0`.
-5. **No per-object motion vectors**, no path tracer, no authored materials — this is the structural gap
+1. **All AMD Redstone features are enabled** in the shipped profile as of 2026-12-09 late (owner
+   decision): FSR 4 upscaling, Ray Regeneration (`rt_denoise=1`), Frame Generation (`amd_fg=1`),
+   Radiance Caching (`rt_nrc=1`). Cost and caveats are measured in
+   `docs/ALL-REDSTONE-ON-2026-12-09.md`: all-on is ~74 fps mean vs ~119.5 all-off; Ray Regeneration
+   alone and Frame Generation alone are free, the RR+FG pair costs ~31% (open item), NRC adds ~10%.
+2. ~~Item icons in the hotbar render tiny.~~ Fixed: viewport = full attachment, 48x48 px item icons.
+3. ~~Frame Generation freezes on the first generated frame's present.~~ **Fixed 2026-12-09** (our
+   `logLiveSwapchainIndex` diagnostic called the FI swapchain's `GetBuffer()` from inside FFX's present
+   callback) and **enabled** in the all-on profile; 2.00x verified in-world, with the documented
+   latency/UI/shimmer caveats.
+4. **Radiance Caching** is enabled (all-on profile) but still needs a real material G-buffer for a
+   physically correct composite: it lifts blacks additively (up to +14% image mean at low sun), accepted
+   in the all-on owner decision.
+5. **No per-object motion vectors**, no path tracer, no authored materials - this is the structural gap
    versus RTX Remix. See `docs/REMIX-ARCHITECTURE-PORT.md`.
 
 ---

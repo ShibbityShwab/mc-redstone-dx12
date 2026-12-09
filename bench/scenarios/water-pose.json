@@ -1,7 +1,7 @@
 {
-  "_comment": "S1 water-surface validation poses. Positions come from an offline Anvil scan of the FrozenAB2 harness save (dimensions/minecraft/overworld/region, 26.4 palette = bare strings): (-25,-400) is open water with the water top block at y=62 and the nearest raised bank within 12 blocks; (0,-385) is a shoreline column (water top y=60, solid top y=63, 432 bank columns within 12). The committed sun-times pose (20.17,68.62,-381.82) shows no water surface at all, so `WaterMaskSampler RESOLVED ... fmt=R32_FLOAT` cannot be observed there (docs/TRIAGE-2026-12-09-EVENING.md §3). Both rows use the shipped profile and a -15 deg pitch so the frame contains water surface + terrain rather than only sky/water.",
+  "_comment": "S1 water-surface validation poses. Positions come from an offline Anvil scan of the FrozenAB2 harness save (dimensions/minecraft/overworld/region, 26.4 palette = bare strings): (-25,-400) is open water with the water top block at y=62 and the nearest raised bank within 12 blocks; (0,-385) is a shoreline column (water top y=60, solid top y=63, 432 bank columns within 12). The committed sun-times pose (20.17,68.62,-381.82) shows no water surface at all, so `WaterMaskSampler RESOLVED ... fmt=R32_FLOAT` cannot be observed there (docs/TRIAGE-2026-12-09-EVENING.md §3). Both rows use the shipped (all-Redstone-on) profile and a -15 deg pitch so the frame contains water surface + terrain rather than only sky/water.",
   "pose": [-25.5, 64.0, -400.5, 200.0, -15.0],
-  "profile": { "rt_denoise": 0, "rt_hand_denoise": 1, "gbuffer": 0 },
+  "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
     { "id": "water-09000", "time": 9000, "samples": 3, "warmup": 120 },
     { "id": "water-09000-repeat", "time": 9000, "samples": 3, "warmup": 120, "capture": false },

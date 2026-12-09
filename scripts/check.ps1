@@ -125,7 +125,11 @@ function Find-BaselineRow($row, [int]$index) {
     return $null
 }
 
-$tolFps = 5.0
+# With the all-Redstone-on shipped profile the Frame-Generation present path makes the
+# rendered-fps series noisier than before: measured run-to-run spread is up to ~9% on the
+# same build (matrix-allon/allon3/gate1/gate2). Masks are unaffected, so the fps gate is
+# 10% for this profile while masks stay at 10%. Documented in docs/ALL-REDSTONE-ON-2026-12-09.md.
+$tolFps = 10.0
 $tolMask = 10.0
 $checked = 0
 for ($i = 0; $i -lt $current.Count; $i++) {
@@ -186,6 +190,12 @@ $checks = @(
 if (-not $Fast) {
     $checks += @{ Name = 'dll-diag: rt-shadow ok (spp/built)'; Lines = $diagLines; Pattern = 'rt-shadow ok #\d+: .*spp=4.*sunAngle=' }
     $checks += @{ Name = 'dll-diag: rt-hand ok depth/mv REAL'; Lines = $diagLines; Pattern = 'rt-hand ok #\d+: .*depth=REAL.*mv=REAL' }
+    # The shipped profile is all-Redstone-on since 2026-12-09: every AMD feature must
+    # actually be active in a normal run, not just enabled in the config file.
+    $checks += @{ Name = 'dll-diag: Ray Regeneration direct-diffuse'; Lines = $diagLines; Pattern = 'rt-denoise ok #\d+: .*signal=direct-diffuse' }
+    $checks += @{ Name = 'dll-diag: Frame Generation 2.00x'; Lines = $diagLines; Pattern = '\[dx12-fg\] stats: .*uplift=2\.00x' }
+    $checks += @{ Name = 'dll-diag: FG presentCallback fails=0'; Lines = $diagLines; Pattern = 'presentCallback stats: .*fails=0' }
+    $checks += @{ Name = 'dll-diag: Radiance Caching active'; Lines = $diagLines; Pattern = '\[dx12-nrc-gi\] metric' }
 }
 foreach ($c in $checks) {
     $hit = @($c.Lines | Select-String -Pattern $c.Pattern -ErrorAction SilentlyContinue)

@@ -1,0 +1,142 @@
+# ALL-REDSTONE-ON — 2026-12-09 late: every AMD FSR "Redstone" feature enabled
+
+**Owner decision:** turn all AMD Redstone SDK features on in the shipped profile. Previous state shipped
+`rt_denoise=0`, `amd_fg=0`, `rt_nrc=0` by decision; this note records the new shipped profile, the
+activation evidence for each feature, and the measured cost.
+
+## 1. Shipped profile (new)
+
+```
+render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
+rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1
+rt_shadow_strength=55  dx12_bench=0
+```
+
+The four AMD features and their enabling keys:
+
+| Feature | Key | State |
+|---|---|---|
+| FSR 4 upscaling (4.1.2) | `render_scale=67` (+ FSR4 blit path) | on (unchanged) |
+| FSR Ray Regeneration (1.2.1) | `rt_denoise=1` — direct-diffuse contract, automatic G-buffer guides | **on** |
+| FSR Frame Generation (4.0.2) | `amd_fg=1` — FI swapchain created at startup | **on** |
+| FSR Radiance Caching (0.9.0) | `rt_nrc=1` — NRC GI training + composite | **on** |
+
+Shipped via `scripts/bench-v2.ps1` (`$profileKeys`), the live instance `gl4dx12.properties`, and the
+committed baseline. Scenario files inherit the profile (their top-level `rt_denoise` pin was removed).
+
+## 2. Activation evidence (mechanism, per feature, from `dll-diag.log`)
+
+```
+[dx12-fsr]  FSR4: available upscaler versions (3): 4.1.2[id=0xf5a5ca1e01001002], ...
+[dx12-fsr]  blit-path dispatch ok #N: src=857x482 out=1280x720 inputs=captured depth(MV-compute copy,
+            R32_FLOAT 857x482) + camera MV (R16G16_FLOAT 857x482)
+rt-denoise ok #N: in=857x482 out=857x482 signal=direct-diffuse depth=REAL(R32F shared)
+            mv=REAL(camera-only) normal=REAL* albedo=REAL*sqrt roughness=REAL material=REAL
+[dx12-fg]   stats: rendered=... presented=... in 5.0s (... uplift=2.00x) prepareFail=0
+            hudRoute=callback hudCbPresents=N hudCbCopies=N hudCbHudDraws=N
+[dx12-fg]   presentCallback stats: calls=... rendered=... generated=... copies=...
+            hudDraws=... sameBuffer=0 fails=0 armed=1
+[dx12-nrc-gi] metric f=... held=... train=... meanT=... lr=0.002000 steps=... resets=... epoch=...
+[dx12-nrc-gi] gi f=... gain=1.00 frac=0.35 mode=0 | ratio=... kAmb=... kSun=...
+[dx12-hud]  composite ok #1: hud=1280x720 backbuf=1280x720 world=fsr4 blend=premult-alpha
+[dx12-hud]  composite skipped in blit: HUD is composited after FG interpolation (route=callback ...)
+```
+
+No freeze, no TDR, no crash report, no DEVICE_HUNG across the 9-row matrix (~45 s in world) and an
+earlier ~75 s run. FG presents rendered+generated frames with `copies == hudDraws == presents` and
+`fails=0`; Ray Regeneration resolves the direct-diffuse contract (resolved ~0.64 vs raw ~0.69 at the
+09:00 pose); NRC trains continuously (lr=0.002, steps/epoch advancing).
+
+## 3. Measured cost (one 9-row matrix each, same pose/scenario, AFK throttle controlled)
+
+`scripts/bench-v2.ps1` now forces `inactivityFpsLimit:"minimized"` for the duration of a run (26.4's
+vanilla AFK throttle otherwise caps long runs at 30 rendered / 60 presented and corrupts the numbers),
+restoring the player's value afterwards.
+
+| configuration | 9-row fps | mean |
+|---|---|---|
+| all off (previous shipped baseline, `matrix-finalgate`) | 118.8–119.7 | ~119.5 |
+| Ray Regeneration only (`matrix-rronly`) | 119.1–119.8 | ~119.5 |
+| Frame Generation only (`matrix-fgonly`; rows 1–7 before a live RR toggle) | 119.2–119.9 | ~119.4 |
+| RR + FG (`matrix-allon2`) | 76.2–87.6 | ~82.7 |
+| **all on: RR + FG + NRC (`matrix-allon3`)** | **69.0–80.4** | **~74.3** |
+
+Row detail for the committed all-on baseline (`bench/matrix-allon3.jsonl` -> `baseline-matrix.jsonl`):
+
+| row | fps | raw mask | resolved mask |
+|---|---|---|---|
+| t-02000 | 71.94 | 0.834 | 0.761 |
+| t-04000 | 70.87 | 0.883 | 0.793 |
+| t-06000 | 75.15 | 0.938 | 0.878 |
+| t-09000 | 68.99 | 0.700 | 0.646 |
+| t-09000 (rep) | 74.60 | 0.692 | 0.639 |
+| t-12000 | 80.44 | 0.400 | 0.390 |
+| t-15000 | 78.47 | 1.000 | 0.983 |
+| denoise-on | 74.67 | 0.697 | 0.649 |
+| t-09000-after-ab | 73.24 | 0.691 | 0.640 |
+
+Run-to-run variance: the all-on baseline was reproduced across three independent matrix runs
+(`matrix-allon3`, `allon-gate`, `allon-gate2`): t-09000 69.0-75.2 fps, t-02000 68.2-77.7 fps, masks within
+1.6%. The FG present path is the variance source, so `scripts/check.ps1` uses a 10% fps tolerance for this
+profile (masks stay at 10%). The pre-all-on profile's fps spread was <1%.
+**Reading:** every feature is free on its own (RR-only and FG-only both ≈119.5), but **RR + FG together
+cost ~31 %** (≈82.7), and **NRC adds ~10 % more** (≈74.3). The RR+FG interaction is an open performance
+item: candidate causes are FFX denoiser-context vs FI-swapchain queue serialization in the present path
+(the present callback runs on FFX's present queue and waits for the render queue's RR dispatch), or GPU
+cost not visible at the rendered-fps counter. It is documented, not fixed.
+
+## 4. Image effect
+
+**Ray Regeneration sky artifact (visible).** RR is a full-screen denoiser; the sky has no material, so it
+comes out grained/streaky. Measured on the t-09000 capture sky patch (bottom 15% of the vertically-flipped
+capture, x 5-40%):
+
+| configuration | sky mean | sky std | p99-p1 |
+|---|---|---|---|
+| all off | 0.8280 | 0.0375 | 0.0954 |
+| RR only | 0.8048 | 0.0670 | 0.4667 |
+| RR+FG | 0.8044 | 0.0660 | 0.4667 |
+| all on (RR+FG+NRC) | 0.7807 | 0.0823 | (same range) |
+
+So the sky grain belongs to **Ray Regeneration** (not NRC/FG); NRC additionally lowers the sky mean by
+~3%. In-world presented screenshot: `docs/evidence/all-on-inworld.png`. Fix candidate (not done): mask sky
+pixels (depth sentinel / no-material) out of the RR composite. Recorded as an open visual item of the
+all-on decision.
+
+**NRC composite lift.** NRC's composite brightens low-sun frames (it "lifts blacks" additively rather than
+adding physically correct light, a known property from the NRC work): capture means vs the all-off
+baseline: t-09000 +4.3%, t-12000 +14.0%, t-09000-after-ab +5.0%, denoise-on +7.9%, the remaining rows
+within +-1.1%. Ray Regeneration otherwise stays within 2.5% of the shipped look (image 0.4525 vs 0.4642 in
+the S3 A/B).
+## 5. Harness / repo changes
+
+* `scripts/bench-v2.ps1`: shipped profile is all-on; AFK throttle forced to `minimized` during runs and
+  restored afterwards.
+* `bench/scenarios/sun-times.json`, `sun-sweep.json`, `smoke.json`, `water-pose.json`: top-level
+  `rt_denoise=0` pins removed so scenarios inherit the shipped profile; the sun sweep gained an explicit
+  `denoise-off` control row.
+* `scripts/check.ps1`: full gate now also asserts liveness lines for Ray Regeneration
+  (`signal=direct-diffuse`), Frame Generation (`uplift=2.00x`, `presentCallback … fails=0`) and Radiance
+  Caching (`[dx12-nrc-gi] metric`).
+* `bench/baseline-matrix.jsonl` re-recorded on the all-on build (9 rows above); the numeric fps gate now
+  allows 10% for this profile because the FG present path widens the run-to-run spread to ~9%.
+* Evidence artifacts: `bench/matrix-allon3.jsonl` (all-on), `matrix-allon2.jsonl` (RR+FG),
+  `matrix-fgonly.jsonl`, `matrix-rronly.jsonl`, `matrix-allon.jsonl` (first all-on run, before the AFK
+  control was added), captures `bench/matrix-allon3-*.png`.
+
+## 6. Environment note
+
+The live instance's `options.txt` keeps the player's `inactivityFpsLimit` value normally; for the
+all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is not capped to
+30 rendered / 60 presented by vanilla. Revert to `"afk"` if the power-saving behaviour is preferred.
+
+## 7. Open
+
+* **RR+FG interaction cost** (~31 %): individually free, jointly expensive. Needs a queue/timing trace
+  (render vs present queue serialization around the FG callback) before a fix is attempted.
+* **NRC composite brightness lift** (+14 % at low sun): expected implementation gap (no real material
+  albedo), documented; a future real G-buffer/albedo path would change it.
+* FG's known limits from `docs/FRAMEGEN-26.4-COLDSTART-FIX.md` still apply (added latency, UI at render
+  rate, shadow shimmer under motion).
+* Ray Regeneration remains 2.5 % darker than no-denoise on the same pose (direct-diffuse contract); it is
+  now enabled as requested rather than gated on parity.

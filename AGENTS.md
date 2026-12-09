@@ -114,7 +114,7 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 
 ```
 render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
-rt_denoise=0     rt_hand_denoise=1  amd_fg=0  rt_nrc=0  dx12_bench=0
+rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1  dx12_bench=0
 ```
 
 The old `gbuffer` switch was **removed** on 2026-12-09 (it had no shipped-profile consumer; measured
@@ -123,11 +123,14 @@ automatically inside `rt_denoise=1` only — the shipped profile builds no G-buf
 old `gbuffer=0` behaviour by construction. A stale `gbuffer=` line in an existing properties file is
 tolerated on load and dropped on the next save.
 
-`rt_denoise=0` remains the shipped decision. The original reason — AMD's Ray Regeneration cannot be
-driven from our 1-spp binary sun mask (resolved 0.001 vs raw 0.211, 30.5% darker) — was superseded on
-2026-12-09 by the P2 descriptor fix: the DIRECT_DIFFUSE contract now resolves 0.644 vs raw 0.689 with the
-image 2.5% off the shipped look (`docs/G-BUFFER-2026-12-09.md`). Shipping it is an **owner decision**, not
-a technical impossibility; flip it only with the owner's approval and a full A/B + no-regression sweep.
+**All AMD Redstone features are ON in the shipped profile** (owner decision, 2026-12-09 late; see
+`docs/ALL-REDSTONE-ON-2026-12-09.md`): FSR 4 upscaling, Ray Regeneration (`rt_denoise=1`), Frame
+Generation (`amd_fg=1`) and Radiance Caching (`rt_nrc=1`). Measured on the 9-row matrix: all-on is
+~74.3 fps mean vs ~119.5 all-off; Ray Regeneration alone and Frame Generation alone are individually
+free, the RR+FG pair costs ~31% (open performance item), and NRC adds ~10%. NRC's composite lifts
+blacks additively (up to +14% image mean at low sun). The baseline is re-recorded on the all-on build,
+and the harness now forces `inactivityFpsLimit:"minimized"` during runs (the vanilla AFK throttle
+otherwise caps long runs at 30 rendered / 60 presented).
 
 ---
 
@@ -146,12 +149,14 @@ A change is not done until you can show all three:
    [rt-shadow] ok … shader=authored spp=4 sunAngle=0.27deg   ratio=1.00
    [rt-hand]   ok … depth=REAL mv=REAL
    [rt-denoise] ok … (or a documented reason why it is off)
+   [dx12-fg]   stats ... uplift=2.00x prepareFail=0; presentCallback copies==hudDraws==presents fails=0
+   [dx12-nrc-gi] metric ... (all-on shipped profile; or a documented reason why it is off)
    water:      uniform table for terrain_translucent_improved_fog lists `WaterMaskSampler`
                (10 entries), 0 `setUniform … out of range`, 0 required-sampler substitutions.
                NOTE: the older "WaterMaskSampler RESOLVED … fmt=R32_FLOAT" line quoted in
                docs/STATUS-26.4 is from the pre-26.4 delivered build; it does not exist in the
                current tree. Do not demand it; demand the table + zero errors on a water-visible pose.
-   fps:        ~118-120 in world (60 on the title screen is vanilla's cap, not a bug)
+   fps:        ~74 in world with all Redstone features on (~119.5 with them off; 60 on the title screen is vanilla's cap)
    ```
 
 Leave the client **running in-world**, config restored, and write your findings to
@@ -193,14 +198,14 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
 2. **Item icons tiny** — `Dx12CommandEncoderBackend.java`, `Dx12RenderPassBackend.java`. ✅ **DONE and
    proven**: 48×48 px = 100% of `16 × guiScale`, was a 2–3 px speck (6.5%). Before/after in
    `hud-icon-before-after.png`. Keep as a regression check.
-3. **Ray Regeneration darkening** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`. ✅ **ROOT-CAUSED, shipped
-   off.** Reversed-Z sky depth 0 → far-plane linear depth 1024 → denoiser returns 0 → frame 30.5% darker.
-   Sky sentinel + normal-facing fix are in the tree. **Item-3 re-open answer (2026-12-09, S3):** after the
-   P2 UAV-descriptor fix, the AMD DIRECT_DIFFUSE contract works — resolved 0.644 vs raw 0.689 (93%), image
-   2.5% off the shipped look, radiance coverage 51%, "denoiser preserves radiance scale". The legacy
-   dominant-light-visibility contract is the broken one (resolved 0.083–0.114 vs raw 0.689). `rt_denoise=0`
-   still ships (do not change without the owner's decision); the direct-diffuse path is now automatic for
-   `rt_denoise=1`. See `docs/G-BUFFER-2026-12-09.md`.
+3. **Ray Regeneration darkening** — `fsr_ray_regeneration.*`, `rt_gbuffer.*`. ✅ **ROOT-CAUSED, now
+   enabled.** Reversed-Z sky depth 0 → far-plane linear depth 1024 → denoiser returns 0 → frame 30.5%
+   darker. Sky sentinel + normal-facing fix are in the tree. **Item-3 re-open answer (2026-12-09, S3):**
+   after the P2 UAV-descriptor fix, the AMD DIRECT_DIFFUSE contract works — resolved 0.644 vs raw 0.689
+   (93%), image 2.5% off the shipped look, radiance coverage 51%, "denoiser preserves radiance scale".
+   The legacy dominant-light-visibility contract is the broken one (resolved 0.083–0.114 vs raw 0.689).
+   **Enabled in the shipped profile** as of the 2026-12-09 late all-on owner decision
+   (`docs/ALL-REDSTONE-ON-2026-12-09.md`); the direct-diffuse path is automatic for `rt_denoise=1`.
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
    from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
@@ -236,15 +241,16 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    freeze → 3/3 PASS (180/180/360, uplift 2.00×, fails=0); 26.4 client `amd_fg=1+hud_native=1` ~140 s
    in-world: rendered=597 presented=1194 in 5.0 s (uplift 2.00×, prepareFail=0), presentCallback
    copies==hudDraws==presents, HUD hearts/hotbar 0.00% mismatch on generated frames, no freeze/TDR.
-   **`amd_fg=0` remains the shipped default (owner decision)** — this is now evidence that a shipping
-   decision is possible, not a profile change.
+   **Enabled in the shipped profile** (2026-12-09 late all-on owner decision). The measured cost
+   breakdown (RR-only/FG-only free, RR+FG pair ~31% slower, NRC +~10%) is in
+   `docs/ALL-REDSTONE-ON-2026-12-09.md`.
 8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
    evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
    the P2 prepare/resolve wrote UAV views at descriptor-table offsets 0/1 while the range starts at
    `kGbUavBase=5` — clobbering the t0/t1 SRVs and leaving u0/u1 uninitialised (radiance meanRaw 0.0000,
    coverage 0.0%). Two-line fix → meanRaw 0.699/0.716, coverage 50.6%/52.2%, resolved 0.644 vs raw 0.689.
    Under the shipped profile `gbuffer=1` vs `0` was within noise, so the user switch was removed and the
-   path is automatic inside `rt_denoise=1` (which stays off). A falling-edge stale-guide leak
+   path is automatic inside `rt_denoise=1` (now enabled in the shipped profile). A falling-edge stale-guide leak
    (`rt_denoise` 1→0 left the guide pass enabled) was fixed in the same stream. Evidence:
    `docs/G-BUFFER-2026-12-09.md`; scenario `bench/scenarios/s3-p2.json`.
 9. **Soak / exposure / render-distance** — measurement only; no code ownership. **DONE (S5, 2026-12-09
@@ -291,3 +297,5 @@ Open:          <what you could not settle, and what would settle it>
 A clean negative with numbers is a valid and valuable outcome. Overstating a result is the only
 unacceptable one — the project's worst regressions were shipped on the strength of "verified" claims that
 had measured the wrong thing.
+
+
