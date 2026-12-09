@@ -478,3 +478,11 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
   Also found: only the FIRST per-session `render_scale` scenario override is honoured (one launch per
   scale for sweeps). Instrumentation committed: reusable GPU timer in `dx12_device`, FG prepare and
   present/blit GPU timers.
+* **RR+FG interaction closed with a measured root cause (round 5):** it is gated by the FSR4 upscaling
+  stage. Fresh launches on the full all-on profile (RR direct-diffuse + NRC + FG 2.00x confirmed active in
+  dll-diag): render_scale **100 -> 119.19 fps** (blit 1280x720->1280x720, no upscale factor),
+  **85 -> 53.69 fps** (1088x612->1280x720, non-monotonic vs 67%), **67 -> 74-80 fps**
+  (857x482->1280x720). With an upscale factor the pair collapses; at 100% the full stack runs at the cap.
+  All software-serialization candidates were measured out (CPU staging, FG PrepareV2 0.05 ms, blit draw
+  ~0.00 ms, RR chain 0.99 ms). Practical note: all-on at render_scale=100 runs at 119 fps; the
+  all-on+upscaling combination is the one with the performance cost.

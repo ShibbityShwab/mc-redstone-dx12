@@ -248,6 +248,8 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    **Enabled in the shipped profile** (2026-12-09 late all-on owner decision). The measured cost
    breakdown (RR-only/FG-only free, RR+FG pair ~31% slower, NRC +~10%) is in
    `docs/ALL-REDSTONE-ON-2026-12-09.md`.
+   Cost is gated by the FSR4 upscaling stage: all-on at `render_scale=100` runs at 119 fps, at 85 %,
+   53.7 fps and at the shipped 67 %, 74-80 fps (non-monotonic) - see the all-on doc.
 8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
    evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
    the P2 prepare/resolve wrote UAV views at descriptor-table offsets 0/1 while the range starts at

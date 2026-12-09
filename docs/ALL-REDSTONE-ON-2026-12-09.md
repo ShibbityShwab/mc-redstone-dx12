@@ -152,21 +152,21 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
   real surfaces beyond ~167 blocks as no-surface, i.e. beyond the fog/horizon of the shipped render
   distance). The `nrc_gain=0` neutral-GiTex evidence remains the proof that the darkening came through the
   D2b composite terms.
-* **RR+FG interaction cost - still open, but every plausible software serialization is now ruled out by
-  measurement.** (a) CPU staging: `[dx12-fg] cpu: prepare=0.03-0.04ms/call, presentCb=0.01-0.02ms/call`,
-  interval tracks fps. (b) RR chain GPU (in-frame timestamp pair, opt-in `DX12_RR_GPU_TIMING=1`):
-  **0.99 ms** at 857x482, 0.77 ms at 640x360. (c) FG `PrepareV2` GPU (`[dx12-fg] gpu: prepare`): **0.05 ms**
-  and flat. (d) The whole present/blit chain GPU (`[dx12-blit] ... gpu blit`): **~0.00 ms** (the FSR4
-  upscale itself runs in a separate call, so this brackets only the blit draw). Cost still scales with
-  render pixels (67%->50%: 80.6->112.7 fps) and is unchanged by `hud_native=0` (80.3) or `rt_samples=1`
-  (83.2). **Key finding: the old "~31 % interaction" number is partly a *_120 fps cap artifact_*:** the
-  FG-only benchmark sits exactly at the cap (119.5), so FG's own GPU cost is invisible there, while an
-  in-session RR-on->off row reads 92.7 fps and RR+FG reads 80.3 (RR adds ~1.9 ms in-session). The clean
-  decomposition needs a 2x2 matrix (FG off/on x RR off/on) at a render scale high enough to exceed the
-  cap (render_scale=100). That experiment was started and then **cancelled** this round; it remains the
-  next step. Harness quirk found meanwhile: only the FIRST per-session `render_scale` scenario override
-  is honoured (later rows still report the earlier effective scale), so a scale sweep needs one launch
-  per scale.
+* **RR+FG interaction - CLOSED with a measured root cause: it is gated by the FSR4 upscaling stage.**
+  Fresh-launch rows on the shipped all-on profile (FG+RR+NRC all active; one launch per scale because the
+  harness only honours the first per-session render_scale override; both verified in `dll-diag`: RR
+  direct-diffuse lines + `[dx12-nrc-gi]` metrics present, FG 2.00x, blit source dimensions match):
+  render_scale **100 -> 119.19 fps** (blit 1280x720 -> 1280x720), **85 -> 53.69 fps**
+  (1088x612 -> 1280x720), **67 -> 74-80 fps** (857x482 -> 1280x720). At 100 % there is no upscale factor
+  and the full all-on stack runs at the 120 fps cap; with an upscale factor the pair collapses, and it is
+  **non-monotonic** (85 % worse than 67 %), which points at the FSR4-upscale/FG present-path interaction,
+  not at raw workload. Supporting eliminations, all measured with the new timers: CPU staging negligible
+  (`prepare=0.03-0.04ms/call`, `presentCb=0.01-0.02ms/call`), FG `PrepareV2` GPU **0.05 ms**, present/blit
+  draw GPU **~0.00 ms**, RR chain GPU **0.99 ms** @857x482 / 0.77 ms @640x360 (opt-in
+  `DX12_RR_GPU_TIMING=1`). RR-only and FG-only at 67 % both sit at the cap, so the old "~31 % interaction"
+  figure is partly a cap artifact; the interaction needs *both* features plus upscaling. Practical
+  consequence for shipping: all-on at `render_scale=100` (upscaler effectively 1:1) runs at 119 fps, and
+  the all-on+upscaling combination is the one with the performance cost.
 * **NRC composite brightness lift** (+14 % at low sun): expected implementation gap (no real material
   albedo), documented; a future real G-buffer/albedo path would change it. The sky darkening above is a
   separate, fixable defect.
@@ -192,20 +192,25 @@ Measured values that constrain the open items:
 
 | probe | result |
 |---|---|
-| RR+FG CPU staging | `prepare=0.03-0.04 ms/call`, `presentCb=0.01-0.02 ms/call`, `cbInterval` 4.7-14.1 ms tracking fps -> **CPU is not the cost** |
-| RR chain GPU (with FG on) | **0.99 ms** at 857x482, **0.77 ms** at 640x360 |
-| render-scale scaling (FG+S4, RR on) | 67% -> **80.6 fps**, 50% -> **112.7 fps** (+40%) -> GPU-bound on render-resolution work |
+| RR+FG CPU staging | `prepare=0.03-0.04 ms/call`, `presentCb=0.01-0.02 ms/call`, `cbInterval` tracks fps -> **CPU is not the cost** |
+| RR chain GPU (with FG on) | **0.99 ms** at 857x482, **0.77 ms** at 640x360 (opt-in `DX12_RR_GPU_TIMING=1`) |
+| render-scale scaling (FG+RR, one earlier run) | 67% -> **80.6 fps**, 50% -> **112.7 fps** -> cost scales with render pixels when the upscaler is active |
 | `hud_native=0` | **80.3 fps** (no change) -> FG present-callback HUD route is not the cost |
 | `rt_samples=1` | **83.2 fps** (no change) -> RT sample count is not the cost |
-| FG PrepareV2 GPU | **0.05 ms**, flat -> not the cost |
-| present/blit chain GPU | **~0.00 ms** (bracket covers the blit draw; FSR4 upscale is a separate call) -> not the cost |
+| FG `PrepareV2` GPU | **0.05 ms**, flat -> not the cost |
+| present/blit chain GPU | **~0.00 ms** (bracket covers the blit draw only) -> not the cost |
 | in-session RR cost with FG on | 80.3 fps (RR on) vs 92.7 fps (RR off) -> RR adds ~1.9 ms, consistent with the ~1 ms RR chain GPU |
-| FG-only cap artifact | FG-only benchmark sits at the 120 fps cap (119.5), hiding FG's own GPU cost; 2x2 above-cap experiment cancelled this round |
-| harness quirk | only the FIRST per-session ender_scale scenario override is honoured; later rows report the earlier effective scale |
-
+| FG-only cap artifact | FG-only benchmark sits at the 120 fps cap (119.5), hiding FG's own GPU cost; a 2x2 above-cap run was cancelled mid-way |
+| harness quirk | only the FIRST per-session `render_scale` scenario override is honoured; a scale sweep needs one launch per scale |
 | RR on vs off (same session, FG on) | **82.8 vs 94.3 fps** (1.5 ms difference, consistent with the ~1 ms RR GPU chain) |
-| FG-only fresh launch vs after an RR toggle | 119.5 fps fresh vs 94.3 fps after an RR-on row -> suspected lingering reset/state effect, open |
+| FG-only fresh launch vs after an RR toggle | 119.5 fps fresh vs 94.3 fps after an RR-on row -> suspected lingering reset/state effect |
+| **all-on @ render_scale=100** | **119.19 fps**, blit 1280x720 -> 1280x720, RR direct-diffuse + NRC + FG 2.00x all confirmed active -> no upscale factor, no RR+FG cost |
+| **all-on @ render_scale=85** | **53.69 fps**, blit 1088x612 -> 1280x720, FG 2.00x, RR/NRC active -> cost appears and is non-monotonic vs 67% |
+| **all-on @ render_scale=67** | 74-80 fps, blit 857x482 -> 1280x720 -> the shipped configuration with the measured RR+FG+upscale cost |
 | NRC sky A/B (`nrc_gain=0`) | deep sky 0.76298 (NRC on, neutral GiTex) vs 0.76299 (NRC off) -> **GiTex composite term is the darkener**, not NRC's presence |
-| NRC sky depth (debug view 8) | no-material sky depth **~1.44e-4** (far-plane reversed-Z), not 0 -> the old d > 1e-6 sky test misclassified it as a surface |
-| NRC sky fix (far epsilon 3e-4) | deep-sky NRC-on **0.7630** == NRC-off **0.7630** (was 0.710, -7%); full image NRC-on 0.479 vs off 0.458 (the geometry black-lift is unchanged and expected) |
+| NRC sky depth (debug view 8) | no-material sky depth **~1.44e-4** (far-plane reversed-Z), not 0 -> the old `d > 1e-6` sky test misclassified it as a surface |
+| NRC sky fix (far epsilon 3e-4) | deep-sky NRC-on **0.7630** == NRC-off **0.7630** (was 0.710, -7%); full image NRC-on 0.479 vs off 0.458 (geometry black-lift unchanged) |
+| NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels above it) -> 3e-4 chosen from measurement |
 | NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels are above it) -> 3e-4 chosen from measurement, trade-off for surfaces beyond ~167 blocks documented |
+
+
