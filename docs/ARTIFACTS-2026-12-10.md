@@ -1,0 +1,97 @@
+# Presentation artifacts found in the all-Redstone profile (2026-12-10)
+
+Live A/B session against the shipped all-on profile (RTX-class AMD RX 9070 XT, 2560x1440 desktop,
+1280x720 window, vanilla `maxFps:120`). The owner reported "graphics artifacting / pop-in" plus a
+translucent white "masque" that translated/rotated with the camera and was much weaker in fullscreen.
+We reproduced it deterministically and isolated two independent defects.
+
+## A/B evidence (owner-observed on the running client, each row a fresh launch)
+
+| configuration | translucent moving mask/glare | pop-in instability |
+|---|---|---|
+| all-on (`rt_denoise=1 amd_fg=1 rt_nrc=1`, render_scale 67) | present | present |
+| FG off, RR on, NRC on | **present** -> not Frame Generation | present |
+| FG off, **RR off**, NRC on | **present** -> not Ray Regeneration | much better |
+| FG off, RR off, **NRC off** | **gone** -> Radiance Caching | gone |
+| **FG on**, RR off, NRC off | kept as the playable configuration | clean |
+
+Conclusion: **Radiance Caching is the translucent, camera-parallaxed mask/glare**, and **Ray
+Regeneration is the pop-in / instability source**. Frame Generation is not implicated by this matrix
+(and its generated frames kept the clean baseline clean, subject to the usual shimmer caveats).
+
+## Radiance Caching (NRC) - moving mask/glare
+
+Mechanism: the D2b composite adds the predicted GI (`giFraction`, `nrc_gain`, estimated albedo from
+the rendered colour) on top of the direct image. Its GI grid is coarse (429x241 for a 857x482 render
+target, `nrc_res_div=2`; 640x360 grid at 1280x720), so the addition has a low-frequency cell
+structure that is reprojected with the camera - it reads as a translucent bright veil/dither that
+slides with the view. It is the same additive composite already documented as the "black-lift"
+(`docs/ALL-REDSTONE-ON-2026-12-09.md`); the owner now sees the same term as a veil at 100 %
+native-resolution rendering. Direct symptom driver: composite fraction/gain on a grid that is
+visually too coarse for a transparent-looking overlay. Mitigations, not yet applied: raise
+`nrc_res_div` quality (grid = render resolution), lower `nrc_gain`, or gate the composite on a
+material/albedo confidence mask so flat-lit surfaces do not get an estimated GI wash.
+
+## Ray Regeneration (RR) - pop-in / instability
+
+Mechanism: RR runs the FSR Ray Regeneration denoiser over the RT shadow visibility mask at render
+resolution. Its history reprojection under camera rotation is imperfect, so the denoised visibility
+jitters/pops between frames (denoiser reset heuristics re-arm). Turning `rt_denoise=0` visibly
+stabilises the image (owner-observed; raw mask mean 0.907, penumbra 0.3 % at 1280x720). It is the
+same class as the documented "shadow shimmer under motion" FG caveat but here it is visible without
+FG. Candidate fixes, not yet applied: correct rotation component in the shadow-history motion
+vectors, rotation-aware reset/cooldown (`DX12_RT_DENOISE_MOTION_RESET/COOLDOWN/SOFT/TUNE`,
+`DX12_RT_DENOISE_ANGULAR_RADIUS`), or lower temporal history length.
+
+## Why it looked better in fullscreen
+
+Fullscreen renders at 2560x1440 (render_scale 100 % of the window), windowed renders at 1280x720.
+The same temporal/composite error is half as wide in screen terms at 1440p, and fullscreen
+presentation also bypasses DWM composition. This is a resolution/visibility effect, not a fix.
+
+## The 120 fps cap we kept seeing
+
+Not our code: vanilla `options.txt` has `maxFps:120` (the benchmark harness also pins it), and the
+display is 240 Hz. With Frame Generation on, presented fps is 2x rendered (`uplift=2.00x`), so the
+cap only ever applied to rendered frames. Every earlier "free" reading that landed at 119.5-119.9
+was the limiter, not the GPU - including the original RR-vs-FG cost decomposition, which is why it
+needed the above-cap reruns to separate.
+
+## Chosen playable configuration (2026-12-10, owner-supervised)
+
+```
+render_scale=100    # FSR 4 Native AA (1:1, quality preset auto-tracked)
+amd_fg=1            # Frame Generation on (2x presented) - kept clean in the A/B
+rt_denoise=0        # Ray Regeneration off until its history/reprojection is fixed
+rt_nrc=0            # Radiance Caching off until its composite veil is fixed
+hud_native=1  rt_shadows=1  rt_hand_denoise=1  rt_samples=4  rt_sun_angle=0.267
+```
+
+The all-on profile from `docs/ALL-REDSTONE-ON-2026-12-09.md` remains opt-in with these caveats.
+Switching is live in the DX12 video settings screen (F9 / Video Settings -> render scale):
+100 % = FSR 4 Native AA, 67 % = Quality (1.5x), 50 % = Performance (2.0x); the preset now follows
+the slider because `Dx12Backend.pushFsr4Config()` maps render_scale to the FSR quality mode
+(previously the preset was never pushed, so Native AA was unreachable).
+
+## FSR 4 quality-preset wiring (this change)
+
+`Dx12Backend.pushFsr4Config()` computes `quality = scale >= 80 ? 0 : scale >= 62 ? 1 : scale >= 54 ? 2
+: scale >= 45 ? 3 : 4` and calls `dx12Fsr4SetConfig(true, quality)`; called from backend init, from
+the render-scale option callbacks in both settings screens, and from `Dx12Config.setRenderScale`
+(guarded). Verified in the running client:
+
+```
+[dx12-fsr] config pushed: enabled=1 quality=0
+[dx12-fsr] FSR4 SR: ok render=1280x720 out=1280x720 quality=NativeAA(0) provider='4.1.2'
+[dx12-fsr] blit-path dispatch ok: src=1280x720 out=1280x720
+[dx12-fg] stats: uplift=2.00x prepareFail=0 hudRoute=callback
+```
+
+## Open
+
+* NRC composite veil/black-lift: needs the grid-resolution/gain/exposure fix above.
+* RR pop-in: needs verified motion-vector/rotation history handling.
+* FG generated-frame quality on the clean baseline was observed by the owner but not yet quantified
+  with a presented-frame capture; the usual shimmer/latency caveats remain.
+* The check gate still runs against the all-on shipped baseline; the playable clean profile is a
+  user-facing configuration, not the benchmark baseline.

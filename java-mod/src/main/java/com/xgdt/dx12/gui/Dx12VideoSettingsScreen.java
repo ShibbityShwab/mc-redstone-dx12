@@ -211,7 +211,10 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(value + "%")),
             new OptionInstance.IntRange(50, 100), cfg.getRenderScale(),
-            cfg::setRenderScale);
+            v -> {
+                cfg.setRenderScale(v);
+                Dx12Backend.pushFsr4Config();
+            });
         this.upscaleModeOption = new OptionInstance<>(
             "options.gl4dx12.upscale_mode", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,

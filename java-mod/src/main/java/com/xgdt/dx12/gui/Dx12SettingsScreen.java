@@ -2,6 +2,7 @@ package com.xgdt.dx12.gui;
 
 import com.mojang.serialization.Codec;
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Native;
 import java.util.List;
 import java.util.Locale;
@@ -67,7 +68,10 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
         this.list.addBig(slider("options.gl4dx12.render_scale",
             tooltip("options.gl4dx12.render_scale.tip", false),
             50, 100, cfg.getRenderScale(),
-            v -> Component.literal(v + "%"), cfg::setRenderScale));
+            v -> Component.literal(v + "%"), v -> {
+                cfg.setRenderScale(v);
+                Dx12Backend.pushFsr4Config();
+            }));
         this.list.addBig(toggle("options.gl4dx12.hud_native",
             tooltip("options.gl4dx12.hud_native.tip", false),
             cfg.getHudNative() == 1, v -> cfg.setHudNative(v ? 1 : 0)));

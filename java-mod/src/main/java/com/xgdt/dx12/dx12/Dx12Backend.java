@@ -129,6 +129,9 @@ public class Dx12Backend implements GpuBackend {
             device.clearPipelineCache();
             // 设备就绪后把配置里的上采样参数推送到原生 blit 管线。
             pushUpscaleParams();
+            // FSR 4 quality preset: must track render_scale or the NativeAA / Quality /
+            // Performance selection disagrees with the actual render target ratio.
+            pushFsr4Config();
             // 同上，把帧生成参数推送到原生渲染线程。
             pushFrameGenParams();
             // NGX（DLSS）：有 App ID 才会真正初始化，否则原生侧只记一条日志。
@@ -159,6 +162,26 @@ public class Dx12Backend implements GpuBackend {
     public static void pushUpscaleParams() {
         Dx12Config cfg = Dx12Config.getInstance();
         Dx12Native.dx12SetUpscaleParams(cfg.getUpscaleMode(), cfg.getUpscaleSharpness() / 100.0f);
+    }
+
+    /**
+     * Push the FSR 4 quality preset that matches {@code render_scale}, so the upscaler's
+     * NativeAA / Quality / Balanced / Performance selection agrees with the real render
+     * target size (100 % = NativeAA 1.0x, 67 % = Quality 1.5x, 50 % = Performance 2.0x).
+     * Called at backend init and after an in-game render-scale change.
+     */
+    public static void pushFsr4Config() {
+        if (!Dx12Native.isLoaded()) {
+            return;
+        }
+        Dx12Config cfg = Dx12Config.getInstance();
+        int scale = cfg.getRenderScale();
+        int quality = scale >= 80 ? 0 : scale >= 62 ? 1 : scale >= 54 ? 2 : scale >= 45 ? 3 : 4;
+        try {
+            Dx12Native.dx12Fsr4SetConfig(true, quality);
+        } catch (Throwable t) {
+            LOGGER.warn("[dx12] FSR4 config push failed: {}", t.toString());
+        }
     }
 
     /**

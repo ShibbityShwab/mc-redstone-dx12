@@ -372,6 +372,13 @@ public class Dx12Config {
         this.renderScale = Math.max(50, Math.min(100, scale));
         props.setProperty(KEY_RENDER_SCALE, String.valueOf(this.renderScale));
         save();
+        // Keep the FSR 4 quality preset in sync with the real render ratio (bench entrypoint
+        // and any other non-UI caller changes this directly).
+        try {
+            com.xgdt.dx12.dx12.Dx12Backend.pushFsr4Config();
+        } catch (Throwable ignored) {
+            // backend not initialised yet (config load); Dx12Backend.init pushes it later
+        }
     }
 
     public int getUpscaleMode() { return upscaleMode; }

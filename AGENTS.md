@@ -114,6 +114,7 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 
 ```
 render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
+  # render_scale 100 % = FSR 4 Native AA (1:1); 67 % = Quality 1.5x; 50 % = Performance 2.0x.
 rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1  dx12_bench=0
 ```
 
@@ -249,6 +250,7 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    breakdown (RR-only/FG-only free, RR+FG pair ~31% slower, NRC +~10%) is in
    `docs/ALL-REDSTONE-ON-2026-12-09.md`.
    Cost is gated by the FSR4 upscaling stage: all-on at `render_scale=100` runs at 119 fps, at 85 %,
+   **2026-12-10 - presentation artifacts (owner-observed, A/B isolated): NRC = translucent camera-parallaxed mask/glare; RR = pop-in. Playable clean profile is render_scale=100 (Native AA) + amd_fg=1 + rt_denoise=0 + rt_nrc=0. See `docs/ARTIFACTS-2026-12-10.md`.**
    53.7 fps and at the shipped 67 %, 74-80 fps (non-monotonic) - see the all-on doc.
 8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
    evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
