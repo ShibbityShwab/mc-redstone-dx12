@@ -1630,10 +1630,17 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
             d.Format = res->GetDesc().Format;
             dcRef.device->CreateShaderResourceView(res, &d, gbAt(index));
         };
+        // The UAV descriptors live in the SECOND descriptor range of the same
+        // table (OffsetInDescriptorsFromTableStart = kGbUavBase). Indexing them
+        // from 0 wrote them over the t0/t1 SRVs AND left the shader's u0/u1
+        // descriptors unwritten, so the prepare wrote its radiance nowhere and
+        // the denoiser read a zero signal (measured before the fix:
+        // rt-radiance meanRaw=0.0000 coverage=0.0%).
         auto gbUav = [&](UINT index, ID3D12Resource* res) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
             d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            dcRef.device->CreateUnorderedAccessView(res, nullptr, &d, gbAt(index));
+            dcRef.device->CreateUnorderedAccessView(res, nullptr, &d,
+                gbAt(kGbUavBase + index));
         };
 
         // prepare bindings: t0 normals, t1 diffuse albeodo, t2 visibility,
@@ -2035,10 +2042,16 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
             sd.Format = res->GetDesc().Format;
             dcR.device->CreateShaderResourceView(res, &sd, gbAtR(index));
         };
+        // Same table-layout correction as the prepare pass: u0/u1 are the second
+        // descriptor range (OffsetInDescriptorsFromTableStart = kGbUavBase), not
+        // table offsets 0/1. Writing them at 0/1 clobbered the t0/t1 SRVs and left
+        // uVisOut unwritten, so the resolve never produced the visibility
+        // multiplier the composite reads.
         auto uavAt = [&](UINT index, ID3D12Resource* res) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
             ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            dcR.device->CreateUnorderedAccessView(res, nullptr, &ud, gbAtR(index));
+            dcR.device->CreateUnorderedAccessView(res, nullptr, &ud,
+                gbAtR(kGbUavBase + index));
         };
         // The resolve shader rebuilds albedo*N.L*sun from t0/t1, so it needs the
         // SAME sun vector and radiance scale the prepare pass used. It reads t4
