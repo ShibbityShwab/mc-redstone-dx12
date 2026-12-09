@@ -70,43 +70,63 @@ public class Dx12Mod implements ClientModInitializer {
     private static void startExitWatchdog() {
         Thread watchdog = new Thread(() -> {
             try {
+                Thread renderThread = null;
+                int enumerations = 0;
                 while (true) {
                     Thread.sleep(5000);
-                    boolean renderAlive = Thread.getAllStackTraces().keySet().stream()
-                        .anyMatch(t -> "Render thread".equals(t.getName()));
-                    if (renderAlive) {
+                    if (renderThread == null) {
+                        // Cache the render thread once. ThreadGroup.enumerate() is a plain
+                        // thread-list walk (no stack capture, no safepoint), unlike the
+                        // Thread.getAllStackTraces() this loop used to call every 5 s:
+                        // that is a full JVM thread dump whose periodic stall showed up as a
+                        // frame-time spike that no Java profiler could attribute
+                        // (DX12-JAVA-AUDIT §2.18).
+                        renderThread = findThreadByName(RENDER_THREAD_NAME);
+                        ++enumerations;
+                        if (renderThread != null) {
+                            System.err.println("[dx12-java] watchdog: cached render thread"
+                                + " name='" + RENDER_THREAD_NAME + "' after " + enumerations
+                                + " thread-list walks; polling isAlive() from here"
+                                + " (no per-tick stack capture)");
+                            System.err.flush();
+                        }
+                        continue;
+                    }
+                    if (renderThread.isAlive()) {
                         continue;
                     }
                     // 渲染线程已消失：正常关闭时 JVM 会很快退出；再宽限 15 秒。
                     Thread.sleep(15000);
-                    boolean stillNoRender = Thread.getAllStackTraces().keySet().stream()
-                        .noneMatch(t -> "Render thread".equals(t.getName()));
-                    if (stillNoRender) {
-                        StringBuilder sb = new StringBuilder("[dx12-java] WATCHDOG: Render thread gone but JVM alive >20s, forcing exit\n");
-                        for (java.util.Map.Entry<Thread, StackTraceElement[]> en
-                            : Thread.getAllStackTraces().entrySet()) {
-                            Thread t = en.getKey();
-                            sb.append("Thread ").append(t.getName())
-                                .append(" [").append(t.getState()).append("] daemon=")
-                                .append(t.isDaemon()).append('\n');
-                            for (StackTraceElement el : en.getValue()) {
-                                sb.append("    at ").append(el).append('\n');
-                            }
-                        }
-                        String msg = sb.toString();
-                        System.err.println(msg);
-                        System.err.flush();
-                        try {
-                            String path = System.getProperty("java.io.tmpdir");
-                            if (path == null) path = ".";
-                            java.io.FileWriter fw = new java.io.FileWriter(path + "\\dx12-java.log", true);
-                            fw.write(msg + "\n");
-                            fw.close();
-                        } catch (Exception ignored) {
-                        }
-                        System.err.println("[dx12-java] WATCHDOG: System.exit(1)");
-                        System.exit(1);
+                    if (renderThread.isAlive()) {
+                        // Render thread restarted (not expected in vanilla); re-resolve.
+                        renderThread = null;
+                        continue;
                     }
+                    // Only pay for a full stack walk now that something is already wrong.
+                    StringBuilder sb = new StringBuilder("[dx12-java] WATCHDOG: Render thread gone but JVM alive >20s, forcing exit\n");
+                    for (java.util.Map.Entry<Thread, StackTraceElement[]> en
+                        : Thread.getAllStackTraces().entrySet()) {
+                        Thread t = en.getKey();
+                        sb.append("Thread ").append(t.getName())
+                            .append(" [").append(t.getState()).append("] daemon=")
+                            .append(t.isDaemon()).append('\n');
+                        for (StackTraceElement el : en.getValue()) {
+                            sb.append("    at ").append(el).append('\n');
+                        }
+                    }
+                    String msg = sb.toString();
+                    System.err.println(msg);
+                    System.err.flush();
+                    try {
+                        String path = System.getProperty("java.io.tmpdir");
+                        if (path == null) path = ".";
+                        java.io.FileWriter fw = new java.io.FileWriter(path + "\\dx12-java.log", true);
+                        fw.write(msg + "\n");
+                        fw.close();
+                    } catch (Exception ignored) {
+                    }
+                    System.err.println("[dx12-java] WATCHDOG: System.exit(1)");
+                    System.exit(1);
                 }
             } catch (InterruptedException e) {
                 // daemon 线程，忽略
@@ -114,5 +134,39 @@ public class Dx12Mod implements ClientModInitializer {
         }, "dx12-exit-watchdog");
         watchdog.setDaemon(true);
         watchdog.start();
+    }
+
+    /** Vanilla names its render thread this; the previous watchdog matched it by name too. */
+    private static final String RENDER_THREAD_NAME = "Render thread";
+
+    /**
+     * Find a live thread by name with {@link ThreadGroup#enumerate(Thread[], boolean)}: it walks
+     * the thread list only (no stack capture, no safepoint), so it is cheap enough to use as the
+     * one-time lookup that replaces {@code Thread.getAllStackTraces()} in the watchdog.
+     */
+    private static Thread findThreadByName(String name) {
+        ThreadGroup group = Thread.currentThread().getThreadGroup();
+        while (group != null && group.getParent() != null) {
+            group = group.getParent();
+        }
+        if (group == null) {
+            return null;
+        }
+        Thread[] threads = new Thread[group.activeCount() + 16];
+        int count;
+        while (true) {
+            count = group.enumerate(threads, true);
+            if (count < threads.length) {
+                break;
+            }
+            threads = new Thread[threads.length * 2];
+        }
+        for (int i = 0; i < count; i++) {
+            Thread thread = threads[i];
+            if (thread != null && name.equals(thread.getName())) {
+                return thread;
+            }
+        }
+        return null;
     }
 }

@@ -12,6 +12,7 @@ import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.util.TextureViewAndSampler;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
@@ -53,6 +54,14 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     /** DEBUG: true 时强制所有 pass 使用 withoutDepth PSO（禁用深度测试/写入），用于排查黑屏是否由深度问题导致。 */
     private static final boolean DEBUG_DISABLE_DEPTH_TEST = false;
 
+    /**
+     * Env-gated diagnostics. Hoisted to class init: {@code System.getenv} on a per-pipeline /
+     * per-indirect-draw path is a validated map lookup + String hashing that the JIT cannot fold
+     * (DX12-JAVA-AUDIT §2.22).
+     */
+    private static final boolean DIAG_NODEPTH = "1".equals(System.getenv("DX12_DIAG_NODEPTH"));
+    private static final boolean DIAG_ARGS = "1".equals(System.getenv("DX12_DIAG_ARGS"));
+
     private final @Nullable Dx12Device device;
     private final long ctx;
     private final @Nullable RenderArea renderArea;
@@ -68,7 +77,15 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     private @Nullable Dx12CompiledRenderPipeline pipeline;
     private boolean anyDescriptorDirty = false;
     private final Map<String, GpuBufferSlice> uniforms = new HashMap<>();
-    private final Map<String, TextureViewAndSampler> textures = new HashMap<>();
+    /**
+     * Sampler bindings. The value is the frontend's OWN
+     * {@code com.mojang.renderpearl.util.TextureViewAndSampler} record, not a copy: the frontend
+     * allocates that record once per sampled-texture bind (it has to pass the value through
+     * {@code setUniform(int, Object)}), so re-wrapping it here allocated a second record on every
+     * texture bind of every draw. We cannot remove the frontend's allocation, only ours.
+     */
+    private final Map<String, TextureViewAndSampler> textures =
+        new HashMap<>();
     /** P22：帧计数，用于每帧打印一次 DynamicTransforms offset 诊断（确认 ring buffer rotate 生效）。 */
     private int frameCount = 0;
 
@@ -86,8 +103,22 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     private int[] pushTexelFormats = new int[8];
     private long[] pushViews = new long[8];
 
-    private record TextureViewAndSampler(Dx12GpuTextureView view, Dx12GpuSampler sampler) {
-    }
+    /**
+     * Adapter from {@link RenderPass.UniformUploader} to this backend's uniform setters. Built
+     * once per pass, not once per draw: {@code drawMultipleIndexed()} used to allocate a fresh
+     * anonymous instance for every draw in the batch.
+     */
+    private final RenderPass.UniformUploader uniformUploader = new RenderPass.UniformUploader() {
+        @Override
+        public void setUniform(String name, GpuBufferSlice value) {
+            Dx12RenderPassBackend.this.setUniform(name, value);
+        }
+
+        @Override
+        public void pushConstants(ByteBuffer data) {
+            Dx12RenderPassBackend.this.pushConstants(data);
+        }
+    };
 
     public Dx12RenderPassBackend(@Nullable Dx12Device device, long ctx,
         @Nullable RenderArea renderArea, int outputWidth, int outputHeight,
@@ -222,7 +253,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         // atlas/PIP passes need the Y-flip variant (26.3 resolved this inside setPipeline via
         // getOrCompilePipeline(pipeline, flipY)); rebuild it on demand from the same info so the
         // shader Y-flip + cull-disable injection keeps working.
-        if (this.flipY && !compiled.isFlipY() && this.device != null) {
+        if (this.flipY && compiled != null && !compiled.isFlipY() && this.device != null) {
             // Pass the exact binding-indexed table along: the flipY variant's uniforms are
             // addressed by the same indices as its base, and a positional fallback table would
             // resolve them to the wrong names.
@@ -232,13 +263,16 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 compiled = flipped;
             }
         }
-        RenderPipeline pipeline = compiled.info();
         if (compiled == null || !compiled.isValid()) {
-            System.err.println("[dx12-java] pipeline " + pipeline.getLocation()
+            // The null check must come first: `compiled.info()` on a null pipeline was a latent
+            // NPE one line above the guard that was supposed to catch it (DX12-JAVA-AUDIT §2.22).
+            System.err.println("[dx12-java] pipeline "
+                    + (compiled == null ? "<null>" : compiled.info().getLocation())
                     + " is not valid (shader compilation failed); skipping this pass");
             this.pipeline = null;
             return;
         }
+        RenderPipeline pipeline = compiled.info();
         this.pipeline = compiled;
         this.anyDescriptorDirty = true;
         // P22：desc.hasDepth 来自渲染 pass（是否有 depth attachment），但 PSO 变体选择
@@ -249,7 +283,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         boolean useDepth = this.hasDepth && pipelineHasDepth;
         // Temporary diagnostic: DX12_DIAG_NODEPTH=1 forces the depthless PSO variant so a
         // depth-state bug surfaces as otherwise-missing terrain becoming visible.
-        if ("1".equals(System.getenv("DX12_DIAG_NODEPTH"))) {
+        if (DIAG_NODEPTH) {
             useDepth = false;
         }
         boolean ok = Dx12Native.dx12SetPipeline(this.ctx, compiled.handle(), useDepth);
@@ -289,8 +323,20 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             this.textures.remove(name);
             return;
         }
+        // External callers pay one record here; the hot path (the frontend's
+        // setUniform(int, Object)) reuses the record the frontend already built.
         this.textures.put(name, new TextureViewAndSampler(
-            (Dx12GpuTextureView) textureView, (Dx12GpuSampler) sampler));
+            textureView, sampler));
+        ++sTextureBinds;
+        ++sTexturePairAllocations;
+        this.anyDescriptorDirty = true;
+    }
+
+    /** Store the frontend's own pair: no per-bind allocation on the hot path. */
+    private void putTexture(String name,
+        TextureViewAndSampler pair) {
+        this.textures.put(name, pair);
+        ++sTextureBinds;
         this.anyDescriptorDirty = true;
     }
 
@@ -299,23 +345,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         this.anyDescriptorDirty = true;
     }
 
-    /**
-     * 26.3 grew RenderPass.UniformUploader from one abstract method to two (it also carries
-     * pushConstants now), so the old {@code this::setUniform} method reference is no longer a
-     * functional interface target. Build the adapter once per pass instead.
-     */
+    /** The pass-level adapter, built once in the field initializer (no per-draw allocation). */
     private RenderPass.UniformUploader uniformUploader() {
-        return new RenderPass.UniformUploader() {
-            @Override
-            public void setUniform(String name, GpuBufferSlice value) {
-                Dx12RenderPassBackend.this.setUniform(name, value);
-            }
-
-            @Override
-            public void pushConstants(ByteBuffer data) {
-                Dx12RenderPassBackend.this.pushConstants(data);
-            }
-        };
+        return this.uniformUploader;
     }
 
     /**
@@ -371,8 +403,8 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             return;
         }
         String name = uniforms.get(index);
-        if (value instanceof com.mojang.renderpearl.util.TextureViewAndSampler pair) {
-            this.bindTexture(name, pair.view(), pair.sampler());
+        if (value instanceof TextureViewAndSampler pair) {
+            this.putTexture(name, pair);
             if ("WaterMaskSampler".equals(name)) {
                 // P1: the ONE real per-pixel material signal this client has.
                 // Hand the mask texture to the G-buffer so water becomes
@@ -547,7 +579,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                         }
                     }
                     types[i] = 1;
-                    views[i] = texture.view().handle();
+                    // The backend only ever receives its own Dx12GpuTextureView: the frontend
+                    // passes back whatever view the device created, and this device creates
+                    // Dx12GpuTextureView. A foreign view would mean another backend is bound.
+                    views[i] = ((Dx12GpuTextureView) texture.view()).handle();
                     // P22：打印 Sampler0 view handle，验证纹理视图是否正常传递（P29：仅 verbose）
                     if (Dx12Native.LOG_VERBOSE && "Sampler0".equals(entry.name())
                         && System.err instanceof java.io.PrintStream) {
@@ -757,12 +792,29 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public static long gDiagDrawIndexedCount = 0;
     public static long gDiagIndirectCount = 0;
 
-    // Diagnostic logging used to fire every 1000 draws; at ~7000 draws/frame that produced
-    // ~600k lines (86 MB) per session. Throttle by wall clock: counters stay live, one line
-    // every 5 s, so the log remains useful without paying string-format + IO cost per frame.
+    // Diagnostic logging used to fire every 1000 draws; in 26.4 in-world that is ~128k draws/s
+    // (latest.log measured: 639k draws per 5 s), so the counters stay live but the wall-clock
+    // comparison runs at most once per 256 diagnostic calls. The clock read itself was the last
+    // per-draw cost left here: `System.currentTimeMillis()` on EVERY draw is not JIT-foldable
+    // (DX12-JAVA-AUDIT §2.19). With the mask a 5 s line costs ~1/256 of the previous clock reads.
     private static long sDiagLastMs = 0L;
+    private static int sDiagTicks = 0;
+    private static long sDiagCalls = 0L;
+    private static long sDiagClockReads = 0L;
+    /**
+     * Sampler-bind churn: binds on the hot path vs records this class had to allocate for them.
+     * Before the pair-reuse fix every bind also allocated a second TextureViewAndSampler, so
+     * this counter pair is the measured before/after (hot binds should now report 1:0).
+     */
+    private static long sTextureBinds = 0L;
+    private static long sTexturePairAllocations = 0L;
 
     private static boolean dx12DiagDue() {
+        ++sDiagCalls;
+        if ((++sDiagTicks & 0xFF) != 0) {
+            return false;   // at most one wall-clock read per 256 draws
+        }
+        ++sDiagClockReads;
         long now = System.currentTimeMillis();
         if (now - sDiagLastMs < 5000L) {
             return false;
@@ -782,6 +834,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 ? "none" : this.pipeline.info().getLocation().toString();
             System.err.println("[dx12-diag] draws=" + gDiagDrawCount
                 + " indexed=" + gDiagDrawIndexedCount
+                + " diagCalls=" + sDiagCalls
+                + " clockReads=" + sDiagClockReads + " (1 per 256 calls)"
+                + " texBinds=" + sTextureBinds
+                + " texPairAllocs=" + sTexturePairAllocations
                 + " pipeline=" + name
                 + " idx=" + indexCount + " inst=" + instanceCount);
         }
@@ -836,7 +892,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             System.err.println("[dx12-diag] indirect=" + gDiagIndirectCount
                 + " pipeline=" + diagName + " drawCount=" + drawCount);
         }
-        if ("1".equals(System.getenv("DX12_DIAG_ARGS")) && (gDiagIndirectCount % 600L) == 0L) {
+        if (DIAG_ARGS && (gDiagIndirectCount % 600L) == 0L) {
             try (GpuBufferSlice.MappedView view =
                      commands.buffer().map(commands.offset(), (long) drawCount * 20L, true, false)) {
                 java.nio.ByteBuffer args = view.data();

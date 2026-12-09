@@ -29,7 +29,7 @@ import org.slf4j.LoggerFactory;
 public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline, BackendRenderPipeline {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
     private final RenderPipeline info;
-    private final long handle;                 // native Dx12Pipeline*
+    private long handle;                       // native Dx12Pipeline*; zeroed by close()
     private final Dx12IntermediaryShaderModule vertexShader;  // 用于 buildBindings() 推导
     private final Dx12IntermediaryShaderModule fragmentShader; // 用于 buildBindings() 推导
     private final String vertexHlsl;
@@ -215,8 +215,12 @@ public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline,
 
     @Override
     public void close() {
-        if (this.handle != 0) {
-            Dx12Native.dx12DestroyPipeline(this.handle);
+        // Zero the handle BEFORE destroying the native object: `isClosed()` is `handle == 0`, so
+        // without this a second close() double-freed the native pipeline (DX12-JAVA-AUDIT §2.22).
+        long h = this.handle;
+        if (h != 0) {
+            this.handle = 0;
+            Dx12Native.dx12DestroyPipeline(h);
         }
     }
 }
