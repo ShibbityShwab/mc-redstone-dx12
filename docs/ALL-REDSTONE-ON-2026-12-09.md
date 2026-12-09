@@ -142,10 +142,20 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
 
 ## 7. Open
 
-* **NRC sky darkening** (-2.9% at 09:00, -7 to -8% at 12:00): next probe is `nrc_debug_view=3` on the
-  deep-sky patch to see whether `NrcGiModulate` classifies sky as surface (expected: a depth-input bug).
-* **RR+FG interaction cost** (~31 %): individually free, jointly expensive. Needs a queue/timing trace
-  (render vs present queue serialization around the FG callback) before a fix is attempted.
+* **NRC sky darkening** (-2.9% at 09:00, -7 to -8% at 12:00): **isolated to the GiTex composite term.**
+  In-session A/B with `nrc_gain=0` (GiTex neutral, NRC still training) makes deep-sky identical to NRC-off
+  (0.76298 vs 0.76299); NRC-off vs on with default gain is 0.8059 vs 0.7822 at 09:00. `nrc_debug_view=3`
+  suggested mask=1 on sky, but the debug-view path itself renders only part of the screen (debug view 8
+  capture: left half debug content, right half black), so next probe is a **region readback of `nrcGi`**
+  (or a fixed debug-8 sky-classification probe with a working debug path), not another screenshot guess.
+* **RR+FG interaction cost** (~31 %): **CPU staging is ruled out** (measured with new per-stage
+  timers: `[dx12-fg] cpu: prepare=0.03-0.04ms/call, presentCb=0.01-0.02ms/call`, interval tracks the frame
+  rate). The **RR chain GPU cost is ~1.0 ms** at 857x482 (0.77 ms at 640x360) measured with an in-frame
+  D3D12 timestamp pair. The cost scales with render pixels (67%->50% render scale: 80.6->112.7 fps) and is
+  unchanged by `hud_native=0` (80.3) or `rt_samples=1` (83.2), so it is GPU-side render-resolution work,
+  not the FG present path or the RT sample count. Open: fresh-launch A/B (toggling RR mid-session leaves
+  FG-only at 94.3 fps vs 119.5 when FG starts without an RR context, so a lingering reset/state effect is
+  suspected); next instrument the FG interpolation dispatch GPU time and the whole-frame GPU time.
 * **NRC composite brightness lift** (+14 % at low sun): expected implementation gap (no real material
   albedo), documented; a future real G-buffer/albedo path would change it. The sky darkening above is a
   separate, fixable defect.
@@ -153,3 +163,29 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
   rate, shadow shimmer under motion).
 * Ray Regeneration remains 2.5 % darker than no-denoise on the same pose (direct-diffuse contract); it is
   now enabled as requested rather than gated on parity.
+
+## 8. Round-1 follow-up measurements (2026-12-09 late)
+
+Instrumentation added while chasing the open items above (all in `dll-diag.log`):
+
+* `[dx12-fg] cpu: prepare=...ms/call(n=... -> % of window) presentCb=...ms/call(...) cbInterval=...ms` -
+  per-stage CPU time every 5 s (`native/src/amd_fg.cpp`).
+* `rt-denoise gpu: rrChain last=...ms avg=...ms n=... (prepare+ffxDispatch+resolve, sampled 1/120 frames)` -
+  D3D12 timestamp pair around the whole Ray Regeneration chain (`native/src/fsr_ray_regeneration.cpp`).
+* `nrc_debug_view=8` - sky-classification probe in `NrcGiModulate`: r=IsSkyDepth(raw depth),
+  g=surface, b=raw depth (clamps widened to 0..8 in `Dx12Config.java` and `nrc_gi.cpp`). NOTE: the NRC
+  debug-view path currently renders only part of the screen (left half debug content, right half black in
+  the view-8 capture), so screenshots from it are not trustworthy until that debug path is fixed.
+
+Measured values that constrain the open items:
+
+| probe | result |
+|---|---|
+| RR+FG CPU staging | `prepare=0.03-0.04 ms/call`, `presentCb=0.01-0.02 ms/call`, `cbInterval` 4.7-14.1 ms tracking fps -> **CPU is not the cost** |
+| RR chain GPU (with FG on) | **0.99 ms** at 857x482, **0.77 ms** at 640x360 |
+| render-scale scaling (FG+S4, RR on) | 67% -> **80.6 fps**, 50% -> **112.7 fps** (+40%) -> GPU-bound on render-resolution work |
+| `hud_native=0` | **80.3 fps** (no change) -> FG present-callback HUD route is not the cost |
+| `rt_samples=1` | **83.2 fps** (no change) -> RT sample count is not the cost |
+| RR on vs off (same session, FG on) | **82.8 vs 94.3 fps** (1.5 ms difference, consistent with the ~1 ms RR GPU chain) |
+| FG-only fresh launch vs after an RR toggle | 119.5 fps fresh vs 94.3 fps after an RR-on row -> suspected lingering reset/state effect, open |
+| NRC sky A/B (`nrc_gain=0`) | deep sky 0.76298 (NRC on, neutral GiTex) vs 0.76299 (NRC off) -> **GiTex composite term is the darkener**, not NRC's presence |

@@ -1012,6 +1012,22 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     const float kSun = Misc5.x;
     const float ratio = Misc5.y;
 
+    // Debug view 8 (added 2026-12-09 late): sky-detection probe. The composite
+    // re-encodes with 1/gamma, so store pow(value, gamma):
+    //   r = IsSkyDepth(raw depth) ? 1 : 0
+    //   g = surface (= !IsSkyDepth) ? 1 : 0
+    //   b = raw depth value (0..1)
+    // Reading r/g at a known sky pixel tells whether the shader classifies the
+    // no-material sky as sky with the depth buffer it is actually given.
+    if (debugMode == 8)
+    {
+        const float d = LoadDepth(px, maxPx);
+        const float sky = IsSkyDepth(d) ? 1.0 : 0.0;
+        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma),
+                           pow(saturate(d), gamma), 0.0);
+        return;
+    }
+
     float3 P, N, V;
     if (!SurfaceAtPixel(px, maxPx, P, N, V))
     {

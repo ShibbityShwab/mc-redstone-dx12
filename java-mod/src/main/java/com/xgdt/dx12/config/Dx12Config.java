@@ -684,7 +684,7 @@ public class Dx12Config {
      * {@link #load()} always accepted 0..7, so the setter now matches the loader.
      */
     public void setNrcDebugView(int view) {
-        this.nrcDebugView = Math.max(0, Math.min(7, view));
+        this.nrcDebugView = Math.max(0, Math.min(8, view));   // 8 = sky-classification probe (2026-12-09 late)
         props.setProperty(KEY_NRC_DEBUG_VIEW, String.valueOf(this.nrcDebugView));
         save();
     }
@@ -919,7 +919,7 @@ public class Dx12Config {
                     parseInt(props.getProperty(KEY_NRC_TRAIN_EVERY, "1"), 1)));
                 nrcHoldout = Math.max(0, Math.min(4096,
                     parseInt(props.getProperty(KEY_NRC_HOLDOUT, "256"), 256)));
-                nrcDebugView = Math.max(0, Math.min(7,
+                nrcDebugView = Math.max(0, Math.min(8,
                     parseInt(props.getProperty(KEY_NRC_DEBUG_VIEW, "0"), 0)));
                 nrcGain = Math.max(0, Math.min(400,
                     parseInt(props.getProperty(KEY_NRC_GAIN, "100"), 100)));

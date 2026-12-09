@@ -454,4 +454,12 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
   (`dll-diag`: `rt-denoise: gb-resolve first dispatch ... skyGuard=linearDepth0->v=1`). The visible grain
   is in **cloud pixels** (clouds have depth, so RR denoises them: HF metric 0.0094 -> 0.019), and
   **NRC darkens the sky** by 2.9% at 09:00 and 7-8% at 12:00 - an open defect (next probe:
-  `nrc_debug_view=3` on the deep-sky patch). Evidence: section 4 of `docs/ALL-REDSTONE-ON-2026-12-09.md`.
+  `nrc_debug_view=3` on the deep-sky patch). Evidence: section 4 of `docs/ALL-REDSTONE-ON-2026-12-09.md`.* **Round-1 follow-up (2026-12-09 late, goal `87b4a505`):** the NRC sky darkening is isolated to the GiTex
+  composite term - with `nrc_gain=0` (GiTex neutral) the deep-sky measurement is identical to NRC-off
+  (0.76298 vs 0.76299), while NRC-on vs off is 0.7822 vs 0.8059. A `nrc_debug_view=8` sky-classification
+  probe was added, but the NRC debug-view path only renders part of the screen, so screenshots from it are
+  not evidence until that path is fixed; next is a region readback of `nrcGi`. The RR+FG interaction is
+  constrained: CPU staging is negligible (`prepare=0.03-0.04ms/call`, `presentCb=0.01-0.02ms/call`), the RR
+  chain costs ~0.99ms GPU at 857x482 (timestamp pair), and the cost scales with render pixels
+  (67%->50% scale: 80.6->112.7 fps) with no change from `hud_native=0` or `rt_samples=1` - GPU-side
+  render-resolution work, root cause still open (see `docs/ALL-REDSTONE-ON-2026-12-09.md` section 8).

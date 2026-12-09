@@ -156,6 +156,50 @@ long long gDispatchCount = 0;
 // Slot the most recent direct-diffuse dispatch wrote. Used only by the radiance
 // readback diagnostic (rtDenoiseRadianceStats); -1 until such a dispatch ran.
 int gLastGbufSlot = -1;
+// CPU time of the ffxDispatch call (RR+FG interaction investigation, 2026-12-09 late).
+double gRrDispatchUsSum = 0.0;
+long long gRrDispatchN = 0;
+
+// GPU timing of the whole RR chain (prepare -> ffxDispatch -> resolve), sampled once
+// per ~120 dispatches into a query pool and read back on the next periodic log.
+// RR+FG interaction investigation, 2026-12-09 late.
+QueryPool* gRrGpuPool = nullptr;
+bool gRrGpuT0Written = false;
+bool gRrGpuPending = false;
+double gRrGpuSumMs = 0.0;
+double gRrGpuLastMs = 0.0;
+long long gRrGpuN = 0;
+
+// The GPU timing readback blocks the device for a timestamp resolve, which perturbs the
+// FG present pacing it is trying to measure (a gate run caught a row at 119.7 fps when
+// FG was effectively not pacing). Opt in only: set DX12_RR_GPU_TIMING=1 before launch.
+static bool rrGpuTimingEnabled() {
+    static int sEnabled = -1;
+    if (sEnabled < 0) {
+        char buf[32] = {0};
+        const DWORD n = GetEnvironmentVariableA("DX12_RR_GPU_TIMING", buf, sizeof(buf));
+        sEnabled = (n > 0 && buf[0] != '0') ? 1 : 0;
+    }
+    return sEnabled == 1;
+}
+
+static void pollRrGpuTiming() {
+    if (!gRrGpuPending || !gRrGpuPool) return;
+    long long v[2] = {0, 0};
+    std::string e;
+    if (readQueryValues(gRrGpuPool, 0, 2, v, e)) {
+        const unsigned long long f = getTimestampFrequency();
+        if (f > 0 && v[1] >= v[0]) {
+            const double ms = (double)(v[1] - v[0]) * 1000.0 / (double)f;
+            if (ms >= 0.0 && ms < 1000.0) {
+                gRrGpuLastMs = ms;
+                gRrGpuSumMs += ms;
+                ++gRrGpuN;
+            }
+        }
+    }
+    gRrGpuPending = false;
+}
 bool gLoggedActive = false;
 
 // ---------------------------------------------------------------------------
@@ -1584,6 +1628,19 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
     float resolveGain = 1.0f;
 
     if (useGbuf) {
+        // GPU timestamp start of the whole RR chain for this sampled frame (see
+        // pollRrGpuTiming). One sample per ~120 dispatches keeps the readback cheap.
+        {
+            static int sGpuSampleTick = 0;
+            if (!gRrGpuPool) {
+                std::string e;
+                gRrGpuPool = createQueryPool(4, e);
+            }
+            if (rrGpuTimingEnabled() && gRrGpuPool && !gRrGpuT0Written && (sGpuSampleTick++ % 120) == 0) {
+                std::string e;
+                if (writeTimestampToPool(ctx, gRrGpuPool, 0, e)) gRrGpuT0Written = true;
+            }
+        }
         // ---- 1a) P2 prepare: radiance from the shared G-buffer --------------
         GbConstants gc{};
         gc.size[0] = (float)renderW;
@@ -1926,7 +1983,8 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
     d.renderSize.width = renderW;
     d.renderSize.height = renderH;
 
-    int frameIndex = 0;
+
+int frameIndex = 0;
     {
         std::lock_guard<std::mutex> lk(gMtx);
         frameIndex = gFrameCounter++;
@@ -2011,6 +2069,8 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
     volatile LONG crashed = 0;
     const uint32_t rc = dispatchWithCrashGuard(ffxCtx, &d, &crashed);
     const double dt = nowMs() - t0;
+    gRrDispatchUsSum += dt * 1000.0;
+    ++gRrDispatchN;
 
     // The AMD backend switches descriptor heaps / root signature / PSO and
     // leaves its own state behind (on the failure path too); restore ours or
@@ -2123,6 +2183,15 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         // The AMD backend switches heaps / root signature / PSO; give the
         // following passes ours back (same rationale as after ffxDispatch).
         rebindOwnDrawState(ctx);
+
+        // GPU timestamp end of the RR chain (see the start above).
+        if (gRrGpuT0Written && gRrGpuPool) {
+            std::string e;
+            if (writeTimestampToPool(ctx, gRrGpuPool, 1, e)) {
+                gRrGpuT0Written = false;
+                gRrGpuPending = true;
+            }
+        }
 
         // One-shot evidence that the resolve actually executes with the
         // radiance->visibility inverse (was silently skipped/mis-bound before).
@@ -2241,6 +2310,7 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
                 (double)d.projection.rows[0].y, (double)d.projection.rows[0].z,
                 (double)d.projection.rows[0].w, (void*)ffxSignalIn, (void*)outRes);
         } else if ((n % 600) == 0) {
+            pollRrGpuTiming();
             if (useGbuf) {
                 diagLogLine("rt-denoise ok #%lld: in=%dx%d out=%dx%d signal=%s "
                             "depth=REAL(R32F shared) mv=REAL(camera-only) "
@@ -2260,6 +2330,9 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
                     (double)gMotionEst.maxPx, (double)gMotionEst.p99Px,
                     (double)gAppliedRelax);
             }
+            diagLogLine("rt-denoise gpu: rrChain last=%.2fms avg=%.2fms n=%lld "
+                        "(prepare+ffxDispatch+resolve, sampled 1/120 frames)",
+                gRrGpuLastMs, gRrGpuN > 0 ? gRrGpuSumMs / (double)gRrGpuN : 0.0, gRrGpuN);
         }
     }
 

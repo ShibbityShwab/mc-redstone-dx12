@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/nrc_gi.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-nrc.ps1
 //
-// source sha256 = 251259d5c3a7242c3eaefd53dd164af678eadb607eee6a7e0b9bf61e5bd4388f
+// source sha256 = cc347bff06de0e50d056a1ab64f98d621384aef90252c3574fca1c8b81a58ad3
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the NRC GI stage).
-constexpr const char* kNrcGiHlslSha256 = "251259d5c3a7242c3eaefd53dd164af678eadb607eee6a7e0b9bf61e5bd4388f";
+constexpr const char* kNrcGiHlslSha256 = "cc347bff06de0e50d056a1ab64f98d621384aef90252c3574fca1c8b81a58ad3";
 
 // Compiled at runtime by DXC, one compute entry point per dispatch.
 // Chunked into adjacent literals: MSVC rejects a single string literal
@@ -1043,14 +1043,30 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     const float kSun = Misc5.x;
     const float ratio = Misc5.y;
 
+    // Debug view 8 (added 2026-12-09 late): sky-detection probe. The composite
+    // re-encodes with 1/gamma, so store pow(value, gamma):
+    //   r = IsSkyDepth(raw depth) ? 1 : 0
+    //   g = surface (= !IsSkyDepth) ? 1 : 0
+    //   b = raw depth value (0..1)
+    // Reading r/g at a known sky pixel tells whether the shader classifies the
+)NzRcGi"
+R"NzRcGi(    // no-material sky as sky with the depth buffer it is actually given.
+    if (debugMode == 8)
+    {
+        const float d = LoadDepth(px, maxPx);
+        const float sky = IsSkyDepth(d) ? 1.0 : 0.0;
+        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma),
+                           pow(saturate(d), gamma), 0.0);
+        return;
+    }
+
     float3 P, N, V;
     if (!SurfaceAtPixel(px, maxPx, P, N, V))
     {
         // Sky: untouched by the composite (a = 1), black in every debug view.
         GiTex[px] = float4(0.0, 0.0, 0.0, debugMode == 0 ? 1.0 : 0.0);
         return;
-)NzRcGi"
-R"NzRcGi(    }
+    }
 
     const uint gw = (uint)Dims.z;
     const uint gh = (uint)Dims.w;
@@ -1094,7 +1110,8 @@ R"NzRcGi(    }
                 vis = GridVis[g];
             }
             rawAcc += wb * pred;
-            rawSum += wb;
+)NzRcGi"
+R"NzRcGi(            rawSum += wb;
             if (slot == NRC_SKY_SLOT) continue;
 
             float4 gpos = GridGeom[2u * g];
@@ -1110,8 +1127,7 @@ R"NzRcGi(    }
             float wd = saturate(1.0 - pd / tolD);
             wd *= wd;
             float wn = saturate((dot(Nc, N) - thN) * normScale);
-)NzRcGi"
-R"NzRcGi(            wn *= wn;
+            wn *= wn;
             float w = wb * wd * wn;
             if (w <= 0.0) continue;
             acc += w * pred;
@@ -1155,7 +1171,8 @@ R"NzRcGi(            wn *= wn;
     {
         D = albedo;
     }
-    else if (debugMode == 3)
+)NzRcGi"
+R"NzRcGi(    else if (debugMode == 3)
     {
         D = float3(mask, mask, mask);
     }
@@ -1171,8 +1188,7 @@ R"NzRcGi(            wn *= wn;
     }
     else if (debugMode == 6)
     {
-)NzRcGi"
-R"NzRcGi(        D = saturate(N * 0.5 + 0.5);
+        D = saturate(N * 0.5 + 0.5);
     }
     else
     {

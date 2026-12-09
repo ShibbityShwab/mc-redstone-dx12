@@ -551,6 +551,16 @@ UINT64 gRendered = 0;            // 本进程渲染帧（= Present 调用）
 UINT64 gGenerated = 0;           // FG æ’å€¼å¸§ dispatch æˆåŠŸæ¬¡æ•°
 UINT64 gPrepareOk = 0;
 UINT64 gPrepareFail = 0;
+// CPU timing instrumentation for the RR+FG interaction investigation (2026-12-09
+// late): time spent in amdFgPrepare (render thread) and in presentCallback (present
+// thread), plus the present-callback wall interval. The RR+FG pair costs ~31% while
+// each stage alone is free; these counters say whether the render thread is being
+// serialised by the FG present path instead of guessing.
+UINT64 gPrepCpuUs = 0, gPrepTimed = 0;
+UINT64 gCbCpuUs = 0, gCbTimed = 0;
+double gCbIntervalMsSum = 0.0;
+UINT64 gCbIntervalN = 0;
+LARGE_INTEGER gLastCbQpc{};
 UINT64 gConfigureOk = 0;
 bool gResetPending = true;
 // 本帧是否真的在插值（FG 已喂过深度/MV 且 configure 成功）。
@@ -560,6 +570,25 @@ std::string gLastSkipReason;
 double gFrameTimeMs = 16.6f;
 LARGE_INTEGER gLastPrepareQpc{};
 double gQpcFreq = 0.0;
+
+// RAII CPU timer used by the two FG entry points (see the counters above).
+namespace {
+struct ScopedCpuTimer {
+    LARGE_INTEGER t0{};
+    UINT64* acc;
+    UINT64* count;
+    ScopedCpuTimer(UINT64* a, UINT64* c) : acc(a), count(c) {
+        QueryPerformanceCounter(&t0);
+    }
+    ~ScopedCpuTimer() {
+        if (!acc || !count || gQpcFreq <= 0.0) return;
+        LARGE_INTEGER t1{};
+        QueryPerformanceCounter(&t1);
+        *acc += (UINT64)((double)(t1.QuadPart - t0.QuadPart) * 1e6 / gQpcFreq);
+        ++*count;
+    }
+};
+}  // namespace
 
 // ç»Ÿè®¡çª—å£
 LARGE_INTEGER gStatsStartQpc{};
@@ -980,6 +1009,18 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
     if (!p) return FFX_API_RETURN_OK;
 
     const UINT64 call = ++gCbCalls;
+    ScopedCpuTimer cbTimer(&gCbCpuUs, &gCbTimed);
+    {
+        // Present-callback wall interval (one presented frame, generated or rendered).
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (gQpcFreq > 0.0 && gLastCbQpc.QuadPart > 0) {
+            gCbIntervalMsSum +=
+                (double)(now.QuadPart - gLastCbQpc.QuadPart) * 1000.0 / gQpcFreq;
+            ++gCbIntervalN;
+        }
+        gLastCbQpc = now;
+    }
     if (p->isGeneratedFrame) ++gCbGenerated; else ++gCbRendered;
 
     ID3D12GraphicsCommandList* cmd =
@@ -1853,6 +1894,7 @@ bool amdFgPrepare(CommandContext* ctx, Dx12Surface* s, std::string& err) {
     if (!gActive.load() || !gFgContext || !gScContext) { err = "not active"; return false; }
     if (!ctx || !ctx->listOpen || !ctx->commandList) { err = "no open command list"; return false; }
     if (!s) { err = "no surface"; return false; }
+    ScopedCpuTimer prepTimer(&gPrepCpuUs, &gPrepTimed);
 
     // ---- 1. frameID ä¸¥æ ¼ +1 -------------------------------------------
     const UINT64 frameId = ++gFrameId;
@@ -2268,6 +2310,32 @@ void amdFgLogStatsIfDue() {
     gStatsStartQpc = now;
     gStatsRendered = 0;
     gStatsGenerated = 0;
+
+    // Per-stage CPU time for this window (RR+FG interaction investigation).
+    {
+        static UINT64 prevPrepU = 0, prevPrepN = 0, prevCbU = 0, prevCbN = 0;
+        const UINT64 dPrepN = gPrepTimed - prevPrepN;
+        const UINT64 dCbN = gCbTimed - prevCbN;
+        const double prepMs = dPrepN > 0
+            ? (double)(gPrepCpuUs - prevPrepU) / 1000.0 / (double)dPrepN : 0.0;
+        const double cbMs = dCbN > 0
+            ? (double)(gCbCpuUs - prevCbU) / 1000.0 / (double)dCbN : 0.0;
+        const double cbIntMs = gCbIntervalN > 0
+            ? gCbIntervalMsSum / (double)gCbIntervalN : 0.0;
+        const double winMs = secs * 1000.0;
+        prevPrepU = gPrepCpuUs;
+        prevPrepN = gPrepTimed;
+        prevCbU = gCbCpuUs;
+        prevCbN = gCbTimed;
+        gCbIntervalMsSum = 0.0;
+        gCbIntervalN = 0;
+        dbgLog("cpu: prepare=%.2fms/call(n=%llu -> %.1f%% of window) "
+               "presentCb=%.2fms/call(n=%llu -> %.1f%% of window) cbInterval=%.2fms",
+            prepMs, (unsigned long long)dPrepN,
+            winMs > 0.0 ? 100.0 * prepMs * (double)dPrepN / winMs : 0.0,
+            cbMs, (unsigned long long)dCbN,
+            winMs > 0.0 ? 100.0 * cbMs * (double)dCbN / winMs : 0.0, cbIntMs);
+    }
 }
 
 // ---------------------------------------------------------------------------
