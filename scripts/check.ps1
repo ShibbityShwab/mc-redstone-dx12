@@ -44,7 +44,17 @@ function Pass([string]$m) { Write-Host ("ok:   " + $m) -ForegroundColor Green }
 function Invoke-Step([string]$label, [string]$script, [string[]]$arguments) {
     Write-Host ""
     Write-Host ("== " + $label + " ==") -ForegroundColor Cyan
-    $out = & $ps @psCommon $script @arguments 2>&1
+    # Windows PowerShell 5.1 turns a native child's stderr into a terminating
+    # NativeCommandError when the caller's ErrorActionPreference is Stop, and the
+    # harness python emits a harmless DeprecationWarning on stderr. Keep this call
+    # non-terminating; the child's exit code is the signal.
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $ps @psCommon $script @arguments 2>&1
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
     $rc = $LASTEXITCODE
     $out | ForEach-Object { Write-Host ("  " + [string]$_) }
     if ($rc -ne 0) { Fail ("$label exited $rc") }
@@ -169,12 +179,13 @@ $checks = @(
     @{ Name = 'dll-diag: HUD composite';            Lines = $diagLines; Pattern = '\[dx12-hud\] composite ok' },
     @{ Name = 'dll-diag: TLAS built, tlasFail=0';   Lines = $diagLines; Pattern = 'rt-shadow scene: .*tlasFail=0' }
 )
-# The per-5s periodic lines (`[rt-shadow] ok #N`, `[rt-hand] ok #N`) only appear once the
-# client has been in-world for more than one log interval. -Fast is a ~10 s smoke run, so
-# it gates the first-dispatch lines instead; the full matrix run must show the periodic ones.
+# The per-5s periodic lines (`rt-shadow ok #N`, `rt-hand ok #N` — note: no square brackets in
+# the native log; latest.log adds [rt-shadow] for the Java lines) only appear once the client
+# has been in-world for more than one log interval. -Fast is a ~10 s smoke run, so it gates the
+# first-dispatch lines instead; the full matrix run must show the periodic ones.
 if (-not $Fast) {
-    $checks += @{ Name = 'dll-diag: rt-shadow ok (spp/built)'; Lines = $diagLines; Pattern = '\[rt-shadow\] ok #\d+: .*spp=4.*sunAngle=' }
-    $checks += @{ Name = 'dll-diag: rt-hand ok depth/mv REAL'; Lines = $diagLines; Pattern = '\[rt-hand\] ok #\d+: .*depth=REAL.*mv=REAL' }
+    $checks += @{ Name = 'dll-diag: rt-shadow ok (spp/built)'; Lines = $diagLines; Pattern = 'rt-shadow ok #\d+: .*spp=4.*sunAngle=' }
+    $checks += @{ Name = 'dll-diag: rt-hand ok depth/mv REAL'; Lines = $diagLines; Pattern = 'rt-hand ok #\d+: .*depth=REAL.*mv=REAL' }
 }
 foreach ($c in $checks) {
     $hit = @($c.Lines | Select-String -Pattern $c.Pattern -ErrorAction SilentlyContinue)

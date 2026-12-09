@@ -25,7 +25,13 @@ import argparse
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
+
+# image_mean uses Pillow only to summarise a capture; on Pillow 12+ getdata() emits a
+# DeprecationWarning on stderr. Harmless, and stderr noise breaks naive PowerShell
+# wrappers, so keep it quiet.
+warnings.filterwarnings("ignore", message=".*getdata.*")
 
 # Tolerances, same intent as the single-pass harness: fps is noisy, image
 # brightness is not, masks sit in between (the resolved one is denoiser output
