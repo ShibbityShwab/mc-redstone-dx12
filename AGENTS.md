@@ -208,6 +208,8 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    (`docs/ALL-REDSTONE-ON-2026-12-09.md`); the direct-diffuse path is automatic for `rt_denoise=1`.
    Sky passthrough is a contract: the resolve kernel writes visibility 1 where the G-buffer linear depth
    is the 0 sky sentinel (`dll-diag`: `skyGuard=linearDepth0->v=1`); probe `bench/scenarios/sky-guard.json`.
+   **26.4 sky depth is not always 0:** part of the no-material sky keeps a far-plane reversed-Z
+   depth (~1.44e-4), so any sky test must use a far epsilon, not `d > 1e-6`. NRC uses 3e-4 (`IsSkyDepth`, measured: NRC-on sky is now identical to NRC-off, 0.7630; a 1.7e-4 threshold regressed to 0.689).
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
    from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,

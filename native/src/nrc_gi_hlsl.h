@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/nrc_gi.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-nrc.ps1
 //
-// source sha256 = cc347bff06de0e50d056a1ab64f98d621384aef90252c3574fca1c8b81a58ad3
+// source sha256 = 9f5340223154ccf79a43127ce730f3bbf38692337196703cf0d9cacb957d3d30
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the NRC GI stage).
-constexpr const char* kNrcGiHlslSha256 = "cc347bff06de0e50d056a1ab64f98d621384aef90252c3574fca1c8b81a58ad3";
+constexpr const char* kNrcGiHlslSha256 = "9f5340223154ccf79a43127ce730f3bbf38692337196703cf0d9cacb957d3d30";
 
 // Compiled at runtime by DXC, one compute entry point per dispatch.
 // Chunked into adjacent literals: MSVC rejects a single string literal
@@ -209,10 +209,25 @@ float LoadDepth(int2 px, int2 maxPx)
     return DepthTex.Load(int3(clamp(px, int2(0, 0), maxPx), 0));
 }
 
-// The game renders reversed-Z, so sky is 0.
+// The game renders reversed-Z, so sky is 0. 2026-12-09 late: the D2b composite
+// terms measured non-neutral in the no-material sky band (a=0.670, r=0.049 where the
+// early-out should write 1.0/0.0), so this diagnostic also accepts the standard-Z /
+// one convention as sky. Reversed-Z near-plane pixels are < 1 in practice, so the
+// extra branch cannot swallow visible geometry.
 bool IsSkyDepth(float d)
 {
-    return !(d > 1e-6);
+    // 2026-12-09 late: 26.4 does not leave every no-material sky pixel at exactly the
+    // 0 clear value - part of the sky keeps a far-plane reversed-Z depth (~5e-5 at
+    // near=0.05 / far=1024). A 1e-6 threshold therefore classifies those sky pixels
+    // as surfaces, and the D2b composite attenuates them (measured: deep-sky band
+    // 7% darker with NRC on). Measured sky depth via debug view 8: ~1.44e-4. Render
+    // distance 16 chunks means real geometry is never farther than ~256 blocks ->
+    // depth >= 0.05/256 = 1.95e-4. A 1.7e-4 threshold was tested and REGRESSED (some
+    // sky/cloud pixels sit above 1.7e-4, deep sky went 0.763 -> 0.689), so the measured
+    // working value is 3e-4: it classifies the sky (and cloud pixels) as no-surface,
+    // accepting that real surfaces beyond ~167 blocks also take the neutral path.
+    // That is beyond the fog/horizon range of the shipped render distance.)
+    return !(d > 3e-4f) || d >= 0.99999;
 }
 
 // ---------------------------------------------------------------------------
@@ -241,7 +256,8 @@ float2 HashToUnit2(uint h)
 // single sampled radiance an unbiased estimator of the albedo-free reflected
 // radiance (1/pi)*integral(L_in * cos domega).
 float3 CosineHemisphere(float3 n, float2 u)
-{
+)NzRcGi"
+R"NzRcGi({
     float r = sqrt(saturate(u.x));
     float phi = 6.28318530718 * u.y;
     float3 t = (abs(n.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
@@ -256,8 +272,7 @@ float3 CosineHemisphere(float3 n, float2 u)
 // triangle vertices, so the real normal cannot be read without binding every
 // section's vertex buffer into the shader.  We therefore snap the reversed
 // incoming ray to its dominant axis: exact for an axis-aligned face whenever
-)NzRcGi"
-R"NzRcGi(// the ray arrives within 45 degrees of that face's normal (about half of the
+// the ray arrives within 45 degrees of that face's normal (about half of the
 // cosine-weighted samples) and always at least a legal axis.
 float3 SnapAxis(float3 v)
 {
@@ -302,7 +317,8 @@ struct NrcHit
     float3 P;
 };
 
-NrcHit TraceOne(float3 origin, float3 dir, float tmax)
+)NzRcGi"
+R"NzRcGi(NrcHit TraceOne(float3 origin, float3 dir, float tmax)
 {
     NrcHit h;
     h.hit = false;
@@ -317,8 +333,7 @@ NrcHit TraceOne(float3 origin, float3 dir, float tmax)
 
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(Scene,
-)NzRcGi"
-R"NzRcGi(        RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
+        RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
             | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
         0xFF, ray);
     q.Proceed();
@@ -363,7 +378,8 @@ float3 OutgoingRadianceAtHit(float3 P1, float3 N1, float3 S, float3 albedo,
         L2 = SkyRadiance(d2);
     }
     else
-    {
+)NzRcGi"
+R"NzRcGi(    {
         float3 N2 = SnapAxis(-d2);
         L2 = albedo * (SunColor.rgb * saturate(dot(N2, S)) * 0.5
                        + SkyColor.rgb * 0.5);
@@ -378,8 +394,7 @@ float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
                            uint seed, float tmax)
 {
     float2 u1 = HashToUnit2(seed);
-)NzRcGi"
-R"NzRcGi(    float3 d1 = CosineHemisphere(N, u1);
+    float3 d1 = CosineHemisphere(N, u1);
     NrcHit h1 = TraceOne(P + N * max(Misc2.x, 0.0), d1, tmax);
 
     float3 L;
@@ -424,7 +439,8 @@ bool SurfaceAtPixel(int2 px, int2 maxRenderPx, out float3 P, out float3 N,
     int2 pxL = clamp(int2(px.x - 1, px.y), int2(0, 0), maxRenderPx);
     int2 pxU = clamp(int2(px.x, px.y + 1), int2(0, 0), maxRenderPx);
     int2 pxD = clamp(int2(px.x, px.y - 1), int2(0, 0), maxRenderPx);
-    float dR = LoadDepth(pxR, maxRenderPx);
+)NzRcGi"
+R"NzRcGi(    float dR = LoadDepth(pxR, maxRenderPx);
     float dL = LoadDepth(pxL, maxRenderPx);
     float dU = LoadDepth(pxU, maxRenderPx);
     float dD = LoadDepth(pxD, maxRenderPx);
@@ -439,8 +455,7 @@ bool SurfaceAtPixel(int2 px, int2 maxRenderPx, out float3 P, out float3 N,
         return true;
     }
 
-)NzRcGi"
-R"NzRcGi(    float3 Pr = WorldFromDepth(pxR, dR);
+    float3 Pr = WorldFromDepth(pxR, dR);
     float3 Pl = WorldFromDepth(pxL, dL);
     float3 Pu = WorldFromDepth(pxU, dU);
     float3 Pd = WorldFromDepth(pxD, dD);
@@ -485,7 +500,8 @@ NrcInput MakeRecord(float3 P, float3 N, float3 V)
 [numthreads(32, 1, 1)]
 void NrcClearCounters(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x == 0)
+)NzRcGi"
+R"NzRcGi(    if (tid.x == 0)
     {
         Counters[0] = 0u;
         Counters[1] = 0u;
@@ -500,8 +516,7 @@ void NrcClearCounters(uint3 tid : SV_DispatchThreadID)
         MetricBuf[10] = Dims.x;                 // renderW
         MetricBuf[11] = asfloat(asuint(Misc0.y));   // albedo round-trip
     }
-)NzRcGi"
-R"NzRcGi(    if (tid.x < 8)
+    if (tid.x < 8)
     {
         MetricBuf[tid.x] = 0.0;
     }
@@ -546,7 +561,8 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
 }
 
 // ---------------------------------------------------------------------------
-// 3) Stage A+B - hold-out / training samples + traced target radiance
+)NzRcGi"
+R"NzRcGi(// 3) Stage A+B - hold-out / training samples + traced target radiance
 //
 // Prediction records are dense in [0, sampleCounters[0]) in emission order:
 // grid first (NrcEmitGrid), then hold-out, then training.  The Slot buffers
@@ -561,8 +577,7 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
     uint T = (uint)Misc1.z;
     if (j >= H + T)
     {
-)NzRcGi"
-R"NzRcGi(        return;
+        return;
     }
 
     uint gw = (uint)Dims.z;
@@ -607,7 +622,8 @@ R"NzRcGi(        return;
 
     if (isHoldout)
     {
-        uint slot;
+)NzRcGi"
+R"NzRcGi(        uint slot;
         InterlockedAdd(Counters[0], 1u, slot);
         PredIn[slot] = rec;
         // keep this frame's target, hand last frame's to the metric kernel
@@ -622,8 +638,7 @@ R"NzRcGi(        return;
         // counter), so pack it with atomics and undo on overflow - exactly the
         // reference sample's discipline (Renderer.hlsl:284-288).
         uint tslot;
-)NzRcGi"
-R"NzRcGi(        InterlockedAdd(Counters[1], 1u, tslot);
+        InterlockedAdd(Counters[1], 1u, tslot);
         if (tslot >= max(T, 1u))
         {
             InterlockedAdd(Counters[1], 0xFFFFFFFFu, tslot);   // undo
@@ -668,7 +683,8 @@ void NrcMetric(uint3 tid : SV_DispatchThreadID)
     // slots past it would compare a prediction against another frame's target.
     uint T = min((uint)Misc1.z, Counters[1]);
     uint t = tid.x;
-
+)NzRcGi"
+R"NzRcGi(
     // Target-stability probe.  Within a hold-out epoch slot j is the same grid
     // cell, so |target_t - target_{t-1}| is the per-frame Monte-Carlo noise of
     // the target itself for one fixed input.  MetricBuf[13] remembers the epoch
@@ -683,8 +699,7 @@ void NrcMetric(uint3 tid : SV_DispatchThreadID)
 
     for (uint j = t; j < H; j += NRC_METRIC_THREADS)
     {
-)NzRcGi"
-R"NzRcGi(        uint slot = HeldSlot[j];
+        uint slot = HeldSlot[j];
         if (slot == NRC_SKY_SLOT) continue;
         float3 p = PredOut[slot].radiance;
         float3 x = HeldTarget[j].radiance;
@@ -729,7 +744,8 @@ R"NzRcGi(        uint slot = HeldSlot[j];
         if (t < s)
         {
             gRelH[t] += gRelH[t + s]; gAbsH[t] += gAbsH[t + s];
-            gTgtH[t] += gTgtH[t + s]; gCntH[t] += gCntH[t + s];
+)NzRcGi"
+R"NzRcGi(            gTgtH[t] += gTgtH[t + s]; gCntH[t] += gCntH[t + s];
             gRelT[t] += gRelT[t + s]; gAbsT[t] += gAbsT[t + s];
             gTgtT[t] += gTgtT[t + s]; gCntT[t] += gCntT[t + s];
             gDriftH[t] += gDriftH[t + s]; gDriftN[t] += gDriftN[t + s];
@@ -744,8 +760,7 @@ R"NzRcGi(        uint slot = HeldSlot[j];
         MetricBuf[2] = gTgtH[0];
         MetricBuf[3] = gCntH[0];
         MetricBuf[4] = gRelT[0];
-)NzRcGi"
-R"NzRcGi(        MetricBuf[5] = gAbsT[0];
+        MetricBuf[5] = gAbsT[0];
         MetricBuf[6] = gTgtT[0];
         MetricBuf[7] = gCntT[0];
         MetricBuf[11] = gDriftH[0];
@@ -790,7 +805,8 @@ void NrcCopyPredictions(uint3 tid : SV_DispatchThreadID)
 // ===========================================================================
 // 6) Stage D2a - calibration sums for the GI composite.
 //
-// Two constants have to be measured, not guessed:
+)NzRcGi"
+R"NzRcGi(// Two constants have to be measured, not guessed:
 //
 //  (1) The albedo estimate needs the illuminant.  The rendered colour is
 //      albedo * (ambient + sun*NdotL*visibility), so
@@ -805,8 +821,7 @@ void NrcCopyPredictions(uint3 tid : SV_DispatchThreadID)
 //
 //  (2) The composite replaces a fraction `giFraction` of the image's energy, so
 //      the prediction must be converted into scene units by a measured ratio:
-)NzRcGi"
-R"NzRcGi(//          ratio = giFraction * sum(colour luma) / sum((pred*albedo) luma).
+//          ratio = giFraction * sum(colour luma) / sum((pred*albedo) luma).
 //      At the gain this makes the mean of the added term equal the mean of the
 //      term that was attenuated -- the DC does not move, only the structure
 //      does.  A gain of 0 is therefore EXACTLY the untouched image.
@@ -851,7 +866,8 @@ float NrcLuma(float3 c)
 
 // albedo estimate at one pixel, from the display-encoded colour and the
 // measured illuminant.  Shared by the calibration pass and the modulate pass so
-// the energy match is exact.
+)NzRcGi"
+R"NzRcGi(// the energy match is exact.
 //
 // The ambient term is scaled by (0.5 + 0.5*N.y): a vertical surface sees half
 // the sky a floor sees, and the exponent of the rendered colour is not linear in
@@ -866,8 +882,7 @@ float3 NrcAlbedoEstimate(float3 sceneDisp, float3 N, float kAmb, float kSun,
     float skyView = 0.5 + 0.5 * saturate(N.y);
     float illum = kAmb * skyView + kSun * ndl * vis;
     float3 albedo = (illum > 1e-4) ? (sceneLin / illum) : (sceneLin * 4.0);
-)NzRcGi"
-R"NzRcGi(    return clamp(albedo, float3(0.05, 0.05, 0.05), float3(0.95, 0.95, 0.95));
+    return clamp(albedo, float3(0.05, 0.05, 0.05), float3(0.95, 0.95, 0.95));
 }
 
 [numthreads(NRC_CAL_THREADS, 1, 1)]
@@ -912,7 +927,8 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 
         float a = NrcLuma(pred * albedo);
         float s = NrcLuma(pow(max(sceneDisp, 0.0), max(Misc3.w, 1.0)));
-        float ndl = saturate(dot(N, SunDir.xyz));
+)NzRcGi"
+R"NzRcGi(        float ndl = saturate(dot(N, SunDir.xyz));
 
         acc[CAL_A] += a;
         acc[CAL_N] += 1.0;
@@ -927,8 +943,7 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
             acc[CAL_NDL] += ndl;
         }
         if (upFacing && !lit)
-)NzRcGi"
-R"NzRcGi(        {
+        {
             acc[CAL_SH] += s;
             acc[CAL_NSH] += 1.0;
         }
@@ -973,7 +988,8 @@ R"NzRcGi(        {
         }
     }
 
-    for (uint j = 0; j < NRC_CAL_ACC; ++j)
+)NzRcGi"
+R"NzRcGi(    for (uint j = 0; j < NRC_CAL_ACC; ++j)
     {
         gCal[j][gx] = acc[j];
     }
@@ -988,8 +1004,7 @@ R"NzRcGi(        {
             {
                 gCal[j2][gx] += gCal[j2][gx + s];
             }
-)NzRcGi"
-R"NzRcGi(        }
+        }
         GroupMemoryBarrierWithGroupSync();
     }
 
@@ -1034,7 +1049,8 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     if (px.x > maxPx.x || px.y > maxPx.y)
     {
         return;
-    }
+)NzRcGi"
+R"NzRcGi(    }
     const int debugMode = (int)(Misc4.z + 0.5);
     const float gamma = max(Misc3.w, 1.0);
     const float gain = max(Misc4.x, 0.0);
@@ -1049,14 +1065,14 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     //   g = surface (= !IsSkyDepth) ? 1 : 0
     //   b = raw depth value (0..1)
     // Reading r/g at a known sky pixel tells whether the shader classifies the
-)NzRcGi"
-R"NzRcGi(    // no-material sky as sky with the depth buffer it is actually given.
+    // no-material sky as sky with the depth buffer it is actually given.
     if (debugMode == 8)
     {
         const float d = LoadDepth(px, maxPx);
         const float sky = IsSkyDepth(d) ? 1.0 : 0.0;
-        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma),
-                           pow(saturate(d), gamma), 0.0);
+        // Raw depth goes in alpha: the band readback prints alpha directly (no
+        // gamma round-trip), so this is the exact depth value the shader classified.
+        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma), 0.0, saturate(d));
         return;
     }
 
@@ -1094,7 +1110,8 @@ R"NzRcGi(    // no-material sky as sky with the depth buffer it is actually give
 
     [unroll] for (int dy = 0; dy < 2; ++dy)
     {
-        [unroll] for (int dx = 0; dx < 2; ++dx)
+)NzRcGi"
+R"NzRcGi(        [unroll] for (int dx = 0; dx < 2; ++dx)
         {
             float wb = (dx == 0 ? (1.0 - fx) : fx) * (dy == 0 ? (1.0 - fy) : fy);
             if (wb <= 1e-6) continue;
@@ -1110,8 +1127,7 @@ R"NzRcGi(    // no-material sky as sky with the depth buffer it is actually give
                 vis = GridVis[g];
             }
             rawAcc += wb * pred;
-)NzRcGi"
-R"NzRcGi(            rawSum += wb;
+            rawSum += wb;
             if (slot == NRC_SKY_SLOT) continue;
 
             float4 gpos = GridGeom[2u * g];
@@ -1155,7 +1171,8 @@ R"NzRcGi(            rawSum += wb;
 
     if (debugMode == 0)
     {
-        GiTex[px] = float4(gi, atten);
+)NzRcGi"
+R"NzRcGi(        GiTex[px] = float4(gi, atten);
         return;
     }
 
@@ -1171,8 +1188,7 @@ R"NzRcGi(            rawSum += wb;
     {
         D = albedo;
     }
-)NzRcGi"
-R"NzRcGi(    else if (debugMode == 3)
+    else if (debugMode == 3)
     {
         D = float3(mask, mask, mask);
     }

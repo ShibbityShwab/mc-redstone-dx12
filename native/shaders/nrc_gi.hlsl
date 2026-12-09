@@ -191,10 +191,25 @@ float LoadDepth(int2 px, int2 maxPx)
     return DepthTex.Load(int3(clamp(px, int2(0, 0), maxPx), 0));
 }
 
-// The game renders reversed-Z, so sky is 0.
+// The game renders reversed-Z, so sky is 0. 2026-12-09 late: the D2b composite
+// terms measured non-neutral in the no-material sky band (a=0.670, r=0.049 where the
+// early-out should write 1.0/0.0), so this diagnostic also accepts the standard-Z /
+// one convention as sky. Reversed-Z near-plane pixels are < 1 in practice, so the
+// extra branch cannot swallow visible geometry.
 bool IsSkyDepth(float d)
 {
-    return !(d > 1e-6);
+    // 2026-12-09 late: 26.4 does not leave every no-material sky pixel at exactly the
+    // 0 clear value - part of the sky keeps a far-plane reversed-Z depth (~5e-5 at
+    // near=0.05 / far=1024). A 1e-6 threshold therefore classifies those sky pixels
+    // as surfaces, and the D2b composite attenuates them (measured: deep-sky band
+    // 7% darker with NRC on). Measured sky depth via debug view 8: ~1.44e-4. Render
+    // distance 16 chunks means real geometry is never farther than ~256 blocks ->
+    // depth >= 0.05/256 = 1.95e-4. A 1.7e-4 threshold was tested and REGRESSED (some
+    // sky/cloud pixels sit above 1.7e-4, deep sky went 0.763 -> 0.689), so the measured
+    // working value is 3e-4: it classifies the sky (and cloud pixels) as no-surface,
+    // accepting that real surfaces beyond ~167 blocks also take the neutral path.
+    // That is beyond the fog/horizon range of the shipped render distance.)
+    return !(d > 3e-4f) || d >= 0.99999;
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,8 +1038,9 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     {
         const float d = LoadDepth(px, maxPx);
         const float sky = IsSkyDepth(d) ? 1.0 : 0.0;
-        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma),
-                           pow(saturate(d), gamma), 0.0);
+        // Raw depth goes in alpha: the band readback prints alpha directly (no
+        // gamma round-trip), so this is the exact depth value the shader classified.
+        GiTex[px] = float4(pow(sky, gamma), pow(1.0 - sky, gamma), 0.0, saturate(d));
         return;
     }
 

@@ -142,12 +142,16 @@ all-on demo it was set to `"minimized"` (original was `"afk"`) so idle FPS is no
 
 ## 7. Open
 
-* **NRC sky darkening** (-2.9% at 09:00, -7 to -8% at 12:00): **isolated to the GiTex composite term.**
-  In-session A/B with `nrc_gain=0` (GiTex neutral, NRC still training) makes deep-sky identical to NRC-off
-  (0.76298 vs 0.76299); NRC-off vs on with default gain is 0.8059 vs 0.7822 at 09:00. `nrc_debug_view=3`
-  suggested mask=1 on sky, but the debug-view path itself renders only part of the screen (debug view 8
-  capture: left half debug content, right half black), so next probe is a **region readback of `nrcGi`**
-  (or a fixed debug-8 sky-classification probe with a working debug path), not another screenshot guess.
+* **NRC sky darkening - FIXED (root cause: the sky is not at the 0 depth sentinel).** Measured with the new
+  `nrc_debug_view=8` probe (r=IsSkyDepth, a=raw depth): the no-material sky keeps a far-plane reversed-Z
+  depth of **~1.44e-4**, not the exact 0 the shader's `d > 1e-6` test assumed, so D2b classified the sky
+  as a surface and attenuated it. Fix: far-epsilon sky test (`d <= 3e-4` counts as no-surface) in
+  `IsSkyDepth`. Same-session A/B (NRC on/off/on): deep-sky **0.7630 / 0.7630 / 0.7630** - NRC-on is now
+  identical to NRC-off (was 0.710, -7%). A tighter 1.7e-4 threshold was tested and **regressed** (0.689),
+  showing part of the sky/cloud pixels sit above 1.7e-4; 3e-4 is the measured working value (it also takes
+  real surfaces beyond ~167 blocks as no-surface, i.e. beyond the fog/horizon of the shipped render
+  distance). The `nrc_gain=0` neutral-GiTex evidence remains the proof that the darkening came through the
+  D2b composite terms.
 * **RR+FG interaction cost** (~31 %): **CPU staging is ruled out** (measured with new per-stage
   timers: `[dx12-fg] cpu: prepare=0.03-0.04ms/call, presentCb=0.01-0.02ms/call`, interval tracks the frame
   rate). The **RR chain GPU cost is ~1.0 ms** at 857x482 (0.77 ms at 640x360) measured with an in-frame
@@ -189,3 +193,6 @@ Measured values that constrain the open items:
 | RR on vs off (same session, FG on) | **82.8 vs 94.3 fps** (1.5 ms difference, consistent with the ~1 ms RR GPU chain) |
 | FG-only fresh launch vs after an RR toggle | 119.5 fps fresh vs 94.3 fps after an RR-on row -> suspected lingering reset/state effect, open |
 | NRC sky A/B (`nrc_gain=0`) | deep sky 0.76298 (NRC on, neutral GiTex) vs 0.76299 (NRC off) -> **GiTex composite term is the darkener**, not NRC's presence |
+| NRC sky depth (debug view 8) | no-material sky depth **~1.44e-4** (far-plane reversed-Z), not 0 -> the old d > 1e-6 sky test misclassified it as a surface |
+| NRC sky fix (far epsilon 3e-4) | deep-sky NRC-on **0.7630** == NRC-off **0.7630** (was 0.710, -7%); full image NRC-on 0.479 vs off 0.458 (the geometry black-lift is unchanged and expected) |
+| NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels are above it) -> 3e-4 chosen from measurement, trade-off for surfaces beyond ~167 blocks documented |

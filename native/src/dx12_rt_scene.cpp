@@ -1954,6 +1954,46 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
         mid == 0 ? "HARD EDGES ONLY (no penumbra resolved)" : "penumbra present");
     summary = buf;
 
+    // Band-resolved r/a statistics for 4-channel textures (2026-12-09 late: used to
+    // read the NRC D2b composite terms - rgb = radiance to add, a = attenuation -
+    // by screen band, so the no-material sky can be compared with geometry without
+    // depending on the debug-view path). Bands are rows 1/8..h/8 (top), 3/8..5/8
+    // (middle), 7/8..h-1 (bottom); a "band" line is printed only for RGBA16F.
+    if (components >= 4) {
+        struct Band { UINT y0, y1; const char* name; };
+        const Band bands[3] = {
+            { 1, (UINT)std::max<UINT>(2, h / 8), "top" },
+            { (UINT)((UINT64)h * 3 / 8), (UINT)std::max<UINT>(3, (UINT64)h * 5 / 8), "mid" },
+            { (UINT)std::max<UINT>(1, (UINT64)h * 7 / 8), h, "bot" },
+        };
+        char bandBuf[512];
+        std::string bandsTxt;
+        for (const Band& b : bands) {
+            double rSum = 0.0, gSum = 0.0, bSum = 0.0, aSum = 0.0;
+            size_t cnt = 0, aLow = 0;
+            for (UINT y = b.y0; y < b.y1; ++y) {
+                const uint16_t* row = (const uint16_t*)(base + (UINT64)y * pitch);
+                for (UINT x = 0; x < w; ++x) {
+                    rSum += halfToFloat(row[x * components + 0]);
+                    gSum += halfToFloat(row[x * components + 1]);
+                    bSum += halfToFloat(row[x * components + 2]);
+                    const float aa = halfToFloat(row[x * components + 3]);
+                    aSum += aa;
+                    if (aa < 0.99f) ++aLow;
+                    ++cnt;
+                }
+            }
+            std::snprintf(bandBuf, sizeof(bandBuf),
+                "%s%s=%.3f/%.3f/%.3f/%.6f(<1:%.1f%%)", bandsTxt.empty() ? "" : " ",
+                b.name,
+                cnt ? rSum / (double)cnt : 0.0, cnt ? gSum / (double)cnt : 0.0,
+                cnt ? bSum / (double)cnt : 0.0, cnt ? aSum / (double)cnt : 0.0,
+                cnt ? 100.0 * (double)aLow / (double)cnt : 0.0);
+            bandsTxt += bandBuf;
+        }
+        summary += " | bands r/g/b/a: " + bandsTxt;
+    }
+
     // Two files per call: the canonical name existing tooling reads, and a
     // label-specific one. The label carries the stage AND the sample frame
     // (e.g. "rt-mask-denoised-f0120"), so a steady-state sampling series or a

@@ -1534,6 +1534,13 @@ public final class Dx12RtShadowDriver {
                 ? dumpMaskStage(this.handDenoised, "rt-mask-hand", "hand" + suffix) : null;
             final String den = this.denoised != null
                 ? dumpMaskStage(this.denoised, "rt-mask-denoised", "resolved" + suffix) : null;
+            // NRC D2b composite terms (rgb = radiance to add, a = attenuation). Same
+            // one-shot readback as the mask stages; the band-resolved r/a statistics in
+            // the native summary put the no-material sky (top band) next to geometry
+            // without relying on the NRC debug-view path (2026-12-09 late).
+            if (this.nrcGi != null && Dx12Config.getInstance().isRtNrcActive()) {
+                dumpMaskStage(this.nrcGi, "nrc-gi", "terms" + suffix);
+            }
             appendSeries(this.maskSeriesRaw, frame, raw);
             appendSeries(this.maskSeriesHand, frame, hand);
             appendSeries(this.maskSeriesDen, frame, den);

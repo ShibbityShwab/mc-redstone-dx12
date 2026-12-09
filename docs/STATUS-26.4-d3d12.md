@@ -462,4 +462,11 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
   constrained: CPU staging is negligible (`prepare=0.03-0.04ms/call`, `presentCb=0.01-0.02ms/call`), the RR
   chain costs ~0.99ms GPU at 857x482 (timestamp pair), and the cost scales with render pixels
   (67%->50% scale: 80.6->112.7 fps) with no change from `hud_native=0` or `rt_samples=1` - GPU-side
-  render-resolution work, root cause still open (see `docs/ALL-REDSTONE-ON-2026-12-09.md` section 8).
+  render-resolution work, root cause still open (see `docs/ALL-REDSTONE-ON-2026-12-09.md` section 8).* **NRC sky darkening fixed (2026-12-09 late, goal `87b4a505`):** 26.4 leaves part of the no-material sky at
+  a far-plane reversed-Z depth of **~1.44e-4** rather than the exact 0 the old `d > 1e-6` sky test assumed,
+  so NRC's D2b classified the sky as a surface and attenuated it (deep-sky mean 0.710 with NRC on vs 0.763
+  off). Fix: far-epsilon sky test (`d <= 3e-4` = no-surface) in `IsSkyDepth`, measured via the new
+  `nrc_debug_view=8` probe and the band-resolved `nrcGi` readback. Same-session A/B now gives deep-sky
+  **0.7630 / 0.7630 / 0.7630** for NRC on/off/on. A tighter 1.7e-4 threshold regressed to 0.689 and is
+  documented; the working 3e-4 also treats real surfaces beyond ~167 blocks as no-surface (beyond the
+  shipped render-distance fog/horizon). NRC's geometry black-lift is unchanged (full image 0.479 vs 0.458).
