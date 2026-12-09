@@ -37,15 +37,21 @@ param(
     [switch]$NoReport,
     [int]$TimeoutSec = 900,
     [int]$PerInstanceVramMb = 1800,
-    [string]$Baseline = ''
+    [string]$Baseline = '',
+    # Everything below is repo-relative by default; override for a non-standard layout.
+    [string]$RepoRoot = '',
+    [string]$BenchDir = '',
+    [string]$InstanceId = '',
+    [string]$PrismInstances = '',
+    [string]$Python = ''
 )
 $ErrorActionPreference = 'Stop'
-$ws       = 'C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace'
-$proj     = Join-Path $ws 'dx12port-loom-26.4'
-$benchDir = Join-Path $ws 'bench'
-$instRoot = Join-Path $env:APPDATA 'PrismLauncher\instances'
-$primaryId = 'DX12-26.4'
-$repo     = Join-Path $ws 'mc-redstone-dx12'
+. (Join-Path $PSScriptRoot 'common.ps1')
+$repo     = Get-Dx12RepoRoot $RepoRoot
+if (-not $BenchDir) { $BenchDir = Join-Path $repo 'bench' }
+$benchDir = $BenchDir
+$instRoot = Resolve-Dx12PrismInstances $PrismInstances
+$primaryId = Resolve-Dx12Instance $InstanceId
 New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
 
 function Log([string]$s) { Write-Host $s }
@@ -66,7 +72,7 @@ if ($Mode -eq 'parallel') {
     }
 }
 if (-not $Scenarios) {
-    $Scenarios = Join-Path $benchDir 'scenarios\sun-sweep.json'
+    $Scenarios = Join-Path $repo 'bench\scenarios\sun-sweep.json'
 }
 if (-not (Test-Path $Scenarios)) { Die "scenario file not found: $Scenarios" }
 $Scenarios = (Resolve-Path $Scenarios).Path
@@ -356,8 +362,9 @@ function Clear-Artifacts([string]$t) {
 function Invoke-DeployRun([bool]$build) {
     $deployArgs = @('-SkipBuild')
     if ($build) { $deployArgs = @() }
+    $deployArgs += @('-RepoRoot', $repo, '-InstanceId', $primaryId, '-PrismInstances', $instRoot)
     $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-        (Join-Path $ws 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+        (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
     $text = $dep -join "`n"
     if ($text -notmatch 'STATE: DX12 RUNNING') {
         Log $text
@@ -458,9 +465,8 @@ foreach ($s in $slots) {
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
-$reportPy = Join-Path $ws 'bench-matrix-report.py'
-$py = 'C:\Users\ShibbityShwab\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
-if (-not (Test-Path $py)) { $py = 'python' }
+$reportPy = Join-Path $PSScriptRoot 'bench-matrix-report.py'
+$py = Resolve-Dx12Python $Python
 
 if (-not $NoReport -and (Test-Path $reportPy) -and $results.Count -gt 0) {
     foreach ($r in $results) {

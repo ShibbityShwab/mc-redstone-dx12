@@ -54,7 +54,7 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 | Native-resolution HUD after upscale | ✅ | `[dx12-hud] composite ok hud=1280x720` |
 | In-game settings screen | ✅ | F9 or Video Settings → "DirectXmod Settings…", 27 wired controls |
 | Water mask | ✅ | real `R32_FLOAT` mask from `LevelTargetBundle.waterMask` |
-| In-process benchmark harness | ✅ | `scripts/bench-inproc.ps1`, steady-state series, JSON baselines |
+| In-process benchmark harness | ✅ | `scripts/bench-v2.ps1` (scenario matrix, steady-state series, committed baseline) |
 | FSR Frame Generation (4.0.2) | ⛔ off | freezes on the first generated frame's present (AMD FI swapchain) |
 | FSR Radiance Caching (0.9.0) | ⛔ off | converges in-engine, but its composite lifts blacks instead of adding light |
 | G-buffer + direct-diffuse denoise | ⛔ off | implemented end-to-end but the radiance ring reads zero; `gbuffer=0` |
@@ -93,39 +93,66 @@ AMD binaries are **not** committed. Fetch them from the FSR SDK 2.4.0 release
 ## Build
 
 ```powershell
-# Java mod (produces java-mod/build/libs/DirectXmod-26.4.jar)
+# Java mod (produces java-mod/build/libs/DirectXmod-<version>.jar)
 cd java-mod
 $env:JAVA_HOME = "<path-to-jdk-25>"
 $env:GRADLE_USER_HOME = "<path-to-gradle-home>"
 .\gradlew.bat build --no-daemon
 
 # Native renderer (produces native/build-native/bin/dx12_mc.dll)
-.\scripts\build-native-26.4.ps1      # wraps vcvarsall + cmake --build
+.\scripts\build-native-26.4.ps1
 ```
 
-`scripts/deploy-dx12-26.4.ps1` packages the jar with the DLL, installs it into a Prism instance and
-relaunches. Paths at the top of that script are machine-specific — set them for your install.
+The scripts are **repo-relative**: they derive every path from this checkout and take the
+machine-specific ones as parameters or environment variables (resolved in the order
+parameter → env → repo default → legacy layout → clear error):
+
+| What | Parameter | Environment | Default |
+|---|---|---|---|
+| JDK 25 | `-JdkHome` | `DX12_JDK_HOME` / `JAVA_HOME` | auto-detect |
+| NVIDIA NGX SDK (DLSS) | `-NgxRoot` | `DX12_NGX_ROOT` | `native/third_party/dlss` |
+| CMake / Ninja / MSVC | `-CmakeExe` / `-NinjaExe` / `-VcVars` | `DX12_CMAKE` / `DX12_NINJA` / `DX12_VCVARS` | PATH |
+| Prism instances | `-PrismInstances` | `PRISM_INSTANCES` | `%APPDATA%\PrismLauncher\instances` |
+| Prism instance | `-InstanceId` | `DX12_INSTANCE` | `DX12-26.4` |
+| AMD signed FSR DLLs | `-FsrDllDir` | `DX12_FSR_DLL_DIR` | SDK/legacy locations |
+| fabric-api jar | `-FabricApiJar` | `DX12_FABRIC_API_JAR` | instance mods |
+
+`scripts/deploy-dx12-26.4.ps1` packages the jar with the DLL, installs it into a Prism
+instance and relaunches. It kills both `javaw` and `prismlauncher` first, because an
+already-running Prism handles `--launch` without the caller's environment. `-NoLaunch`
+packages/installs only.
+
+On a machine whose PowerShell execution policy is Restricted, run a script as
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\<script>.ps1`.
 
 ## Benchmarking
 
 ```powershell
-.\scripts\bench-inproc.ps1 -Tag baseline -UpdateBaseline
-.\scripts\bench-inproc.ps1 -Tag gbuffer1 -Profile gbuffer1
-.\scripts\bench-inproc.ps1 -Tag final -KeepClient
+# canonical: harness-v2 scenario matrix (one launch, N scenarios, fps + mask + image)
+.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag
+.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag -UpdateBaseline
+.\scripts\bench-v2.ps1 -Mode matrix -Determinism -Tag det
+.\scripts\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\gbuffer-ab.json
 ```
 
 The harness runs entirely in-process: it opens a **copy** of a test world, freezes time and weather, waits
-for the BLAS/TLAS to settle, samples a steady-state mask series, reads back denoiser radiance, writes
-`bench/inproc-<tag>.json` and a PNG, and compares against a baseline. No mouse, no keystrokes, no focus
+for the BLAS/TLAS to settle, samples a steady-state series, reads back the RT masks, measures fps, writes
+one JSONL row per scenario plus a PNG, and compares against the committed baseline
+(`bench/baseline-matrix.jsonl`) with per-metric tolerances. No mouse, no keystrokes, no focus
 requirements — which matters, because automation cannot reliably drive Minecraft's raw-input SDL window.
+See `docs/HARNESS-V2.md`.
+
+The legacy single-pass v1 harness (`scripts/bench-inproc.ps1`) is **broken and deprecated**: do not use it
+and do not "fix" it — v2 is canonical and ~13× faster per scenario.
 
 ## Repository layout
 
 ```
 java-mod/     Fabric mod: renderpearl backend, mixins, settings UI, bench entrypoint
-native/       D3D12 renderer: src/, shaders/ (.hlsl), third_party/ (vendored FSR headers), tests/
+native/       D3D12 renderer: src/, shaders/ (.hlsl), third_party/ (vendored FSR/NGX/XeSS headers), tests/
+bench/        harness-v2 scenarios (scenarios/) and artifacts (matrix-*.jsonl, baseline-matrix.jsonl)
 docs/         status, audits, harness, porting notes, Remix gap analysis, NRC research
-scripts/      deploy / build / benchmark helpers
+scripts/      build / deploy / benchmark helpers (paths are parameters/env, see Build)
 ```
 
 ## Contributing / agent workflows

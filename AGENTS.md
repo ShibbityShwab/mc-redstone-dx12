@@ -73,25 +73,39 @@ $env:JAVA_HOME       = "<jdk-25>"
 $env:GRADLE_USER_HOME= "<gradle-home>"
 .\gradlew.bat build --no-daemon
 
-# Native
-.\scripts\build-native-26.4.ps1        # vcvarsall x64 + cmake --build build-native
-# output: native/build-native/bin/dx12_mc.dll
+# Native (configure-if-needed + build; output native/build-native/bin/dx12_mc.dll,
+# also copied to native/out/dx12_mc.dll)
+.\scripts\build-native-26.4.ps1
+#   Everything machine-specific is a parameter or env var, resolved in this order:
+#   parameter > env > repo-relative default > legacy layout beside the repo > error.
+#   JDK:   -JdkHome / DX12_JDK_HOME / JAVA_HOME (JDK 25)
+#   NGX:   -NgxRoot / DX12_NGX_ROOT  (NVIDIA DLSS SDK, not committed)
+#   CMake/Ninja/MSVC: -CmakeExe/-NinjaExe/-VcVars or DX12_CMAKE/DX12_NINJA/DX12_VCVARS
+#   `-Configure` forces a fresh CMake configure, `-Clean` runs `ninja -t clean`.
 
 # Deploy (packages jar + DLL into a Prism instance and relaunches)
 .\scripts\deploy-dx12-26.4.ps1 -SkipBuild
-#   - delete <instance>\.minecraft\dx12mod\dx12_mc.dll first so it re-extracts from the jar
-#   - paths at the top of the script are machine-specific
+#   -InstanceId / DX12_INSTANCE (default DX12-26.4), -PrismInstances / PRISM_INSTANCES,
+#   -GradleUserHome / GRADLE_USER_HOME, -JdkHome / DX12_JDK_HOME,
+#   -FsrDllDir / DX12_FSR_DLL_DIR (AMD signed DLLs), -FabricApiJar / DX12_FABRIC_API_JAR.
+#   It kills BOTH javaw and prismlauncher before launching (otherwise an already-running
+#   Prism handles --launch without this session's environment). -NoLaunch packages only.
 
 # Benchmark (in-process, no computer-use). USE v2 — v1 is DEPRECATED.
 .\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench/scenarios/sun-times.json -Tag mytag
 .\scripts\bench-v2.ps1 -Mode matrix -Determinism -Tag det
 .\scripts\bench-v2.ps1 -Mode parallel -Instances 2 -Tag ab
+#   -RepoRoot / -BenchDir / -InstanceId / -Python override the repo-relative defaults;
+#   artifacts go to bench/ (baseline: bench/baseline-matrix.jsonl, committed).
+
+# On this machine the execution policy is Restricted. Run a script as:
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\<script>.ps1
+```
 
 # v1 (`bench-inproc.ps1`) is broken since the v2 entrypoint landed: it fatals with
 # "bench_scenarios is not set". Do not use it, and do not "fix" it by editing the
 # entrypoint — v2 is canonical, and its scenario matrix is ~13x faster
 # (3.3 s/scenario vs 40-55 s) with a 1e-3 determinism bound across launches.
-```
 
 **Shipped profile** (restore this when you finish; the harness expects it):
 

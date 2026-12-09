@@ -7,13 +7,14 @@
 #        .\hud-icon-shot.ps1 -Out hud-before.png -Key e     # also posts a key first
 param(
     [string]$Out = 'hud-shot.png',
+    [string]$RepoRoot = '',
     [string]$Key = '',              # optional: post this key (e.g. e = inventory) before the shot
     [int]$WaitMs = 700,
     [string]$TitleLike = ''         # optional window-title filter (e.g. '26.4')
 )
 $ErrorActionPreference = 'Stop'
-$ws = 'C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace'
-if (-not [System.IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $ws $Out }
+$repo = if ($RepoRoot) { (Resolve-Path -LiteralPath $RepoRoot).Path } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+if (-not [System.IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $repo $Out }
 
 Add-Type -AssemblyName System.Drawing
 if (-not ('HudWin' -as [type])) {

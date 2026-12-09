@@ -1,30 +1,96 @@
-# Builds dx12native (dx12_mc.dll) for the 26.4 client and copies it to dx12native\out.
-# Usage: .\build-native-26.4.ps1
-# Needs the MSVC x64 environment (vcvars64) because cl.exe is invoked by absolute path
-# from the ninja file but still resolves the CRT/SDK headers from INCLUDE/LIB.
-param([switch]$Clean)
+# Builds the native renderer (dx12_mc.dll) from THIS repo's native\ tree.
+#
+#   .\scripts\build-native-26.4.ps1                     # configure if needed, then build
+#   .\scripts\build-native-26.4.ps1 -Configure          # force a fresh CMake configure
+#   .\scripts\build-native-26.4.ps1 -Clean              # ninja -t clean first
+#   .\scripts\build-native-26.4.ps1 -JdkHome C:\jdk-25 -NgxRoot C:\sdk\DLSS
+#
+# Output: native\build-native\bin\dx12_mc.dll, also copied to native\out\dx12_mc.dll.
+# Paths are resolved by scripts\common.ps1: parameter > env var > repo-relative >
+# legacy layout beside the repo > clear error.
+#
+# Needs the MSVC x64 environment (vcvars64) because cl.exe is invoked by absolute
+# path from the ninja file but still resolves the CRT/SDK headers from INCLUDE/LIB.
+param(
+    [string]$RepoRoot = '',
+    [string]$BuildDir = '',
+    [string]$JdkHome = '',
+    [string]$NgxRoot = '',
+    [string]$CmakeExe = '',
+    [string]$NinjaExe = '',
+    [string]$VcVars = '',
+    [switch]$Configure,
+    [switch]$Clean,
+    [int]$Jobs = 0
+)
 $ErrorActionPreference = 'Stop'
-$ws = 'C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace'
-$build = Join-Path $ws 'dx12native\build-native'
-$cmake = Join-Path $ws 'tools\cmake\cmake-4.5.1-windows-x86_64\bin\cmake.exe'
-$ninja = Join-Path $ws 'tools\ninja\ninja.exe'
-$vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+. (Join-Path $PSScriptRoot 'common.ps1')
 
-if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
-if ($Clean) { & $cmake --build $build --target clean }
+$repo     = Get-Dx12RepoRoot $RepoRoot
+$native   = Join-Path $repo 'native'
+$jdk      = Resolve-Dx12Jdk $JdkHome $repo
+$ngx      = Resolve-Dx12Ngx $NgxRoot $repo
+$cmake    = Resolve-Dx12Cmake $CmakeExe $repo
+$ninja    = Resolve-Dx12Ninja $NinjaExe $repo
+$vcvars   = Resolve-Dx12VcVars $VcVars
+if (-not $BuildDir) { $BuildDir = Join-Path $native 'build-native' }
+$BuildDir = [IO.Path]::GetFullPath($BuildDir)
 
-$cmd = 'call "{0}" >nul 2>&1 && "{1}" -C "{2}"' -f $vcvars, $ninja, $build
-$out = & cmd.exe /c $cmd 2>&1
+Write-Dx12Step ("repo     : " + $repo)
+Write-Dx12Step ("jdk      : " + $jdk)
+Write-Dx12Step ("ngx      : " + $ngx)
+Write-Dx12Step ("cmake    : " + $cmake)
+Write-Dx12Step ("ninja    : " + $ninja)
+Write-Dx12Step ("build dir: " + $BuildDir)
+
+New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+$needConfigure = $Configure -or -not (Test-Path (Join-Path $BuildDir 'build.ninja'))
+
+function Quote-Cmd([string]$s) { return '"' + $s + '"' }
+
+$jdkFwd = $jdk.Replace('\', '/')
+$ngxFwd = $ngx.Replace('\', '/')
+$steps = @()
+if ($Clean) {
+    $steps += ((Quote-Cmd $ninja) + ' -C ' + (Quote-Cmd $BuildDir) + ' -t clean')
+}
+if ($needConfigure) {
+    $configureCmd = (Quote-Cmd $cmake) +
+        ' -S ' + (Quote-Cmd $native) +
+        ' -B ' + (Quote-Cmd $BuildDir) +
+        ' -G Ninja' +
+        ' -DCMAKE_BUILD_TYPE=Release' +
+        ' ' + (Quote-Cmd ("-DJAVA_HOME=" + $jdkFwd)) +
+        ' ' + (Quote-Cmd ("-DNGX_ROOT=" + $ngxFwd)) +
+        ' ' + (Quote-Cmd ("-DCMAKE_MAKE_PROGRAM=" + $ninja))
+    $steps += $configureCmd
+}
+$buildCmd = (Quote-Cmd $ninja) + ' -C ' + (Quote-Cmd $BuildDir)
+if ($Jobs -gt 0) { $buildCmd += (" -j " + $Jobs) }
+$steps += $buildCmd
+
+$cmdLine = 'call ' + (Quote-Cmd $vcvars) + ' >nul 2>&1 && ' + ($steps -join ' && ')
+Write-Dx12Step ("configure: " + [string]$needConfigure)
+$out = & cmd.exe /d /c $cmdLine 2>&1
 $rc = $LASTEXITCODE
-$out | ForEach-Object { if ($_ -match 'error|FAILED') { "  $_" } }
+
+# Ninja prints the full compiler command line on every step; only surface the
+# interesting lines unless the build failed.
+$out | ForEach-Object {
+    $line = [string]$_
+    if ($line -match 'error|FAILED|warning') { Write-Host ("  " + $line) }
+}
 Write-Output ("ninja exit: {0}" -f $rc)
 if ($rc -ne 0) {
-    $out | Select-Object -Last 25
+    $out | Select-Object -Last 30
     exit $rc
 }
 
-$dll = Join-Path $build 'bin\dx12_mc.dll'
-if (-not (Test-Path $dll)) { throw "build produced no dx12_mc.dll" }
-Copy-Item $dll (Join-Path $ws 'dx12native\out\dx12_mc.dll') -Force
-$fi = Get-Item (Join-Path $ws 'dx12native\out\dx12_mc.dll')
-Write-Output ("dx12_mc.dll: {0} bytes  {1}" -f $fi.Length, $fi.LastWriteTime)
+$dll = Join-Path $BuildDir 'bin\dx12_mc.dll'
+if (-not (Test-Path -LiteralPath $dll)) { throw "build produced no dx12_mc.dll at $dll" }
+$outDir = Join-Path $native 'out'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+Copy-Item -LiteralPath $dll -Destination (Join-Path $outDir 'dx12_mc.dll') -Force
+$fi = Get-Item -LiteralPath (Join-Path $outDir 'dx12_mc.dll')
+Write-Output ("dx12_mc.dll: {0} bytes  {1}  sha256={2}" -f `
+        $fi.Length, $fi.LastWriteTime, (Get-Dx12ShortHash $fi.FullName))

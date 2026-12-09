@@ -1,23 +1,45 @@
-# Fast javac iteration for the DirectXmod 26.3 port.
+# Fast javac diagnostics for the Java mod, without a full Gradle build.
 # Usage: .\check.ps1            -> full error listing
 #        .\check.ps1 summary   -> message counts only
-param([string]$mode = "full", [string]$filter = "")
+#        .\check.ps1 -filter Dx12RenderPassBackend
+#
+# Paths are repo-relative. On first use it runs the `writeCompileClasspath`
+# Gradle task so javac gets the real classpath (needs JAVA_HOME / DX12_JDK_HOME
+# and GRADLE_USER_HOME, or the same auto-detection as scripts\common.ps1).
+param(
+    [string]$mode = "full",
+    [string]$filter = "",
+    [string]$RepoRoot = '',
+    [string]$JdkHome = ''
+)
+$ErrorActionPreference = 'Stop'
+$proj = if ($RepoRoot) { Join-Path (Resolve-Path $RepoRoot).Path 'java-mod' } else { (Resolve-Path (Join-Path $PSScriptRoot '..')).Path }
+$repo = Split-Path -Parent $proj
+. (Join-Path $repo 'scripts\common.ps1')
+$jdk = Resolve-Dx12Jdk $JdkHome $repo
 
-$ws = "C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace"
-$port = "$ws\dx12port-loom"
-$jdk = "$ws\remixfeas\jdk\jdk-25.0.5.1+2"
-$out = "$port\build\javac-out"
+$build = Join-Path $proj 'build'
+$out = Join-Path $build 'javac-out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+$sources = Join-Path $build 'sources.txt'
+$cpFile = Join-Path $build 'compile-cp.txt'
 
-if (-not (Test-Path "$port\build\sources.txt")) {
-    Get-ChildItem "$port\src\main\java" -Recurse -Filter *.java | ForEach-Object { $_.FullName -replace '\\','/' } |
-        Set-Content "$port\build\sources.txt" -Encoding ascii
+if (-not (Test-Path $cpFile)) {
+    $gradleHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { Join-Path $repo '.gradle' }
+    $env:JAVA_HOME = $jdk
+    $env:GRADLE_USER_HOME = $gradleHome
+    Push-Location -LiteralPath $proj
+    try { & (Join-Path $proj 'gradlew.bat') writeCompileClasspath --no-daemon --console=plain } finally { Pop-Location }
+    if (-not (Test-Path $cpFile)) { throw "gradlew writeCompileClasspath produced no $cpFile" }
 }
-$cp = (Get-Content "$port\build\compile-cp.txt" -Raw) -replace '\\','/'
-& "$jdk\bin\javac.exe" -d $out -cp $cp -Xmaxerrs 5000 -encoding UTF-8 "@$port\build\sources.txt" 2>&1 |
-    Out-File "$port\build\javac-latest.log" -Encoding utf8
 
-$log = Get-Content "$port\build\javac-latest.log"
+Get-ChildItem (Join-Path $proj 'src\main\java') -Recurse -Filter *.java |
+    ForEach-Object { $_.FullName -replace '\\','/' } | Set-Content $sources -Encoding ascii
+$cp = (Get-Content $cpFile -Raw) -replace '\\','/'
+& (Join-Path $jdk 'bin\javac.exe') -d $out -cp $cp -Xmaxerrs 5000 -encoding UTF-8 "@$sources" 2>&1 |
+    Out-File (Join-Path $build 'javac-latest.log') -Encoding utf8
+
+$log = Get-Content (Join-Path $build 'javac-latest.log')
 $errs = $log | Where-Object { $_ -match '\.java:\d+: error:' }
 Write-Output "ERRORS: $($errs.Count)"
 if ($mode -eq "summary") {

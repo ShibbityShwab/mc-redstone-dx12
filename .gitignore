@@ -19,8 +19,14 @@ run/
 *.pgm
 bench/*.png
 bench/*.json
+bench/*.done
+bench/matrix-*.jsonl
+bench/*.lock
 *.tmp
 .tmp/
+
+# Agent swarm worktrees and local scratch
+.agents/
 
 # Local environment
 .env

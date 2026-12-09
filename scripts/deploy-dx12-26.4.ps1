@@ -1,94 +1,198 @@
-# Builds the 26.4 DirectXmod port, bundles our native dx12_mc.dll, installs it into
-# Prism instance DX12-26.4 and launches. The 26.3 instance is never touched.
-# Usage: .\deploy-dx12-26.4.ps1 [-SkipBuild] [-TimeoutSec 300]
+# Builds the Java mod from THIS repo's java-mod\ tree, packages it with the native
+# dx12_mc.dll, installs into a Prism instance and launches it.
+#
+#   .\scripts\deploy-dx12-26.4.ps1                 # build + package + install + launch
+#   .\scripts\deploy-dx12-26.4.ps1 -SkipBuild      # reuse the last build
+#   .\scripts\deploy-dx12-26.4.ps1 -InstanceId DX12-26.4-p2
+#   .\scripts\deploy-dx12-26.4.ps1 -NoLaunch       # package + install only
+#   .\scripts\deploy-dx12-26.4.ps1 -JoinWorld FrozenAB2
+#
+# Everything machine-specific is resolved by scripts\common.ps1:
+#   JDK           -JdkHome       / DX12_JDK_HOME / JAVA_HOME / auto-detect
+#   Gradle cache  -GradleUserHome/ GRADLE_USER_HOME / <repo>\.gradle
+#   Prism         -PrismInstances/ PRISM_INSTANCES / %APPDATA%\PrismLauncher\instances
+#   Instance      -InstanceId    / DX12_INSTANCE / DX12-26.4
+#   FSR DLLs      -FsrDllDir     / DX12_FSR_DLL_DIR / FSR SDK + legacy locations
+#   fabric-api    -FabricApiJar  / DX12_FABRIC_API_JAR / instance mods / legacy .tmp
+# Nothing under the user's saves is touched. The client is killed before launch and
+# Prism is restarted, so the environment (e.g. DX12_DEBUG_LAYER) reaches the JVM.
 param(
     [switch]$SkipBuild,
     [int]$TimeoutSec = 300,
     # Verification only: Prism treats JoinWorldOnLaunch as one-shot and clears it after a launch,
     # so it has to be re-applied before every staged test. Left empty for normal use.
-    [string]$JoinWorld = ""
+    [string]$JoinWorld = "",
+    [string]$RepoRoot = '',
+    [string]$InstanceId = '',
+    [string]$PrismInstances = '',
+    [string]$JdkHome = '',
+    [string]$GradleUserHome = '',
+    [string]$FsrDllDir = '',
+    [string]$FabricApiJar = '',
+    [string]$DllPath = '',
+    [string]$PrismExe = '',
+    [switch]$NoLaunch
 )
 $ErrorActionPreference = 'Continue'
-$ws     = 'C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace'
-$proj   = Join-Path $ws 'dx12port-loom-26.4'
-$ourDll = Join-Path $ws 'dx12native\out\dx12_mc.dll'
-$outJar = Join-Path $ws 'DirectXmod-1.6-mc26.4-ourDLL.jar'
-$mc     = Join-Path $env:APPDATA 'PrismLauncher\instances\DX12-26.4\.minecraft'
-$mods   = Join-Path $mc 'mods'
-$log    = Join-Path $mc 'logs\latest.log'
+. (Join-Path $PSScriptRoot 'common.ps1')
 
+$repo     = Get-Dx12RepoRoot $RepoRoot
+$proj     = Join-Path $repo 'java-mod'
+$libs     = Join-Path $proj 'build\libs'
+$nativeOut = Join-Path $repo 'native\out\dx12_mc.dll'
+$buildOut  = Join-Path $repo 'native\build-native\bin\dx12_mc.dll'
+if (-not $DllPath) {
+    if (Test-Path -LiteralPath $buildOut) { $DllPath = $buildOut }
+    elseif (Test-Path -LiteralPath $nativeOut) { $DllPath = $nativeOut }
+}
+if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath)) {
+    throw "no dx12_mc.dll: run scripts\build-native-26.4.ps1 first, or pass -DllPath"
+}
+$ourDll = (Resolve-Path -LiteralPath $DllPath).Path
+
+$instance = Resolve-Dx12Instance $InstanceId
+$instRoot = Resolve-Dx12PrismInstances $PrismInstances
+$instDir  = Join-Path $instRoot $instance
+$mc       = Join-Path $instDir '.minecraft'
+$mods     = Join-Path $mc 'mods'
+$log      = Join-Path $mc 'logs\latest.log'
+if (-not (Test-Path -LiteralPath $mc)) { throw "Prism instance '$instance' has no .minecraft: $mc" }
+
+Write-Dx12Step ("instance : " + $instance)
+Write-Dx12Step ("dll      : " + $ourDll + "  sha256=" + (Get-Dx12ShortHash $ourDll))
+
+# ---------------------------------------------------------------------------
+# Build the Java mod
+# ---------------------------------------------------------------------------
 if (-not $SkipBuild) {
-    $env:JAVA_HOME = (Get-ChildItem (Join-Path $ws 'remixfeas\jdk') -Directory | Select-Object -First 1).FullName
-    $env:GRADLE_USER_HOME = Join-Path $ws '.gradle'
-    Push-Location $proj
-    & (Join-Path $proj 'gradlew.bat') build --no-daemon --console=plain *> (Join-Path $ws 'portbuild-26.4.log')
-    $rc = $LASTEXITCODE
-    Pop-Location
-    $ok = Select-String -Path (Join-Path $ws 'portbuild-26.4.log') -Pattern 'BUILD SUCCESSFUL' -Quiet
-    Write-Output ("build exit: {0}  successful: {1}" -f $rc, $ok)
+    $jdk = Resolve-Dx12Jdk $JdkHome $repo
+    if (-not $GradleUserHome) {
+        $GradleUserHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { Join-Path $repo '.gradle' }
+    }
+    New-Item -ItemType Directory -Force -Path $GradleUserHome | Out-Null
+    $env:JAVA_HOME = $jdk
+    $env:GRADLE_USER_HOME = $GradleUserHome
+    $buildLog = Join-Path $proj 'build\portbuild-26.4.log'
+    New-Item -ItemType Directory -Force -Path (Split-Path $buildLog -Parent) | Out-Null
+    Write-Dx12Step ("jdk      : " + $jdk)
+    Write-Dx12Step ("gradle   : " + $GradleUserHome)
+    Write-Dx12Step "building java-mod ..."
+    Push-Location -LiteralPath $proj
+    try {
+        & (Join-Path $proj 'gradlew.bat') build --no-daemon --console=plain *> $buildLog
+    } finally {
+        Pop-Location
+    }
+    $ok = Select-String -Path $buildLog -Pattern 'BUILD SUCCESSFUL' -Quiet
+    Write-Output ("build successful: {0}" -f $ok)
     if (-not $ok) {
-        Select-String -Path (Join-Path $ws 'portbuild-26.4.log') -Pattern 'error:' | Select-Object -First 15 | ForEach-Object { "  " + $_.Line.Trim() }
+        Select-String -Path $buildLog -Pattern 'error:' | Select-Object -First 15 | ForEach-Object { "  " + $_.Line.Trim() }
         exit 1
     }
 }
 
+$baseJar = Get-ChildItem -LiteralPath $libs -Filter 'DirectXmod-*.jar' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike '*-ourDLL*' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $baseJar) { throw "no DirectXmod-*.jar under $libs (run without -SkipBuild)" }
+$outJar = Join-Path $libs ($baseJar.BaseName + '-ourDLL.jar')
+Write-Dx12Step ("jar      : " + $baseJar.Name + " -> " + (Split-Path $outJar -Leaf))
+
+# ---------------------------------------------------------------------------
+# Package: update fabric.mod.json, replace dx12_mc.dll
+# ---------------------------------------------------------------------------
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Copy-Item (Join-Path $proj 'build\libs\DirectXmod-1.6.jar') $outJar -Force
+Copy-Item -LiteralPath $baseJar.FullName -Destination $outJar -Force
 $zip = [System.IO.Compression.ZipFile]::Open($outJar, 'Update')
-$e = $zip.Entries | Where-Object { $_.FullName -eq 'fabric.mod.json' }
-$rd = New-Object System.IO.StreamReader($e.Open()); $json = $rd.ReadToEnd(); $rd.Close(); $e.Delete()
-$obj = $json | ConvertFrom-Json
-if ($obj.entrypoints.PSObject.Properties.Name -contains 'modmenu') { $obj.entrypoints.PSObject.Properties.Remove('modmenu') }
-$obj.depends.minecraft = '>=26.4'
-$newJson = $obj | ConvertTo-Json -Depth 12
-$null = $newJson | ConvertFrom-Json
-$ne = $zip.CreateEntry('fabric.mod.json'); $sw = New-Object System.IO.StreamWriter($ne.Open()); $sw.Write($newJson); $sw.Close()
+try {
+    $e = $zip.Entries | Where-Object { $_.FullName -eq 'fabric.mod.json' }
+    $rd = New-Object System.IO.StreamReader($e.Open()); $json = $rd.ReadToEnd(); $rd.Close(); $e.Delete()
+    $obj = $json | ConvertFrom-Json
+    if ($obj.entrypoints.PSObject.Properties.Name -contains 'modmenu') { $obj.entrypoints.PSObject.Properties.Remove('modmenu') }
+    $obj.depends.minecraft = '>=26.4'
+    $newJson = $obj | ConvertTo-Json -Depth 12
+    $null = $newJson | ConvertFrom-Json
+    $ne = $zip.CreateEntry('fabric.mod.json'); $sw = New-Object System.IO.StreamWriter($ne.Open()); $sw.Write($newJson); $sw.Close()
 
-# All 33 mixins were audited against the 26.4 client jar (methods, fields, descriptors,
-# injection handler arity), so none are stripped here.
-$mx = $zip.Entries | Where-Object { $_.FullName -eq 'gl4dx12.mixins.json' }
-$rd = New-Object System.IO.StreamReader($mx.Open()); $mxJson = $rd.ReadToEnd(); $rd.Close()
-$mxObj = $mxJson | ConvertFrom-Json
-Write-Output ("mixins in config: {0}" -f $mxObj.client.Count)
+    # All 33 mixins were audited against the 26.4 client jar (methods, fields, descriptors,
+    # injection handler arity), so none are stripped here.
+    $mx = $zip.Entries | Where-Object { $_.FullName -eq 'gl4dx12.mixins.json' }
+    if ($mx) {
+        $rd = New-Object System.IO.StreamReader($mx.Open()); $mxJson = $rd.ReadToEnd(); $rd.Close()
+        $mxObj = $mxJson | ConvertFrom-Json
+        Write-Output ("mixins in config: {0}" -f $mxObj.client.Count)
+    }
 
-$d = $zip.Entries | Where-Object { $_.FullName -eq 'dx12_mc.dll' }; if ($d) { $d.Delete() }
-$ne2 = $zip.CreateEntry('dx12_mc.dll'); $fs = $ne2.Open()
-$b = [System.IO.File]::ReadAllBytes($ourDll); $fs.Write($b, 0, $b.Length); $fs.Close()
-$zip.Dispose()
-Write-Output "jar packaged: $((Get-Item $outJar).Length) bytes"
+    $d = $zip.Entries | Where-Object { $_.FullName -eq 'dx12_mc.dll' }; if ($d) { $d.Delete() }
+    $ne2 = $zip.CreateEntry('dx12_mc.dll'); $fs = $ne2.Open()
+    $b = [System.IO.File]::ReadAllBytes($ourDll); $fs.Write($b, 0, $b.Length); $fs.Close()
+} finally {
+    $zip.Dispose()
+}
+Write-Output ("jar packaged: {0} bytes  sha256={1}" -f (Get-Item -LiteralPath $outJar).Length, (Get-Dx12ShortHash $outJar))
 
-# Kill only a running 26.4 client: the mod jar is memory-mapped while the game runs.
-# The DX12-26.3 fallback (or any other instance) must never be touched.
-Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -EA SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*DX12-26.4*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }
+# ---------------------------------------------------------------------------
+# Install into the instance
+# ---------------------------------------------------------------------------
+# Kill the target client AND the Prism process tree before the launch. Prism
+# hands --launch to an already-running process, which was started without this
+# session's environment (DX12_DEBUG_LAYER never reaches the JVM otherwise).
+Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -like ("*" + $instance + "*") } |
+    ForEach-Object {
+        Write-Dx12Step ("stopping javaw pid " + $_.ProcessId)
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+$prism = Get-Process prismlauncher -ErrorAction SilentlyContinue
+if ($prism) {
+    Write-Dx12Step ("stopping prismlauncher pid(s) " + (($prism | ForEach-Object { $_.Id }) -join ','))
+    $prism | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 Start-Sleep -Seconds 2
-Get-ChildItem $mods -Filter 'DirectXmod*' | ForEach-Object { Remove-Item $_.FullName -Force -EA SilentlyContinue }
-Copy-Item $outJar $mods -Force
-Copy-Item (Join-Path $ws '.tmp\fabric-api-26.4\fabric-api-0.169.2+26.4.jar') $mods -Force
+
+Get-ChildItem -LiteralPath $mods -Filter 'DirectXmod*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+Copy-Item -LiteralPath $outJar -Destination $mods -Force
+
+$fabricApi = Resolve-Dx12FabricApi $FabricApiJar $repo $mc
+if ($fabricApi) {
+    # Resolve-Dx12FabricApi returns the instance's own copy when one is installed;
+    # copying a file onto itself throws, and the jar is already in place.
+    if (-not [string]::Equals((Split-Path -Parent $fabricApi), $mods, [StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $fabricApi -Destination $mods -Force
+    }
+    Write-Dx12Step ("fabric-api: " + $fabricApi)
+} else {
+    Write-Dx12Step "fabric-api: no source found; relying on the copy already in the instance"
+}
 
 $dx12mod = Join-Path $mc 'dx12mod'
 New-Item -ItemType Directory -Force -Path $dx12mod | Out-Null
-$sdkBin = Join-Path $ws 'tools\fsr-sdk-2.4\signedbin'
-$src = @{
-    'amd_fidelityfx_dx12.dll'                  = (Join-Path $sdkBin 'amd_fidelityfx_loader_dx12.dll')
-    'amd_fidelityfx_upscaler_dx12.dll'         = (Join-Path $env:APPDATA 'PrismLauncher\instances\DX12-26.3\.minecraft\dx12mod\amd_fidelityfx_upscaler_dx12.dll')
-    'amd_fidelityfx_denoiser_dx12.dll'         = (Join-Path $sdkBin 'amd_fidelityfx_denoiser_dx12.dll')
-    'amd_fidelityfx_framegeneration_dx12.dll'  = (Join-Path $ws 'remixfeas\opti\amd_fidelityfx_framegeneration_dx12.dll')
-    'amd_fidelityfx_radiancecache_dx12.dll'    = (Join-Path $sdkBin 'amd_fidelityfx_radiancecache_dx12.dll')
-}
-foreach ($k in $src.Keys) {
-    if (Test-Path $src[$k]) {
-        Copy-Item $src[$k] (Join-Path $dx12mod $k) -Force
-        Write-Output ("dx12mod: {0} ({1} bytes)" -f $k, (Get-Item $src[$k]).Length)
+$fsrMap = @(
+    @{ Target = 'amd_fidelityfx_dx12.dll';                 Sdk = 'amd_fidelityfx_loader_dx12.dll' },
+    @{ Target = 'amd_fidelityfx_upscaler_dx12.dll';         Sdk = 'amd_fidelityfx_upscaler_dx12.dll' },
+    @{ Target = 'amd_fidelityfx_denoiser_dx12.dll';         Sdk = 'amd_fidelityfx_denoiser_dx12.dll' },
+    @{ Target = 'amd_fidelityfx_framegeneration_dx12.dll';  Sdk = 'amd_fidelityfx_framegeneration_dx12.dll' },
+    @{ Target = 'amd_fidelityfx_radiancecache_dx12.dll';    Sdk = 'amd_fidelityfx_radiancecache_dx12.dll' }
+)
+foreach ($m in $fsrMap) {
+    $src = Find-Dx12FsrDll $m.Target $m.Sdk $repo $FsrDllDir
+    if ($src) {
+        Copy-Item -LiteralPath $src -Destination (Join-Path $dx12mod $m.Target) -Force
+        Write-Output ("dx12mod: {0} ({1} bytes)" -f $m.Target, (Get-Item -LiteralPath $src).Length)
+    } elseif (Test-Path -LiteralPath (Join-Path $dx12mod $m.Target)) {
+        Write-Dx12Step ("dx12mod: keeping existing " + $m.Target + " (no source found)")
     } else {
-        Write-Output "dx12mod: WARNING missing source for $k ($($src[$k]))"
+        Write-Dx12Step ("dx12mod: WARNING missing " + $m.Target + " (pass -FsrDllDir / DX12_FSR_DLL_DIR)")
     }
 }
-Copy-Item $ourDll (Join-Path $dx12mod 'dx12_mc.dll') -Force
+Copy-Item -LiteralPath $ourDll -Destination (Join-Path $dx12mod 'dx12_mc.dll') -Force
 
+# ---------------------------------------------------------------------------
+# Optional quick-play world
+# ---------------------------------------------------------------------------
 if ($JoinWorld -ne "") {
-    $cfgPath = Join-Path $env:APPDATA 'PrismLauncher\instances\DX12-26.4\instance.cfg'
+    $cfgPath = Join-Path $instDir 'instance.cfg'
     $cfgText = [IO.File]::ReadAllText($cfgPath)
     # Replace the existing [General] entry IN PLACE (first occurrence); appending at the end
     # would land under [UI] and be ignored. Prism rewrites the key empty after every launch.
@@ -104,21 +208,29 @@ if ($JoinWorld -ne "") {
     Write-Output "quick-play world: $JoinWorld"
 }
 
-Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\PrismLauncher\prismlauncher.exe') -ArgumentList '--launch', 'DX12-26.4' | Out-Null
+if ($NoLaunch) {
+    Write-Dx12Step "packaged and installed; -NoLaunch given"
+    exit 0
+}
+
+$prismExe = Resolve-Dx12PrismExe $PrismExe
+Write-Dx12Step ("launching: " + $prismExe + " --launch " + $instance)
+Start-Process -FilePath $prismExe -ArgumentList '--launch', $instance | Out-Null
 
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
 $state = 'unknown'
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 10
-    if (-not (Test-Path $log)) { continue }
-    $tail = Get-Content $log -Tail 200 -EA SilentlyContinue
+    if (-not (Test-Path -LiteralPath $log)) { continue }
+    $tail = Get-Content -LiteralPath $log -Tail 200 -ErrorAction SilentlyContinue
     if ($tail -match 'COMPILE OK|configureSurface') { $state = 'DX12 RUNNING'; break }
     if ($tail -match 'InvalidInjectionException|BackendCreationException|MalformedJson|Could not execute entrypoint|NoSuchMethod|NoSuchField|MixinApplyError') { $state = 'ERROR'; break }
 }
 Write-Output "STATE: $state"
-if (Test-Path $log) {
+if (Test-Path -LiteralPath $log) {
     Select-String -Path $log -Pattern 'InvalidInjectionException|BackendCreationException|NoSuchMethodError|NoSuchFieldError|COMPILE OK|configureSurface|Mixin' |
         Select-Object -First 10 | ForEach-Object { "  " + $_.Line.Trim() }
 }
-$crash = Get-ChildItem (Join-Path $mc 'crash-reports') -EA SilentlyContinue | Sort-Object LastWriteTime -Desc | Select-Object -First 1
+$crash = Get-ChildItem (Join-Path $mc 'crash-reports') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($crash) { Write-Output "crash report: $($crash.Name)" }
+if ($state -ne 'DX12 RUNNING') { exit 1 }

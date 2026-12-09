@@ -9,8 +9,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # ---- JNI 头文件（JDK）----
-if(NOT DEFINED JAVA_HOME)
-    set(JAVA_HOME "C:/Program Files/Java/jdk-26-openjdk/jdk-26")
+# scripts/build-native-26.4.ps1 resolves the JDK (param > env > auto-detect) and
+# passes -DJAVA_HOME=<path>.  Override by hand with -DJAVA_HOME=... if building
+# outside the scripts.
+set(JAVA_HOME "$ENV{JAVA_HOME}" CACHE PATH "JDK 25 home (JNI headers)")
+if(NOT EXISTS "${JAVA_HOME}/include/jni.h")
+    message(FATAL_ERROR
+        "JAVA_HOME must point at a JDK 25 that has include/jni.h (got '${JAVA_HOME}'). "
+        "Pass -DJAVA_HOME=<path>, or use scripts/build-native-26.4.ps1 which resolves it.")
 endif()
 include_directories("${JAVA_HOME}/include" "${JAVA_HOME}/include/win32")
 
@@ -21,7 +27,22 @@ include_directories("${JAVA_HOME}/include" "${JAVA_HOME}/include/win32")
 # 头文件 + 动态 CRT 版加载器库（nvsdk_ngx_d.lib）：本工程用 /MD，静态 CRT 版
 # （nvsdk_ngx_s.lib）会触发 LNK2038 运行库不匹配。加载器把 NGX 链进 dx12_mc.dll，
 # 未配置 App ID 时不会产生额外 DLL 依赖，只在显式初始化时返回失败。
-set(NGX_ROOT "${CMAKE_SOURCE_DIR}/../DLSS")
+#
+# The SDK is not committed (NVIDIA license): scripts/build-native-26.4.ps1 resolves
+# it from -NgxRoot / $env:DX12_NGX_ROOT / repo-relative defaults and passes
+# -DNGX_ROOT=<path>.  Required: include/nvsdk_ngx.h and
+# lib/Windows_x86_64/x64/nvsdk_ngx_d.lib.
+set(NGX_ROOT "${CMAKE_SOURCE_DIR}/../DLSS" CACHE PATH "NVIDIA NGX (DLSS) SDK root")
+if(NOT EXISTS "${NGX_ROOT}/include/nvsdk_ngx.h")
+    message(FATAL_ERROR
+        "NVIDIA NGX (DLSS) SDK not found at NGX_ROOT='${NGX_ROOT}'. "
+        "Pass -DNGX_ROOT=<sdk-root> or set DX12_NGX_ROOT; the directory must contain "
+        "include/nvsdk_ngx.h and lib/Windows_x86_64/x64/nvsdk_ngx_d.lib.")
+endif()
+if(NOT EXISTS "${NGX_ROOT}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    message(FATAL_ERROR
+        "NGX_ROOT='${NGX_ROOT}' has no lib/Windows_x86_64/x64/nvsdk_ngx_d.lib.")
+endif()
 include_directories("${NGX_ROOT}/include")
 
 # ---- Intel XeSS SDK（超分） ----
