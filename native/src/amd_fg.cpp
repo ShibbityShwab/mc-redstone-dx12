@@ -958,26 +958,22 @@ bool ensureHudShadow(std::string& err) {
 
 // 记录「outputSwapChainBuffer 是 swapchain 的第几个 backbuffer」——仅在看到新指针时
 // 做一次 GetBuffer 比对（回答"哪个 buffer index 是活的"）。
-void logLiveSwapchainIndex(ID3D12Resource* dst) {
-    static uintptr_t sSeen[kHudShadowCount] = {};
-    static int sN = 0;
-    const uintptr_t v = reinterpret_cast<uintptr_t>(dst);
-    for (int i = 0; i < sN; ++i) if (sSeen[i] == v) return;
-    if (sN >= (int)kHudShadowCount) return;
-    int idx = -1;
-    if (gWrappedSc) {
-        for (UINT i = 0; i < kHudShadowCount; ++i) {
-            ID3D12Resource* bb = nullptr;
-            if (SUCCEEDED(gWrappedSc->GetBuffer(i, IID_PPV_ARGS(&bb))) && bb) {
-                if (bb == dst) idx = (int)i;
-                bb->Release();
-            }
-        }
-    }
-    sSeen[sN++] = v;
-    dbgLog("presentCallback: output buffer %p == swapchain buffer index %d "
-           "(distinct output buffers seen so far: %d)", (void*)dst, idx, sN);
-}
+//
+// 纯诊断代码。S4 26.4 调查：它是在 presentCallback **内部**调 swapchain 的
+// GetBuffer。26.4 上生成帧的 present 回调里这个调用会让 present 线程 100% CPU
+// 空转（见 docs/FRAMEGEN-26.4-COLDSTART-FIX.md）；DIAG 宏把每一步的前后都写进
+// dll-diag.log，冻结时最后一行就是卡住的那一步。
+#define FG_DIAG(callNum, genFlag, ...) do { \
+    if ((callNum) <= 8) { \
+        char _fgD[1024]; \
+        std::snprintf(_fgD, sizeof(_fgD), __VA_ARGS__); \
+        dbgLog("DIAG cb#%llu gen=%d tid=%lu: %s", \
+            (unsigned long long)(callNum), (int)(genFlag), \
+            (unsigned long)GetCurrentThreadId(), _fgD); \
+    } \
+} while (0)
+
+
 
 // FG 对每个上屏帧调用：拷贝本帧图像，再把 HUD 画到输出缓冲上。
 ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*) {
@@ -1022,7 +1018,17 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
         }
         return FFX_API_RETURN_OK;
     }
-    if (call <= 4) logLiveSwapchainIndex(dst);
+    // 26.4 cold-start hang (S4, 2026-12-09): the old diagnostic below called
+    // gWrappedSc->GetBuffer() from inside FFX's own present callback. On a
+    // GENERATED frame that call never returns (the FI swapchain's GetBuffer spins
+    // on state the present path itself holds) -> the present thread burns 100% CPU
+    // and the process freezes with no TDR/crash. Proven with the standalone probe
+    // (strategy 5): the last log line is "GetBuffer(0) BEGIN". Removed: the buffer
+    // identity it reported is diagnostic only and the FI swapchain does not allow
+    // re-entering it from its callback. Never call back into the swapchain/FG
+    // context between callback entry and return.
+    FG_DIAG(call, (int)p->isGeneratedFrame, "FFX present callback body (no swapchain "
+        "re-entry) -> barriers/copy next");
 
     const D3D12_RESOURCE_STATES dstState = toD3D12State(p->outputSwapChainBuffer.state);
     const D3D12_RESOURCE_STATES srcState = toD3D12State(p->currentBackBuffer.state);
@@ -1067,6 +1073,8 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
     } else {
         barrier(dst, dstState, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
+    FG_DIAG(call, (int)p->isGeneratedFrame, "barriers+copy recorded (copied=%d same=%d)",
+        (int)copied, (int)(src == dst));
 
     // ---- 2. 预乘 alpha HUD 覆盖（源 = 游戏队列写好的影子纹理）+ 测试图案 ----
     // 资源在这里**不创建**（创建发生在渲染线程的 amdFgHudShadowCopy 里），
@@ -1092,6 +1100,7 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
                 rtv = gFgRtvHeap->GetCPUDescriptorHandleForHeapStart();
                 rtv.ptr += (SIZE_T)rtvSlot * gFgRtvInc;
                 deviceContextForJni().device->CreateRenderTargetView(dst, nullptr, rtv);
+                FG_DIAG(call, (int)p->isGeneratedFrame, "RTV created for dst (slot=%u)", rtvSlot);
 
                 D3D12_VIEWPORT vp{0.0f, 0.0f, (FLOAT)dd.Width, (FLOAT)dd.Height, 0.0f, 1.0f};
                 D3D12_RECT rc{0, 0, (LONG)dd.Width, (LONG)dd.Height};
@@ -1117,6 +1126,7 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
                 drew = true;
                 ++gCbDraws;
                 ++gHudPresentComposites;
+                FG_DIAG(call, (int)p->isGeneratedFrame, "HUD draw recorded (slot=%u)", gHudShadowLast);
             } else if (!gPresentResFailed) {
                 gPresentResFailed = true;
                 dbgLog("presentCallback: blit pipeline unavailable (%s) — drawing only the "
@@ -1127,6 +1137,7 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
 
     // ---- 3. 恢复声明的 state（与 AMD 参考实现一致，不要自己猜 PRESENT）----
     barrier(dst, D3D12_RESOURCE_STATE_RENDER_TARGET, dstState);
+    FG_DIAG(call, (int)p->isGeneratedFrame, "dst state restored -> callback complete");
 
     // ---- 4. 首次成功合成后启用 callback 路径（blit 从此不再画 HUD）----
     // 只有"帧拷贝 + HUD 真的画出来"都成功才 arm；否则 blit 继续画 HUD。
@@ -1147,10 +1158,15 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
             (unsigned long long)gHudPresentFails, (int)gCbArmed,
             (unsigned long long)gHudShadowCopies);
     }
+    FG_DIAG(call, (int)p->isGeneratedFrame, "RETURN FFX_API_RETURN_OK");
     return FFX_API_RETURN_OK;
 }
 ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* /*user*/) {
     if (!params || !gFgContext) return FFX_API_RETURN_ERROR_RUNTIME_ERROR;
+    if (gGenerated < 8) {
+        dbgLog("DIAG frameGenCallback BEGIN tid=%lu frameID=%llu",
+            (unsigned long)GetCurrentThreadId(), (unsigned long long)params->frameID);
+    }
 
     params->numGeneratedFrames = 1;
     params->backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
@@ -1207,6 +1223,10 @@ ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* /
         }
     }
     gResetPending = false;
+    if (gGenerated <= 8) {
+        dbgLog("DIAG frameGenCallback END frameID=%llu rc=%s",
+            (unsigned long long)params->frameID, returnCodeText(rc));
+    }
     return rc;
 }
 
