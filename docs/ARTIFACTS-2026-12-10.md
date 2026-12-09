@@ -95,3 +95,26 @@ the render-scale option callbacks in both settings screens, and from `Dx12Config
   with a presented-frame capture; the usual shimmer/latency caveats remain.
 * The check gate still runs against the all-on shipped baseline; the playable clean profile is a
   user-facing configuration, not the benchmark baseline.
+## Addendum - Frame Generation rectangle (owner screenshot, windowed Native AA)
+
+The owner's screenshot (2026-12-10, saved as `docs/evidence/fg-rectangle-native-aa-windowed.png`)
+shows the third defect clearly: with `amd_fg=1` at `render_scale=100` (FSR 4 Native AA, 1:1,
+windowed 1280x720) a **rectangular region of the world is overlaid shifted/doubled** - a stale or
+offset copy of the frame inside a sub-rect, changing with camera motion. Same session with
+`amd_fg=0` is clean (the previous round's "woah I don't see it now"). So:
+
+* Frame Generation's present/generated-frame path is the cause of the rectangle, not RR/NRC/FSR4,
+  and not the world renderer.
+* Windowed-mode suspicion: fullscreen test at 2560x1440 with the same stack
+  (`amd_fg=1`, Native AA, RR/NRC off) measured 94.2/s rendered and 188.4/s presented
+  (`uplift=2.00x`, `prepareFail=0`, `hudRoute=callback`), i.e. FG is healthy there numerically;
+  the owner was asked whether the rectangle is visible fullscreen.
+
+Candidate causes to test next: the FG present-path region/handle used for the generated frame
+(`generationRect` / buffer copy region at 1:1 render==display in windowed mode), the HUD shadow-ring
+copy path (`hudRoute=callback`), and the FG composition knobs `DX12_FG_UI_NO_DOUBLE_BUFFER`,
+`DX12_FG_TRY_WRAP`, `fg_interp_gate_px`.
+
+Status: three independent presentation defects now isolated - NRC veil, RR pop-in, FG rectangle.
+The clean playable configuration on disk is Native AA + FG OFF + RR/NRC off; the fullscreen FG-on
+session is under evaluation as a possible fast configuration with FG kept on.
