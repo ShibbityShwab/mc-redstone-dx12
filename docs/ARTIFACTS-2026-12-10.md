@@ -398,3 +398,29 @@ clean. Next test: arm/log that guard during a windowed `amd_fg=1` run at `render
 `dll-diag` for `frame copy impossible`; if it appears on generated frames, fix the copy's
 size/format/state handling or feed the correct src buffer per frame class. Then run the documented
 presented-frame-under-motion acceptance test.
+
+## FG rectangle: copy-guard hypothesis REJECTED (2026-12-10, windowed 1280x720 Native AA, amd_fg=1)
+
+Windowed motion run (yaw steps 45/75/105/135, FG on, RR/NRC off, render_scale=100):
+**0 occurrences of `presentCallback: frame copy impossible`** in the whole session - the size/format
+guard never trips, and the callback's copy is healthy:
+
+```
+presentCallback #3300 frameID=1619 gen=1 cmd=... dst=[... 1280x720 fmt=28] state=0x80
+                  src=[... 1280x720 fmt=28] state=0x2 same=0
+dx12-fg stats: rendered=104.5/s presented=209.1/s uplift=2.00x prepareFail=0 hudRoute=callback
+```
+
+So the stale-rectangle is NOT the skipped `CopyResource`. Remaining candidates, in order:
+1. the HUD shadow-ring slot sampled on a generated frame (4-slot ring, `gHudShadowLast`) - world content
+   could appear in a slot only if the wrong texture was ever copied; but `amdFgHudShadowCopy` copies the
+   HUD resource itself, so this is weak;
+2. the FFX FrameInterpolationSwapchain's own windowed-mode presentation (buffer count/flip-model
+   composition) - fullscreen is clean, windowed is not, and the renderer's copy is provably correct
+   from the guard evidence, which points at the swapchain/DWM composition layer rather than our copy;
+3. the generated-frame buffer itself before the copy (FFX interpolation output) - would need a
+   presented-frame capture diff to confirm.
+
+Next: capture presented frames under motion in the windowed FG-on case and diff against FG-off at the
+same poses (the documented acceptance test); if the rectangle appears in a region of the *presented*
+frame while the callback copy is provably clean, the defect is at/after the FI swapchain presentation.
