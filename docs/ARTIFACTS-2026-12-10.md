@@ -369,3 +369,13 @@ Next concrete steps for a fresh session:
    stale content should appear at the same place as the owner's screenshot.
 3. Candidate knobs while reading: `DX12_FG_UI_NO_DOUBLE_BUFFER`, `DX12_FG_TRY_WRAP`,
    `fg_interp_gate_px`, and the `hudRoute` choice (`callback` vs `ui` vs `blit`).
+
+## NRC salvage accepted: nrc_gain=25 (owner verdict "fine", 2026-12-10)
+
+Owner looked at the running fullscreen session (FSR 4 Native AA, FG on, RR off, rt_nrc=1, nrc_gain=25)
+and judged it acceptable ("fine"): the translucent moving veil is no longer objectionable and GI is
+still earning its cost. **Locked setting: Radiance Caching ON at `nrc_gain=25`** (measured veil
++0.0055 mean delta / 17.7 % pixel coverage, vs +0.0166 / 31.3 % at the old default gain=100).
+
+The live instance is already running this value; no code change is needed. The all-on profile remains
+opt-in with the RR/FG caveats documented in this file.
