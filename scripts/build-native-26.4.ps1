@@ -74,6 +74,21 @@ Write-Dx12Step ("configure: " + [string]$needConfigure)
 $out = & cmd.exe /d /c $cmdLine 2>&1
 $rc = $LASTEXITCODE
 
+# Some machines cannot let the MSVC linker create its temp file under %TEMP%
+# (seen here: "LINK : fatal error LNK1104: cannot open file
+# C:\...\Temp\lnk{GUID}.tmp" - antivirus / ACL interference). One retry with a
+# repo-local TMP/TEMP is enough and keeps the build reproducible.
+if ($rc -ne 0 -and (($out | Out-String) -match 'LNK1104')) {
+    $localTmp = Join-Path $native '.tmp'
+    New-Item -ItemType Directory -Force -Path $localTmp | Out-Null
+    Write-Dx12Step ("linker temp failed in `$env:TEMP; retrying with " + $localTmp)
+    $env:TMP = $localTmp
+    $env:TEMP = $localTmp
+    $out = & cmd.exe /d /c $cmdLine 2>&1
+    $rc = $LASTEXITCODE
+    Write-Output ("ninja exit (repo-local TMP retry): {0}" -f $rc)
+}
+
 # Ninja prints the full compiler command line on every step; only surface the
 # interesting lines unless the build failed.
 $out | ForEach-Object {

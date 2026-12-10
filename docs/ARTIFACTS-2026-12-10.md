@@ -521,3 +521,12 @@ only); steady frames metric ~1.2 px, relax 1.00.
 Gate: `scripts/check.ps1` PASS after the change (9/9 rows, all no-regression lines incl. RR
 direct-diffuse, FG 2.00x, NRC active). Playable configuration re-enables Ray Regeneration for owner
 judgement: fullscreen 2560x1440, FSR 4 Native AA (100%), FG on, RR on, NRC gain=25.
+
+## Build polish: automatic repo-local TMP fallback for the MSVC linker (2026-12-10)
+
+`scripts/build-native-26.4.ps1` now retries once with `native\.tmp` as TMP/TEMP when the linker
+reports LNK1104 (this machine intermittently cannot let LINK create its `%TEMP%\lnk{GUID}.tmp`:
+antivirus/ACL interference). Verified by forcing a relink with TMP set to a nonexistent drive:
+the script logged `[dx12] linker temp failed in $env:TEMP; retrying with <repo>\native\.tmp`, then
+`ninja exit (repo-local TMP retry): 0` and produced the DLL. Renderer code is unchanged by this, so
+the last full gate result (PASS at commit d811d7e) still stands.
