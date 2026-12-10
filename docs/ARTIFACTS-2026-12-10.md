@@ -1100,3 +1100,11 @@ footprint (added pools cover ~4-5% extra of the frame at dusk).
 Gate: re-baselined and verified `check.ps1 -SkipBuild -Tag r58-verify -KeepClient`:
 **ok: 9 row(s) within tolerance, CHECK RESULT: PASS**. Client restored (windowed Native AA 100%,
 FG/RR/NRC on, nrc_gain=25, rtx_lights=0, nrc_debug_view=0); save unchanged.
+
+## NRC light selection: rank by intensity, not just distance (2026-12-10, round 63)
+
+The 8-slot NRC cbuffer light budget was filled nearest-first, so a cluster of weak sources (candles,
+brewing stands) could crowd out a stronger torch slightly further away. The selection in nrc_gi.cpp now
+ranks by emitted intensity first and distance second, so the fixed budget carries the strongest visible
+sources. Native build passes (dx12_mc.dll rebuilt). Deploy + mechanism check + gate re-baseline are queued
+for the next round (this change only affects rtx_lights=1; shipped default stays 0).

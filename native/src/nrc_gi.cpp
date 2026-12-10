@@ -1799,6 +1799,7 @@ bool nrcGiRecordFrame(ID3D12GraphicsCommandList* list, const NrcGiFrameParams& p
             constexpr int kTake = 8;
             int chosen[kTake] = {};
             float chosenDist[kTake] = {};
+            float chosenInt[kTake] = {};
             int n = 0;
             const float* src = dx12mc::gRtxLightData;
             for (int li = 0; li < dx12mc::gRtxLightCount; ++li) {
@@ -1807,16 +1808,23 @@ bool nrcGiRecordFrame(ID3D12GraphicsCommandList* list, const NrcGiFrameParams& p
                 const float dy = d[1] - p.cameraPos[1];
                 const float dz = d[2] - p.cameraPos[2];
                 const float dist2 = dx * dx + dy * dy + dz * dz;
+                const float inten = d[6];
+                // Rank by emitted intensity first (a torch beats a candle), then
+                // by distance: the 8-light budget should carry the strongest
+                // visible sources, not merely the nearest ones.
                 int at = n;
-                while (at > 0 && chosenDist[at - 1] > dist2) --at;
+                while (at > 0 && (chosenInt[at - 1] < inten
+                    || (chosenInt[at - 1] == inten && chosenDist[at - 1] > dist2))) --at;
                 if (at >= kTake) continue;
                 const int move = std::min(n, kTake - 1) - at;
                 for (int k = move; k > 0; --k) {
                     chosen[at + k] = chosen[at + k - 1];
                     chosenDist[at + k] = chosenDist[at + k - 1];
+                    chosenInt[at + k] = chosenInt[at + k - 1];
                 }
                 chosen[at] = li;
                 chosenDist[at] = dist2;
+                chosenInt[at] = inten;
                 if (n < kTake) ++n;
             }
             for (int i = 0; i < n; ++i) {
