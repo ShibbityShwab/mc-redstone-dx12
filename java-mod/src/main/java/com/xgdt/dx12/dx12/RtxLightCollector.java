@@ -34,6 +34,8 @@ public final class RtxLightCollector {
     private static final int RADIUS_Y = 12;
     /** Keep in sync with native/src/rtx_lights.h (kRtxMaxLights). */
     private static final int MAX_LIGHTS = 256;
+    /** Minimum block light emission to count as a light source (torches=14, lanterns/glowstone=15). */
+    private static final int MIN_EMISSION = 7;
     /** Floats per packed light: x,y,z, r,g,b, intensity, range. */
     private static final int FLOATS_PER_LIGHT = 8;
 
@@ -87,7 +89,7 @@ public final class RtxLightCollector {
                     scanned++;
                     BlockState state = level.getBlockState(cursor);
                     int emission = state.getLightEmission();
-                    if (emission <= 0) {
+                    if (emission < MIN_EMISSION) {
                         continue;
                     }
                     if (firstName == null) {

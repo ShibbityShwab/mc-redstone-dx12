@@ -719,3 +719,22 @@ phase 1 is met: mechanism (`local lights: n=6 of 6`), effect (A/B/A image delta 
 reproducible), no regression (gate PASS 9/9) and no fps cost. The remaining phase-1 work is quality:
 filter/rank lights by emission, per-pixel analytic direct term for crisper light pools, and per-block
 texture emissive colour.
+
+### Local-light quality pass: emission filter (2026-12-10)
+
+`RtxLightCollector` now ignores blocks below emission 7 (`MIN_EMISSION`), so weak emitters (brewing
+stands at emission 1) no longer occupy the 8-light native budget. Evidence (midnight capture,
+`rtx_lights=1`, NRC on, RR/FG off):
+
+```
+[dx12-rtx] lights: active=5 scanned=3757 first=Torch firstEmission=14
+             brightest=(32.5,72.5,-377.5) intensity=0.933 range=11.7
+[dx12-rtx] lights buffer: count=5 pos=(32.5,72.5,-377.5) rgb=(1.00,0.72,0.38) intensity=0.93 range=11.7
+[dx12-nrc-gi] local lights: n=5 of 5 (rtx_lights)
+```
+
+Before the filter the same pose found 6 lights whose *first* entry was a Brewing Stand (emission 1);
+now every packed light is a real torch/lantern-class emitter, so all 8 native slots carry useful light.
+Capture: `bench/matrix-nightlight-midnight.png` (note: harness PNG captures are vertically flipped by the
+capture path - a pre-existing capture-orientation artifact, not a renderer issue). Playable client
+restored (rtx_lights=0, windowed Native AA, RR/FG/NRC on); save unchanged.
