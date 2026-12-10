@@ -1081,3 +1081,22 @@ The ON result is the first noise-free evidence that the block-light term is pres
 spatial footprint (pools covering ~15% of the frame at dusk, independent of NRC training). Probe code is
 inert at debugView=0; playable client restored (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0,
 nrc_debug_view=0); save unchanged.
+
+## Clean local-light probe pair + gate PASS (2026-12-10, round 58/59)
+
+Clean OFF capture (debug view 9, rtx_lights=0, 2 s settle after the bench run) vs the round-57 ON capture:
+
+```
+OFF-clean: mean=0.03158  max=1.000  lit>0.02=11.00%  lit>0.1=9.78%
+ON       : mean=0.06100  max=1.000  lit>0.02=15.05%
+diff mean vs clean OFF = 0.03939
+```
+
+Both sessions log `debugView=9` in dll-diag, so the view really applied. The pair now behaves as expected: a
+dark frame whose lit fraction rises from 11% (HUD/sky residue + nothing else) to 15% when the block lights
+are on - the first noise-free, training-independent evidence of the local-light term and its spatial
+footprint (added pools cover ~4-5% extra of the frame at dusk).
+
+Gate: re-baselined and verified `check.ps1 -SkipBuild -Tag r58-verify -KeepClient`:
+**ok: 9 row(s) within tolerance, CHECK RESULT: PASS**. Client restored (windowed Native AA 100%,
+FG/RR/NRC on, nrc_gain=25, rtx_lights=0, nrc_debug_view=0); save unchanged.
