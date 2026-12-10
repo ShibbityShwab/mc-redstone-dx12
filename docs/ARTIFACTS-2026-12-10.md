@@ -1058,3 +1058,26 @@ config by reading the running instance's `gl4dx12.properties` and the dll-diag '
 debugView=%d) instead of guessing from the image; or bypass bench and launch the client directly with the
 properties set. Probe code remains (debugView 0 = default path unchanged). Client restored (windowed Native
 AA 100%, FG/RR/NRC on, rtx_lights=0, nrc_debug_view=0); save unchanged.
+
+## Debug-view-9 probe CONFIRMED APPLYING (2026-12-10, round 57); ON shows light pools, OFF capture raced
+
+After the Java clamp fix (001b7e4, `nrc_debug_view` 8 -> 9), deployed the jar and reran the probe. dll-diag
+now confirms the view in BOTH sessions:
+
+```
+on : ... debugView=9
+off: ... debugView=9
+```
+
+Screenshot stats of the isolated light term (debug view 9):
+* `rtx_lights=1` (ON): mean=0.06100, max=1.000, lit>0.02 = **15.05%**, lit>0.1 = 13.29%
+  -> a dark frame with ~15% of pixels lit: exactly the expected local-light pools/falloff.
+* `rtx_lights=0` (OFF): mean=0.41655, lit>0.02 = 55.23% -> inconsistent with an empty light list (should be
+  black + HUD); the capture almost certainly raced the view switch/world settle (both launches report
+  debugView=9, so the config applied). Needs one clean OFF capture with a longer settle before publishing
+  the pair.
+
+The ON result is the first noise-free evidence that the block-light term is present with the expected
+spatial footprint (pools covering ~15% of the frame at dusk, independent of NRC training). Probe code is
+inert at debugView=0; playable client restored (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0,
+nrc_debug_view=0); save unchanged.
