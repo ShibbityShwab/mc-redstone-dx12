@@ -71,3 +71,38 @@ The Java composite currently multiplies scene colour by the mask. For radiance m
 3. Feed the same light list to NRC indirect (replace the current cbuffer fill with the shared list) so
    direct and indirect agree; re-measure.
 4. Only then consider enabling anything by default (owner decision; keep 0 until the streaks are gone).
+# Horizon (Rust MC client) as a design reference for our RTGI radiance pass
+
+Researched the Horizon project (horizon-rust/horizon, Minecraft: Java Edition 26.3 rewritten in Rust; Windows
+graphics via wgpu Vulkan/DirectX 12; its own `.hshader` shader-pack API with real ray tracing) as an
+architectural reference. Useful take-aways for our radiance pass, mapped to our files:
+
+1. Ray-query scene layers: Horizon keeps solid terrain (`RAY_SOLID`) and translucent terrain (`RAY_TRANSLUCENT`)
+   separate, plus an optional entity layer (`RAY_ENTITY`), and lets a pack choose layers per ray. For us the
+   analogue is the existing chunk TLAS (all opaque today), plus a future translucent/water layer for
+   reflections. Do not build one-layer-only assumptions into the radiance API: pass a layer mask through
+   `rt_lighting` from the start.
+2. Light-source candidate grid: Horizon rebuilds a light list on a CPU worker (up to 1024 nearest emitting
+   blocks, grid of 8-block cells 128 blocks across, each cell listing <=24 strongest sources), so a shader
+   aims shadow rays at the few sources its cell lists instead of every light. Our `rtx_lights` list is
+   currently 256 nearest lights (camera-sorted) with an 8-light cap into the NRC cbuffer; for the radiance
+   pass put the same grid idea CPU-side (cell -> indices) and let the shader gather per cell, raising the
+   usable light count without raising per-pixel ray cost.
+3. PBR access at RT hit: Horizon gives traced hits LabPBR normal/specular maps + tint/shade/ao/emission, so
+   reflections are shaded correctly. Our analogue is the G-buffer guide (estimated albedo/roughness) - the
+   radiance pass should read the same guides NrcGiModulate/RR already build, and only later add
+   texture-based material sampling (Remix phase 2).
+4. Division of labour: Horizon's engine provides rays and the scene; the shader pack supplies the look AND its
+   own denoising ("Horizon adds no shadows, bounce light or denoising of its own"). That validates our split:
+   the renderer owns the radiance buffer + FSR RR denoise + composite; only the look/thresholds stay tunable.
+5. Cost budget evidence: Horizon's RT scene = terrain within 8 chunks only, ~450 MB extra VRAM (vertex store +
+   AS; ~190 MB AS on DX12). Ours can keep the whole loaded chunk TLAS (already built for sun shadows), so our
+   radiance pass should reuse the existing TLAS and only add a radiance texture + light grid.
+6. Windows/DX12 practical notes: on DirectX 12 Horizon must compile with DXC for ray queries (FXC has none);
+   a discrete GPU started without ray queries needs a restart or `WGPU_DX12_COMPILER=dxc`. For us: our RT
+   pipeline is already DXR-native, no equivalent gate needed - but do keep a `rt_lighting=0` fallback path.
+
+Consequence for our plan: implement the radiance pass with (a) a layer mask parameter, (b) a CPU light grid
+rather than a flat list, (c) reuse of the existing TLAS and G-buffer guides, (d) renderer-owned denoise and
+composite. No Horizon code or assets are copied (LGPL/Mojang assets aside, it is a different codebase); this is
+design reference only.
