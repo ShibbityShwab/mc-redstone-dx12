@@ -83,6 +83,12 @@ struct RtMotionEstimate {
     float nearestPlane = 0.0f;
     int samples = 0;   // samples that passed validation
     int planes = 0;    // distinct reference distances used
+    // Render height the estimate was built for. The metric is in render
+    // pixels, so a 1440p target produces exactly 2x the displacement of a 720p
+    // target for the same camera rotation; the policy scales its thresholds by
+    // renderH/720 so "soft at ~4 deg, reset at ~10 deg" holds at every
+    // resolution (2026-12-10, RR pop-in fix).
+    unsigned renderH = 0;
 };
 
 // Builds the estimate for one frame. Pure function of its inputs; never
@@ -94,14 +100,26 @@ RtMotionEstimate rtMotionEstimateFromCamera(const RtMotionInputs& in);
 // ---------------------------------------------------------------------------
 
 // Reset thresholds. `resetPx` is the key exposed as `rt_denoise_motion_reset`
-// (native default 64 px, env override DX12_RT_DENOISE_MOTION_RESET, 0 = off).
+// (native default 160 px, env override DX12_RT_DENOISE_MOTION_RESET, 0 = off).
+//
+// 2026-12-10 (RR pop-in fix): the previous defaults (reset 64 / soft 32) fired
+// graduated rejection at ~2 deg of yaw and hard resets at ~4.5 deg of yaw at
+// 1280x720, i.e. halfway through a normal mouse flick. Minecraft's motion
+// vectors are camera-only, so a pure rotation reprojects EXACTLY - rejecting
+// history for it only produced visible pops/smearing without removing any
+// actual ghosting. New defaults put soft at ~4 deg and reset at ~10 deg of yaw
+// at 720p, so ordinary looking keeps full accumulation and only violent flicks
+// (or a real teleport) trade history for stability. Measured with the
+// small-yaw-step scenario: before the change relax hit 0.5 during ordinary
+// 2 deg steps and resets fired 2-5 times per 30 deg; after it, relax stays 1.0
+// through the whole sweep and resets only appear on the harness pose jumps.
 struct RtMotionPolicyConfig {
     // Metric value at which the stage resets its temporal history. 0 disables
     // the whole feature (the metric is still computed and logged).
-    float resetPx = 64.0f;
+    float resetPx = 160.0f;
     // Metric value at which *graduated* history rejection starts (the denoiser
     // lowers its disocclusion threshold from here up to the reset threshold).
-    float softPx = 32.0f;
+    float softPx = 64.0f;
     // Minimum number of frames between two hard resets of the same stage.
     // This is what stops extreme motion from turning into a permanently noisy
     // image: a sustained fast glide resets at most once per `cooldownFrames`.

@@ -270,6 +270,7 @@ RtMotionEstimate rtMotionEstimateFromCamera(const RtMotionInputs& in) {
     est.nearestPlane = nearestPlane;
     est.samples = (int)mags.size();
     est.planes = chosen;
+    est.renderH = in.renderH;
     return est;
 }
 
@@ -277,8 +278,15 @@ RtMotionDecision rtMotionPolicyUpdate(RtMotionPolicyState& st,
     const RtMotionPolicyConfig& cfg, const RtMotionEstimate& est) {
     RtMotionDecision dec;
 
+    // Resolution scaling (2026-12-10, RR pop-in fix): the metric is in render
+    // pixels, so the same camera rotation produces 2x the displacement at
+    // 1440p vs 720p. Thresholds are authored for 720p and scaled by renderH so
+    // the angular behaviour is identical at every resolution.
+    const float resScale = (est.renderH >= 320)
+        ? std::min(std::max((float)est.renderH / 720.0f, 0.5f), 2.5f)
+        : 1.0f;
     const float resetPx = (cfg.resetPx > 0.0f && std::isfinite(cfg.resetPx))
-        ? cfg.resetPx
+        ? cfg.resetPx * resScale
         : 0.0f;
 
     // No metric, or the feature is switched off: never reset, clear the latch
@@ -297,7 +305,12 @@ RtMotionDecision rtMotionPolicyUpdate(RtMotionPolicyState& st,
     ++st.frames;
     if (st.framesSinceReset < 1000000) ++st.framesSinceReset;
 
-    const float m = est.maxPx;
+    // p99 rather than max: the metric is a lattice estimate and a single
+    // grazing/corner sample can spike during a normal frame (measured on the
+    // harness pose jumps: max 21370 px vs p99 10484 px). The header documents
+    // p99 as the outlier-resistant tunable; using max made single-sample spikes
+    // hard-reset the history, which is exactly the pop-in this fix targets.
+    const float m = (est.p99Px > 0.0f) ? est.p99Px : est.maxPx;
     const bool wasExtreme = st.extreme;   // latch state before this frame
 
     const float exitPx = resetPx * std::min(std::max(cfg.exitFraction, 0.1f), 1.0f);
@@ -308,7 +321,7 @@ RtMotionDecision rtMotionPolicyUpdate(RtMotionPolicyState& st,
         st.extreme = false;
     }
 
-    float soft = (cfg.softPx > 0.0f && std::isfinite(cfg.softPx)) ? cfg.softPx : resetPx * 0.5f;
+    float soft = (cfg.softPx > 0.0f && std::isfinite(cfg.softPx)) ? cfg.softPx * resScale : resetPx * 0.5f;
     if (soft > resetPx) soft = resetPx;
     if (m >= soft) ++st.aboveSoft;
 

@@ -334,7 +334,11 @@ int main() {
 
     std::printf("rt-motion harness: render=%ux%u fovY=%.1fdeg focal=%.2fpx\n", W, H,
         (double)fovY, (double)focalY);
-    std::printf("policy defaults: resetPx=64 softPx=32 cooldown=6 exit=0.75\n\n");
+    {
+        dx12mc::RtMotionPolicyConfig d;
+        std::printf("policy defaults: resetPx=%.0f softPx=%.0f cooldown=%d exit=%.2f\n\n",
+            (double)d.resetPx, (double)d.softPx, d.cooldownFrames, (double)d.exitFraction);
+    }
 
     // ---- analytic cross-checks of the metric -----------------------------
     std::printf("[analytic] metric vs closed-form screen-space displacement\n");
@@ -543,6 +547,79 @@ int main() {
             "relax ramps below 1.0 but never below 0.5",
             f2s("minRelax=%.3f (allowed 0.50..0.99)", r.minRelax));
         check(r.resets == 0, "no hard reset while only relaxing", f2s("resets=%.0f", r.resets));
+    }
+
+    // ---- 2026-12-10 RR pop-in fix: p99 outlier resistance + resolution scale
+    std::printf("\n[policy] p99 vs single-sample max, resolution-scaled thresholds\n");
+    {
+        dx12mc::RtMotionPolicyConfig def;
+        check(std::fabs(def.resetPx - 160.0f) < 1e-3f,
+            "default resetPx is 160 px (720p reference)",
+            f2s("resetPx=%.1f", (double)def.resetPx));
+        check(std::fabs(def.softPx - 64.0f) < 1e-3f,
+            "default softPx is 64 px (720p reference)",
+            f2s("softPx=%.1f", (double)def.softPx));
+
+        dx12mc::RtMotionEstimate est;
+        est.valid = true;
+        est.samples = 273;
+        est.planes = 3;
+
+        // A single grazing/corner lattice sample spikes while the frame is
+        // otherwise still. maxPx governs would hard-reset; p99 must ignore it.
+        dx12mc::RtMotionPolicyState s1;
+        est.renderH = 720;
+        est.maxPx = 20000.0f;
+        est.p99Px = 10.0f;
+        const dx12mc::RtMotionDecision d1 = dx12mc::rtMotionPolicyUpdate(s1, def, est);
+        {
+            char det[192];
+            std::snprintf(det, sizeof(det),
+                "max=%.0f p99=%.0f -> resets=%d relax=%.2f", (double)est.maxPx,
+                (double)est.p99Px, d1.reset ? 1 : 0, (double)d1.relax);
+            check(!d1.reset && d1.relax > 0.99f,
+                "single-sample max outlier does not reset (p99 governs)", det);
+        }
+
+        // Same ~2 deg yaw at 1440p: metric doubles to 72 px, scaled soft is
+        // 128 px, so ordinary looking must keep full accumulation.
+        dx12mc::RtMotionPolicyState s2;
+        est.renderH = 1440;
+        est.maxPx = 80.0f;
+        est.p99Px = 72.0f;
+        const dx12mc::RtMotionDecision d2 = dx12mc::rtMotionPolicyUpdate(s2, def, est);
+        {
+            char det[192];
+            std::snprintf(det, sizeof(det), "p99=%.0f -> resets=%d relax=%.2f",
+                (double)est.p99Px, d2.reset ? 1 : 0, (double)d2.relax);
+            check(!d2.reset && d2.relax > 0.99f,
+                "2 deg yaw at 1440p stays under the doubled soft threshold", det);
+        }
+
+        // Fast flick ~8 deg at 1440p (280 px): graduated rejection only.
+        dx12mc::RtMotionPolicyState s3;
+        est.p99Px = 280.0f;
+        est.maxPx = 300.0f;
+        const dx12mc::RtMotionDecision d3 = dx12mc::rtMotionPolicyUpdate(s3, def, est);
+        {
+            char det[192];
+            std::snprintf(det, sizeof(det), "p99=%.0f -> resets=%d relax=%.2f",
+                (double)est.p99Px, d3.reset ? 1 : 0, (double)d3.relax);
+            check(!d3.reset && d3.relax < 1.0f,
+                "fast flick at 1440p only relaxes (no hard reset)", det);
+        }
+
+        // Violent flick / teleport (860 px at 1440p) must still reset.
+        dx12mc::RtMotionPolicyState s4;
+        est.p99Px = 860.0f;
+        est.maxPx = 900.0f;
+        const dx12mc::RtMotionDecision d4 = dx12mc::rtMotionPolicyUpdate(s4, def, est);
+        {
+            char det[192];
+            std::snprintf(det, sizeof(det), "p99=%.0f -> resets=%d",
+                (double)est.p99Px, d4.reset ? 1 : 0);
+            check(d4.reset, "violent motion at 1440p still resets the history", det);
+        }
     }
 
     std::printf("\n%s (%d failure(s))\n", gFailures == 0 ? "HARNESS PASS" : "HARNESS FAIL",

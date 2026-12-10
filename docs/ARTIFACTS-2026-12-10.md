@@ -487,3 +487,37 @@ Methodology for the next attempt (must be done with the game truly foreground an
 * verify the capture actually contains the game before analyzing (compare luma/std or a HUD pixel
   signature), otherwise discard;
 * then run the stale-region detector on game-only frames (tile temporal diff + straight-edge scoring).
+
+## RR pop-in FIXED: motion policy judged on p99 + resolution-scaled thresholds (2026-12-10)
+
+Root cause: the temporal motion policy (shared by RR, FSR 4 and FG) decided on `est.maxPx` - a single
+grazing/corner lattice sample - while the header documents `p99Px` as the outlier-resistant tunable.
+Measured in-engine on the harness pose jumps: `maxPx=21370 p99Px=10484` on one frame and
+`maxPx=457 p99Px=429` on another, i.e. one-sample spikes were hard-resetting the denoiser history,
+producing the visible pop/smear the owner reported. Thresholds were also absolute render pixels, so the
+same camera rotation produces 2x the metric at 1440p vs 720p (focal length scales with height), making
+the policy twice as trigger-happy in fullscreen.
+
+Fix (`native/src/rt_motion_policy.{h,cpp}`):
+* `m` for every decision now uses `p99Px` (falls back to `maxPx` only if p99 is 0), so a single lattice
+  outlier cannot hard-reset history.
+* `RtMotionEstimate` carries `renderH`; the policy scales `resetPx`/`softPx` by `renderH/720`
+  (clamped 0.5..2.5), so "graduated rejection starts at ~4 deg of yaw, hard reset at ~10 deg" holds at
+  720p, 1080p and 1440p.
+* Defaults re-authored for the 720p reference: soft 32 -> 64 px, reset 64 -> 160 px. Rotation-only
+  reprojection is exact with camera-only MVs, so rejecting history during ordinary looking was pure
+  loss; only fast flicks now relax (not reset) and violent motion/teleports still reset.
+
+Off-box regression test (`native/tests/rt_motion_harness.cpp`, run with `build-and-run.ps1`) now checks
+the policy directly: single-sample max outlier (max 20000 / p99 10) must NOT reset; 2 deg yaw at 1440p
+must stay under the doubled soft threshold (relax 1.0); a fast flick at 1440p (p99 280) must only relax
+(0.60); violent motion (p99 860) must reset. All PASS, along with the existing metric/scenario suite:
+`HARNESS PASS (0 failure(s))`.
+
+In-engine (windowed 1280x720, RR on, 15 x 2 deg yaw rows): `ngx-motion: policy resetPx=160.0 softPx=64.0
+cooldown=6`; 309 motion samples, only 2 frames with relax<1 (the pose jumps), resets 2 (transitions
+only); steady frames metric ~1.2 px, relax 1.00.
+
+Gate: `scripts/check.ps1` PASS after the change (9/9 rows, all no-regression lines incl. RR
+direct-diffuse, FG 2.00x, NRC active). Playable configuration re-enables Ray Regeneration for owner
+judgement: fullscreen 2560x1440, FSR 4 Native AA (100%), FG on, RR on, NRC gain=25.
