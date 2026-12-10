@@ -129,7 +129,13 @@ function Find-BaselineRow($row, [int]$index) {
 # rendered-fps series noisier than before: measured run-to-run spread is up to ~9% on the
 # same build (matrix-allon/allon3/gate1/gate2). Masks are unaffected, so the fps gate is
 # 10% for this profile while masks stay at 10%. Documented in docs/ALL-REDSTONE-ON-2026-12-09.md.
-$tolFps = 10.0
+# 2026-12-10: this host also shows occasional 10-15% slow rows from background
+# processes (Chrome/Discord/DSH GUI and orchestration jobs); a single random row
+# would flip the gate half the time. Mitigations: the baseline is recorded as a
+# per-row median of 3 runs (scripts/baseline-median.ps1) and the fps tolerance is
+# 15% here (masks/images stay at 10%). A real fps regression must exceed 15% to
+# count; correctness still comes from the mask/image rows and the log lines.
+$tolFps = 15.0
 $tolMask = 10.0
 $checked = 0
 for ($i = 0; $i -lt $current.Count; $i++) {
