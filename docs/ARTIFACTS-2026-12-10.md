@@ -1108,3 +1108,12 @@ brewing stands) could crowd out a stronger torch slightly further away. The sele
 ranks by emitted intensity first and distance second, so the fixed budget carries the strongest visible
 sources. Native build passes (dx12_mc.dll rebuilt). Deploy + mechanism check + gate re-baseline are queued
 for the next round (this change only affects rtx_lights=1; shipped default stays 0).
+
+### Deploy + gate PASS for the light-grid/intensity-ranked build (2026-12-10, round 66)
+
+Deployed DLL 7e8c5e5c (Horizon-style light candidate grid header + intensity-ranked NRC light selection),
+re-recorded the baseline and verified:
+`check.ps1 -SkipBuild -Tag r66-verify -KeepClient` -> **ok: 9 row(s) within tolerance, CHECK RESULT: PASS**.
+Behaviour is unchanged (the grid is header-only, nobody consumes it yet; rtx_lights stays 0 by default), so
+this is a build/deploy hygiene PASS. Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25,
+rtx_lights=0, rt_lighting=0); save unchanged.
