@@ -4,32 +4,48 @@ import com.xgdt.dx12.config.Dx12Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * RTX-Remix-style local block lights - collector scaffold (Remix port phase 1).
+ * RTX-Remix-style local block lights - collector (Remix port phase 1).
  *
  * <p>Runs only when the {@code rtx_lights} config key is 1 (shipped default 0). Every
  * {@value #SCAN_INTERVAL_FRAMES} frames it samples a coarse lattice around the player with
- * {@link Level#getBlockState(BlockPos)} and counts blocks whose light emission is nonzero.
- * The count is logged to {@code System.err} (which reaches {@code latest.log}) only when it
- * changes, so the mechanism is observable without spamming.
+ * {@link Level#getBlockState(BlockPos)}, converts each light-emitting block into a packed light
+ * record (world position, linear colour, intensity, range) and pushes the list to the native side
+ * via {@link Dx12Native#dx12RtxLightsSet(int, float[])}, where it is stored in
+ * {@code native/src/rtx_lights.h} for the NRC GI / RT shadow consumers.
  *
- * <p>This is intentionally cheap and incremental: it proves Minecraft-side light discovery
- * before the packed light buffer (world position + colour + intensity) is added to the native
- * NRC GI / RT shadow path. The lattice is coarse (step {@value #STEP}) so a full scan is a few
- * thousand block lookups on the render thread every ~0.5 s at 120 fps; the production collector
- * will switch to per-section scans with a dirty-chunk cache.
+ * <p>The colour is a per-block-family approximation (torches warm, soul fire cyan, lava orange,
+ * sea lantern cyan, glowstone amber) - the production version will sample the block texture's
+ * emissive average instead. The lattice is coarse (step {@value #STEP}); the production collector
+ * switches to per-section scans with a dirty-chunk cache.
  */
 public final class RtxLightCollector {
     /** Frames between scans (~0.5 s at 60 fps, ~0.25 s at 120 fps). */
     private static final int SCAN_INTERVAL_FRAMES = 30;
-    /** Lattice step in blocks (a coarse scaffold; production uses per-section scans). */
+    /** Lattice step in blocks (coarse scaffold; production uses per-section scans). */
     private static final int STEP = 2;
     /** Horizontal scan radius in blocks. */
     private static final int RADIUS_XZ = 16;
     /** Vertical scan radius in blocks. */
     private static final int RADIUS_Y = 12;
+    /** Keep in sync with native/src/rtx_lights.h (kRtxMaxLights). */
+    private static final int MAX_LIGHTS = 256;
+    /** Floats per packed light: x,y,z, r,g,b, intensity, range. */
+    private static final int FLOATS_PER_LIGHT = 8;
+
+    // Block-family colours (linear-ish, tuned by eye against the vanilla look).
+    private static final float[] C_TORCH = { 1.00f, 0.72f, 0.38f };
+    private static final float[] C_SOUL = { 0.35f, 0.75f, 1.00f };
+    private static final float[] C_LAVA = { 1.00f, 0.42f, 0.12f };
+    private static final float[] C_SEA = { 0.45f, 0.90f, 1.00f };
+    private static final float[] C_GLOW = { 1.00f, 0.84f, 0.52f };
+    private static final float[] C_FIRE = { 1.00f, 0.55f, 0.22f };
+
+    private static final float[] PACKED = new float[MAX_LIGHTS * FLOATS_PER_LIGHT];
 
     private static int frames;
     private static int lastLoggedCount = -1;
@@ -66,18 +82,64 @@ public final class RtxLightCollector {
                     if (!level.isLoaded(cursor)) {
                         continue;
                     }
-                    BlockState state = level.getBlockState(cursor);
                     scanned++;
-                    if (state.getLightEmission() > 0) {
-                        found++;
+                    BlockState state = level.getBlockState(cursor);
+                    int emission = state.getLightEmission();
+                    if (emission <= 0) {
+                        continue;
                     }
+                    if (found >= MAX_LIGHTS) {
+                        break;
+                    }
+                    int o = found * FLOATS_PER_LIGHT;
+                    PACKED[o] = cursor.getX() + 0.5f;
+                    PACKED[o + 1] = cursor.getY() + 0.5f;
+                    PACKED[o + 2] = cursor.getZ() + 0.5f;
+                    float[] c = colorFor(state);
+                    PACKED[o + 3] = c[0];
+                    PACKED[o + 4] = c[1];
+                    PACKED[o + 5] = c[2];
+                    PACKED[o + 6] = emission / 15.0f;
+                    PACKED[o + 7] = 4.0f + emission * 0.55f;
+                    found++;
                 }
             }
         }
+        push(found);
         if (found != lastLoggedCount) {
             lastLoggedCount = found;
             System.err.println("[dx12-rtx] lights: active=" + found + " scanned=" + scanned
                 + " radius=" + RADIUS_XZ + " step=" + STEP);
         }
+    }
+
+    private static void push(int count) {
+        try {
+            Dx12Native.dx12RtxLightsSet(count, PACKED);
+        } catch (Throwable t) {
+            // Older DLL without the symbol, or device gone: never break rendering for this.
+        }
+    }
+
+    /** Approximate linear colour of the emitting block family. */
+    private static float[] colorFor(BlockState state) {
+        Block b = state.getBlock();
+        if (b == Blocks.SOUL_TORCH || b == Blocks.SOUL_WALL_TORCH || b == Blocks.SOUL_LANTERN
+            || b == Blocks.SOUL_CAMPFIRE) {
+            return C_SOUL;
+        }
+        if (b == Blocks.LAVA) {
+            return C_LAVA;
+        }
+        if (b == Blocks.SEA_LANTERN) {
+            return C_SEA;
+        }
+        if (b == Blocks.GLOWSTONE || b == Blocks.SHROOMLIGHT) {
+            return C_GLOW;
+        }
+        if (b == Blocks.CAMPFIRE) {
+            return C_FIRE;
+        }
+        return C_TORCH;
     }
 }

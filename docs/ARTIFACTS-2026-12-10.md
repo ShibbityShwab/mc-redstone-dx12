@@ -635,3 +635,32 @@ client was relaunched: windowed, `render_scale=100` (FSR 4 Native AA), `amd_fg=1
 Next for phase 1: package those found lights (world position, colour by block type, intensity) into a
 packed buffer pushed to native, then consume them in NRC GI sampling and the RT shadow scene behind the
 same flag.
+
+## rtx_lights native light buffer: JNI + storage + in-game push VERIFIED (2026-12-10)
+
+Added the packed light path (Remix phase 1):
+* `java-mod/.../dx12/RtxLightCollector.java`: the lattice scan now converts each light-emitting block
+  into a packed record (world pos, per-family linear colour, intensity = emission/15, range = 4 + 0.55 *
+  emission) and pushes up to 256 of them via `Dx12Native.dx12RtxLightsSet(int, float[])`.
+* `native/src/rtx_lights.h` (new, header-only C++17 inline storage, cap 256 x 8 floats) - the shared
+  buffer the NRC GI / RT shadow consumers will read next.
+* `native/src/jni_bridge_p5.cpp`: `dx12RtxLightsConfigure` now drives the header state (clears the
+  buffer when disabled) and the new `dx12RtxLightsSet` copies the packed array under the configured cap
+  and logs the first light to dll-diag when the count changes.
+
+In-game evidence (windowed Native AA, rtx_lights=1, jar sha 0d2c1fec..., DLL sha 58aedde2...):
+
+```
+[dx12-rtx] lights config: enabled=1 max=256 (Remix port phase 1)
+[dx12-rtx] lights buffer: count=0
+[dx12-rtx] lights buffer: count=6 pos=(30.5,66.5,-375.5) rgb=(1.00,0.72,0.38) intensity=0.07 range=4.6
+[dx12-rtx] lights buffer: count=0
+latest.log: [dx12-rtx] lights: active=0/6/0 scanned=3757 radius=16 step=2
+```
+
+Java build + native build PASS; `rtx_lights=0` restored and the playable windowed Native AA client
+relaunched (render_scale=100, amd_fg=1, rt_denoise=1, rt_nrc=1, nrc_gain=25); save hash unchanged.
+Feature remains inert by default. NOTE: the first discovered light reports intensity=0.07 (emission=1),
+i.e. the lattice hit a low-emission block first; the production collector should sort/filter by emission
+and sample the block texture's emissive average for colour. Next: consume the buffer in NRC GI sampling
+and the RT shadow scene.

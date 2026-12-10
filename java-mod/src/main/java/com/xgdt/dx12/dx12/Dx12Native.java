@@ -956,6 +956,16 @@ public final class Dx12Native {
     public static native void dx12RtxLightsConfigure(boolean enabled, int maxLights);
 
     /**
+     * Pushes the packed block-light list (Remix port phase 1). Layout: 8 floats per light -
+     * world x, y, z, linear r, g, b, intensity 0..1, range in blocks. No-op unless
+     * {@link #dx12RtxLightsConfigure(boolean, int)} enabled the feature.
+     *
+     * @param count number of valid lights (clamped natively to the configured cap)
+     * @param lights packed array of {@code count * 8} floats
+     */
+    public static native void dx12RtxLightsSet(int count, float[] lights);
+
+    /**
      * NGXï¼ˆDLSSï¼‰é…ç½®æŽ¨é€ã€‚è®¾å¤‡åˆ›å»ºåŽè°ƒç”¨ä¸€æ¬¡ï¼›ä¸¤ä¸ª ID éƒ½ä¸ºç©ºæ—¶åŽŸç”Ÿä¾§åªè®°æ—¥å¿—ï¼Œ
      * ä¸äº§ç”Ÿä»»ä½•æ¸²æŸ“å‰¯ä½œç”¨ã€‚
      *

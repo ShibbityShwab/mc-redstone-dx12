@@ -11,6 +11,7 @@
 
 #include "dx12_device.h"
 #include "dx12_diag_log.h"
+#include "rtx_lights.h"
 #include "amd_fg.h"
 #include "fsr4_upscale.h"
 #include "ngx_dlss.h"
@@ -665,22 +666,56 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
     return arr;
 }
 
-// RTX-Remix-style local block lights (Remix port phase 1) - scaffold.
-// Stores the feature switch + light cap pushed from Java and logs only on change, so
-// dll-diag proves the push and a fresh session sees one line. The collector and the
-// light buffer land here in the next phase.
-static bool gRtxLightsEnabled = false;
-static int gRtxLightsMax = 0;
-
+// RTX-Remix-style local block lights (Remix port phase 1).
+// `rtx_lights` switch + cap; the light data itself lands via dx12RtxLightsSet and
+// lives in native/src/rtx_lights.h (consumed by NRC GI / RT shadows in later steps).
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsConfigure(
     JNIEnv*, jclass, jboolean enabled, jint maxLights) {
+    using namespace dx12mc;
     const bool on = enabled == JNI_TRUE;
     const int cap = (int)maxLights;
-    if (on == gRtxLightsEnabled && cap == gRtxLightsMax) return;
-    gRtxLightsEnabled = on;
-    gRtxLightsMax = cap;
-    diagLogLine("[dx12-rtx] lights config: enabled=%d max=%d (Remix port phase 1 scaffold)",
+    if (on == gRtxLightsNativeEnabled && cap == gRtxLightsNativeMax) return;
+    gRtxLightsNativeEnabled = on;
+    gRtxLightsNativeMax = cap;
+    if (!on) rtxLightsClear();
+    diagLogLine("[dx12-rtx] lights config: enabled=%d max=%d (Remix port phase 1)",
         (int)on, cap);
+}
+
+// Packed light update from RtxLightCollector: 8 floats per light
+// (x,y,z, r,g,b, intensity, range). Logged only when the count changes.
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet(
+    JNIEnv* env, jclass, jint count, jfloatArray data) {
+    using namespace dx12mc;
+    if (!gRtxLightsNativeEnabled) return;
+    const int cap = (gRtxLightsNativeMax > 0) ? gRtxLightsNativeMax : kRtxMaxLights;
+    int stored = 0;
+    if (count > 0 && data) {
+        const jsize n = env->GetArrayLength(data);
+        const int want = (int)count * kRtxFloatsPerLight;
+        if (n >= want) {
+            jfloat* p = env->GetFloatArrayElements(data, nullptr);
+            if (p) {
+                stored = rtxLightsSet(reinterpret_cast<const float*>(p), (int)count, cap);
+                env->ReleaseFloatArrayElements(data, p, JNI_ABORT);
+            }
+        }
+    } else {
+        rtxLightsClear();
+    }
+    static int lastLogged = -1;
+    if (stored != lastLogged) {
+        lastLogged = stored;
+        if (stored > 0 && (int)count * kRtxFloatsPerLight >= kRtxFloatsPerLight) {
+            const float* L = gRtxLightData;
+            diagLogLine("[dx12-rtx] lights buffer: count=%d pos=(%.1f,%.1f,%.1f) "
+                "rgb=(%.2f,%.2f,%.2f) intensity=%.2f range=%.1f",
+                stored, (double)L[0], (double)L[1], (double)L[2], (double)L[3],
+                (double)L[4], (double)L[5], (double)L[6], (double)L[7]);
+        } else {
+            diagLogLine("[dx12-rtx] lights buffer: count=0");
+        }
+    }
 }
 
 }  // extern "C"
