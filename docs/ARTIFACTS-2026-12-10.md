@@ -952,3 +952,25 @@ target-injection variant measured 0.0140/20.0% against a 0.00009 noise floor, so
 expected range. New DLL 7bf3c179 (HLSL sha 4108a3cf); deploy done, playable client restored (windowed
 Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0); save unchanged. Gate re-baseline is pending
 for this build (batched with the next commit).
+
+## Local-light A/B/A (2026-12-10, round 49): effect NOT separable from NRC noise; gate PASS on new DLL
+
+Three launches, dusk pose/time=13000, render_scale=100, NRC on, RR/FG off, rtx_lights toggled:
+
+```
+OFF1 vs OFF2 (noise floor): |diff| mean 0.01460  changed>2% = 20.22%
+OFF1 vs ON              : |diff| mean 0.01123  changed>2% = 16.26%
+OFF2 vs ON              : |diff| mean 0.01185  changed>2% = 15.86%
+```
+
+The NRC run-to-run noise floor (0.0146 / 20.2%) is LARGER than the lights-on difference (0.0112-0.0119 /
+16%), so at this pose the shadowed-local-light contribution is **not measurable above NRC training
+nondeterminism**. (The earlier target-injection A/B/A measured a 0.00009 noise floor - NRC variance between
+launches is not stable, which is itself important: any single-launch A/B of NRC content must be repeated
+until the noise floor is known.) Honest status: the light path is implemented (n=5 lights traced with TLAS
+shadow rays into the GI target, dll-diag), but the visual contribution still needs a better probe
+(low-noise pose/settings, NRC debug view, or a same-session toggle) before claiming it.
+
+Gate: re-baselined for the new DLL (7bf3c179) and verified `check.ps1 -SkipBuild -Tag r49-verify
+-KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**. Client restored (windowed Native AA 100%,
+FG/RR/NRC on, nrc_gain=25, rtx_lights=0, rt_lighting=0); save unchanged.
