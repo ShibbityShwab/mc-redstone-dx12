@@ -25,6 +25,7 @@
 #define WIN32_LEAN_AND_MEAN
 
 #include "nrc_gi.h"
+#include "rtx_lights.h"
 
 #include <windows.h>
 
@@ -414,7 +415,9 @@ const char* const kShaderEntries[] = {
     "NrcCopyPredictions", "NrcGiCalib", "NrcGiModulate",
 };
 
-// Must match nrc_gi.hlsl's cbuffer exactly (17 x float4 = 272 B).
+// Must match nrc_gi.hlsl's cbuffer exactly (17 x float4 = 272 B) plus the
+// RTX-Remix-style local block lights block (8 nearest lights, 17 more float4 =
+// 272 B -> 544 B total).
 struct alignas(16) NrcGpuParams {
     float invViewProj[16];
     float cameraPos[4];
@@ -430,11 +433,18 @@ struct alignas(16) NrcGpuParams {
     float misc3[4];    // giFraction, maskDepthTol, maskNormalThresh, displayGamma
     float misc4[4];    // giGain, (spare), debugView, kAmb
     float misc5[4];    // kSun, giRatio, (spare), (spare)
+    // Local block lights (rtx_lights, Remix port phase 1). Each light is two
+    // float4: position.xyz + range, colour.rgb + intensity. lightMisc.x = count.
+    float lightPosRange[8][4];
+    float lightColorInt[8][4];
+    float lightMisc[4];
 };
-static_assert(sizeof(NrcGpuParams) == 17 * 16, "NrcGpuParams must be 272 B");
+static_assert(sizeof(NrcGpuParams) == 34 * 16, "NrcGpuParams must be 544 B");
 static_assert(offsetof(NrcGpuParams, dims) == 10 * 16, "NrcGpuParams layout drift");
 static_assert(offsetof(NrcGpuParams, misc1) == 12 * 16, "NrcGpuParams layout drift");
 static_assert(offsetof(NrcGpuParams, misc4) == 15 * 16, "NrcGpuParams layout drift");
+static_assert(offsetof(NrcGpuParams, lightPosRange) == 17 * 16, "NrcGpuParams layout drift");
+static_assert(offsetof(NrcGpuParams, lightMisc) == 33 * 16, "NrcGpuParams layout drift");
 
 // ---------------------------------------------------------------------------
 // session state
@@ -1779,6 +1789,58 @@ bool nrcGiRecordFrame(ID3D12GraphicsCommandList* list, const NrcGiFrameParams& p
         w->misc5[1] = g.calRatio;
         w->misc5[2] = g.calValid ? 1.0f : 0.0f;
         w->misc5[3] = 0.0f;
+
+        // ---- local block lights (rtx_lights, Remix port phase 1) ----------
+        // Send the 8 nearest lights to the NRC target radiance estimator. The
+        // provider cbuffer is the only uniform path here, so 8 is the budget;
+        // nearest-first keeps the visible contribution when a village has more.
+        int activeLights = 0;
+        if (dx12mc::gRtxLightsNativeEnabled && dx12mc::gRtxLightCount > 0) {
+            constexpr int kTake = 8;
+            int chosen[kTake] = {};
+            float chosenDist[kTake] = {};
+            int n = 0;
+            const float* src = dx12mc::gRtxLightData;
+            for (int li = 0; li < dx12mc::gRtxLightCount; ++li) {
+                const float* d = src + li * dx12mc::kRtxFloatsPerLight;
+                const float dx = d[0] - p.cameraPos[0];
+                const float dy = d[1] - p.cameraPos[1];
+                const float dz = d[2] - p.cameraPos[2];
+                const float dist2 = dx * dx + dy * dy + dz * dz;
+                int at = n;
+                while (at > 0 && chosenDist[at - 1] > dist2) --at;
+                if (at >= kTake) continue;
+                const int move = std::min(n, kTake - 1) - at;
+                for (int k = move; k > 0; --k) {
+                    chosen[at + k] = chosen[at + k - 1];
+                    chosenDist[at + k] = chosenDist[at + k - 1];
+                }
+                chosen[at] = li;
+                chosenDist[at] = dist2;
+                if (n < kTake) ++n;
+            }
+            for (int i = 0; i < n; ++i) {
+                const float* d = src + chosen[i] * dx12mc::kRtxFloatsPerLight;
+                w->lightPosRange[i][0] = d[0];
+                w->lightPosRange[i][1] = d[1];
+                w->lightPosRange[i][2] = d[2];
+                w->lightPosRange[i][3] = d[7];   // range (blocks)
+                w->lightColorInt[i][0] = d[3];
+                w->lightColorInt[i][1] = d[4];
+                w->lightColorInt[i][2] = d[5];
+                w->lightColorInt[i][3] = d[6];   // intensity 0..1
+            }
+            activeLights = n;
+        }
+        w->lightMisc[0] = (float)activeLights;
+        {
+            static int sLastLocalLights = -1;
+            if (activeLights != sLastLocalLights) {
+                sLastLocalLights = activeLights;
+                diagLogLine("[dx12-nrc-gi] local lights: n=%d of %d (rtx_lights)",
+                    activeLights, dx12mc::gRtxLightCount);
+            }
+        }
     }
 
     // ---- GPU work ---------------------------------------------------------

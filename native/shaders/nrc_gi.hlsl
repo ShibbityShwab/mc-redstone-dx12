@@ -66,7 +66,8 @@ struct NrcOutput
 
 // ---------------------------------------------------------------------------
 // Uniforms.  Register layout is fixed; every member is accessed by name only,
-// so there are no cbuffer packing surprises (14 x float4 = 224 B).
+// so there are no cbuffer packing surprises (17 x float4 = 272 B, plus the
+// local-light block: 8 lights x 2 float4 + LightMisc = 544 B total).
 // ---------------------------------------------------------------------------
 cbuffer NrcParams : register(b0)
 {
@@ -84,6 +85,11 @@ cbuffer NrcParams : register(b0)
     float4 Misc3;           // x=giFraction y=maskDepthTol z=maskNormalTh w=displayGamma
     float4 Misc4;           // x=giGain     y=giMaskSky?  z=debugView  w=kAmb
     float4 Misc5;           // x=kSun       y=giRatio      z=spare      w=spare
+    // RTX-Remix-style local block lights (rtx_lights): position.xyz + range,
+    // colour.rgb + intensity. LightMisc.x = active count (0 = disabled).
+    float4 LightPosRange[8];
+    float4 LightColorInt[8];
+    float4 LightMisc;
 };
 
 Texture2D<float> DepthTex : register(t0);
@@ -339,6 +345,47 @@ float SunVisibility(float3 P, float3 N, float3 S, float tmax)
     return h.hit ? 0.0 : 1.0;
 }
 
+// RTX-Remix-style local block lights (rtx_lights, Remix port phase 1): direct
+// radiance from the nearest block lights with one TLAS shadow ray each.
+// Bounded to 8 by the cbuffer budget; LightMisc.x = 0 keeps this free.
+float3 LocalLights(float3 P, float3 N)
+{
+    uint n = (uint)LightMisc.x;
+    float3 r = 0.0;
+    [loop] for (uint i = 0; i < n; ++i)
+    {
+        float3 lp = LightPosRange[i].xyz;
+        float range = max(LightPosRange[i].w, 0.5);
+        float3 toL = lp - P;
+        float d2 = dot(toL, toL);
+        if (d2 <= 1e-8)
+        {
+            continue;
+        }
+        float d = sqrt(d2);
+        float3 Ld = toL / d;
+        float ndl = saturate(dot(N, Ld));
+        if (ndl <= 0.0)
+        {
+            continue;
+        }
+        float tmax = min(d - 1e-3, Misc0.w);
+        if (tmax <= 0.0)
+        {
+            continue;
+        }
+        float att = 1.0 / (1.0 + d2 / (range * range));
+        float3 o = P + N * max(Misc2.x, 0.0);
+        NrcHit h = TraceOne(o, Ld, tmax);
+        if (h.hit)
+        {
+            continue;
+        }
+        r += LightColorInt[i].rgb * LightColorInt[i].w * att * ndl;
+    }
+    return r;
+}
+
 // Outgoing radiance of the surface hit at P1 with (snapped) normal N1.  Albedo
 // is the constant Misc0.y - there is no material G-buffer in this client.
 float3 OutgoingRadianceAtHit(float3 P1, float3 N1, float3 S, float3 albedo,
@@ -386,6 +433,9 @@ float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
         float3 N1 = SnapAxis(-d1);
         L = OutgoingRadianceAtHit(h1.P, N1, S, albedo, seed, tmax);
     }
+    // RTX-Remix-style local block lights: direct light at the sample point, so
+    // the cache target (and therefore the learned prediction) contains it.
+    L += LocalLights(P, N);
     return ClampRadiance(L, max(Misc2.y, 0.001));
 }
 

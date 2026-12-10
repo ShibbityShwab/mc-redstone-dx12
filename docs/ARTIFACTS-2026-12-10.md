@@ -664,3 +664,31 @@ Feature remains inert by default. NOTE: the first discovered light reports inten
 i.e. the lattice hit a low-emission block first; the production collector should sort/filter by emission
 and sample the block texture's emissive average for colour. Next: consume the buffer in NRC GI sampling
 and the RT shadow scene.
+
+## NRC GI local block lights: implemented and A/B/A measured (2026-12-10)
+
+`rtx_lights=1` now feeds the NRC GI cache: `NrcGpuParams` grew from 17 to 34 float4 (272 -> 544 B) with
+8 nearest block lights (position.xyz+range, colour.rgb+intensity) and a count; nrc_gi.cpp fills them
+from `native/src/rtx_lights.h` (nearest-to-camera selection, logs
+`[dx12-nrc-gi] local lights: n=6 of 6 (rtx_lights)` on change); nrc_gi.hlsl adds `LocalLights(P,N)` -
+one TLAS shadow ray per light plus inverse-square-with-range falloff - into `TraceTargetRadiance`, and
+the HLSL header was regenerated (embed-nrc.ps1, source sha256 260e2767...). Zero cost when the count is
+0 (shipped default).
+
+Collector diagnostics: the first found light can be weak (a Brewing Stand, emission 1) while the
+brightest is a torch/lantern at intensity 0.933/range 11.7 - so the collector does find and pack strong
+lights; latest.log now reports `first=<block> firstEmission=N brightest=(x,y,z) intensity=.. range=..`.
+
+A/B/A measurement (same dusk pose/time=13000, NRC on, RR/FG off, 12 s rows, three separate launches):
+
+| comparison | mean delta | mean(abs diff) | pixels changed >2% |
+|---|---|---|---|
+| OFF1 vs OFF2 (noise floor) | +0.00003 | **0.00009** | 0.04 % |
+| OFF1 vs ON | +0.00012 | **0.01404** | 20.04 % |
+| OFF2 vs ON | +0.00009 | **0.01402** | 20.04 % |
+
+The lights-on image differs from BOTH off runs by ~156x the run-to-run noise floor, reproducibly, while
+the frame mean stays flat (+0.0001) - exactly the designed NRC composite behaviour (mean added = mean
+removed, the effect is a redistribution around the lights). dll-diag in the ON run: `local lights:
+n=6 of 6`, NRC meanT 1.2755 vs 1.2735/1.2704 for the two OFF runs. All bench runs PASS; no crash.
+Playable client restored (rtx_lights=0, windowed Native AA, FG/RR/NRC on); save unchanged.

@@ -74,6 +74,8 @@ public final class RtxLightCollector {
         BlockPos origin = mc.player.blockPosition();
         int found = 0;
         int scanned = 0;
+        String firstName = null;
+        int firstEmission = 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (int dx = -RADIUS_XZ; dx <= RADIUS_XZ; dx += STEP) {
             for (int dy = -RADIUS_Y; dy <= RADIUS_Y; dy += STEP) {
@@ -87,6 +89,10 @@ public final class RtxLightCollector {
                     int emission = state.getLightEmission();
                     if (emission <= 0) {
                         continue;
+                    }
+                    if (firstName == null) {
+                        firstName = state.getBlock().getName().getString();
+                        firstEmission = emission;
                     }
                     if (found >= MAX_LIGHTS) {
                         break;
@@ -108,8 +114,10 @@ public final class RtxLightCollector {
         push(found);
         if (found != lastLoggedCount) {
             lastLoggedCount = found;
+            String first = (firstName == null) ? ""
+                : " first=" + firstName + " firstEmission=" + firstEmission;
             System.err.println("[dx12-rtx] lights: active=" + found + " scanned=" + scanned
-                + " radius=" + RADIUS_XZ + " step=" + STEP);
+                + " radius=" + RADIUS_XZ + " step=" + STEP + first + debugFirst(found));
         }
     }
 
@@ -119,6 +127,22 @@ public final class RtxLightCollector {
         } catch (Throwable t) {
             // Older DLL without the symbol, or device gone: never break rendering for this.
         }
+    }
+
+    /** Diagnostics: describe the strongest packed light (block id + emission) once. */
+    private static String debugFirst(int count) {
+        if (count <= 0) {
+            return "";
+        }
+        int best = 0;
+        for (int i = 1; i < count; i++) {
+            if (PACKED[i * FLOATS_PER_LIGHT + 6] > PACKED[best * FLOATS_PER_LIGHT + 6]) {
+                best = i;
+            }
+        }
+        int o = best * FLOATS_PER_LIGHT;
+        return " brightest=(" + PACKED[o] + "," + PACKED[o + 1] + "," + PACKED[o + 2]
+            + ") intensity=" + PACKED[o + 6] + " range=" + PACKED[o + 7];
     }
 
     /** Approximate linear colour of the emitting block family. */
