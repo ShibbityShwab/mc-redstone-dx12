@@ -788,3 +788,25 @@ Gate: rebuilt baseline for the new build (`bench-v2.ps1 -UpdateBaseline`, 25248 
 `check.ps1 -SkipBuild -Tag r40-verify -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**.
 Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0), no crashes, save
 unchanged.
+
+## FG presented-frame dump: windowed rectangle NOT in the presented buffer (2026-12-10)
+
+Added a diagnostic that dumps the **actual presented swapchain buffer** instead of relying on OS window
+capture: `dx12DumpSurfaceToPpm(surface, path)` writes the current swapchain back buffer (P6 PPM), and
+`RtxPresentDump` throttles/drives it from the Java render loop via env vars
+`DX12_FG_DUMP_DIR` / `DX12_FG_DUMP_MAX` / `DX12_FG_DUMP_EVERY` (inert without the env var). Verified that
+the FHwnd FG path replaces `s->swapChain` with the FFX FrameInterpolationSwapchain and rebuilds
+`backBuffers` from it (amd_fg.cpp 1578-1585), so the dump is the frame FFX actually presented (rendered
+or generated), pre-DWM.
+
+Two captures with `amd_fg=1`, windowed Native AA 1280x720, RR/NRC off:
+* 120 frames, static camera (dump1);
+* 500 frames while injecting real mouse-look (verified view change 0.31 between first/last).
+
+Result: **no rectangular stale region in any captured presented frame**. Frame-to-frame analysis shows
+only ordinary scene motion; the largest consecutive local diff (0.80) is the world-load transition. The
+owner-reported rectangle therefore does not live in the presented buffer - it must arise at window
+composition/DWM level (the FFX-created windowed swapchain is `FLIP_DISCARD`/`STRETCH`/flags 0), or it
+was specific to the earlier build/driver state. Next diagnostic step if it reappears: A/B the FI
+swapchain desc (`DXGI_SCALING_NONE`, extra flags) or have the owner reproduce live with this dump
+running so the exact presented buffer around the artifact is captured.

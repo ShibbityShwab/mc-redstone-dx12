@@ -421,6 +421,8 @@ public final class Dx12RtShadowDriver {
     public void renderFrame() {
         // RTX-Remix port phase 1 scaffold: no-op unless rtx_lights=1 (shipped default 0).
         RtxLightCollector.tick();
+        // FG presented-frame diagnostic: no-op unless DX12_FG_DUMP_DIR is set.
+        RtxPresentDump.tick();
         Dx12Config config = Dx12Config.getInstance();
         if (!config.isRtShadowActive()) {
             disableScene();

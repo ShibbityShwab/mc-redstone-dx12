@@ -966,6 +966,18 @@ public final class Dx12Native {
     public static native void dx12RtxLightsSet(int count, float[] lights);
 
     /**
+     * Diagnostic: writes the current swapchain back buffer to a P6 PPM file. With
+     * {@code amd_fg=1} that buffer is the FFX FrameInterpolationSwapchain output, i.e. the frame that
+     * was actually presented (rendered or generated). Used to reproduce/analyse FG presentation
+     * artifacts without relying on OS window capture.
+     *
+     * @param surface active surface handle ({@link #dx12GetActiveSurfaceHandle()})
+     * @param path absolute path of the PPM to write
+     * @return true when the file was written
+     */
+    public static native boolean dx12DumpSurfaceToPpm(long surface, String path);
+
+    /**
      * NGXï¼ˆDLSSï¼‰é…ç½®æŽ¨é€ã€‚è®¾å¤‡åˆ›å»ºåŽè°ƒç”¨ä¸€æ¬¡ï¼›ä¸¤ä¸ª ID éƒ½ä¸ºç©ºæ—¶åŽŸç”Ÿä¾§åªè®°æ—¥å¿—ï¼Œ
      * ä¸äº§ç”Ÿä»»ä½•æ¸²æŸ“å‰¯ä½œç”¨ã€‚
      *

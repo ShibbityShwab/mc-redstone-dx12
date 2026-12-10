@@ -666,6 +666,123 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
     return arr;
 }
 
+// FG presented-frame dump (2026-12-10): writes the CURRENT swapchain back buffer
+// - under amd_fg=1 that is the FFX FrameInterpolationSwapchain buffer, i.e. the
+// frame that was actually presented (rendered or generated) - to a P6 PPM file.
+// Diagnostic only; callers throttle it (see Dx12RtShadowDriver's env trigger).
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToPpm(
+    JNIEnv* env, jclass, jlong surface, jstring path) {
+    std::string err;
+    DeviceContext& ctx = deviceContextForJni();
+    Dx12Surface* s = toSurface(surface);
+    if (!ctx.device || !ctx.queue || !s || s->backBuffers.empty()) return JNI_FALSE;
+    if (!path) return JNI_FALSE;
+    if (!deviceWaitIdle(err)) return JNI_FALSE;
+    int idx = s->currentImageIndex;
+    if (idx < 0 || idx >= (int)s->backBuffers.size()) {
+        if (s->lastBlitIndex >= 0 && s->lastBlitIndex < (int)s->backBuffers.size()) {
+            idx = s->lastBlitIndex;
+        } else {
+            idx = (int)s->swapChain->GetCurrentBackBufferIndex();
+        }
+    }
+    if (idx < 0 || idx >= (int)s->backBuffers.size()) return JNI_FALSE;
+    ID3D12Resource* bb = s->backBuffers[(size_t)idx].Get();
+    const D3D12_RESOURCE_DESC bd = bb->GetDesc();
+    const UINT w = (UINT)bd.Width, h = bd.Height;
+    if (bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM && bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        return JNI_FALSE;
+    }
+    static ComPtr<ID3D12Resource> staging;
+    static ComPtr<ID3D12CommandAllocator> alloc;
+    static ComPtr<ID3D12GraphicsCommandList> cl;
+    const UINT64 rowBytes = (UINT64)w * 4;
+    const UINT64 pitch = (rowBytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
+        & ~(UINT64)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    const UINT64 total = pitch * h;
+    if (!staging || staging->GetDesc().Width < total) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = total; desc.Height = 1; desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1; desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_READBACK;
+        if (FAILED(ctx.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&staging)))) {
+            return JNI_FALSE;
+        }
+    }
+    if (!alloc) ctx.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
+    if (!cl) {
+        ctx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr,
+            IID_PPV_ARGS(&cl));
+    } else {
+        alloc->Reset();
+        cl->Reset(alloc.Get(), nullptr);
+    }
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = bb;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    cl->ResourceBarrier(1, &b);
+    D3D12_TEXTURE_COPY_LOCATION src{};
+    src.pResource = bb;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.SubresourceIndex = 0;
+    D3D12_TEXTURE_COPY_LOCATION dst{};
+    dst.pResource = staging.Get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Offset = 0;
+    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dst.PlacedFootprint.Footprint.Width = w;
+    dst.PlacedFootprint.Footprint.Height = h;
+    dst.PlacedFootprint.Footprint.Depth = 1;
+    dst.PlacedFootprint.Footprint.RowPitch = (UINT)pitch;
+    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+    cl->ResourceBarrier(1, &b);
+    cl->Close();
+    ID3D12CommandList* lists[] = { cl.Get() };
+    ctx.queue->ExecuteCommandLists(1, lists);
+    const UINT64 fv = ++ctx.queueFenceValue;
+    ctx.queue->Signal(ctx.queueFence.Get(), fv);
+    if (!waitForQueueFenceValue(fv, 5'000'000'000ULL, err)) return JNI_FALSE;
+    void* ptr = nullptr;
+    if (FAILED(staging->Map(0, nullptr, &ptr))) return JNI_FALSE;
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    if (!p) {
+        staging->Unmap(0, nullptr);
+        return JNI_FALSE;
+    }
+    bool ok = false;
+    if (FILE* f = std::fopen(p, "wb")) {
+        std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+        const uint8_t* base = (const uint8_t*)ptr;
+        std::vector<uint8_t> row((size_t)w * 3);
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* srow = base + (UINT64)y * pitch;
+            for (UINT x = 0; x < w; ++x) {
+                const uint8_t* px = srow + (UINT64)x * 4;
+                // BGRA and RGBA both land here: swap the first two channels for BGRA.
+                row[(size_t)x * 3 + 0] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[2] : px[0];
+                row[(size_t)x * 3 + 1] = px[1];
+                row[(size_t)x * 3 + 2] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[0] : px[2];
+            }
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+        ok = true;
+    }
+    env->ReleaseStringUTFChars(path, p);
+    staging->Unmap(0, nullptr);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 // RTX-Remix-style local block lights (Remix port phase 1).
 // `rtx_lights` switch + cap; the light data itself lands via dx12RtxLightsSet and
 // lives in native/src/rtx_lights.h (consumed by NRC GI / RT shadows in later steps).
