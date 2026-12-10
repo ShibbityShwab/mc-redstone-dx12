@@ -605,3 +605,12 @@ dll-diag around the last frame - not a code regression claim.
 
 Also fixed in the same pass: the new RtxLightCollector lacked the Dx12Config import (compile error);
 gradle build now PASSES.
+
+## Gate re-verified windowed after the GPU-hang diagnosis (2026-12-10, commit b63a356)
+
+`scripts/check.ps1 -SkipBuild -Tag rtx-gate2 -KeepClient` with `fullscreen:false` (windowed 1280x720):
+**CHECK RESULT: PASS** (9/9 rows in tolerance, all no-regression lines: FSR4 blit, HUD composite,
+TLAS tlasFail=0, rt-shadow spp/built, rt-hand REAL, RR direct-diffuse, FG 2.00x + presentCallback
+fails=0, Radiance Caching active). No new crash reports were produced during the run (newest remains
+16:05:43, before this run), which supports the diagnosis that the three device removals came from the
+fullscreen 2560x1440 all-on load, not from the current code. Client left in-world (windowed).
