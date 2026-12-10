@@ -1791,11 +1791,14 @@ bool nrcGiRecordFrame(ID3D12GraphicsCommandList* list, const NrcGiFrameParams& p
         w->misc5[3] = 0.0f;
 
         // ---- local block lights (rtx_lights, Remix port phase 1) ----------
-        // Send the 8 nearest lights to the NRC target radiance estimator. The
-        // provider cbuffer is the only uniform path here, so 8 is the budget;
-        // nearest-first keeps the visible contribution when a village has more.
+        // Send the 8 strongest nearby lights to the NRC target radiance estimator.
+        // Also rebuild the Horizon-style candidate grid so the radiance pass (and
+        // future per-cell gathers) can read cells instead of the flat list.
         int activeLights = 0;
+        int gridEntries = 0;
         if (dx12mc::gRtxLightsNativeEnabled && dx12mc::gRtxLightCount > 0) {
+            gridEntries = dx12mc::rtxLightsBuildGrid(
+                p.cameraPos[0], p.cameraPos[1], p.cameraPos[2]);
             constexpr int kTake = 8;
             int chosen[kTake] = {};
             float chosenDist[kTake] = {};

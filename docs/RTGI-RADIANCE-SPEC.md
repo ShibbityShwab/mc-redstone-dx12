@@ -115,3 +115,10 @@ reference folded into the RTGI spec: 16x16x16 cells of 8 blocks (128 blocks acro
 camY, camZ)` rebuilds the tables on the CPU when the light list changes; the radiance pass can then gather a
 few candidate lights per cell instead of testing every light per pixel. Header-only, no behaviour change
 until a consumer calls it (native build passes).
+
+## Light grid wired into the NRC fill (2026-12-10, round 67)
+
+`nrc_gi.cpp` now calls `rtxLightsBuildGrid(cameraPos)` each frame while `rtx_lights=1` is enabled, so the
+Horizon-style candidate grid is rebuilt from the live light list (cameras step, lights appear/disappear) and
+ready for consumers. Native build passes (DLL rebuilt). Behaviour unchanged while `rtx_lights=0` (shipped
+default); deploy/probe/gate queued for the next round.
