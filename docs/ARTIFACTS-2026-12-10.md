@@ -1038,3 +1038,23 @@ Implemented the harness fix for the host-noise problem:
 Result: median baseline `70.3 72.6 72.3 75.1 74.1 80.7 78.5 76.3 74.1` fps ->
 `check.ps1 -SkipBuild -Tag r54-verify -KeepClient`: **ok: 9 row(s) within tolerance, CHECK RESULT: PASS**.
 Client restored (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0); save unchanged.
+
+## Debug-view-9 probe attempt via bench profile patch (2026-12-10, round 55) - ambiguous, config not proven applied
+
+Forced `nrc_debug_view=9` by patching the bench profile writer and patched `rtx_lights` in the instance
+properties, then launched twice (lights 0/1) and screen-captured the window:
+
+```
+OFF (rtx_lights=0): mean=0.35007 max=1.000 lit>0.02=99.28%
+ON  (rtx_lights=1): mean=0.58937 max=1.000 lit>0.02=99.20%
+diff mean=0.28218
+```
+
+Ambiguous/inconclusive: with debug view 9 working and lights off, the view should be (near) black, but it
+measured 0.35 - so the view very likely did NOT apply again (the bench profile writer's debug key may be
+`nrc_debug_view=0` hard-coded elsewhere, or the screenshot captured the normal composite). The ON/OFF
+difference is real but cannot be attributed to the isolated light term. Next step: verify the applied
+config by reading the running instance's `gl4dx12.properties` and the dll-diag 'ready:' line (which logs
+debugView=%d) instead of guessing from the image; or bypass bench and launch the client directly with the
+properties set. Probe code remains (debugView 0 = default path unchanged). Client restored (windowed Native
+AA 100%, FG/RR/NRC on, rtx_lights=0, nrc_debug_view=0); save unchanged.
