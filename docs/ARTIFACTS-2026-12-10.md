@@ -556,3 +556,15 @@ Next options, in order of value: (1) ask the owner to reproduce it live once whi
 runs (fastest, exact conditions); (2) build a standalone FFX FI swapchain probe that toggles windowed
 present paths and records every presented frame to disk; (3) if it proves to be an FFX-internal
 windowed-presentation defect, gate FG to fullscreen/borderless and document it.
+
+## rtx_lights scaffold (Remix port phase 1, 2026-12-10)
+
+First implementation step of docs/RTX-REMIX-FEASIBILITY-2026-12-10.md is in the tree behind config key
+`rtx_lights` (default 0): `Dx12Config.getRtxLights()/setRtxLights()`, `Dx12Backend.pushRtxLightsConfig()`
+called once at backend init, `Dx12Native.dx12RtxLightsConfigure(boolean,int)` and a native JNI entry in
+`jni_bridge_p5.cpp` that stores the switch/cap and logs `[dx12-rtx] lights config: enabled=N max=256`
+to dll-diag on change. No renderer behaviour changes while disabled (shipped default).
+
+Verification status: build with the new symbol and an in-game mechanism check (the log line with
+enabled=1, then a clean relaunch with enabled=0) is queued for the next round - the first deploy attempt
+reported a stale DLL sha (f879231b) and no log line, so end-to-end evidence is NOT yet claimed.

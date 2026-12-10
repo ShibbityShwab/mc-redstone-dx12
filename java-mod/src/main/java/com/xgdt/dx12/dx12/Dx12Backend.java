@@ -143,6 +143,9 @@ public class Dx12Backend implements GpuBackend {
             // AMD FSR Frame Generation（amd_fg，默认 0）：必须在任何 surface 创建
             // 之前推送——原生侧在 surface 配置阶段决定是否接管 swapchain。
             pushAmdFgConfig();
+            // RTX-Remix-style local block lights (Remix port phase 1, rtx_lights, default 0):
+            // scaffold push so the native side can log the configuration and own the light buffer.
+            pushRtxLightsConfig();
             // 26.4: the frontend device no longer exposes a RenderPipeline/ShaderSource compile
             // hook; it validates the CreateInfo and forwards it to
             // Dx12Device.compilePipeline(CreateInfo). The vanilla frontend implementation is
@@ -283,6 +286,24 @@ public class Dx12Backend implements GpuBackend {
         }
         LOGGER.info("[dx12] AMD FG config: amd_fg={} fg_interp_gate_px={}",
             cfg.getAmdFg(), cfg.getFgInterpGatePx());
+    }
+
+    /**
+     * RTX-Remix-style local block lights (port phase 1, config key {@code rtx_lights}, default 0).
+     * Pushes the feature switch and the light cap; the collector/light buffer lands on the native
+     * side in the next phase. Kept separate from {@link #pushAmdFgConfig()} so a missing native
+     * symbol (older DLL) cannot affect frame generation.
+     */
+    public static void pushRtxLightsConfig() {
+        if (!Dx12Native.isLoaded()) {
+            return;
+        }
+        Dx12Config cfg = Dx12Config.getInstance();
+        try {
+            Dx12Native.dx12RtxLightsConfigure(cfg.getRtxLights() == 1, 256);
+        } catch (Throwable t) {
+            LOGGER.warn("[dx12] rtx_lights config push failed: {}", t.toString());
+        }
     }
 
     /** AMD FG 运行时状态（渲染帧/插值帧/frameID），供视频设置页/诊断显示。 */

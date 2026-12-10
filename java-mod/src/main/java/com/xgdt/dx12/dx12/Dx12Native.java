@@ -946,6 +946,16 @@ public final class Dx12Native {
     public static native void dx12SetFrameGenParams(int mode, float weight);
 
     /**
+     * RTX-Remix-style local block lights (Remix port phase 1) - scaffold.
+     * Pushes the feature switch and the light cap to the native side; the native
+     * side logs the configuration and (in later phases) owns the light buffer.
+     *
+     * @param enabled  0/1 feature switch ({@code rtx_lights}, shipped default 0)
+     * @param maxLights hard cap on collected block lights (0 = native default)
+     */
+    public static native void dx12RtxLightsConfigure(boolean enabled, int maxLights);
+
+    /**
      * NGXï¼ˆDLSSï¼‰é…ç½®æŽ¨é€ã€‚è®¾å¤‡åˆ›å»ºåŽè°ƒç”¨ä¸€æ¬¡ï¼›ä¸¤ä¸ª ID éƒ½ä¸ºç©ºæ—¶åŽŸç”Ÿä¾§åªè®°æ—¥å¿—ï¼Œ
      * ä¸äº§ç”Ÿä»»ä½•æ¸²æŸ“å‰¯ä½œç”¨ã€‚
      *

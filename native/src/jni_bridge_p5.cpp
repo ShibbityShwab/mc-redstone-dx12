@@ -665,4 +665,22 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
     return arr;
 }
 
+// RTX-Remix-style local block lights (Remix port phase 1) - scaffold.
+// Stores the feature switch + light cap pushed from Java and logs only on change, so
+// dll-diag proves the push and a fresh session sees one line. The collector and the
+// light buffer land here in the next phase.
+static bool gRtxLightsEnabled = false;
+static int gRtxLightsMax = 0;
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsConfigure(
+    JNIEnv*, jclass, jboolean enabled, jint maxLights) {
+    const bool on = enabled == JNI_TRUE;
+    const int cap = (int)maxLights;
+    if (on == gRtxLightsEnabled && cap == gRtxLightsMax) return;
+    gRtxLightsEnabled = on;
+    gRtxLightsMax = cap;
+    diagLogLine("[dx12-rtx] lights config: enabled=%d max=%d (Remix port phase 1 scaffold)",
+        (int)on, cap);
+}
+
 }  // extern "C"
