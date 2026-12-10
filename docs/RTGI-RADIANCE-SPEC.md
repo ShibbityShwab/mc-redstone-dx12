@@ -106,3 +106,12 @@ Consequence for our plan: implement the radiance pass with (a) a layer mask para
 rather than a flat list, (c) reuse of the existing TLAS and G-buffer guides, (d) renderer-owned denoise and
 composite. No Horizon code or assets are copied (LGPL/Mojang assets aside, it is a different codebase); this is
 design reference only.
+
+## RTGI step: Horizon-style light candidate grid (2026-12-10, round 65)
+
+Added a camera-centred light-source candidate grid to `native/src/rtx_lights.h`, following the Horizon design
+reference folded into the RTGI spec: 16x16x16 cells of 8 blocks (128 blocks across), each cell listing up to
+24 block lights that reach it (assign a light to every cell its range overlaps). `rtxLightsBuildGrid(camX,
+camY, camZ)` rebuilds the tables on the CPU when the light list changes; the radiance pass can then gather a
+few candidate lights per cell instead of testing every light per pixel. Header-only, no behaviour change
+until a consumer calls it (native build passes).
