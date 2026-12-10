@@ -1535,6 +1535,34 @@ bool amdFgCreateSwapchainForHwnd(Dx12Surface* s, IDXGIFactory* factory,
     sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
     sd.Flags = 0;
 
+    // Windowed-presentation diagnostics (2026-12-10): the owner-reported FG
+    // windowed rectangle is not in the presented buffer (proven with the PPM
+    // dump), so it can only come from window composition of the FFX-created FI
+    // swapchain. These env knobs let us A/B the creation desc without a rebuild:
+    //   DX12_FG_SCALING=1      use DXGI_SCALING_NONE instead of STRETCH
+    //   DX12_FG_SC_FLAGS=<hex> OR these DXGI_SWAP_CHAIN_FLAG_* into sd.Flags
+    //   DX12_FG_BB=<2..6>      buffer count override
+    // Defaults reproduce the shipped behaviour exactly.
+    if (envFlagOn(L"DX12_FG_SCALING")) {
+        sd.Scaling = DXGI_SCALING_NONE;
+    }
+    {
+        wchar_t fb[32] = {};
+        if (GetEnvironmentVariableW(L"DX12_FG_SC_FLAGS", fb, 32) > 0) {
+            const unsigned long v = wcstoul(fb, nullptr, 0);
+            sd.Flags |= (UINT)v;
+        }
+        wchar_t bb[16] = {};
+        if (GetEnvironmentVariableW(L"DX12_FG_BB", bb, 16) > 0) {
+            const unsigned long v = wcstoul(bb, nullptr, 0);
+            if (v >= 2 && v <= 6) sd.BufferCount = (UINT)v;
+        }
+    }
+    dbgLog("ForHwnd swapchain desc: %ux%u fmt=%d buffers=%u scaling=%d flags=0x%x "
+           "(DX12_FG_SCALING/SC_FLAGS/BB overrides)",
+        width, height, (int)sd.Format, (unsigned)sd.BufferCount, (int)sd.Scaling,
+        (unsigned)sd.Flags);
+
     d->scVersion.header.type =
         FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12;
     d->scVersion.header.pNext = nullptr;

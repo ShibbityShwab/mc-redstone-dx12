@@ -818,3 +818,46 @@ New build (DLL `72d8d1eb`, jar with RtxPresentDump) -> re-recorded baseline
 `check.ps1 -SkipBuild -Tag r41-verify -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**.
 The dump tooling is inert without `DX12_FG_DUMP_DIR`, so the shipped path is unchanged. Client restored
 (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0); no new crashes; save unchanged.
+
+## FI swapchain A/B knobs + gate PASS (2026-12-10, round 42)
+
+The FG windowed rectangle is not in the presented buffer (PPM dump, previous entry) and was not
+reproduced in 180 DWM-composited screen captures during real mouse-look either, so the next hypothesis is
+the FI swapchain's windowed creation desc. Added env-gated A/B knobs to `amdFgCreateSwapchainForHwnd`
+(defaults identical to shipped behaviour) and logged the desc every init:
+
+```
+[dx12-fg] ForHwnd swapchain desc: 1280x720 fmt=28 buffers=4 scaling=1 flags=0x0 (...)
+```
+* `DX12_FG_SCALING=1` -> `DXGI_SCALING_NONE` instead of `STRETCH`
+* `DX12_FG_SC_FLAGS=<hex>` -> OR extra `DXGI_SWAP_CHAIN_FLAG_*` into the desc
+* `DX12_FG_BB=<2..6>` -> buffer count override
+
+Verified with `DX12_FG_SCALING=1`: FI swapchain created (`FI swapchain created ... bbCount=4 effect=4`),
+FG stats healthy (uplift 2.05-2.16x, `prepareFail=0`, `copies==presents`), 80 screen captures during
+mouse-look, no crash. Gate: baseline re-recorded + `check.ps1 -SkipBuild -Tag r42-verify -KeepClient` ->
+9/9 rows within tolerance, **CHECK RESULT: PASS**. Client restored (windowed Native AA 100%, FG/RR/NRC
+on, nrc_gain=25, rtx_lights=0); save unchanged.
+
+## Owner feedback: light/streak artifact still present, and the lighting architecture question
+
+Owner: "naw still having the light god ray shadow issue also is are sun cone thing even the right way to
+do lighting because we wanted global lightsources" -> the sun-cone mask is acknowledged as a single-light
+shortcut, not a global lighting model. Owner follow-up: "so would we be doing path traced global
+illumination?"
+
+Answer and plan: yes - the target is ray-traced GI in the Remix sense, implemented on AMD:
+1. **Multi-light direct radiance**: per-pixel ray-traced visibility for the sun cone AND the nearest block
+   lights AND a sky-dome ambient term -> linear radiance `sum(color * N.L * visibility)`.
+2. **Denoise radiance, not a mask**: FSR Ray Regeneration's radiance mode filters the light signal
+   temporally, which is what removes camera-locked streak patterns instead of preserving them.
+3. **Compose in linear space**: add the denoised radiance to the scene in linear light, not multiply
+   display-encoded colour by a mask (the current mask multiply is where the structured streaks survive).
+4. **Indirect**: keep AMD NRC as the multi-bounce radiance cache fed by the same light list (it already
+   traces 2 diffuse bounces against the TLAS in its training targets); the block-light list is already
+   plumbed into it.
+This is "path-traced GI with ray-traced direct lighting + neural radiance cache + denoiser" (the AMD
+counterpart of Remix's RTXDI/ReSTIR + path tracing + DLSS-RR), not a brute-force full-res path tracer.
+Implementation order: (1) radiance direct-lighting pass with all lights, (2) radiance denoise + linear
+composite behind `rt_lighting=radiance` with the legacy mask path as fallback, (3) NRC indirect from the
+same lights, (4) material/sky/reflection phases.
