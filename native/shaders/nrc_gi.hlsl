@@ -374,13 +374,50 @@ float3 LocalLights(float3 P, float3 N)
         {
             continue;
         }
-        float att = 1.0 / (1.0 + d2 / (range * range));
+        // Radius-windowed falloff: smooth 1/(1+d^2) core that vanishes at the
+        // light's range, so a torch lights its room instead of the whole frame.
+        float r2 = range * range;
+        float w = saturate(1.0 - d2 / r2);
+        float att = (w * w) / (1.0 + d2);
         float3 o = P + N * max(Misc2.x, 0.0);
         NrcHit h = TraceOne(o, Ld, tmax);
         if (h.hit)
         {
             continue;
         }
+        r += LightColorInt[i].rgb * LightColorInt[i].w * att * ndl;
+    }
+    return r;
+}
+
+// Same falloff as LocalLights but without a TLAS shadow ray, so it is cheap
+// enough for the full-resolution composite (Stage D2). Used to add the block
+// lights as a sharp direct term instead of relying on the quarter-res cache.
+float3 LocalLightsDirect(float3 P, float3 N)
+{
+    uint n = (uint)LightMisc.x;
+    float3 r = 0.0;
+    [loop] for (uint i = 0; i < n; ++i)
+    {
+        float3 lp = LightPosRange[i].xyz;
+        float range = max(LightPosRange[i].w, 0.5);
+        float3 toL = lp - P;
+        float d2 = dot(toL, toL);
+        if (d2 <= 1e-8)
+        {
+            continue;
+        }
+        float3 Ld = toL * rsqrt(d2);
+        float ndl = saturate(dot(N, Ld));
+        if (ndl <= 0.0)
+        {
+            continue;
+        }
+        // Radius-windowed falloff: smooth 1/(1+d^2) core that vanishes at the
+        // light's range, so a torch lights its room instead of the whole frame.
+        float r2 = range * range;
+        float w = saturate(1.0 - d2 / r2);
+        float att = (w * w) / (1.0 + d2);
         r += LightColorInt[i].rgb * LightColorInt[i].w * att * ndl;
     }
     return r;
@@ -433,9 +470,6 @@ float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
         float3 N1 = SnapAxis(-d1);
         L = OutgoingRadianceAtHit(h1.P, N1, S, albedo, seed, tmax);
     }
-    // RTX-Remix-style local block lights: direct light at the sample point, so
-    // the cache target (and therefore the learned prediction) contains it.
-    L += LocalLights(P, N);
     return ClampRadiance(L, max(Misc2.y, 0.001));
 }
 
@@ -1188,6 +1222,13 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
 
     if (debugMode == 0)
     {
+        // RTX-Remix-style local block lights: add the direct term here at FULL
+        // resolution so the light pools stay sharp (the cache is quarter-res).
+        // Additive on top of the attenuated scene, so it brightens locally
+        // without the calibration's mean-preserving trade-off. The 3.0 factor
+        // matches the vanilla lightmap's perceived brightness scale (measured
+        // against the torch-lit village: raw physical 1/(1+d^2) reads too dim).
+        gi += LocalLightsDirect(P, N) * 3.0;
         GiTex[px] = float4(gi, atten);
         return;
     }

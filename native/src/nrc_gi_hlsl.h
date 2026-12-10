@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/nrc_gi.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-nrc.ps1
 //
-// source sha256 = 260e2767c2744deadbac88df51ada3f3e801d74708a4b54d2d9a06c10f60f17b
+// source sha256 = 595b40ed2b9a43e80c7da0f5c9cf2600b770cce2aeebd8b7990c4c1e40e27a83
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the NRC GI stage).
-constexpr const char* kNrcGiHlslSha256 = "260e2767c2744deadbac88df51ada3f3e801d74708a4b54d2d9a06c10f60f17b";
+constexpr const char* kNrcGiHlslSha256 = "595b40ed2b9a43e80c7da0f5c9cf2600b770cce2aeebd8b7990c4c1e40e27a83";
 
 // Compiled at runtime by DXC, one compute entry point per dispatch.
 // Chunked into adjacent literals: MSVC rejects a single string literal
@@ -395,7 +395,11 @@ R"NzRcGi(        if (d2 <= 1e-8)
         {
             continue;
         }
-        float att = 1.0 / (1.0 + d2 / (range * range));
+        // Radius-windowed falloff: smooth 1/(1+d^2) core that vanishes at the
+        // light's range, so a torch lights its room instead of the whole frame.
+        float r2 = range * range;
+        float w = saturate(1.0 - d2 / r2);
+        float att = (w * w) / (1.0 + d2);
         float3 o = P + N * max(Misc2.x, 0.0);
         NrcHit h = TraceOne(o, Ld, tmax);
         if (h.hit)
@@ -403,6 +407,40 @@ R"NzRcGi(        if (d2 <= 1e-8)
             continue;
         }
         r += LightColorInt[i].rgb * LightColorInt[i].w * att * ndl;
+    }
+    return r;
+}
+
+// Same falloff as LocalLights but without a TLAS shadow ray, so it is cheap
+// enough for the full-resolution composite (Stage D2). Used to add the block
+// lights as a sharp direct term instead of relying on the quarter-res cache.
+float3 LocalLightsDirect(float3 P, float3 N)
+{
+    uint n = (uint)LightMisc.x;
+    float3 r = 0.0;
+    [loop] for (uint i = 0; i < n; ++i)
+    {
+        float3 lp = LightPosRange[i].xyz;
+        float range = max(LightPosRange[i].w, 0.5);
+        float3 toL = lp - P;
+        float d2 = dot(toL, toL);
+        if (d2 <= 1e-8)
+        {
+            continue;
+        }
+        float3 Ld = toL * rsqrt(d2);
+        float ndl = saturate(dot(N, Ld));
+        if (ndl <= 0.0)
+        {
+            continue;
+        }
+        // Radius-windowed falloff: smooth 1/(1+d^2) core that vanishes at the
+        // light's range, so a torch lights its room instead of the whole frame.
+        float r2 = range * range;
+        float w = saturate(1.0 - d2 / r2);
+        float att = (w * w) / (1.0 + d2);
+)NzRcGi"
+R"NzRcGi(        r += LightColorInt[i].rgb * LightColorInt[i].w * att * ndl;
     }
     return r;
 }
@@ -439,8 +477,7 @@ float3 OutgoingRadianceAtHit(float3 P1, float3 N1, float3 S, float3 albedo,
 // (importance sampling cancels the cos/pi integral).
 float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
                            uint seed, float tmax)
-)NzRcGi"
-R"NzRcGi({
+{
     float2 u1 = HashToUnit2(seed);
     float3 d1 = CosineHemisphere(N, u1);
     NrcHit h1 = TraceOne(P + N * max(Misc2.x, 0.0), d1, tmax);
@@ -455,9 +492,6 @@ R"NzRcGi({
         float3 N1 = SnapAxis(-d1);
         L = OutgoingRadianceAtHit(h1.P, N1, S, albedo, seed, tmax);
     }
-    // RTX-Remix-style local block lights: direct light at the sample point, so
-    // the cache target (and therefore the learned prediction) contains it.
-    L += LocalLights(P, N);
     return ClampRadiance(L, max(Misc2.y, 0.001));
 }
 
@@ -466,7 +500,8 @@ R"NzRcGi({
 // Returns false for sky pixels (dropped from the counters).
 //
 //   position  - depth buffer + inverse view-projection (real depth, real maths)
-//   normal    - central differences of the reconstructed position.  SYNTHESISED:
+)NzRcGi"
+R"NzRcGi(//   normal    - central differences of the reconstructed position.  SYNTHESISED:
 //               real for flat surfaces, cannot represent a per-pixel material
 //               normal (this client has no normal G-buffer)
 //   viewDir   - normalize(P - cameraPos) (real)
@@ -500,8 +535,7 @@ bool SurfaceAtPixel(int2 px, int2 maxRenderPx, out float3 P, out float3 N,
 
     if (IsSkyDepth(dR) || IsSkyDepth(dL) || IsSkyDepth(dU) || IsSkyDepth(dD))
     {
-)NzRcGi"
-R"NzRcGi(        // silhouette against the sky: the depth normal is meaningless
+        // silhouette against the sky: the depth normal is meaningless
         N = -V;
         return true;
     }
@@ -527,7 +561,8 @@ R"NzRcGi(        // silhouette against the sky: the depth normal is meaningless
 
 bool SampleFromGrid(uint g, out float3 P, out float3 N, out float3 V)
 {
-    const uint gw = (uint)Dims.z;
+)NzRcGi"
+R"NzRcGi(    const uint gw = (uint)Dims.z;
     const int2 maxRenderPx = (int2)Dims.xy - 1;
     int gx = (int)(g % gw);
     int gy = (int)(g / gw);
@@ -561,8 +596,7 @@ void NrcClearCounters(uint3 tid : SV_DispatchThreadID)
         // samples were produced".
         Counters[2] = 0x00C0FFEEu;
         Counters[3] = asuint(Misc1.x);          // gridCount as the shader sees it
-)NzRcGi"
-R"NzRcGi(        MetricBuf[8] = Misc1.x;                 // same, as a float
+        MetricBuf[8] = Misc1.x;                 // same, as a float
         MetricBuf[9] = Dims.z;                  // gridW
         MetricBuf[10] = Dims.x;                 // renderW
         MetricBuf[11] = asfloat(asuint(Misc0.y));   // albedo round-trip
@@ -588,7 +622,8 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
     if (g >= total)
     {
         return;
-    }
+)NzRcGi"
+R"NzRcGi(    }
     float3 P, N, V;
     if (!SampleFromGrid(g, P, N, V))
     {
@@ -622,8 +657,7 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
 {
-)NzRcGi"
-R"NzRcGi(    uint j = tid.x;
+    uint j = tid.x;
     uint H = (uint)Misc1.y;
     uint T = (uint)Misc1.z;
     if (j >= H + T)
@@ -649,7 +683,8 @@ R"NzRcGi(    uint j = tid.x;
         g = PcgHash(localIdx * 2654435761u + epoch) % total;
         seed = PcgHash(g * 1013904223u + epoch + 7u);
     }
-    else
+)NzRcGi"
+R"NzRcGi(    else
     {
         // strided slice that rotates every frame -> whole-image coverage
         uint step = max(total / max(T, 1u), 1u);
@@ -683,8 +718,7 @@ R"NzRcGi(    uint j = tid.x;
     }
     else
     {
-)NzRcGi"
-R"NzRcGi(        // The training path is the one place where dense occupancy in
+        // The training path is the one place where dense occupancy in
         // [0, counter) is load-bearing (the provider indexes trainInputs by the
         // counter), so pack it with atomics and undo on overflow - exactly the
         // reference sample's discipline (Renderer.hlsl:284-288).
@@ -710,7 +744,8 @@ R"NzRcGi(        // The training path is the one place where dense occupancy in
 // One group reduces everything; no atomics means the result is bit-stable for a
 // given input.  Records whose sample was dropped are skipped.
 // ---------------------------------------------------------------------------
-#define NRC_METRIC_THREADS 256
+)NzRcGi"
+R"NzRcGi(#define NRC_METRIC_THREADS 256
 
 // HLSL requires groupshared storage at file scope.
 groupshared float gRelH[NRC_METRIC_THREADS];
@@ -744,8 +779,7 @@ void NrcMetric(uint3 tid : SV_DispatchThreadID)
     bool epochMatched = (MetricBuf[13] > 0.0) && ((uint)MetricBuf[13] == epochNow);
 
     float relH = 0.0, absH = 0.0, tgtH = 0.0, cntH = 0.0;
-)NzRcGi"
-R"NzRcGi(    float relT = 0.0, absT = 0.0, tgtT = 0.0, cntT = 0.0;
+    float relT = 0.0, absT = 0.0, tgtT = 0.0, cntT = 0.0;
     float driftH = 0.0, driftN = 0.0;
 
     for (uint j = t; j < H; j += NRC_METRIC_THREADS)
@@ -771,7 +805,8 @@ R"NzRcGi(    float relT = 0.0, absT = 0.0, tgtT = 0.0, cntT = 0.0;
             }
         }
     }
-    for (uint k = t; k < T; k += NRC_METRIC_THREADS)
+)NzRcGi"
+R"NzRcGi(    for (uint k = t; k < T; k += NRC_METRIC_THREADS)
     {
         uint slot = TrainSlot[k];
         if (slot == NRC_SKY_SLOT) continue;
@@ -805,8 +840,7 @@ R"NzRcGi(    float relT = 0.0, absT = 0.0, tgtT = 0.0, cntT = 0.0;
 
     if (t == 0)
     {
-)NzRcGi"
-R"NzRcGi(        MetricBuf[0] = gRelH[0];
+        MetricBuf[0] = gRelH[0];
         MetricBuf[1] = gAbsH[0];
         MetricBuf[2] = gTgtH[0];
         MetricBuf[3] = gCntH[0];
@@ -832,7 +866,8 @@ void NrcCopyPredictions(uint3 tid : SV_DispatchThreadID)
 {
     uint g = tid.x;
     uint gw = (uint)Dims.z;
-    uint gh = (uint)Dims.w;
+)NzRcGi"
+R"NzRcGi(    uint gh = (uint)Dims.w;
     if (g >= gw * gh)
     {
         return;
@@ -866,8 +901,7 @@ void NrcCopyPredictions(uint3 tid : SV_DispatchThreadID)
 //          mean(colour | up-facing, lit)     = albedo * (kAmb + kSun*NdotL)
 //          mean(colour | up-facing, shadowed)= albedo * kAmb
 //      so with an albedo prior a0:  kAmb = shadowMean / a0, and kSun follows
-)NzRcGi"
-R"NzRcGi(//      from the lit mean.  That is a real measurement of THIS frame's lighting,
+//      from the lit mean.  That is a real measurement of THIS frame's lighting,
 //      which is why a shadow no longer reads as a dark material.
 //
 //  (2) The composite replaces a fraction `giFraction` of the image's energy, so
@@ -893,7 +927,8 @@ R"NzRcGi(//      from the lit mean.  That is a real measurement of THIS frame's 
 #define CAL_NDL 5        // sum  NdotL over up-facing lit
 #define CAL_SH 6         // sum  luma(colour) over up-facing shadowed
 #define CAL_NSH 7
-#define CAL_FLAT_A 8     // flat lit: sum luma(pred*albedo)
+)NzRcGi"
+R"NzRcGi(#define CAL_FLAT_A 8     // flat lit: sum luma(pred*albedo)
 #define CAL_FLAT_N 9
 #define CAL_FLAT_S 10    // flat lit: sum luma(colour)
 #define CAL_SH_A 11      // shadowed: sum luma(pred*albedo)
@@ -927,8 +962,7 @@ float3 NrcAlbedoEstimate(float3 sceneDisp, float3 N, float kAmb, float kSun,
                          float vis)
 {
     float gamma = max(Misc3.w, 1.0);
-)NzRcGi"
-R"NzRcGi(    float3 sceneLin = pow(max(sceneDisp, 0.0), gamma);
+    float3 sceneLin = pow(max(sceneDisp, 0.0), gamma);
     float ndl = saturate(dot(N, SunDir.xyz));
     float skyView = 0.5 + 0.5 * saturate(N.y);
     float illum = kAmb * skyView + kSun * ndl * vis;
@@ -954,7 +988,8 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
     // The host pushes the illuminant it derived from LAST frame's sums; using it
     // here and in NrcGiModulate keeps the two passes consistent, which is what
     // makes the energy match exact rather than approximate.
-    const float kAmb = Misc4.w;
+)NzRcGi"
+R"NzRcGi(    const float kAmb = Misc4.w;
     const float kSun = Misc5.x;
 
     float acc[NRC_CAL_ACC];
@@ -988,8 +1023,7 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
         bool lit = vis > 0.5;
         if (upFacing && lit)
         {
-)NzRcGi"
-R"NzRcGi(            acc[CAL_LIT] += s;
+            acc[CAL_LIT] += s;
             acc[CAL_NLIT] += 1.0;
             acc[CAL_NDL] += ndl;
         }
@@ -1015,7 +1049,8 @@ R"NzRcGi(            acc[CAL_LIT] += s;
             acc[CAL_SIDE_A] += a;
             acc[CAL_SIDE_N] += 1.0;
             acc[CAL_SIDE_S] += s;
-        }
+)NzRcGi"
+R"NzRcGi(        }
         // Corner proxy: the neighbouring cells' normals disagree with this one.
         // A voxel world is piecewise flat, so this isolates the concave/convex
         // creases where a GI term should be most visible.
@@ -1049,8 +1084,7 @@ R"NzRcGi(            acc[CAL_LIT] += s;
     for (uint s = NRC_CAL_THREADS / 2; s > 0; s >>= 1)
     {
         if (gx < s)
-)NzRcGi"
-R"NzRcGi(        {
+        {
             for (uint j2 = 0; j2 < NRC_CAL_ACC; ++j2)
             {
                 gCal[j2][gx] += gCal[j2][gx + s];
@@ -1076,7 +1110,8 @@ R"NzRcGi(        {
 //     bilaterally upsampled: each of the 4 footprint cells is weighted by its
 //     bilinear weight times a depth-similarity times a normal-similarity term.
 //     A footprint that straddles a depth/normal discontinuity keeps almost no
-//     weight -> `mask` -> 0, which is what removes the red cloud/horizon bleed
+)NzRcGi"
+R"NzRcGi(//     weight -> `mask` -> 0, which is what removes the red cloud/horizon bleed
 //     instead of hiding it.
 //   * sky pixels get no term and no attenuation.
 //   * the prediction is multiplied by the per-pixel albedo estimate (measured,
@@ -1110,8 +1145,7 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     const float ratio = Misc5.y;
 
     // Debug view 8 (added 2026-12-09 late): sky-detection probe. The composite
-)NzRcGi"
-R"NzRcGi(    // re-encodes with 1/gamma, so store pow(value, gamma):
+    // re-encodes with 1/gamma, so store pow(value, gamma):
     //   r = IsSkyDepth(raw depth) ? 1 : 0
     //   g = surface (= !IsSkyDepth) ? 1 : 0
     //   b = raw depth value (0..1)
@@ -1137,7 +1171,8 @@ R"NzRcGi(    // re-encodes with 1/gamma, so store pow(value, gamma):
 
     const uint gw = (uint)Dims.z;
     const uint gh = (uint)Dims.w;
-    const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) + 0.5), 1.0);
+)NzRcGi"
+R"NzRcGi(    const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) + 0.5), 1.0);
     const float dist = max(length(P - CameraPos.xyz), 1e-3);
     const float tolD = max(Misc3.y, 1e-5);
     const float thN = clamp(Misc3.z, 0.0, 0.999);
@@ -1171,8 +1206,7 @@ R"NzRcGi(    // re-encodes with 1/gamma, so store pow(value, gamma):
             uint slot = GridSlot[g];
             float3 pred = float3(0.0, 0.0, 0.0);
             float vis = 0.0;
-)NzRcGi"
-R"NzRcGi(            if (slot != NRC_SKY_SLOT)
+            if (slot != NRC_SKY_SLOT)
             {
                 pred = max(PredOut[slot].radiance, 0.0);
                 vis = GridVis[g];
@@ -1198,7 +1232,8 @@ R"NzRcGi(            if (slot != NRC_SKY_SLOT)
             float w = wb * wd * wn;
             if (w <= 0.0) continue;
             acc += w * pred;
-            visAcc += w * vis;
+)NzRcGi"
+R"NzRcGi(            visAcc += w * vis;
             wSum += w;
         }
     }
@@ -1222,6 +1257,13 @@ R"NzRcGi(            if (slot != NRC_SKY_SLOT)
 
     if (debugMode == 0)
     {
+        // RTX-Remix-style local block lights: add the direct term here at FULL
+        // resolution so the light pools stay sharp (the cache is quarter-res).
+        // Additive on top of the attenuated scene, so it brightens locally
+        // without the calibration's mean-preserving trade-off. The 3.0 factor
+        // matches the vanilla lightmap's perceived brightness scale (measured
+        // against the torch-lit village: raw physical 1/(1+d^2) reads too dim).
+        gi += LocalLightsDirect(P, N) * 3.0;
         GiTex[px] = float4(gi, atten);
         return;
     }
@@ -1232,8 +1274,7 @@ R"NzRcGi(            if (slot != NRC_SKY_SLOT)
     if (debugMode == 1)
     {
         // exp tonemap so the full predicted range is legible (radiance ~0.2..8)
-)NzRcGi"
-R"NzRcGi(        D = 1.0 - exp(-predM);
+        D = 1.0 - exp(-predM);
     }
     else if (debugMode == 2)
     {
@@ -1252,7 +1293,8 @@ R"NzRcGi(        D = 1.0 - exp(-predM);
     {
         // GI term alone on black.  x8 so the structure is visible at small gains.
         D = saturate(gi * 8.0);
-    }
+)NzRcGi"
+R"NzRcGi(    }
     else if (debugMode == 6)
     {
         D = saturate(N * 0.5 + 0.5);

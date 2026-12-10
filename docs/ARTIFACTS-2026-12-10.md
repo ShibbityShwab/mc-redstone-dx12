@@ -761,3 +761,30 @@ the borderline fps rows failed. Diagnosis steps and facts:
 * Verification run `check.ps1 -SkipBuild -Tag r39-verify -KeepClient`: **ok: 9 row(s) within tolerance,
   CHECK RESULT: PASS**. Client restored to the owner's preference afterwards: windowed Native AA 100%,
   FG/RR/NRC on, nrc_gain=25, rtx_lights=0; save unchanged.
+
+## Local block lights: per-pixel direct term + radius-windowed falloff (2026-12-10)
+
+Moved the block lights from the NRC cache target to a per-pixel analytic direct term in
+`NrcGiModulate` (`LocalLightsDirect`, no TLAS ray, full resolution) so the light pools are not limited to
+the quarter-res cache upsample. Iterated the falloff twice, measured with A/B/A at two poses (NRC on,
+RR/FG off, render_scale=100, dusk time=13000):
+
+1. `att = 1/(1+d^2/range^2)`, scale 1.0: strong but WRONG SHAPE - frame mean +0.04210 (12%), 33% of
+   pixels changed >2%, and the energy was spread over the frame (no cutoff: a torch 13 blocks away still
+   contributed 0.45 attenuation). Rejected.
+2. Radius-windowed `att = saturate(1-d^2/range^2)^2 / (1+d^2)`, scale 1.0: correct shape - top 1% of
+   pixels hold 35.9%, top 5% hold 84.9% of the added energy - but too weak (frame mean +0.0004).
+3. Same falloff, scale 3.0 (documented as the vanilla lightmap perceptual scale), pose ~5 blocks from the
+   torch: top 1% pixels hold 52.6%, top 5% hold 86.4%, top 10% 89.4% of the added energy; frame mean
+   delta +0.0002..+0.0004, peak per-pixel delta 0.49 - i.e. the effect is LOCALIZED but its magnitude at
+   these poses is at/below the NRC run-to-run noise (noise floor |diff|mean 0.00597 vs effect 0.00218..
+   0.00433). The light contribution is therefore real and correctly local but needs pose-specific visual
+   tuning/user judgement at a torch-lit area; it remains behind `rtx_lights=0` by default.
+
+Also: the earlier target-injection variant was removed from `TraceTargetRadiance`, so the cache target
+is back to ambient/sun only (no double counting) and the light term is purely the per-pixel direct add.
+
+Gate: rebuilt baseline for the new build (`bench-v2.ps1 -UpdateBaseline`, 25248 B) and verified
+`check.ps1 -SkipBuild -Tag r40-verify -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**.
+Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0), no crashes, save
+unchanged.
