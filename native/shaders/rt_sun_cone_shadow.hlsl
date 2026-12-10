@@ -262,9 +262,20 @@ void RayGen()
     float2 rotation = PixelRotation(pix);
 
     uint samples = (uint)RT_SUN_CONE_SAMPLES;
+#ifdef RT_SUN_STATIC_PATTERN
+    // Temporally stable pattern: the per-pixel hash alone picks the cone
+    // offset, so a static camera gets a FIXED dither instead of a mask that
+    // flips between hard/sharp and soft/noisy every frame. The temporal advance
+    // below is the source of the owner-reported camera-locked streaks: it makes
+    // the visibility signal change state frame to frame, and a mask-multiply
+    // composite preserves exactly that structure. With the denoiser on, the
+    // static pattern is integrated spatially instead of being chased temporally.
+    uint frameIndex = 0u;
+#else
     // 1024-frame wrap keeps the sequence argument small enough that float
     // frac() stays precise (~1e-4) instead of quantising to ~0.06.
     uint frameIndex = (uint)max(Time.y, 0.0) & 1023u;
+#endif
     uint baseIndex = frameIndex * samples;
 
     float visibleSum = 0.0;

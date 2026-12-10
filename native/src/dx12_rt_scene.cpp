@@ -481,6 +481,19 @@ bool compileSunConeLibrary(const SunConeSettings& cfg, std::vector<unsigned char
     swprintf_s(defineSamples, L"-DRT_SUN_CONE_SAMPLES=%d", cfg.samples);
     wchar_t defineAngle[64] = {};
     swprintf_s(defineAngle, L"-DRT_SUN_ANGLE_DEG=%.4f", cfg.angleDeg);
+    // DX12_RT_SUN_STATIC=1: freeze the cone pattern in time (per-pixel dither
+    // only). The per-frame advance is what makes the mask flip between hard and
+    // soft states frame-to-frame, i.e. the camera-locked streak substrate.
+    bool staticPattern = false;
+    {
+        wchar_t b[16] = {};
+        if (GetEnvironmentVariableW(L"DX12_RT_SUN_STATIC", b, 16) > 0 && b[0] == L'1') {
+            staticPattern = true;
+        }
+    }
+    LPCWSTR defineStatic = staticPattern ? L"-DRT_SUN_STATIC_PATTERN=1" : L"-DRT_SUN_DYNAMIC_PATTERN=1";
+    dbgLog("rt-shadow dxc: samples=%d angle=%.4f staticPattern=%d",
+        cfg.samples, (double)cfg.angleDeg, (int)staticPattern);
 
     LPCWSTR args[] = {
         L"-T", L"lib_6_3",
@@ -488,6 +501,7 @@ bool compileSunConeLibrary(const SunConeSettings& cfg, std::vector<unsigned char
         L"-HV", L"2018",
         defineSamples,
         defineAngle,
+        defineStatic,
     };
 
     DxcBuffer source{};

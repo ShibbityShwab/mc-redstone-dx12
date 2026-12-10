@@ -883,3 +883,22 @@ Conclusion for the fix: do NOT chase threshold/sample-count tweaks. Proceed with
 rewrite (multi-light direct radiance -> denoise radiance with FSR RR -> linear composite -> NRC indirect
 from the same lights), keeping the mask path as fallback behind a config key. `rt_samples` stays at 4
 (sample count is free but has no stability benefit).
+
+## Sun-cone temporal-pattern knob (2026-12-10, round 45)
+
+Added `DX12_RT_SUN_STATIC=1` (no rebuild needed): the runtime DXC compile of
+`rt_sun_cone_shadow.hlsl` now receives `-DRT_SUN_STATIC_PATTERN=1` instead of the per-frame R2 advance, so
+the cone dither is fixed in screen space. Rationale: the mask stats were observed flipping between a hard
+(penumbra 0.2%) and a soft/noisy (15.7%) state frame to frame, which is the likely substrate for
+camera-locked streaks.
+
+A/B result (two identical rows per session, render_scale=100, RR/FG/NRC off):
+* dynamic: maskRaw samples per row 0.655..0.668 / 0.651..0.670, fps 119.19/119.32
+* static:  maskRaw samples per row 0.658..0.671 / 0.655..0.671, fps 117.41/119.16
+
+The band samples still vary between repeats in both modes, so this probe is INCONCLUSIVE: the per-frame
+jitter comes at least partly from MC's sub-pixel camera jitter (projection changes every frame), not only
+from the cone pattern. The knob is harmless (inert without the env var) and available for a visual A/B by
+the owner; the architectural fix remains the radiance-pipeline rewrite (multi-light direct radiance ->
+denoise radiance -> linear composite). Client restored (windowed Native AA 100%, FG/RR/NRC on,
+rtx_lights=0), no crashes, save unchanged.
