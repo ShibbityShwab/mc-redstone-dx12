@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/nrc_gi.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-nrc.ps1
 //
-// source sha256 = 4108a3cf8a03b86499a1e65ca753959b2320795e0dd051ccaaade8c57f66b804
+// source sha256 = eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the NRC GI stage).
-constexpr const char* kNrcGiHlslSha256 = "4108a3cf8a03b86499a1e65ca753959b2320795e0dd051ccaaade8c57f66b804";
+constexpr const char* kNrcGiHlslSha256 = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
 
 // Compiled at runtime by DXC, one compute entry point per dispatch.
 // Chunked into adjacent literals: MSVC rejects a single string literal
@@ -1297,6 +1297,13 @@ R"NzRcGi(            wd *= wd;
 R"NzRcGi(    {
         // GI term alone on black.  x8 so the structure is visible at small gains.
         D = saturate(gi * 8.0);
+    }
+    else if (debugMode == 9)
+    {
+        // Local block lights alone on black (noise-free probe: the term is
+        // analytic per pixel, independent of NRC training). With rtx_lights=0
+        // this view is black; with lights on it shows their falloff/pools.
+        D = 1.0 - exp(-LocalLightsDirect(P, N) * 4.0);
     }
     else if (debugMode == 6)
     {

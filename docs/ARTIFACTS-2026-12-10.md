@@ -974,3 +974,20 @@ shadow rays into the GI target, dll-diag), but the visual contribution still nee
 Gate: re-baselined for the new DLL (7bf3c179) and verified `check.ps1 -SkipBuild -Tag r49-verify
 -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**. Client restored (windowed Native AA 100%,
 FG/RR/NRC on, nrc_gain=25, rtx_lights=0, rt_lighting=0); save unchanged.
+
+## Local-light noise-free probe: NRC debug view 9 (2026-12-10, round 51)
+
+Added `debugView == 9` to the NRC GI modulate pass: it renders the block-light falloff term alone on black
+(`D = 1 - exp(-LocalLightsDirect(P,N)*4)`), which is analytic per pixel and therefore independent of NRC
+training variance - the probe needed to prove the local-light path without drowning in launch-to-launch
+noise. Raised both debugView clamps in nrc_gi.cpp from 8 to 9; HLSL regenerated (sha eba62f2b...), DLL
+401235b7 deployed.
+
+First attempt tried to select the view through the bench scenario profile (`nrc_debug_view: 9`); the two
+runs (rtx_lights 0/1) both produced normal-looking frames (mean 0.337/0.336, "lit" 100%) i.e. the debug
+view did NOT take effect - the bench profile writer likely does not forward `nrc_debug_view`, so the view
+must be set in the instance `gl4dx12.properties` and launched directly. Probe code is harmless
+(debugView 0 = default path unchanged) and stays for the next attempt; next step is a properties-launch
+run with rt_nrc=1, nrc_debug_view=9 and rtx_lights 0/1 and a screenshot comparison.
+
+Client restored (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, debug view back to 0); save unchanged.

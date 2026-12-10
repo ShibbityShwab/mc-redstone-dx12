@@ -914,7 +914,7 @@ void nrcGiConfigure(const NrcGiConfig& cfg) {
     g.cfg.resetSunDeg = std::min(std::max(cfg.resetSunDeg, 0.0f), 180.0f);
     g.cfg.resetCooldown = std::max(cfg.resetCooldown, 0);
     // Stage D2 (GI composite) knobs.
-    g.cfg.debugView = std::min(std::max(cfg.debugView, 0), 8);   // 8 = sky-classification probe
+    g.cfg.debugView = std::min(std::max(cfg.debugView, 0), 9);   // 8 = sky probe, 9 = local lights
     g.cfg.gain = std::max(cfg.gain, 0.0f);
     g.cfg.giFraction = std::min(std::max(cfg.giFraction, 0.0f), 1.0f);
     g.cfg.giMaskDepth = std::max(cfg.giMaskDepth, 1e-5f);
@@ -1780,7 +1780,7 @@ bool nrcGiRecordFrame(ID3D12GraphicsCommandList* list, const NrcGiFrameParams& p
         w->misc3[3] = std::max(cfg.displayGamma, 1.0f);
         w->misc4[0] = std::max(cfg.gain, 0.0f);
         w->misc4[1] = std::min(std::max(cfg.albedoPrior, 0.02f), 1.0f);
-        w->misc4[2] = (float)std::min(std::max(cfg.debugView, 0), 8);
+        w->misc4[2] = (float)std::min(std::max(cfg.debugView, 0), 9);
         // The illuminant the calibration measured on the PREVIOUS frame.  Using
         // it here and in NrcGiCalib keeps the two passes consistent, which is
         // what makes "mean added == mean removed" exact rather than approximate.

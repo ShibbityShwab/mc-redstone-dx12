@@ -1262,6 +1262,13 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
         // GI term alone on black.  x8 so the structure is visible at small gains.
         D = saturate(gi * 8.0);
     }
+    else if (debugMode == 9)
+    {
+        // Local block lights alone on black (noise-free probe: the term is
+        // analytic per pixel, independent of NRC training). With rtx_lights=0
+        // this view is black; with lights on it shows their falloff/pools.
+        D = 1.0 - exp(-LocalLightsDirect(P, N) * 4.0);
+    }
     else if (debugMode == 6)
     {
         D = saturate(N * 0.5 + 0.5);
