@@ -2,12 +2,12 @@
 // Source: dx12native/native/shaders/nrc_gi.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File dx12native\native\shaders\embed-nrc.ps1
 //
-// source sha256 = 595b40ed2b9a43e80c7da0f5c9cf2600b770cce2aeebd8b7990c4c1e40e27a83
+// source sha256 = 4108a3cf8a03b86499a1e65ca753959b2320795e0dd051ccaaade8c57f66b804
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the NRC GI stage).
-constexpr const char* kNrcGiHlslSha256 = "595b40ed2b9a43e80c7da0f5c9cf2600b770cce2aeebd8b7990c4c1e40e27a83";
+constexpr const char* kNrcGiHlslSha256 = "4108a3cf8a03b86499a1e65ca753959b2320795e0dd051ccaaade8c57f66b804";
 
 // Compiled at runtime by DXC, one compute entry point per dispatch.
 // Chunked into adjacent literals: MSVC rejects a single string literal
@@ -492,16 +492,22 @@ float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
         float3 N1 = SnapAxis(-d1);
         L = OutgoingRadianceAtHit(h1.P, N1, S, albedo, seed, tmax);
     }
+    // RTGI: local block lights are part of the traced radiance at the sample
+    // point, with one TLAS shadow ray per light (LocalLights). Feeding them into
+    // the cache target means the predicted radiance carries the lights WITH
+    // occluders (a torch behind a wall no longer lights the wall's front face),
+    // which is the RTGI-correct behaviour rather than an unshadowed analytic add.
+    L += LocalLights(P, N);
     return ClampRadiance(L, max(Misc2.y, 0.001));
 }
-
+)NzRcGi"
+R"NzRcGi(
 // ---------------------------------------------------------------------------
 // Sample reconstruction: grid index -> world position / normal / view dir.
 // Returns false for sky pixels (dropped from the counters).
 //
 //   position  - depth buffer + inverse view-projection (real depth, real maths)
-)NzRcGi"
-R"NzRcGi(//   normal    - central differences of the reconstructed position.  SYNTHESISED:
+//   normal    - central differences of the reconstructed position.  SYNTHESISED:
 //               real for flat surfaces, cannot represent a per-pixel material
 //               normal (this client has no normal G-buffer)
 //   viewDir   - normalize(P - cameraPos) (real)
@@ -555,14 +561,14 @@ bool SurfaceAtPixel(int2 px, int2 maxRenderPx, out float3 P, out float3 N,
     if (dot(N, -V) < 0.0)
     {
         N = -N;   // always face the camera
-    }
+)NzRcGi"
+R"NzRcGi(    }
     return true;
 }
 
 bool SampleFromGrid(uint g, out float3 P, out float3 N, out float3 V)
 {
-)NzRcGi"
-R"NzRcGi(    const uint gw = (uint)Dims.z;
+    const uint gw = (uint)Dims.z;
     const int2 maxRenderPx = (int2)Dims.xy - 1;
     int gx = (int)(g % gw);
     int gy = (int)(g / gw);
@@ -616,14 +622,14 @@ void NrcClearCounters(uint3 tid : SV_DispatchThreadID)
 // ---------------------------------------------------------------------------
 [numthreads(64, 1, 1)]
 void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
-{
+)NzRcGi"
+R"NzRcGi({
     uint g = tid.x;
     uint total = (uint)Dims.z * (uint)Dims.w;
     if (g >= total)
     {
         return;
-)NzRcGi"
-R"NzRcGi(    }
+    }
     float3 P, N, V;
     if (!SampleFromGrid(g, P, N, V))
     {
@@ -677,14 +683,14 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
     uint seed;
     if (isHoldout)
     {
-        // stable within an epoch so the error curve is not dominated by
+)NzRcGi"
+R"NzRcGi(        // stable within an epoch so the error curve is not dominated by
         // sample-difficulty noise
         uint epoch = (uint)Misc2.z;
         g = PcgHash(localIdx * 2654435761u + epoch) % total;
         seed = PcgHash(g * 1013904223u + epoch + 7u);
     }
-)NzRcGi"
-R"NzRcGi(    else
+    else
     {
         // strided slice that rotates every frame -> whole-image coverage
         uint step = max(total / max(T, 1u), 1u);
@@ -738,14 +744,14 @@ R"NzRcGi(    else
     }
 }
 
-// ---------------------------------------------------------------------------
+)NzRcGi"
+R"NzRcGi(// ---------------------------------------------------------------------------
 // 4) measured error: prediction vs traced target on hold-out + training sets
 //
 // One group reduces everything; no atomics means the result is bit-stable for a
 // given input.  Records whose sample was dropped are skipped.
 // ---------------------------------------------------------------------------
-)NzRcGi"
-R"NzRcGi(#define NRC_METRIC_THREADS 256
+#define NRC_METRIC_THREADS 256
 
 // HLSL requires groupshared storage at file scope.
 groupshared float gRelH[NRC_METRIC_THREADS];
@@ -799,14 +805,14 @@ void NrcMetric(uint3 tid : SV_DispatchThreadID)
             float3 xp = HeldPrev[j].radiance;
             if (xp.x >= 0.0)   // -1 = no previous sample for this slot
             {
-                float3 dd = abs(x - xp);
+)NzRcGi"
+R"NzRcGi(                float3 dd = abs(x - xp);
                 driftH += (dd.x + dd.y + dd.z) / (a.x + a.y + a.z + 0.05);
                 driftN += 1.0;
             }
         }
     }
-)NzRcGi"
-R"NzRcGi(    for (uint k = t; k < T; k += NRC_METRIC_THREADS)
+    for (uint k = t; k < T; k += NRC_METRIC_THREADS)
     {
         uint slot = TrainSlot[k];
         if (slot == NRC_SKY_SLOT) continue;
@@ -860,14 +866,14 @@ R"NzRcGi(    for (uint k = t; k < T; k += NRC_METRIC_THREADS)
 // 5) Stage D - predictionOutputs -> reduced-res texture for the composite.
 // Sky cells are written as zero so the composite never adds indirect light to
 // empty sky.
-// ---------------------------------------------------------------------------
+)NzRcGi"
+R"NzRcGi(// ---------------------------------------------------------------------------
 [numthreads(64, 1, 1)]
 void NrcCopyPredictions(uint3 tid : SV_DispatchThreadID)
 {
     uint g = tid.x;
     uint gw = (uint)Dims.z;
-)NzRcGi"
-R"NzRcGi(    uint gh = (uint)Dims.w;
+    uint gh = (uint)Dims.w;
     if (g >= gw * gh)
     {
         return;
@@ -921,14 +927,14 @@ R"NzRcGi(    uint gh = (uint)Dims.w;
 // accumulator indices
 #define CAL_A 0          // sum  luma(pred*albedo)
 #define CAL_N 1          // count
-#define CAL_S 2          // sum  luma(colour)
+)NzRcGi"
+R"NzRcGi(#define CAL_S 2          // sum  luma(colour)
 #define CAL_LIT 3        // sum  luma(colour) over up-facing lit
 #define CAL_NLIT 4
 #define CAL_NDL 5        // sum  NdotL over up-facing lit
 #define CAL_SH 6         // sum  luma(colour) over up-facing shadowed
 #define CAL_NSH 7
-)NzRcGi"
-R"NzRcGi(#define CAL_FLAT_A 8     // flat lit: sum luma(pred*albedo)
+#define CAL_FLAT_A 8     // flat lit: sum luma(pred*albedo)
 #define CAL_FLAT_N 9
 #define CAL_FLAT_S 10    // flat lit: sum luma(colour)
 #define CAL_SH_A 11      // shadowed: sum luma(pred*albedo)
@@ -982,14 +988,14 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 
     const uint gw = (uint)Dims.z;
     const uint gh = (uint)Dims.w;
-    const uint total = gw * gh;
+)NzRcGi"
+R"NzRcGi(    const uint total = gw * gh;
     const int2 maxRenderPx = (int2)Dims.xy - 1;
     const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) + 0.5), 1.0);
     // The host pushes the illuminant it derived from LAST frame's sums; using it
     // here and in NrcGiModulate keeps the two passes consistent, which is what
     // makes the energy match exact rather than approximate.
-)NzRcGi"
-R"NzRcGi(    const float kAmb = Misc4.w;
+    const float kAmb = Misc4.w;
     const float kSun = Misc5.x;
 
     float acc[NRC_CAL_ACC];
@@ -1043,14 +1049,14 @@ R"NzRcGi(    const float kAmb = Misc4.w;
             acc[CAL_SH_A] += a;
             acc[CAL_SH_N] += 1.0;
             acc[CAL_SH_S] += s;
-        }
+)NzRcGi"
+R"NzRcGi(        }
         if (abs(N.y) < 0.3)
         {
             acc[CAL_SIDE_A] += a;
             acc[CAL_SIDE_N] += 1.0;
             acc[CAL_SIDE_S] += s;
-)NzRcGi"
-R"NzRcGi(        }
+        }
         // Corner proxy: the neighbouring cells' normals disagree with this one.
         // A voxel world is piecewise flat, so this isolates the concave/convex
         // creases where a GI term should be most visible.
@@ -1104,14 +1110,14 @@ R"NzRcGi(        }
 
 // ===========================================================================
 // 7) Stage D2b - full-resolution composite terms.
-//
+)NzRcGi"
+R"NzRcGi(//
 // Per output pixel:
 //   * reconstruct the real surface (depth) so the quarter-res prediction can be
 //     bilaterally upsampled: each of the 4 footprint cells is weighted by its
 //     bilinear weight times a depth-similarity times a normal-similarity term.
 //     A footprint that straddles a depth/normal discontinuity keeps almost no
-)NzRcGi"
-R"NzRcGi(//     weight -> `mask` -> 0, which is what removes the red cloud/horizon bleed
+//     weight -> `mask` -> 0, which is what removes the red cloud/horizon bleed
 //     instead of hiding it.
 //   * sky pixels get no term and no attenuation.
 //   * the prediction is multiplied by the per-pixel albedo estimate (measured,
@@ -1165,14 +1171,14 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     if (!SurfaceAtPixel(px, maxPx, P, N, V))
     {
         // Sky: untouched by the composite (a = 1), black in every debug view.
-        GiTex[px] = float4(0.0, 0.0, 0.0, debugMode == 0 ? 1.0 : 0.0);
+)NzRcGi"
+R"NzRcGi(        GiTex[px] = float4(0.0, 0.0, 0.0, debugMode == 0 ? 1.0 : 0.0);
         return;
     }
 
     const uint gw = (uint)Dims.z;
     const uint gh = (uint)Dims.w;
-)NzRcGi"
-R"NzRcGi(    const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) + 0.5), 1.0);
+    const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) + 0.5), 1.0);
     const float dist = max(length(P - CameraPos.xyz), 1e-3);
     const float tolD = max(Misc3.y, 1e-5);
     const float thN = clamp(Misc3.z, 0.0, 0.999);
@@ -1226,14 +1232,14 @@ R"NzRcGi(    const float resDiv = max(floor((float)Dims.x / max((float)gw, 1.0) 
             float pdThat = abs(dot(P - gpos.xyz, Nc)) / dist;
             float pd = max(pdThis, pdThat);
             float wd = saturate(1.0 - pd / tolD);
-            wd *= wd;
+)NzRcGi"
+R"NzRcGi(            wd *= wd;
             float wn = saturate((dot(Nc, N) - thN) * normScale);
             wn *= wn;
             float w = wb * wd * wn;
             if (w <= 0.0) continue;
             acc += w * pred;
-)NzRcGi"
-R"NzRcGi(            visAcc += w * vis;
+            visAcc += w * vis;
             wSum += w;
         }
     }
@@ -1257,13 +1263,10 @@ R"NzRcGi(            visAcc += w * vis;
 
     if (debugMode == 0)
     {
-        // RTX-Remix-style local block lights: add the direct term here at FULL
-        // resolution so the light pools stay sharp (the cache is quarter-res).
-        // Additive on top of the attenuated scene, so it brightens locally
-        // without the calibration's mean-preserving trade-off. The 3.0 factor
-        // matches the vanilla lightmap's perceived brightness scale (measured
-        // against the torch-lit village: raw physical 1/(1+d^2) reads too dim).
-        gi += LocalLightsDirect(P, N) * 3.0;
+        // RTGI: local block lights are traced into the cache target (shadowed,
+        // see TraceTargetRadiance) and arrive here through the predicted
+        // radiance. No extra unshadowed analytic add: that would double count
+        // and would let light leak through occluders.
         GiTex[px] = float4(gi, atten);
         return;
     }
@@ -1290,11 +1293,11 @@ R"NzRcGi(            visAcc += w * vis;
         D = 1.0 - exp(-predRaw);
     }
     else if (debugMode == 5)
-    {
+)NzRcGi"
+R"NzRcGi(    {
         // GI term alone on black.  x8 so the structure is visible at small gains.
         D = saturate(gi * 8.0);
-)NzRcGi"
-R"NzRcGi(    }
+    }
     else if (debugMode == 6)
     {
         D = saturate(N * 0.5 + 0.5);

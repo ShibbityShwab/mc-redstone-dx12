@@ -929,3 +929,26 @@ Java build and native build both PASS (`dx12_mc.dll` sha256 b213d85e...). The ac
 mechanism verification and gate re-baseline are deferred to that commit, since every rebuilt DLL
 invalidates the baseline. Shipped rendering is unchanged (default 0; the legacy mask path runs exactly as
 before).
+
+## RTGI step: local lights ray-traced into the GI radiance target (2026-12-10, round 48)
+
+`rtx_lights=1` now contributes the block lights to the NRC GI target through real TLAS shadow rays
+(`LocalLights` inside `TraceTargetRadiance`), and the previous **unshadowed analytic** per-pixel add was
+removed. Effect: the predicted radiance carries the lights together with their occluders (a torch behind a
+wall no longer lights the wall's front face) - the RTGI-correct behaviour instead of an unshadowed add.
+
+A/B (dusk time=13000, render_scale=100, NRC on, RR/FG off, ON = rtx_lights=1):
+
+```
+OFF mean=0.3372  ON mean=0.3368  delta=-0.00037
+|diff| mean=0.01446   changed>2%=20.21%   changed>10%=3.46%
+added energy: mean=0.00666 p99.9=0.2418; top1% pixels hold 25.1%, top5% hold 68.9%
+dll-diag: [dx12-nrc-gi] local lights: n=5 of 5 (rtx_lights)
+```
+
+So the lights change ~20% of pixels with the added energy concentrated near them (top 5% hold 69%). A
+strict A/B/A (OFF, ON, OFF) is still needed to separate this from NRC training noise - the previous
+target-injection variant measured 0.0140/20.0% against a 0.00009 noise floor, so the magnitude is in the
+expected range. New DLL 7bf3c179 (HLSL sha 4108a3cf); deploy done, playable client restored (windowed
+Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0); save unchanged. Gate re-baseline is pending
+for this build (batched with the next commit).

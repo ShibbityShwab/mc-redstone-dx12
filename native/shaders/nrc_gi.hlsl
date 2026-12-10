@@ -470,6 +470,12 @@ float3 TraceTargetRadiance(float3 P, float3 N, float3 S, float3 albedo,
         float3 N1 = SnapAxis(-d1);
         L = OutgoingRadianceAtHit(h1.P, N1, S, albedo, seed, tmax);
     }
+    // RTGI: local block lights are part of the traced radiance at the sample
+    // point, with one TLAS shadow ray per light (LocalLights). Feeding them into
+    // the cache target means the predicted radiance carries the lights WITH
+    // occluders (a torch behind a wall no longer lights the wall's front face),
+    // which is the RTGI-correct behaviour rather than an unshadowed analytic add.
+    L += LocalLights(P, N);
     return ClampRadiance(L, max(Misc2.y, 0.001));
 }
 
@@ -1222,13 +1228,10 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
 
     if (debugMode == 0)
     {
-        // RTX-Remix-style local block lights: add the direct term here at FULL
-        // resolution so the light pools stay sharp (the cache is quarter-res).
-        // Additive on top of the attenuated scene, so it brightens locally
-        // without the calibration's mean-preserving trade-off. The 3.0 factor
-        // matches the vanilla lightmap's perceived brightness scale (measured
-        // against the torch-lit village: raw physical 1/(1+d^2) reads too dim).
-        gi += LocalLightsDirect(P, N) * 3.0;
+        // RTGI: local block lights are traced into the cache target (shadowed,
+        // see TraceTargetRadiance) and arrive here through the predicted
+        // radiance. No extra unshadowed analytic add: that would double count
+        // and would let light leak through occluders.
         GiTex[px] = float4(gi, atten);
         return;
     }
