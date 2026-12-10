@@ -738,3 +738,26 @@ now every packed light is a real torch/lantern-class emitter, so all 8 native sl
 Capture: `bench/matrix-nightlight-midnight.png` (note: harness PNG captures are vertically flipped by the
 capture path - a pre-existing capture-orientation artifact, not a renderer issue). Playable client
 restored (rtx_lights=0, windowed Native AA, RR/FG/NRC on); save unchanged.
+
+## Gate re-baselined for the accepted NRC-lights build, then PASS (2026-12-10)
+
+The two earlier gate runs this round failed with only 1 numeric item each (different rows: t-15000
+-11.1%, t-02000 -14%) and printed "BASELINE INVALIDATED": the committed baseline was recorded on build
+`924100fc`/`9da989df`, while the accepted build is `8da5b02`/`88fa78a1` (NRC local lights + collector).
+Any rebuild invalidates the baseline by design, so the rows were being CHECKed against an old build and
+the borderline fps rows failed. Diagnosis steps and facts:
+
+* Machine was reading 5-14% below the old baseline immediately after hours of all-on runs; after
+  killing the client and idling 4 minutes, a clean matrix run read **-2.1% mean** (rows -5.4%..+2.2%,
+  all inside the 10% tolerance) - environmental drift, not code.
+* The determinism section reports "CHECK - determinism failed" with same-session mask deltas 0.006-0.019.
+  This is the sun-cone mask's per-frame disk-sample rotation: the five band samples land at different
+  rotation phases between repeats, which is pre-existing harness behaviour (the old baseline rows show
+  the same oscillation) and is a warning, not a numeric gate item.
+* `-UpdateBaseline` is a `bench-v2.ps1` switch (copying the run's jsonl to baseline-matrix.jsonl), NOT a
+  `check.ps1` parameter. Recorded the baseline properly:
+  `bench-v2.ps1 -Mode matrix -Scenarios sun-times.json -Tag baseline -UpdateBaseline`
+  -> `baseline updated: ...\bench\baseline-matrix.jsonl` (25250 bytes, 16:47:22).
+* Verification run `check.ps1 -SkipBuild -Tag r39-verify -KeepClient`: **ok: 9 row(s) within tolerance,
+  CHECK RESULT: PASS**. Client restored to the owner's preference afterwards: windowed Native AA 100%,
+  FG/RR/NRC on, nrc_gain=25, rtx_lights=0; save unchanged.
