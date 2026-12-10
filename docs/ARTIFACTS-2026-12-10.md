@@ -902,3 +902,12 @@ from the cone pattern. The knob is harmless (inert without the env var) and avai
 the owner; the architectural fix remains the radiance-pipeline rewrite (multi-light direct radiance ->
 denoise radiance -> linear composite). Client restored (windowed Native AA 100%, FG/RR/NRC on,
 rtx_lights=0), no crashes, save unchanged.
+
+### Gate PASS for the static-pattern build (2026-12-10, round 46)
+
+New DLL (sun-cone static-pattern knob, `64f1a0f0`) -> baseline re-recorded via
+`bench-v2.ps1 -Mode matrix -Scenarios sun-times.json -Tag baseline -UpdateBaseline` -> verified
+`check.ps1 -SkipBuild -Tag r46-verify -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**.
+The knob is inert without `DX12_RT_SUN_STATIC`, so the shipped path is the same renderer measured before.
+Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0); no new crashes; save
+unchanged.
