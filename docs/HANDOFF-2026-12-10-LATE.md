@@ -40,3 +40,41 @@
 `DX12_RT_SUN_STATIC=1` (freeze cone dither), `DX12_FG_SCALING/SC_FLAGS/BB` (FI swapchain A/B),
 `DX12_FG_DUMP_DIR/MAX/EVERY` (presented-frame PPM dump), `rtx_lights` (block lights),
 `rt_lighting` (radiance pipeline selector, not implemented yet).
+# HANDOFF STATE - 2026-12-10 (round 70)
+
+## How to resume (fast path)
+
+* Client is running in-world: windowed, Native AA `render_scale=100`, `amd_fg=1`, `rt_denoise=1`,
+  `rt_nrc=1`, `nrc_gain=25`, `rtx_lights=0`, `rt_lighting=0`, `nrc_debug_view=0`. Save
+  `A09C073CE371ECA0...` untouched.
+* Deployed DLL: e580e305 (light-candidate grid wired into the per-frame NRC fill; intensity-ranked light
+  selection; grid header). `main` = 95a5663.
+* GATE IS PENDING on this DLL (last PASS was the previous build 7e8c5e5c). To finish:
+  `.\scripts\bench-v2.ps1 -Mode matrix -Scenarios .\bench\scenarios\sun-times.json -Tag baseline -UpdateBaseline`
+  then `.\scripts\check.ps1 -SkipBuild -Tag gate -KeepClient`, then relaunch playable at render_scale=100
+  with `bench-v2 -Scenarios smoke.json -KeepClient`. (~13 min; the owner has been steering long runs, so
+  do it when the machine is free.)
+
+## What is built and green
+
+FSR 4 upscaling (render_scale presets), AMD Frame Generation, Ray Regeneration (pop-in fix d811d7e, p99
+motion metric + resolution scaling), Radiance Caching at nrc_gain=25; build script TMP fallback; median gate
+baseline + 15% fps tolerance; Remix feasibility plan; rt_lighting selector scaffold; rtx_lights collector ->
+native buffer -> NRC GI target with TLAS shadow rays (debug view 9 probe: 11% -> 59.5% lit with intensity
+ranking); FG windowed rectangle proven not in the FFX presented buffer (PPM dump) + FI swapchain A/B knobs;
+strategy doc for Realms + AMD + Remix look; RTGI radiance spec; Horizon design notes; light candidate grid.
+
+## Next code steps (in order, per goal)
+
+1. `native/shaders/rt_lighting.hlsl` raygen: sun cone + sky dome + grid-gathered block lights -> RGBA16F
+   radiance target (new RTPSO entry, layer mask parameter), legacy mask path stays default.
+2. FSR RR radiance-mode denoise + linear composite in the Java shader-pack path; A/B/A with its own NRC
+   noise floor; this fixes the camera-locked light/streak artifact.
+3. LabPBR material model (`_n`/`_s`/emissive from existing resource packs) in the G-buffer + radiance pass.
+4. Hillaire-style physical sky + clouds behind a flag; then RT reflections for water/glass.
+
+## Non-negotiables
+
+Real Java Edition client + Fabric, client-only (Realms = official vanilla server); no server-side changes;
+no NVIDIA Remix runtime; no Rust client; no custom texture format (use LabPBR); never touch the user save;
+keep scripts/check.ps1 green; re-baseline per accepted DLL; leave the client in-world.
