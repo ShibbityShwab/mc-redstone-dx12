@@ -467,3 +467,23 @@ presented frames inside one session** (static camera and during the harness came
 comparing across sessions, and look for a region whose content differs from its neighbours / from the
 previous frame's corresponding region (stale-region detector), or capture the window with PrintWindow
 (render-target) alongside the desktop (presented) frame in the same instant and diff those.
+
+## FG windowed rectangle - capture attempts (2026-12-10 morning)
+
+Two in-session capture attempts to see the rectangle in the presented frame:
+
+1. Desktop capture every 120 ms during the benchmark's camera-motion rows (213 frames): the captured
+   region showed the desktop (browser/WhatsApp), not the game window - the benchmark run did not keep
+   the game window foregrounded at the expected position, so the frames were unusable.
+2. `s5-window-capture.ps1` (PrintWindow path) during a second motion run (13 frames): the right part of
+   each capture shows the game cleanly (world + textured hand, HUD, no rectangle), but the left part
+   shows another application, i.e. the capture path fell back to a screen-region grab and the game was
+   not fully on top. No rectangle observed in any frame.
+
+Methodology for the next attempt (must be done with the game truly foreground and focused):
+* launch with `-KeepClient`, then `ShowWindow/SetWindowPos/SetForegroundWindow` on the javaw window and
+  capture the desktop region of that window for ~30 s while a separate process drives camera motion
+  (either the harness rows with foregrounding done before the rows, or an in-process hook run);
+* verify the capture actually contains the game before analyzing (compare luma/std or a HUD pixel
+  signature), otherwise discard;
+* then run the stale-region detector on game-only frames (tile temporal diff + straight-edge scoring).
