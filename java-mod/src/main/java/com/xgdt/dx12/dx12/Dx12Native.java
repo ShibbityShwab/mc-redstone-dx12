@@ -978,6 +978,14 @@ public final class Dx12Native {
     public static native boolean dx12DumpSurfaceToPpm(long surface, String path);
 
     /**
+     * Lighting pipeline selector (RTGI radiance pipeline scaffold).
+     *
+     * @param mode 0 = legacy sun-cone visibility mask (shipped default), 1 = RTGI radiance mode
+     *             (multi-light ray-traced direct radiance, denoised in radiance space, linear composite)
+     */
+    public static native void dx12RtxLightingConfigure(int mode);
+
+    /**
      * NGXï¼ˆDLSSï¼‰é…ç½®æŽ¨é€ã€‚è®¾å¤‡åˆ›å»ºåŽè°ƒç”¨ä¸€æ¬¡ï¼›ä¸¤ä¸ª ID éƒ½ä¸ºç©ºæ—¶åŽŸç”Ÿä¾§åªè®°æ—¥å¿—ï¼Œ
      * ä¸äº§ç”Ÿä»»ä½•æ¸²æŸ“å‰¯ä½œç”¨ã€‚
      *

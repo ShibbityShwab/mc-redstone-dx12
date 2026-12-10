@@ -911,3 +911,21 @@ New DLL (sun-cone static-pattern knob, `64f1a0f0`) -> baseline re-recorded via
 The knob is inert without `DX12_RT_SUN_STATIC`, so the shipped path is the same renderer measured before.
 Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0); no new crashes; save
 unchanged.
+
+## RTGI radiance pipeline: selector scaffold landed (2026-12-10, round 47)
+
+Started the RTGI rewrite you asked for with the config/plumbing step, so the radiance pass can land behind
+a flag with a legacy fallback:
+
+* `rt_lighting` config key (default **0 = legacy sun-cone visibility mask**, 1 = RTGI radiance mode);
+  `Dx12Config` load/save/getter/setter.
+* `Dx12Backend.pushRtxLightingConfig()` called at backend init (own try/catch, so a missing native symbol
+  on an older DLL cannot affect the other pushes).
+* `Dx12Native.dx12RtxLightingConfigure(int)` + JNI entry in `jni_bridge_p5.cpp` that latches the mode and
+  logs `[dx12-lighting] mode=N (...) - RTGI radiance pipeline scaffold`.
+
+Java build and native build both PASS (`dx12_mc.dll` sha256 b213d85e...). The actual direct-lighting pass
+(multi-light ray-traced radiance: sun cone + sky dome + block lights) is the next code step; runtime
+mechanism verification and gate re-baseline are deferred to that commit, since every rebuilt DLL
+invalidates the baseline. Shipped rendering is unchanged (default 0; the legacy mask path runs exactly as
+before).

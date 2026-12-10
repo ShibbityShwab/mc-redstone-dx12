@@ -835,4 +835,18 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet(
     }
 }
 
+// RTGI radiance-pipeline selector (Remix/RTGI rewrite scaffold).
+// mode 0 = legacy sun-cone visibility mask (shipped), 1 = RTGI radiance mode.
+// The direct-lighting pass itself lands in the next step; this entry point only
+// latches the mode and logs it so the config path is provable end-to-end.
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigure(
+    JNIEnv*, jclass, jint mode) {
+    static int sMode = -1;
+    const int m = (mode == 1) ? 1 : 0;
+    if (m == sMode) return;
+    sMode = m;
+    diagLogLine("[dx12-lighting] mode=%d (%s) - RTGI radiance pipeline scaffold",
+        m, m == 0 ? "legacy sun-cone mask" : "radiance mode requested; pass not implemented yet");
+}
+
 }  // extern "C"

@@ -146,6 +146,8 @@ public class Dx12Backend implements GpuBackend {
             // RTX-Remix-style local block lights (Remix port phase 1, rtx_lights, default 0):
             // scaffold push so the native side can log the configuration and own the light buffer.
             pushRtxLightsConfig();
+            // RTGI lighting pipeline selector (rt_lighting, default 0 = legacy sun-cone mask).
+            pushRtxLightingConfig();
             // 26.4: the frontend device no longer exposes a RenderPipeline/ShaderSource compile
             // hook; it validates the CreateInfo and forwards it to
             // Dx12Device.compilePipeline(CreateInfo). The vanilla frontend implementation is
@@ -303,6 +305,22 @@ public class Dx12Backend implements GpuBackend {
             Dx12Native.dx12RtxLightsConfigure(cfg.getRtxLights() == 1, 256);
         } catch (Throwable t) {
             LOGGER.warn("[dx12] rtx_lights config push failed: {}", t.toString());
+        }
+    }
+
+    /**
+     * RTGI radiance-pipeline selector (config key {@code rt_lighting}, default 0 = legacy sun-cone mask).
+     * Separate try/catch so a missing native symbol on an older DLL cannot affect the other pushes.
+     */
+    public static void pushRtxLightingConfig() {
+        if (!Dx12Native.isLoaded()) {
+            return;
+        }
+        Dx12Config cfg = Dx12Config.getInstance();
+        try {
+            Dx12Native.dx12RtxLightingConfigure(cfg.getRtLighting());
+        } catch (Throwable t) {
+            LOGGER.warn("[dx12] rt_lighting config push failed: {}", t.toString());
         }
     }
 
