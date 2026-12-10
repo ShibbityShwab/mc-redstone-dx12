@@ -530,3 +530,29 @@ antivirus/ACL interference). Verified by forcing a relink with TMP set to a none
 the script logged `[dx12] linker temp failed in $env:TEMP; retrying with <repo>\native\.tmp`, then
 `ninja exit (repo-local TMP retry): 0` and produced the DLL. Renderer code is unchanged by this, so
 the last full gate result (PASS at commit d811d7e) still stands.
+
+## FG windowed rectangle: controlled reproduction attempts (2026-12-10, morning)
+
+Working capture method established: focus + click to grab the cursor, then inject relative mouse
+movement (SendInput) while capturing the game window with PrintWindow (PW_RENDERFULLCONTENT). This
+produces real camera rotation - verified by first->last frame differences of 0.21-0.28.
+
+Runs recorded (windowed 1280x720, FSR 4 Native AA render_scale=100, amd_fg=1):
+* 160 frames, FG only (RR/NRC off), view rotating: no rectangular overlay visible; tile-anomaly
+  analysis found no persistent rectangular discontinuity (top candidates were ordinary grass/texture
+  regions).
+* 400 frames, FG only, 60 s of continuous sine mouse-look: same result, no rectangle.
+* 300 frames, FG + NRC (nrc_gain=25, RR off), 33 s mouse-look: same result, no rectangle.
+
+So the owner-reported rectangle (windowed, seen live) is NOT reproduced by presented-window capture
+under controlled foreground + continuous camera motion with FG-only or FG+NRC. Remaining hypotheses:
+(a) it is specific to the exact live conditions (DWM composition with other windows present / window
+focus changes during mouse-look), (b) it is in the FFX FI swapchain's windowed presentation path and
+only surfaces on frames our PrintWindow sampling misses (sampling ~7-9 fps of a 120+ fps stream), or
+(c) it involves a feature combination not yet tested (RR on, or h264/HDR modes). Fullscreen remains
+clean in every test (94 rendered / 188 presented, uplift 2.00x).
+
+Next options, in order of value: (1) ask the owner to reproduce it live once while the capture loop
+runs (fastest, exact conditions); (2) build a standalone FFX FI swapchain probe that toggles windowed
+present paths and records every presented frame to disk; (3) if it proves to be an FFX-internal
+windowed-presentation defect, gate FG to fullscreen/borderless and document it.
