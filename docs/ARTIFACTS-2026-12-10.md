@@ -810,3 +810,11 @@ composition/DWM level (the FFX-created windowed swapchain is `FLIP_DISCARD`/`STR
 was specific to the earlier build/driver state. Next diagnostic step if it reappears: A/B the FI
 swapchain desc (`DXGI_SCALING_NONE`, extra flags) or have the owner reproduce live with this dump
 running so the exact presented buffer around the artifact is captured.
+
+### Gate PASS after the FG presented-frame diagnostic build (2026-12-10)
+
+New build (DLL `72d8d1eb`, jar with RtxPresentDump) -> re-recorded baseline
+(`bench-v2.ps1 -Mode matrix -Scenarios sun-times.json -Tag baseline -UpdateBaseline`) -> verified
+`check.ps1 -SkipBuild -Tag r41-verify -KeepClient`: 9/9 rows within tolerance, **CHECK RESULT: PASS**.
+The dump tooling is inert without `DX12_FG_DUMP_DIR`, so the shipped path is unchanged. Client restored
+(windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25, rtx_lights=0); no new crashes; save unchanged.
