@@ -1007,3 +1007,20 @@ Next session: fix baseline warm-up (e.g., record the baseline with the same lead
 uses, or add an explicit throw-away first row) and re-record + verify; do not chase renderer changes for
 this row. Client left in-world (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0,
 nrc_debug_view=0); save unchanged (A09C073CE371ECA0...).
+
+## Gate noise investigation (2026-12-10, round 53): single-run baseline is not robust on this host
+
+Warm-up hypothesis tested by recording the baseline TWICE in sequence (second run warm) and then verifying:
+the gate again failed with ONE row out of tolerance, but a DIFFERENT row this time (t-06000 fps -13.5%,
+previously t-02000 -14.9% twice). Combined with earlier rounds (t-15000 -11.1%, t-02000 -14%, etc.) the
+pattern is clear: on this host, individual bench rows intermittently measure 10-15% slow (background
+processes: Chrome/Discord/DSH GUI and our own jobs), and a single-run baseline freezes whatever transient
+that run saw. That makes any single-launch verification fail on a random row roughly half the time.
+
+Fix direction (next session, harness change not renderer): record the FPS baseline as a per-row MEDIAN of
+N>=3 runs (small script around bench-v2 -UpdateBaseline that runs the matrix 3x and writes the per-row
+median jsonl as baseline-matrix.jsonl), or have check.ps1 compare against a rolling 3-run median of the
+current build instead of a frozen single run. Mask/image rows are stable and can stay as they are; only fps
+needs the median treatment. Until then, treat a one-row fps failure at 10-15% as host noise, not a
+regression, and require the failing row to reproduce with a stable-mask result before investigating code.
+Client left in-world (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0); save unchanged.
