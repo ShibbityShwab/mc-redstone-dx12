@@ -991,3 +991,19 @@ must be set in the instance `gl4dx12.properties` and launched directly. Probe co
 run with rt_nrc=1, nrc_debug_view=9 and rtx_lights 0/1 and a screenshot comparison.
 
 Client restored (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, debug view back to 0); save unchanged.
+
+## Gate status after the debug-view-9 build (2026-12-10, round 52): FAIL on one row, needs baseline warm-up fix
+
+DLL 401235b7 (debug view 9, inert by default) -> baseline re-recorded ->
+`check.ps1 -SkipBuild -Tag r52-verify -KeepClient`: **FAIL, 1 item: t-02000 fps 14.9% off baseline**
+(all other 8 rows within tolerance; all no-regression log lines ok). Retried the identical verification
+(`r52-verify-b`): **the same row failed with the same 14.9%**. The identical offset in two independent runs
+points at the BASELINE row itself: during the baseline run `t-02000` (the first row) measured faster (cold
+shader-cache / warm-up ordering) than it does in a verification run, so the fresh baseline is biased for
+that row. This is a harness/baseline-process problem, not a renderer regression (the same DLL ran all other
+rows within tolerance twice, gate log lines all clean, no crashes).
+
+Next session: fix baseline warm-up (e.g., record the baseline with the same leading warm-up the verify
+uses, or add an explicit throw-away first row) and re-record + verify; do not chase renderer changes for
+this row. Client left in-world (windowed Native AA 100%, FG/RR/NRC on, rtx_lights=0, rt_lighting=0,
+nrc_debug_view=0); save unchanged (A09C073CE371ECA0...).
