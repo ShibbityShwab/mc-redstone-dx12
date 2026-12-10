@@ -580,3 +580,28 @@ Deployed the DLL carrying the new JNI symbol (instance sha 7e42aaa2) and ran two
 So the whole chain (Dx12Config -> Dx12Backend.pushRtxLightsConfig -> Dx12Native -> JNI -> dll-diag) is
 proven end-to-end; the feature is inert while disabled (renderer unchanged, FSR4 Native AA + FG stats
 unaffected). Next: implement the block-light collector and light buffer behind this key.
+
+## 2026-12-10 afternoon: three GPU device removals (not a cancellation)
+
+The gate run reported as "cancelled" actually CRASHED. Three consecutive client crashes:
+
+| time | where | HRESULT | meaning |
+|---|---|---|---|
+| 15:43:38 | `dx12CreateBuffer: CreateCommittedResource(buffer)` | 0x887A0005, GetDeviceRemovedReason=**0x887A0006** | **DXGI_ERROR_DEVICE_HUNG (GPU hang/TDR)** |
+| 15:58:55 | `dx12MapBuffer: Map` | 0x887A0005 | device removed (also logs "Render pass had debug groups left open") |
+| 16:05:43 | `dx12MapBuffer: Map` | 0x887A0005 | device removed |
+
+All three happened while the client ran **fullscreen 2560x1440 with the full all-on stack** (RR + NRC +
+FG + FSR4 Native AA): the gate's RT target was 1715x964 = 1440p x 0.67, whereas the harness/gate and the
+recorded baseline expect the **windowed 1280x720** client (bench sets overrideWidth/Height, which a
+fullscreen client ignores). Windows System log shows no explicit TDR recovery event in the same window
+(only Display Auto-HDR notifications), so the hang is inferred from GetDeviceRemovedReason=0x887A0006.
+
+Mitigation applied: `options.txt` set back to `fullscreen:false` before any benchmark/gate run; the gate
+must never run against a fullscreen 1440p client. The playable client can still be fullscreen for normal
+play (short sessions did not crash; the hang appeared under sustained benchmark load). If a gate/gpu run
+hangs again in windowed 720p, treat it as a real GPU-stability issue (driver/power/VRAM) and capture
+dll-diag around the last frame - not a code regression claim.
+
+Also fixed in the same pass: the new RtxLightCollector lacked the Dx12Config import (compile error);
+gradle build now PASSES.

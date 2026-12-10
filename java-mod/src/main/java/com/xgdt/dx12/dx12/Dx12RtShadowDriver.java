@@ -419,6 +419,8 @@ public final class Dx12RtShadowDriver {
      * 旗标为 0 时立即返回，且不改变任何状态。
      */
     public void renderFrame() {
+        // RTX-Remix port phase 1 scaffold: no-op unless rtx_lights=1 (shipped default 0).
+        RtxLightCollector.tick();
         Dx12Config config = Dx12Config.getInstance();
         if (!config.isRtShadowActive()) {
             disableScene();
