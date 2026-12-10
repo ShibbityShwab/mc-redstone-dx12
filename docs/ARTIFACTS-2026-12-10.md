@@ -692,3 +692,13 @@ the frame mean stays flat (+0.0001) - exactly the designed NRC composite behavio
 removed, the effect is a redistribution around the lights). dll-diag in the ON run: `local lights:
 n=6 of 6`, NRC meanT 1.2755 vs 1.2735/1.2704 for the two OFF runs. All bench runs PASS; no crash.
 Playable client restored (rtx_lights=0, windowed Native AA, FG/RR/NRC on); save unchanged.
+
+## Gate PASS after the NRC local-light integration (2026-12-10, commit 464d911)
+
+`scripts/check.ps1 -SkipBuild -Tag nrc-lights-gate -KeepClient` (windowed 720p): **CHECK RESULT: PASS**
+(9/9 rows: FSR4 blit, HUD composite, TLAS tlasFail=0, rt-shadow, rt-hand, RR direct-diffuse, FG 2.00x +
+presentCallback fails=0, Radiance Caching active). No new crash reports (newest remains 16:05:43, before
+the run). The 544-byte NRC uniform block with 8 local lights is therefore layout-correct and zero-cost
+when rtx_lights=0 (the shipped default). Playable client relaunched at the owner preference:
+windowed, render_scale=100 (FSR 4 Native AA), amd_fg=1, rt_denoise=1, rt_nrc=1, nrc_gain=25,
+rtx_lights=0; save unchanged.
