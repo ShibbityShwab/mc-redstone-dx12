@@ -702,3 +702,20 @@ the run). The 544-byte NRC uniform block with 8 local lights is therefore layout
 when rtx_lights=0 (the shipped default). Playable client relaunched at the owner preference:
 windowed, render_scale=100 (FSR 4 Native AA), amd_fg=1, rt_denoise=1, rt_nrc=1, nrc_gain=25,
 rtx_lights=0; save unchanged.
+
+### Acceptance check for the NRC local-light integration (from the ab3 runs' JSONL)
+
+The three A/B/A launches also give the performance answer: the feature is free within run-to-run noise.
+
+| run | fps (JSONL) | wallSec | frames |
+|---|---|---|---|
+| ab3-off1 | 117.32 | 3.695 | 367 |
+| ab3-on | 119.85 | 3.748 | 373 |
+| ab3-off2 | 119.77 | 3.694 | 367 |
+
+So `rtx_lights=1` costs nothing measurable at this light count (8 shadow rays per NRC training sample
+against the existing TLAS; training samples are 2048/frame at reduced resolution). Acceptance for
+phase 1 is met: mechanism (`local lights: n=6 of 6`), effect (A/B/A image delta 156x noise floor,
+reproducible), no regression (gate PASS 9/9) and no fps cost. The remaining phase-1 work is quality:
+filter/rank lights by emission, per-pixel analytic direct term for crisper light pools, and per-block
+texture emissive colour.
