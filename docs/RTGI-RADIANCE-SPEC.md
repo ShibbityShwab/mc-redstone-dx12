@@ -122,3 +122,14 @@ until a consumer calls it (native build passes).
 Horizon-style candidate grid is rebuilt from the live light list (cameras step, lights appear/disappear) and
 ready for consumers. Native build passes (DLL rebuilt). Behaviour unchanged while `rtx_lights=0` (shipped
 default); deploy/probe/gate queued for the next round.
+
+## rt_lighting.hlsl compiles with DXC (2026-12-10, round 73)
+
+First offline DXC compile check of the radiance-pass draft (`native/shaders/rt_lighting.hlsl`):
+`dxc -T lib_6_3 -HV 2018 -O3 -DRT_SUN_CONE_SAMPLES=2 -DRT_SUN_ANGLE_DEG=1.5` -> **exit 0, 11,564-byte
+DXIL**. One real bug found and fixed: `WorldFromDepth` built a `float2` from `(px + 0.5)` where `px` is
+`int2` (so the expression was already float2 -> "too many elements in vector initialization"); changed to
+`float(px.x)`/`float(px.y)`. DXC lives in the Windows SDK on this machine
+(`C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe`), so future shader edits can be
+compile-checked without launching the game. The shader is still NOT wired into dx12_rt_scene.cpp; the
+shipped path stays the sun-cone mask (`rt_lighting=0`).

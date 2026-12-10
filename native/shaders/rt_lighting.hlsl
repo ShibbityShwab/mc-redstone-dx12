@@ -59,8 +59,8 @@ struct ShadowPayload
 
 float3 WorldFromDepth(int2 px, float depth)
 {
-    const float2 ndc = float2((px + 0.5) * Viewport.z * 2.0 - 1.0,
-                              1.0 - (px + 0.5) * Viewport.w * 2.0);
+    const float2 ndc = float2((float(px.x) + 0.5) * Viewport.z * 2.0 - 1.0,
+                              1.0 - (float(px.y) + 0.5) * Viewport.w * 2.0);
     const float4 p = mul(float4(ndc, depth, 1.0), InvViewProj);
     return p.xyz / p.w + CameraPosition.xyz;
 }
