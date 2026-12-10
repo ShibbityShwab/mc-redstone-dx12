@@ -861,3 +861,25 @@ counterpart of Remix's RTXDI/ReSTIR + path tracing + DLSS-RR), not a brute-force
 Implementation order: (1) radiance direct-lighting pass with all lights, (2) radiance denoise + linear
 composite behind `rt_lighting=radiance` with the legacy mask path as fallback, (3) NRC indirect from the
 same lights, (4) material/sky/reflection phases.
+
+## Sun-cone sample-count A/B (2026-10-12 round 44): cost is free, instability is not the sample count
+
+Two identical rows per session (same pose/time 9000, render_scale=100, rt_denoise/amd_fg/rt_nrc off) at
+`rt_samples=4` and `rt_samples=8`, reading the `rt-shadow mask stats` band:
+
+| samples | fps (rows) | penumbra % | gradMean | missProbe |
+|---|---|---|---|---|
+| 4 | 119.22 / 119.41 | 0.2 / 15.7 (alternating) | 0.58 / 0.21 | 100 / -1 |
+| 8 | 119.90 / 119.39 | 0.2 / 15.8 (alternating) | 0.57 / 0.20 | 100 / -1 |
+
+Doubling the cone sample count is free at 100% render scale, but it does **not** change the mask's
+temporal structure: the stats alternate between a hard mask (penumbra 0.2%, gradMean 0.58, probe 100%)
+and a soft/noisy one (penumbra ~15.7%, gradMean 0.21, probe -1%) every logged frame, regardless of sample
+count. That frame-to-frame flip is the likely substrate for the owner's camera-locked "god ray" streaks:
+the visibility signal itself is switching states, and the current architecture denoises a mask then
+multiplies display-encoded colour by it, which preserves such structured changes.
+
+Conclusion for the fix: do NOT chase threshold/sample-count tweaks. Proceed with the radiance-pipeline
+rewrite (multi-light direct radiance -> denoise radiance with FSR RR -> linear composite -> NRC indirect
+from the same lights), keeping the mask path as fallback behind a config key. `rt_samples` stays at 4
+(sample count is free but has no stability benefit).
