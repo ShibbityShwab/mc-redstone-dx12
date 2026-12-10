@@ -568,3 +568,15 @@ to dll-diag on change. No renderer behaviour changes while disabled (shipped def
 Verification status: build with the new symbol and an in-game mechanism check (the log line with
 enabled=1, then a clean relaunch with enabled=0) is queued for the next round - the first deploy attempt
 reported a stale DLL sha (f879231b) and no log line, so end-to-end evidence is NOT yet claimed.
+
+## rtx_lights scaffold: mechanism VERIFIED in-game (2026-12-10)
+
+Deployed the DLL carrying the new JNI symbol (instance sha 7e42aaa2) and ran two launches with the
+`rtx_lights` config key toggled:
+
+* `rtx_lights=1` -> dll-diag: `[t=49.7ms] [dx12-rtx] lights config: enabled=1 max=256 (Remix port phase 1 scaffold)`
+* `rtx_lights=0` -> dll-diag: `[t=48.5ms] [dx12-rtx] lights config: enabled=0 max=256 (Remix port phase 1 scaffold)`
+
+So the whole chain (Dx12Config -> Dx12Backend.pushRtxLightsConfig -> Dx12Native -> JNI -> dll-diag) is
+proven end-to-end; the feature is inert while disabled (renderer unchanged, FSR4 Native AA + FG stats
+unaffected). Next: implement the block-light collector and light buffer behind this key.
