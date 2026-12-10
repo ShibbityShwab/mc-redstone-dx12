@@ -609,6 +609,11 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     }
                     case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
                     case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
+                    // RTGI radiance A/B (2026-12-10): rt_lighting selects the
+                    // multi-light radiance pass; rtx_lights feeds it the block
+                    // lights. Both are read live by the RT driver every frame.
+                    case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
+                    case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
                     default -> {
                         this.warnings.add("unknown profile key '" + key + "' ignored");
                         log("WARN unknown profile key '" + key + "'");
@@ -1181,6 +1186,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             }
             case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
             case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
+            case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
+            case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
             default -> {
                 // Unknown keys are left exactly as they are: we never changed them.
             }

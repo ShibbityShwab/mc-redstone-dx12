@@ -17,6 +17,8 @@
 #include "dx12_diag_log.h"
 #include "rt_shadow_bytes.h"
 #include "rt_sun_cone_hlsl.h"
+#include "rt_lighting_hlsl.h"
+#include "rtx_lights.h"
 
 #include <windows.h>
 
@@ -2042,6 +2044,799 @@ bool rtMaskStats(Dx12Object* tex, const char* tag, const char* label, std::strin
     }
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// RTGI radiance pass (rt_lighting=1)
+//
+// See dx12_rt_scene.h for the contract.  Deliberately a SEPARATE pipeline,
+// root signature, descriptor heap and SBT from the shipped sun-cone mask:
+// rt_lighting=0 must keep the exact legacy command stream, and a radiance
+// compile/bind failure must only disable the radiance mode, never the mask.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct RadiancePipeline {
+    bool ready = false;
+    bool failed = false;
+    std::string failReason;
+    ComPtr<ID3D12RootSignature> rootSig;
+    ComPtr<ID3D12StateObject> stateObject;
+    ComPtr<ID3D12StateObjectProperties> props;
+    // Per TLAS slot: t0 depth / t1 TLAS / u0 radiance / u1 reference /
+    // t2 light data / t3 light grid.  Rotated with the TLAS slot so an
+    // in-flight frame's descriptors are not overwritten.
+    ComPtr<ID3D12DescriptorHeap> heap;
+    ComPtr<ID3D12Resource> sbt;   // 3 records, UPLOAD
+    D3D12_GPU_VIRTUAL_ADDRESS sbtAddr = 0;
+    bool shaderAuthored = false;
+    std::string shaderNote;
+    std::vector<unsigned char> dxil;
+};
+RadiancePipeline gRadiance;
+
+struct RadianceLightBuffers {
+    ComPtr<ID3D12Resource> lights;      // UPLOAD: 2 float4 per light
+    void* lightsMapped = nullptr;
+    ComPtr<ID3D12Resource> grid;        // UPLOAD: per-cell counts + candidate indices
+    void* gridMapped = nullptr;
+};
+RadianceLightBuffers gLightBuf[kTlasSlotCount];
+
+constexpr int kRadianceDescriptorsPerSlot = 6;   // t0,t1,u0,u1,t2,t3
+constexpr int kLightDataFloats = kRtxMaxLights * 2 * 4;      // 2048 floats = 8 KiB
+constexpr int kLightDataBytes = kLightDataFloats * 4;
+constexpr int kRadGridCells = kRtxGridCells * kRtxGridCells * kRtxGridCells;
+constexpr UINT kRadGridIndexBase = (UINT)kRadGridCells;
+constexpr UINT kRadGridUints = (UINT)kRadGridCells
+    + (UINT)kRadGridCells * (UINT)kRtxCellCap;
+constexpr int kRadGridBytes = (int)(kRadGridUints * 4u);
+
+int gLightingMode = 0;
+long long gRadianceDispatchCount = 0;
+long long gRadianceSkips = 0;
+bool gRadianceLoggedFirst = false;
+
+void logRadianceSkip(const std::string& err)
+{
+    const long long n = ++gRadianceSkips;
+    if (n == 1 || (n % 600) == 0) {
+        diagLogLine("[rt-lighting] dispatch skipped #%lld: %s", n, err.c_str());
+    }
+}
+
+// Compile native/shaders/rt_lighting.hlsl (embedded in rt_lighting_hlsl.h) with
+// DXC into lib_6_3.  No embedded-DXIL fallback exists for this shader: if the
+// compile fails the radiance mode simply stays off and the legacy mask keeps
+// rendering (logged once, with the full DXC error).
+bool compileRadianceLibrary(const SunConeSettings& cfg, std::vector<unsigned char>& outDxil,
+    std::string& err, std::string& note)
+{
+    if (!ensureDxc()) {
+        err = "dxcompiler.dll 未找到（搜索:" + gDxcSearchLog + " ）";
+        return false;
+    }
+    diagLogLine("[rt-lighting] compile: dxc resolved (%s)", gDxcVersion.c_str());
+    ComPtr<IDxcUtils> utils;
+    ComPtr<IDxcCompiler3> compiler;
+    HRESULT hr = gDxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils));
+    if (FAILED(hr) || !utils) {
+        err = "DxcCreateInstance(Utils) hr=0x" + hrText(hr);
+        return false;
+    }
+    diagLogLine("[rt-lighting] compile: utils instance ok");
+    hr = gDxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler));
+    if (FAILED(hr) || !compiler) {
+        err = "DxcCreateInstance(Compiler) hr=0x" + hrText(hr);
+        return false;
+    }
+    diagLogLine("[rt-lighting] compile: compiler instance ok");
+
+    wchar_t defineSamples[64] = {};
+    swprintf_s(defineSamples, L"-DRT_SUN_CONE_SAMPLES=%d", cfg.samples);
+    wchar_t defineAngle[64] = {};
+    swprintf_s(defineAngle, L"-DRT_SUN_ANGLE_DEG=%.4f", cfg.angleDeg);
+    wchar_t defineLights[64] = {};
+    swprintf_s(defineLights, L"-DRT_LIGHT_MAX=%d", 8);
+    wchar_t defineSkyEps[64] = {};
+    swprintf_s(defineSkyEps, L"-DRT_SKY_DEPTH_EPS=%.6f", 3e-4);
+    diagLogLine("[rt-lighting] compile: defines ready (samples=%d angle=%.4f)",
+        cfg.samples, (double)cfg.angleDeg);
+
+    LPCWSTR args[] = {
+        L"-T", L"lib_6_3",
+        L"-O3",
+        L"-HV", L"2018",
+        defineSamples,
+        defineAngle,
+        defineLights,
+        defineSkyEps,
+    };
+
+    DxcBuffer source{};
+    source.Ptr = kRtLightingHlsl;
+    source.Size = std::strlen(kRtLightingHlsl);
+    source.Encoding = DXC_CP_UTF8;
+    diagLogLine("[rt-lighting] compile: calling Compile (%u B)", (unsigned)source.Size);
+
+    ComPtr<IDxcResult> result;
+    hr = compiler->Compile(&source, args, (UINT32)(sizeof(args) / sizeof(args[0])),
+        nullptr, IID_PPV_ARGS(&result));
+    HRESULT status = E_FAIL;
+    if (result) {
+        result->GetStatus(&status);
+    }
+    ComPtr<IDxcBlob> errors;
+    if (result) {
+        result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+    }
+    const std::string text = blobToUtf8(errors.Get());
+    if (FAILED(hr) || !result || FAILED(status)) {
+        err = "DXC hr=0x" + hrText(FAILED(hr) ? hr : status);
+        if (!text.empty()) {
+            err += ": " + text.substr(0, 900);
+        }
+        return false;
+    }
+    ComPtr<IDxcBlob> dxil;
+    hr = result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&dxil), nullptr);
+    if (FAILED(hr) || !dxil || dxil->GetBufferSize() < 4) {
+        err = "DXC output missing (hr=0x" + hrText(hr) + ")";
+        return false;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(dxil->GetBufferPointer());
+    if (!(bytes[0] == 'D' && bytes[1] == 'X' && bytes[2] == 'B' && bytes[3] == 'C')) {
+        err = "DXC output is not a DXIL container";
+        return false;
+    }
+    outDxil.assign(bytes, bytes + dxil->GetBufferSize());
+    note = gDxcVersion.empty() ? std::string("dxc") : ("dxc " + gDxcVersion);
+    return true;
+}
+
+bool initRadiancePipeline(std::string& err)
+{
+    DeviceContext* dev = nullptr;
+    if (!rtAvailable(dev)) {
+        err = "DXR 不可用（无 ID3D12Device5）";
+        return false;
+    }
+    // Step logs: the very first live dispatch of this pass hung once without a
+    // single log line, so each init phase is now visible in dll-diag.log.
+    diagLogLine("[rt-lighting] init: start (device5=%p)", (void*)dev->device5.Get());
+
+    // Root signature: b0 CBV + t0 depth + t1 TLAS + u0..u1 UAVs + t2..t3 SRVs.
+    D3D12_DESCRIPTOR_RANGE rangeDepth{};
+    rangeDepth.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeDepth.NumDescriptors = 1;
+    rangeDepth.BaseShaderRegister = 0;
+    rangeDepth.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_DESCRIPTOR_RANGE rangeTlas{};
+    rangeTlas.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeTlas.NumDescriptors = 1;
+    rangeTlas.BaseShaderRegister = 1;
+    rangeTlas.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_DESCRIPTOR_RANGE rangeUav{};
+    rangeUav.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    rangeUav.NumDescriptors = 2;   // u0 radiance, u1 reference
+    rangeUav.BaseShaderRegister = 0;
+    rangeUav.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_DESCRIPTOR_RANGE rangeLights{};
+    rangeLights.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeLights.NumDescriptors = 2;   // t2 light data, t3 light grid
+    rangeLights.BaseShaderRegister = 2;
+    rangeLights.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_ROOT_PARAMETER params[5]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[0].Descriptor.ShaderRegister = 0;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable.NumDescriptorRanges = 1;
+    params[1].DescriptorTable.pDescriptorRanges = &rangeDepth;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[2].DescriptorTable.NumDescriptorRanges = 1;
+    params[2].DescriptorTable.pDescriptorRanges = &rangeTlas;
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[3].DescriptorTable.NumDescriptorRanges = 1;
+    params[3].DescriptorTable.pDescriptorRanges = &rangeUav;
+    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[4].DescriptorTable.NumDescriptorRanges = 1;
+    params[4].DescriptorTable.pDescriptorRanges = &rangeLights;
+    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.NumParameters = 5;
+    rsDesc.pParameters = params;
+    rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errBlob;
+    HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1_0,
+        &blob, &errBlob);
+    if (FAILED(hr)) {
+        err = "RTGI D3D12SerializeRootSignature hr=0x" + hrText(hr);
+        if (errBlob) {
+            err += " ";
+            err.append(static_cast<const char*>(errBlob->GetBufferPointer()),
+                errBlob->GetBufferSize());
+        }
+        return false;
+    }
+    hr = dev->device->CreateRootSignature(0, blob->GetBufferPointer(),
+        blob->GetBufferSize(), IID_PPV_ARGS(&gRadiance.rootSig));
+    if (FAILED(hr)) {
+        err = "RTGI CreateRootSignature hr=0x" + hrText(hr);
+        return false;
+    }
+    diagLogLine("[rt-lighting] init: root signature ok");
+
+    std::vector<unsigned char> authored;
+    std::string compileErr;
+    std::string compileNote;
+    diagLogLine("[rt-lighting] init: compiling HLSL (%u B, spp=%d angle=%.2fdeg)",
+        (unsigned)std::strlen(kRtLightingHlsl), gSunConeWanted.samples,
+        gSunConeWanted.angleDeg);
+    if (!compileRadianceLibrary(gSunConeWanted, authored, compileErr, compileNote)) {
+        err = "RTGI DXC compile failed: " + compileErr;
+        return false;
+    }
+    gRadiance.shaderAuthored = true;
+    gRadiance.shaderNote = compileNote;
+    gRadiance.dxil = authored;
+    diagLogLine("[rt-lighting] radiance shader: authored HLSL compiled by DXC (%s) "
+        "spp=%d sunAngle=%.2fdeg lightMax=%d hlsl=%uB sha256=%.16s dxil=%uB",
+        compileNote.c_str(), gSunConeWanted.samples, gSunConeWanted.angleDeg, 8,
+        (unsigned)std::strlen(kRtLightingHlsl), kRtLightingHlslSha256,
+        (unsigned)authored.size());
+
+    D3D12_DXIL_LIBRARY_DESC libDesc{};
+    libDesc.DXILLibrary.pShaderBytecode = gRadiance.dxil.data();
+    libDesc.DXILLibrary.BytecodeLength = (SIZE_T)gRadiance.dxil.size();
+
+    D3D12_EXPORT_DESC exports[3]{};
+    exports[0].Name = L"RadianceRayGen";
+    exports[1].Name = L"ClosestHit";
+    exports[2].Name = L"Miss";
+    libDesc.NumExports = 3;
+    libDesc.pExports = exports;
+
+    D3D12_HIT_GROUP_DESC hitGroup{};
+    hitGroup.HitGroupExport = L"HitGroup";
+    hitGroup.Type = D3D12_HIT_GROUP_TYPE_TRIANGLES;
+    hitGroup.ClosestHitShaderImport = L"ClosestHit";
+
+    D3D12_RAYTRACING_SHADER_CONFIG shaderCfg{};
+    shaderCfg.MaxPayloadSizeInBytes = sizeof(float);
+    shaderCfg.MaxAttributeSizeInBytes = sizeof(float) * 2;
+
+    D3D12_RAYTRACING_PIPELINE_CONFIG pipelineCfg{};
+    pipelineCfg.MaxTraceRecursionDepth = 1;
+
+    D3D12_GLOBAL_ROOT_SIGNATURE globalRoot{};
+    globalRoot.pGlobalRootSignature = gRadiance.rootSig.Get();
+
+    LPCWSTR assocExports[] = { L"RadianceRayGen", L"ClosestHit", L"Miss", L"HitGroup" };
+    D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION assoc{};
+    assoc.NumExports = 4;
+    assoc.pExports = assocExports;
+
+    D3D12_STATE_SUBOBJECT subobjects[6]{};
+    subobjects[0].Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+    subobjects[0].pDesc = &libDesc;
+    subobjects[1].Type = D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP;
+    subobjects[1].pDesc = &hitGroup;
+    subobjects[2].Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG;
+    subobjects[2].pDesc = &shaderCfg;
+    subobjects[3].Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG;
+    subobjects[3].pDesc = &pipelineCfg;
+    subobjects[4].Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+    subobjects[4].pDesc = &globalRoot;
+    subobjects[5].Type = D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION;
+    subobjects[5].pDesc = &assoc;
+    assoc.pSubobjectToAssociate = &subobjects[2];
+
+    D3D12_STATE_OBJECT_DESC soDesc{};
+    soDesc.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE;
+    soDesc.NumSubobjects = 6;
+    soDesc.pSubobjects = subobjects;
+
+    hr = dev->device5->CreateStateObject(&soDesc, IID_PPV_ARGS(&gRadiance.stateObject));
+    if (FAILED(hr)) {
+        err = "RTGI CreateStateObject hr=0x" + hrText(hr);
+        return false;
+    }
+    hr = gRadiance.stateObject.As(&gRadiance.props);
+    if (FAILED(hr)) {
+        err = "RTGI QueryInterface(ID3D12StateObjectProperties) hr=0x" + hrText(hr);
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = (UINT)(kRadianceDescriptorsPerSlot * kTlasSlotCount);
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hr = dev->device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gRadiance.heap));
+    if (FAILED(hr)) {
+        err = "RTGI CreateDescriptorHeap hr=0x" + hrText(hr);
+        return false;
+    }
+
+    const UINT record = kSbtRecordStride;
+    const UINT64 sbtSize = (UINT64)record * 3;
+    if (!createRtBuffer(dev->device.Get(), sbtSize, D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
+            &gRadiance.sbt, err, "RTGI sbt")) {
+        return false;
+    }
+    void* mapped = nullptr;
+    if (FAILED(gRadiance.sbt->Map(0, nullptr, &mapped))) {
+        err = "RTGI sbt Map 失败";
+        return false;
+    }
+    const void* rg = gRadiance.props->GetShaderIdentifier(L"RadianceRayGen");
+    const void* ms = gRadiance.props->GetShaderIdentifier(L"Miss");
+    const void* hg = gRadiance.props->GetShaderIdentifier(L"HitGroup");
+    if (!rg || !ms || !hg) {
+        gRadiance.sbt->Unmap(0, nullptr);
+        err = "RTGI GetShaderIdentifier 返回空";
+        return false;
+    }
+    unsigned char* p = static_cast<unsigned char*>(mapped);
+    std::memset(p, 0, (size_t)sbtSize);
+    memcpy(p, rg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record, ms, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record * 2, hg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    gRadiance.sbt->Unmap(0, nullptr);
+    gRadiance.sbtAddr = gRadiance.sbt->GetGPUVirtualAddress();
+
+    gRadiance.ready = true;
+    diagLogLine("[rt-lighting] radiance RTPSO ready: shader=authored-hlsl "
+        "spp=%d sunAngle=%.2fdeg DXIL=%uB payload=%uB rootSig=b0/t0/t1/u0,u1/t2,t3 "
+        "note=%s", gSunConeWanted.samples, gSunConeWanted.angleDeg,
+        (unsigned)gRadiance.dxil.size(), (unsigned)sizeof(float),
+        gRadiance.shaderNote.c_str());
+    return true;
+}
+
+// Lazy: only the first radiance dispatch pays the DXC compile + allocation.
+bool ensureRadiancePipeline(std::string& err)
+{
+    if (gRadiance.failed) {
+        err = gRadiance.failReason;
+        return false;
+    }
+    if (gRadiance.ready) {
+        return true;
+    }
+    std::string e;
+    if (!initRadiancePipeline(e)) {
+        gRadiance.failed = true;
+        gRadiance.failReason = e;
+        diagLogLine("[rt-lighting] radiance pipeline FAILED (rt_lighting falls back to "
+            "the legacy sun-cone mask): %s", e.c_str());
+        err = e;
+        return false;
+    }
+    return true;
+}
+
+bool ensureRadianceLightBuffers(int slot, std::string& err)
+{
+    DeviceContext& dev = deviceContextForJni();
+    RadianceLightBuffers& b = gLightBuf[slot];
+    if (!b.lights) {
+        if (!createRtBuffer(dev.device.Get(), (UINT64)kLightDataBytes,
+                D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                D3D12_RESOURCE_FLAG_NONE, &b.lights, err, "rt-lighting lights")) {
+            return false;
+        }
+        if (FAILED(b.lights->Map(0, nullptr, &b.lightsMapped))) {
+            err = "rt-lighting lights Map failed";
+            return false;
+        }
+        std::memset(b.lightsMapped, 0, (size_t)kLightDataBytes);
+    }
+    if (!b.grid) {
+        if (!createRtBuffer(dev.device.Get(), (UINT64)kRadGridBytes,
+                D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                D3D12_RESOURCE_FLAG_NONE, &b.grid, err, "rt-lighting grid")) {
+            return false;
+        }
+        if (FAILED(b.grid->Map(0, nullptr, &b.gridMapped))) {
+            err = "rt-lighting grid Map failed";
+            return false;
+        }
+        std::memset(b.gridMapped, 0, (size_t)kRadGridBytes);
+    }
+    return true;
+}
+
+void uploadRadianceLights(int slot, int count)
+{
+    RadianceLightBuffers& b = gLightBuf[slot];
+    if (!b.lightsMapped || !b.gridMapped) {
+        return;
+    }
+    // Packed -> 2 float4 per light: (pos.xyz, range), (rgb, intensity).
+    float* lw = static_cast<float*>(b.lightsMapped);
+    for (int li = 0; li < count; ++li) {
+        const float* d = gRtxLightData + li * kRtxFloatsPerLight;
+        float* o = lw + li * 8;
+        o[0] = d[0]; o[1] = d[1]; o[2] = d[2]; o[3] = d[7] > 0.0f ? d[7] : 8.0f;
+        o[4] = d[3]; o[5] = d[4]; o[6] = d[5]; o[7] = d[6];
+    }
+    // [0,4096) per-cell count; then 24 candidate light indices per cell.
+    UINT* gw = static_cast<UINT*>(b.gridMapped);
+    for (int ci = 0; ci < (int)kRadGridCells; ++ci) {
+        const int n = std::min(gRtxCellCount[ci], kRtxCellCap);
+        gw[ci] = (UINT)std::max(0, n);
+        for (int i = 0; i < n; ++i) {
+            gw[kRadGridIndexBase + (UINT)ci * (UINT)kRtxCellCap + (UINT)i] =
+                (UINT)std::max(0, gRtxCellLights[ci * kRtxCellCap + i]);
+        }
+    }
+}
+
+void createBufferSrv(ID3D12Device* device, ID3D12Resource* res, UINT numElements,
+    UINT stride, D3D12_CPU_DESCRIPTOR_HANDLE dst)
+{
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_UNKNOWN;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Buffer.FirstElement = 0;
+    srv.Buffer.NumElements = numElements;
+    srv.Buffer.StructureByteStride = stride;
+    srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+    device->CreateShaderResourceView(res, &srv, dst);
+}
+
+}  // namespace
+
+void rtSetLightingMode(int mode)
+{
+    const int m = (mode == 1) ? 1 : 0;
+    if (m == gLightingMode) {
+        return;
+    }
+    gLightingMode = m;
+    diagLogLine("[dx12-lighting] mode=%d (%s)", m,
+        m == 0 ? "legacy sun-cone visibility mask (shipped default)"
+               : "RTGI radiance pass active - sun cone + sky dome + grid block lights");
+}
+
+int rtGetLightingMode()
+{
+    return gLightingMode;
+}
+
+bool rtDispatchRadiance(CommandContext* ctx, Dx12Object* depthView, Dx12Object* radianceTex,
+    Dx12Object* referenceTex, Dx12Object* uniformBuffer, long long uniformOffset,
+    int width, int height, float cameraX, float cameraY, float cameraZ, std::string& err)
+{
+    if (gLightingMode != 1) {
+        err = "rt_lighting=0 (legacy mask mode)";
+        logRadianceSkip(err);
+        return false;
+    }
+    std::string e;
+    if (!ensureRadiancePipeline(e)) {
+        err = e;
+        logRadianceSkip("radiance RTPSO not ready");
+        return false;
+    }
+    if (!gRadianceLoggedFirst) {
+        diagLogLine("[rt-lighting] dispatch: pipeline ready, preparing light buffers");
+    }
+    if (!ctx || !ctx->commandList || !depthView || !radianceTex || !referenceTex
+        || !uniformBuffer) {
+        err = "radiance dispatch 参数不完整";
+        logRadianceSkip(err);
+        return false;
+    }
+    if (gTlasActive < 0) {
+        err = "RT: TLAS 尚未构建";
+        logRadianceSkip("no TLAS yet (no chunk geometry or BLAS still building)");
+        return false;
+    }
+    if (!depthView->sourceTexture || !radianceTex->resource || !referenceTex->resource) {
+        err = "radiance dispatch: view without a backing texture";
+        logRadianceSkip(err);
+        return false;
+    }
+    if (radianceTex->kind != Dx12Object::Kind::Texture
+        || referenceTex->kind != Dx12Object::Kind::Texture) {
+        err = "radiance dispatch: outputs are not textures";
+        logRadianceSkip(err);
+        return false;
+    }
+
+    DeviceContext& dev = deviceContextForJni();
+    ComPtr<ID3D12GraphicsCommandList4> list4;
+    if (FAILED(ctx->commandList->QueryInterface(IID_PPV_ARGS(&list4)))) {
+        err = "radiance: command list lacks GraphicsCommandList4";
+        logRadianceSkip(err);
+        return false;
+    }
+
+    const int slot = gTlasActive;
+    if (!ensureRadianceLightBuffers(slot, e)) {
+        err = e;
+        logRadianceSkip(err);
+        return false;
+    }
+    // The grid is camera-centred: rebuild it from the live light list with the
+    // same origin the shader will use to look up cells.
+    const int gridStored = rtxLightsBuildGrid(cameraX, cameraY, cameraZ);
+    const int lightCount = gRtxLightsNativeEnabled
+        ? std::min(gRtxLightCount, kRtxMaxLights) : 0;
+    uploadRadianceLights(slot, lightCount);
+
+    const UINT inc = dev.device->GetDescriptorHandleIncrementSize(
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = gRadiance.heap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += (SIZE_T)inc * kRadianceDescriptorsPerSlot * (SIZE_T)slot;
+    D3D12_CPU_DESCRIPTOR_HANDLE hDepth{ cpu.ptr };
+    D3D12_CPU_DESCRIPTOR_HANDLE hTlas{ cpu.ptr + inc };
+    D3D12_CPU_DESCRIPTOR_HANDLE hRadUav{ cpu.ptr + (SIZE_T)inc * 2 };
+    D3D12_CPU_DESCRIPTOR_HANDLE hRefUav{ cpu.ptr + (SIZE_T)inc * 3 };
+    D3D12_CPU_DESCRIPTOR_HANDLE hLights{ cpu.ptr + (SIZE_T)inc * 4 };
+    D3D12_CPU_DESCRIPTOR_HANDLE hGrid{ cpu.ptr + (SIZE_T)inc * 5 };
+
+    dev.device->CopyDescriptorsSimple(1, hDepth, depthView->cpuHandle,
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC tlasSrv{};
+    tlasSrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    tlasSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    tlasSrv.RaytracingAccelerationStructure.Location =
+        gTlas[slot].tlas->GetGPUVirtualAddress();
+    dev.device->CreateShaderResourceView(nullptr, &tlasSrv, hTlas);
+
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    uav.Texture2D.MipSlice = 0;
+    uav.Texture2D.PlaneSlice = 0;
+    uav.Format = radianceTex->dxgiFormat;
+    dev.device->CreateUnorderedAccessView(radianceTex->resource.Get(), nullptr, &uav, hRadUav);
+    uav.Format = referenceTex->dxgiFormat;
+    dev.device->CreateUnorderedAccessView(referenceTex->resource.Get(), nullptr, &uav, hRefUav);
+
+    createBufferSrv(dev.device.Get(), gLightBuf[slot].lights.Get(),
+        (UINT)(kRtxMaxLights * 2), 16, hLights);
+    createBufferSrv(dev.device.Get(), gLightBuf[slot].grid.Get(), kRadGridUints, 4, hGrid);
+
+    transitionTextureTo(ctx, depthView->sourceTexture,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transitionTextureTo(ctx, radianceTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transitionTextureTo(ctx, referenceTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    ID3D12DescriptorHeap* heaps[] = { gRadiance.heap.Get() };
+    list4->SetDescriptorHeaps(1, heaps);
+    list4->SetComputeRootSignature(gRadiance.rootSig.Get());
+    list4->SetComputeRootConstantBufferView(0,
+        uniformBuffer->resource->GetGPUVirtualAddress() + (UINT64)uniformOffset);
+
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu = gRadiance.heap->GetGPUDescriptorHandleForHeapStart();
+    gpu.ptr += (UINT64)inc * kRadianceDescriptorsPerSlot * (UINT64)slot;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuDepth{ gpu.ptr };
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuTlas{ gpu.ptr + inc };
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuUav{ gpu.ptr + (SIZE_T)inc * 2 };
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuLights{ gpu.ptr + (SIZE_T)inc * 4 };
+    list4->SetComputeRootDescriptorTable(1, gpuDepth);
+    list4->SetComputeRootDescriptorTable(2, gpuTlas);
+    list4->SetComputeRootDescriptorTable(3, gpuUav);
+    list4->SetComputeRootDescriptorTable(4, gpuLights);
+
+    list4->SetPipelineState1(gRadiance.stateObject.Get());
+
+    const UINT record = kSbtRecordStride;
+    D3D12_DISPATCH_RAYS_DESC dispatch{};
+    dispatch.RayGenerationShaderRecord.StartAddress = gRadiance.sbtAddr;
+    dispatch.RayGenerationShaderRecord.SizeInBytes = record;
+    dispatch.MissShaderTable.StartAddress = gRadiance.sbtAddr + record;
+    dispatch.MissShaderTable.SizeInBytes = record;
+    dispatch.MissShaderTable.StrideInBytes = record;
+    dispatch.HitGroupTable.StartAddress = gRadiance.sbtAddr + record * 2;
+    dispatch.HitGroupTable.SizeInBytes = record;
+    dispatch.HitGroupTable.StrideInBytes = record;
+    dispatch.Width = (UINT)std::max(width, 1);
+    dispatch.Height = (UINT)std::max(height, 1);
+    dispatch.Depth = 1;
+    if (!gRadianceLoggedFirst) {
+        diagLogLine("[rt-lighting] dispatch: recording DispatchRays %dx%d (sbt=%llx)",
+            width, height, (unsigned long long)gRadiance.sbtAddr);
+    }
+    list4->DispatchRays(&dispatch);
+    if (!gRadianceLoggedFirst) {
+        diagLogLine("[rt-lighting] dispatch: DispatchRays returned");
+    }
+
+    transitionTextureTo(ctx, radianceTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    transitionTextureTo(ctx, referenceTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    const long long n = ++gRadianceDispatchCount;
+    if (!gRadianceLoggedFirst) {
+        gRadianceLoggedFirst = true;
+        diagLogLine("[rt-lighting] radiance pass first dispatch: %dx%d tlasSlot=%d "
+            "lights=%d gridStored=%d cellCap=%d shader=authored spp=%d sunAngle=%.2fdeg",
+            width, height, slot, lightCount, gridStored,
+            kRtxCellCap, gSunConeWanted.samples, gSunConeWanted.angleDeg);
+    } else if ((n % 600) == 0) {
+        diagLogLine("[rt-lighting] radiance ok #%lld: %dx%d tlasSlot=%d lights=%d "
+            "sunAngle=%.2fdeg", n, width, height, slot, lightCount,
+            gSunConeWanted.angleDeg);
+    }
+    return true;
+}
+
+// One-shot 5-band readback (rows at 10/30/50/70/90% of the frame).  Cheap
+// compared with the mask's full-frame readback, still spatially informative.
+bool rtRadianceStats(Dx12Object* tex, const char* tag, const char* label,
+    std::string& summary)
+{
+    (void)label;
+    DeviceContext& d = deviceContextForJni();
+    if (!d.device || !d.queue || !tex || tex->kind != Dx12Object::Kind::Texture
+        || !tex->resource) {
+        summary = "invalid texture handle";
+        return false;
+    }
+    ID3D12Resource* r = tex->resource.Get();
+    const D3D12_RESOURCE_DESC td = r->GetDesc();
+    const UINT w = (UINT)td.Width, h = td.Height;
+    if (w == 0 || h == 0 || w > 8192 || h > 8192) {
+        summary = "bad dimensions";
+        return false;
+    }
+    if (td.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        summary = "unexpected radiance format (want RGBA16_FLOAT)";
+        return false;
+    }
+    std::string err;
+    if (!deviceWaitIdle(err)) {
+        summary = "deviceWaitIdle failed: " + err;
+        return false;
+    }
+    const UINT bands = 5;
+    const UINT bpp = 8;   // RGBA16F
+    const UINT64 rowBytes = (UINT64)w * bpp;
+    const UINT64 pitch = (rowBytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
+        & ~(UINT64)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    const UINT64 total = pitch * bands;
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = total;
+    bd.Height = 1;
+    bd.DepthOrArraySize = 1;
+    bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> staging;
+    if (FAILED(d.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&staging)))) {
+        summary = "radiance staging create failed";
+        return false;
+    }
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cl;
+    if (FAILED(d.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+            IID_PPV_ARGS(&alloc)))
+        || FAILED(d.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(),
+            nullptr, IID_PPV_ARGS(&cl)))) {
+        summary = "radiance command list create failed";
+        return false;
+    }
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = r;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    cl->ResourceBarrier(1, &barrier);
+
+    UINT rows[bands] = {};
+    for (UINT i = 0; i < bands; ++i) {
+        rows[i] = (UINT)std::min<UINT>(h - 1, (UINT)((UINT64)h * (2 * i + 1) / 10));
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource = r;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = staging.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Offset = (UINT64)i * pitch;
+        dst.PlacedFootprint.Footprint.Format = td.Format;
+        dst.PlacedFootprint.Footprint.Width = w;
+        dst.PlacedFootprint.Footprint.Height = 1;
+        dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = (UINT)pitch;
+        D3D12_BOX box{};
+        box.left = 0;
+        box.top = rows[i];
+        box.front = 0;
+        box.right = w;
+        box.bottom = rows[i] + 1;
+        box.back = 1;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    }
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    cl->ResourceBarrier(1, &barrier);
+    cl->Close();
+    ID3D12CommandList* lists[] = { cl.Get() };
+    d.queue->ExecuteCommandLists(1, lists);
+    const UINT64 fv = ++d.queueFenceValue;
+    if (FAILED(d.queue->Signal(d.queueFence.Get(), fv))
+        || !waitForQueueFenceValue(fv, 10'000'000'000ULL, err)) {
+        summary = "radiance readback fence failed: " + err;
+        return false;
+    }
+    void* ptr = nullptr;
+    if (FAILED(staging->Map(0, nullptr, &ptr))) {
+        summary = "radiance Map failed";
+        return false;
+    }
+    const uint8_t* base = (const uint8_t*)ptr;
+
+    double lum[bands] = {};
+    double rSum[bands] = {}, gSum[bands] = {}, bSum[bands] = {};
+    double maxLum = 0.0;
+    double litFrac[bands] = {};
+    for (UINT i = 0; i < bands; ++i) {
+        const uint16_t* row = (const uint16_t*)(base + (UINT64)i * pitch);
+        double sL = 0.0, sR = 0.0, sG = 0.0, sB = 0.0;
+        size_t lit = 0;
+        for (UINT x = 0; x < w; ++x) {
+            const float rr = halfToFloat(row[x * 4 + 0]);
+            const float gg = halfToFloat(row[x * 4 + 1]);
+            const float bb = halfToFloat(row[x * 4 + 2]);
+            const double l = std::max(0.0, 0.2126 * (double)rr + 0.7152 * (double)gg
+                + 0.0722 * (double)bb);
+            sL += l;
+            sR += (double)rr;
+            sG += (double)gg;
+            sB += (double)bb;
+            maxLum = std::max(maxLum, l);
+            if (l > 0.01) ++lit;
+        }
+        lum[i] = sL / (double)w;
+        rSum[i] = sR / (double)w;
+        gSum[i] = sG / (double)w;
+        bSum[i] = sB / (double)w;
+        litFrac[i] = 100.0 * (double)lit / (double)w;
+    }
+    staging->Unmap(0, nullptr);
+
+    char buf[1024];
+    char bandsTxt[640] = {};
+    size_t at = 0;
+    for (UINT i = 0; i < bands; ++i) {
+        const int wrote = std::snprintf(bandsTxt + at, sizeof(bandsTxt) - at,
+            "%sy%u:%.3f/%.3f/%.3f/%.3f lit%.0f%%", i ? " " : "",
+            rows[i], lum[i], rSum[i], gSum[i], bSum[i], litFrac[i]);
+        if (wrote <= 0) break;
+        at += (size_t)wrote;
+        if (at >= sizeof(bandsTxt)) { at = sizeof(bandsTxt) - 1; break; }
+    }
+    std::snprintf(buf, sizeof(buf),
+        "%s %ux%u 5-band luminance/rgb/lit (rows sampled down the frame) | %s | "
+        "maxLum=%.3f -> %s",
+        tag ? tag : "rt-lighting", w, h, bandsTxt, maxLum,
+        maxLum > 0.01 ? "radiance present" : "ALL ZERO (pass did not run or targets unbound)");
+    summary = buf;
+    return true;
+}
+
 // Java 侧内置阴影开关（只影响日志措辞；真正的分配/构建仍由逐帧调用触发）。
 void rtSetBuiltinMode(bool on)
 {
@@ -2075,6 +2870,15 @@ void rtResetAll()
     gDispatchCount = 0;
     gLoggedFirstDispatch = false;
     gSunConeRestartNoteLogged = false;
+    // RTGI radiance pass: the state object, heap, SBT and per-slot light buffers
+    // all belong to the old device.
+    gRadiance = RadiancePipeline{};
+    for (int i = 0; i < kTlasSlotCount; ++i) {
+        gLightBuf[i] = RadianceLightBuffers{};
+    }
+    gRadianceDispatchCount = 0;
+    gRadianceSkips = 0;
+    gRadianceLoggedFirst = false;
 }
 
 }  // namespace dx12mc

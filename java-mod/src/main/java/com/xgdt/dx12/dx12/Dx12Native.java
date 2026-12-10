@@ -202,6 +202,38 @@ public final class Dx12Native {
     public static native String dx12RtMaskStats(long texHandle, String tag, String label);
 
     /**
+     * RTGI radiance pass (rt_lighting=1, docs/RTGI-RADIANCE-SPEC.md).
+     *
+     * <p>Dispatches the multi-light radiance ray-generation (sun cone + sky dome +
+     * Horizon-style grid block lights) into two caller-owned RGBA16F UAV textures:
+     * the shadowed radiance and its unshadowed reference. Their ratio is the
+     * scale-invariant light fraction the denoiser and linear composite consume.
+     *
+     * <p>Only called while {@code rt_lighting=1}; the legacy mask path never enters
+     * this method (the native side also latches the mode and refuses otherwise).
+     *
+     * @param ctx            command context
+     * @param depthView      depth texture view (t0)
+     * @param radianceTex    RGBA16F UAV, receives shadowed radiance (u0)
+     * @param referenceTex   RGBA16F UAV, receives the unshadowed reference (u1)
+     * @param uniformBuffer  the same 1024-byte ShaderPackUniforms slot the mask uses
+     * @param cameraX/Y/Z    camera world position; the light grid is centred here
+     */
+    public static native boolean dx12RtDispatchRadiance(long ctx, long depthView,
+        long radianceTex, long referenceTex, long uniformBuffer, int uniformOffset,
+        int width, int height, float cameraX, float cameraY, float cameraZ);
+
+    /**
+     * One-shot 5-band readback of an RGBA16F radiance target: five full rows at
+     * 10/30/50/70/90% of the frame, reporting per-band mean luminance/RGB and the
+     * lit fraction. Blocking (deviceWaitIdle): diagnostics cadence only.
+     */
+    public static native String dx12RtRadianceStats(long texHandle, String tag, String label);
+
+    /** Block lights currently stored (0 when rtx_lights is off). */
+    public static native int dx12RtxLightsCount();
+
+    /**
      * Direct-diffuse diagnostics: read back the current frame's radiance ring (the signal fed
      * to FSR Ray Regeneration and the radiance it returned) and report their means plus the
      * per-pixel transfer ratio.

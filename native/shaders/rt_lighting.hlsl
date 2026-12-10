@@ -1,25 +1,48 @@
 // ===========================================================================
-// rt_lighting.hlsl - RTGI direct-lighting RADIANCE pass (DRAFT, not wired yet)
+// rt_lighting.hlsl - RTGI direct-lighting RADIANCE pass (rt_lighting=1)
 //
-// Status: source only. Not compiled or bound by dx12_rt_scene.cpp yet; the
-// shipped path is still the sun-cone visibility mask (rt_lighting=0).
+// Goal (docs/RTGI-RADIANCE-SPEC.md): replace the single sun-visibility MASK
+// with a linear RADIANCE signal computed from ALL light sources.  The legacy
+// mask is a binary/switching visibility that the Java composite multiplies
+// into display-encoded colour; that is the substrate of the owner-reported
+// camera-locked light/streak artifact.  This pass produces the signal the
+// radiance denoiser (FSR Ray Regeneration DIRECT_DIFFUSE) and the linear
+// composite consume instead.
 //
-// Goal (docs/RTGI-RADIANCE-SPEC.md): replace the single sun-visibility mask
-// with a linear radiance signal computed from ALL light sources, so the
-// composite can add light in linear space instead of multiplying display-
-// encoded colour by a mask (that mask multiply is where the owner-reported
-// camera-locked streaks survive).
+// Outputs (both RGBA16F, UAVs u0/u1, render resolution):
+//   u0 OutRadiance  : shadowed linear radiance
+//                     sun cone * N.L * visibility + sky dome + local block lights
+//   u1 OutReference : the SAME model with visibility = 1 everywhere, i.e. the
+//                     unshadowed reference.  Radiance / reference is the
+//                     per-pixel "fraction of light that reaches the surface",
+//                     which is scale invariant: it does not depend on the
+//                     absolute sun radiance the caller chooses, and it needs no
+//                     albedo (albedo cancels in the ratio).  The denoiser
+//                     filters u0; the composite resolves the ratio.
 //
-// Reuses the exact reconstruction conventions of rt_sun_cone_shadow.hlsl:
-//   b0 = ShaderPackUniforms, t0 = depth, t1 = TLAS, u0 = output
-//   InvViewProj maps NDC -> CAMERA-RELATIVE world, CameraPosition added back.
-// Bindings added for the light grid (to be wired):
-//   t2 = StructuredBuffer<float4> LightData  (2 float4 per light: pos+range,
-//        colour+intensity), t3 = StructuredBuffer<uint> grid cell lists
-//        (packed light indices), with counts passed through cbuffer Misc.
+// Sky pixels (reversed-Z depth at/below the 26.4 far epsilon, and silhouette
+// bands) write 0 to BOTH targets.  The composite's sky guard then leaves the
+// sky untouched, exactly like the legacy mask's visibility=1 sky passthrough;
+// zeroing here also keeps bright sky out of the denoiser's filter kernel.
 //
-// Output: linear radiance (sun cone + sky dome + block lights), RGBA16F.
-// Alpha carries the coverage/mask term for debugging.
+// Reconstruction conventions are copied from rt_sun_cone_shadow.hlsl: b0 =
+// ShaderPackUniforms (the exact layout Dx12ShaderPackRenderer.UNIFORM_HEADER
+// documents), t0 = depth, t1 = TLAS, camera-relative world from InvViewProj.
+//
+// Light sources:
+//   t2 structured buffer, 2 float4 per light: (pos.xyz, range), (rgb, intensity)
+//      - the native side repacks gRtxLightData (native/src/rtx_lights.h).
+//   t3 structured buffer, uint grid: [0, 4096) per-cell light count,
+//      [4096, 4096 + 4096*24) per-cell candidate light indices (cap 24).
+//      The grid is the Horizon-style candidate grid built by
+//      rtxLightsBuildGrid() around the camera.  A pixel looks up its own cell
+//      and tests at most RT_LIGHT_MAX of the candidates, so the per-pixel ray
+//      budget stays bounded while every nearby source is still reachable.
+//
+// cbuffer fields owned by this pass: PassParams.w = total light count
+// (diagnostics/guard), Misc.y = sky dome strength (relative), Misc.z = sun
+// radiance strength (relative).  Misc.x stays the display gamma used by the
+// NRC/radiance composites, so the light count lives in the unused PassParams.w.
 // ===========================================================================
 
 #ifndef RT_SUN_CONE_SAMPLES
@@ -31,6 +54,17 @@
 #ifndef RT_LIGHT_MAX
 #define RT_LIGHT_MAX 8
 #endif
+// 26.4 reversed-Z: the far plane / no-material sky keeps a depth around
+// 1.44e-4 (see docs/RTGI-RADIANCE-SPEC.md and the NRC IsSkyDepth note), so a
+// test of `> 1e-6` is NOT a sky test.  3e-4 is the measured NRC value.
+#ifndef RT_SKY_DEPTH_EPS
+#define RT_SKY_DEPTH_EPS 3e-4
+#endif
+#define RT_GRID_CELLS 16
+#define RT_GRID_CELL_SIZE 8
+#define RT_GRID_SPAN (RT_GRID_CELLS * RT_GRID_CELL_SIZE)
+#define RT_GRID_CELL_CAP 24
+#define RT_GRID_INDEX_BASE 4096
 
 cbuffer ShaderPackUniforms : register(b0)
 {
@@ -42,15 +76,21 @@ cbuffer ShaderPackUniforms : register(b0)
     float4 Sky;
     float4 SkyColor;
     float4 SunsetColor;
-    float4 Misc;        // x = block-light count, y = sky dome strength, z,w spare
+    float4 Misc;        // x = light count, y = sky strength, z = sun strength
     float4x4 InvViewProj;
+    float4x4 ViewRotation;
+    float4 Options[6];
+    float4x4 ViewProj;
+    float4x4 PrevViewProj;
+    float4 PrevCameraPosition;
 };
 
 Texture2D<float> DepthTex : register(t0);
 RaytracingAccelerationStructure Scene : register(t1);
-StructuredBuffer<float4> LightData : register(t2);   // pos.xyz + range, colour.rgb + intensity
-StructuredBuffer<uint> LightGrid : register(t3);     // candidate light indices per cell
+StructuredBuffer<float4> LightData : register(t2);    // 2 float4 per light
+StructuredBuffer<uint> LightGrid : register(t3);      // counts + candidate indices
 RWTexture2D<float4> OutRadiance : register(u0);
+RWTexture2D<float4> OutReference : register(u1);
 
 struct ShadowPayload
 {
@@ -65,22 +105,17 @@ float3 WorldFromDepth(int2 px, float depth)
     return p.xyz / p.w + CameraPosition.xyz;
 }
 
-float3 SnapAxis(float3 v)
+// Sky dome ambient (no rays).  Uses the vanilla sky tint the caller wrote into
+// SkyColor so the dome inherits dusk warmth; Misc.y is the relative strength.
+float3 SkyDomeRadiance(float3 N)
 {
-    float3 a = abs(v);
-    float3 s = float3(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0, v.z >= 0.0 ? 1.0 : -1.0);
-    if (a.x >= a.y && a.x >= a.z) return float3(s.x, 0.0, 0.0);
-    if (a.y >= a.z) return float3(0.0, s.y, 0.0);
-    return float3(0.0, 0.0, s.z);
-}
-
-float3 SkyDomeRadiance(float3 d)
-{
-    const float up = saturate(d.y * 0.5 + 0.5);
-    // Vanilla-ish gradient; a physical atmosphere belongs to the sky phase.
+    const float up = saturate(N.y * 0.5 + 0.5);
     return SkyColor.rgb * (0.30 + 0.70 * up * up) * max(Misc.y, 0.0);
 }
 
+// Soft sun cone: RT_SUN_CONE_SAMPLES rays inside the sun's angular radius.
+// The same dither the legacy mask uses, so the radiance signal carries the same
+// stochastic penumbra noise the denoiser is designed to resolve.
 float SunConeVisibility(float3 P, float3 N, float3 S, float tmax)
 {
     const float theta = radians((float)RT_SUN_ANGLE_DEG);
@@ -109,15 +144,29 @@ float SunConeVisibility(float3 P, float3 N, float3 S, float tmax)
     return visibleSum / (float)max(samples, 1u);
 }
 
-// Direct radiance from the candidate block lights for this cell (one shadow ray each).
-float3 BlockLightRadiance(float3 P, float3 N, float tmax)
+// Gather the block lights that reach this pixel's grid cell and integrate them
+// analytically (inverse-square + range falloff), with one TLAS shadow ray each.
+// ref receives the same integral WITHOUT the visibility term.
+void BlockLightRadiance(float3 P, float3 N, float tmax, out float3 rad, out float3 ref)
 {
-    const uint count = (uint)max(Misc.x, 0.0);
-    float3 sum = 0.0;
-    [loop] for (uint i = 0; i < count && i < (uint)RT_LIGHT_MAX; ++i)
+    rad = 0.0;
+    ref = 0.0;
+    const int3 c = (int3)floor((P - CameraPosition.xyz + 0.5 * RT_GRID_SPAN)
+                               / (float)RT_GRID_CELL_SIZE);
+    if (any(c < 0) || any(c >= RT_GRID_CELLS))
     {
-        const float4 posRange = LightData[i * 2u + 0u];
-        const float4 colInt = LightData[i * 2u + 1u];
+        return;   // outside the camera-centred 128-block grid
+    }
+    const uint cell = (uint)((c.y * RT_GRID_CELLS + c.z) * RT_GRID_CELLS + c.x);
+    const uint total = (uint)max(PassParams.w, 0.0);
+    const uint count = min(min(LightGrid[cell], (uint)RT_LIGHT_MAX), total);
+    const float3 origin = P + N * max(PassParams.z, 0.0);
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        const uint li = LightGrid[RT_GRID_INDEX_BASE + cell * RT_GRID_CELL_CAP + i];
+        if (li >= total) continue;
+        const float4 posRange = LightData[li * 2u + 0u];
+        const float4 colInt = LightData[li * 2u + 1u];
         const float3 toL = posRange.xyz - P;
         const float d2 = dot(toL, toL);
         if (d2 <= 1e-8) continue;
@@ -127,16 +176,16 @@ float3 BlockLightRadiance(float3 P, float3 N, float tmax)
         const float range = max(posRange.w, 0.5);
         const float w = saturate(1.0 - d2 / (range * range));
         const float att = (w * w) / (1.0 + d2);
-        const float3 origin = P + N * max(PassParams.z, 0.0);
+        const float3 e = colInt.rgb * colInt.w * att * ndl;
+        ref += e;
+        const float t = min(sqrt(d2) - 1e-3, tmax);
+        if (t <= 0.0) continue;
         ShadowPayload p; p.visible = 0.0;
-        RayDesc ray; ray.Origin = origin; ray.Direction = L; ray.TMin = 0.0;
-        ray.TMax = min(sqrt(d2) - 1e-3, tmax);
-        if (ray.TMax <= 0.0) continue;
+        RayDesc ray; ray.Origin = origin; ray.Direction = L; ray.TMin = 0.0; ray.TMax = t;
         TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER
                  | RAY_FLAG_FORCE_OPAQUE, 0xFF, 0, 0, 0, ray, p);
-        sum += colInt.rgb * colInt.w * att * ndl * p.visible;
+        rad += e * p.visible;
     }
-    return sum;
 }
 
 [shader("raygeneration")]
@@ -146,44 +195,72 @@ void RadianceRayGen()
     const uint2 dims = DispatchRaysDimensions().xy;
     if (pix.x >= dims.x || pix.y >= dims.y) return;
     const int2 px = (int2)pix;
-    const float depth = DepthTex.Load(int3(px, 0)).r;
-    // Reversed-Z sky: emit the sky radiance instead of a light mask.
-    if (!(depth > 1e-6))
-    {
-        const float2 ndc = float2((px.x + 0.5) * Viewport.z * 2.0 - 1.0,
-                                  1.0 - (px.y + 0.5) * Viewport.w * 2.0);
-        const float4 p = mul(float4(ndc, 1.0, 1.0), InvViewProj);
-        const float3 dir = normalize(p.xyz / p.w);
-        OutRadiance[pix] = float4(SkyDomeRadiance(dir), 1.0);
-        return;
-    }
     const int2 maxPx = (int2)(dims - 1u);
+
+    const float depth = DepthTex.Load(int3(px, 0)).r;
     const float depthR = DepthTex.Load(int3(clamp(px + int2(1, 0), int2(0, 0), maxPx), 0)).r;
     const float depthL = DepthTex.Load(int3(clamp(px - int2(1, 0), int2(0, 0), maxPx), 0)).r;
     const float depthU = DepthTex.Load(int3(clamp(px + int2(0, 1), int2(0, 0), maxPx), 0)).r;
     const float depthD = DepthTex.Load(int3(clamp(px - int2(0, 1), int2(0, 0), maxPx), 0)).r;
-    if (!(depthR > 1e-6 && depthL > 1e-6 && depthU > 1e-6 && depthD > 1e-6))
+
+    // Sky / silhouette: no surface to shade.  Zero both targets; the resolve
+    // leaves these pixels untouched (visibility = 1).
+    if (!(depth > RT_SKY_DEPTH_EPS) || !(depthR > RT_SKY_DEPTH_EPS)
+        || !(depthL > RT_SKY_DEPTH_EPS) || !(depthU > RT_SKY_DEPTH_EPS)
+        || !(depthD > RT_SKY_DEPTH_EPS))
     {
-        OutRadiance[pix] = float4(0.0, 0.0, 0.0, 0.0);   // silhouette band: no unreconstructed normal
+        OutRadiance[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        OutReference[pix] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
+
     const float3 P = WorldFromDepth(px, depth);
     float3 N = cross(WorldFromDepth(int2(px.x, px.y + 1), depthU) - WorldFromDepth(int2(px.x, px.y - 1), depthD),
                      WorldFromDepth(int2(px.x + 1, px.y), depthR) - WorldFromDepth(int2(px.x - 1, px.y), depthL));
     const float nLen = length(N);
-    if (nLen < 1e-12) { OutRadiance[pix] = float4(0.0, 0.0, 0.0, 0.0); return; }
+    if (nLen < 1e-12)
+    {
+        OutRadiance[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        OutReference[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
     N /= nLen;
     if (dot(N, CameraPosition.xyz - P) < 0.0) N = -N;
+
     float3 S = SunDirection.xyz;
     const float sLen = length(S);
     S = sLen > 1e-6 ? S / sLen : float3(0.0, 1.0, 0.0);
     const float tmax = max(PassParams.y, 1.0);
     const float ndl = saturate(dot(N, S));
-    const float sunVis = ndl > 0.0 ? SunConeVisibility(P + N * max(PassParams.z, 0.0), N, S, tmax) : 0.0;
-    float3 radiance = SkyColor.rgb * ndl * sunVis;      // sun: colour set by caller (irradiance/pi)
-    radiance += SkyDomeRadiance(N);                     // ambient dome
-    radiance += BlockLightRadiance(P, N, tmax);         // shadowed block lights
-    OutRadiance[pix] = float4(radiance, 1.0);
+
+    float3 radiance = 0.0;
+    float3 reference = 0.0;
+
+    // Sun: colour (SunsetColor, warm) * relative strength Misc.z.  The absolute
+    // scale cancels in radiance/reference; it only changes the diagnostic units.
+    const float3 sunColor = SunsetColor.rgb * max(Misc.z, 0.0);
+    const float3 biasP = P + N * max(PassParams.z, 0.0);
+    if (ndl > 0.0)
+    {
+        const float vis = SunConeVisibility(biasP, N, S, tmax);
+        radiance += sunColor * ndl * vis;
+        reference += sunColor * ndl;
+    }
+
+    // Sky dome ambient: unoccluded by construction (a sun shadow does not
+    // remove the sky), so it appears in both terms and lifts the shadow ratio.
+    const float3 dome = SkyDomeRadiance(N);
+    radiance += dome;
+    reference += dome;
+
+    // Local block lights (the Horizon-style candidate grid).
+    float3 blRad, blRef;
+    BlockLightRadiance(P, N, tmax, blRad, blRef);
+    radiance += blRad;
+    reference += blRef;
+
+    OutRadiance[pix] = float4(max(radiance, 0.0), 1.0);
+    OutReference[pix] = float4(max(reference, 0.0), 1.0);
 }
 
 [shader("closesthit")]

@@ -51,6 +51,8 @@ public final class RtxLightCollector {
 
     private static int frames;
     private static int lastLoggedCount = -1;
+    /** Last native enable latch pushed (-1 = never); keeps bench toggles live. */
+    private static int lastNativeEnabled = -1;
 
     private RtxLightCollector() {
     }
@@ -62,7 +64,18 @@ public final class RtxLightCollector {
 
     /** Called once per rendered frame from {@link Dx12RtShadowDriver#renderFrame()}. */
     public static void tick() {
-        if (!enabled()) {
+        final boolean on = enabled();
+        if (on != (lastNativeEnabled == 1)) {
+            lastNativeEnabled = on ? 1 : 0;
+            try {
+                // The backend pushes this at init; re-pushing here makes a live
+                // rtx_lights toggle (bench A/B) take effect without a relaunch.
+                Dx12Native.dx12RtxLightsConfigure(on, MAX_LIGHTS);
+            } catch (Throwable ignored) {
+                // Older DLL without the symbol: leaves the feature off.
+            }
+        }
+        if (!on) {
             return;
         }
         if ((++frames % SCAN_INTERVAL_FRAMES) != 0) {

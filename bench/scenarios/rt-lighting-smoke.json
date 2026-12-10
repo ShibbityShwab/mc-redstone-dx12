@@ -1,0 +1,8 @@
+{
+  "_comment": "Minimal rt_lighting=1 launch probe: one scenario at the committed pose/time with the shipped profile plus the radiance pass. Used to verify the pass initialises and dispatches (dll-diag [rt-lighting] lines) without spending a full matrix. capture=false.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "rad-only", "time": 9000, "profile": { "rt_lighting": 1, "rtx_lights": 1 }, "samples": 3, "warmup": 120, "capture": false }
+  ]
+}

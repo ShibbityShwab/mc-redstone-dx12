@@ -146,4 +146,39 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaskStats(
     return env->NewStringUTF(summary.c_str());
 }
 
+// RTGI radiance pass (rt_lighting=1).  Writes the shadowed radiance and the
+// unshadowed reference into two caller-owned RGBA16F UAV textures; the camera
+// position is the origin of the light grid the shader looks up per pixel.
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance(
+    JNIEnv* env, jclass, jlong ctx, jlong depthView, jlong radianceTex, jlong referenceTex,
+    jlong uniformBuffer, jint uniformOffset, jint width, jint height,
+    jfloat camX, jfloat camY, jfloat camZ) {
+    auto* context = reinterpret_cast<dx12mc::CommandContext*>(ctx);
+    std::string err;
+    if (!dx12mc::rtDispatchRadiance(context, fromHandle(depthView), fromHandle(radianceTex),
+            fromHandle(referenceTex), fromHandle(uniformBuffer), uniformOffset, width, height,
+            (float)camX, (float)camY, (float)camZ, err)) {
+        return failQuiet(env, "dx12RtDispatchRadiance", err);
+    }
+    return JNI_TRUE;
+}
+
+// One-shot 5-band radiance readback (deviceWaitIdle; diagnostics cadence only).
+JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats(
+    JNIEnv* env, jclass, jlong texHandle, jstring tag, jstring label) {
+    const char* ctag = tag ? env->GetStringUTFChars(tag, nullptr) : nullptr;
+    const char* clabel = label ? env->GetStringUTFChars(label, nullptr) : nullptr;
+    std::string summary;
+    const bool ok = dx12mc::rtRadianceStats(fromHandle(texHandle),
+        ctag ? ctag : "rt-lighting", clabel ? clabel : "", summary);
+    if (ctag) env->ReleaseStringUTFChars(tag, ctag);
+    if (clabel) env->ReleaseStringUTFChars(label, clabel);
+    if (!ok) {
+        dx12mc::diagLogLine("[rt-lighting] radiance band stats: FAILED (%s)", summary.c_str());
+        return nullptr;
+    }
+    dx12mc::diagLogLine("[rt-lighting] radiance band stats: %s", summary.c_str());
+    return env->NewStringUTF(summary.c_str());
+}
+
 }  // extern "C"

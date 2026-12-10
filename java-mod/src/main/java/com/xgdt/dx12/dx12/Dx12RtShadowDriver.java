@@ -272,6 +272,10 @@ public final class Dx12RtShadowDriver {
     private Dx12GpuBuffer uniformBuffer;
     private GpuBufferSlice.MappedView uniformView;
     private ByteBuffer uniformMapped;
+    /** Camera position written into the current uniform slot (radiance grid origin). */
+    private float uniformCameraX;
+    private float uniformCameraY;
+    private float uniformCameraZ;
 
     private long frameIndex;
     private long lastNanos;
@@ -353,6 +357,27 @@ public final class Dx12RtShadowDriver {
     private long sunConeLivePollNanos;
     private float sunConeLiveAngle = -1.0f;
     private int sunConeLiveSamples = -1;
+
+    // ---- RTGI radiance pass (rt_lighting=1) ---------------------------------
+    /**
+     * Shadowed linear radiance (u0) and its unshadowed reference (u1), both
+     * RGBA16_FLOAT + UAV at render resolution. Allocated only while rt_lighting=1;
+     * the shaded mask path never allocates them. Their ratio is what the FSR Ray
+     * Regeneration radiance mode denoises and the linear composite applies.
+     */
+    private Dx12GpuTexture radiance;
+    private Dx12GpuTextureView radianceView;
+    private Dx12GpuTexture radianceRef;
+    private Dx12GpuTextureView radianceRefView;
+    private long radianceOk;
+    private long radianceFail;
+    private boolean radianceFirstOkLogged;
+    private boolean radianceFailLogged;
+    /** Last rt_lighting value pushed to the native latch (-1 = never). */
+    private int pushedLightingMode = -1;
+    /** One-shot 5-band radiance readback (diagnostics; blocking). */
+    private int radianceStatsFrames = -1;
+    private boolean radianceStatsCompleted;
 
     // ---- 手写降噪器（rt_hand_denoise=1）--------------------------------------
     /**
@@ -501,6 +526,8 @@ public final class Dx12RtShadowDriver {
             + " size=" + colorWidth + "x" + colorHeight
             + " guides=" + this.gbufferOk + "/" + (this.gbufferOk + this.gbufferFail)            + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
             + " hand=" + this.handOk + "/" + (this.handOk + this.handFail)
+            + " radiance=" + this.radianceOk + "/" + (this.radianceOk + this.radianceFail)
+            + " lighting=" + this.pushedLightingMode
             + " stats=" + Dx12Native.dx12RtStats()
             + " | " + Dx12RtScene.debugSummary());
         System.err.flush();
@@ -508,6 +535,9 @@ public final class Dx12RtShadowDriver {
 
     private void execute(long ctx, Minecraft minecraft, Dx12GpuTexture color,
                          Dx12GpuTexture depth, int colorWidth, int colorHeight) {
+        // rt_lighting is live-tunable (bench A/B rows and the properties poller);
+        // push it before any dispatch so the native latch matches this frame.
+        pushLightingMode();
         // 1) 本帧的 BLAS/TLAS（BuildRaytracingAccelerationStructure 不能录在 render pass 内）。
         if (!Dx12Native.dx12RtBuildScene(ctx)) {
             this.dispatchFail++;
@@ -559,6 +589,16 @@ public final class Dx12RtShadowDriver {
             } catch (Throwable t) {
                 noteFailure("shared G-buffer disable failed: " + t);
             }
+        }
+
+        // 4a2) RTGI radiance pass (rt_lighting=1). Independent of the denoisers:
+        //      it writes this frame's shadowed radiance and its unshadowed
+        //      reference, which the radiance-mode denoise/composite consumes.
+        //      A failure only disables radiance mode for the frame; the legacy
+        //      mask dispatch above already produced the composite input.
+        boolean radianceRan = false;
+        if (this.pushedLightingMode == 1) {
+            radianceRan = tryRadiancePass(ctx, colorWidth, colorHeight);
         }
 
         // 4b) 可选：先跑手写降噪器（rt_hand_denoise=1），再跑 AMD FSR Ray
@@ -652,6 +692,9 @@ public final class Dx12RtShadowDriver {
         }
         this.compositeOk++;
         maybeDumpMaskStats();
+        if (radianceRan) {
+            maybeDumpRadianceStats();
+        }
         maybeDumpGbufferStats();
         benchTick(minecraft);
         long now = System.nanoTime();
@@ -661,6 +704,8 @@ public final class Dx12RtShadowDriver {
                 + " composites=" + this.compositeOk + " size=" + colorWidth + "x" + colorHeight
                 + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%"
                 + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
+                + " radiance=" + this.radianceOk + "/" + (this.radianceOk + this.radianceFail)
+                + " lighting=" + this.pushedLightingMode
                 + " stats="
                 + Dx12Native.dx12RtStats() + " | " + Dx12RtScene.debugSummary());
             System.err.flush();
@@ -1144,6 +1189,12 @@ public final class Dx12RtShadowDriver {
             cameraY = (float) camera.pos.y;
             cameraZ = (float) camera.pos.z;
         }
+        // The radiance pass builds its light grid around this position; keep the
+        // exact values of the slot that was just written so the dispatch uses the
+        // SAME origin the shader looks up cells from.
+        this.uniformCameraX = cameraX;
+        this.uniformCameraY = cameraY;
+        this.uniformCameraZ = cameraZ;
 
         // Viewport / Time（raygen 不读，但保持与光影包槽位一致，便于对比排查）
         buffer.putFloat(base, width);
@@ -1193,6 +1244,33 @@ public final class Dx12RtShadowDriver {
         if (nrcActive()) {
             buffer.putFloat(base + 128,
                 Dx12Config.getInstance().nrcDisplayGamma());
+        }
+
+        // ---- RTGI radiance pass uniforms (rt_lighting=1) --------------------
+        // PassParams.w = block-light count (the shader's stale-index guard),
+        // Misc.y/z = relative sky/sun strengths, SkyColor/SunsetColor = dome/sun
+        // tints. The ABSOLUTE scale cancels in radiance/reference, so these are
+        // relative constants, not photometry: the ratio is what the composite
+        // consumes. Written only in radiance mode so the mask path's uniform
+        // bytes stay exactly what they were.
+        if (Dx12Config.getInstance().getRtLighting() == 1) {
+            int lightCount = 0;
+            try {
+                lightCount = Dx12Native.dx12RtxLightsCount();
+            } catch (Throwable ignored) {
+                // Older DLL without the symbol: no block lights in the pass.
+            }
+            buffer.putFloat(base + 76, lightCount);   // PassParams.w
+            buffer.putFloat(base + 96, 0.35f);        // SkyColor.r
+            buffer.putFloat(base + 100, 0.45f);       // SkyColor.g
+            buffer.putFloat(base + 104, 0.60f);       // SkyColor.b
+            buffer.putFloat(base + 108, 0.0f);        // SkyColor.a
+            buffer.putFloat(base + 112, 1.00f);       // SunsetColor.r (sun tint)
+            buffer.putFloat(base + 116, 0.95f);       // SunsetColor.g
+            buffer.putFloat(base + 120, 0.88f);       // SunsetColor.b
+            buffer.putFloat(base + 124, 1.0f);        // SunsetColor.a
+            buffer.putFloat(base + 132, 0.35f);       // Misc.y sky strength
+            buffer.putFloat(base + 136, 3.0f);        // Misc.z sun strength
         }
 
         // InvViewProj（深度 → 世界）
@@ -1251,6 +1329,154 @@ public final class Dx12RtShadowDriver {
             + " colorFmt=" + format + " visibility=RGBA16_FLOAT(uav)"
             + " depth=0x" + Long.toHexString(depth.handle()));
         System.err.flush();
+    }
+
+    // ------------------------------------------------------------------
+    // RTGI radiance pass (rt_lighting=1, docs/RTGI-RADIANCE-SPEC.md)
+    //
+    // Native writes two RGBA16F targets at render resolution:
+    //   radiance  = sun cone * N.L * visibility + sky dome + grid block lights
+    //   reference = the same model with visibility 1 (unshadowed)
+    // The ratio is the scale-invariant light fraction the FSR Ray Regeneration
+    // radiance mode denoises and the linear composite applies. Nothing here runs
+    // while rt_lighting=0: that path keeps the exact legacy mask command stream.
+    // ------------------------------------------------------------------
+
+    /** Push the effective rt_lighting mode to the native latch when it changes. */
+    private void pushLightingMode() {
+        int mode = Dx12Config.getInstance().getRtLighting() == 1 ? 1 : 0;
+        if (mode == this.pushedLightingMode) {
+            return;
+        }
+        this.pushedLightingMode = mode;
+        try {
+            Dx12Native.dx12RtxLightingConfigure(mode);
+            System.err.println(TAG + " rt_lighting=" + mode + (mode == 1
+                ? " radiance mode requested (multi-light radiance pass + RGBA16F targets)"
+                : " legacy sun-cone visibility mask"));
+            System.err.flush();
+        } catch (Throwable t) {
+            noteFailure("rt_lighting push failed: " + t);
+        }
+        if (mode == 0) {
+            closeRadianceTargets();
+        }
+    }
+
+    /** Allocate the two RGBA16F radiance targets (lazy, radiance mode only). */
+    private void ensureRadianceTargets(int width, int height) {
+        if (this.radiance != null && this.radianceRef != null
+            && this.radiance.getWidth(0) == width && this.radiance.getHeight(0) == height) {
+            return;
+        }
+        closeRadianceTargets();
+        this.radiance = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-lighting radiance",
+            GpuFormat.RGBA16_FLOAT, width, height, 1, 1);
+        this.radianceView = new Dx12GpuTextureView(this.radiance, 0, 1);
+        this.radianceRef = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-lighting reference",
+            GpuFormat.RGBA16_FLOAT, width, height, 1, 1);
+        this.radianceRefView = new Dx12GpuTextureView(this.radianceRef, 0, 1);
+        System.err.println(TAG + " radiance targets created " + width + "x" + height
+            + " (radiance+reference RGBA16_FLOAT uav, rt_lighting=1)");
+        System.err.flush();
+    }
+
+    private void closeRadianceTargets() {
+        if (this.radianceView != null) {
+            this.radianceView.close();
+            this.radianceView = null;
+        }
+        if (this.radianceRefView != null) {
+            this.radianceRefView.close();
+            this.radianceRefView = null;
+        }
+        if (this.radiance != null) {
+            this.radiance.close();
+            this.radiance = null;
+        }
+        if (this.radianceRef != null) {
+            this.radianceRef.close();
+            this.radianceRef = null;
+        }
+    }
+
+    /** Record one DispatchRays for the radiance pass. False = caller keeps the mask. */
+    private boolean tryRadiancePass(long ctx, int width, int height) {
+        ensureRadianceTargets(width, height);
+        if (this.radiance == null || this.radianceRef == null || this.depthView == null) {
+            return false;
+        }
+        int slot = uniformSlot();
+        boolean ok;
+        try {
+            ok = Dx12Native.dx12RtDispatchRadiance(ctx, this.depthView.handle(),
+                this.radiance.handle(), this.radianceRef.handle(),
+                this.uniformBuffer.handle(), slot, width, height,
+                this.uniformCameraX, this.uniformCameraY, this.uniformCameraZ);
+        } catch (Throwable t) {
+            ok = false;
+            if (!this.radianceFailLogged) {
+                this.radianceFailLogged = true;
+                System.err.println(TAG + " radiance dispatch failed (using the mask composite): "
+                    + t);
+                System.err.flush();
+            }
+        }
+        if (!ok) {
+            this.radianceFail++;
+            return false;
+        }
+        this.radianceOk++;
+        if (!this.radianceFirstOkLogged) {
+            this.radianceFirstOkLogged = true;
+            System.err.println(TAG + " radiance first dispatch ok: " + width + "x" + height
+                + " radiance=0x" + Long.toHexString(this.radiance.handle())
+                + " reference=0x" + Long.toHexString(this.radianceRef.handle())
+                + " lights=" + Dx12Native.dx12RtxLightsCount());
+            System.err.flush();
+        }
+        return true;
+    }
+
+    /**
+     * One-shot 5-band readback of the radiance target. Blocking, diagnostics
+     * cadence only. It fires {@value #RADIANCE_STATS_FIRST} composites after the
+     * first radiance dispatch - inside the harness's 120-frame warm-up window, so
+     * the deviceWaitIdle cannot land in a measured fps series. (The radiance
+     * signal itself is not temporally accumulated, so there is no warm-up ramp to
+     * wait for either.)
+     */
+    private static final int RADIANCE_STATS_FIRST = 30;
+
+    private void maybeDumpRadianceStats() {
+        if (this.radianceStatsCompleted) {
+            return;   // one-shot: the point is a single steady-state sample
+        }
+        if (this.radianceStatsFrames < 0) {
+            if (this.radianceOk <= 0) {
+                return;
+            }
+            this.radianceStatsFrames = 0;
+        }
+        if (++this.radianceStatsFrames < RADIANCE_STATS_FIRST) {
+            return;
+        }
+        this.radianceStatsCompleted = true;
+        try {
+            String summary = Dx12Native.dx12RtRadianceStats(this.radiance.handle(),
+                "rt-lighting", "live-f" + this.radianceStatsFrames);
+            if (summary != null) {
+                System.err.println(TAG + " radiance band stats: " + summary);
+            } else {
+                System.err.println(TAG + " radiance band stats FAILED (see dll-diag.log)");
+            }
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println(TAG + " radiance band stats failed (ignored): " + t);
+            System.err.flush();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2305,6 +2531,10 @@ public final class Dx12RtShadowDriver {
     }
 
     private void closeTargets() {
+        closeRadianceTargets();
+        this.radianceStatsCompleted = false;
+        this.radianceStatsFrames = -1;
+        this.radianceFailLogged = false;
         if (this.denoisedView != null) {
             this.denoisedView.close();
             this.denoisedView = null;
@@ -2361,6 +2591,9 @@ public final class Dx12RtShadowDriver {
         this.denoiseFirstOkLogged = false;
         this.havePrevViewProj = false;
         this.sunConeSent = false;
+        // Re-push rt_lighting after an invalidate so a re-enabled scene and the
+        // native latch agree again (the latch itself survives until changed).
+        this.pushedLightingMode = -1;
         if (this.uniformView != null) {
             try {
                 this.uniformView.close();

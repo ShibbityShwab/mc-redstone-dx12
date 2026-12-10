@@ -1,0 +1,12 @@
+{
+  "_comment": "RTGI radiance-pass probe (2026-12-10). A/B/A of rt_lighting (0 = legacy sun-cone mask, 1 = multi-light radiance pass) at the committed pose, noon (time 6000) and dusk (time 13000, rtx_lights=1 so the grid block lights are exercised). In this step the composite is still the mask path, so the two captures must be visually identical (the pass is diagnostics-only); the dll-diag 5-band radiance line is the mechanism evidence. The repeated dusk-rad-b row is the same-session noise floor for the later composite A/B. Shipped profile inherited (rt_denoise=1 amd_fg=1 rt_nrc=1 render_scale per harness).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "noon-mask", "time": 6000, "profile": { "rt_lighting": 0 } },
+    { "id": "noon-rad", "time": 6000, "profile": { "rt_lighting": 1 } },
+    { "id": "dusk-mask", "time": 13000, "profile": { "rt_lighting": 0, "rtx_lights": 1 } },
+    { "id": "dusk-rad", "time": 13000, "profile": { "rt_lighting": 1, "rtx_lights": 1 } },
+    { "id": "dusk-rad-b", "time": 13000, "profile": { "rt_lighting": 1, "rtx_lights": 1 } }
+  ]
+}

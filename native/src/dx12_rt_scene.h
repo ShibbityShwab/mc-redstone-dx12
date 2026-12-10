@@ -68,6 +68,41 @@ bool rtDispatch(CommandContext* ctx, Dx12Object* depthView,
     Dx12Object* outTex, Dx12Object* uniformBuffer, long long uniformOffset,
     int width, int height, std::string& err);
 
+// ---------------------------------------------------------------------------
+// RTGI radiance pass (rt_lighting=1; docs/RTGI-RADIANCE-SPEC.md).
+//
+// The legacy path (rt_lighting=0, shipped default) traces the sun-only cone and
+// writes a visibility mask.  The radiance pass writes a LINEAR radiance signal
+// instead - sun cone * N.L * visibility + sky dome + the Horizon-style light
+// grid's block lights - plus a second "unshadowed reference" texture with the
+// same model minus visibility.  Radiance / reference is the scale-invariant
+// fraction of light that reaches the pixel; the FSR Ray Regeneration
+// DIRECT_DIFFUSE denoiser filters the radiance and the composite uses the ratio.
+//
+// Both targets are RGBA16F with UAV usage at render resolution.  The pass is
+// lazy: nothing is compiled or allocated until rt_lighting=1 actually dispatches
+// it, so the shipped mask path is untouched.
+// ---------------------------------------------------------------------------
+
+// Latch the requested lighting mode (0 = legacy mask, 1 = radiance pass).
+// Logs `[dx12-lighting] mode=N ...` on change; no GPU resources are touched.
+void rtSetLightingMode(int mode);
+int rtGetLightingMode();
+
+// Dispatch the radiance pass.  cameraPos is the SAME origin the light grid is
+// built around (the Java driver passes the live camera position), so a pixel
+// can find its own grid cell in the shader.
+bool rtDispatchRadiance(CommandContext* ctx, Dx12Object* depthView, Dx12Object* radianceTex,
+    Dx12Object* referenceTex, Dx12Object* uniformBuffer, long long uniformOffset,
+    int width, int height, float cameraX, float cameraY, float cameraZ, std::string& err);
+
+// One-shot diagnostic: read back 5 full rows (10/30/50/70/90% down the frame)
+// from an RGBA16F radiance target and report per-band mean luminance/RGB.  It
+// answers "is the radiance nonzero, spatially varying, and in a sane range"
+// without a full-frame readback.  Blocking (deviceWaitIdle) - call once.
+bool rtRadianceStats(Dx12Object* tex, const char* tag, const char* label,
+    std::string& summary);
+
 // One-shot diagnosis of the RT sun-visibility mask (diagnostics only).
 //
 //   tex      RGBA16_FLOAT or R16_FLOAT visibility texture

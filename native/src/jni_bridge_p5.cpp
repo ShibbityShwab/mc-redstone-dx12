@@ -11,6 +11,7 @@
 
 #include "dx12_device.h"
 #include "dx12_diag_log.h"
+#include "dx12_rt_scene.h"
 #include "rtx_lights.h"
 #include "amd_fg.h"
 #include "fsr4_upscale.h"
@@ -835,18 +836,21 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet(
     }
 }
 
-// RTGI radiance-pipeline selector (Remix/RTGI rewrite scaffold).
+// RTGI radiance-pipeline selector (Remix/RTGI rewrite).
 // mode 0 = legacy sun-cone visibility mask (shipped), 1 = RTGI radiance mode.
-// The direct-lighting pass itself lands in the next step; this entry point only
-// latches the mode and logs it so the config path is provable end-to-end.
+// The latch lives in dx12_rt_scene.cpp so the RT dispatch can read it without a
+// second global; it logs the mode change (including the radiance pass state).
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigure(
     JNIEnv*, jclass, jint mode) {
-    static int sMode = -1;
-    const int m = (mode == 1) ? 1 : 0;
-    if (m == sMode) return;
-    sMode = m;
-    diagLogLine("[dx12-lighting] mode=%d (%s) - RTGI radiance pipeline scaffold",
-        m, m == 0 ? "legacy sun-cone mask" : "radiance mode requested; pass not implemented yet");
+    rtSetLightingMode((mode == 1) ? 1 : 0);
+}
+
+// Number of block lights currently stored (0 when rtx_lights is off). The Java
+// driver writes it into the radiance pass's uniform (Misc.x) so a pixel's light
+// loop can reject stale grid indices after a light disappears.
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount(
+    JNIEnv*, jclass) {
+    return gRtxLightsNativeEnabled ? (jint)gRtxLightCount : 0;
 }
 
 }  // extern "C"

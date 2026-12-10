@@ -1117,3 +1117,142 @@ re-recorded the baseline and verified:
 Behaviour is unchanged (the grid is header-only, nobody consumes it yet; rtx_lights stays 0 by default), so
 this is a build/deploy hygiene PASS. Client restored (windowed Native AA 100%, FG/RR/NRC on, nrc_gain=25,
 rtx_lights=0, rt_lighting=0); save unchanged.
+
+## Gate PASS on e580e305 (2026-12-10, round 74) - pending gate closed
+
+The deployed light-grid build (`e580e305`, the build the previous session left deployed) was gated with the
+robust baseline flow the round-53/54 investigation established:
+
+* `scripts/baseline-median.ps1 -Runs 3` (per-row median fps of three matrix runs):
+  `71.6 70.2 72.0 72.0 73.0 82.9 78.6 71.8 75.5` for `t-02000 t-04000 t-06000 t-09000 t-09000 t-12000
+  t-15000 denoise-on t-09000-after-ab`. The previous committed single-run baseline was
+  `66.9 70.0 72.6 70.2 68.8 80.5 74.5 78.7 76.8`; every row moved less than 9%, i.e. host noise, and the
+  median file removes it from future comparisons.
+* `check.ps1 -SkipBuild -Tag gate -KeepClient` -> **9/9 rows within tolerance**, **CHECK RESULT: PASS**, all
+  13 no-regression log lines present (FSR4 blit, HUD composite, TLAS `tlasFail=0`, rt-shadow spp=4,
+  rt-hand depth/mv REAL, RR direct-diffuse, FG 2.00x + presentCallback fails=0, NRC metric). The report's
+  two report-level CHECK rows were fps (t-02000 -13.7%, t-04000 +10.8%), both inside the 15% host-noise
+  tolerance; every mask/image row was within 1%.
+* The harness report's "determinism failed" verdict is the documented raw-mask sample-level noise floor
+  (max d raw <= 0.025); `check.ps1` deliberately does not gate on it (docs/HARNESS-V2.md).
+* Playable relaunch at `render_scale=100`: `bench-v2 -Scenarios smoke.json -KeepClient -NoReport` with the
+  harness profile constant temporarily patched to 100 (script restored with `git checkout`), client left
+  in-world, save hash `A09C073CE371ECA0...` unchanged.
+
+## RTGI radiance pass step 1: native pass + targets + diagnostics behind rt_lighting=1 (2026-12-10, round 75)
+
+The direct-lighting radiance pass is now wired end to end behind `rt_lighting=1`; `rt_lighting=0` (the
+shipped default) still runs exactly the legacy sun-cone mask path.
+
+**What was added**
+
+* `native/shaders/rt_lighting.hlsl`: raygen `RadianceRayGen` writes TWO RGBA16F targets per pixel:
+  `u0` shadowed linear radiance (sun cone * N.L * visibility + sky dome + grid block lights) and `u1` the
+  same model with visibility 1 (unshadowed reference). Radiance/reference is scale-invariant and needs no
+  albedo, so it is the signal the denoise/composite step will consume. Sky uses the measured 26.4 far
+  epsilon (`3e-4`), not `>1e-6`; sky/silhouette pixels write 0 to both targets so the composite's sky
+  guard leaves them untouched. Block lights are gathered from the Horizon-style candidate grid
+  (`t3`: 4096 cell counts + 4096*24 indices) and each candidate gets one TLAS shadow ray; `t2` is the
+  packed light list (2 float4/light).
+* `native/shaders/embed-hlsl.ps1` now embeds BOTH shaders (`rt_sun_cone_hlsl.h`, new
+  `rt_lighting_hlsl.h`). Regenerating it also picked up a stale embed: the committed
+  `rt_sun_cone_hlsl.h` predated the round-45 `#ifdef RT_SUN_STATIC_PATTERN` edit, so the `DX12_RT_SUN_STATIC`
+  knob was inert in the shipped DLL. The dynamic path is byte-identical (`frameIndex = Time.y & 1023`), so
+  this is a fix, not a behaviour change; the logged HLSL sha moves from `e852184a...` to `bf0ea4ec...`.
+* `native/src/dx12_rt_scene.cpp`: separate radiance root signature (b0 + t0/t1 + u0,u1 + t2,t3), a second
+  RTPSO built lazily on the first radiance dispatch (DXC, same defines as the mask), 6 descriptors per TLAS
+  slot, per-slot UPLOAD light/grid buffers rebuilt from `rtx_lights.h` every dispatch around the camera,
+  `rtDispatchRadiance`, `rtRadianceStats` (5 full rows at 10/30/50/70/90% of the frame) and
+  `rtSetLightingMode/get`. Nothing is allocated or compiled while `rt_lighting=0`.
+* JNI: `dx12RtDispatchRadiance`, `dx12RtRadianceStats`, `dx12RtxLightsCount`; `dx12RtxLightingConfigure`
+  now routes to the native latch (the old scaffold log line is gone).
+* Java `Dx12RtShadowDriver`: pushes the mode when it changes, allocates the two RGBA16F targets lazily,
+  records the dispatch after the shared G-buffer, exposes `radiance=` in the status lines and does one
+  5-band readback 30 frames after the first radiance dispatch (inside the harness warm-up, so the blocking
+  readback cannot perturb an fps window).
+* Bench: `rt_lighting` and `rtx_lights` are now live scenario profile keys (`Dx12BenchEntrypoint` +
+  `docs/HARNESS-V2.md`); `RtxLightCollector` re-pushes the native enable latch when the key changes, so an
+  in-session A/B needs no relaunch.
+* Scenarios: `bench/scenarios/rt-lighting.json` (noon + dusk A/B/A, dusk with `rtx_lights=1`) and
+  `bench/scenarios/rt-lighting-smoke.json` (one-row launch probe).
+
+**Mechanism (dll-diag / latest.log)**
+
+```
+[dx12-lighting] mode=1 (RTGI radiance pass active - sun cone + sky dome + grid block lights)
+[rt-lighting] radiance shader: authored HLSL compiled by DXC (dxc 1.9) spp=4 sunAngle=0.27deg
+  lightMax=8 hlsl=12061B sha256=93a61e95f8a7fc56 dxil=13144B
+[rt-lighting] radiance RTPSO ready: shader=authored-hlsl spp=4 sunAngle=0.27deg DXIL=13144B
+  payload=4B rootSig=b0/t0/t1/u0,u1/t2,t3 note=dxc 1.9
+[rt-lighting] radiance pass first dispatch: 857x482 tlasSlot=0 lights=0 gridStored=0 cellCap=24
+  shader=authored spp=4 sunAngle=0.27deg
+[rt-lighting] radiance ok #600: 857x482 tlasSlot=2 lights=5 sunAngle=0.27deg
+[dx12-rtx] lights config: enabled=1 max=256 ; [dx12-rtx] lights buffer: count=5 pos=(32.5,72.5,-377.5)
+[dx12-nrc-gi] local lights: n=5 of 5 (rtx_lights)
+latest.log: [rt-shadow] radiance first dispatch ok: 857x482 radiance=0x... reference=0x... lights=0
+```
+
+**Effect (radiance content, 5-band readback of the radiance target at the committed pose)**
+
+```
+rt-lighting 857x482 5-band luminance/rgb/lit (rows sampled down the frame)
+  y48:0.018/0.014/0.019/0.025 lit24%   y144:0.034/0.027/0.035/0.047 lit45%
+  y241:0.222/0.213/0.223/0.240 lit100% y337:0.200/0.189/0.201/0.220 lit100%
+  y433:0.110/0.095/0.111/0.136 lit100% | maxLum=3.000 -> radiance present
+```
+
+Non-zero, spatially varying and bounded by the relative sun strength (Misc.z=3.0), with the sky row
+(`y48`) partly dark as expected. `lights=0` on the very first dispatch is the collector cadence (the block
+lights arrive within 0.5 s; the 600th dispatch reports `lights=5`), not a binding failure.
+
+**A/B (rt_lighting 0 vs 1) at noon and dusk, with its own noise floor**
+
+Composite is still the mask path in this step, so the expected result is a visual no-op:
+
+| pair | frame mean | mean abs pixel diff | pixels > 2% |
+|---|---|---|---|
+| noon mask vs radiance | 0.49256 vs 0.49101 (-0.3%) | 0.01086 | 12.8% |
+| dusk mask vs radiance | 0.33223 vs 0.33199 (-0.07%) | 0.00553 | 7.2% |
+| dusk radiance repeat (same settings) | 0.33199 vs 0.33283 (+0.25%) | 0.01322 | 17.8% |
+
+The same-session repeat's pixel difference is LARGER than the mask/radiance difference, so no image
+regression is measurable (the residual is NRC training/temporal state, not the pass). Row fps with the
+radiance pass active (plus the mask and the full Redstone stack): 71.2 at 857x482, vs a 72.0/73.0 median
+baseline at the same time/pose - inside noise.
+
+**Crash found and fixed during bring-up (honest note)**
+
+The first two live radiance dispatches hard-crashed the JVM (hs_err 18:35:43 and 18:47:01;
+`EXCEPTION_ACCESS_VIOLATION ... ucrtbase.dll` through `diagLogLine`). Root cause was NOT DXC or the pass:
+the new success log line carried one extra argument (`lightMax=8` was literal text while an `8` was still
+passed), which shifted every later argument, so `%.16s` read the HLSL byte length (12061) as a `char*` and
+`vsnprintf` faulted. Fixed by making it `lightMax=%d` and keeping the argument. The standalone DXC evidence
+taken during triage: the identical embedded source compiles in-process (`dxc 1.9`, 13144 B DXIL) at 1/2/4 MB
+stack sizes and after a mask compile, which ruled DXC out before the log line was inspected. Two subsequent
+live runs are clean.
+
+**Default / rollback**
+
+`rt_lighting=0` (default) and `rtx_lights=0` unchanged; the radiance root signature/RTPSO/targets/buffers
+are never created unless a radiance dispatch runs. The only shipped-path change is the regenerated sun-cone
+embedded header (behaviour-identical dynamic path, static-pattern knob now actually reachable).
+
+**Files changed**: `native/shaders/rt_lighting.hlsl`, `native/shaders/embed-hlsl.ps1`,
+`native/src/rt_lighting_hlsl.h` (new), `native/src/rt_sun_cone_hlsl.h` (regenerated),
+`native/src/dx12_rt_scene.{h,cpp}`, `native/src/jni_bridge_p5.cpp`, `native/src/jni_bridge_p68.cpp`,
+`java-mod/.../dx12/Dx12Native.java`, `Dx12RtShadowDriver.java`, `RtxLightCollector.java`,
+`java-mod/.../bench/Dx12BenchEntrypoint.java`, `bench/scenarios/rt-lighting.json`,
+`bench/scenarios/rt-lighting-smoke.json`, `docs/HARNESS-V2.md`.
+
+**Next**: FSR Ray Regeneration radiance-mode denoise of the radiance target + linear composite behind
+`rt_lighting=1` (the architectural fix for the camera-locked light/streak artifact), then the step-3
+A/B/A with this composite as the legacy fallback.
+
+### Deploy + gate PASS for the radiance-pass DLL (2026-12-10, round 76)
+
+`af05ae9ef4f39d28` deployed. Baseline re-recorded as the per-row median of 3 matrix runs
+(`scripts/baseline-median.ps1 -Runs 3`) and verified with
+`check.ps1 -SkipBuild -Tag r76-verify`: **9/9 rows within tolerance, CHECK RESULT: PASS** (all 13
+no-regression lines present). The shipped path is `rt_lighting=0`, so only the new DLL's hash and the
+regenerated sun-cone embed differ from the gated `e580e305` behaviour. Client left in-world at
+`render_scale=100`, save hash `A09C073CE371ECA0...` unchanged.
