@@ -614,3 +614,24 @@ TLAS tlasFail=0, rt-shadow spp/built, rt-hand REAL, RR direct-diffuse, FG 2.00x 
 fails=0, Radiance Caching active). No new crash reports were produced during the run (newest remains
 16:05:43, before this run), which supports the diagnosis that the three device removals came from the
 fullscreen 2560x1440 all-on load, not from the current code. Client left in-world (windowed).
+
+## rtx_lights collector: in-game mechanism VERIFIED (2026-12-10, commit 89d1561 tree)
+
+Deployed the jar containing `RtxLightCollector` (jar sha256 5652493556..., 1,799,019 bytes) and launched
+with `rtx_lights=1`. latest.log (Java System.err reaches it):
+
+```
+[16:13:52] [STDERR]: [dx12-rtx] lights: active=0 scanned=3757 radius=16 step=2
+[16:13:58] [STDERR]: [dx12-rtx] lights: active=6 scanned=3757 radius=16 step=2
+[16:14:01] [STDERR]: [dx12-rtx] lights: active=0 scanned=3757 radius=16 step=2
+```
+
+So the Minecraft-side light discovery works: 3,757 lattice samples per scan (radius 16 xz / 12 y, step 2)
+and it detects the 6 light-emitting blocks as the camera passes the village, returning to 0 away from them.
+No renderer change (feature is a counter/log only so far); `rtx_lights=0` is restored and the playable
+client was relaunched: windowed, `render_scale=100` (FSR 4 Native AA), `amd_fg=1`, `rt_denoise=1`,
+`rt_nrc=1`, `nrc_gain=25`, `rtx_lights=0`; save hash unchanged.
+
+Next for phase 1: package those found lights (world position, colour by block type, intensity) into a
+packed buffer pushed to native, then consume them in NRC GI sampling and the RT shadow scene behind the
+same flag.
