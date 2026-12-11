@@ -401,6 +401,29 @@ public final class Dx12RtShadowDriver {
         """;
 
     /**
+     * Denoised mask composite with the RT water-reflection blend (the shipped {@code rt_denoise=1}
+     * path). Same math as {@link #COMPOSITE_DENOISED_PS} plus {@code color*(1-F) + refl.rgb}.
+     */
+    private static final String COMPOSITE_REFLECTIONS_DENOISED_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float> Denoised : register(t1);
+        Texture2D<float4> Reflections : register(t2);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float occlusion = (1.0 - visible) * saturate(PassParams.x);
+            float3 color = scene.rgb * (1.0 - occlusion);
+            float4 refl = Reflections.Sample(InSampler, uv);
+            float fresnel = saturate(refl.a);
+            color = color * (1.0 - fresnel) + refl.rgb;
+            return float4(color, scene.a);
+        }
+        """;
+
+    /**
      * 把 {@code rt_sun_angle} / {@code rt_samples} 推给原生侧（每会话一次）。
      *
      * <p>原生侧把这两个值当编译期宏（半影角是常量、采样数是循环上界），所以
@@ -460,6 +483,9 @@ public final class Dx12RtShadowDriver {
     /** Mask-path composite with the water-reflection blend (rtx_reflections=1). */
     private long compositeReflectionsPipeline;
     private int compositeReflectionsFormat = -1;
+    /** Denoised composite with the water-reflection blend (rtx_reflections=1 + rt_denoise=1). */
+    private long compositeReflectionsDenoisedPipeline;
+    private int compositeReflectionsDenoisedFormat = -1;
     // ---- rtx_sky: physical sky replacement ----------------------------------
     /** World-colour copy with the physical sky in place of vanilla's. */
     private Dx12GpuTexture skyCopy;
@@ -966,9 +992,14 @@ public final class Dx12RtShadowDriver {
                 linearRadiance);
         } else if (useDenoised) {
             // 两条降噪路径的输出都是 R16_FLOAT（ML 优先），共用同一条合成管线。
+            final boolean wantReflections = Dx12Config.getInstance().getRtxReflections() == 1
+                && this.reflectionTex != null && !linearRadiance;
             pipeline = linearRadiance
                 ? compositeRadiancePipeline(color.getFormat().ordinal())
-                : compositeDenoisedPipeline(color.getFormat().ordinal());
+                : (wantReflections
+                    ? compositeReflectionsDenoisedPipeline(color.getFormat().ordinal())
+                    : compositeDenoisedPipeline(color.getFormat().ordinal()));
+            useReflectionsComposite = wantReflections;
         } else if (Dx12Config.getInstance().getRtxReflections() == 1
                 && this.reflectionTex != null) {
             // Water reflections: same mask composite plus the reflection buffer blend.
@@ -2972,6 +3003,10 @@ public final class Dx12RtShadowDriver {
             Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
             this.compositeReflectionsPipeline = 0L;
         }
+        if (this.compositeReflectionsDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsDenoisedPipeline);
+            this.compositeReflectionsDenoisedPipeline = 0L;
+        }
         long handle = Dx12ShaderPackRenderer.createPipeline(
             Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_RADIANCE_PS, formatOrdinal,
             new int[]{3, 3}, 0, 0);
@@ -2996,6 +3031,24 @@ public final class Dx12RtShadowDriver {
         return handle;
     }
 
+    /** Denoised composite pipeline that blends the RT water-reflection buffer. */
+    private long compositeReflectionsDenoisedPipeline(int formatOrdinal) {
+        if (this.compositeReflectionsDenoisedPipeline != 0L
+                && this.compositeReflectionsDenoisedFormat == formatOrdinal) {
+            return this.compositeReflectionsDenoisedPipeline;
+        }
+        if (this.compositeReflectionsDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsDenoisedPipeline);
+            this.compositeReflectionsDenoisedPipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_REFLECTIONS_DENOISED_PS,
+            formatOrdinal, new int[]{3, 3, 3}, 0, 0);
+        this.compositeReflectionsDenoisedPipeline = handle;
+        this.compositeReflectionsDenoisedFormat = formatOrdinal;
+        return handle;
+    }
+
     /** Mask-path composite pipeline that blends the RT water-reflection buffer. */
     private long compositeReflectionsPipeline(int formatOrdinal) {
         if (this.compositeReflectionsPipeline != 0L
@@ -3005,6 +3058,10 @@ public final class Dx12RtShadowDriver {
         if (this.compositeReflectionsPipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
             this.compositeReflectionsPipeline = 0L;
+        }
+        if (this.compositeReflectionsDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsDenoisedPipeline);
+            this.compositeReflectionsDenoisedPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
             Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_REFLECTIONS_PS, formatOrdinal,
@@ -3279,6 +3336,10 @@ public final class Dx12RtShadowDriver {
         if (this.compositeReflectionsPipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
             this.compositeReflectionsPipeline = 0L;
+        }
+        if (this.compositeReflectionsDenoisedPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsDenoisedPipeline);
+            this.compositeReflectionsDenoisedPipeline = 0L;
         }
         for (int i = 0; i < this.skyPipeline.length; ++i) {
             if (this.skyPipeline[i] != 0L) {
