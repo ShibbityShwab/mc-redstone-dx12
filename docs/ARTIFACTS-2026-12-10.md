@@ -2201,6 +2201,26 @@ Verified on a materials-on session:
 No device loss. With the table (round 107) and these buffers, the GPU has everything the G-buffer consumer
 needs; the remaining step is the shader-side binding (t4/t5/t6 SRVs + the lookup) and the albedo swap.
 
+## Cumulative gate and remaining 1b consumer design (2026-12-11, round 109)
+
+`check.ps1 -Tag cumulative-gate` → **PASS** (build successful, 9/9 rows within tolerance, tlasFail=0, FG
+fails=0). The build under test contains: the NRC `inf` guard, the device-removal diagnostics, the
+present-buffer capture fix, and the LabPBR 1b GPU table + grids + hash. (The report's cross-launch
+determinism row is informational; check.ps1 does not gate on it.)
+
+Remaining 1b work, designed but not implemented (deliberately not started with the round budget left):
+
+* The G-buffer shader is compiled through `D3DCompile` (SM5.x — no 64-bit integers), so the section node must
+  be handled as a `(lo, hi)` uint pair: `lo = (z22 << 20) | y20`, `hi = (x22 << 10) | (z22 >> 12)` matching
+  `SectionPos.asLong`.
+* The consumer needs a second hash table for `blockId -> table row` (a linear scan of 738 rows per pixel is
+  not viable), then `albedo = table[row].rgb` when `gMaterialRows > 0`, falling back to the existing
+  estimate otherwise.
+* Root signature: `kSrvCount` 5 -> 8 for the three structured buffers, with fallback dummy descriptors so
+  the shipped denoise path (no materials) behaves identically.
+
+Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 ## Distant-view stability with trustworthy captures (2026-12-11, round 106)
