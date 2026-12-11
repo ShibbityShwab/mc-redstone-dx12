@@ -59,6 +59,8 @@ public final class Dx12RtScene {
     private static final AtomicBoolean loggedFirstAttempt = new AtomicBoolean();
     private static final AtomicBoolean loggedFirstAccepted = new AtomicBoolean();
     private static final AtomicBoolean loggedFirstRejected = new AtomicBoolean();
+    /** P80: one-shot probe of the TRANSLUCENT packed stream (water BLAS feasibility). */
+    private static final AtomicBoolean loggedTranslucentProbe = new AtomicBoolean();
 
     private Dx12RtScene() {}
 
@@ -93,6 +95,32 @@ public final class Dx12RtScene {
             return;
         }
         if (layer != ChunkSectionLayer.SOLID && layer != ChunkSectionLayer.CUTOUT) {
+            // P80 probe: the TRANSLUCENT layer is where water lives. Before spending a round on
+            // a water BLAS, measure its packed stream shape (face record size, byte count, index
+            // strategy) and dump the first records, exactly like the SOLID format was reverse
+            // engineered. One-shot per process.
+            if (layer == ChunkSectionLayer.TRANSLUCENT
+                && loggedTranslucentProbe.compareAndSet(false, true)) {
+                SectionMesh.SectionDraw tdraw = mesh.getSectionDraw(layer);
+                StringBuilder hex = new StringBuilder();
+                if (vertexBuffer != null) {
+                    java.nio.ByteBuffer dup = vertexBuffer.duplicate();
+                    dup.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    int n = Math.min(112, dup.remaining());
+                    for (int i = 0; i + 4 <= n; i += 4) {
+                        hex.append(String.format("%08X ", dup.getInt()));
+                    }
+                }
+                LOGGER.info("[shaderpack] RT translucent probe: faceRecordBytes="
+                    + layer.vertexBufferFaceSize() + " bakedFaceBytes="
+                    + layer.vertexBufferBakedFaceSize() + " packedBytes="
+                    + (vertexBuffer == null ? -1 : vertexBuffer.remaining())
+                    + " draw=" + (tdraw != null)
+                    + (tdraw == null ? "" : " indexCount=" + tdraw.indexCount()
+                        + " indexType=" + tdraw.indexType()
+                        + " customIndex=" + tdraw.hasCustomIndexBuffer())
+                    + " first112=" + hex);
+            }
             skipLayer.incrementAndGet();
             return;
         }

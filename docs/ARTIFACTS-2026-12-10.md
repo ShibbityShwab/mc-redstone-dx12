@@ -1597,3 +1597,40 @@ order:
 ≤1.0%), **13/13 no-regression lines**, **CHECK RESULT: PASS**. The new DLL also carries the PDB build
 (`/Zi /DEBUG`, `dx12_mc.pdb`) and DRED arming (`DX12_DRED=1` or `DX12_DEBUG_LAYER=1`), neither of which
 changes the shipped path.
+
+## Water geometry probe for RT reflections (2026-12-11, round 81)
+
+Before spending rounds on a water BLAS, the TRANSLUCENT packed stream was measured. The mixin
+(`addSectionBuffersToUberBuffer` RETURN) **does** see translucent sections — `skip(layer)=1009` in a 30 s
+session — so the hook is not the problem.
+
+One-shot probe line (new, `Dx12RtScene`):
+
+```
+[shaderpack] RT translucent probe: faceRecordBytes=32 bakedFaceBytes=128 packedBytes=14720
+draw=true indexCount=2712 indexType=SHORT customIndex=true
+first112=0007D907 E4763FFF FFFFFFFF F000F000 F000F000 00000000 00000000 00000000 ...
+```
+
+Facts:
+
+* Record size is the same 32 B as SOLID/CUTOUT; the first words have the same shape (packed section-local
+  position, colour, light words, a small `bakedQuadIndex`-like field).
+* `packedBytes = 14720 = 460 × 32` exactly: **the captured buffer is faces only — it contains no baked-quad
+  palette**, while `vertexBufferBakedFaceSize()` is 128 B. The existing `decodePackedTerrain` requires
+  `(size − faces×32) / 128 ≥ 1` and therefore rejects this stream.
+* The sorted indices are present and real (`indexCount=2712`, `SHORT`, `customIndex=true`), so the draw
+  path's geometry is there; only the corner/palette data is missing.
+* `javap` lists exactly one upload method for a section (`addSectionBuffersToUberBuffer`), so the palette is
+  not delivered through a second hook we could add trivially; it is either embedded elsewhere or not used by
+  the translucent vertex path.
+
+Consequence: a water BLAS (the proper water mask for `rtx_reflections`) needs either (a) locating/decoding
+the translucent corner data (new decoder, 2–3 rounds), or (b) a separate raster water-mask pass that
+duplicates the translucent draws with a depth-writing pipeline (also multi-round, and the frontend's VS is
+not available as source). A colour heuristic was evaluated and rejected: without a surface depth there is no
+reliable origin/normal for the reflection ray (the depth buffer at water pixels holds the seabed).
+
+The reflection pass stays gated and inert until a water signal exists.
+
+**Gate**: `check.ps1 -SkipBuild -Tag probe-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 lines).
