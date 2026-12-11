@@ -2219,6 +2219,37 @@ Remaining 1b work, designed but not implemented (deliberately not started with t
 * Root signature: `kSrvCount` 5 -> 8 for the three structured buffers, with fallback dummy descriptors so
   the shipped denoise path (no materials) behaves identically.
 
+## Clean-profile stability soak + consolidated state (2026-12-11, round 110)
+
+`bench/scenarios/soak-clean.json` — six identical rows at the fixed pose/time, clean play profile:
+
+| row | fps | mask mean |
+|---|---|---|
+| soak-1 (warmup) | 84.6 | 0.663 |
+| soak-2 | 101.8 | 0.638 |
+| soak-3 | 100.3 | 0.665 |
+| soak-4 | 100.8 | 0.651 |
+| soak-5 | 93.8 | 0.663 |
+| soak-6 | 99.8 | 0.663 |
+
+**0** `frame failed` lines, **0** device-lost/removed events, **0** crash reports — the clean profile is
+stable across repeated rows at ~100 fps.
+
+Consolidated state:
+
+* **RT water reflections** — complete (palette decode, water TLAS, shading, composites on all four paths;
+  A/B 3.70/4.31/7.13/3.30 mean diff; no measurable cost). Flag `rtx_reflections`, default 0.
+* **Physical sky** — `rtx_sky=1` implemented and gated earlier; default 0.
+* **NRC `inf` bug** — closed numerically and visually.
+* **Device-removal `0x887A0005`** — map path now logs reason + DRED + last validation messages; no
+  recurrence since, root cause still open pending a capture.
+* **Distant pop-in** — sample count ruled out; hand denoise ~44% less temporal instability near and far at
+  no fps cost; `rt_hand_denoise=1` queued for the play profile.
+* **LabPBR 1b** — CPU chain verified (`found=1`); GPU data complete (table, blockId hash, section grids,
+  section hash, unified heap, `rtxMaterialsGpuView()`, all logged healthy). Remaining: G-buffer shader
+  lookup + albedo swap (design in round 109).
+* **Harness** — captures dump the presented swapchain (upright, 1280x720) with a `Screenshot` fallback.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
