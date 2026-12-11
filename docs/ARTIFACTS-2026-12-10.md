@@ -1256,3 +1256,111 @@ A/B/A with this composite as the legacy fallback.
 no-regression lines present). The shipped path is `rt_lighting=0`, so only the new DLL's hash and the
 regenerated sun-cone embed differ from the gated `e580e305` behaviour. Client left in-world at
 `render_scale=100`, save hash `A09C073CE371ECA0...` unchanged.
+
+## RTGI radiance step 2: FSR Ray Regeneration radiance-mode denoise + linear composite (2026-12-10, round 77)
+
+The radiance target is now denoised by AMD FSR Ray Regeneration in its documented radiance contract and
+composited in LINEAR light. This is the architectural fix for the camera-locked light/streak artifact:
+the legacy path denoises a sun-only visibility mask and then multiplies DISPLAY-encoded colour by it, so
+the mask's frame-to-frame state changes survive as structured streaks. Radiance mode denoises the
+multi-light linear radiance and applies the resulting ratio after de-gamma, then re-encodes.
+
+**What was added**
+
+* `fsr_ray_regeneration.cpp`: the G-buffer descriptor table grows from 6 to 8 SRVs (t6 = RTGI radiance,
+  t7 = unshadowed reference). The prepare kernel, in radiance mode (`gParams.w=1`), feeds
+  `albedo * radiance` instead of `albedo*N.L*vis*sun`; the resolve kernel rebuilds the expected-lit
+  irradiance as `dot(albedo, reference)` instead of `sum(albedo)*N.L*sun`. The albedo estimate therefore
+  cancels exactly in both modes, and the DIRECT_DIFFUSE FFX dispatch is unchanged. `expected <= eps`
+  (sky, silhouettes, no surface) resolves to visibility 1.0 in radiance mode (the sun-mask fallback is
+  meaningless there) so those pixels are untouched.
+* New entry point `rtDenoiseRadianceDispatch` + JNI `dx12RtDenoiseRadianceDispatch`; the legacy
+  `dx12RtDenoiseDispatch` is untouched and still the fallback whenever the guides are unavailable.
+* Java driver: when `rt_lighting=1 && rt_denoise=1` the RR dispatch filters the radiance pair and
+  `lastDenoiseRadiance` selects a linear-light composite; otherwise every existing path is used
+  byte-for-byte. Two new composite variants: `COMPOSITE_RADIANCE_PS` (no NRC) and a `linear` variant of
+  the NRC composite (`lin = pow(scene,gamma)*(1-occl)`, GI added in linear light, re-encoded). `Misc.x`
+  (display gamma) is now written in every frame (the mask shaders never read it).
+* Defaults unchanged: `rt_lighting=0` keeps the legacy sun-mask denoise and display-space composite;
+  `rt_denoise=0` keeps the raw-mask composite; a failed radiance dispatch falls back through the same
+  `rrRan=false` path as before. One-frame/one-file transients are reported under "Open" below.
+
+**Mechanism (dll-diag)**
+
+```
+rt-denoise: gb-resolve first dispatch slot=0 gain=1.000 mode=radiance
+  (v = denoisedRadiance / (albedo*N.L*sun | dot(albedo,reference))); skyGuard=linearDepth0->v=1
+rt-denoise: first dispatch ok (857x482, signal=direct-diffuse, provider='(null)', 1.36 ms,
+  mode=radiance) - guides normal=DERIVED(...) albedo=ESTIMATED(...) roughness=TABLE(...)
+rt-denoise ok #600: in=857x482 out=857x482 signal=direct-diffuse depth=REAL(R32F shared) ...
+rt-radiance slot=1 857x482 meanRaw=0.3106 meanDen=0.2944 maxRaw=8.707 maxDen=6.880
+  | ratio(means)=0.948 mean(den/raw)=1.097 within5%=29.7% coverage=62.4%
+  -> denoiser preserves radiance scale
+latest.log: [rt-shadow] first denoised dispatch ok: 857x482
+  in=RGBA16_FLOAT(RTGI radiance)+reference out=R16_FLOAT(visibility)
+```
+
+**Effect (rt_lighting 0 vs 1, same pose; 6-row probe with duplicated dusk rows)**
+
+| row | image mean | mask raw | mask resolved |
+|---|---|---|---|
+| noon-mask | 0.4812 | 0.9386 | 0.8974 |
+| noon-rad | 0.4891 (+1.6%) | 0.9320 | 0.9392 (radiance ratio) |
+| dusk-mask | 0.3320 | 1.0000 | 0.9792 |
+| dusk-mask-b (repeat) | 0.3308 | 1.0000 | 0.9762 |
+| dusk-rad | 0.2963 (-10.8%) | 1.0000 | 0.4760 (two rows identical within 0.002) |
+| dusk-rad-b (repeat) | 0.3320 | 1.0000 | 0.4758 (one sample spiked to 0.962 - see Open) |
+
+* Noon is within the "a few %" criterion (+1.6%). The radiance ratio is 0.939 vs the mask's 0.897 because
+  the divided model includes the unoccluded sky/block ambient, i.e. it attenuates less than a binary sun
+  mask - the intended continuous behaviour.
+* Dusk visibility is 0.476, and it is the block-light occlusion ratio: with the sun below the horizon the
+  reference is sky + block lights and the shadowed radiance is sky + the lights that actually reach the
+  pixel, so the composite (0.55 strength) darkens the scene by ~11%. This is the first local-light
+  shadowing term the look has had; it is a look change in an experimental mode, not a regression.
+* Visual A/B at noon (captures `bench/matrix-rtlight4-{noon, dusk}-*.png`): the mask path leaves
+  high-frequency dark speckles across the water/edge pixels, the radiance path resolves them into a
+  smooth surface - a direct visual instance of the streak/noise substrate this step targets.
+* fps: noon 68.8 mask / 72.0 radiance; dusk 79.3 / 71.8 / 66.7 with the extra radiance dispatch; all
+  inside the host's noise band for this profile.
+
+**Transients found (honest notes)**
+
+* One `dusk-rad-b` visibility sample spiked to 0.962 (≈ untouched) while its other four samples and both
+  dusk-rad rows sat at 0.476. One bright frame in ~600 is a pop; it needs a dedicated probe (likely a
+  denoiser/guide reset frame) before rt_lighting becomes a default. Recorded as open.
+* The rtlight3 `dusk-mask` capture had a pure-black sky band (top 35% mean 0.0000) while all mask
+  statistics were normal; the repeated rtlight4 rows at the same pose/time captured a normal sky
+  (0.3320/0.3308). This is the harness capture/present-path race already documented for FG, not a render
+  regression - evidenced by identical mask stats and a normal repeat.
+
+**Files changed**: `native/src/fsr_ray_regeneration.{h,cpp}`, `native/src/jni_bridge_p70.cpp`,
+`java-mod/.../dx12/Dx12Native.java`, `Dx12RtShadowDriver.java`, `bench/scenarios/rt-lighting.json`
+(dusk-mask repeat added).
+
+### Gate FAIL root-caused to a config leak; harness pinned; gate PASS (2026-12-10 late / round 78)
+
+The first gate attempt on `aecdf96e` FAILED on mask fields, not fps: `t-12000 maskRaw +29.7%`,
+`maskHand +29.1%`, `t-15000 maskResolved +18.7%` (every fps row inside tolerance). Root cause was not the
+renderer: the instance's `gl4dx12.properties` still carried `rt_lighting=1` from the A/B probe. The
+harness's shipped run profile did not include `rt_lighting`/`rtx_lights`, and the bench entrypoint's
+end-of-run config snapshot restores the value the session *started* with, so each gate session silently ran
+the RADIANCE path. Proof from the rows/logs: every gate row's `effectiveConfig` showed
+`rt_lighting=1`, and the session started with `[dx12-lighting] mode=1`. The radiance ratio (~0.87 resolved
+at noon) is not comparable with the legacy sun-mask (~0.62), hence the 18-30% "mask" deltas.
+
+Harness fix (not a renderer change): `scripts/bench-v2.ps1` now pins `rt_lighting=0` and `rtx_lights=0` in
+the shipped run profile, so every run/gate starts from the real shipped state while scenario rows still
+override the keys live through `Dx12BenchEntrypoint`; `Restore-Shipped` writes the same zeros back.
+`docs/HARNESS-V2.md` documents both keys and the pinning rule. This is the same class of incident as the
+earlier "rt_denoise=1 left in the instance file" note - a leftover experimental switch must never change
+what the gate measures.
+
+Baseline re-recorded on the shipped path (`baseline-median.ps1 -Runs 3`, profile line now shows
+`rt_lighting=0 rtx_lights=0`): **64.7 68.3 73.0 71.8 76.8 80.9 81.2 73.5 73.6** fps.
+
+Gate re-run: `check.ps1 -SkipBuild -Tag r77c-verify -KeepClient` -> **9/9 rows within tolerance**,
+**CHECK RESULT: PASS**; largest fps delta -7.9%, every mask field within 1.2%, all 13 no-regression lines
+present. Conclusion: the G-buffer descriptor table growing from 6 to 8 SRVs (t6/t7) and the new
+radiance-mode branches do not perturb the legacy `rt_lighting=0` path. Client left in-world at
+`render_scale=100` after the gate, save hash `A09C073CE371ECA0...` unchanged.

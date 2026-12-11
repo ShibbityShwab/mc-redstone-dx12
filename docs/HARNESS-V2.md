@@ -84,7 +84,10 @@ rt_hand_denoise rt_shadow_strength amd_fg rt_nrc rt_lighting rtx_lights
 
 `rt_lighting` (0 = legacy sun-cone mask, 1 = RTGI radiance pass) and `rtx_lights`
 (block-light collector) are live-tunable as of 2026-12-10: the RT driver re-reads
-them every frame, so an A/B row can switch them without a relaunch.
+them every frame, so an A/B row can switch them without a relaunch. The run profile
+pins both to **0** (the shipped profile) before launch, and a scenario row overrides
+them live; this prevents a leftover value from a previous probe from changing what
+the gate measures (it did exactly that once on 2026-12-10).
 
 `gbuffer` was removed from the allowed keys on 2026-12-09 together with its dead switch: the shared
 G-buffer/direct-diffuse path is automatic inside `rt_denoise=1` (see `docs/G-BUFFER-2026-12-09.md`). A

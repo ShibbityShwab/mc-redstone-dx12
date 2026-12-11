@@ -307,6 +307,21 @@ public final class Dx12Native {
     public static native boolean dx12RtDenoiseDispatch(long ctx, long visibility,
         long outDenoised, float[] camera, int width, int height);
 
+    /**
+     * Radiance-mode denoise ({@code rt_lighting=1}): same camera block and same
+     * DIRECT_DIFFUSE contract as {@link #dx12RtDenoiseDispatch}, but the signal is
+     * the RTGI radiance pass's shadowed radiance and its unshadowed reference
+     * (both RGBA16F). The output is the resolved visibility (R16F) the linear
+     * composite reads; the native resolve divides by {@code dot(albedo,
+     * reference)}, so the albedo estimate cancels exactly as in the sun-mask path.
+     *
+     * @param radiance  RGBA16F shadowed radiance from {@code dx12RtDispatchRadiance}
+     * @param reference RGBA16F unshadowed reference from the same dispatch
+     */
+    public static native boolean dx12RtDenoiseRadianceDispatch(long ctx, long visibility,
+        long radiance, long reference, long outDenoised, float[] camera, int width,
+        int height);
+
     /** é™å™ªå™¨çŠ¶æ€ï¼ˆDLL ç‰ˆæœ¬ã€contextã€æœ€åŽä¸€æ¬¡ dispatch æ‘˜è¦ï¼‰ã€‚ */
     public static native String dx12RtDenoiseStatus();
 

@@ -87,9 +87,50 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseDispa
     return JNI_TRUE;
 }
 
+// Radiance mode (rt_lighting=1): identical camera block, but the signal fed to
+// the denoiser is the RTGI radiance pass's radiance/reference pair instead of
+// the sun visibility mask. The output is still the resolved visibility the
+// linear composite reads.
+JNIEXPORT jboolean JNICALL
+Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceDispatch(
+    JNIEnv* env, jclass, jlong ctx, jlong visibility, jlong radiance, jlong reference,
+    jlong outDenoised, jfloatArray camera, jint width, jint height) {
+    if (!camera) {
+        dx12mc::diagLogLine("rt-denoise: radiance dispatch without a camera block");
+        return JNI_FALSE;
+    }
+    const jsize n = env->GetArrayLength(camera);
+    if (n < 86) {
+        dx12mc::diagLogLine("rt-denoise: radiance camera block too small (%d < 86)", (int)n);
+        return JNI_FALSE;
+    }
+    float data[86];
+    env->GetFloatArrayRegion(camera, 0, 86, data);
+
+    dx12mc::RtDenoiseCamera cam{};
+    for (int i = 0; i < 16; ++i) {
+        cam.viewProj[i] = data[i];
+        cam.invViewProj[i] = data[16 + i];
+        cam.prevViewProj[i] = data[32 + i];
+        cam.view[i] = data[48 + i];
+        cam.projection[i] = data[64 + i];
+    }
+    for (int i = 0; i < 3; ++i) {
+        cam.position[i] = data[80 + i];
+        cam.lightDirection[i] = data[83 + i];
+    }
+
+    std::string err;
+    if (!dx12mc::rtDenoiseRadianceDispatch(toContext(ctx), fromHandle(visibility),
+            fromHandle(radiance), fromHandle(reference), fromHandle(outDenoised), cam,
+            (UINT)width, (UINT)height, err)) {
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseStatus(
-    JNIEnv* env, jclass) {
-    const std::string s = dx12mc::rtDenoiseStatusText() + " | last: "
+    JNIEnv* env, jclass) {    const std::string s = dx12mc::rtDenoiseStatusText() + " | last: "
         + dx12mc::rtDenoiseLastDispatchSummary();
     return env->NewStringUTF(s.c_str());
 }

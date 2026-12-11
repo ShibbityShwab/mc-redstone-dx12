@@ -6,6 +6,7 @@
     { "id": "noon-mask", "time": 6000, "profile": { "rt_lighting": 0 } },
     { "id": "noon-rad", "time": 6000, "profile": { "rt_lighting": 1 } },
     { "id": "dusk-mask", "time": 13000, "profile": { "rt_lighting": 0, "rtx_lights": 1 } },
+    { "id": "dusk-mask-b", "time": 13000, "profile": { "rt_lighting": 0, "rtx_lights": 1 } },
     { "id": "dusk-rad", "time": 13000, "profile": { "rt_lighting": 1, "rtx_lights": 1 } },
     { "id": "dusk-rad-b", "time": 13000, "profile": { "rt_lighting": 1, "rtx_lights": 1 } }
   ]

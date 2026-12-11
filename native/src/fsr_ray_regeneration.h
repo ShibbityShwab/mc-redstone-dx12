@@ -148,6 +148,20 @@ bool rtDenoiseDispatch(CommandContext* ctx, Dx12Object* visibility,
     Dx12Object* outDenoised, const RtDenoiseCamera& camera, UINT renderW, UINT renderH,
     std::string& err);
 
+// ---------------------------------------------------------------------------
+// Radiance-mode dispatch (rt_lighting=1): same DIRECT_DIFFUSE contract and the
+// same resolve-to-visibility inverse, but the signal the denoiser filters is the
+// RTGI radiance pass's linear radiance (radiance) instead of albedo*N.L*vis*sun.
+// `reference` is the pass's unshadowed twin, used to rebuild the expected-lit
+// irradiance the resolve divides by (dot(albedo, reference)), which cancels the
+// albedo estimate exactly as the legacy branch does. `visibility` is still
+// required by the shared guide path and is the fallback when the G-buffer guides
+// are unavailable (then the legacy sun-mask signal runs unchanged).
+// ---------------------------------------------------------------------------
+bool rtDenoiseRadianceDispatch(CommandContext* ctx, Dx12Object* visibility,
+    Dx12Object* radiance, Dx12Object* reference, Dx12Object* outDenoised,
+    const RtDenoiseCamera& camera, UINT renderW, UINT renderH, std::string& err);
+
 // Diagnostic summary of the last dispatch (input/output sizes + signal).
 std::string rtDenoiseLastDispatchSummary();
 

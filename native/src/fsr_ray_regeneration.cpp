@@ -913,6 +913,7 @@ Texture2D<float4> tDiffAlb  : register(t1);   // sqrt(diffuse albedo)
 Texture2D<float4> tVis      : register(t2);   // raw RT sun visibility
 Texture2D<float4> tRawRad   : register(t3);   // resolve: raw radiance
 Texture2D<float4> tDenRad   : register(t4);   // resolve: denoised radiance
+Texture2D<float4> tRadiance : register(t6);   // radiance mode: RTGI radiance (shadowed)
 
 RWTexture2D<float4> uRad    : register(u0);
 RWTexture2D<float>  uVisOut : register(u1);
@@ -946,9 +947,23 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
     albedo = albedo * albedo;
 
-    const float vis = saturate(tVis.Load(int3(px, 0)).x);
-    const float3 radiance = albedo * ndl * vis * gSun.w;
-    uRad[px] = float4(radiance, 1.0);
+    // gParams.w = 1 selects the radiance mode: the RTGI pass already integrated
+    // ALL light sources (sun cone + sky dome + block lights) into t6. The only
+    // thing the DIRECT_DIFFUSE contract still needs is the same albedo
+    // modulation it applies in the legacy branch, so the denoiser sees a
+    // contract-correct radiance and the resolve can cancel the albedo exactly.
+    const float radianceMode = gParams.w;
+    float3 L;
+    if (radianceMode > 0.5)
+    {
+        L = max(tRadiance.Load(int3(px, 0)).rgb, 0.0);
+    }
+    else
+    {
+        const float vis = saturate(tVis.Load(int3(px, 0)).x);
+        L = ndl * vis * gSun.w;
+    }
+    uRad[px] = float4(albedo * L, 1.0);
 }
 )";
 
@@ -966,6 +981,7 @@ Texture2D<float4> tDiffAlb  : register(t1);   // sqrt(diffuse albedo)
 Texture2D<float4> tVis      : register(t2);   // raw RT sun visibility (fallback)
 Texture2D<float4> tDenRad   : register(t4);   // denoised direct-diffuse radiance
 Texture2D<float>   tLinDepth: register(t5);   // G-buffer signed linear depth (0 = sky)
+Texture2D<float4> tReference: register(t7);   // radiance mode: unshadowed reference
 
 RWTexture2D<float> uVisOut : register(u1);
 
@@ -989,25 +1005,40 @@ void main(uint3 tid : SV_DispatchThreadID)
     const int2 px = int2((int)tid.x, (int)tid.y);
 
     // Rebuild the EXPECTED LIT radiance exactly the way the prepare pass built
-    // the input, minus the visibility term. albedo*N.L*sun is what the pixel
-    // would receive if nothing occluded the sun, so denoised_radiance divided
-    // by it is the visibility the denoiser reconstructed.
+    // the input, minus the visibility term. The legacy branch uses
+    // albedo*N.L*sun; radiance mode uses dot(albedo, referenceRadiance) because
+    // the prepare fed albedo * (the RTGI radiance pass's shadowed radiance).
+    // Either way denoised_radiance / expected is the visibility the denoiser
+    // reconstructed and the albedo cancels exactly.
     const float4 g = tNormals.Load(int3(px, 0));
     const float3 N = NormalFromOctahedronUv(g.rg);
     const float3 S = normalize(gSun.xyz);
     const float ndl = saturate(dot(N, S));
     float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
     albedo = albedo * albedo;
-    const float expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;
+    const float radianceMode = gParams.w;
+    float expected;
+    if (radianceMode > 0.5)
+    {
+        const float3 refL = max(tReference.Load(int3(px, 0)).rgb, 0.0);
+        expected = albedo.r * refL.r + albedo.g * refL.g + albedo.b * refL.b;
+    }
+    else
+    {
+        expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;
+    }
 
     const float3 den = tDenRad.Load(int3(px, 0)).rgb;
     const float denL = den.r + den.g + den.b;
 
     // Facing away from the sun (or albedo 0): the forward model is not
     // invertible. Keep the raw mask so those pixels are untouched, exactly the
-    // behaviour of the previous mapping in its fallback.
+    // behaviour of the previous mapping in its fallback. In radiance mode the
+    // raw mask is not the signal (t2 is only a placeholder there), so the safe
+    // fallback is "untouched" (1.0) whenever the reference is zero.
     const float v0 = saturate(tVis.Load(int3(px, 0)).x);
-    const float v = (expected > gParams.y) ? saturate(gParams.z * denL / expected) : v0;
+    const float v = (expected > gParams.y) ? saturate(gParams.z * denL / expected)
+                                           : (radianceMode > 0.5 ? 1.0 : v0);
 
     // Sky has no surface: the G-buffer stores the 0 linear-depth sentinel there
     // (reversed-Z depth 0), the forward model is not invertible, and the denoiser
@@ -1027,9 +1058,9 @@ ComPtr<ID3D12PipelineState> gPsoGbPrepare;
 ComPtr<ID3D12PipelineState> gPsoGbResolve;
 ComPtr<ID3D12DescriptorHeap> gHeapGb;
 UINT gHeapGbInc = 0;
-constexpr UINT kGbSrvCount = 6;
-constexpr UINT kGbUavBase = 6;   // table offset of the UAV range == SRV count
-// Descriptors owned by ONE pass: 5 SRV (t0..t4) + 2 UAV (u0,u1). The heap holds
+constexpr UINT kGbSrvCount = 8;   // t0..t7 (t6 radiance, t7 reference for radiance mode)
+constexpr UINT kGbUavBase = kGbSrvCount;   // table offset of the UAV range == SRV count
+// Descriptors owned by ONE pass: 8 SRV (t0..t7) + 2 UAV (u0,u1). The heap holds
 // two such ranges (prepare = 0, resolve = 1) so recording one pass cannot change
 // the descriptors the other pass reads at execution time. See the heap comment
 // in ensureGbPipelines.
@@ -1558,7 +1589,8 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
     ID3D12Resource* rawDepth, ID3D12Resource* rawMv, const RtDenoiseCamera& cam,
     float jitterX, float jitterY, UINT renderW, UINT renderH, ID3D12Resource* outRes,
     std::string& err, ID3D12Resource** outSignal = nullptr,
-    ID3D12Resource** outLinearDepth = nullptr, bool syntheticMv = false) {
+    ID3D12Resource** outLinearDepth = nullptr, bool syntheticMv = false,
+    ID3D12Resource* radianceRes = nullptr, ID3D12Resource* referenceRes = nullptr) {
     if (!outRes) {
         err = "RayRegen: no output texture";
         return false;
@@ -1588,6 +1620,11 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         && gbufWidth() == renderW && gbufHeight() == renderH
         && gbufNormals() != nullptr && gbufDiffuseAlbedo() != nullptr
         && gbufLinearDepth() != nullptr && gbufMotion() != nullptr;
+    // Radiance mode (rt_lighting=1): the prepare kernel reads the RTGI radiance
+    // pass's RAW/REFERENCE pair instead of synthesising albedo*N.L*vis*sun from
+    // the guides. It is still the SAME DIRECT_DIFFUSE contract and the same
+    // resolve inverse, so the albedo cancels exactly as before.
+    const bool radianceMode = useGbuf && radianceRes != nullptr && referenceRes != nullptr;
     const uint32_t flags = useGbuf ? (uint32_t)FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
                                    : signalFlagsFor(signal);
 
@@ -1675,7 +1712,7 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         gc.params[0] = 0.0f;   // mode: prepare
         gc.params[1] = 1e-4f;  // epsilon (resolve)
         gc.params[2] = 1.0f;
-        gc.params[3] = 0.0f;
+        gc.params[3] = radianceMode ? 1.0f : 0.0f;   // 1 = read the RTGI radiance pair
 
         ID3D12Resource* gbN = gbufNormals();
         ID3D12Resource* gbA = gbufDiffuseAlbedo();
@@ -1713,13 +1750,17 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
         // prepare bindings: t0 normals, t1 diffuse albeodo, t2 visibility,
         // t3/t4 unused (reuse two already-bound SRVs - never a resource that is
         // also a UAV in the same dispatch), t5 G-buffer linear depth (read only
-        // by the resolve kernel's sky guard; bound here to keep the table dense).
+        // by the resolve kernel's sky guard; bound here to keep the table dense),
+        // t6/t7 the RTGI radiance/reference pair (or the albedo guide as an
+        // inert placeholder outside radiance mode).
         gbSrv(0, gbN);
         gbSrv(1, gbA);
         gbSrv(2, visibilityRes);
         gbSrv(3, gbN);
         gbSrv(4, gbA);
         gbSrv(5, gbD);
+        gbSrv(6, radianceMode ? radianceRes : gbA);
+        gbSrv(7, radianceMode ? referenceRes : gbA);
         gbUav(0, slot.signalRad.tex.Get());
         gbUav(1, outRes);   // unused by the prepare kernel; keeps the table valid
 
@@ -1727,6 +1768,12 @@ bool dispatchCore(CommandContext* ctx, ID3D12Resource* visibilityRes,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         transitionTo(ctx, visibilityRes, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (radianceMode) {
+            transitionTo(ctx, radianceRes, D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            transitionTo(ctx, referenceRes, D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
 
         ID3D12DescriptorHeap* heapsGb[] = { gHeapGb.Get() };
         ctx->commandList->SetDescriptorHeaps(1, heapsGb);
@@ -2137,6 +2184,11 @@ int frameIndex = 0;
         srvAt(3, ffxSignalIn);
         srvAt(4, ffxSignalOut);
         srvAt(5, gbufLinearDepth());
+        // t6 is unused by the resolve kernel; bind the raw signal to keep the
+        // table dense (same trick as t3). t7 is the unshadowed reference the
+        // radiance-mode expected-radiance model divides by.
+        srvAt(6, ffxSignalIn);
+        srvAt(7, radianceMode ? referenceRes : gbufDiffuseAlbedo());
         uavAt(0, slot.denoised.tex.Get());
         uavAt(1, outRes);
 
@@ -2152,7 +2204,7 @@ int frameIndex = 0;
         gc.params[0] = 1.0f;    // mode: resolve
         gc.params[1] = 1e-4f;   // expected-radiance epsilon (fallback below -> raw mask)
         gc.params[2] = resolveGain;  // 1.0 unless DX12_RT_GBUF_RESOLVE_GAIN overrides it
-        gc.params[3] = 0.0f;
+        gc.params[3] = radianceMode ? 1.0f : 0.0f;
 
         transitionTo(ctx, outRes, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2162,6 +2214,10 @@ int frameIndex = 0;
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transitionTo(ctx, gbufLinearDepth(), D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (radianceMode) {
+            transitionTo(ctx, referenceRes, D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
 
         ID3D12DescriptorHeap* heapsR[] = { gHeapGb.Get() };
         ctx->commandList->SetDescriptorHeaps(1, heapsR);
@@ -2199,9 +2255,10 @@ int frameIndex = 0;
         if (!sResolveLogged) {
             sResolveLogged = true;
             diagLogLine("rt-denoise: gb-resolve first dispatch slot=%d gain=%.3f "
-                        "(v = denoisedRadiance / (albedo*N.L*sun); "
-                        "skyGuard=linearDepth0->v=1)", slotIdx,
-                (double)resolveGain);
+                        "mode=%s (v = denoisedRadiance / "
+                        "(albedo*N.L*sun | dot(albedo,reference))); "
+                        "skyGuard=linearDepth0->v=1", slotIdx,
+                (double)resolveGain, radianceMode ? "radiance" : "sun-mask");
         }
 
         // Remember which ring slot holds this frame's radiance pair so the
@@ -2283,11 +2340,12 @@ int frameIndex = 0;
                 // are read from the ONE G-buffer every consumer shares, and the
                 // signal is the documented direct-diffuse radiance contract.
                 diagLogLine("rt-denoise: first dispatch ok (%dx%d, signal=%s, provider='%s', "
-                            "%.2f ms) - %s | resolve=denoisedRadiance/expectedLit[N.L*albedo*"
-                            "sun] gain=%.3f",
+                            "%.2f ms, mode=%s) - %s | resolve=denoisedRadiance/expectedLit"
+                            "[N.L*albedo*sun | dot(albedo,reference)] gain=%.3f",
                     renderW, renderH, signalName(flags),
-                    gProviderName.c_str(), dt, gbufProvenanceLine().c_str(),
-                    (double)resolveGain);
+                    gProviderName.c_str(), dt,
+                    radianceMode ? "radiance" : "sun-mask",
+                    gbufProvenanceLine().c_str(), (double)resolveGain);
             } else {
                 diagLogLine("rt-denoise: first dispatch ok (%dx%d, signal=%s, provider='%s', "
                             "%.2f ms) - legacy path: depth+MVs REAL (FSR4 capture), "
@@ -3204,6 +3262,71 @@ bool rtDenoiseDispatch(CommandContext* ctx, Dx12Object* visibility,
     return dispatchCore(ctx, visibility->resource.Get(), inputs.depth, inputs.mv,
         camera, inputs.jitterPx, inputs.jitterPy, renderW, renderH,
         outDenoised->resource.Get(), err, nullptr, nullptr, inputs.syntheticMv);
+}
+
+// ---------------------------------------------------------------------------
+// Radiance-mode entry point (rt_lighting=1): denoise the RTGI radiance pass's
+// linear radiance instead of the sun-only visibility mask.
+//
+// The prepare kernel multiplies the raw radiance by the same G-buffer albedo the
+// legacy path uses and the resolve divides by dot(albedo, referenceRadiance), so
+// the DIRECT_DIFFUSE contract and the albedo cancellation are identical to the
+// proven sun-mask route. The visibility texture is still passed because the
+// guide path binds it (and it is the fallback when the guides are unavailable).
+// ---------------------------------------------------------------------------
+bool rtDenoiseRadianceDispatch(CommandContext* ctx, Dx12Object* visibility,
+    Dx12Object* radiance, Dx12Object* reference, Dx12Object* outDenoised,
+    const RtDenoiseCamera& camera, UINT renderW, UINT renderH, std::string& err) {
+    if (!outDenoised || !outDenoised->resource) {
+        err = "RayRegen: no output texture";
+        noteFailure("dispatch", err);
+        return false;
+    }
+    if (!visibility || !visibility->resource || !radiance || !radiance->resource
+        || !reference || !reference->resource) {
+        err = "RayRegen: radiance dispatch without mask/radiance/reference textures";
+        noteFailure("dispatch", err);
+        return false;
+    }
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> lk(gMtx);
+        enabled = gCfg.enabled;
+    }
+    if (!enabled) {
+        err = "RayRegen: disabled by rt_denoise=0";
+        return false;
+    }
+    if (!ctx || !ctx->listOpen || !ctx->commandList) {
+        err = "RayRegen: invalid command list";
+        noteFailure("dispatch", err);
+        return false;
+    }
+    if (!ensureLibrary(err)) return false;
+    applyEnvOverridesOnce();
+    applyMotionTuneEnvOnce();
+
+    static bool loggedVersions = false;
+    if (!loggedVersions) {
+        loggedVersions = true;
+        DeviceContext& dc = deviceContextForJni();
+        logAvailableVersions(dc.device.Get());
+    }
+    NgxDlssCapturedInputs inputs{};
+    if (!ngxDlssGetCapturedInputs(ctx, inputs) || !inputs.depth || !inputs.mv) {
+        err = "RayRegen: no depth/motion-vector capture for this frame";
+        noteFailure("guide inputs", err);
+        return false;
+    }
+    if (inputs.renderW != renderW || inputs.renderH != renderH) {
+        err = "RayRegen: radiance dispatch capture/render size mismatch";
+        noteFailure("guide inputs", err);
+        return false;
+    }
+    return dispatchCore(ctx, visibility->resource.Get(), inputs.depth, inputs.mv,
+        camera, inputs.jitterPx, inputs.jitterPy, renderW, renderH,
+        outDenoised->resource.Get(), err, nullptr, nullptr, inputs.syntheticMv,
+        radiance->resource.Get(), reference->resource.Get());
 }
 
 // ---------------------------------------------------------------------------

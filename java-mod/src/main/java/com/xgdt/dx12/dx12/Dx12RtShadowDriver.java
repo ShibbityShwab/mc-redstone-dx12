@@ -117,7 +117,33 @@ public final class Dx12RtShadowDriver {
      * <p>Debug views need no separate shader: for those, Stage D2 writes the
      * display-ready value into rgb with a = 0, so the same body shows it alone.
      */
-    private static String nrcCompositeShader(boolean denoised) {
+    /**
+     * Radiance-mode composite (rt_lighting=1 + rt_denoise=1): the SAME
+     * visibility multiplication as {@link #COMPOSITE_DENOISED_PS}, but performed
+     * in LINEAR light. The legacy path multiplies the display-encoded colour,
+     * which preserves the mask's structured frame-to-frame changes as
+     * camera-locked streaks; the denoised radiance ratio is applied here after
+     * de-gamma and re-encoded, which is the architectural fix for that artifact
+     * (docs/RTGI-RADIANCE-SPEC.md). {@code Misc.x} carries the display gamma.
+     */
+    private static final String COMPOSITE_RADIANCE_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float> Denoised : register(t1);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float occlusion = (1.0 - visible) * saturate(PassParams.x);
+            float gamma = max(Misc.x, 1.0);
+            float3 lin = pow(max(scene.rgb, 0.0), gamma);
+            lin *= (1.0 - occlusion);
+            return float4(pow(max(lin, 0.0), 1.0 / gamma), scene.a);
+        }
+        """;
+
+    private static String nrcCompositeShader(boolean denoised, boolean linear) {
         String shadowRead = denoised
             ? "float visible = saturate(Denoised.Sample(InSampler, uv).r);"
             : "float visible = saturate(Visibility.Sample(InSampler, uv).r);";
@@ -137,7 +163,12 @@ public final class Dx12RtShadowDriver {
             + "    float gamma = max(Misc.x, 1.0);\n"
             + "    // Full-res, 1:1: Load() so no resampling can re-introduce bleeding.\n"
             + "    float4 gi = GiTex.Load(int3((int2)position.xy, 0));\n"
-            + "    float3 baseLin = pow(max(scene.rgb * (1.0 - occlusion), 0.0), gamma);\n"
+            // linear = radiance mode: attenuate in LINEAR light, then add the
+            // linear GI term. Legacy = attenuate the display-encoded colour and
+            // de-gamma only for the GI addition (the pre-2026-12-10 behaviour).
+            + (linear
+                ? "    float3 baseLin = pow(max(scene.rgb, 0.0), gamma) * (1.0 - occlusion);\n"
+                : "    float3 baseLin = pow(max(scene.rgb * (1.0 - occlusion), 0.0), gamma);\n")
             + "    float3 outLin = baseLin * saturate(gi.a) + max(gi.rgb, 0.0);\n"
             + "    return float4(pow(max(outLin, 0.0), 1.0 / gamma), scene.a);\n"
             + "}\n";
@@ -223,6 +254,9 @@ public final class Dx12RtShadowDriver {
     private GpuFormat colorFormat;
     private int compositeFormat = -1;
     private long compositePipeline;
+    /** Linear-light composite for the radiance path (rt_lighting=1). */
+    private long compositeRadiancePipeline;
+    private int compositeRadianceFormat = -1;
 
     // ---- NRC GI sampling loop (rt_nrc=1, requires rt_shadows=1) -------------
     /** Reduced-res predicted radiance, RGBA16_FLOAT + UAV. Allocated only when on. */
@@ -265,9 +299,9 @@ public final class Dx12RtShadowDriver {
      */
     private String nrcLiveSig;
 
-    /** Cache of the two NRC composite pipelines keyed by (denoised, debug). */
-    private final long[] nrcCompositePipeline = new long[4];
-    private final int[] nrcCompositeFormat = new int[4];
+    /** Cache of the NRC composite pipelines keyed by (denoised, linear, debug). */
+    private final long[] nrcCompositePipeline = new long[8];
+    private final int[] nrcCompositeFormat = new int[8];
 
     private Dx12GpuBuffer uniformBuffer;
     private GpuBufferSlice.MappedView uniformView;
@@ -375,6 +409,8 @@ public final class Dx12RtShadowDriver {
     private boolean radianceFailLogged;
     /** Last rt_lighting value pushed to the native latch (-1 = never). */
     private int pushedLightingMode = -1;
+    /** True when the last successful RR dispatch filtered the RTGI radiance pair. */
+    private boolean lastDenoiseRadiance;
     /** One-shot 5-band radiance readback (diagnostics; blocking). */
     private int radianceStatsFrames = -1;
     private boolean radianceStatsCompleted;
@@ -642,13 +678,20 @@ public final class Dx12RtShadowDriver {
         Dx12GpuTextureView shadowView;
         int shadowFormat;
         final boolean useDenoised = rrRan || handRan;
+        // Linear-light composite only when the denoised signal really came from
+        // the RTGI radiance pair; any fallback (guideless, failed dispatch) keeps
+        // the legacy display-space path unchanged.
+        final boolean linearRadiance = rrRan && this.lastDenoiseRadiance;
         if (nrcRan) {
             // One shader for every rt_nrc debug view: Stage D2 decides what goes
             // into GiTex.rgb and whether GiTex.a attenuates (0) or not.
-            pipeline = nrcCompositePipeline(useDenoised, color.getFormat().ordinal());
+            pipeline = nrcCompositePipeline(useDenoised, color.getFormat().ordinal(),
+                linearRadiance);
         } else if (useDenoised) {
             // 两条降噪路径的输出都是 R16_FLOAT（ML 优先），共用同一条合成管线。
-            pipeline = compositeDenoisedPipeline(color.getFormat().ordinal());
+            pipeline = linearRadiance
+                ? compositeRadiancePipeline(color.getFormat().ordinal())
+                : compositeDenoisedPipeline(color.getFormat().ordinal());
         } else {
             pipeline = compositePipeline(color.getFormat().ordinal());
         }
@@ -807,8 +850,19 @@ public final class Dx12RtShadowDriver {
                 System.err.flush();
             }
             buildCameraBlock(minecraft);
-            boolean ok = Dx12Native.dx12RtDenoiseDispatch(ctx, source.handle(),
-                this.denoised.handle(), this.cameraBlock, width, height);
+            // Radiance mode (rt_lighting=1 + rt_denoise=1): the denoiser's signal
+            // is the RTGI radiance pass's linear radiance/reference pair instead of
+            // the sun mask. The mask is still dispatched (the guide path and the
+            // fallback need it), but it is no longer what the denoiser filters.
+            final boolean radianceMode = this.pushedLightingMode == 1
+                && this.radiance != null && this.radianceRef != null;
+            boolean ok = radianceMode
+                ? Dx12Native.dx12RtDenoiseRadianceDispatch(ctx, this.visibility.handle(),
+                    this.radiance.handle(), this.radianceRef.handle(),
+                    this.denoised.handle(), this.cameraBlock, width, height)
+                : Dx12Native.dx12RtDenoiseDispatch(ctx, source.handle(),
+                    this.denoised.handle(), this.cameraBlock, width, height);
+            this.lastDenoiseRadiance = ok && radianceMode;
             if (!ok) {
                 this.denoiseFail++;
                 if (!this.denoiseFailLogged) {
@@ -827,9 +881,10 @@ public final class Dx12RtShadowDriver {
                 // RGBA16_FLOAT RT mask (today's path).
                 System.err.println(TAG + " first denoised dispatch ok: " + width + "x"
                     + height + " in="
-                    + (source == this.handDenoised ? "R16_FLOAT(hand-denoised)"
+                    + (this.lastDenoiseRadiance ? "RGBA16_FLOAT(RTGI radiance)+reference"
+                        : source == this.handDenoised ? "R16_FLOAT(hand-denoised)"
                         : "RGBA16_FLOAT(raw mask)")
-                    + " out=R16_FLOAT");
+                    + " out=R16_FLOAT(visibility)");
                 System.err.flush();
             }
             return true;
@@ -1241,10 +1296,10 @@ public final class Dx12RtShadowDriver {
         // for the display gamma: it is the only way that shader can de-gamma
         // before adding and re-encode after. No shader pack is active in this
         // path (the driver stands down when one is), so no pack reads Misc.
-        if (nrcActive()) {
-            buffer.putFloat(base + 128,
-                Dx12Config.getInstance().nrcDisplayGamma());
-        }
+        // Misc.x is the display gamma for every composite that works in linear
+        // light (NRC's GI add and the radiance-mode attenuation). The mask
+        // composite never reads it, so it is safe to fill for both.
+        buffer.putFloat(base + 128, Dx12Config.getInstance().nrcDisplayGamma());
 
         // ---- RTGI radiance pass uniforms (rt_lighting=1) --------------------
         // PassParams.w = block-light count (the shader's stale-index guard),
@@ -2490,9 +2545,9 @@ public final class Dx12RtShadowDriver {
         System.err.flush();
     }
 
-    /** NRC composite pipeline, keyed by (denoised shadow, target format). */
-    private long nrcCompositePipeline(boolean denoised, int formatOrdinal) {
-        int idx = denoised ? 2 : 0;
+    /** NRC composite pipeline, keyed by (denoised shadow, linear light, format). */
+    private long nrcCompositePipeline(boolean denoised, int formatOrdinal, boolean linear) {
+        int idx = (denoised ? 2 : 0) + (linear ? 4 : 0);
         if (this.nrcCompositePipeline[idx] != 0L
             && this.nrcCompositeFormat[idx] == formatOrdinal) {
             return this.nrcCompositePipeline[idx];
@@ -2507,10 +2562,28 @@ public final class Dx12RtShadowDriver {
         // the NRC composite silently fell back to plain rendering — which is why
         // rt_nrc=1 never changed the image before 2026-12-09.
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised),
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised, linear),
             formatOrdinal, new int[]{3, 3, 3}, 0, 0);
         this.nrcCompositePipeline[idx] = handle;
         this.nrcCompositeFormat[idx] = formatOrdinal;
+        return handle;
+    }
+
+    /** Linear-light composite for the radiance path (rt_lighting=1, no NRC). */
+    private long compositeRadiancePipeline(int formatOrdinal) {
+        if (this.compositeRadiancePipeline != 0L
+            && this.compositeRadianceFormat == formatOrdinal) {
+            return this.compositeRadiancePipeline;
+        }
+        if (this.compositeRadiancePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeRadiancePipeline);
+            this.compositeRadiancePipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_RADIANCE_PS, formatOrdinal,
+            new int[]{3, 3}, 0, 0);
+        this.compositeRadiancePipeline = handle;
+        this.compositeRadianceFormat = formatOrdinal;
         return handle;
     }
 
@@ -2585,6 +2658,10 @@ public final class Dx12RtShadowDriver {
         if (this.compositeDenoisedPipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositeDenoisedPipeline);
             this.compositeDenoisedPipeline = 0L;
+        }
+        if (this.compositeRadiancePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeRadiancePipeline);
+            this.compositeRadiancePipeline = 0L;
         }
         this.denoiseConfigured = false;
         this.denoiseFailLogged = false;

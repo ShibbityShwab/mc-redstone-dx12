@@ -102,6 +102,13 @@ $profileKeys = [ordered]@{
     'rt_nrc'             = '1'
     'rt_shadow_strength' = '55'
     'rt_sun_cone_live'   = '1'
+    # Experimental RTGI selectors are NOT part of the shipped profile. They are
+    # pinned here so a leftover value from an A/B probe can never silently turn
+    # the gate into a radiance-mode measurement (2026-12-10: the instance file
+    # kept rt_lighting=1 from a probe and the gate measured the wrong path).
+    # Scenario rows override them live through Dx12BenchEntrypoint.
+    'rt_lighting'        = '0'
+    'rtx_lights'         = '0'
 }
 switch ($Profile) {
     'rawmask'  { $profileKeys['rt_denoise'] = '0' }
