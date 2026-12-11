@@ -1,0 +1,9 @@
+{
+  "_comment": "rtx_reflections A/B on the linear-radiance composite (rt_lighting=1, rt_denoise=1, rt_nrc=0). Camera above the water column looking DOWN. Rows differ only in the reflection flag.",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
+  "profile": { "rt_lighting": 1, "rt_denoise": 1, "rt_hand_denoise": 0, "rt_nrc": 0 },
+  "scenarios": [
+    { "id": "rad-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "rad-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } }
+  ]
+}

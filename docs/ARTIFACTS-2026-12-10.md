@@ -1927,3 +1927,19 @@ Parallel capture: `-Mode parallel -Instances 3` on `reflections-spawn.json` prod
 (3 instances × 3 rows). Same-row cross-instance mean diff is 5.5–6.6/255 — that is temporal state
 (NRC/denoise/TAA), so parallel capture is good for coverage/throughput but not for pixel-exact A/B; use the
 sequential matrix for deltas.
+
+## Reflections on the linear-radiance composite — last gap closed (2026-12-11, round 94)
+
+`COMPOSITE_RADIANCE_REFLECTIONS_PS` mirrors the linear-light radiance composite (de-gamma, attenuate,
+re-encode) and then blends the display-space reflection buffer: `outDisp*(1-F) + refl.rgb`. Selected when
+`rt_lighting=1` **and** `rtx_reflections=1`; the plain radiance pipeline is untouched otherwise.
+
+Measured A/B (`bench/scenarios/reflections-ab-radiance.json`: rt_lighting=1, rt_denoise=1, rt_nrc=0, water
+pose looking down):
+
+| pair | mean abs diff /255 | pixels >2 | pixels >8 | max |
+|---|---|---|---|---|
+| rad-refl0 vs rad-refl1 | **3.30** | 54.0% | 22.0% | 70 |
+
+Every composite path now blends the reflection buffer: mask (3.70), denoised (4.31), NRC shipping all-on
+(7.13), linear radiance (3.30). The reflection feature is complete for water across the flag combinations.
