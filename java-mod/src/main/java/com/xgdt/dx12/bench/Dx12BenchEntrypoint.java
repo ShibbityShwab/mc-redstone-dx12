@@ -905,6 +905,15 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         try {
             this.captureFile = this.outDir.resolve("matrix-" + this.tag + "-"
                 + this.plan.get(this.index).safeId + ".png").toString();
+            // Prefer the presented swapchain buffer: the vanilla screenshot path can read a
+            // pre-HUD world target at a different frame stage, which showed up inverted in some
+            // rows (2026-12-11). The present dump is exactly what the display showed.
+            if (capturePresentFrame(this.captureFile)) {
+                releaseCaptureLock();
+                this.captureOk = true;
+                this.captureDone = true;
+                return;
+            }
             RenderTarget target = client.gameRenderer.mainRenderTarget();
             final String dest = this.captureFile;
             Screenshot.takeScreenshot(target, image -> {
@@ -922,6 +931,102 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.warn("screenshot failed: " + t);
             releaseCaptureLock();
             this.captureDone = true;
+        }
+    }
+
+    /** Dump the presented swapchain buffer to PNG (correct orientation); false = fall back. */
+    private boolean capturePresentFrame(String pngPath) {
+        try {
+            long surface = Dx12Native.dx12GetActiveSurfaceHandle();
+            if (surface == 0L) {
+                return false;
+            }
+            String ppm = pngPath + ".present.ppm";
+            java.nio.file.Files.deleteIfExists(Path.of(ppm));
+            if (!Dx12Native.dx12DumpSurfaceToPpm(surface, ppm)) {
+                return false;
+            }
+            // The dump lands at the top of the next frame; wait for it.
+            final Path ppmPath = Path.of(ppm);
+            final long deadline = System.nanoTime() + 1_500_000_000L;
+            while (System.nanoTime() < deadline && !java.nio.file.Files.exists(ppmPath)) {
+                try {
+                    Thread.sleep(10L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (!java.nio.file.Files.exists(ppmPath)) {
+                return false;
+            }
+            return convertPpmToPng(ppmPath, Path.of(pngPath));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Minimal binary PPM (P6) -> PNG converter for the present dumps. */
+    private static boolean convertPpmToPng(Path ppmPath, Path pngPath) {
+        try {
+            byte[] data = java.nio.file.Files.readAllBytes(ppmPath);
+            int pos = 0;
+            while (pos < data.length && data[pos] != '\n') {
+                pos++;
+            }
+            pos++;
+            java.util.List<Integer> nums = new java.util.ArrayList<>();
+            while (pos < data.length && nums.size() < 3) {
+                while (pos < data.length && (data[pos] == ' ' || data[pos] == '\n'
+                        || data[pos] == '\r' || data[pos] == '\t')) {
+                    pos++;
+                }
+                if (pos < data.length && data[pos] == '#') {
+                    while (pos < data.length && data[pos] != '\n') {
+                        pos++;
+                    }
+                    continue;
+                }
+                int v = 0;
+                boolean any = false;
+                while (pos < data.length && data[pos] >= '0' && data[pos] <= '9') {
+                    v = v * 10 + (data[pos] - '0');
+                    pos++;
+                    any = true;
+                }
+                if (!any) {
+                    break;
+                }
+                nums.add(v);
+            }
+            if (nums.size() < 3) {
+                return false;
+            }
+            final int w = nums.get(0);
+            final int h = nums.get(1);
+            if (pos < data.length && (data[pos] == ' ' || data[pos] == '\n'
+                    || data[pos] == '\r')) {
+                pos++;
+            }
+            if (w <= 0 || h <= 0 || data.length - pos < w * h * 3) {
+                return false;
+            }
+            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(
+                w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int i = pos + (y * w + x) * 3;
+                    int r = data[i] & 0xFF;
+                    int g = data[i + 1] & 0xFF;
+                    int b = data[i + 2] & 0xFF;
+                    img.setRGB(x, y, (r << 16) | (g << 8) | b);
+                }
+            }
+            javax.imageio.ImageIO.write(img, "png", pngPath.toFile());
+            java.nio.file.Files.deleteIfExists(ppmPath);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

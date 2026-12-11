@@ -2151,3 +2151,19 @@ switched to the present buffer. Candidate fix: use the existing present-dump pat
 `Screenshot`.
 
 Client left in-world at render_scale=100; save untouched.
+
+## Harness capture fixed: present-buffer dump (2026-12-11, round 105)
+
+`Dx12BenchEntrypoint.startCapture` now tries the presented swapchain buffer first
+(`dx12GetActiveSurfaceHandle` + `dx12DumpSurfaceToPpm`, then a minimal P6→PNG converter, waiting up to 1.5 s
+for the dump to land at the top of the next frame) and falls back to `Screenshot` only if that fails.
+
+Verified in two runs: captures are now **1280x720** (window, not the 857x482 world target) and **upright**
+(top-band brightness 175.6 vs bottom 84.2; sky/clouds at the top, hand bottom-right). The earlier inverted
+rows were the pre-HUD world target, as diagnosed.
+
+With trustworthy captures, the NRC visual A/B is signed off: with `rt_denoise=1`, NRC off vs on gives 3.56/255
+mean diff (41.7% >4) and brightness 105.4 → 107.5, and the NRC-on frame is clean — **no sun-tracking band**.
+The `inf` guard plus the capture fix close item (1) both numerically and visually.
+
+Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
