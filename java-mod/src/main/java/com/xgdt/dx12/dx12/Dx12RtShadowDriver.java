@@ -343,7 +343,7 @@ public final class Dx12RtShadowDriver {
         }
         """;
 
-    private static String nrcCompositeShader(boolean denoised, boolean linear) {
+    private static String nrcCompositeShader(boolean denoised, boolean linear, boolean reflections) {
         String shadowRead = denoised
             ? "float visible = saturate(Denoised.Sample(InSampler, uv).r);"
             : "float visible = saturate(Visibility.Sample(InSampler, uv).r);";
@@ -353,6 +353,7 @@ public final class Dx12RtShadowDriver {
         return "Texture2D<float4> SceneColor : register(t0);\n"
             + shadowDecl + "\n"
             + "Texture2D<float4> GiTex : register(t2);\n"
+            + (reflections ? "Texture2D<float4> Reflections : register(t3);\n" : "")
             + "SamplerState InSampler : register(s0);\n"
             + "\n"
             + "float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET\n"
@@ -370,7 +371,12 @@ public final class Dx12RtShadowDriver {
                 ? "    float3 baseLin = pow(max(scene.rgb, 0.0), gamma) * (1.0 - occlusion);\n"
                 : "    float3 baseLin = pow(max(scene.rgb * (1.0 - occlusion), 0.0), gamma);\n")
             + "    float3 outLin = baseLin * saturate(gi.a) + max(gi.rgb, 0.0);\n"
-            + "    return float4(pow(max(outLin, 0.0), 1.0 / gamma), scene.a);\n"
+            + "    float3 outDisp = pow(max(outLin, 0.0), 1.0 / gamma);\n"
+            + (reflections
+                ? "    float4 reflR = Reflections.Sample(InSampler, uv);\n"
+                  + "    float fresnel = saturate(reflR.a);\n"
+                  + "    return float4(outDisp * (1.0 - fresnel) + reflR.rgb, scene.a);\n"
+                : "    return float4(outDisp, scene.a);\n")
             + "}\n";
     }
 
@@ -557,7 +563,7 @@ public final class Dx12RtShadowDriver {
     private String nrcLiveSig;
 
     /** Cache of the NRC composite pipelines keyed by (denoised, linear, debug). */
-    private final long[] nrcCompositePipeline = new long[8];
+    private final long[] nrcCompositePipeline = new long[16];
     private final int[] nrcCompositeFormat = new int[8];
 
     private Dx12GpuBuffer uniformBuffer;
@@ -985,11 +991,14 @@ public final class Dx12RtShadowDriver {
         // the legacy display-space path unchanged.
         final boolean linearRadiance = rrRan && this.lastDenoiseRadiance;
         boolean useReflectionsComposite = false;
+        final boolean nrcReflections = nrcRan
+            && Dx12Config.getInstance().getRtxReflections() == 1
+            && this.reflectionTex != null;
         if (nrcRan) {
             // One shader for every rt_nrc debug view: Stage D2 decides what goes
             // into GiTex.rgb and whether GiTex.a attenuates (0) or not.
             pipeline = nrcCompositePipeline(useDenoised, color.getFormat().ordinal(),
-                linearRadiance);
+                linearRadiance, nrcReflections);
         } else if (useDenoised) {
             // 两条降噪路径的输出都是 R16_FLOAT（ML 优先），共用同一条合成管线。
             final boolean wantReflections = Dx12Config.getInstance().getRtxReflections() == 1
@@ -1025,7 +1034,18 @@ public final class Dx12RtShadowDriver {
             new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, colorWidth, colorHeight);
         try {
             Dx12Native.dx12SetPipeline(ctx, pipeline, false);
-            if (nrcRan) {
+            if (nrcRan && nrcReflections) {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(sceneTex,
+                        sceneView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
+                        shadowFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.nrcGi,
+                        this.nrcGiView, GpuFormat.RGBA16_FLOAT.ordinal(), 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.reflectionTex,
+                        this.reflectionView, GpuFormat.RGBA16_FLOAT.ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+            } else if (nrcRan) {
                 Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
                     new Dx12ShaderPackRenderer.Dx12TextureRef(sceneTex,
                         sceneView, this.compositeFormat, 3),
@@ -2966,8 +2986,9 @@ public final class Dx12RtShadowDriver {
     }
 
     /** NRC composite pipeline, keyed by (denoised shadow, linear light, format). */
-    private long nrcCompositePipeline(boolean denoised, int formatOrdinal, boolean linear) {
-        int idx = (denoised ? 2 : 0) + (linear ? 4 : 0);
+    private long nrcCompositePipeline(boolean denoised, int formatOrdinal, boolean linear,
+                                      boolean reflections) {
+        int idx = (denoised ? 2 : 0) + (linear ? 4 : 0) + (reflections ? 8 : 0);
         if (this.nrcCompositePipeline[idx] != 0L
             && this.nrcCompositeFormat[idx] == formatOrdinal) {
             return this.nrcCompositePipeline[idx];
@@ -2982,8 +3003,8 @@ public final class Dx12RtShadowDriver {
         // the NRC composite silently fell back to plain rendering — which is why
         // rt_nrc=1 never changed the image before 2026-12-09.
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised, linear),
-            formatOrdinal, new int[]{3, 3, 3}, 0, 0);
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised, linear, reflections),
+            formatOrdinal, reflections ? new int[]{3, 3, 3, 3} : new int[]{3, 3, 3}, 0, 0);
         this.nrcCompositePipeline[idx] = handle;
         this.nrcCompositeFormat[idx] = formatOrdinal;
         return handle;

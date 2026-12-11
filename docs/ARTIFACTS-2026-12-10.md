@@ -1889,3 +1889,22 @@ So the blend works on the shipped Ray-Regeneration denoise path, not just the ma
 Open: with `rt_nrc=1` (the default shipping all-on profile) the NRC composite is selected instead and still
 ignores the reflection buffer (it binds 3 textures; the blend needs a fourth or a pre-blend). That and the
 radiance composite remain the last composite gaps.
+
+## Reflections composited on the NRC path (shipped all-on) (2026-12-11, round 92)
+
+`nrcCompositeShader(denoised, linear, reflections)` now optionally declares `Reflections` at t3 and blends
+`outDisp*(1-F) + refl.rgb` **after** the linear GI composite is re-encoded to display space (the reflection
+buffer is display-space, like the mask/denoised composites). `nrcCompositePipeline` grew a fourth variant
+axis (index bit 8, bindings `{3,3,3,3}`), and the NRC descriptor push binds the reflection texture when
+`rtx_reflections=1`.
+
+Measured A/B (`bench/scenarios/reflections-ab-nrc.json`: rt_denoise=1, rt_nrc=1 — the shipping all-on
+composite, water pose looking down):
+
+| pair | mean abs diff /255 | pixels >2 | pixels >8 | max |
+|---|---|---|---|---|
+| nrc-refl0 vs nrc-refl1 | **7.13** | 77.8% | 43.3% | 128 |
+
+So the reflection blend is now present under the actual shipped composite stack (denoise + NRC), not just
+the mask/denoised paths. The only composite that still ignores the buffer is the linear-radiance one
+(`rt_lighting=1`), which is an independent flag combination.
