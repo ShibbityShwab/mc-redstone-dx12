@@ -2,12 +2,12 @@
 // Source: native/shaders/rt_reflections.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File .\native\shaders\embed-hlsl.ps1
 //
-// source sha256 = c58d369b62df8c30b9e49f999c52cfc17065100801f3a226df986feae0492dd4
+// source sha256 = a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the RT pipeline).
-constexpr const char* kRtReflectionsHlslSha256 = "c58d369b62df8c30b9e49f999c52cfc17065100801f3a226df986feae0492dd4";
+constexpr const char* kRtReflectionsHlslSha256 = "a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496";
 
 // Compiled at runtime by DXC into a lib_6_3 DXIL library.
 static const char kRtReflectionsHlsl[] = R"RTRF(
@@ -78,8 +78,15 @@ void ReflectionRayGen()
     const uint2 dims = DispatchRaysDimensions().xy;
     const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
                               1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
-    const float4 hp = mul(InvViewProj, float4(ndc, 1.0, 1.0));
-    const float3 primary = normalize(hp.xyz / hp.w);
+    // Camera basis written by the driver (Options[0..3]); avoids the unreliable InvViewProj
+    // inverse basis at large pitches.
+    const float3 camRight = Options[0].xyz;
+    const float3 camUp = Options[1].xyz;
+    const float3 camForward = Options[2].xyz;
+    const float2 tanHalf = Options[3].xy;
+    const float3 primary = normalize(camForward
+        + camRight * (ndc.x * tanHalf.x)
+        + camUp * (ndc.y * tanHalf.y));
 
     ReflectionPayload surface;
     surface.hit = 0.0;

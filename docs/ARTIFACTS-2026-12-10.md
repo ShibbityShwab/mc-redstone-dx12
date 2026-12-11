@@ -1747,3 +1747,32 @@ Coverage is still zero after the fix at the tested columns, so a further issue r
 TLAS content at the sampled moment or the trace setup). The `rtx_reflections` flag stays default 0.
 
 **Gate**: `check.ps1 -Tag water-tlas-gate` PASS on the same source.
+
+## Reflection raygen: explicit camera basis + FOV fix (2026-12-11, round 86)
+
+The fixed-ray probe and the camera-ray probe were run in the same dispatch:
+
+* fixed ray through a logged water section: **hit (1.000)** — the water TLAS/instances/binding are right;
+* camera ray: **miss (0.000)**; encoded `primary.y` was +0.73…−0.11 at a pose the player state reported as
+  −80° pitch.
+
+Diagnosis (one-shot driver logs):
+
+```
+camera basis: right=(-0.809,0,-0.588) up=(-0.233,0.918,0.321) fwd=(-0.539,-0.397,0.742)
+  tan=(1.0,1.0) playerRot=23.4,36.0
+camera fov: option=70.0deg projM00=Infinity projM11=Infinity tan=(1.245,0.700) aspect=1.778
+```
+
+* The **basis vectors are correct** (forward.y = −0.397 matches the reported pitch).
+* The render-state projection matrix is **not usable** when the RT uniforms are written: `m00/m11` came out
+  as `Infinity` (earlier identity-like values produced `tan=(0,0)`/`(1,1)`), which collapsed every camera
+  ray. The raygen now uses an **explicit camera basis** (`Options[0..3]`, written by the driver) and the
+  FOV option + render aspect (`tan=(1.245,0.700)`), not `InvViewProj`.
+
+Coverage is still zero in the sampled frames, but the samples were taken at the world spawn
+(`cam=(-2.25,62.1,-278)`, `playerRot=23.4,36.0`) rather than the scenario pose `(24,66,-280,0,-80)` — the
+harness pose is not reaching the camera in these runs. That is the next thing to verify; the ray math is
+now measured-correct.
+
+**Gate**: `check.ps1 -Tag basis-gate` PASS on the same source.

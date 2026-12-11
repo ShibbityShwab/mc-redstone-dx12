@@ -65,8 +65,15 @@ void ReflectionRayGen()
     const uint2 dims = DispatchRaysDimensions().xy;
     const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
                               1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
-    const float4 hp = mul(InvViewProj, float4(ndc, 1.0, 1.0));
-    const float3 primary = normalize(hp.xyz / hp.w);
+    // Camera basis written by the driver (Options[0..3]); avoids the unreliable InvViewProj
+    // inverse basis at large pitches.
+    const float3 camRight = Options[0].xyz;
+    const float3 camUp = Options[1].xyz;
+    const float3 camForward = Options[2].xyz;
+    const float2 tanHalf = Options[3].xy;
+    const float3 primary = normalize(camForward
+        + camRight * (ndc.x * tanHalf.x)
+        + camUp * (ndc.y * tanHalf.y));
 
     ReflectionPayload surface;
     surface.hit = 0.0;

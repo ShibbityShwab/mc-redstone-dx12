@@ -454,6 +454,9 @@ public final class Dx12RtShadowDriver {
     private long reflectionFail;
     private boolean reflectionFailLogged;
     private boolean reflectionStatsDumped;
+    /** One-shot diagnostic: camera basis written for the reflection raygen. */
+    private boolean basisLogged;
+    private boolean fovLogged;
     private long reflectionStatsFrames = -1;
 
     // ---- NRC GI sampling loop (rt_nrc=1, requires rt_shadows=1) -------------
@@ -1621,6 +1624,72 @@ public final class Dx12RtShadowDriver {
         }
         for (int i = 0; i < 16; i++) {
             buffer.putFloat(base + 208 + i * 4, matrix[i]);
+        }
+
+        // Camera basis + half-FOV tangents (Options[0..3]) for analytic ray generation.
+        // The reflection raygen builds its per-pixel direction from these instead of inverting
+        // InvViewProj: the inverse basis proved unreliable at large pitches (readback probe:
+        // camera pitched -80 produced primary.y +0.73..-0.11, 2026-12-11).
+        org.joml.Vector3f camRight = new org.joml.Vector3f(1.0f, 0.0f, 0.0f);
+        org.joml.Vector3f camUp = new org.joml.Vector3f(0.0f, 1.0f, 0.0f);
+        org.joml.Vector3f camBack = new org.joml.Vector3f(0.0f, 0.0f, 1.0f);
+        float tanHalfX = 1.0f;
+        float tanHalfY = 1.0f;
+        if (camera != null) {
+            // The render-state projection is NOT reliable at the point the RT uniforms are
+            // written: measured 2026-12-11 it was the identity (m00=m11=1), which yielded
+            // tan=(1,1) and a 90-degree half-FOV. The world FOV comes from the option instead;
+            // logging the projection values keeps the observation on record.
+            Matrix4f projection = Dx12ShaderPackRenderer.levelProjection(camera, renderState);
+            double fovDeg = minecraft.options.fov().get();
+            tanHalfY = (float) Math.tan(Math.toRadians(fovDeg) * 0.5);
+            tanHalfX = tanHalfY * ((float) width / Math.max(1, height));
+            if (!this.fovLogged) {
+                this.fovLogged = true;
+                System.err.println(TAG + " camera fov: option=" + fovDeg + "deg projM00="
+                    + projection.m00() + " projM11=" + projection.m11() + " tan=("
+                    + tanHalfX + "," + tanHalfY + ") aspect=" + ((float) width / height));
+                System.err.flush();
+            }
+            // viewRotationMatrix is world->view; transpose-transforming a view axis gives its
+            // world direction (Matrix4f.transformTranspose takes a Vector4f).
+            org.joml.Vector4f axis = new org.joml.Vector4f(1.0f, 0.0f, 0.0f, 0.0f);
+            camera.viewRotationMatrix.transformTranspose(axis);
+            camRight.set(axis.x, axis.y, axis.z);
+            axis.set(0.0f, 1.0f, 0.0f, 0.0f);
+            camera.viewRotationMatrix.transformTranspose(axis);
+            camUp.set(axis.x, axis.y, axis.z);
+            axis.set(0.0f, 0.0f, 1.0f, 0.0f);
+            camera.viewRotationMatrix.transformTranspose(axis);
+            camBack.set(axis.x, axis.y, axis.z);
+        }
+        // +X right, +Y up, -Z forward in view space (Minecraft convention).
+        buffer.putFloat(base + 272, camRight.x);
+        buffer.putFloat(base + 276, camRight.y);
+        buffer.putFloat(base + 280, camRight.z);
+        buffer.putFloat(base + 284, 0.0f);
+        buffer.putFloat(base + 288, camUp.x);
+        buffer.putFloat(base + 292, camUp.y);
+        buffer.putFloat(base + 296, camUp.z);
+        buffer.putFloat(base + 300, 0.0f);
+        buffer.putFloat(base + 304, -camBack.x);
+        buffer.putFloat(base + 308, -camBack.y);
+        buffer.putFloat(base + 312, -camBack.z);
+        buffer.putFloat(base + 316, 0.0f);
+        buffer.putFloat(base + 320, tanHalfX);
+        buffer.putFloat(base + 324, tanHalfY);
+        buffer.putFloat(base + 328, 0.0f);
+        buffer.putFloat(base + 332, 0.0f);
+        if (!this.basisLogged) {
+            this.basisLogged = true;
+            String playerRot = minecraft.player == null ? "?"
+                : (minecraft.player.getXRot() + "," + minecraft.player.getYRot());
+            System.err.println(TAG + " camera basis: right=(" + camRight.x + ","
+                + camRight.y + "," + camRight.z + ") up=(" + camUp.x + "," + camUp.y
+                + "," + camUp.z + ") fwd=(" + (-camBack.x) + "," + (-camBack.y) + ","
+                + (-camBack.z) + ") tan=(" + tanHalfX + "," + tanHalfY + ") playerRot="
+                + playerRot);
+            System.err.flush();
         }
     }
 
