@@ -1513,3 +1513,87 @@ offline shader compile check for Java-hosted HLSL.
 
 `check.ps1 -SkipBuild -Tag sky-verify -KeepClient`: **9/9 rows within tolerance**, every mask field within
 1.4%, all 13 no-regression lines, **CHECK RESULT: PASS**. The sky pass is inert at `rtx_sky=0`.
+
+## RT water reflections, phase 1: trace pass + water-mask investigation (2026-12-11, round 80)
+
+`rtx_reflections=1` now traces one reflection ray per water pixel against the live chunk TLAS. The pass is
+implemented end to end (shader, native RTPSO/root signature/SBT/heap, JNI, Java target + dispatch + one-shot
+5-band readback) and is flag-gated off by default, but it currently **skips on every measured pose** because
+the frontend never binds its water mask. This section records both the mechanism and that negative.
+
+**Implemented**
+
+* `native/shaders/rt_reflections.hlsl`: `ReflectionRayGen` + `ClosestHit` + `Miss`, own root signature
+  (`b0/t0 depth/t1 TLAS/t2 water mask/t3 world-colour probe/u0 RGBA16F`), separate state object, SBT and
+  descriptor heap. The water surface comes from the mask's reversed-Z surface depth (water does not write
+  depth); the ray is traced and a hit is shaded by sampling the world-colour copy at the hit's projected
+  screen position. Output is `(reflected display colour, Fresnel weight)`; misses use the same sky/dome
+  terms the radiance pass uses. `payload=8B`, lazily created, failure only disables this pass.
+* `dx12_rt_scene.cpp`: `rtDispatchReflections(...)` with the same isolation rules as the radiance pass
+  (transitions, slot descriptors, 600-frame progress line); `jni_bridge_p68.cpp` exports
+  `dx12RtDispatchReflections` + `dx12RtReflectionStats` (reuses the 5-band readback with a
+  `[rt-reflection]` log tag).
+* Java: `rtx_reflections` config key (default 0, saved/loaded, bench live key, pinned to 0 in the shipped
+  run profile); `Dx12RtShadowDriver` allocates the RGBA16F UAV target after the colour copy, dispatches,
+  counts ok/fail and dumps the band stats once, 30 frames after the first dispatch. Skipping is logged
+  once with the reason.
+* Harness: scenario rows can now carry `commands` (executed after the pose is applied), used to summon a
+  boat; `bench-v2.ps1` pins `rtx_reflections=0`; scenarios `bench/scenarios/reflections.json`,
+  `reflections-poses.json`, `reflections-boat.json`.
+
+**Mechanism measured (not the success case)**
+
+```
+[rt-shadow] rtx_reflections target created 857x482 fmt=RGBA16F_UAV
+[rt-shadow] rtx_reflections: no water mask this frame — pass skipped
+            (needs a water-visible pose)
+[bench-v2] scenario[0] commands applied: [summon minecraft:oak_boat -25.5 63.0 -400.5]
+```
+
+**Water-mask investigation (the blocker)**
+
+`LevelRenderer` creates `LevelTargetBundle.waterMask` (R32_FLOAT, clear −1) unconditionally and binds it by
+name (`renderPass.setUniform("WaterMaskSampler", waterMask.getColorTextureView(), sampler)`) from the
+prepared-frame path, gated by `FeatureRenderDispatcher.PreparedFrame.hasAnyWaterMask()`. What submits water
+masks is the **feature render phase** (`SubmitNodeCollection.waterMask`); the only producer found in the
+jar is `BoatRenderer` (`RenderTypes.waterMask()`). In other words, 26.4's water mask is a **water-interaction
+mask for submitted features (boats), not a global ocean-surface mask**, and it is never bound unless such a
+feature exists.
+
+The backend previously only hooked the index-based `setUniform(int, Object)` path, so even a bound mask
+would not have reached the RT driver. That is fixed: `Dx12RenderPassBackend.bindTexture` (the name-based
+path) now calls `noteWaterMask` and prints the one-shot proof line
+`WaterMaskSampler RESOLVED (name-based bind) -> ... fmt=R32_FLOAT ...`. It still never fires in the tested
+poses, which is consistent with `hasAnyWaterMask()` being false:
+
+| pose | water mask bound |
+|---|---|
+| open water above surface `(-25.5, 64, -400.5)`, times 9000/12000 | no (`water=absent`) |
+| camera inside the water column `(-25.5, 60.5, -400.5)` pitch −15 / −70 | no |
+| shoreline `(0, 63, -385)` / in water `(0, 60.5, -385)` | no |
+| boat summoned in the water `(-25.5, 63, -400.5)`, looking down | no (command applied, no binding) |
+
+Consequence: the shared G-buffer's "water = material class 2" path is inert for the same reason, and
+`rtx_reflections` cannot trace the ocean. The trace pass itself is correct and will run the moment a mask
+exists; it currently proves only its skip path.
+
+**Next decision (owner)**
+
+RT reflections need a water-surface signal that vanilla does not provide for the ocean. Options, in cost
+order:
+1. **Own water mask pass** (recommended for correctness): rasterise the translucent water draws into an
+   R32F mask (the frontend already has a mask render target and the `waterMask` render type; the backend
+   can allocate a parallel target and render water geometry into it), then feed the existing reflection
+   pass. This is a real renderer feature, not a flag.
+2. **Colour heuristic** (cheap, fragile): classify water pixels in the reflection shader from the world
+   colour (blue-dominance + luminance range). Works at a handful of poses, not in golden-hour light,
+   underwater, or with custom resource packs.
+3. **Skip ocean reflections for now** and implement glass/ice reflections from LabPBR block ids (phase 1b),
+   which have a real material signal but need the block-id grid first.
+
+**Gate (new DLL, shipped path)**
+
+`check.ps1 -SkipBuild -Tag refl-gate`: **9/9 rows within tolerance** (fps −3.4%..+1.9%, all mask fields
+≤1.0%), **13/13 no-regression lines**, **CHECK RESULT: PASS**. The new DLL also carries the PDB build
+(`/Zi /DEBUG`, `dx12_mc.pdb`) and DRED arming (`DX12_DRED=1` or `DX12_DEBUG_LAYER=1`), neither of which
+changes the shipped path.

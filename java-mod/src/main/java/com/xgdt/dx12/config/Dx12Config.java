@@ -52,6 +52,13 @@ public class Dx12Config {
      * twilight, procedural stars) in the post-world composite path.
      */
     private static final String KEY_RTX_SKY = "rtx_sky";
+    /**
+     * RT water reflections: 0 = off (shipped default), 1 = one reflection ray per
+     * water pixel against the chunk TLAS, writing (reflected colour, Fresnel
+     * weight) for the composite. Probe phase: the pass runs and is measured, the
+     * composite blend lands next.
+     */
+    private static final String KEY_RTX_REFLECTIONS = "rtx_reflections";
     private static final String KEY_RT_DENOISE_PENUMBRA = "rt_denoise_penumbra";
     /**
      * REMOVED user switch, tolerated on load for one release. The shared
@@ -179,6 +186,8 @@ public class Dx12Config {
     private int rtLighting = 0;
     /** Physical sky/atmosphere replacement: 0 = vanilla sky (default), 1 = rtx_sky model. */
     private int rtxSky = 0;
+    /** RT water reflections: 0 = off (default), 1 = trace reflection rays for water pixels. */
+    private int rtxReflections = 0;
     /**
      * Radius, in tenths of a render pixel, of the legacy dithered disk tap
      * applied to the sun-visibility mask before denoising.
@@ -611,6 +620,15 @@ public class Dx12Config {
         save();
     }
 
+    /** RT water reflections (0 = off, 1 = trace reflection rays for water pixels). */
+    public int getRtxReflections() { return rtxReflections; }
+
+    public void setRtxReflections(int enabled) {
+        this.rtxReflections = enabled == 1 ? 1 : 0;
+        props.setProperty(KEY_RTX_REFLECTIONS, String.valueOf(this.rtxReflections));
+        save();
+    }
+
     /** åŠå½±æŠ–åŠ¨åŠå¾„ï¼ˆå•ä½ï¼š0.1 æ¸²æŸ“åƒç´ ï¼›0 = å…³é—­æŠ–åŠ¨ï¼Œç›´æŽ¥ç”¨å…‰è¿½è‡ªèº«çš„å™ªå£°ï¼‰ã€‚ */
     public int getRtDenoisePenumbra() { return rtDenoisePenumbra; }
 
@@ -956,6 +974,8 @@ public class Dx12Config {
                 rtxLights = parseInt(props.getProperty(KEY_RTX_LIGHTS, "0"), 0) == 1 ? 1 : 0;
                 rtLighting = parseInt(props.getProperty(KEY_RT_LIGHTING, "0"), 0) == 1 ? 1 : 0;
                 rtxSky = parseInt(props.getProperty(KEY_RTX_SKY, "0"), 0) == 1 ? 1 : 0;
+                rtxReflections = parseInt(props.getProperty(KEY_RTX_REFLECTIONS, "0"), 0) == 1
+                    ? 1 : 0;
                 rtDenoisePenumbra = Math.max(0, Math.min(200,
                     parseInt(props.getProperty(KEY_RT_DENOISE_PENUMBRA, "0"), 0)));
                 // The former `gbuffer` switch is gone: the shared G-buffer is an
@@ -1067,6 +1087,7 @@ public class Dx12Config {
         props.setProperty(KEY_RTX_LIGHTS, String.valueOf(rtxLights));
         props.setProperty(KEY_RT_LIGHTING, String.valueOf(rtLighting));
         props.setProperty(KEY_RTX_SKY, String.valueOf(rtxSky));
+        props.setProperty(KEY_RTX_REFLECTIONS, String.valueOf(rtxReflections));
         props.setProperty(KEY_RT_DENOISE_PENUMBRA, String.valueOf(rtDenoisePenumbra));
                 props.setProperty(KEY_RT_HAND_DENOISE, String.valueOf(rtHandDenoise));
                 props.setProperty(KEY_RT_HAND_DENOISE_STRENGTH,

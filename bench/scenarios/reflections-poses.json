@@ -1,0 +1,11 @@
+{
+  "_comment": "rtx_reflections probe, pose hunt (2026-12-11): find a pose where the frontend's 10-entry terrain_translucent_improved_fog variant (the one with WaterMaskSampler) actually draws and binds the mask. The open-water pose above the surface (-25.5,64,-400.5) reports water=absent, so try the camera INSIDE the water column (water top y=62 there) and the shoreline column (0,-385, water top y=60, solid top y=63). Evidence is the [rt-shadow] rtx_reflections first dispatch / band stats lines and the gbuffer status water=<texture>.",
+  "pose": [-25.5, 60.5, -400.5, 200.0, -15.0],
+  "profile": { "rt_hand_denoise": 1, "rtx_reflections": 1 },
+  "scenarios": [
+    { "id": "under-09000", "time": 9000, "pose": [-25.5, 60.5, -400.5, 200.0, -15.0] },
+    { "id": "under-09000-up", "time": 9000, "pose": [-25.5, 60.5, -400.5, 200.0, -70.0] },
+    { "id": "shore-12000", "time": 12000, "pose": [0.0, 63.0, -385.0, 0.0, -15.0] },
+    { "id": "shore-12000-water", "time": 12000, "pose": [0.0, 60.5, -385.0, 0.0, -30.0] }
+  ]
+}

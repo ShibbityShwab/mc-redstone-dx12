@@ -444,6 +444,17 @@ public final class Dx12RtShadowDriver {
     private boolean skyFailLogged;
     /** The depth texture itself (the sky pass binds its SRV alongside depthView). */
     private Dx12GpuTexture depthTexture;
+    // ---- rtx_reflections: RT water reflections (probe phase) ------------------
+    /** RGBA16F trace output: rgb = reflected display colour, a = Fresnel weight. */
+    private Dx12GpuTexture reflectionTex;
+    private Dx12GpuTextureView reflectionView;
+    private int reflectionWidth;
+    private int reflectionHeight;
+    private long reflectionOk;
+    private long reflectionFail;
+    private boolean reflectionFailLogged;
+    private boolean reflectionStatsDumped;
+    private long reflectionStatsFrames = -1;
 
     // ---- NRC GI sampling loop (rt_nrc=1, requires rt_shadows=1) -------------
     /** Reduced-res predicted radiance, RGBA16_FLOAT + UAV. Allocated only when on. */
@@ -750,6 +761,8 @@ public final class Dx12RtShadowDriver {
             + " guides=" + this.gbufferOk + "/" + (this.gbufferOk + this.gbufferFail)            + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
             + " hand=" + this.handOk + "/" + (this.handOk + this.handFail)
             + " radiance=" + this.radianceOk + "/" + (this.radianceOk + this.radianceFail)
+            + " reflections=" + this.reflectionOk + "/"
+            + (this.reflectionOk + this.reflectionFail)
             + " lighting=" + this.pushedLightingMode
             + " stats=" + Dx12Native.dx12RtStats()
             + " | " + Dx12RtScene.debugSummary());
@@ -788,6 +801,23 @@ public final class Dx12RtShadowDriver {
         // 4) 合成：颜色读不出来（同一资源不能既当 RT 又当 SRV），先整幅拷一份。
         Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), this.colorCopy.handle(),
             0, 0, 0, 0, 0, 0, colorWidth, colorHeight);
+
+        // 4a00) rtx_reflections: one reflection ray per water pixel against the
+        //       live TLAS, shaded from the world-colour copy at the hit's screen
+        //       position. Probe phase: dispatch + one-shot band readback only;
+        //       the composite blend lands next. Off = zero work.
+        if (Dx12Config.getInstance().getRtxReflections() == 1) {
+            try {
+                tryReflections(ctx, colorWidth, colorHeight, slot);
+            } catch (Throwable t) {
+                this.reflectionFail++;
+                if (!this.reflectionFailLogged) {
+                    this.reflectionFailLogged = true;
+                    System.err.println(TAG + " rtx_reflections pass failed: " + t);
+                    System.err.flush();
+                }
+            }
+        }
 
         // 4a0) rtx_sky: replace vanilla's sky with the physical atmosphere in a
         //      second colour copy. Every composite below then reads THIS copy, so
@@ -957,6 +987,8 @@ public final class Dx12RtShadowDriver {
                 + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%"
                 + " denoise=" + this.denoiseOk + "/" + (this.denoiseOk + this.denoiseFail)
                 + " radiance=" + this.radianceOk + "/" + (this.radianceOk + this.radianceFail)
+                + " reflections=" + this.reflectionOk + "/"
+                + (this.reflectionOk + this.reflectionFail)
                 + " lighting=" + this.pushedLightingMode
                 + " stats="
                 + Dx12Native.dx12RtStats() + " | " + Dx12RtScene.debugSummary());
@@ -2958,9 +2990,106 @@ public final class Dx12RtShadowDriver {
         return true;
     }
 
+    // ------------------------------------------------------------------
+    // rtx_reflections: RT water reflections (probe phase)
+    //
+    // The trace pass runs after the colour copy (it samples that copy) and is
+    // gated by rtx_reflections=1. This phase only dispatches and reads back the
+    // 5-band statistics; the composite blend that consumes the RGBA16F output is
+    // the next step, so the shipped image is unchanged even when it is on.
+    // ------------------------------------------------------------------
+
+    private void ensureReflectionTargets(int width, int height) {
+        if (this.reflectionTex != null && this.reflectionWidth == width
+            && this.reflectionHeight == height) {
+            return;
+        }
+        closeReflectionTargets();
+        this.reflectionTex = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV,
+            "rt-reflection", GpuFormat.RGBA16_FLOAT, width, height, 1, 1);
+        this.reflectionView = new Dx12GpuTextureView(this.reflectionTex, 0, 1);
+        this.reflectionWidth = width;
+        this.reflectionHeight = height;
+        System.err.println(TAG + " rtx_reflections target created " + width + "x" + height
+            + " fmt=RGBA16F_UAV");
+        System.err.flush();
+    }
+
+    private void closeReflectionTargets() {
+        if (this.reflectionView != null) {
+            this.reflectionView.close();
+            this.reflectionView = null;
+        }
+        if (this.reflectionTex != null) {
+            this.reflectionTex.close();
+            this.reflectionTex = null;
+        }
+        this.reflectionWidth = 0;
+        this.reflectionHeight = 0;
+    }
+
+    private void tryReflections(long ctx, int width, int height, int slot) {
+        ensureReflectionTargets(width, height);
+        // The water mask is the only per-pixel "this is water" signal; without it
+        // there is nothing to trace from this frame.
+        Dx12GpuTexture[] wmTex = new Dx12GpuTexture[1];
+        Dx12GpuTextureView wmView = waterMaskView(wmTex);
+        if (wmView == null) {
+            this.reflectionFail++;
+            if (!this.reflectionFailLogged) {
+                this.reflectionFailLogged = true;
+                System.err.println(TAG + " rtx_reflections: no water mask this frame —"
+                    + " pass skipped (needs a water-visible pose)");
+                System.err.flush();
+            }
+            return;
+        }
+        if (!Dx12Native.dx12RtDispatchReflections(ctx, this.depthView.handle(),
+                this.reflectionTex.handle(), wmView.handle(), this.colorCopyView.handle(),
+                this.uniformBuffer.handle(), slot, width, height,
+                this.uniformCameraX, this.uniformCameraY, this.uniformCameraZ)) {
+            this.reflectionFail++;
+            return;
+        }
+        this.reflectionOk++;
+        if (this.reflectionOk == 1) {
+            System.err.println(TAG + " rtx_reflections first dispatch ok: " + width + "x"
+                + height + " (water mask + world-colour probe, RGBA16F)");
+            System.err.flush();
+        }
+        maybeDumpReflectionStats();
+    }
+
+    /** One-shot 5-band readback, 30 traced frames after the first (diagnostics only). */
+    private void maybeDumpReflectionStats() {
+        if (this.reflectionStatsDumped) {
+            return;
+        }
+        if (this.reflectionStatsFrames < 0) {
+            this.reflectionStatsFrames = this.frameIndex;
+        }
+        if (this.frameIndex - this.reflectionStatsFrames < 30) {
+            return;
+        }
+        this.reflectionStatsDumped = true;
+        try {
+            String summary = Dx12Native.dx12RtReflectionStats(this.reflectionTex.handle(),
+                "rt-reflection", "water-pose");
+            if (summary != null && !summary.isEmpty()) {
+                System.err.println(TAG + " rtx_reflections band stats: " + summary);
+                System.err.flush();
+            }
+        } catch (Throwable t) {
+            System.err.println(TAG + " rtx_reflections stats failed: " + t);
+            System.err.flush();
+        }
+    }
+
     private void closeTargets() {
         closeRadianceTargets();
         closeSkyTargets();
+        closeReflectionTargets();
         this.radianceStatsCompleted = false;
         this.radianceStatsFrames = -1;
         this.radianceFailLogged = false;

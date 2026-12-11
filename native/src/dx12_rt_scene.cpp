@@ -18,6 +18,7 @@
 #include "rt_shadow_bytes.h"
 #include "rt_sun_cone_hlsl.h"
 #include "rt_lighting_hlsl.h"
+#include "rt_reflections_hlsl.h"
 #include "rtx_lights.h"
 
 #include <windows.h>
@@ -2834,6 +2835,427 @@ bool rtRadianceStats(Dx12Object* tex, const char* tag, const char* label,
         tag ? tag : "rt-lighting", w, h, bandsTxt, maxLum,
         maxLum > 0.01 ? "radiance present" : "ALL ZERO (pass did not run or targets unbound)");
     summary = buf;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// RT water reflections (rtx_reflections=1)
+//
+// A third, independent RTPSO: one reflection ray per WATER pixel, against the
+// same chunk TLAS. The water surface comes from the frontend's R32_FLOAT water
+// mask (water does not write depth); the hit is shaded by sampling the already
+// rendered world-colour copy at the hit's projected screen position. Output is
+// RGBA16F (rgb = reflected display colour, a = Fresnel weight) for the composite
+// phase that will blend it; this phase only dispatches + measures.
+//
+// Same isolation rules as the radiance pass: separate root signature, state
+// object, heap and SBT, lazily created on the first dispatch, so the shipped
+// path (rtx_reflections=0) is byte-identical and a failure only disables this
+// pass.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ReflectionPipeline {
+    bool ready = false;
+    bool failed = false;
+    std::string failReason;
+    ComPtr<ID3D12RootSignature> rootSig;
+    ComPtr<ID3D12StateObject> stateObject;
+    ComPtr<ID3D12StateObjectProperties> props;
+    // Per TLAS slot: t0 depth / t1 TLAS / t2 water mask / t3 scene colour / u0 out.
+    ComPtr<ID3D12DescriptorHeap> heap;
+    ComPtr<ID3D12Resource> sbt;
+    D3D12_GPU_VIRTUAL_ADDRESS sbtAddr = 0;
+    std::string shaderNote;
+    std::vector<unsigned char> dxil;
+};
+ReflectionPipeline gReflPipeline;
+constexpr int kReflDescriptorsPerSlot = 5;
+long long gReflectionDispatchCount = 0;
+long long gReflectionSkips = 0;
+bool gReflectionLoggedFirst = false;
+
+void logReflectionSkip(const std::string& err)
+{
+    const long long n = ++gReflectionSkips;
+    if (n == 1 || (n % 600) == 0) {
+        diagLogLine("[rt-reflection] dispatch skipped #%lld: %s", n, err.c_str());
+    }
+}
+
+bool compileReflectionLibrary(std::vector<unsigned char>& outDxil, std::string& err,
+    std::string& note)
+{
+    if (!ensureDxc()) {
+        err = "dxcompiler.dll 未找到（搜索:" + gDxcSearchLog + " ）";
+        return false;
+    }
+    ComPtr<IDxcUtils> utils;
+    ComPtr<IDxcCompiler3> compiler;
+    HRESULT hr = gDxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils));
+    if (FAILED(hr) || !utils) {
+        err = "DxcCreateInstance(Utils) hr=0x" + hrText(hr);
+        return false;
+    }
+    hr = gDxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler));
+    if (FAILED(hr) || !compiler) {
+        err = "DxcCreateInstance(Compiler) hr=0x" + hrText(hr);
+        return false;
+    }
+    LPCWSTR args[] = { L"-T", L"lib_6_3", L"-O3", L"-HV", L"2018" };
+    DxcBuffer source{};
+    source.Ptr = kRtReflectionsHlsl;
+    source.Size = std::strlen(kRtReflectionsHlsl);
+    source.Encoding = DXC_CP_UTF8;
+    ComPtr<IDxcResult> result;
+    hr = compiler->Compile(&source, args, (UINT32)(sizeof(args) / sizeof(args[0])),
+        nullptr, IID_PPV_ARGS(&result));
+    HRESULT status = E_FAIL;
+    if (result) {
+        result->GetStatus(&status);
+    }
+    ComPtr<IDxcBlob> errors;
+    if (result) {
+        result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+    }
+    const std::string text = blobToUtf8(errors.Get());
+    if (FAILED(hr) || !result || FAILED(status)) {
+        err = "DXC hr=0x" + hrText(FAILED(hr) ? hr : status);
+        if (!text.empty()) {
+            err += ": " + text.substr(0, 900);
+        }
+        return false;
+    }
+    ComPtr<IDxcBlob> dxil;
+    hr = result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&dxil), nullptr);
+    if (FAILED(hr) || !dxil || dxil->GetBufferSize() < 4) {
+        err = "DXC output missing (hr=0x" + hrText(hr) + ")";
+        return false;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(dxil->GetBufferPointer());
+    if (!(bytes[0] == 'D' && bytes[1] == 'X' && bytes[2] == 'B' && bytes[3] == 'C')) {
+        err = "DXC output is not a DXIL container";
+        return false;
+    }
+    outDxil.assign(bytes, bytes + dxil->GetBufferSize());
+    note = gDxcVersion.empty() ? std::string("dxc") : ("dxc " + gDxcVersion);
+    return true;
+}
+
+bool initReflectionPipeline(std::string& err)
+{
+    DeviceContext* dev = nullptr;
+    if (!rtAvailable(dev)) {
+        err = "DXR 不可用（无 ID3D12Device5）";
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_RANGE rangeDepth{};
+    rangeDepth.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeDepth.NumDescriptors = 1;
+    rangeDepth.BaseShaderRegister = 0;
+    D3D12_DESCRIPTOR_RANGE rangeTlas{};
+    rangeTlas.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeTlas.NumDescriptors = 1;
+    rangeTlas.BaseShaderRegister = 1;
+    D3D12_DESCRIPTOR_RANGE rangeInputs{};
+    rangeInputs.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rangeInputs.NumDescriptors = 2;   // t2 water mask, t3 scene colour
+    rangeInputs.BaseShaderRegister = 2;
+    D3D12_DESCRIPTOR_RANGE rangeUav{};
+    rangeUav.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    rangeUav.NumDescriptors = 1;
+    rangeUav.BaseShaderRegister = 0;
+
+    D3D12_ROOT_PARAMETER params[5]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[0].Descriptor.ShaderRegister = 0;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    const D3D12_DESCRIPTOR_RANGE* tables[4] = { &rangeDepth, &rangeTlas, &rangeInputs,
+        &rangeUav };
+    for (int i = 0; i < 4; ++i) {
+        params[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1 + i].DescriptorTable.NumDescriptorRanges = 1;
+        params[1 + i].DescriptorTable.pDescriptorRanges = tables[i];
+        params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
+    D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.NumParameters = 5;
+    rsDesc.pParameters = params;
+    rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errBlob;
+    HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1_0,
+        &blob, &errBlob);
+    if (FAILED(hr)) {
+        err = "reflection D3D12SerializeRootSignature hr=0x" + hrText(hr);
+        return false;
+    }
+    hr = dev->device->CreateRootSignature(0, blob->GetBufferPointer(),
+        blob->GetBufferSize(), IID_PPV_ARGS(&gReflPipeline.rootSig));
+    if (FAILED(hr)) {
+        err = "reflection CreateRootSignature hr=0x" + hrText(hr);
+        return false;
+    }
+
+    std::string compileErr;
+    if (!compileReflectionLibrary(gReflPipeline.dxil, compileErr, gReflPipeline.shaderNote)) {
+        err = "reflection DXC compile failed: " + compileErr;
+        return false;
+    }
+    diagLogLine("[rt-reflection] shader: authored HLSL compiled by DXC (%s) hlsl=%uB "
+        "sha256=%.16s dxil=%uB", gReflPipeline.shaderNote.c_str(),
+        (unsigned)std::strlen(kRtReflectionsHlsl), kRtReflectionsHlslSha256,
+        (unsigned)gReflPipeline.dxil.size());
+
+    D3D12_DXIL_LIBRARY_DESC libDesc{};
+    libDesc.DXILLibrary.pShaderBytecode = gReflPipeline.dxil.data();
+    libDesc.DXILLibrary.BytecodeLength = (SIZE_T)gReflPipeline.dxil.size();
+    D3D12_EXPORT_DESC exports[3]{};
+    exports[0].Name = L"ReflectionRayGen";
+    exports[1].Name = L"ClosestHit";
+    exports[2].Name = L"Miss";
+    libDesc.NumExports = 3;
+    libDesc.pExports = exports;
+
+    D3D12_HIT_GROUP_DESC hitGroup{};
+    hitGroup.HitGroupExport = L"HitGroup";
+    hitGroup.Type = D3D12_HIT_GROUP_TYPE_TRIANGLES;
+    hitGroup.ClosestHitShaderImport = L"ClosestHit";
+
+    D3D12_RAYTRACING_SHADER_CONFIG shaderCfg{};
+    shaderCfg.MaxPayloadSizeInBytes = 8;   // {hit, t}
+    shaderCfg.MaxAttributeSizeInBytes = 8;
+
+    D3D12_RAYTRACING_PIPELINE_CONFIG pipelineCfg{};
+    pipelineCfg.MaxTraceRecursionDepth = 1;
+
+    D3D12_GLOBAL_ROOT_SIGNATURE globalRoot{};
+    globalRoot.pGlobalRootSignature = gReflPipeline.rootSig.Get();
+
+    LPCWSTR assocExports[] = { L"ReflectionRayGen", L"ClosestHit", L"Miss", L"HitGroup" };
+    D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION assoc{};
+    assoc.NumExports = 4;
+    assoc.pExports = assocExports;
+
+    D3D12_STATE_SUBOBJECT subobjects[6]{};
+    subobjects[0].Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+    subobjects[0].pDesc = &libDesc;
+    subobjects[1].Type = D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP;
+    subobjects[1].pDesc = &hitGroup;
+    subobjects[2].Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG;
+    subobjects[2].pDesc = &shaderCfg;
+    subobjects[3].Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG;
+    subobjects[3].pDesc = &pipelineCfg;
+    subobjects[4].Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+    subobjects[4].pDesc = &globalRoot;
+    subobjects[5].Type = D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION;
+    subobjects[5].pDesc = &assoc;
+    assoc.pSubobjectToAssociate = &subobjects[2];
+
+    D3D12_STATE_OBJECT_DESC soDesc{};
+    soDesc.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE;
+    soDesc.NumSubobjects = 6;
+    soDesc.pSubobjects = subobjects;
+    hr = dev->device5->CreateStateObject(&soDesc, IID_PPV_ARGS(&gReflPipeline.stateObject));
+    if (FAILED(hr)) {
+        err = "reflection CreateStateObject hr=0x" + hrText(hr);
+        return false;
+    }
+    hr = gReflPipeline.stateObject.As(&gReflPipeline.props);
+    if (FAILED(hr)) {
+        err = "reflection QueryInterface(ID3D12StateObjectProperties) hr=0x" + hrText(hr);
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = (UINT)(kReflDescriptorsPerSlot * kTlasSlotCount);
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hr = dev->device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gReflPipeline.heap));
+    if (FAILED(hr)) {
+        err = "reflection CreateDescriptorHeap hr=0x" + hrText(hr);
+        return false;
+    }
+
+    const UINT record = kSbtRecordStride;
+    const UINT64 sbtSize = (UINT64)record * 3;
+    if (!createRtBuffer(dev->device.Get(), sbtSize, D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
+            &gReflPipeline.sbt, err, "reflection sbt")) {
+        return false;
+    }
+    void* mapped = nullptr;
+    if (FAILED(gReflPipeline.sbt->Map(0, nullptr, &mapped))) {
+        err = "reflection sbt Map 失败";
+        return false;
+    }
+    const void* rg = gReflPipeline.props->GetShaderIdentifier(L"ReflectionRayGen");
+    const void* ms = gReflPipeline.props->GetShaderIdentifier(L"Miss");
+    const void* hg = gReflPipeline.props->GetShaderIdentifier(L"HitGroup");
+    if (!rg || !ms || !hg) {
+        gReflPipeline.sbt->Unmap(0, nullptr);
+        err = "reflection GetShaderIdentifier 返回空";
+        return false;
+    }
+    unsigned char* p = static_cast<unsigned char*>(mapped);
+    std::memset(p, 0, (size_t)sbtSize);
+    memcpy(p, rg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record, ms, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    memcpy(p + record * 2, hg, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+    gReflPipeline.sbt->Unmap(0, nullptr);
+    gReflPipeline.sbtAddr = gReflPipeline.sbt->GetGPUVirtualAddress();
+    gReflPipeline.ready = true;
+    diagLogLine("[rt-reflection] RTPSO ready: shader=authored-hlsl DXIL=%uB payload=8B "
+        "rootSig=b0/t0/t1/t2,t3/u0 note=%s", (unsigned)gReflPipeline.dxil.size(),
+        gReflPipeline.shaderNote.c_str());
+    return true;
+}
+
+bool ensureReflectionPipeline(std::string& err)
+{
+    if (gReflPipeline.failed) {
+        err = gReflPipeline.failReason;
+        return false;
+    }
+    if (gReflPipeline.ready) {
+        return true;
+    }
+    std::string e;
+    if (!initReflectionPipeline(e)) {
+        gReflPipeline.failed = true;
+        gReflPipeline.failReason = e;
+        diagLogLine("[rt-reflection] pipeline FAILED (rtx_reflections disabled): %s",
+            e.c_str());
+        err = e;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Object* outTex,
+    Dx12Object* waterMaskView, Dx12Object* sceneColorView, Dx12Object* uniformBuffer,
+    long long uniformOffset, int width, int height, float cameraX, float cameraY,
+    float cameraZ, std::string& err)
+{
+    (void)cameraX;
+    (void)cameraY;
+    (void)cameraZ;
+    std::string e;
+    if (!ensureReflectionPipeline(e)) {
+        err = e;
+        logReflectionSkip("reflection RTPSO not ready");
+        return false;
+    }
+    if (!ctx || !ctx->commandList || !depthView || !outTex || !waterMaskView
+        || !sceneColorView || !uniformBuffer) {
+        err = "reflection dispatch 参数不完整";
+        logReflectionSkip(err);
+        return false;
+    }
+    if (gTlasActive < 0) {
+        err = "RT: TLAS 尚未构建";
+        logReflectionSkip("no TLAS yet");
+        return false;
+    }
+    if (!depthView->sourceTexture || !outTex->resource
+        || !waterMaskView->sourceTexture || !sceneColorView->sourceTexture) {
+        err = "reflection dispatch: view without a backing texture";
+        logReflectionSkip(err);
+        return false;
+    }
+    if (outTex->kind != Dx12Object::Kind::Texture) {
+        err = "reflection dispatch: output is not a texture";
+        logReflectionSkip(err);
+        return false;
+    }
+
+    DeviceContext& dev = deviceContextForJni();
+    ComPtr<ID3D12GraphicsCommandList4> list4;
+    if (FAILED(ctx->commandList->QueryInterface(IID_PPV_ARGS(&list4)))) {
+        err = "reflection: command list lacks GraphicsCommandList4";
+        logReflectionSkip(err);
+        return false;
+    }
+
+    const UINT inc = dev.device->GetDescriptorHandleIncrementSize(
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const int slot = gTlasActive;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = gReflPipeline.heap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += (SIZE_T)inc * kReflDescriptorsPerSlot * (SIZE_T)slot;
+    D3D12_CPU_DESCRIPTOR_HANDLE hDepth{ cpu.ptr };
+    D3D12_CPU_DESCRIPTOR_HANDLE hTlas{ cpu.ptr + inc };
+    D3D12_CPU_DESCRIPTOR_HANDLE hMask{ cpu.ptr + (SIZE_T)inc * 2 };
+    D3D12_CPU_DESCRIPTOR_HANDLE hColour{ cpu.ptr + (SIZE_T)inc * 3 };
+    D3D12_CPU_DESCRIPTOR_HANDLE hUav{ cpu.ptr + (SIZE_T)inc * 4 };
+
+    dev.device->CopyDescriptorsSimple(1, hDepth, depthView->cpuHandle,
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    dev.device->CopyDescriptorsSimple(1, hMask, waterMaskView->cpuHandle,
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    dev.device->CopyDescriptorsSimple(1, hColour, sceneColorView->cpuHandle,
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_SHADER_RESOURCE_VIEW_DESC tlasSrv{};
+    tlasSrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    tlasSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    tlasSrv.RaytracingAccelerationStructure.Location =
+        gTlas[slot].tlas->GetGPUVirtualAddress();
+    dev.device->CreateShaderResourceView(nullptr, &tlasSrv, hTlas);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+    uav.Format = outTex->dxgiFormat;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    uav.Texture2D.MipSlice = 0;
+    dev.device->CreateUnorderedAccessView(outTex->resource.Get(), nullptr, &uav, hUav);
+
+    transitionTextureTo(ctx, depthView->sourceTexture,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transitionTextureTo(ctx, waterMaskView->sourceTexture,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transitionTextureTo(ctx, sceneColorView->sourceTexture,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transitionTextureTo(ctx, outTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    ID3D12DescriptorHeap* heaps[] = { gReflPipeline.heap.Get() };
+    list4->SetDescriptorHeaps(1, heaps);
+    list4->SetComputeRootSignature(gReflPipeline.rootSig.Get());
+    list4->SetComputeRootConstantBufferView(0,
+        uniformBuffer->resource->GetGPUVirtualAddress() + (UINT64)uniformOffset);
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu = gReflPipeline.heap->GetGPUDescriptorHandleForHeapStart();
+    gpu.ptr += (UINT64)inc * kReflDescriptorsPerSlot * (UINT64)slot;
+    list4->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{ gpu.ptr });
+    list4->SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE{ gpu.ptr + inc });
+    list4->SetComputeRootDescriptorTable(3,
+        D3D12_GPU_DESCRIPTOR_HANDLE{ gpu.ptr + (SIZE_T)inc * 2 });
+    list4->SetComputeRootDescriptorTable(4,
+        D3D12_GPU_DESCRIPTOR_HANDLE{ gpu.ptr + (SIZE_T)inc * 4 });
+    list4->SetPipelineState1(gReflPipeline.stateObject.Get());
+
+    const UINT record = kSbtRecordStride;
+    D3D12_DISPATCH_RAYS_DESC dispatch{};
+    dispatch.RayGenerationShaderRecord.StartAddress = gReflPipeline.sbtAddr;
+    dispatch.RayGenerationShaderRecord.SizeInBytes = record;
+    dispatch.MissShaderTable.StartAddress = gReflPipeline.sbtAddr + record;
+    dispatch.MissShaderTable.SizeInBytes = record;
+    dispatch.MissShaderTable.StrideInBytes = record;
+    dispatch.HitGroupTable.StartAddress = gReflPipeline.sbtAddr + record * 2;
+    dispatch.HitGroupTable.SizeInBytes = record;
+    dispatch.HitGroupTable.StrideInBytes = record;
+    dispatch.Width = (UINT)std::max(width, 1);
+    dispatch.Height = (UINT)std::max(height, 1);
+    dispatch.Depth = 1;
+    list4->DispatchRays(&dispatch);
+
+    transitionTextureTo(ctx, outTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    const long long n = ++gReflectionDispatchCount;
+    if (!gReflectionLoggedFirst) {
+        gReflectionLoggedFirst = true;
+        diagLogLine("[rt-reflection] first dispatch ok: %dx%d tlasSlot=%d "
+            "payload=8B (water mask + scene-colour probe)", width, height, slot);
+    } else if ((n % 600) == 0) {
+        diagLogLine("[rt-reflection] ok #%lld: %dx%d tlasSlot=%d", n, width, height, slot);
+    }
     return true;
 }
 

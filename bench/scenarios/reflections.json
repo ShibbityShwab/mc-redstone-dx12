@@ -1,0 +1,11 @@
+{
+  "_comment": "rtx_reflections probe (2026-12-11): the S1-validated open-water pose where the frontend binds WaterMaskSampler (R32_FLOAT). Rows pair the trace pass off/on at the same pose/time; the on-rows repeat for the capture noise floor. This phase only dispatches + reads back (no composite), so the IMAGE is expected to be identical between rows - the evidence is the [rt-reflection] log lines, the 5-band stats and the fps delta. Shipped lighting path (rt_lighting=0) so only the reflection pass differs.",
+  "pose": [-25.5, 64.0, -400.5, 200.0, -15.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "water-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "water-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "water-refl1-b", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "water-refl0-b", "time": 9000, "profile": { "rtx_reflections": 0 } }
+  ]
+}

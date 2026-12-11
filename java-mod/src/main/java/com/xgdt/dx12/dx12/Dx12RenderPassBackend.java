@@ -330,6 +330,38 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         ++sTextureBinds;
         ++sTexturePairAllocations;
         this.anyDescriptorDirty = true;
+        // 26.4 binds the water mask through THIS name-based overload
+        // (LevelRenderer: renderPass.setUniform("WaterMaskSampler", waterMask
+        // colour view, sampler)), not through setUniform(int, Object). Without
+        // this hook the RT driver never learns the mask texture, so both the
+        // G-buffer water material and rtx_reflections saw "water=absent" at every
+        // pose (measured 2026-12-11).
+        noteWaterMaskIfBound(name, textureView);
+    }
+
+    /**
+     * Hand the frontend water mask to the RT driver (G-buffer material 2 +
+     * rtx_reflections), whichever binding path delivered it, and print the
+     * one-shot proof line with the mask's real format/size.
+     */
+    private static void noteWaterMaskIfBound(String name, GpuTextureView view) {
+        if (!"WaterMaskSampler".equals(name)) {
+            return;
+        }
+        if (view instanceof Dx12GpuTextureView wmView
+            && wmView.texture() instanceof Dx12GpuTexture wmTex) {
+            Dx12RtShadowDriver.noteWaterMask(wmTex);
+        }
+        if (sWaterMaskBindLogged.compareAndSet(false, true)) {
+            Dx12GpuTextureView dx = view instanceof Dx12GpuTextureView v ? v : null;
+            GpuTexture tex = dx == null ? null : dx.texture();
+            System.err.println("[dx12-java] WaterMaskSampler RESOLVED (name-based bind)"
+                + " -> view=0x" + (dx == null ? "?" : Long.toHexString(dx.handle()))
+                + (tex == null ? "" : " fmt=" + tex.getFormat() + " "
+                    + tex.getWidth(0) + "x" + tex.getHeight(0))
+                + " (water mask from LevelTargetBundle.waterMask)");
+            System.err.flush();
+        }
     }
 
     /** Store the frontend's own pair: no per-bind allocation on the hot path. */

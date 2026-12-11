@@ -1,0 +1,12 @@
+{
+  "_comment": "rtx_reflections end-to-end probe (2026-12-11). Vanilla 26.4 only writes its R32_FLOAT water mask for submitted water-mask features (BoatRenderer uses RenderTypes.waterMask()), not for the ocean surface, so the mask is absent at every plain water pose. This row summons a boat in the water to make the mask geometry exist, which proves the name-based WaterMaskSampler binding hook and the whole reflection dispatch path (first dispatch + band stats). The shader only traces from mask>0 pixels, so the reflection contribution here is the boat's small wake area, not the ocean.",
+  "pose": [-25.5, 64.0, -400.5, 200.0, -50.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "boat-ref0", "time": 9000, "profile": { "rtx_reflections": 0 },
+      "commands": ["summon minecraft:oak_boat -25.5 63.0 -400.5"] },
+    { "id": "boat-ref1", "time": 9000, "profile": { "rtx_reflections": 1 },
+      "commands": ["summon minecraft:oak_boat -25.5 63.0 -400.5"] },
+    { "id": "boat-ref1-b", "time": 9000, "profile": { "rtx_reflections": 1 } }
+  ]
+}

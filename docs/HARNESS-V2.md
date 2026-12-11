@@ -80,15 +80,17 @@ Allowed `profile` keys (the only ones applied in-session):
 ```
 render_scale hud_native rt_shadows rt_samples rt_sun_angle rt_denoise
 rt_hand_denoise rt_shadow_strength amd_fg rt_nrc rt_lighting rtx_lights rtx_sky
+rtx_reflections
 ```
 
 `rt_lighting` (0 = legacy sun-cone mask, 1 = RTGI radiance pass), `rtx_lights`
-(block-light collector) and `rtx_sky` (physical atmosphere replacement) are
-live-tunable as of 2026-12-10/11: the RT driver re-reads them every frame, so an
-A/B row can switch them without a relaunch. The run profile pins all three to
-**0** (the shipped profile) before launch, and a scenario row overrides them
-live; this prevents a leftover value from a previous probe from changing what
-the gate measures (it did exactly that once on 2026-12-10).
+(block-light collector), `rtx_sky` (physical atmosphere replacement) and
+`rtx_reflections` (RT water reflections, probe phase) are live-tunable as of
+2026-12-10/11: the RT driver re-reads them every frame, so an A/B row can switch
+them without a relaunch. The run profile pins all four to **0** (the shipped
+profile) before launch, and a scenario row overrides them live; this prevents a
+leftover value from a previous probe from changing what the gate measures (it
+did exactly that once on 2026-12-10).
 
 `gbuffer` was removed from the allowed keys on 2026-12-09 together with its dead switch: the shared
 G-buffer/direct-diffuse path is automatic inside `rt_denoise=1` (see `docs/G-BUFFER-2026-12-09.md`). A

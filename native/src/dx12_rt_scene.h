@@ -96,6 +96,17 @@ bool rtDispatchRadiance(CommandContext* ctx, Dx12Object* depthView, Dx12Object* 
     Dx12Object* referenceTex, Dx12Object* uniformBuffer, long long uniformOffset,
     int width, int height, float cameraX, float cameraY, float cameraZ, std::string& err);
 
+// RT water reflections (rtx_reflections=1). One reflection ray per water pixel
+// against the live TLAS; the water surface comes from the frontend R32_FLOAT
+// water mask, and hits are shaded by sampling the world-colour copy at the hit's
+// projected screen position. Writes (reflected colour, Fresnel weight) into the
+// caller-owned RGBA16F UAV. The scene colour, water mask and uniform buffer are
+// the same ones the post pass already uses, so the shipped path is untouched.
+bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Object* outTex,
+    Dx12Object* waterMaskView, Dx12Object* sceneColorView, Dx12Object* uniformBuffer,
+    long long uniformOffset, int width, int height, float cameraX, float cameraY,
+    float cameraZ, std::string& err);
+
 // One-shot diagnostic: read back 5 full rows (10/30/50/70/90% down the frame)
 // from an RGBA16F radiance target and report per-band mean luminance/RGB.  It
 // answers "is the radiance nonzero, spatially varying, and in a sane range"

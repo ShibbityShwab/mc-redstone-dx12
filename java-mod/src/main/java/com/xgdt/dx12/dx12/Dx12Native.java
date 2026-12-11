@@ -230,6 +230,24 @@ public final class Dx12Native {
      */
     public static native String dx12RtRadianceStats(long texHandle, String tag, String label);
 
+    /**
+     * RT water reflections ({@code rtx_reflections=1}). One reflection ray per
+     * water pixel (located from the frontend water mask) against the live TLAS;
+     * hits are shaded by the world-colour copy at the hit's projected screen
+     * position. Writes (reflected colour, Fresnel weight) into an RGBA16F UAV.
+     *
+     * @param waterMaskView SRV of the frontend water mask (R32_FLOAT)
+     * @param sceneColorView SRV of the world-colour copy
+     */
+    public static native boolean dx12RtDispatchReflections(long ctx, long depthView,
+        long outTex, long waterMaskView, long sceneColorView, long uniformBuffer,
+        int uniformOffset, int width, int height, float cameraX, float cameraY,
+        float cameraZ);
+
+    /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
+    public static native String dx12RtReflectionStats(long texHandle, String tag,
+        String label);
+
     /** Block lights currently stored (0 when rtx_lights is off). */
     public static native int dx12RtxLightsCount();
 

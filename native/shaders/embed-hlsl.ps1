@@ -47,3 +47,4 @@ function Embed-Hlsl([string]$inputName, [string]$outputName, [string]$symbol,
 
 Embed-Hlsl 'rt_sun_cone_shadow.hlsl' 'rt_sun_cone_hlsl.h' 'kRtSunConeHlsl' 'kRtSunConeHlslSha256' 'RTSC'
 Embed-Hlsl 'rt_lighting.hlsl' 'rt_lighting_hlsl.h' 'kRtLightingHlsl' 'kRtLightingHlslSha256' 'RTLC'
+Embed-Hlsl 'rt_reflections.hlsl' 'rt_reflections_hlsl.h' 'kRtReflectionsHlsl' 'kRtReflectionsHlslSha256' 'RTRF'

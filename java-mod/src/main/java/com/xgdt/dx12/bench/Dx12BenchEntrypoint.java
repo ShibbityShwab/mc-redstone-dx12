@@ -403,6 +403,11 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 if (o.has("profile")) {
                     s.profile.putAll(profileOf(o.getAsJsonObject("profile")));
                 }
+                if (o.has("commands")) {
+                    for (JsonElement c : o.getAsJsonArray("commands")) {
+                        s.commands.add(c.getAsString());
+                    }
+                }
                 list.add(s);
             }
             this.plan = list;
@@ -584,6 +589,15 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         applyOverrides(client, s);
         applyPose(client, s);
         applySun(client, s);
+        // Row-level commands (e.g. summon a boat to make the vanilla water-mask
+        // render type produce mask geometry). Executed after the pose so the
+        // entity lands where the row looks.
+        if (!s.commands.isEmpty()) {
+            for (String command : s.commands) {
+                cmd(client, command);
+            }
+            log("scenario[" + i + "] commands applied: " + s.commands);
+        }
         this.phase = P_SETTLE;
     }
 
@@ -615,6 +629,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
                     case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
                     case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
+                    case "rtx_reflections" -> cfg.setRtxReflections(Integer.parseInt(val));
                     default -> {
                         this.warnings.add("unknown profile key '" + key + "' ignored");
                         log("WARN unknown profile key '" + key + "'");
@@ -1190,6 +1205,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
             case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
             case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
+            case "rtx_reflections" -> cfg.setRtxReflections(Integer.parseInt(val));
             default -> {
                 // Unknown keys are left exactly as they are: we never changed them.
             }
@@ -1538,5 +1554,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         int warmup = -1;
         Boolean capture;
         final LinkedHashMap<String, String> profile = new LinkedHashMap<>();
+        /** Optional server commands executed when the row is applied (e.g. summon). */
+        final java.util.List<String> commands = new java.util.ArrayList<>();
     }
 }

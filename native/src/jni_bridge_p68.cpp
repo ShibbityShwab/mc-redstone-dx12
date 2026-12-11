@@ -163,6 +163,40 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadi
     return JNI_TRUE;
 }
 
+// RT water reflections (rtx_reflections=1). The water mask and scene-colour
+// views are the Java-side SRVs of the frontend mask and the world-colour copy.
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(
+    JNIEnv* env, jclass, jlong ctx, jlong depthView, jlong outTex, jlong waterMaskView,
+    jlong sceneColorView, jlong uniformBuffer, jint uniformOffset, jint width, jint height,
+    jfloat camX, jfloat camY, jfloat camZ) {
+    auto* context = reinterpret_cast<dx12mc::CommandContext*>(ctx);
+    std::string err;
+    if (!dx12mc::rtDispatchReflections(context, fromHandle(depthView), fromHandle(outTex),
+            fromHandle(waterMaskView), fromHandle(sceneColorView), fromHandle(uniformBuffer),
+            uniformOffset, width, height, (float)camX, (float)camY, (float)camZ, err)) {
+        return failQuiet(env, "dx12RtDispatchReflections", err);
+    }
+    return JNI_TRUE;
+}
+
+// One-shot 5-band reflection readback (deviceWaitIdle; diagnostics cadence only).
+JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtReflectionStats(
+    JNIEnv* env, jclass, jlong texHandle, jstring tag, jstring label) {
+    const char* ctag = tag ? env->GetStringUTFChars(tag, nullptr) : nullptr;
+    const char* clabel = label ? env->GetStringUTFChars(label, nullptr) : nullptr;
+    std::string summary;
+    const bool ok = dx12mc::rtRadianceStats(fromHandle(texHandle),
+        ctag ? ctag : "rt-reflection", clabel ? clabel : "", summary);
+    if (ctag) env->ReleaseStringUTFChars(tag, ctag);
+    if (clabel) env->ReleaseStringUTFChars(label, clabel);
+    if (!ok) {
+        dx12mc::diagLogLine("[rt-reflection] band stats: FAILED (%s)", summary.c_str());
+        return nullptr;
+    }
+    dx12mc::diagLogLine("[rt-reflection] band stats: %s", summary.c_str());
+    return env->NewStringUTF(summary.c_str());
+}
+
 // One-shot 5-band radiance readback (deviceWaitIdle; diagnostics cadence only).
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats(
     JNIEnv* env, jclass, jlong texHandle, jstring tag, jstring label) {
