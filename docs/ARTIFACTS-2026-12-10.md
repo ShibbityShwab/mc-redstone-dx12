@@ -2182,6 +2182,25 @@ The table path runs without errors on a materials-on session (no device loss). N
 per-section grid buffer + node hash table, then the G-buffer shader consuming them (mirroring the verified
 CPU lookup).
 
+## LabPBR 1b GPU stage 2: section grids + node hash (2026-12-11, round 108)
+
+`uploadSectionGridsGpu` (called after every section-grid upload) rebuilds two upload buffers:
+
+* **grids**: all stored 16³ grids concatenated (`uint` per cell);
+* **hash**: a 4096-slot open-addressed table of `{nodeLo, nodeHi, gridIndex, valid}` (16 B per slot),
+  keyed by the same `SectionPos.asLong` packing the CPU lookup uses.
+
+Verified on a materials-on session:
+
+```
+[rt-materials] gpu grids: sections=1 cells=4096 hash=4096
+[rt-materials] gpu grids: sections=2 cells=8192 hash=4096
+[rt-materials] gpu grids: sections=3 cells=12288 hash=4096
+```
+
+No device loss. With the table (round 107) and these buffers, the GPU has everything the G-buffer consumer
+needs; the remaining step is the shader-side binding (t4/t5/t6 SRVs + the lookup) and the albedo swap.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 ## Distant-view stability with trustworthy captures (2026-12-11, round 106)
