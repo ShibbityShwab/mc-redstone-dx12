@@ -905,11 +905,27 @@ public final class Dx12RtShadowDriver {
                     int px = (int) Math.floor(this.uniformCameraX);
                     int py = (int) Math.floor(this.uniformCameraY) - 1;
                     int pz = (int) Math.floor(this.uniformCameraZ);
+                    // Walk down to the first non-air cell so the probe exercises the
+                    // grid -> table -> albedo chain on a real material, not just air.
+                    int foundY = Integer.MIN_VALUE;
+                    int blockId = 0;
+                    java.util.List<Float> albedo = null;
+                    for (int dy = 0; dy < 12; ++dy) {
+                        int yy = py - dy;
+                        int id = Dx12Native.dx12RtMaterialAt(px, yy, pz);
+                        if (id != 0) {
+                            foundY = yy;
+                            blockId = id;
+                            float[] a = Dx12Native.dx12RtxMaterialAlbedoAt(px, yy, pz);
+                            if (a != null) {
+                                albedo = java.util.Arrays.asList(a[0], a[1], a[2], a[3]);
+                            }
+                            break;
+                        }
+                    }
                     System.err.println(TAG + " rt-materials probe: sections=" + sections
-                        + " at(" + px + "," + py + "," + pz + ")="
-                        + Dx12Native.dx12RtMaterialAt(px, py, pz)
-                        + " albedo=" + java.util.Arrays.toString(
-                            Dx12Native.dx12RtxMaterialAlbedoAt(px, py, pz)));
+                        + " at(" + px + "," + foundY + "," + pz + ") id=" + blockId
+                        + " albedo=" + albedo);
                     System.err.flush();
                 }
             } catch (Throwable ignored) {

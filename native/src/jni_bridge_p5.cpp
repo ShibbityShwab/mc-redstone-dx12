@@ -950,9 +950,33 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials
     env->ReleaseIntArrayElements(ids, p, JNI_ABORT);
     static long long logged = 0;
     long long count = 0;
+    int probeId = 0;
+    int probeCell = -1;
     {
         std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
         count = (long long)gSectionMaterials.size();
+        auto it = gSectionMaterials.find((long long)node);
+        if (it != gSectionMaterials.end()) {
+            for (int i = 0; i < 4096; ++i) {
+                if (it->second[i] != 0) { probeId = it->second[i]; probeCell = i; break; }
+            }
+        }
+    }
+    if (probeId != 0) {
+        float pr = 0.0f, pg = 0.0f, pb = 0.0f;
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
+            for (const RtxBlockMaterialRow& row : gBlockMaterials) {
+                if (row.blockId == probeId) { pr = row.r; pg = row.g; pb = row.b; found = true; break; }
+            }
+        }
+        static bool loggedSelfCheck = false;
+        if (!loggedSelfCheck) {
+            loggedSelfCheck = true;
+            diagLogLine("[rt-materials] grid self-check: node=%lld cell=%d id=%d found=%d albedo=(%.3f,%.3f,%.3f)",
+                (long long)node, probeCell, probeId, found ? 1 : 0, (double)pr, (double)pg, (double)pb);
+        }
     }
     if (logged == 0 || count % 64 == 0) {
         logged = count;
