@@ -1634,3 +1634,27 @@ reliable origin/normal for the reflection ray (the depth buffer at water pixels 
 The reflection pass stays gated and inert until a water signal exists.
 
 **Gate**: `check.ps1 -SkipBuild -Tag probe-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 lines).
+
+## Water geometry format resolved (2026-12-11, round 82)
+
+The round-81 "no palette" observation was completed with a position decode and a SOLID reference probe:
+
+```
+RT solid probe (layout reference): layer=CUTOUT records=52 decoded=52
+  bbox=[-0.47..16.53, -0.47..16.53, -0.47..16.53] inRange=52 idxFirst=
+RT translucent probe: faceRecordBytes=32 bakedFaceBytes=128 packedBytes=16640
+  draw=true indexCount=3072 indexType=SHORT customIndex=true
+  records=520 decoded=256 bbox=[-0.47..16.53, -0.47..16.53, -0.47..16.53] inRange=256
+  idxFirst=0 1 2 2 3 0 4 5 6 6 7 4 128 129 130 130 131 128 132 133 134 134 135 132
+```
+
+The TRANSLUCENT stream is **per-vertex** (32 B per vertex, real sorted SHORT indices, no baked palette);
+the position word decodes with the same `(byte-7)/15` rule as the SOLID base position, and the indices are
+quad pairs that re-base every 128 vertices. So a water BLAS needs **no new position decoder** — the earlier
+"needs a new decoder" concern is resolved. The remaining unknown is which translucent vertices are water
+(vs glass/ice); phase 1 traces all of them and documents that limitation.
+
+Design and acceptance for the water scene (water BLAS + primary-ray water test in the reflection pass) are
+in `docs/RT-REFLECTIONS-WATER-SCENE-SPEC.md`.
+
+**Gate**: `check.ps1 -SkipBuild -Tag probe4-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 lines).

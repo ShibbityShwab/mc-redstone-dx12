@@ -61,6 +61,51 @@ public final class Dx12RtScene {
     private static final AtomicBoolean loggedFirstRejected = new AtomicBoolean();
     /** P80: one-shot probe of the TRANSLUCENT packed stream (water BLAS feasibility). */
     private static final AtomicBoolean loggedTranslucentProbe = new AtomicBoolean();
+    /** P80: one-shot SOLID/SUTOUT reference probe for the same decode. */
+    private static final AtomicBoolean loggedSolidProbe = new AtomicBoolean();
+
+    /**
+     * Decode the packed position words exactly like native does ((byte-7)/15) and report the
+     * bounding box, in-range count and the first indices. A sane section-local bbox (0..16)
+     * proves the stream is positions we can build a BLAS from.
+     */
+    private static String probePackedStream(ByteBuffer vb, ByteBuffer ib) {
+        if (vb == null || vb.remaining() < 32) {
+            return "stream=empty";
+        }
+        java.nio.ByteBuffer b = vb.duplicate();
+        b.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int records = b.remaining() / 32;
+        int n = Math.min(records, 256);
+        float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
+        float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
+        int inRange = 0;
+        for (int i = 0; i < n; i++) {
+            int packed = b.getInt();
+            float x = ((packed & 0xFF) - 7) / 15.0f;
+            float y = (((packed >>> 8) & 0xFF) - 7) / 15.0f;
+            float z = (((packed >>> 16) & 0xFF) - 7) / 15.0f;
+            loX = Math.min(loX, x); hiX = Math.max(hiX, x);
+            loY = Math.min(loY, y); hiY = Math.max(hiY, y);
+            loZ = Math.min(loZ, z); hiZ = Math.max(hiZ, z);
+            if (x >= -1.0f && x <= 17.0f && y >= -1.0f && y <= 17.0f
+                && z >= -1.0f && z <= 17.0f) {
+                ++inRange;
+            }
+        }
+        StringBuilder idx = new StringBuilder();
+        if (ib != null) {
+            java.nio.ByteBuffer d = ib.duplicate();
+            d.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int m = Math.min(24, d.remaining() / 2);
+            for (int i = 0; i < m; i++) {
+                idx.append(d.getShort() & 0xFFFF).append(' ');
+            }
+        }
+        return String.format(java.util.Locale.ROOT,
+            "records=%d decoded=%d bbox=[%.2f..%.2f, %.2f..%.2f, %.2f..%.2f] inRange=%d idxFirst=%s",
+            records, n, loX, hiX, loY, hiY, loZ, hiZ, inRange, idx);
+    }
 
     private Dx12RtScene() {}
 
@@ -95,22 +140,12 @@ public final class Dx12RtScene {
             return;
         }
         if (layer != ChunkSectionLayer.SOLID && layer != ChunkSectionLayer.CUTOUT) {
-            // P80 probe: the TRANSLUCENT layer is where water lives. Before spending a round on
-            // a water BLAS, measure its packed stream shape (face record size, byte count, index
-            // strategy) and dump the first records, exactly like the SOLID format was reverse
-            // engineered. One-shot per process.
+            // P80 probe: the TRANSLUCENT layer is where water lives. Measure its packed stream
+            // shape AND decode the position words, so we know whether it is a per-vertex stream
+            // (real sorted indices, no palette) or the same face+palette layout as SOLID.
             if (layer == ChunkSectionLayer.TRANSLUCENT
                 && loggedTranslucentProbe.compareAndSet(false, true)) {
                 SectionMesh.SectionDraw tdraw = mesh.getSectionDraw(layer);
-                StringBuilder hex = new StringBuilder();
-                if (vertexBuffer != null) {
-                    java.nio.ByteBuffer dup = vertexBuffer.duplicate();
-                    dup.order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                    int n = Math.min(112, dup.remaining());
-                    for (int i = 0; i + 4 <= n; i += 4) {
-                        hex.append(String.format("%08X ", dup.getInt()));
-                    }
-                }
                 LOGGER.info("[shaderpack] RT translucent probe: faceRecordBytes="
                     + layer.vertexBufferFaceSize() + " bakedFaceBytes="
                     + layer.vertexBufferBakedFaceSize() + " packedBytes="
@@ -119,7 +154,7 @@ public final class Dx12RtScene {
                     + (tdraw == null ? "" : " indexCount=" + tdraw.indexCount()
                         + " indexType=" + tdraw.indexType()
                         + " customIndex=" + tdraw.hasCustomIndexBuffer())
-                    + " first112=" + hex);
+                    + " " + probePackedStream(vertexBuffer, indexBuffer));
             }
             skipLayer.incrementAndGet();
             return;
@@ -148,6 +183,10 @@ public final class Dx12RtScene {
         }
         uploadBytes.addAndGet(packedBytes);
         uploadAttempts.incrementAndGet();
+        if (loggedSolidProbe.compareAndSet(false, true)) {
+            LOGGER.info("[shaderpack] RT solid probe (layout reference): layer=" + layer
+                + " " + probePackedStream(vertexBuffer, indexBuffer));
+        }
         if (loggedFirstAttempt.compareAndSet(false, true)) {
             LOGGER.info("[shaderpack] RT first chunk geometry: node={} layer={} packedBytes={}"
                 + " faceRecordBytes={} (native decodes the packed stream; indices are a placeholder)",
