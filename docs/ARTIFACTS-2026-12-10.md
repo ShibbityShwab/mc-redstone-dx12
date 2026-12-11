@@ -2046,3 +2046,21 @@ session takes exactly the same path as before.
 Gate deferred for one round: the owner is in a live play session and every gate relaunches the client with
 the shipped all-on profile; the change is an error-branch diagnostic with no shipped-path behaviour, and the
 deployed DLL the owner is running stays on the gated NRC build until the next coordinated window.
+
+## Distant pop-in: rt_samples 4 vs 8 is a clean negative (2026-12-11, round 99)
+
+A/B under the clean play profile (no denoisers), one pose, two settled rows per sample count
+(`bench/scenarios/popin.json`):
+
+| setting | fps | maskRaw mean |
+|---|---|---|
+| rt_samples=4 | 119.0 | 0.642 |
+| rt_samples=8 | 119.5 | 0.650 |
+
+Consecutive-row temporal difference (same setting, settled rows): samples=4 → 3.78 mean / 18.7% of pixels
+>4; samples=8 → 5.97 mean / 28.9% >4. So doubling the rays cost nothing measurable in fps but did **not**
+reduce the temporal noise at this pose — the distant pop-in is not sample starvation. The likely remaining
+sources are the RT section/TLAS capture range (sections entering/leaving as the camera moves) or the mask's
+spatial reconstruction, not the spp count.
+
+Client restored in-world at render_scale=100 with the clean profile; save untouched.

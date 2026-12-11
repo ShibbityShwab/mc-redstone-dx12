@@ -1,0 +1,11 @@
+{
+  "_comment": "Distant pop-in A/B: rt_samples 4 vs 8 under the clean play profile (no denoisers), same pose/time, two rows per setting so the consecutive-row difference is a temporal-noise proxy. Compare image noise and fps.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 0, "rt_nrc": 0, "rt_sun_cone_live": 0 },
+  "scenarios": [
+    { "id": "s4-a", "time": 9000, "profile": { "rt_samples": 4 } },
+    { "id": "s4-b", "time": 9000, "profile": { "rt_samples": 4 } },
+    { "id": "s8-a", "time": 9000, "profile": { "rt_samples": 8 } },
+    { "id": "s8-b", "time": 9000, "profile": { "rt_samples": 8 } }
+  ]
+}
