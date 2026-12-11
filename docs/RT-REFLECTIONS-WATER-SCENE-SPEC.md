@@ -1,11 +1,33 @@
 # RT water reflections: water-scene (water BLAS) spec — 2026-12-11
 
-Status: **format verified, implementation next.** `rtx_reflections` currently has a complete trace pass but
-skips because vanilla 26.4 never binds a global water mask (its `water_mask` target is fed only by the
-boat/feature water-mask phase). This document is the plan to replace the mask with our own water geometry,
-now that the translucent packed stream is decoded.
+Status: **format partially resolved, implementation blocked on the baked-quad palette (see addendum).**
+`rtx_reflections` currently has a complete trace pass but skips because vanilla 26.4 never binds a global
+water mask (its `water_mask` target is fed only by the boat/feature water-mask phase). This document is the
+plan to replace the mask with our own water geometry.
 
-## Verified format facts (measured, round 82)
+## ADDENDUM (same day, after the first water-scene attempt): the stream is PER-FACE, not per-vertex
+
+The per-vertex hypothesis below was **disproved** by building a water BLAS from the decoded positions and
+tracing a fixed ray through it. The first water triangle decoded as:
+
+```
+[rt-water] tri0 idx=(56,57,58) p0=(4.00,14.00,6.00) p1=(4.00,14.00,6.00) p2=(5.00,14.00,6.00)
+[rt-water] section pos=(1,3,-18) verts=376 tris=188 lo=(-0.47,-0.47,-0.47) hi=(15.00,14.00,15.00)
+```
+
+p0 == p1: the two indexed records share the same packed position and differ only in the word at offset 20
+(0 vs 1) — the **bakedQuadIndex** field of the face-record format, exactly like SOLID. The translucent
+stream is a **face stream** (base position + colour/light + baked-quad index), and the index buffer indexes
+faces (the GPU expands each face to a quad from the section's baked-quad palette). The palette bytes are
+not in the captured buffer, but the palette is a property of the section's quad orientations and is shared
+with the SOLID layer for the same section.
+
+Consequence for the implementation: the water decoder must **reuse the section's baked-quad palette** (e.g.,
+store `bytes[faces*32 .. end]` when the SOLID section is decoded, key it by section node, and for the
+translucent upload build `faceBytes + paletteBytes` before calling `decodePackedTerrain`). The per-vertex
+decoder and the rest of the water-scene WIP were reverted; nothing from that attempt is in the tree.
+
+## Format facts (measured, round 82)
 
 The section hook receives TRANSLUCENT sections (`skip(layer)=1009`/30 s). One-shot probe:
 
@@ -18,71 +40,53 @@ RT solid probe (layout reference): layer=CUTOUT records=52 decoded=52
   bbox=[-0.47..16.53, -0.47..16.53, -0.47..16.53] inRange=52 idxFirst=
 ```
 
-Interpretation:
+Interpretation (kept for the record; see the addendum for the correction):
 
-* TRANSLUCENT is a **per-vertex** stream: 32 B per vertex, real sorted SHORT indices, **no baked-quad
-  palette** (the buffer ends exactly at `records*32`). The position word decodes exactly like the SOLID
-  base position: `x = (byte0-7)/15`, `y = (byte1-7)/15`, `z = (byte2-7)/15`, giving a section-local bbox.
-* The index stream is triangle pairs per quad (`0 1 2 / 2 3 0`) and re-bases every 128 vertices
-  (`128 129 130 …`) — a vertex-chunked index layout, not a quad list.
-* Therefore a water BLAS needs **no new position decoder**: reuse the byte decode, take triangles from the
-  index buffer. The earlier "needs a new decoder" concern is resolved.
+* 32-byte records with the SOLID base-position encoding; the buffer ends at `records*32` (no palette in the
+  captured slice; the palette lives in the SOLID layer's buffer for the same section).
+* The index stream is triangle pairs per face (`0 1 2 / 2 3 0`) that re-base every 128 entries.
+* **No new position encoding is needed**, but the decoder must supply the section palette.
 
-## Design
+## Design (updated)
 
 Java (`Dx12RtScene`):
 
 * `uploadSection(node, layer, mesh, vb, ib)`: when `layer == TRANSLUCENT` **and** `waterSceneEnabled`
   (set by the driver when `rtx_reflections=1`), call a new
-  `dx12RtUpdateWaterSection(node, layer.ordinal(), SectionPos.x/y/z(node), vb, faceRecordBytes,
-  vertexCount, ib, indexCount, indexType)` instead of skipping; otherwise keep skipping (shipped path
-  unchanged).
+  `dx12RtUpdateWaterSection(node, sectionPos, vb, faceRecordBytes, faceCount, ib, indexCount, indexType)`.
+  For the palette, the Java side does **not** have it either; the native side keys it by node from the
+  SOLID upload (see below).
 * `removeSection`/`clear` already exist and must clear the water scene too.
-* Keep the one-shot probes behind `DX12_LOG_VERBOSE` or drop them once the scene lands.
 
 Native (`dx12_rt_scene.cpp`):
 
-* `struct WaterSection { int32 sx,sy,sz; uint32 vertexCount, recordBytes; std::vector<uint8_t> vertices;
-  std::vector<uint16_t> indices; int64 lastUsed; }`, map keyed by the section node.
-* Per-slot water BLAS cache (dirty on upload/remove), built with `buildBlas` from decoded positions:
-  world position = sectionOrigin + sectionLocal; the instance transform is identity (positions are already
-  world-space after the origin add), or keep the main scene's convention (check `createBlas`/instance
-  transform in the main scene and mirror it).
-* Per-slot water **TLAS** rebuilt when dirty; expose `GpuVirtualAddress rtWaterTlasAddress(int slot)`.
-* Stats: `[rt-water] sections=%d tris=%d built=%d fail=%d`; a full-scene change count so a rebuild only
-  happens when something changed.
-* Cost guard: the build loop is CPU-side; cap builds/frame like `kBlasBuildsPerFrame` and log when it backs
-  up.
+* Keep a `std::unordered_map<long long, std::vector<uint8_t>> gSectionPalette` filled when a SOLID/CUTOUT
+  section is decoded (`decodePackedTerrain` already knows the face count; the palette is the tail bytes).
+  The water decode concatenates the translucent face bytes with the palette for the same node and calls
+  `decodePackedTerrain`. If the palette is not known yet (translucent arrived first), skip and log; the
+  section is re-uploaded when the mesh rebuilds.
+* Water sections go into the existing section map (layer 2) with a per-slot water BLAS + TLAS, exactly as
+  prototyped: `buildWaterTlas` filters `layer == 2`, the main TLAS filters them out (water must not occlude
+  sun/radiance), and the reflection pass traces a primary ray against the water TLAS (`t2`), then the
+  reflection ray against `t1`.
+* The prototype in this session (reverted) already proved the plumbing: water sections reach native
+  (`first water TLAS: sections=5 tris=1076 instances=5 firstT=(16.0,48.0,-288.0)`), the water TLAS is
+  created, and the reflection dispatch runs (`first dispatch ok ... waterSlot=0`). The only missing piece
+  was correct triangle expansion, which is the palette issue above.
 
-Reflection pass (`rt_reflections.hlsl` + dispatch):
-
-* Root parameter `t4` = water TLAS SRV; heap grows to 6 descriptors/slot.
-* RayGen:
-  1. `depth <= 3e-4` → write 0 (sky).
-  2. Primary ray from the camera through the pixel; trace against `WaterScene`.
-     * miss → write 0.
-     * hit → `P = origin + dir*t`, `N = (0,1,0)` (phase 1: still water; ripples later).
-  3. Fresnel from `-dir·N`; reflection ray from `P + N*0.02` against the main `Scene`.
-  4. Keep the existing hit shading (screen-space probe of the world-colour copy) and sky fallback.
-  5. Output `(reflected colour * F, F)`; `a` doubles as water coverage for the probe.
-* The frontend water mask, when it *is* bound, takes precedence (it is exact for the pixels it covers);
-  otherwise the primary-ray test is used. One flag, two sources, same output.
-* Dispatch: copy the water TLAS descriptor into the heap slot; if the water scene has no geometry, fall
-  back to the mask-only path.
+Reflection pass (`rt_reflections.hlsl`): unchanged from the reverted state until the geometry is valid —
+the current tree still has the mask-based variant (gated, inert).
 
 ## Acceptance
 
-1. Mechanism: `[rt-reflection] first dispatch ok` at the water pose, `[rt-water] sections=N tris=M`, band
-   stats show coverage in the expected half of the frame.
-2. Effect: two-frame capture / band stats vs the previous "skipped" runs; coverage should track the water
-   area, not the whole frame.
-3. No regression: gate PASS with `rtx_reflections=0` (water scene not built at all when the flag is off);
-   the shipped path must stay byte-identical.
+1. Mechanism: `[rt-water] first water TLAS: sections=N tris=M` with **non-degenerate** triangles, then
+   `[rt-reflection] first dispatch ok`, and band stats with coverage that tracks the water area.
+2. Effect: coverage in the lower half of the frame at the water pose; two-frame consistency.
+3. No regression: gate PASS with `rtx_reflections=0`; the shipped path must stay byte-identical.
 
 ## Known limitations for phase 1
 
-* All translucent geometry (water, glass, ice) is traced as water. Refinement: classify by the atlas UV
-  (water/water_flowing sprites) once the vertex layout's UV fields are identified; the record words after
-  the position word are the candidates.
+* All translucent geometry (water, glass, ice) is traced as water until a sprite/UV classification exists.
 * Flat water normal; no ripple normal map (`_n` LabPBR later).
-* Water geometry is not in the shadow/radiance TLAS (correct: water must not occlude sun/radiance).
+* Water geometry is not in the shadow/radiance TLAS (correct).
+
