@@ -3409,6 +3409,27 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
         return false;
     }
 
+    // Diagnostic: reconcile the water TLAS content with the sampled frame.
+    static long long waterStateLogs = 0;
+    if (gReflectionDispatchCount == 0 || (gReflectionDispatchCount % 600) == 0) {
+        std::lock_guard<std::mutex> lock(gSceneMutex);
+        int ws = 0;
+        long long wt = 0;
+        float zMin = 1e30f;
+        float zMax = -1e30f;
+        for (const auto& e : gSections) {
+            if (e.second->blasBuilt && e.second->layer == 2) {
+                ++ws;
+                wt += e.second->indexCount / 3;
+                const float z = (float)(e.second->cz * 16);
+                if (z < zMin) zMin = z;
+                if (z > zMax) zMax = z;
+            }
+        }
+        diagLogLine("[rt-reflection] water state at dispatch: slot=%d sections=%d tris=%lld "
+            "z=[%.0f..%.0f] cam=(%.1f,%.1f,%.1f)", gWaterTlasActive, ws, wt,
+            (double)zMin, (double)zMax, (double)cameraX, (double)cameraY, (double)cameraZ);
+    }
     DeviceContext& dev = deviceContextForJni();
     ComPtr<ID3D12GraphicsCommandList4> list4;
     if (FAILED(ctx->commandList->QueryInterface(IID_PPV_ARGS(&list4)))) {

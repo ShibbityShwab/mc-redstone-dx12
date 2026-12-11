@@ -1776,3 +1776,25 @@ harness pose is not reaching the camera in these runs. That is the next thing to
 now measured-correct.
 
 **Gate**: `check.ps1 -Tag basis-gate` PASS on the same source.
+
+## Reflection dispatch: water content confirmed; uniform mapping still open (2026-12-11, round 87)
+
+Dispatch-time diagnostic (native, prints the water section census under the scene mutex):
+
+```
+[rt-reflection] water state at dispatch: slot=0 sections=37 tris=14404
+  z=[-304..-224] cam=(24.0,67.6,-280.0)
+```
+
+So the water TLAS **does** cover the sampled pose (camera z −280 inside −304..−224) and the camera is at the
+scenario pose, yet the reflection stats remain zero. The ray math was verified in rounds 85/86, so the last
+open piece is the **uniform mapping of the new camera-basis fields**: a readback of
+`float4(Options[0].x, Options[1].y, Options[2].y, Options[3].y)` returned `(0.000, 0.500, 0.866)` — not the
+written basis — while earlier fields are read correctly (`Viewport.z*1000` returned the expected value in an
+earlier probe). The shader therefore does not see the driver's writes at offset 272 (Options).
+
+Practical next step: carry the basis in fields already proven readable by this pipeline (`Sky`,
+`SkyColor`, `SunsetColor`, `Misc` are unused by the reflection shader) instead of debugging the cbuffer
+offset, which keeps the fix small and testable.
+
+**Gate**: `check.ps1 -Tag fov-gate` PASS on the same source.
