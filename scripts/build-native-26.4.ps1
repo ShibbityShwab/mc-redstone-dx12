@@ -60,6 +60,7 @@ if ($needConfigure) {
         ' -B ' + (Quote-Cmd $BuildDir) +
         ' -G Ninja' +
         ' -DCMAKE_BUILD_TYPE=Release' +
+        ' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON' +
         ' ' + (Quote-Cmd ("-DJAVA_HOME=" + $jdkFwd)) +
         ' ' + (Quote-Cmd ("-DNGX_ROOT=" + $ngxFwd)) +
         ' ' + (Quote-Cmd ("-DCMAKE_MAKE_PROGRAM=" + $ninja))

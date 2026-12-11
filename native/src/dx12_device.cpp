@@ -5,6 +5,7 @@
 #include "ngx_dlss_render.h"
 
 #include <dxgi.h>
+#include <dxgidebug.h>
 
 #include <cstdio>
 #include <cstdarg>
@@ -641,12 +642,100 @@ std::string queryAdapterName(ID3D12Device* dev) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// DRED (Device Removed Extended Data)
+//
+// The 0x887A0005 device removals leave nothing useful behind unless DRED was
+// armed BEFORE device creation. This is env-gated: DX12_DRED=1, or any
+// validation run (DX12_DEBUG_LAYER=1) so debugging sessions get it for free.
+// The settings object must be configured on the DXGI debug interface before
+// D3D12CreateDevice; the output is queried from the device after a removal.
+// ---------------------------------------------------------------------------
+void enableDredIfRequested() {
+    static bool sDone = false;
+    if (sDone) return;
+    sDone = true;
+    const char* dred = std::getenv("DX12_DRED");
+    const char* layer = std::getenv("DX12_DEBUG_LAYER");
+    const bool on = (dred && dred[0] == '1') || (layer && layer[0] == '1');
+    if (!on) {
+        return;
+    }
+    ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
+    const HRESULT hr = DXGIGetDebugInterface1(0, IID_PPV_ARGS(&settings));
+    if (FAILED(hr) || !settings) {
+        diagLogLine("[dx12-dred] DXGIGetDebugInterface1(ID3D12DeviceRemovedExtendedDataSettings) "
+                    "failed (0x%08X) — DRED unavailable", (unsigned)hr);
+        return;
+    }
+    settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    diagLogLine("[dx12-dred] DRED enabled for this device: auto-breadcrumbs=FORCED_ON "
+                "page-fault=FORCED_ON (a device removal will log the last command list "
+                "and breadcrumb)");
+}
+
+std::string wideToUtf8Dred(const wchar_t* w) {
+    if (!w || !w[0]) return std::string();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return std::string();
+    std::string s((size_t)n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+// Called from deviceStatusText() when the device is removed: the auto-breadcrumb
+// chain names the command list that was running and which recorded op was last
+// completed, which is usually enough to identify the guilty pass.
+std::string dredDiagnostics() {
+    std::string s;
+    if (!gCtx.device) return s;
+    ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+    if (FAILED(gCtx.device.As(&dred)) || !dred) {
+        return s;
+    }
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs{};
+    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&crumbs))
+        && crumbs.pHeadAutoBreadcrumbNode) {
+        int shown = 0;
+        for (const D3D12_AUTO_BREADCRUMB_NODE* n = crumbs.pHeadAutoBreadcrumbNode;
+             n && shown < 8; n = n->pNext, ++shown) {
+            const UINT count = n->BreadcrumbCount;
+            const UINT done = (n->pLastBreadcrumbValue && *n->pLastBreadcrumbValue <= count)
+                ? *n->pLastBreadcrumbValue : count;
+            s += " | dred[" + std::to_string(shown) + "] cmdlist=";
+            const std::string name = wideToUtf8Dred(n->pCommandListDebugNameW);
+            s += name.empty() ? "<unnamed>" : name;
+            s += " ops=" + std::to_string((long long)count)
+                + " done=" + std::to_string((long long)done);
+            if (n->pCommandHistory && done < count) {
+                s += " lastOp=" + std::to_string((long long)n->pCommandHistory[done]);
+            }
+        }
+        if (shown > 0) {
+            s += " | dredNodes=" + std::to_string((long long)shown);
+        }
+    }
+    D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
+    if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&fault)) && fault.PageFaultVA != 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)fault.PageFaultVA);
+        s += " | dred-pagefault=" + std::string(buf);
+    }
+    return s;
+}
+
 // 设备移除诊断：GetDeviceRemovedReason + 调试层最近消息（定位 0x887A0005 根因）。
 std::string deviceStatusText() {
     std::string s;
     if (!gCtx.device) return s;
     HRESULT reason = gCtx.device->GetDeviceRemovedReason();
     s += "GetDeviceRemovedReason=" + hrText(reason);
+    if (reason == DXGI_ERROR_DEVICE_REMOVED || reason == DXGI_ERROR_DEVICE_RESET
+        || reason == DXGI_ERROR_DEVICE_HUNG) {
+        const std::string dred = dredDiagnostics();
+        if (!dred.empty()) s += dred;
+    }
     if (gCtx.infoQueue) {
         UINT64 count = gCtx.infoQueue->GetNumStoredMessages();
         UINT64 start = count > 24 ? count - 24 : 0;
@@ -1028,6 +1117,9 @@ bool ensureDevice(std::string& errorOut) {
         D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0,
         D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
     };
+    // DRED settings are consumed by the runtime AT DEVICE CREATION, so this must
+    // happen before the first D3D12CreateDevice below.
+    enableDredIfRequested();
     ComPtr<ID3D12Device> device;
     HRESULT lastCreateHr = E_FAIL;
     for (auto level : levels) {

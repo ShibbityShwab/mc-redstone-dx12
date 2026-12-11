@@ -1,0 +1,6 @@
+CompileFlags:
+  # CMake writes it on every configure (scripts/build-native-26.4.ps1 -Configure).
+  CompilationDatabase: native/build-native
+Diagnostics:
+  Suppress:
+    - unused-include

@@ -103,5 +103,11 @@ target_link_libraries(dx12_mc PRIVATE d3d12 dxgi d3dcompiler version dxguid
 
 # 警告级别 + 强制源文件按 UTF-8 解析（源码含中文注释，避免 GBK 代码页误读）
 if(MSVC)
-    target_compile_options(dx12_mc PRIVATE /W3 /utf-8)
+    target_compile_options(dx12_mc PRIVATE /W3 /utf-8 /Zi)
+    # PDB: keep symbols next to the DLL so hs_err/dump offsets resolve
+    # (scripts/symbolize.ps1 uses llvm-symbolizer against dx12_mc.pdb).
+    target_link_options(dx12_mc PRIVATE /DEBUG /PDB:${CMAKE_BINARY_DIR}/bin/dx12_mc.pdb)
 endif()
+
+# clangd / tooling: emit compile_commands.json on every configure.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
