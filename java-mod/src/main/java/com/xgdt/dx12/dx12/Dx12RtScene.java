@@ -64,8 +64,75 @@ public final class Dx12RtScene {
     /** P80: one-shot SOLID/SUTOUT reference probe for the same decode. */
     private static final AtomicBoolean loggedSolidProbe = new AtomicBoolean();
 
+    /** Water scene (TRANSLUCENT geometry for rtx_reflections); set by the RT driver. */
+    private static volatile boolean waterSceneEnabled;
+
+    public static void setWaterSceneEnabled(boolean enabled) {
+        waterSceneEnabled = enabled;
+    }
+
+    public static boolean isWaterSceneEnabled() {
+        return waterSceneEnabled;
+    }
+
+    /** One-shot latch for the first accepted water section. */
+    private static final AtomicBoolean loggedWaterFirst = new AtomicBoolean();
+
     /**
-     * Decode the packed position words exactly like native does ((byte-7)/15) and report the
+     * Water scene upload (TRANSLUCENT). The native decoder appends the section's baked-quad
+     * palette (captured from the SOLID layer) before decoding, because the translucent buffer
+     * carries faces only. Only runs when rtx_reflections=1; the shipped path skips exactly as
+     * before.
+     */
+    private static void uploadWaterSection(long node, ChunkSectionLayer layer,
+            CompiledSectionMesh mesh, ByteBuffer vertexBuffer, ByteBuffer indexBuffer) {
+        if (!waterSceneEnabled) {
+            skipLayer.incrementAndGet();
+            return;
+        }
+        SectionMesh.SectionDraw draw = mesh.getSectionDraw(layer);
+        if (draw == null || vertexBuffer == null || indexBuffer == null) {
+            skipLayer.incrementAndGet();
+            return;
+        }
+        final int recordBytes = layer.vertexBufferFaceSize();
+        final int vertexBytes = vertexBuffer.remaining();
+        if (recordBytes <= 0 || vertexBytes < recordBytes * 3 || vertexBytes % recordBytes != 0) {
+            skipLayer.incrementAndGet();
+            return;
+        }
+        final boolean index32 = draw.indexType() == com.mojang.renderpearl.api.pipeline.IndexType.INT;
+        final int indexStride = index32 ? 4 : 2;
+        int indexCount = Math.min(draw.indexCount(), indexBuffer.remaining() / indexStride);
+        indexCount -= indexCount % 3;
+        if (indexCount < 3) {
+            skipLayer.incrementAndGet();
+            return;
+        }
+        try {
+            final boolean ok = Dx12Native.dx12RtUpdateSection(node, layer.ordinal(),
+                SectionPos.x(node), SectionPos.y(node), SectionPos.z(node),
+                vertexBuffer, recordBytes, vertexBytes / recordBytes,
+                indexBuffer, indexCount, index32);
+            if (ok) {
+                uploadAttempts.incrementAndGet();
+                uploadAccepted.incrementAndGet();
+                if (loggedWaterFirst.compareAndSet(false, true)) {
+                    LOGGER.info("[shaderpack] RT water scene first section: node={} faces={}"
+                        + " indices={}", node, vertexBytes / recordBytes, indexCount);
+                }
+            } else {
+                uploadRejected.incrementAndGet();
+            }
+        } catch (Throwable t) {
+            if (!reportedUploadError) {
+                reportedUploadError = true;
+                LOGGER.error("[shaderpack] RT water section upload failed", t);
+            }
+        }
+    }
+
+    /** Decode the packed position words exactly like native does ((byte-7)/15) and report the
      * bounding box, in-range count and the first indices. A sane section-local bbox (0..16)
      * proves the stream is positions we can build a BLAS from.
      */
@@ -140,21 +207,9 @@ public final class Dx12RtScene {
             return;
         }
         if (layer != ChunkSectionLayer.SOLID && layer != ChunkSectionLayer.CUTOUT) {
-            // P80 probe: the TRANSLUCENT layer is where water lives. Measure its packed stream
-            // shape AND decode the position words, so we know whether it is a per-vertex stream
-            // (real sorted indices, no palette) or the same face+palette layout as SOLID.
-            if (layer == ChunkSectionLayer.TRANSLUCENT
-                && loggedTranslucentProbe.compareAndSet(false, true)) {
-                SectionMesh.SectionDraw tdraw = mesh.getSectionDraw(layer);
-                LOGGER.info("[shaderpack] RT translucent probe: faceRecordBytes="
-                    + layer.vertexBufferFaceSize() + " bakedFaceBytes="
-                    + layer.vertexBufferBakedFaceSize() + " packedBytes="
-                    + (vertexBuffer == null ? -1 : vertexBuffer.remaining())
-                    + " draw=" + (tdraw != null)
-                    + (tdraw == null ? "" : " indexCount=" + tdraw.indexCount()
-                        + " indexType=" + tdraw.indexType()
-                        + " customIndex=" + tdraw.hasCustomIndexBuffer())
-                    + " " + probePackedStream(vertexBuffer, indexBuffer));
+            if (layer == ChunkSectionLayer.TRANSLUCENT) {
+                uploadWaterSection(node, layer, mesh, vertexBuffer, indexBuffer);
+                return;
             }
             skipLayer.incrementAndGet();
             return;

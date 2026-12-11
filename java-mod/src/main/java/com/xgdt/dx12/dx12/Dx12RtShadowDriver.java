@@ -774,6 +774,10 @@ public final class Dx12RtShadowDriver {
         // rt_lighting is live-tunable (bench A/B rows and the properties poller);
         // push it before any dispatch so the native latch matches this frame.
         pushLightingMode();
+        // rtx_reflections gates the water scene upload (TRANSLUCENT sections). Off = the section
+        // hook skips translucent geometry exactly like before this feature existed.
+        Dx12RtScene.setWaterSceneEnabled(
+            Dx12Config.getInstance().getRtxReflections() == 1);
         // 1) 本帧的 BLAS/TLAS（BuildRaytracingAccelerationStructure 不能录在 render pass 内）。
         if (!Dx12Native.dx12RtBuildScene(ctx)) {
             this.dispatchFail++;

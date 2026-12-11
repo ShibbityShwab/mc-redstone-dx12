@@ -1658,3 +1658,39 @@ Design and acceptance for the water scene (water BLAS + primary-ray water test i
 in `docs/RT-REFLECTIONS-WATER-SCENE-SPEC.md`.
 
 **Gate**: `check.ps1 -SkipBuild -Tag probe4-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 lines).
+
+## Water geometry: palette-sharing decode works (2026-12-11, round 83)
+
+The round-82 "per-vertex" model was wrong. A trial water BLAS produced degenerate triangles
+(`tri0 idx=(56,57,58) p0==p1`), with the two records differing only in the bakedQuadIndex word; the
+translucent stream is a **face stream** whose palette is absent from its captured slice but is the
+section's shared baked-quad palette (present in the SOLID layer's buffer).
+
+Fix shipped (flag-gated, `rtx_reflections=0` by default):
+
+* `rtUpdateSection` (native) now captures the baked-quad palette tail
+  (`bytes[faces*32 .. vertexBytes]`) for every SOLID/CUTOUT section, keyed by section node, and for a
+  TRANSLUCENT section it concatenates `faceBytes + paletteBytes` and runs the existing
+  `decodePackedTerrain`. The translucent index buffer is not needed for geometry (the decoder expands the
+  faces from the palette).
+* `Dx12RtScene.uploadSection` routes TRANSLUCENT sections to that upload when `rtx_reflections=1`
+  (water scene enabled by the driver each frame); the shipped path still skips them.
+* The main (sun/radiance) TLAS now **excludes layer 2** so water can never occlude shadows; the water TLAS
+  will be the only consumer.
+
+Mechanism (dll-diag, rtx_reflections=1 pin):
+
+```
+[t=9535.1ms] [rt-water] decode pos=(1,3,-18) faces=368 tris=736
+  tri0=(12.00,14.89,3.00)(12.00,14.89,4.00)(13.00,14.89,4.00)
+[t=9535.1ms] [rt-water] decode pos=(1,3,-17) faces=304 tris=608
+  tri0=(0.00,14.89,0.00)(0.00,14.89,1.00)(1.00,14.89,1.00)
+```
+
+Non-degenerate triangles at the expected water height (y≈62 world = cy 3*16 + 14.89). This is the missing
+piece from round 82; the water TLAS + primary-ray reflection pass (prototyped and reverted) can now be
+re-applied on correct geometry.
+
+**Gate**: `check.ps1 -Tag water-decode-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 no-regression
+lines). Shipped path unchanged: no translucent uploads while `rtx_reflections=0`, and the layer-2 filter is
+a no-op when no water sections exist.

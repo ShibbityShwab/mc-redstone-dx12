@@ -1,6 +1,6 @@
 # RT water reflections: water-scene (water BLAS) spec — 2026-12-11
 
-Status: **format partially resolved, implementation blocked on the baked-quad palette (see addendum).**
+Status: **palette decode verified (round 83); water TLAS + primary-ray pass next.**
 `rtx_reflections` currently has a complete trace pass but skips because vanilla 26.4 never binds a global
 water mask (its `water_mask` target is fed only by the boat/feature water-mask phase). This document is the
 plan to replace the mask with our own water geometry.

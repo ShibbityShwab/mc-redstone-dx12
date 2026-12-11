@@ -163,6 +163,9 @@ struct PendingFree {
 
 std::mutex gSceneMutex;
 std::unordered_map<RtKey, std::unique_ptr<RtSection>, RtKeyHash> gSections;
+// Baked-quad palette per section node, captured from the SOLID/CUTOUT upload. The
+// TRANSLUCENT layer carries faces only; its palette is the same section palette.
+std::unordered_map<long long, std::vector<uint8_t>> gSectionPalette;
 std::vector<PendingFree> gPendingFree;
 bool gTlasDirty = true;
 
@@ -1009,11 +1012,58 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
     float packedLo[3] = { 0.0f, 0.0f, 0.0f };
     float packedHi[3] = { 0.0f, 0.0f, 0.0f };
     float packedInRange = 0.0f;
-    if (!decodePackedTerrain(vertices, (size_t)vertexBytes, positions, decodedIndices,
+    const bool water = (layer == 2);
+    std::vector<uint8_t> combined;
+    const void* decodeBytes = vertices;
+    size_t decodeSize = (size_t)vertexBytes;
+    if (water) {
+        std::vector<uint8_t> palette;
+        {
+            std::lock_guard<std::mutex> lock(gSceneMutex);
+            auto it = gSectionPalette.find(key);
+            if (it != gSectionPalette.end()) {
+                palette = it->second;
+            }
+        }
+        if (palette.empty()) {
+            ++gDecodeFailures;
+            err = "RT water section has no section palette yet";
+            return false;
+        }
+        combined.assign(static_cast<const uint8_t*>(vertices),
+            static_cast<const uint8_t*>(vertices) + (size_t)vertexBytes);
+        combined.insert(combined.end(), palette.begin(), palette.end());
+        decodeBytes = combined.data();
+        decodeSize = combined.size();
+    }
+    if (!decodePackedTerrain(decodeBytes, decodeSize, positions, decodedIndices,
             packedFaces, packedMode, packedLo, packedHi, packedInRange)) {
         ++gDecodeFailures;
         err = "RT section is not the packed 26.4 terrain format";
         return false;
+    }
+    if (!water) {
+        // Capture this section's baked-quad palette for its water (TRANSLUCENT) layer.
+        const size_t faceBytes = (size_t)packedFaces * 32u;
+        if ((size_t)vertexBytes > faceBytes) {
+            std::lock_guard<std::mutex> lock(gSceneMutex);
+            gSectionPalette[key] = std::vector<uint8_t>(
+                static_cast<const uint8_t*>(vertices) + faceBytes,
+                static_cast<const uint8_t*>(vertices) + (size_t)vertexBytes);
+        }
+    } else {
+        static int waterDecodeLogs = 0;
+        if (waterDecodeLogs < 2) {
+            ++waterDecodeLogs;
+            const uint32_t i0 = decodedIndices.empty() ? 0 : decodedIndices[0];
+            const uint32_t i1 = decodedIndices.size() > 1 ? decodedIndices[1] : 0;
+            const uint32_t i2 = decodedIndices.size() > 2 ? decodedIndices[2] : 0;
+            diagLogLine("[rt-water] decode pos=(%d,%d,%d) faces=%d tris=%d tri0=(%.2f,%.2f,%.2f)(%.2f,%.2f,%.2f)(%.2f,%.2f,%.2f)",
+                cx, cy, cz, packedFaces, (int)(decodedIndices.size() / 3u),
+                (double)positions[i0 * 3 + 0], (double)positions[i0 * 3 + 1], (double)positions[i0 * 3 + 2],
+                (double)positions[i1 * 3 + 0], (double)positions[i1 * 3 + 1], (double)positions[i1 * 3 + 2],
+                (double)positions[i2 * 3 + 0], (double)positions[i2 * 3 + 1], (double)positions[i2 * 3 + 2]);
+        }
     }
     const int decodedVerts = (int)(positions.size() / 3u);
     const int decodedIdx = (int)decodedIndices.size();
@@ -1334,6 +1384,10 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     for (const auto& entry : gSections) {
         const RtSection& s = *entry.second;
         if (!s.blasBuilt) {
+            continue;
+        }
+        // Water (TRANSLUCENT, layer 2) must never occlude sun/radiance; it gets its own TLAS.
+        if (s.layer == 2) {
             continue;
         }
         InstanceEntry e;
