@@ -1,0 +1,9 @@
+{
+  "_comment": "NRC guard verification in the real stack: rt_denoise=1 (Ray Regeneration), rows differ only in rt_nrc. Same pose/time. Checks the GI term stays finite and the composite shows no saturated band; the image diff measures the GI contribution.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_denoise": 1, "rt_hand_denoise": 0 },
+  "scenarios": [
+    { "id": "n0", "time": 9000, "profile": { "rt_nrc": 0 } },
+    { "id": "n1", "time": 9000, "profile": { "rt_nrc": 1 } }
+  ]
+}

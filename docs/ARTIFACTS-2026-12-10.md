@@ -2104,3 +2104,21 @@ above the ocean and only exercised the empty case).
 **Gate**: `check.ps1 -Tag labpbr-ref-gate` PASS (9/9 rows within tolerance, build successful) deployed the
 queued builds — the device-removal diagnostics (`739c6b1`) and the reference lookup. Client restored
 in-world at render_scale=100 with the clean profile; save untouched.
+
+## NRC guard in the real denoise stack (2026-12-11, round 102)
+
+A/B with `rt_denoise=1` (Ray Regeneration), rows differing only in `rt_nrc`, fixed pose/time
+(`bench/scenarios/nrc-guard-ab.json`):
+
+```
+term/scene flat=0.027/0.117 sh=0.033/0.079 side=0.036/0.093 corner=0.039/0.112 | sceneLit=0.117
+term/scene flat=0.034/0.118 sh=0.042/0.079 side=0.045/0.091 corner=0.049/0.112
+```
+
+All GI term means finite and small (previously `inf`), and the composite contributes normally (NRC off vs
+on: mean diff 7.08/255, 45.4% of pixels >4, mean brightness 105.8 vs 106.8). The numerical half of the
+`inf` fix is confirmed in the real stack.
+
+Caveat: both captured frames came out **vertically inverted** in this run while the live view right after
+was upright — a capture/denoise-path anomaly (both rows, so not NRC) that needs its own investigation before
+the visual A/B can be signed off. Client restored in-world at render_scale=100; save untouched.
