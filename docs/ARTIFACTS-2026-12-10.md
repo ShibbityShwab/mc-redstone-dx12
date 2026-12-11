@@ -1694,3 +1694,41 @@ re-applied on correct geometry.
 **Gate**: `check.ps1 -Tag water-decode-gate` → **CHECK RESULT: PASS** (9/9 rows, 13/13 no-regression
 lines). Shipped path unchanged: no translucent uploads while `rtx_reflections=0`, and the layer-2 filter is
 a no-op when no water sections exist.
+
+## Water TLAS + reflection dispatch wired; primary-ray math still open (2026-12-11, round 84)
+
+Built on the verified palette decode:
+
+* Native: water (layer-2) sections get their own per-slot BLAS set and **water TLAS**
+  (`buildWaterTlas`), built from the same palette-decoded geometry; the main TLAS excludes layer 2. The
+  reflection dispatch binds the water TLAS at `t2` and requires it (skips with "no water geometry yet"
+  otherwise).
+* Shader (`rt_reflections.hlsl`): one primary ray per pixel against the water TLAS to locate the surface,
+  then the reflection ray against the main TLAS, shaded by the world-colour screen probe.
+* Java: TRANSLUCENT sections upload through the section JNI when `rtx_reflections=1`; periodic 5-band
+  readback with the camera position (diagnostic only, flag-gated).
+
+Verified:
+
+```
+[rt-water] decode pos=(1,3,-18) faces=368 tris=736 tri0=(12.00,14.89,3.00)(12.00,14.89,4.00)(13.00,14.89,4.00)
+[rt-water] TLAS rebuild: sections=5 tris=4228 instances=5 slot=0 z=[-288..-272]
+[rt-water] TLAS rebuild: sections=18 tris=10150 instances=18 slot=0 z=[-288..-272]
+[rt-reflection] first dispatch ok: 857x482 tlasSlot=1 waterSlot=0 payload=8B (water TLAS primary ray + scene-colour probe)
+```
+
+A debug fixed ray through a logged water section hits (`band stats 1.000 lit100%`), proving the water TLAS,
+its instances and the `t2` binding are correct. **But per-pixel camera rays miss: the same primary-ray test
+against the MAIN TLAS also returns zero** (`cam=(-2.0,65.12,-278.0)`, aimed at the water). So the open bug
+is the raygen's per-pixel direction (`Viewport`/`InvViewProj` usage), not the water scene — the fixed ray
+does not use them. `rtx_reflections` therefore still produces no coverage; it stays gated (default 0).
+
+Also measured: at the committed water pose (-25.5,64,-400.5) the water TLAS only contains the spawn-area
+sections (`z=[-288..-272]`), because those chunks were meshed before the water flag was enabled and are not
+re-uploaded on a teleport. The next iteration needs either a chunk-remesh trigger on enable
+(`LevelRenderer.allChanged()`) or a per-pose check.
+
+**Gate**: `check.ps1 -Tag water-decode-gate` (same source) PASS. The new DLL adds only flag-gated code.
+
+**Next**: fix the primary-ray direction (verify `Viewport`/`InvViewProj` by encoding the direction into the
+readback), then coverage at a pose whose water is in the TLAS.

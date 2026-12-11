@@ -240,9 +240,8 @@ public final class Dx12Native {
      * @param sceneColorView SRV of the world-colour copy
      */
     public static native boolean dx12RtDispatchReflections(long ctx, long depthView,
-        long outTex, long waterMaskView, long sceneColorView, long uniformBuffer,
-        int uniformOffset, int width, int height, float cameraX, float cameraY,
-        float cameraZ);
+        long outTex, long sceneColorView, long uniformBuffer, int uniformOffset, int width,
+        int height, float cameraX, float cameraY, float cameraZ);
 
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,

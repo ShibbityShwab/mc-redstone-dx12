@@ -103,8 +103,7 @@ bool rtDispatchRadiance(CommandContext* ctx, Dx12Object* depthView, Dx12Object* 
 // caller-owned RGBA16F UAV. The scene colour, water mask and uniform buffer are
 // the same ones the post pass already uses, so the shipped path is untouched.
 bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Object* outTex,
-    Dx12Object* waterMaskView, Dx12Object* sceneColorView, Dx12Object* uniformBuffer,
-    long long uniformOffset, int width, int height, float cameraX, float cameraY,
+    Dx12Object* sceneColorView, Dx12Object* uniformBuffer, long long uniformOffset, int width, int height, float cameraX, float cameraY,
     float cameraZ, std::string& err);
 
 // One-shot diagnostic: read back 5 full rows (10/30/50/70/90% down the frame)

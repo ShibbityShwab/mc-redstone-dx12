@@ -217,6 +217,22 @@ int gTlasActive = -1;   // 已构建且可采样的槽位；-1 = 尚未构建
 ComPtr<ID3D12Resource> gInstanceBuffer[kTlasSlotCount];  // UPLOAD
 UINT gInstanceCapacity[kTlasSlotCount] = {};
 
+// ---- water scene (rtx_reflections) -----------------------------------------
+// Water (layer 2) geometry gets its own TLAS; the main TLAS excludes it so water can never
+// occlude sun/radiance. The reflection pass traces a primary ray against this TLAS to find the
+// water surface (vanilla 26.4 only feeds its water mask from the boat/feature phase).
+struct WaterTlasSlot {
+    ComPtr<ID3D12Resource> tlas;
+    ComPtr<ID3D12Resource> scratch;
+    UINT64 size = 0;
+};
+WaterTlasSlot gWaterTlas[kTlasSlotCount];
+ComPtr<ID3D12Resource> gWaterInstanceBuffer[kTlasSlotCount];
+UINT gWaterInstanceCapacity[kTlasSlotCount] = {};
+int gWaterTlasIndex = 0;
+int gWaterTlasActive = -1;
+long long gWaterTlasFailures = 0;
+
 // ---------------------------------------------------------------------------
 // 太阳圆锥阴影的着色器参数（rt_sun_angle / rt_samples）
 //
@@ -1376,6 +1392,160 @@ struct InstanceEntry {
     float tx, ty, tz;
 };
 
+// Water TLAS: same instance/TLAS machinery as the main scene, but only layer-2 sections and a
+// separate slot set.
+bool buildWaterTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
+{
+    DeviceContext& dev = deviceContextForJni();
+    std::vector<InstanceEntry> entries;
+    for (const auto& entry : gSections) {
+        const RtSection& s = *entry.second;
+        if (!s.blasBuilt || s.layer != 2) {
+            continue;
+        }
+        InstanceEntry e;
+        e.key = s.key;
+        e.layer = s.layer;
+        e.tx = (float)(s.cx * 16);
+        e.ty = (float)(s.cy * 16);
+        e.tz = (float)(s.cz * 16);
+        entries.push_back(e);
+    }
+    if (entries.empty()) {
+        gWaterTlasActive = -1;
+        return true;
+    }
+
+    const UINT count = (UINT)entries.size();
+    const UINT64 instanceBytes = (UINT64)count * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+    const int slot = (gWaterTlasActive >= 0) ? (gWaterTlasActive + 1) % kTlasSlotCount : 0;
+
+    if (!gWaterInstanceBuffer[slot] || gWaterInstanceCapacity[slot] < count) {
+        UINT capacity = gWaterInstanceCapacity[slot];
+        while (capacity < count) {
+            capacity = capacity == 0 ? 64 : capacity * 2;
+        }
+        ComPtr<ID3D12Resource> buffer;
+        if (!createRtBuffer(dev.device.Get(),
+                (UINT64)capacity * sizeof(D3D12_RAYTRACING_INSTANCE_DESC),
+                D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                D3D12_RESOURCE_FLAG_NONE, &buffer, err, "water TLAS instances")) {
+            return false;
+        }
+        if (gWaterInstanceBuffer[slot]) {
+            PendingFree pending;
+            pending.instance = gWaterInstanceBuffer[slot];
+            pending.framesLeft = kGeomFreeDelayFrames;
+            gPendingFree.push_back(std::move(pending));
+        }
+        gWaterInstanceBuffer[slot] = buffer;
+        gWaterInstanceCapacity[slot] = capacity;
+    }
+
+    void* mapped = nullptr;
+    if (FAILED(gWaterInstanceBuffer[slot]->Map(0, nullptr, &mapped))) {
+        err = "water TLAS instances Map failed";
+        return false;
+    }
+    auto* descs = static_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(mapped);
+    memset(descs, 0, (size_t)instanceBytes);
+    UINT written = 0;
+    for (UINT i = 0; i < count; ++i) {
+        auto it = gSections.find(RtKey{entries[i].key, entries[i].layer});
+        if (it == gSections.end() || !it->second->blasBuilt) {
+            continue;
+        }
+        D3D12_RAYTRACING_INSTANCE_DESC& d = descs[written];
+        d.Transform[0][0] = 1.0f;
+        d.Transform[1][1] = 1.0f;
+        d.Transform[2][2] = 1.0f;
+        d.Transform[0][3] = entries[i].tx;
+        d.Transform[1][3] = entries[i].ty;
+        d.Transform[2][3] = entries[i].tz;
+        d.InstanceID = written;
+        d.InstanceContributionToHitGroupIndex = 0;
+        d.InstanceMask = 0xFF;
+        d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+        d.AccelerationStructure = it->second->blas->GetGPUVirtualAddress();
+        ++written;
+    }
+    gWaterInstanceBuffer[slot]->Unmap(0, nullptr);
+    if (written == 0) {
+        gWaterTlasActive = -1;
+        return true;
+    }
+
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+    inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    inputs.NumDescs = written;
+    inputs.InstanceDescs = gWaterInstanceBuffer[slot]->GetGPUVirtualAddress();
+    inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+    dev.device5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    if (info.ResultDataMaxSizeInBytes == 0) {
+        err = "water TLAS prebuild info empty";
+        return false;
+    }
+
+    WaterTlasSlot& target = gWaterTlas[slot];
+    if (!target.tlas || target.size < info.ResultDataMaxSizeInBytes) {
+        ComPtr<ID3D12Resource> tlas;
+        if (!createRtBuffer(dev.device.Get(), info.ResultDataMaxSizeInBytes,
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &tlas, err, "water TLAS")) {
+            return false;
+        }
+        target.tlas = tlas;
+        target.size = info.ResultDataMaxSizeInBytes;
+    }
+    if (!target.scratch || target.scratch->GetDesc().Width < info.ScratchDataSizeInBytes) {
+        ComPtr<ID3D12Resource> scratch;
+        if (!createRtBuffer(dev.device.Get(), info.ScratchDataSizeInBytes,
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &scratch, err, "water TLAS scratch")) {
+            return false;
+        }
+        target.scratch = scratch;
+    }
+
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
+    desc.Inputs = inputs;
+    desc.DestAccelerationStructureData = target.tlas->GetGPUVirtualAddress();
+    desc.ScratchAccelerationStructureData = target.scratch->GetGPUVirtualAddress();
+    list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    barrier.UAV.pResource = target.tlas.Get();
+    list4->ResourceBarrier(1, &barrier);
+
+    gWaterTlasIndex = slot;
+    const bool firstWater = (gWaterTlasActive < 0);
+    gWaterTlasActive = slot;
+    static unsigned sLastWaterInstances = 0;
+    if (firstWater || written != sLastWaterInstances) {
+        sLastWaterInstances = written;
+        int ws = 0;
+        long long wt = 0;
+        for (const auto& e : gSections) {
+            if (e.second->blasBuilt && e.second->layer == 2) {
+                ++ws;
+                wt += e.second->indexCount / 3;
+            }
+        }
+        float zMin = 1e30f;
+        float zMax = -1e30f;
+        for (const auto& e : entries) {
+            if (e.tz < zMin) zMin = e.tz;
+            if (e.tz > zMax) zMax = e.tz;
+        }
+        diagLogLine("[rt-water] TLAS rebuild: sections=%d tris=%lld instances=%u slot=%d z=[%.0f..%.0f]", ws, wt, (unsigned)written, slot, (double)zMin, (double)zMax);
+    }
+    return true;
+}
+
 bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
 {
     DeviceContext& dev = deviceContextForJni();
@@ -1402,6 +1572,10 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     if (entries.empty()) {
         gTlasActive = -1;
         gTlasDirty = false;
+        std::string waterErr;
+        if (!buildWaterTlas(list4, waterErr)) {
+            ++gWaterTlasFailures;
+        }
         return true;
     }
 
@@ -1516,6 +1690,13 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     gTlasIndex = slot;
     gTlasActive = slot;
     gTlasDirty = false;
+    std::string waterErr;
+    if (!buildWaterTlas(list4, waterErr)) {
+        ++gWaterTlasFailures;
+        if (gWaterTlasFailures == 1) {
+            diagLogLine("rt-water TLAS build FAILED: %s", waterErr.c_str());
+        }
+    }
     return true;
 }
 
@@ -3190,8 +3371,7 @@ bool ensureReflectionPipeline(std::string& err)
 }  // namespace
 
 bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Object* outTex,
-    Dx12Object* waterMaskView, Dx12Object* sceneColorView, Dx12Object* uniformBuffer,
-    long long uniformOffset, int width, int height, float cameraX, float cameraY,
+    Dx12Object* sceneColorView, Dx12Object* uniformBuffer, long long uniformOffset, int width, int height, float cameraX, float cameraY,
     float cameraZ, std::string& err)
 {
     (void)cameraX;
@@ -3203,8 +3383,7 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
         logReflectionSkip("reflection RTPSO not ready");
         return false;
     }
-    if (!ctx || !ctx->commandList || !depthView || !outTex || !waterMaskView
-        || !sceneColorView || !uniformBuffer) {
+    if (!ctx || !ctx->commandList || !depthView || !outTex || !sceneColorView || !uniformBuffer) {
         err = "reflection dispatch 参数不完整";
         logReflectionSkip(err);
         return false;
@@ -3214,8 +3393,12 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
         logReflectionSkip("no TLAS yet");
         return false;
     }
-    if (!depthView->sourceTexture || !outTex->resource
-        || !waterMaskView->sourceTexture || !sceneColorView->sourceTexture) {
+    if (gWaterTlasActive < 0 || !gWaterTlas[gWaterTlasActive].tlas) {
+        err = "reflection dispatch: no water geometry yet";
+        logReflectionSkip(err);
+        return false;
+    }
+    if (!depthView->sourceTexture || !outTex->resource || !sceneColorView->sourceTexture) {
         err = "reflection dispatch: view without a backing texture";
         logReflectionSkip(err);
         return false;
@@ -3247,8 +3430,12 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
 
     dev.device->CopyDescriptorsSimple(1, hDepth, depthView->cpuHandle,
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    dev.device->CopyDescriptorsSimple(1, hMask, waterMaskView->cpuHandle,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_SHADER_RESOURCE_VIEW_DESC waterTlasSrv{};
+    waterTlasSrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    waterTlasSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    waterTlasSrv.RaytracingAccelerationStructure.Location =
+        gWaterTlas[gWaterTlasActive].tlas->GetGPUVirtualAddress();
+    dev.device->CreateShaderResourceView(nullptr, &waterTlasSrv, hMask);
     dev.device->CopyDescriptorsSimple(1, hColour, sceneColorView->cpuHandle,
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_SHADER_RESOURCE_VIEW_DESC tlasSrv{};
@@ -3264,8 +3451,6 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
     dev.device->CreateUnorderedAccessView(outTex->resource.Get(), nullptr, &uav, hUav);
 
     transitionTextureTo(ctx, depthView->sourceTexture,
-        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transitionTextureTo(ctx, waterMaskView->sourceTexture,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transitionTextureTo(ctx, sceneColorView->sourceTexture,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -3305,8 +3490,8 @@ bool rtDispatchReflections(CommandContext* ctx, Dx12Object* depthView, Dx12Objec
     const long long n = ++gReflectionDispatchCount;
     if (!gReflectionLoggedFirst) {
         gReflectionLoggedFirst = true;
-        diagLogLine("[rt-reflection] first dispatch ok: %dx%d tlasSlot=%d "
-            "payload=8B (water mask + scene-colour probe)", width, height, slot);
+        diagLogLine("[rt-reflection] first dispatch ok: %dx%d tlasSlot=%d waterSlot=%d "
+            "payload=8B (water TLAS primary ray + scene-colour probe)", width, height, slot, gWaterTlasActive);
     } else if ((n % 600) == 0) {
         diagLogLine("[rt-reflection] ok #%lld: %dx%d tlasSlot=%d", n, width, height, slot);
     }

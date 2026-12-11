@@ -3035,22 +3035,10 @@ public final class Dx12RtShadowDriver {
 
     private void tryReflections(long ctx, int width, int height, int slot) {
         ensureReflectionTargets(width, height);
-        // The water mask is the only per-pixel "this is water" signal; without it
-        // there is nothing to trace from this frame.
-        Dx12GpuTexture[] wmTex = new Dx12GpuTexture[1];
-        Dx12GpuTextureView wmView = waterMaskView(wmTex);
-        if (wmView == null) {
-            this.reflectionFail++;
-            if (!this.reflectionFailLogged) {
-                this.reflectionFailLogged = true;
-                System.err.println(TAG + " rtx_reflections: no water mask this frame —"
-                    + " pass skipped (needs a water-visible pose)");
-                System.err.flush();
-            }
-            return;
-        }
+        // The water surface comes from our own water TLAS (TRANSLUCENT geometry), not the vanilla
+        // water mask — 26.4 only feeds that mask from the boat/feature phase.
         if (!Dx12Native.dx12RtDispatchReflections(ctx, this.depthView.handle(),
-                this.reflectionTex.handle(), wmView.handle(), this.colorCopyView.handle(),
+                this.reflectionTex.handle(), this.colorCopyView.handle(),
                 this.uniformBuffer.handle(), slot, width, height,
                 this.uniformCameraX, this.uniformCameraY, this.uniformCameraZ)) {
             this.reflectionFail++;
@@ -3059,7 +3047,7 @@ public final class Dx12RtShadowDriver {
         this.reflectionOk++;
         if (this.reflectionOk == 1) {
             System.err.println(TAG + " rtx_reflections first dispatch ok: " + width + "x"
-                + height + " (water mask + world-colour probe, RGBA16F)");
+                + height + " (water TLAS primary ray, RGBA16F)");
             System.err.flush();
         }
         maybeDumpReflectionStats();
@@ -3067,21 +3055,20 @@ public final class Dx12RtShadowDriver {
 
     /** One-shot 5-band readback, 30 traced frames after the first (diagnostics only). */
     private void maybeDumpReflectionStats() {
-        if (this.reflectionStatsDumped) {
-            return;
-        }
         if (this.reflectionStatsFrames < 0) {
             this.reflectionStatsFrames = this.frameIndex;
         }
-        if (this.frameIndex - this.reflectionStatsFrames < 30) {
+        final long since = this.frameIndex - this.reflectionStatsFrames;
+        if (since < 60 || (since % 120) != 0) {
             return;
         }
-        this.reflectionStatsDumped = true;
         try {
             String summary = Dx12Native.dx12RtReflectionStats(this.reflectionTex.handle(),
                 "rt-reflection", "water-pose");
             if (summary != null && !summary.isEmpty()) {
-                System.err.println(TAG + " rtx_reflections band stats: " + summary);
+                System.err.println(TAG + " rtx_reflections band stats: " + summary
+                    + " cam=(" + this.uniformCameraX + "," + this.uniformCameraY + ","
+                    + this.uniformCameraZ + ")");
                 System.err.flush();
             }
         } catch (Throwable t) {

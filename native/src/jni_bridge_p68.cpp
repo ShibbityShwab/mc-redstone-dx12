@@ -166,14 +166,14 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadi
 // RT water reflections (rtx_reflections=1). The water mask and scene-colour
 // views are the Java-side SRVs of the frontend mask and the world-colour copy.
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(
-    JNIEnv* env, jclass, jlong ctx, jlong depthView, jlong outTex, jlong waterMaskView,
-    jlong sceneColorView, jlong uniformBuffer, jint uniformOffset, jint width, jint height,
+    JNIEnv* env, jclass, jlong ctx, jlong depthView, jlong outTex, jlong sceneColorView,
+    jlong uniformBuffer, jint uniformOffset, jint width, jint height,
     jfloat camX, jfloat camY, jfloat camZ) {
     auto* context = reinterpret_cast<dx12mc::CommandContext*>(ctx);
     std::string err;
     if (!dx12mc::rtDispatchReflections(context, fromHandle(depthView), fromHandle(outTex),
-            fromHandle(waterMaskView), fromHandle(sceneColorView), fromHandle(uniformBuffer),
-            uniformOffset, width, height, (float)camX, (float)camY, (float)camZ, err)) {
+            fromHandle(sceneColorView), fromHandle(uniformBuffer), uniformOffset, width, height,
+            (float)camX, (float)camY, (float)camZ, err)) {
         return failQuiet(env, "dx12RtDispatchReflections", err);
     }
     return JNI_TRUE;
