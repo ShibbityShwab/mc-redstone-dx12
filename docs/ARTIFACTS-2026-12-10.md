@@ -2064,3 +2064,19 @@ sources are the RT section/TLAS capture range (sections entering/leaving as the 
 spatial reconstruction, not the spp count.
 
 Client restored in-world at render_scale=100 with the clean profile; save untouched.
+
+## Distant pop-in: hand denoise helps and is free (2026-12-11, round 100)
+
+A/B under the clean profile, one pose, two settled rows per setting (`bench/scenarios/popin-hand.json`):
+
+| setting | fps | consecutive-row diff | pixels >4 |
+|---|---|---|---|
+| rt_hand_denoise=0 | 119.1 / 118.9 | 2.82 mean | 11.5% |
+| rt_hand_denoise=1 | 119.2 / 119.5 | **1.06 mean** | **7.8%** |
+
+So the hand denoiser cuts frame-to-frame instability by ~62% (mean) with **no fps cost**, and the mask means
+stay within noise (0.644–0.655). Unlike Ray Regeneration/NRC, it does not reintroduce the band or the
+history-based popping. Recommendation: enable `rt_hand_denoise=1` in the clean play profile.
+
+Client restored in-world at render_scale=100 (hand denoise left off pending the owner's decision); save
+untouched.

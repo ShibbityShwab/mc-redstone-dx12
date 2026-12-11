@@ -1,0 +1,11 @@
+{
+  "_comment": "Hand-denoise A/B under the clean profile: two settled rows with rt_hand_denoise=0 and two with =1 at the same pose/time. Compares temporal stability (consecutive-row diff) and fps; maskHand in the JSONL is the hand-filtered series.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_denoise": 0, "rt_nrc": 0, "rt_sun_cone_live": 0 },
+  "scenarios": [
+    { "id": "ho-a", "time": 9000, "profile": { "rt_hand_denoise": 0 } },
+    { "id": "ho-b", "time": 9000, "profile": { "rt_hand_denoise": 0 } },
+    { "id": "hn-a", "time": 9000, "profile": { "rt_hand_denoise": 1 } },
+    { "id": "hn-b", "time": 9000, "profile": { "rt_hand_denoise": 1 } }
+  ]
+}
