@@ -1,0 +1,13 @@
+{
+  "_comment": "Short stability soak on the clean play profile: six identical rows at the fixed pose/time (5-sample steady state each). Success = zero frame failures, zero device-lost events, stable fps/mask across rows.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 0, "rt_nrc": 0, "rt_sun_cone_live": 0 },
+  "scenarios": [
+    { "id": "soak-1", "time": 9000 },
+    { "id": "soak-2", "time": 9000 },
+    { "id": "soak-3", "time": 9000 },
+    { "id": "soak-4", "time": 9000 },
+    { "id": "soak-5", "time": 9000 },
+    { "id": "soak-6", "time": 9000 }
+  ]
+}
