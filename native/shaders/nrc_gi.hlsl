@@ -982,7 +982,15 @@ void NrcGiCalib(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 
         float3 N = GridGeom[2u * g + 1u].xyz;
         float vis = GridVis[g];
-        float3 pred = max(PredOut[slot].radiance, 0.0);
+        // Sanitize the inference output before it enters the calibration sums:
+        // an unbounded/inf prediction used to turn the shadowed/side/corner term
+        // means into inf (diagnosed 2026-12-11), which also poisoned the composite.
+        float3 pred = PredOut[slot].radiance;
+        if (!(pred.x >= 0.0) || !(pred.y >= 0.0) || !(pred.z >= 0.0))
+        {
+            pred = float3(0.0, 0.0, 0.0);
+        }
+        pred = min(pred, 64.0);
         float3 sceneDisp = SceneColor.Load(int3(px, 0)).rgb;
         float3 albedo = NrcAlbedoEstimate(sceneDisp, N, kAmb, kSun, vis);
 
@@ -1180,7 +1188,14 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
             float vis = 0.0;
             if (slot != NRC_SKY_SLOT)
             {
-                pred = max(PredOut[slot].radiance, 0.0);
+                // Same sanitize as the calibration: never let inf/NaN inference reach
+                // the composite (it showed as a sun-tracking bright band).
+                pred = PredOut[slot].radiance;
+                if (!(pred.x >= 0.0) || !(pred.y >= 0.0) || !(pred.z >= 0.0))
+                {
+                    pred = float3(0.0, 0.0, 0.0);
+                }
+                pred = min(pred, 64.0);
                 vis = GridVis[g];
             }
             rawAcc += wb * pred;
@@ -1223,6 +1238,13 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     float3 albedo = NrcAlbedoEstimate(sceneDisp, N, kAmb, kSun, vis);
 
     float3 gi = predM * albedo * ratio * gain * mask;
+    // Final belt-and-braces clamp: the composite adds this straight to the image, and a
+    // single inf/NaN pixel is a saturated band that follows the shadow boundary.
+    if (!(gi.x >= 0.0) || !(gi.y >= 0.0) || !(gi.z >= 0.0))
+    {
+        gi = float3(0.0, 0.0, 0.0);
+    }
+    gi = min(gi, 64.0);
     float atten = 1.0 - giFraction * gain * mask;
     if (atten < 0.0) atten = 0.0;
 

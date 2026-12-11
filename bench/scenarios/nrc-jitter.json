@@ -1,0 +1,9 @@
+{
+  "_comment": "NRC guard stability: two identical rows (same pose, rt_denoise=1, rt_nrc=1) so the two PNGs show frame-to-frame temporal stability of the fixed GI composite.",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
+  "profile": { "rt_denoise": 1, "rt_hand_denoise": 0 },
+  "scenarios": [
+    { "id": "j-a", "time": 9000, "profile": { "rt_nrc": 1 } },
+    { "id": "j-b", "time": 9000, "profile": { "rt_nrc": 1 } }
+  ]
+}

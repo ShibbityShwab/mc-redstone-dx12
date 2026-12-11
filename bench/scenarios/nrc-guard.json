@@ -1,0 +1,9 @@
+{
+  "_comment": "NRC GI guard verification: same pose, rt_denoise=1, rows differ only in rt_nrc. Checks that the calibration term means are finite (no sh=inf) and that the GI composite does not produce a saturated band.",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
+  "profile": { "rt_denoise": 1, "rt_hand_denoise": 0 },
+  "scenarios": [
+    { "id": "g-nrc0", "time": 9000, "profile": { "rt_nrc": 0 } },
+    { "id": "g-nrc1", "time": 9000, "profile": { "rt_nrc": 1 } }
+  ]
+}

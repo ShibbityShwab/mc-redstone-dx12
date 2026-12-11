@@ -2002,3 +2002,32 @@ back to plain rendering). Both arrays are now 16; the re-run shows **zero** fram
 
 Next for 1b: bind the grids to the radiance/G-buffer passes and replace the estimated albedo with the
 table's true albedo, then `_n`/`_s` normals/roughness when a LabPBR pack is present.
+
+## NRC GI: unbounded prediction produced `inf` terms and a sun-tracking band (2026-12-11, round 97)
+
+Owner report: a large bright bar across the ground that tracks the sun and "spazzes", plus rapid shadow
+popping. Live diagnosis (stationary frames + `dll-diag`) tied it to the NRC GI composite:
+
+* its diagnostics printed `term/scene ... sh=inf side=inf corner=inf` (should be ~0.1) with 6 resets;
+* the composite does `gi = predM * albedo * ratio * gain * mask` where `predM` came from
+  `max(PredOut[slot].radiance, 0.0)` — an **unbounded inference output**. `inf` passes through `max()`, so a
+  single inf cell wrote `inf` into the full-res GI term, which the composite adds directly to the image: a
+  saturated band at the shadow boundary, moving with the sun.
+
+Fix (`native/shaders/nrc_gi.hlsl`): sanitize the prediction where it enters both the calibration sums
+(`NrcGiCalib`) and the composite (`NrcGiModulate`) — reject NaN/negative, clamp to 64 — plus a final
+component-wise clamp on `gi` before it is written to the composite term texture.
+
+Mechanism (same fixed pose, after the fix):
+
+```
+[dx12-nrc-gi] gi ... n=103389 | term/scene flat=0.012/0.118 sh=0.034/0.079
+  side=0.025/0.093 corner=0.035/0.112 | sceneLit=0.118 sceneSh=0.000
+```
+
+All term means finite and small; zero `frame failed` lines in the run. Residual NRC/denoise temporal noise
+remains (two identical rows: 2.35 mean diff, 24.7% of pixels >4), which is why the stable play profile
+disables NRC and the denoisers.
+
+**Gate**: `check.ps1 -Tag nrc-guard-gate` on this build. The play profile remains
+`render_scale=100, rt_denoise=0, rt_hand_denoise=0, rt_nrc=0` for the owner.
