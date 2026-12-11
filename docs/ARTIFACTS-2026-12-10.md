@@ -2167,3 +2167,20 @@ mean diff (41.7% >4) and brightness 105.4 → 107.5, and the NRC-on frame is cle
 The `inf` guard plus the capture fix close item (1) both numerically and visually.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
+
+## Distant-view stability with trustworthy captures (2026-12-11, round 106)
+
+Same test as round 100 but at 1280x720 present-buffer captures and a high vantage looking at the horizon
+(`bench/scenarios/popin-hand-far.json`, two settled rows per setting):
+
+| setting | mean diff | pixels >4 | pixels >16 |
+|---|---|---|---|
+| rt_hand_denoise=0 | 2.22 | 17.6% | 4.4% |
+| rt_hand_denoise=1 | **1.24** | **11.2%** | **1.3%** |
+
+So the hand denoiser also stabilises the **distant** view (~44% lower mean difference, ~70% fewer large
+deltas), which is the "pop-ins only at distance" the owner described. Combined with the earlier in-close
+measurement, `rt_hand_denoise=1` is justified in the play profile; the far-view frame itself is clean
+(river/village landscape, upright).
+
+Client restored in-world at render_scale=100; save untouched.

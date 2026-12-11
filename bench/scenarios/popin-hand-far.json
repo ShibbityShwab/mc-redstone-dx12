@@ -1,0 +1,11 @@
+{
+  "_comment": "Distant-view stability A/B with the fixed present-buffer capture (1280x720, upright). High vantage looking at the horizon so distant terrain is in frame; two settled rows per hand-denoise setting. Compares consecutive-row temporal difference.",
+  "pose": [20.17, 95.0, -381.82, 45.0, 12.0],
+  "profile": { "rt_denoise": 0, "rt_nrc": 0, "rt_sun_cone_live": 0 },
+  "scenarios": [
+    { "id": "faroff-a", "time": 9000, "profile": { "rt_hand_denoise": 0 } },
+    { "id": "faroff-b", "time": 9000, "profile": { "rt_hand_denoise": 0 } },
+    { "id": "faron-a", "time": 9000, "profile": { "rt_hand_denoise": 1 } },
+    { "id": "faron-b", "time": 9000, "profile": { "rt_hand_denoise": 1 } }
+  ]
+}
