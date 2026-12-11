@@ -1434,3 +1434,82 @@ post-reboot host measured slightly faster than the pre-reboot baseline, which is
 
 **Next**: push the material table + a block-id grid to native so the radiance/G-buffer path can use the
 TRUE block albedo (and later `_n`/`_s` normals/roughness) per pixel instead of the colour-derived estimate.
+
+## Physical sky / atmosphere behind rtx_sky=1 (2026-12-11, round 79)
+
+The vanilla sky can now be replaced by a single-scattering Rayleigh/Mie atmosphere. Java-only change (no
+DLL rebuild); `rtx_sky=0` is the shipped default and the pass is never recorded in that case.
+
+**What was added**
+
+* `Dx12Config`: `rtx_sky` key (0 = vanilla sky, default; 1 = atmosphere), saved/loaded like the other
+  experimental selectors; `Dx12BenchEntrypoint` accepts it as a live scenario key and `bench-v2.ps1` pins
+  it to 0 in the shipped run profile (same rule as `rt_lighting`/`rtx_lights` after the 2026-12-10 leak).
+* `Dx12RtShadowDriver`: one full-screen pass after the world render. It reads the world-colour copy and the
+  depth buffer, writes a SECOND colour copy whose sky pixels are the atmosphere, and the existing
+  mask/radiance/NRC composite then reads that copy (t0 swap only). Two pipeline variants are precompiled:
+  with and without the frontend water mask, because the mask is not bound every frame.
+  - Sky detection uses the measured 26.4 reversed-Z far epsilon (`depth <= 3e-4`), the same rule as the
+    radiance pass.
+  - Water is translucent and does not write depth, so water-over-void pixels would look like sky. When the
+    frontend binds `WaterMaskSampler` (`WATER_MASK_TEX`) its mask excludes those pixels; when it is absent
+    the pass runs without it (measured `waterMask=absent` at the committed pose - the mask is only bound
+    when the water pass runs with it).
+  - Clouds are colour-only (no depth write) and would be erased. They are preserved by a bright +
+    near-neutral test (`sceneLum > 0.95*skyLum && saturation < 0.22`): clouds are lit and desaturated, the
+    sky behind them is strongly coloured (blue by day, orange at dusk).
+* Atmosphere model: exponential atmosphere (Rg=6360 km, Ra=6420 km, Hr=8 km, Hm=1.2 km), 12 view x 4 sun
+  samples, Rayleigh + Mie phase functions with a multiple-scattering fill term, sun disk (0.267 deg) and
+  forward glow, a warm twilight band, a dark-blue night sky with a procedural star field, and a
+  luma-preserving saturation lift. Extinction is scaled to 0.06x Rayleigh / 0.05x Mie (the unscaled model's
+  horizon is orange at noon because it lacks proper multiple scattering) plus an artistic blue sky gradient
+  (0.15,0.38,1.10) that fades when the sun is low; the physical term still drives the sun/twilight/horizon
+  structure and the gradient carries the day sky's blue. These constants are art direction, not radiometry,
+  and are documented as such in the shader.
+
+**Mechanism (latest.log)**
+
+```
+[rt-shadow] rtx_sky target created 857x482 fmt=RGBA8_UNORM
+[rt-shadow] rtx_sky first pass ok: 857x482 (single-scattering atmosphere, sun disk,
+  stars; waterMask=absent)
+```
+
+**Effect (rtx_sky 0 vs 1, same pose/time; bench/scenarios/sky.json)**
+
+| row | vanilla mean | rtx_sky mean | fps 0 / 1 |
+|---|---|---|---|
+| noon (ground pose) | 0.4884 | 0.4790 (-1.9%) | 73.1 / 71.9 |
+| noon-up (pitch -35, sky fills frame) | 0.7265 | 0.6388 (-12.1%) | 79.8 / 77.5 |
+| dusk (ground pose) | 0.3316 | 0.3081 (-7.1%) | 77.8 / 77.5 |
+| dusk-up | 0.3585 | 0.3033 (-15.4%) | 81.1 / 80.1 |
+| night (ground pose) | 0.2098 | 0.2291 (+9.2%) | 79.4 / 79.7 |
+| night-up | 0.0930 | 0.1452 (+56%) | 80.4 / 79.9 |
+
+The visual A/B confirms the mechanism: noon sky is blue with the cloud layer preserved, the night sky is
+dark blue with clouds, and the horizon band is pale blue instead of vanilla's flat gradient. The dusk rows
+are darker because the physical twilight is dimmer than vanilla's painted sunset in those directions.
+Cost is one extra full-screen pass at render resolution (<=2 fps, inside the host's row-to-row noise).
+
+**Bug found during bring-up (fixed)**
+
+The first version of the pass silently did nothing: its HLSL used `float3(pow(h, 90.0) * 1.2)`, an invalid
+single-scalar vector constructor for FXC. The native pipeline creation then returned an invalid handle
+without a log line, so `trySkyReplace` returned false every frame. Found by extracting the exact Java text
+block + uniform header and compiling it offline with both DXC and FXC (`ps_5_1`); changing it to
+`pow(h, 90.0) * 1.2` makes both variants compile and the pass runs. This also proves the value of the
+offline shader compile check for Java-hosted HLSL.
+
+**Known limitations (flag stays off by default)**
+
+* Clouds are preserved by a heuristic, not a mask; a cloud pass/mask is the follow-up.
+* The water mask is only bound some frames; without it, water-over-void would be replaced by sky.
+* The artistic gradient dominates the day-sky colour; the model is not a calibrated Hillaire LUT pipeline.
+* Bench PNG captures are vertically flipped relative to the game window (render-target row order); all A/B
+  comparisons are made within that same convention, so they remain valid, but single images must be read
+  upside down relative to the window.
+
+**Gate (shipped path, rtx_sky pinned 0)**
+
+`check.ps1 -SkipBuild -Tag sky-verify -KeepClient`: **9/9 rows within tolerance**, every mask field within
+1.4%, all 13 no-regression lines, **CHECK RESULT: PASS**. The sky pass is inert at `rtx_sky=0`.

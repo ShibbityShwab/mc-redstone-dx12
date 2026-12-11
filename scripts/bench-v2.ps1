@@ -109,6 +109,7 @@ $profileKeys = [ordered]@{
     # Scenario rows override them live through Dx12BenchEntrypoint.
     'rt_lighting'        = '0'
     'rtx_lights'         = '0'
+    'rtx_sky'            = '0'
 }
 switch ($Profile) {
     'rawmask'  { $profileKeys['rt_denoise'] = '0' }

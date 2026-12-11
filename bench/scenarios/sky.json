@@ -1,0 +1,19 @@
+{
+  "_comment": "rtx_sky probe (2026-12-11): physical atmosphere replacement A/B at the committed pose. Ground rows test the water-mask exclusion; the '-up' rows (pitch -35) point at the sky so the atmosphere itself dominates the frame. Each sky row is paired with a vanilla row at the same time, and sky rows are repeated for the capture noise floor. Shipped lighting path (rt_lighting=0) so only the sky pass differs. Note the harness captures occasionally show a black sky band on a scenario-switch row (capture race, repeat row normal).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "noon-sky0", "time": 6000, "profile": { "rtx_sky": 0 } },
+    { "id": "noon-sky1", "time": 6000, "profile": { "rtx_sky": 1 } },
+    { "id": "dusk-sky0", "time": 13000, "profile": { "rtx_sky": 0 } },
+    { "id": "dusk-sky1", "time": 13000, "profile": { "rtx_sky": 1 } },
+    { "id": "night-sky0", "time": 18000, "profile": { "rtx_sky": 0 } },
+    { "id": "night-sky1", "time": 18000, "profile": { "rtx_sky": 1 } },
+    { "id": "noon-up-sky0", "time": 6000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 0 } },
+    { "id": "noon-up-sky1", "time": 6000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 1 } },
+    { "id": "dusk-up-sky0", "time": 13000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 0 } },
+    { "id": "dusk-up-sky1", "time": 13000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 1 } },
+    { "id": "night-up-sky0", "time": 18000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 0 } },
+    { "id": "night-up-sky1", "time": 18000, "pose": [20.17, 68.62, -381.82, 45.0, -35.0], "profile": { "rtx_sky": 1 } }
+  ]
+}

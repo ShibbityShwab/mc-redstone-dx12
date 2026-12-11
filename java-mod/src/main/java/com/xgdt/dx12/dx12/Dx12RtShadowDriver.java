@@ -143,6 +143,179 @@ public final class Dx12RtShadowDriver {
         }
         """;
 
+    /**
+     * Physical sky / atmosphere replacement for {@code rtx_sky=1}.
+     *
+     * <p>Runs as one full-screen pass after the world render, reading the world
+     * colour copy and the depth buffer and writing a second colour copy in which
+     * every sky pixel is the single-scattering Rayleigh/Mie atmosphere instead of
+     * vanilla's sky. The shadow/radiance composite then reads THIS copy, so the
+     * whole existing composite chain (mask, radiance, NRC) is unchanged.
+     *
+     * <p>The model: exponential atmosphere (Rg=6360 km, Ra=6420 km, Hr=8 km,
+     * Hm=1.2 km), 12 view samples x 4 sun samples, Rayleigh + Mie phase
+     * functions, a multiple-scattering fill term (the single-scattering horizon
+     * is otherwise too red), a sun disk and glow, a warm twilight band and a
+     * star field below the horizon. The extinction is deliberately scaled down
+     * from the physical values (0.12x Rayleigh, 0.35x Mie): the unscaled model
+     * turns the whole daytime horizon orange because it lacks proper multiple
+     * scattering, while this keeps the noon horizon pale and the sunset warm.
+     * Constants are first-pass art direction, not radiometry.
+     */
+    private static final String SKY_REPLACE_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float> Depth : register(t1);
+        Texture2D<float> WaterMask : register(t2);
+        SamplerState InSampler : register(s0);
+
+        static const float PI = 3.14159265;
+        static const float RG = 6360000.0;
+        static const float RA = 6420000.0;
+        static const float HR = 8000.0;
+        static const float HM = 1200.0;
+        static const float3 BETA_R = float3(5.802e-6, 13.558e-6, 33.1e-6) * 0.06;
+        static const float BETA_M = 21e-6 * 0.05;
+        static const float SUN_E = 20.0;
+        static const float MS = 0.06;
+
+        float3 atmosphere(float3 o, float3 d, float3 s)
+        {
+            float b = dot(o, d);
+            float c = dot(o, o) - RA * RA;
+            float disc = b * b - c;
+            if (disc <= 0.0) return float3(0.0, 0.0, 0.0);
+            float tAtm = -b + sqrt(disc);
+            float tMax = tAtm;
+            float cg = dot(o, o) - RG * RG;
+            float dg = b * b - cg;
+            if (dg > 0.0)
+            {
+                float tg = -b - sqrt(dg);
+                if (tg > 0.0) tMax = min(tMax, tg);
+            }
+            const int N = 12;
+            const int NS = 4;
+            float ds = tMax / (float)N;
+            float3 L = float3(0.0, 0.0, 0.0);
+            float tauR = 0.0;
+            float tauM = 0.0;
+            [loop] for (int i = 0; i < N; ++i)
+            {
+                float t = ((float)i + 0.5) * ds;
+                float3 p = o + d * t;
+                float h = max(p.y - RG, 0.0);
+                float rhoR = exp(-h / HR);
+                float rhoM = exp(-h / HM);
+                tauR += rhoR * ds;
+                tauM += rhoM * ds;
+                float b2 = dot(p, s);
+                float c2 = dot(p, p) - RA * RA;
+                float disc2 = b2 * b2 - c2;
+                if (disc2 <= 0.0) continue;
+                float tExit = -b2 + sqrt(disc2);
+                float c2g = dot(p, p) - RG * RG;
+                float d2g = b2 * b2 - c2g;
+                if (d2g > 0.0)
+                {
+                    float tg2 = -b2 - sqrt(d2g);
+                    if (tg2 > 0.0 && tg2 < tExit) continue;   // sun below the horizon here
+                }
+                float dss = tExit / (float)NS;
+                float sR = 0.0;
+                float sM = 0.0;
+                [loop] for (int j = 0; j < NS; ++j)
+                {
+                    float3 q = p + s * dss * ((float)j + 0.5);
+                    float hh = max(q.y - RG, 0.0);
+                    sR += exp(-hh / HR) * dss;
+                    sM += exp(-hh / HM) * dss;
+                }
+                float3 Tsun = exp(-(BETA_R * sR + BETA_M * sM));
+                float mu = dot(d, s);
+                float phR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+                const float g = 0.76;
+                float phM = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu))
+                    / pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5);
+                L += (BETA_R * rhoR * (phR + MS) + BETA_M * rhoM * (phM + MS))
+                    * Tsun * SUN_E * ds;
+            }
+            return L * exp(-(BETA_R * tauR + BETA_M * tauM));
+        }
+
+        float hash13(float3 p)
+        {
+            p = frac(p * 0.1031);
+            p += dot(p, p.yzx + 33.33);
+            return frac((p.x + p.y) * p.z);
+        }
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            // 26.4 reversed-Z: sky keeps a far epsilon, not exactly 0.
+            float depth = Depth.Load(int3((int2)position.xy, 0));
+            if (depth > 3e-4) return scene;
+            // Water is translucent and does not write depth, so water-over-void
+            // pixels carry the SKY depth. The frontend's water mask identifies
+            // them; replacing those with sky would erase the ocean surface.
+            if (WaterMask.Load(int3((int2)position.xy, 0)) > 0.0) return scene;
+
+            float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+            float4 p = mul(float4(ndc, 1.0, 1.0), InvViewProj);
+            float3 dir = normalize(p.xyz / p.w);
+            float3 sun = normalize(SunDirection.xyz);
+            float3 o = float3(0.0, RG + max(CameraPosition.y, 0.0), 0.0);
+            float3 L = atmosphere(o, dir, sun);
+
+            float sunY = sun.y;
+            float mu = dot(dir, sun);
+            // Sun disk (0.267 deg radius) + forward glow.
+            float disc = smoothstep(cos(radians(0.34)), cos(radians(0.20)), mu);
+            L += float3(1.0, 0.96, 0.88) * disc * 300.0 * saturate(sunY * 20.0 + 0.5);
+            L += float3(1.0, 0.55, 0.25) * pow(saturate(mu), 400.0) * 0.8
+                * saturate(sunY * 5.0 + 0.2);
+            // Warm twilight band hugging the horizon on the sun's side.
+            float3 flatDir = normalize(float3(dir.x, 0.0, dir.z) + 1e-5);
+            float3 flatSun = normalize(float3(sun.x, 0.0, sun.z) + 1e-5);
+            float towardSun = saturate(0.5 + 0.5 * dot(flatDir, flatSun));
+            float twilight = saturate(1.0 - abs(sunY) * 6.0) * towardSun;
+            L += float3(1.0, 0.35, 0.10) * twilight
+                * exp(-max(dir.y, 0.0) * 6.0) * 0.30;
+
+            // Night: fade to a dark blue sky with a sparse procedural star field.
+            float night = saturate((-sunY - 0.06) / 0.10);
+            float3 nightSky = float3(0.004, 0.008, 0.018)
+                * (0.6 + 0.4 * saturate(dir.y));
+            float h = hash13(floor(dir * 420.0));
+            nightSky += pow(h, 90.0) * 1.2;
+            L = lerp(L, nightSky, night);
+
+            // Artistic blue base: the single-scattering model alone is too
+            // achromatic away from the sun; this gradient carries the sky blue and
+            // fades out when the sun is low (the twilight terms take over).
+            L += float3(0.15, 0.38, 1.10) * (0.55 + 0.45 * dir.y * dir.y)
+                * saturate(sunY * 3.0 + 0.20);
+
+            // Exposure + sRGB encode, then a luma-preserving saturation lift.
+            float3 disp = 1.0 - exp(-max(L, 0.0) * 1.2);
+            disp = pow(max(disp, 0.0), 1.0 / 2.2);
+            float lum = dot(disp, float3(0.2126, 0.7152, 0.0722));
+            disp = saturate(lum + (disp - lum) * 1.3);
+
+            // Clouds (and any other colour-only overlay) do not write depth, so
+            // they would be erased by the sky replacement. Clouds are bright AND
+            // near-neutral, while the sky behind them is saturated (blue by day,
+            // orange at dusk), so keep a pixel that is both bright and desaturated.
+            float sceneLum = dot(scene.rgb, float3(0.2126, 0.7152, 0.0722));
+            float skyLum = dot(disp, float3(0.2126, 0.7152, 0.0722));
+            float cmax = max(scene.r, max(scene.g, scene.b));
+            float cmin = min(scene.r, min(scene.g, scene.b));
+            float csat = cmax > 1e-4 ? (cmax - cmin) / cmax : 0.0;
+            if (sceneLum > skyLum * 0.95 && csat < 0.22) return scene;
+            return float4(disp, 1.0);
+        }
+        """;
+
     private static String nrcCompositeShader(boolean denoised, boolean linear) {
         String shadowRead = denoised
             ? "float visible = saturate(Denoised.Sample(InSampler, uv).r);"
@@ -257,6 +430,20 @@ public final class Dx12RtShadowDriver {
     /** Linear-light composite for the radiance path (rt_lighting=1). */
     private long compositeRadiancePipeline;
     private int compositeRadianceFormat = -1;
+    // ---- rtx_sky: physical sky replacement ----------------------------------
+    /** World-colour copy with the physical sky in place of vanilla's. */
+    private Dx12GpuTexture skyCopy;
+    private Dx12GpuTextureView skyCopyView;
+    /** rtx_sky pipelines: [0] without the water mask, [1] with it. */
+    private final long[] skyPipeline = new long[2];
+    private final int[] skyFormat = { -1, -1 };
+    /** Format of the sky colour copy (the pipeline cache is keyed separately). */
+    private int skyCopyFormat = -1;
+    private long skyOk;
+    private long skyFail;
+    private boolean skyFailLogged;
+    /** The depth texture itself (the sky pass binds its SRV alongside depthView). */
+    private Dx12GpuTexture depthTexture;
 
     // ---- NRC GI sampling loop (rt_nrc=1, requires rt_shadows=1) -------------
     /** Reduced-res predicted radiance, RGBA16_FLOAT + UAV. Allocated only when on. */
@@ -602,6 +789,28 @@ public final class Dx12RtShadowDriver {
         Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), this.colorCopy.handle(),
             0, 0, 0, 0, 0, 0, colorWidth, colorHeight);
 
+        // 4a0) rtx_sky: replace vanilla's sky with the physical atmosphere in a
+        //      second colour copy. Every composite below then reads THIS copy, so
+        //      the mask/radiance/NRC math is untouched and rtx_sky=0 does no extra
+        //      work at all.
+        Dx12GpuTexture sceneTex = this.colorCopy;
+        Dx12GpuTextureView sceneView = this.colorCopyView;
+        if (Dx12Config.getInstance().getRtxSky() == 1) {
+            try {
+                if (trySkyReplace(ctx, color, colorWidth, colorHeight)) {
+                    sceneTex = this.skyCopy;
+                    sceneView = this.skyCopyView;
+                }
+            } catch (Throwable t) {
+                this.skyFail++;
+                if (!this.skyFailLogged) {
+                    this.skyFailLogged = true;
+                    System.err.println(TAG + " rtx_sky pass failed (vanilla sky kept): " + t);
+                    System.err.flush();
+                }
+            }
+        }
+
         // 4a) P1: the shared G-buffer. Built ONCE per frame, right after the
         //     colour copy, and consumed by both denoisers below. Every guide
         //     they read (normal / albedo / roughness / material) comes from this
@@ -714,8 +923,8 @@ public final class Dx12RtShadowDriver {
             Dx12Native.dx12SetPipeline(ctx, pipeline, false);
             if (nrcRan) {
                 Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
-                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
-                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(sceneTex,
+                        sceneView, this.compositeFormat, 3),
                     new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
                         shadowFormat, 3),
                     new Dx12ShaderPackRenderer.Dx12TextureRef(this.nrcGi,
@@ -723,8 +932,8 @@ public final class Dx12RtShadowDriver {
                     this.uniformBuffer.handle(), slot);
             } else {
                 Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
-                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
-                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(sceneTex,
+                        sceneView, this.compositeFormat, 3),
                     new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
                         shadowFormat, 3)),
                     this.uniformBuffer.handle(), slot);
@@ -802,6 +1011,34 @@ public final class Dx12RtShadowDriver {
 
     private static final Object WATER_MASK_LOCK = new Object();
     private static volatile Dx12GpuTexture WATER_MASK_TEX;
+
+    /**
+     * SRV views of water masks we have bound (keyed by texture identity). The
+     * mask texture is recreated only when the level target is, so this map stays
+     * tiny; views are never closed because an in-flight frame may still have the
+     * descriptor recorded (same lifetime rule as the textures themselves).
+     */
+    private static final java.util.IdentityHashMap<Dx12GpuTexture, Dx12GpuTextureView>
+        WATER_MASK_VIEWS = new java.util.IdentityHashMap<>();
+
+    /** The current water mask view + texture, or nulls when unavailable. */
+    private static Dx12GpuTextureView waterMaskView(Dx12GpuTexture[] outTex) {
+        synchronized (WATER_MASK_LOCK) {
+            Dx12GpuTexture tex = WATER_MASK_TEX;
+            if (tex == null || tex.isClosed() || tex.getFormat() != GpuFormat.R32_FLOAT) {
+                return null;
+            }
+            Dx12GpuTextureView view = WATER_MASK_VIEWS.get(tex);
+            if (view == null) {
+                view = new Dx12GpuTextureView(tex, 0, 1);
+                WATER_MASK_VIEWS.put(tex, view);
+            }
+            if (outTex != null && outTex.length > 0) {
+                outTex[0] = tex;
+            }
+            return view;
+        }
+    }
 
     // ------------------------------------------------------------------
     // FSR Ray Regeneration（AMD FSR SDK 2.4 denoiser，FSR 1.2.1）
@@ -1374,6 +1611,7 @@ public final class Dx12RtShadowDriver {
             "rt-shadow color copy", format, colorWidth, colorHeight, 1, 1);
         this.colorCopyView = new Dx12GpuTextureView(this.colorCopy, 0, 1);
         this.depthView = new Dx12GpuTextureView(depth, 0, depth.getMipLevels());
+        this.depthTexture = depth;
         this.width = colorWidth;
         this.height = colorHeight;
         this.colorHandle = color.handle();
@@ -2603,8 +2841,126 @@ public final class Dx12RtShadowDriver {
         return handle;
     }
 
+    // ------------------------------------------------------------------
+    // rtx_sky: physical sky replacement
+    //
+    // One full-screen pass after the world render: read the colour copy + depth,
+    // write a second colour copy whose sky pixels are the atmosphere. The
+    // composite chain then reads that copy (see execute) so no other pass knows
+    // this exists. A failure leaves the vanilla sky and logs once.
+    // ------------------------------------------------------------------
+
+    private void ensureSkyTargets(Dx12GpuTexture color, int width, int height) {
+        int format = color.getFormat().ordinal();
+        if (this.skyCopy != null && this.skyCopyFormat == format
+            && this.skyCopy.getWidth(0) == width && this.skyCopy.getHeight(0) == height) {
+            return;
+        }
+        closeSkyTargets();
+        this.skyCopy = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
+            "rtx-sky colour", color.getFormat(), width, height, 1, 1);
+        this.skyCopyView = new Dx12GpuTextureView(this.skyCopy, 0, 1);
+        this.skyCopyFormat = format;
+        System.err.println(TAG + " rtx_sky target created " + width + "x" + height
+            + " fmt=" + color.getFormat());
+        System.err.flush();
+    }
+
+    private void closeSkyTargets() {
+        if (this.skyCopyView != null) {
+            this.skyCopyView.close();
+            this.skyCopyView = null;
+        }
+        if (this.skyCopy != null) {
+            this.skyCopy.close();
+            this.skyCopy = null;
+        }
+    }
+
+    /** Sky shader with/without the water-mask exclusion (both variants cached). */
+    private static String skyShader(boolean excludeWater) {
+        String src = SKY_REPLACE_PS;
+        if (!excludeWater) {
+            src = src.replace("Texture2D<float> WaterMask : register(t2);", "");
+            src = src.replace(
+                "if (WaterMask.Load(int3((int2)position.xy, 0)) > 0.0) return scene;", "");
+        }
+        return src;
+    }
+
+    private long skyPipeline(int formatOrdinal, boolean excludeWater) {
+        int idx = excludeWater ? 1 : 0;
+        if (this.skyPipeline[idx] != 0L && this.skyFormat[idx] == formatOrdinal) {
+            return this.skyPipeline[idx];
+        }
+        if (this.skyPipeline[idx] != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.skyPipeline[idx]);
+            this.skyPipeline[idx] = 0L;
+        }
+        this.skyPipeline[idx] = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, skyShader(excludeWater), formatOrdinal,
+            excludeWater ? new int[]{3, 3, 3} : new int[]{3, 3}, 0, 0);
+        this.skyFormat[idx] = formatOrdinal;
+        return this.skyPipeline[idx];
+    }
+
+    /** Record the sky pass. Returns false (vanilla sky kept) on any problem. */
+    private boolean trySkyReplace(long ctx, Dx12GpuTexture color, int width, int height) {
+        ensureSkyTargets(color, width, height);
+        if (this.skyCopy == null || this.depthTexture == null || this.depthView == null) {
+            return false;
+        }
+        // The frontend's water mask (when this frame binds one) keeps water
+        // pixels — translucent, no depth write — from being treated as sky. It is
+        // not available every frame, so both shader variants are precompiled and
+        // the pass still runs without it.
+        Dx12GpuTexture[] wmTex = new Dx12GpuTexture[1];
+        Dx12GpuTextureView wmView = waterMaskView(wmTex);
+        final boolean excludeWater = wmView != null && wmTex[0] != null;
+        long pipeline = skyPipeline(color.getFormat().ordinal(), excludeWater);
+        if (pipeline == 0L) {
+            return false;
+        }
+        int slot = uniformSlot();   // writeUniforms already filled this slot this frame
+        Dx12Native.dx12BeginRenderPass(ctx, new long[]{this.skyCopy.handle()}, new int[]{0},
+            new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, width, height);
+        try {
+            Dx12Native.dx12SetPipeline(ctx, pipeline, false);
+            if (excludeWater) {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
+                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.depthTexture,
+                        this.depthView, this.depthTexture.getFormat().ordinal(), 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(wmTex[0], wmView,
+                        GpuFormat.R32_FLOAT.ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+            } else {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
+                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.depthTexture,
+                        this.depthView, this.depthTexture.getFormat().ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+            }
+            Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
+        } finally {
+            Dx12Native.dx12EndRenderPass(ctx);
+        }
+        this.skyOk++;
+        if (this.skyOk == 1) {
+            System.err.println(TAG + " rtx_sky first pass ok: " + width + "x" + height
+                + " (single-scattering atmosphere, sun disk, stars; waterMask="
+                + (excludeWater ? "yes" : "absent"));
+            System.err.flush();
+        }
+        return true;
+    }
+
     private void closeTargets() {
         closeRadianceTargets();
+        closeSkyTargets();
         this.radianceStatsCompleted = false;
         this.radianceStatsFrames = -1;
         this.radianceFailLogged = false;
@@ -2662,6 +3018,12 @@ public final class Dx12RtShadowDriver {
         if (this.compositeRadiancePipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositeRadiancePipeline);
             this.compositeRadiancePipeline = 0L;
+        }
+        for (int i = 0; i < this.skyPipeline.length; ++i) {
+            if (this.skyPipeline[i] != 0L) {
+                Dx12Native.dx12DestroyPipeline(this.skyPipeline[i]);
+                this.skyPipeline[i] = 0L;
+            }
         }
         this.denoiseConfigured = false;
         this.denoiseFailLogged = false;

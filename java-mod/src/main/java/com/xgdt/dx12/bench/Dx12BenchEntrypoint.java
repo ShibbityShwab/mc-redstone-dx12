@@ -614,6 +614,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     // lights. Both are read live by the RT driver every frame.
                     case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
                     case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
+                    case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
                     default -> {
                         this.warnings.add("unknown profile key '" + key + "' ignored");
                         log("WARN unknown profile key '" + key + "'");
@@ -1188,6 +1189,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
             case "rt_lighting" -> cfg.setRtLighting(Integer.parseInt(val));
             case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
+            case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
             default -> {
                 // Unknown keys are left exactly as they are: we never changed them.
             }
