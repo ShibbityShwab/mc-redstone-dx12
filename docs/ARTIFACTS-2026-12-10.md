@@ -2250,6 +2250,16 @@ Consolidated state:
   lookup + albedo swap (design in round 109).
 * **Harness** — captures dump the presented swapchain (upright, 1280x720) with a `Screenshot` fallback.
 
+## Final gate on the deployed GPU-data build (2026-12-11, round 111)
+
+The LabPBR 1b GPU-data commit (`63907eb`) landed after the previous cumulative gate, so it was re-gated on
+the exact deployed build: `check.ps1 -Tag final-gpu-data-gate` → build successful, **9/9 rows within
+tolerance**, `tlasFail=0`, FG fails=0, **PASS**. (The report's cross-launch determinism row remains
+informational — the 1e-3 bound is not a gate in `check.ps1`.)
+
+Deployed DLL `088583EE…` / jar `630F0BAB…` match the repo build; the client was restored in-world at
+`render_scale=100` afterwards with the clean profile and `rt_hand_denoise=1` queued for the next launch.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
