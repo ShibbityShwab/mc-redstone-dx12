@@ -1798,3 +1798,23 @@ Practical next step: carry the basis in fields already proven readable by this p
 offset, which keeps the fix small and testable.
 
 **Gate**: `check.ps1 -Tag fov-gate` PASS on the same source.
+
+## Correction: the Options readback was correct; pitch sign was the test-pose bug (round 88)
+
+Re-deriving the round-87 readback against the *actual* sampled row (row 3: yaw 90, pitch −60):
+
+* readback `(0.000, 0.500, 0.866)`;
+* expected for yaw 90 / pitch −60 (Minecraft pitch **negative = up**): right.x = 0, up.y = cos(60°) = 0.5,
+  forward.y = +sin(60°) = +0.866.
+
+They match exactly, so the `Options` uniform mapping is **correct**; the round-87 "uniform mapping open"
+conclusion is withdrawn. The real bug in the coverage tests was the **pose sign**: Minecraft pitch is
+positive-down, so all the "look at the water" poses used negative pitch and pointed the camera at the sky.
+The water TLAS itself was fine (fixed ray from below hit; dispatch census covers the column).
+
+The scenario now uses positive pitch (`[24,66,-280,0,80]` and `[24,66,-280,90,60]`). Coverage is still zero
+in the resulting frames, so one more issue remains on the camera-ray path (the next probe should trace a
+fixed ray **from the camera position downward** in the same dispatch to separate "TLAS has no surface at
+this column" from "camera ray path"). `rtx_reflections` stays default 0.
+
+**Gate**: `check.ps1 -Tag waterstate-gate` PASS on the same source.

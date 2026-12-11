@@ -1,11 +1,11 @@
 {
-  "_comment": "rtx_reflections coverage probe directly above the column where the fixed debug ray hit the water TLAS (origin 24,50,-280 upward). Camera at (24,66,-280) looking down -80 puts that exact water surface in frame. The previous pose at (-2,63.5,-278) looked east but the ray landed at x~14, just short of the water patch (x 16..32).",
-  "pose": [24.0, 66.0, -280.0, 0.0, -80.0],
+  "_comment": "rtx_reflections coverage probe: camera above the water column (24,66,-280) looking DOWN (Minecraft pitch POSITIVE = down; negative looks up). Water TLAS covers this column (fixed ray hit at 24,50,-280 upward; dispatch census z=[-304..-224]).",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
   "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
-    { "id": "col-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
-    { "id": "col-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
-    { "id": "col-refl1-b", "time": 9000, "pose": [24.0, 66.0, -280.0, 90.0, -60.0],
+    { "id": "down-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "down-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "down-refl1-b", "time": 9000, "pose": [24.0, 66.0, -280.0, 90.0, 60.0],
       "profile": { "rtx_reflections": 1 } }
   ]
 }
