@@ -65,7 +65,7 @@ void ReflectionRayGen()
     const uint2 dims = DispatchRaysDimensions().xy;
     const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
                               1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
-    const float4 hp = mul(float4(ndc, 1.0, 1.0), InvViewProj);
+    const float4 hp = mul(InvViewProj, float4(ndc, 1.0, 1.0));
     const float3 primary = normalize(hp.xyz / hp.w);
 
     ReflectionPayload surface;

@@ -2,12 +2,12 @@
 // Source: native/shaders/rt_reflections.hlsl
 // Regenerate: powershell -ExecutionPolicy Bypass -File .\native\shaders\embed-hlsl.ps1
 //
-// source sha256 = 32363ae1c0e933decaaf3e0b3954748f05b59b7b3d83233d62bb9e768bfa607c
+// source sha256 = c58d369b62df8c30b9e49f999c52cfc17065100801f3a226df986feae0492dd4
 
 #pragma once
 
 // SHA-256 of the HLSL source text below (logged by the RT pipeline).
-constexpr const char* kRtReflectionsHlslSha256 = "32363ae1c0e933decaaf3e0b3954748f05b59b7b3d83233d62bb9e768bfa607c";
+constexpr const char* kRtReflectionsHlslSha256 = "c58d369b62df8c30b9e49f999c52cfc17065100801f3a226df986feae0492dd4";
 
 // Compiled at runtime by DXC into a lib_6_3 DXIL library.
 static const char kRtReflectionsHlsl[] = R"RTRF(
@@ -78,7 +78,7 @@ void ReflectionRayGen()
     const uint2 dims = DispatchRaysDimensions().xy;
     const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
                               1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
-    const float4 hp = mul(float4(ndc, 1.0, 1.0), InvViewProj);
+    const float4 hp = mul(InvViewProj, float4(ndc, 1.0, 1.0));
     const float3 primary = normalize(hp.xyz / hp.w);
 
     ReflectionPayload surface;

@@ -1732,3 +1732,18 @@ re-uploaded on a teleport. The next iteration needs either a chunk-remesh trigge
 
 **Next**: fix the primary-ray direction (verify `Viewport`/`InvViewProj` by encoding the direction into the
 readback), then coverage at a pose whose water is in the TLAS.
+
+## Reflection raygen: matrix-vector convention fixed (2026-12-11, round 85)
+
+The debug probe encoded `primary*0.5+0.5` into the readback. With the old `mul(float4(ndc,1,1),
+InvViewProj)` the five bands were **nearly constant** (g: 0.505/0.501/0.498/0.496/0.495), i.e. the
+per-pixel direction was wrong. Flipping to `mul(InvViewProj, float4(ndc,1,1))` makes the direction vary
+correctly down the frame (g: 0.785/0.696/0.586/0.473/0.372 ≈ primary.y +0.57 … −0.26). CameraPosition was
+verified separately (`(0.240,0.676,−2.799)` = 24, 67.62, −279.9). So the raygen's math was the bug; the
+sky shader in `Dx12RtShadowDriver` uses the same `mul(v, M)` form and should be corrected when next
+touched (it is default-off).
+
+Coverage is still zero after the fix at the tested columns, so a further issue remains (likely the water
+TLAS content at the sampled moment or the trace setup). The `rtx_reflections` flag stays default 0.
+
+**Gate**: `check.ps1 -Tag water-tlas-gate` PASS on the same source.

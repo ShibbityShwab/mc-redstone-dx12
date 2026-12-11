@@ -1,11 +1,11 @@
 {
-  "_comment": "rtx_reflections coverage probe aimed at the spawn-area water that IS in the water TLAS (fixed-ray hit at (24,50,-280) upward). Camera at (-2,63.5,-278) must look EAST (yaw -90) and slightly down to put the water patch in frame. The -400 pose has no translucent sections in the scene yet (chunks meshed before the water flag), documented.",
-  "pose": [-2.0, 63.5, -278.0, -90.0, -8.0],
+  "_comment": "rtx_reflections coverage probe directly above the column where the fixed debug ray hit the water TLAS (origin 24,50,-280 upward). Camera at (24,66,-280) looking down -80 puts that exact water surface in frame. The previous pose at (-2,63.5,-278) looked east but the ray landed at x~14, just short of the water patch (x 16..32).",
+  "pose": [24.0, 66.0, -280.0, 0.0, -80.0],
   "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
-    { "id": "spawn-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
-    { "id": "spawn-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
-    { "id": "spawn-refl1-b", "time": 9000, "pose": [-2.0, 63.5, -278.0, -70.0, -12.0],
+    { "id": "col-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "col-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "col-refl1-b", "time": 9000, "pose": [24.0, 66.0, -280.0, 90.0, -60.0],
       "profile": { "rtx_reflections": 1 } }
   ]
 }
