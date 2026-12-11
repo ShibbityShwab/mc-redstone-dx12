@@ -1,0 +1,11 @@
+{
+  "_comment": "rtx_reflections cost A/B at the water pose: alternating rows with the flag off/on, shipped all-on denoise+NRC, steady-state 5-sample fps from the harness. Compare row fps means.",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
+  "profile": { "rt_denoise": 1, "rt_hand_denoise": 0, "rt_nrc": 1 },
+  "scenarios": [
+    { "id": "cost-off-a", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "cost-on-a", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "cost-off-b", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "cost-on-b", "time": 9000, "profile": { "rtx_reflections": 1 } }
+  ]
+}

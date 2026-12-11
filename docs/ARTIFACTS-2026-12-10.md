@@ -1908,3 +1908,22 @@ composite, water pose looking down):
 So the reflection blend is now present under the actual shipped composite stack (denoise + NRC), not just
 the mask/denoised paths. The only composite that still ignores the buffer is the linear-radiance one
 (`rt_lighting=1`), which is an independent flag combination.
+
+## Reflection cost and parallel capture (2026-12-11, round 93)
+
+Cost A/B (`bench/scenarios/reflections-cost.json`, shipped denoise+NRC, water pose looking down, four
+alternating rows): after the first-row warmup, reflections are within noise —
+
+| row | fps |
+|---|---|
+| cost-off-b | 80.35 |
+| cost-on-a | 80.88 |
+| cost-on-b | 80.45 |
+
+The first row (58.81 fps, refl off) is the known first-row warmup artifact and is excluded. Net: **no
+measurable cost** from the reflection pass at this pose (≈14k water tris, one reflection ray per pixel).
+
+Parallel capture: `-Mode parallel -Instances 3` on `reflections-spawn.json` produced 9 screenshots
+(3 instances × 3 rows). Same-row cross-instance mean diff is 5.5–6.6/255 — that is temporal state
+(NRC/denoise/TAA), so parallel capture is good for coverage/throughput but not for pixel-exact A/B; use the
+sequential matrix for deltas.
