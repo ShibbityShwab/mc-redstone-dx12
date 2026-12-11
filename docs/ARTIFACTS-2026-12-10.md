@@ -2080,3 +2080,7 @@ history-based popping. Recommendation: enable `rt_hand_denoise=1` in the clean p
 
 Client restored in-world at render_scale=100 (hand denoise left off pending the owner's decision); save
 untouched.
+
+Applied to the owner's play profile for the **next launch**: `rt_hand_denoise=1`. The hand-denoise pipeline
+is configured once per session (`handConfigured` one-shot latch), so a live properties change does not
+engage it — the running session is unchanged and the next start picks it up.
