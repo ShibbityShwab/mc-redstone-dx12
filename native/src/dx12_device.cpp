@@ -1887,7 +1887,20 @@ void* mapBuffer(Dx12Object* buffer, long long offset, long long length,
     if (!buffer->mappedPtr) {
         void* base = nullptr;
         HRESULT hr = buffer->resource->Map(0, nullptr, &base);
-        if (FAILED(hr)) { err = "Map: " + hrText(hr); return nullptr; }
+        if (FAILED(hr)) {
+            err = "Map: " + hrText(hr);
+            // The device being removed surfaces here first (the crash report only had the map
+            // HRESULT). Append the removal reason, DRED breadcrumbs and the last validation
+            // messages so a post-mortem has the actual cause without a debugger attached.
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET
+                || hr == DXGI_ERROR_DEVICE_HUNG) {
+                const std::string status = deviceStatusText();
+                diagLogLine("[dx12-device] DEVICE LOST at mapBuffer: hr=%s | %s",
+                    hrText(hr).c_str(), status.c_str());
+                err += " | " + status;
+            }
+            return nullptr;
+        }
         buffer->mappedPtr = base;
     }
     return static_cast<char*>(buffer->mappedPtr) + offset;

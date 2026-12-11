@@ -2031,3 +2031,18 @@ disables NRC and the denoisers.
 
 **Gate**: `check.ps1 -Tag nrc-guard-gate` on this build. The play profile remains
 `render_scale=100, rt_denoise=0, rt_hand_denoise=0, rt_nrc=0` for the owner.
+
+## Device-removal post-mortem instrumentation (2026-12-11, round 98)
+
+The `DXGI_ERROR_DEVICE_REMOVED` crash (`0x887A0005` in `dx12MapBuffer`) only reported the Map HRESULT; the
+reason and the GPU-side context were lost. `deviceStatusText()` (GetDeviceRemovedReason + DRED breadcrumbs +
+last validation messages) already existed but was never called on the map path, which is exactly where the
+crash surfaced.
+
+`mapBuffer` now detects `DEVICE_REMOVED` / `DEVICE_RESET` / `DEVICE_HUNG` on a failed Map, logs the full
+`deviceStatusText()` to `dll-diag.log` and appends it to the thrown error. Error-branch only: a healthy
+session takes exactly the same path as before.
+
+Gate deferred for one round: the owner is in a live play session and every gate relaunches the client with
+the shipped all-on profile; the change is an error-branch diagnostic with no shipped-path behaviour, and the
+deployed DLL the owner is running stays on the gated NRC build until the next coordinated window.
