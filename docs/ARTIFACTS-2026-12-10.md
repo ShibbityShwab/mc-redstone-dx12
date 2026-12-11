@@ -2137,3 +2137,17 @@ Next probe: dump the camera quaternion/position in the bench row at capture time
 live capture while the bench holds that pose, to prove the live frame is upright at the same instant.
 
 Client restored in-world at render_scale=100; save untouched.
+
+## Capture path narrowed (2026-12-11, round 104)
+
+Code inspection: the bench captures through `net.minecraft.client.Screenshot.takeScreenshot`, i.e. the
+frontend's texture read — not a swapchain dump. The inverted rows also **lack the HUD** (no hearts/hotbar)
+while earlier good captures had it, so those rows are reading a **pre-HUD world target** at a different stage
+of the frame, and that target is Y-inverted relative to the display. The live window is correct.
+
+Practical consequence: bench PNGs stay valid for mask/statistics comparisons, but **orientation-sensitive
+visual A/Bs should use live window captures** (CUA) at the settled pose until the harness capture source is
+switched to the present buffer. Candidate fix: use the existing present-dump path for captures instead of
+`Screenshot`.
+
+Client left in-world at render_scale=100; save untouched.
