@@ -5,6 +5,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <cstdio>
@@ -873,6 +874,9 @@ std::mutex gBlockMaterialsMutex;
 }  // namespace
 
 extern "C" {
+static void uploadMaterialTableGpu(DeviceContext& dev,
+                                   const std::vector<RtxBlockMaterialRow>& rows);
+
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet(
     JNIEnv* env, jclass, jint count, jintArray blockIds, jfloatArray rgb, jintArray flags) {
     std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
@@ -912,6 +916,8 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet(
     env->ReleaseIntArrayElements(blockIds, ids, JNI_ABORT);
     env->ReleaseFloatArrayElements(rgb, colours, JNI_ABORT);
     env->ReleaseIntArrayElements(flags, sidecars, JNI_ABORT);
+    // LabPBR 1b GPU stage: mirror the CPU table into a structured buffer for the shader side.
+    uploadMaterialTableGpu(deviceContextForJni(), gBlockMaterials);
     diagLogLine("[rt-materials] table uploaded: entries=%d labpbr_n=%d labpbr_s=%d",
         (int)gBlockMaterials.size(), normal, specular);
 }
@@ -1049,5 +1055,85 @@ JNIEXPORT jfloatArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterial
         env->SetFloatArrayRegion(arr, 0, 4, out);
     }
     return arr;
+}
+// LabPBR 1b GPU stage: the material table as a structured buffer (16 B rows:
+// uint blockId, then r/g/b as float bit patterns so the shader can read either way).
+namespace {
+struct RtxMaterialGpu {
+    Microsoft::WRL::ComPtr<ID3D12Resource> table;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+    UINT rows = 0;
+};
+RtxMaterialGpu gMaterialGpu;
+}  // namespace
+
+static void uploadMaterialTableGpu(DeviceContext& dev,
+                                   const std::vector<RtxBlockMaterialRow>& rows) {
+    if (!dev.device || rows.empty()) {
+        return;
+    }
+    const UINT64 bytes = (UINT64)rows.size() * 16ull;
+    D3D12_HEAP_PROPERTIES heapProps{};
+    heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heapProps.CreationNodeMask = 1;
+    heapProps.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    if (FAILED(dev.device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer)))) {
+        diagLogLine("[rt-materials] gpu table: CreateCommittedResource failed");
+        return;
+    }
+    void* mapped = nullptr;
+    if (FAILED(buffer->Map(0, nullptr, &mapped)) || mapped == nullptr) {
+        diagLogLine("[rt-materials] gpu table: Map failed");
+        return;
+    }
+    auto* out = static_cast<uint32_t*>(mapped);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        uint32_t r = 0;
+        uint32_t g = 0;
+        uint32_t b = 0;
+        std::memcpy(&r, &rows[i].r, sizeof(float));
+        std::memcpy(&g, &rows[i].g, sizeof(float));
+        std::memcpy(&b, &rows[i].b, sizeof(float));
+        out[i * 4 + 0] = (uint32_t)rows[i].blockId;
+        out[i * 4 + 1] = r;
+        out[i * 4 + 2] = g;
+        out[i * 4 + 3] = b;
+    }
+    buffer->Unmap(0, nullptr);
+    if (!gMaterialGpu.heap) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        hd.NumDescriptors = 1;
+        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        if (FAILED(dev.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gMaterialGpu.heap)))) {
+            diagLogLine("[rt-materials] gpu table: descriptor heap failed");
+            return;
+        }
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_UNKNOWN;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Buffer.FirstElement = 0;
+    sd.Buffer.NumElements = (UINT)rows.size();
+    sd.Buffer.StructureByteStride = 16;
+    dev.device->CreateShaderResourceView(buffer.Get(), &sd,
+        gMaterialGpu.heap->GetCPUDescriptorHandleForHeapStart());
+    gMaterialGpu.table = buffer;
+    gMaterialGpu.rows = (UINT)rows.size();
+    diagLogLine("[rt-materials] gpu table: rows=%u bytes=%llu srv=1", (unsigned)gMaterialGpu.rows,
+        (unsigned long long)bytes);
 }
 }  // extern "C" for the LabPBR material table exports

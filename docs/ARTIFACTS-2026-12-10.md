@@ -2168,6 +2168,22 @@ The `inf` guard plus the capture fix close item (1) both numerically and visuall
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
+## LabPBR 1b GPU stage: material table as a structured buffer (2026-12-11, round 107)
+
+The CPU table is now mirrored to the GPU: `uploadMaterialTableGpu` creates a 16 B-per-row upload buffer
+(`uint blockId, float r, g, b`) and a shader-visible SRV, called from `dx12RtxMaterialsSet` after the CPU
+store.
+
+```
+[rt-materials] gpu table: rows=738 bytes=11808 srv=1
+```
+
+The table path runs without errors on a materials-on session (no device loss). Next GPU stages: the
+per-section grid buffer + node hash table, then the G-buffer shader consuming them (mirroring the verified
+CPU lookup).
+
+Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
+
 ## Distant-view stability with trustworthy captures (2026-12-11, round 106)
 
 Same test as round 100 but at 1280x720 present-buffer captures and a high vantage looking at the horizon
