@@ -1943,3 +1943,32 @@ pose looking down):
 
 Every composite path now blends the reflection buffer: mask (3.70), denoised (4.31), NRC shipping all-on
 (7.13), linear radiance (3.30). The reflection feature is complete for water across the flag combinations.
+
+## LabPBR phase 1b: block material table in native (2026-12-11, round 95)
+
+First slice of 1b: the phase-1 library now exports its resolved per-block materials to native instead of
+keeping them Java-only.
+
+* `BlockMaterialLibrary.pushToNative()` walks `BuiltInRegistries.BLOCK`, resolves each block's default state
+  through the phase-1 path (linear albedo + `_n`/`_s` sidecar flags), and uploads compact arrays.
+* New JNI `dx12RtxMaterialsSet(count, ids, rgb, flags)` stores the rows native-side (mutex-guarded) and
+  `dx12RtxMaterialsCount()` verifies the count.
+* Triggered once per session from the driver on a daemon thread when `rt_lighting=1` **or** `rtx_lights=1`;
+  the shipped profile (both 0) never enters the scan.
+
+Mechanism:
+
+```
+[rt-materials] table: java=738 native=738 (727 ms) | textures=1322 labpbr_n=0 labpbr_s=0 decoded_fail=0
+[rt-materials] table uploaded: entries=738 labpbr_n=0 labpbr_s=0
+```
+
+The test world/pack ships no LabPBR sidecars (`labpbr_n=0`, `labpbr_s=0`), so 1b's normals/roughness path
+has no data to consume yet; the albedo half is available (738 rows).
+
+Remaining for 1b: a block-id grid (per-pixel/per-section material ids) so the radiance/G-buffer path can
+replace its estimated albedo with the table's true albedo, then `_n`/`_s` normals/roughness once a LabPBR
+pack is present.
+
+**Gate**: `check.ps1 -Tag labpbr-table-gate` on this build (shipped path unchanged; table only uploads under
+the lighting flags).

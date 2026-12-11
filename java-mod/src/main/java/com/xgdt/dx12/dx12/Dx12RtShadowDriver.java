@@ -547,6 +547,8 @@ public final class Dx12RtShadowDriver {
     private boolean reflectionStatsDumped;
     /** One-shot diagnostic: camera basis written for the reflection raygen. */
     private boolean basisLogged;
+    /** One-shot guard: the block material table is uploaded once per session. */
+    private boolean materialsPushed;
     private boolean fovLogged;
     private long reflectionStatsFrames = -1;
 
@@ -872,6 +874,16 @@ public final class Dx12RtShadowDriver {
         // hook skips translucent geometry exactly like before this feature existed.
         Dx12RtScene.setWaterSceneEnabled(
             Dx12Config.getInstance().getRtxReflections() == 1);
+        // LabPBR phase 1b foundation: upload the block material table once per session
+        // (background thread: one directory scan + one decode per block).
+        if (!this.materialsPushed
+                && (Dx12Config.getInstance().getRtLighting() == 1
+                    || Dx12Config.getInstance().getRtxLights() == 1)) {
+            this.materialsPushed = true;
+            Thread t = new Thread(BlockMaterialLibrary::pushToNative, "dx12-block-materials");
+            t.setDaemon(true);
+            t.start();
+        }
         // 1) 本帧的 BLAS/TLAS（BuildRaytracingAccelerationStructure 不能录在 render pass 内）。
         if (!Dx12Native.dx12RtBuildScene(ctx)) {
             this.dispatchFail++;

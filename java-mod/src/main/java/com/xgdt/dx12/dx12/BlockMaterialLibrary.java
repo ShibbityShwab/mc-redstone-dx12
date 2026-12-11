@@ -59,6 +59,7 @@ public final class BlockMaterialLibrary {
     private static final AtomicInteger FAILED_DECODES = new AtomicInteger();
     private static boolean scanFailed;
     private static boolean summaryLogged;
+    private static volatile boolean pushed;
 
     private BlockMaterialLibrary() {
     }
@@ -105,6 +106,66 @@ public final class BlockMaterialLibrary {
         }
     }
 
+
+    /** One-shot upload of the compact block material table to native (LabPBR 1b foundation). */
+    public static void pushToNative() {
+        if (pushed) {
+            return;
+        }
+        final long start = System.nanoTime();
+        try {
+            final java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
+            final java.util.ArrayList<Float> colours = new java.util.ArrayList<>();
+            final java.util.ArrayList<Integer> flags = new java.util.ArrayList<>();
+            for (Block block : BuiltInRegistries.BLOCK) {
+                try {
+                    Material m = material(block.defaultBlockState());
+                    if (m == null) {
+                        continue;
+                    }
+                    Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+                    ids.add(key == null ? block.hashCode() : key.toString().hashCode());
+                    colours.add(m.r());
+                    colours.add(m.g());
+                    colours.add(m.b());
+                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0));
+                } catch (Throwable ignored) {
+                    // one bad block must not abort the table
+                }
+            }
+            final int n = ids.size();
+            final int[] idArr = new int[n];
+            final float[] rgbArr = new float[n * 3];
+            final int[] flagArr = new int[n];
+            for (int i = 0; i < n; ++i) {
+                idArr[i] = ids.get(i);
+                rgbArr[i * 3] = colours.get(i * 3);
+                rgbArr[i * 3 + 1] = colours.get(i * 3 + 1);
+                rgbArr[i * 3 + 2] = colours.get(i * 3 + 2);
+                flagArr[i] = flags.get(i);
+            }
+            Dx12Native.dx12RtxMaterialsSet(n, idArr, rgbArr, flagArr);
+            pushed = true;
+            final long ms = (System.nanoTime() - start) / 1_000_000L;
+            int nativeCount = 0;
+            try {
+                nativeCount = Dx12Native.dx12RtxMaterialsCount();
+            } catch (Throwable ignored) {
+                nativeCount = -1;
+            }
+            System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
+                + " (" + ms + " ms) | " + summary());
+            System.err.flush();
+        } catch (Throwable t) {
+            System.err.println("[rt-materials] upload failed: " + t);
+            System.err.flush();
+        }
+    }
+
+    /** True once the table has been uploaded (one-shot per session). */
+    public static boolean isPushed() {
+        return pushed;
+    }
     /** One-line diagnostic (also logged once by the collector). */
     public static String summary() {
         synchronized (TEXTURES) {

@@ -1029,6 +1029,13 @@ public final class Dx12Native {
      */
     public static native void dx12RtxLightsSet(int count, float[] lights);
 
+    /** LabPBR phase 1b: upload the compact block material table (linear albedo + sidecar flags). */
+    public static native void dx12RtxMaterialsSet(int count, int[] blockIds, float[] rgb,
+        int[] flags);
+
+    /** Number of block material rows currently stored native-side (verification). */
+    public static native int dx12RtxMaterialsCount();
+
     /**
      * Diagnostic: writes the current swapchain back buffer to a P6 PPM file. With
      * {@code amd_fg=1} that buffer is the FFX FrameInterpolationSwapchain output, i.e. the frame that

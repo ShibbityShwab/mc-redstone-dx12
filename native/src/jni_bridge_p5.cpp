@@ -5,6 +5,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <mutex>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -854,3 +855,69 @@ JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount(
 }
 
 }  // extern "C"
+// ---- LabPBR material table (phase 1b foundation) ---------------------------
+// Java resolves per-block linear albedo + _n/_s sidecar flags once (ResourceManager
+// textures, any pack) and uploads the compact table here. The block-id grid and the
+// true-albedo consumer land in the next slice; this keeps the data native-side.
+namespace {
+struct RtxBlockMaterialRow {
+    int blockId;
+    float r;
+    float g;
+    float b;
+    int flags;   // bit0 = _n sidecar, bit1 = _s sidecar
+};
+std::vector<RtxBlockMaterialRow> gBlockMaterials;
+std::mutex gBlockMaterialsMutex;
+}  // namespace
+
+extern "C" {
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet(
+    JNIEnv* env, jclass, jint count, jintArray blockIds, jfloatArray rgb, jintArray flags) {
+    std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
+    gBlockMaterials.clear();
+    if (count <= 0 || blockIds == nullptr || rgb == nullptr || flags == nullptr) {
+        return;
+    }
+    const jsize idLen = env->GetArrayLength(blockIds);
+    const jsize rgbLen = env->GetArrayLength(rgb);
+    const jsize flagLen = env->GetArrayLength(flags);
+    if (idLen < count || rgbLen < count * 3 || flagLen < count) {
+        return;
+    }
+    jint* ids = env->GetIntArrayElements(blockIds, nullptr);
+    jfloat* colours = env->GetFloatArrayElements(rgb, nullptr);
+    jint* sidecars = env->GetIntArrayElements(flags, nullptr);
+    if (!ids || !colours || !sidecars) {
+        if (ids) env->ReleaseIntArrayElements(blockIds, ids, JNI_ABORT);
+        if (colours) env->ReleaseFloatArrayElements(rgb, colours, JNI_ABORT);
+        if (sidecars) env->ReleaseIntArrayElements(flags, sidecars, JNI_ABORT);
+        return;
+    }
+    gBlockMaterials.reserve((size_t)count);
+    int normal = 0;
+    int specular = 0;
+    for (int i = 0; i < count; ++i) {
+        RtxBlockMaterialRow row;
+        row.blockId = ids[i];
+        row.r = colours[i * 3 + 0];
+        row.g = colours[i * 3 + 1];
+        row.b = colours[i * 3 + 2];
+        row.flags = sidecars[i];
+        if (row.flags & 1) ++normal;
+        if (row.flags & 2) ++specular;
+        gBlockMaterials.push_back(row);
+    }
+    env->ReleaseIntArrayElements(blockIds, ids, JNI_ABORT);
+    env->ReleaseFloatArrayElements(rgb, colours, JNI_ABORT);
+    env->ReleaseIntArrayElements(flags, sidecars, JNI_ABORT);
+    diagLogLine("[rt-materials] table uploaded: entries=%d labpbr_n=%d labpbr_s=%d",
+        (int)gBlockMaterials.size(), normal, specular);
+}
+
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount(
+    JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
+    return (jint)gBlockMaterials.size();
+}
+}  // extern "C" for the LabPBR material table exports
