@@ -1045,6 +1045,9 @@ public final class Dx12Native {
     /** Material id at a world block position (0 = air/unknown); for verification. */
     public static native int dx12RtMaterialAt(int x, int y, int z);
 
+    /** LabPBR 1b reference lookup: {r,g,b,found} linear albedo of the block at a world position. */
+    public static native float[] dx12RtxMaterialAlbedoAt(int x, int y, int z);
+
     /**
      * Diagnostic: writes the current swapchain back buffer to a P6 PPM file. With
      * {@code amd_fg=1} that buffer is the FFX FrameInterpolationSwapchain output, i.e. the frame that

@@ -985,4 +985,45 @@ JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialAt(
     const int lz = z & 15;
     return it->second[(ly * 16 + lz) * 16 + lx];
 }
+// LabPBR 1b: CPU-side reference lookup (grid -> table -> linear albedo). The GPU consumer
+// mirrors exactly this: section node from the world position, 16^3 grid cell, then the table
+// row for that block id. Returns {r,g,b,found}.
+JNIEXPORT jfloatArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialAlbedoAt(
+    JNIEnv* env, jclass, jint x, jint y, jint z) {
+    float out[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const int sx = x >> 4;
+    const int sy = y >> 4;
+    const int sz = z >> 4;
+    const long long node = ((long long)(sx & 0x3FFFFF) << 42) |
+                           ((long long)(sz & 0x3FFFFF) << 20) |
+                           (long long)(sy & 0xFFFFF);
+    int blockId = 0;
+    {
+        std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+        auto it = gSectionMaterials.find(node);
+        if (it != gSectionMaterials.end()) {
+            const int lx = x & 15;
+            const int ly = y & 15;
+            const int lz = z & 15;
+            blockId = it->second[(ly * 16 + lz) * 16 + lx];
+        }
+    }
+    if (blockId != 0) {
+        std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
+        for (const RtxBlockMaterialRow& row : gBlockMaterials) {
+            if (row.blockId == blockId) {
+                out[0] = row.r;
+                out[1] = row.g;
+                out[2] = row.b;
+                out[3] = 1.0f;
+                break;
+            }
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(4);
+    if (arr != nullptr) {
+        env->SetFloatArrayRegion(arr, 0, 4, out);
+    }
+    return arr;
+}
 }  // extern "C" for the LabPBR material table exports

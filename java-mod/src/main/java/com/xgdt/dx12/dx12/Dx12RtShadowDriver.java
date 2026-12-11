@@ -907,7 +907,9 @@ public final class Dx12RtShadowDriver {
                     int pz = (int) Math.floor(this.uniformCameraZ);
                     System.err.println(TAG + " rt-materials probe: sections=" + sections
                         + " at(" + px + "," + py + "," + pz + ")="
-                        + Dx12Native.dx12RtMaterialAt(px, py, pz));
+                        + Dx12Native.dx12RtMaterialAt(px, py, pz)
+                        + " albedo=" + java.util.Arrays.toString(
+                            Dx12Native.dx12RtxMaterialAlbedoAt(px, py, pz)));
                     System.err.flush();
                 }
             } catch (Throwable ignored) {
