@@ -116,7 +116,7 @@ public final class RtxLightCollector {
                     PACKED[o] = cursor.getX() + 0.5f;
                     PACKED[o + 1] = cursor.getY() + 0.5f;
                     PACKED[o + 2] = cursor.getZ() + 0.5f;
-                    float[] c = colorFor(state);
+                    float[] c = lightColor(state);
                     PACKED[o + 3] = c[0];
                     PACKED[o + 4] = c[1];
                     PACKED[o + 5] = c[2];
@@ -181,4 +181,26 @@ public final class RtxLightCollector {
         }
         return C_TORCH;
     }
+
+    /**
+     * Colour the light actually emits, from the active resource pack's own block
+     * texture (LabPBR material library), falling back to the family table when the
+     * texture cannot be resolved. The library returns linear RGB normalised to
+     * max=1, so the light's energy still comes from the emission term above; only
+     * its HUE now follows the texture the player sees (and any pack override).
+     */
+    private static float[] lightColor(BlockState state) {
+        BlockMaterialLibrary.Material m = BlockMaterialLibrary.material(state);
+        if (m != null) {
+            if (!materialSummaryLogged) {
+                materialSummaryLogged = true;
+                BlockMaterialLibrary.logSummaryOnce();
+            }
+            return new float[]{m.r(), m.g(), m.b()};
+        }
+        return colorFor(state);
+    }
+
+    /** One-shot latch for the material-library scan summary. */
+    private static boolean materialSummaryLogged;
 }

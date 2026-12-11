@@ -1362,5 +1362,75 @@ Baseline re-recorded on the shipped path (`baseline-median.ps1 -Runs 3`, profile
 Gate re-run: `check.ps1 -SkipBuild -Tag r77c-verify -KeepClient` -> **9/9 rows within tolerance**,
 **CHECK RESULT: PASS**; largest fps delta -7.9%, every mask field within 1.2%, all 13 no-regression lines
 present. Conclusion: the G-buffer descriptor table growing from 6 to 8 SRVs (t6/t7) and the new
-radiance-mode branches do not perturb the legacy `rt_lighting=0` path. Client left in-world at
-`render_scale=100` after the gate, save hash `A09C073CE371ECA0...` unchanged.
+radiance-mode branches do not perturb the legacy `rt_lighting=0` path.
+
+## LabPBR phase 1: block-material library + texture-derived local-light colours (2026-12-11)
+
+First step of the Remix material model: the local lights now get their colour from the **active resource
+pack's own block texture** instead of a hand-tuned block-family table, and the LabPBR `_n`/`_s` sidecars
+are detected for the next phase.
+
+**What was added**
+
+* `java-mod/.../dx12/BlockMaterialLibrary.java` (new): lists `textures/block/*.png` through
+  `ResourceManager.listResources` (merged pack stack, top pack wins, so any resource pack/LabPBR pack is
+  honoured), matches a block id to its texture (`wall_` variants strip the prefix; prefix match handles
+  `torch_on`/`lava_still`/`campfire_fire`-style names), decodes the PNG with ImageIO and computes a
+  **brightness-weighted linear average** (`luminance^2` weight, first frame only for animated strips) so
+  the emissive flame dominates over the dark stick; the result is normalised to max component 1 so the
+  light's energy still comes from the existing emission term and only its HUE changes. Also records whether
+  the same pack ships `<texture>_n.png` / `<texture>_s.png` (LabPBR normal/specular). Lazy: the scan runs
+  only when a light colour is requested, i.e. while `rtx_lights=1`; the shipped profile never enters it.
+  Any missing/undecodable texture falls back to the previous family table.
+* `RtxLightCollector` uses the library for the packed light RGB.
+
+**Mechanism / measured colours**
+
+```
+[dx12-materials] block textures: textures=1322 labpbr_n=0 labpbr_s=0 decoded_fail=0 | linear rgb
+  torch=(1.00,0.88,0.49) soul_torch=(0.61,1.00,1.00) lantern=(1.00,0.77,0.30)
+  sea_lantern=(0.86,1.00,0.92) glowstone=(1.00,0.82,0.54) lava=(1.00,0.31,0.03)
+  campfire=(1.00,0.63,0.25)
+[dll-diag] [dx12-rtx] lights buffer: count=5 pos=(32.5,72.5,-377.5) rgb=(1.00,0.88,0.49)
+  intensity=0.93 range=11.7
+```
+
+The first attempt used a plain average and produced `soul_torch=(0.84,1.00,0.79)` (the dark stick washes
+the cyan out); the brightness-weighted average recovers `(0.61,1.00,1.00)`, i.e. the cyan flame. The
+previous family constants were torch `(1.00,0.72,0.38)` and lava `(1.00,0.42,0.12)`; the texture-derived
+hues are warmer/whiter for torches and much deeper for lava. The active packs are vanilla, so
+`labpbr_n=labpbr_s=0`: the sidecar detection path runs but has no positive case on this install.
+
+**Effect (rt_lighting=1 + rtx_lights=1, dusk, same pose; two identical rows)**
+
+| run | image mean (radiance) | mask path | resolved visibility |
+|---|---|---|---|
+| family-colour build (rtlight4) | 0.2963 | 0.3320/0.3308 | 0.476 (one sample spiked to 0.962) |
+| texture-colour build (mat3/mat4) | 0.3091 / 0.3093 | 0.3308 / 0.3310 | **0.679 in both rows** |
+
+Noon radiance vs mask: 0.5001 vs 0.4909 (+1.9%); a second probe reproduced every row. The dusk radiance
+image is now ~4% brighter than with the family palette (the brighter torch/lantern hues raise the divided
+radiance ratio), and the two identical rows no longer disagree (previous 0.476 vs 0.71 came from the raw
+average's desaturated soul-torch colour).
+
+**Incident during this step (2026-12-11, 16:33-17:59)**
+
+* The `mat-verify` gate run hit **DEVICE_REMOVED** (`0x887A0005` in `dx12MapBuffer`) at row 7/9; a repeat
+  capture in that session produced a PNG whose sky band was pure black while that frame's mask statistics
+  were normal. A same-row repeat produced a normal image (0.5001), so both are environment/capture
+  transients, not a render regression (2 occurrences in ~20 captures, both on scenario-switch rows; the
+  next image is normal). Recorded as a harness capture caveat to fix later (capture after the FG history
+  settles).
+* Prism then wedged (window never created; `LaunchController` stuck after its first step, D3D12 device
+  creation and JavaCheck verified healthy), so no client could be launched. The host was rebooted at ~17:59;
+  the account/launcher files temporarily altered during diagnosis were restored from backups, and no project
+  data was lost (`main` = 3fd722d, user save hash `A09C073CE371ECA0...` unchanged).
+
+**Gate PASS after the reboot (shipped path; the library is inert at rtx_lights=0)**
+
+`check.ps1 -Tag mat-verify3 -KeepClient` (full build + matrix): **9/9 rows within tolerance**, largest fps
+delta +8.2%, every mask field within 1.1%, **13/13 no-regression lines**, **CHECK RESULT: PASS**. The
+post-reboot host measured slightly faster than the pre-reboot baseline, which is expected.
+
+**Next**: push the material table + a block-id grid to native so the radiance/G-buffer path can use the
+TRUE block albedo (and later `_n`/`_s` normals/roughness) per pixel instead of the colour-derived estimate.

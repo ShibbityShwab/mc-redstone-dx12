@@ -1,0 +1,338 @@
+package com.xgdt.dx12.dx12;
+
+import com.xgdt.dx12.config.Dx12Config;
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * LabPBR material library (Remix phase 2, first slice) - real block-texture
+ * colours for the local-light terms, plus LabPBR sidecar detection.
+ *
+ * <p>Why this exists: {@link RtxLightCollector} used to approximate a light's
+ * colour from a hand-tuned block FAMILY table (torch warm, soul cyan, ...).
+ * That is a guess, and it ignores every resource pack the player has active.
+ * This library reads the actual block texture that the game's resource manager
+ * resolved (vanilla or any pack, including LabPBR packs), averages it in linear
+ * light and uses its HUE for the light, so the light a block emits matches the
+ * texture the player sees. It also records whether the same pack ships the
+ * LabPBR {@code _n} (normal) and {@code _s} (specular/roughness) sidecars, which
+ * is the material data the reflection/GI phases consume next.
+ *
+ * <p>Deliberately independent of the 26.4 model/atlas classes: it lists
+ * {@code textures/block/*.png} through the resource manager and matches a block
+ * id to a texture name by prefix (with the few vanilla special cases), so it
+ * keeps working when the model architecture changes and it works for pack
+ * textures that are not stitched into the vanilla atlas.
+ *
+ * <p>Cost: one directory listing + a handful of tiny PNG decodes per resource
+ * reload. Only entered when {@code rtx_lights=1} asks for a colour, so the
+ * shipped profile never scans.
+ */
+public final class BlockMaterialLibrary {
+    /** One resolved block material. Colours are LINEAR, normalised to max=1. */
+    public record Material(float r, float g, float b, boolean normalMap,
+                           boolean specularMap, String texture) {
+        public boolean hasSidecar() {
+            return this.normalMap || this.specularMap;
+        }
+    }
+
+    private static final Map<String, Resource> TEXTURES = new HashMap<>();
+    private static final Map<Block, Material> CACHE = new HashMap<>();
+    private static ResourceManager scannedWith;
+    private static int textureCount;
+    private static int normalCount;
+    private static int specularCount;
+    private static final AtomicInteger FAILED_DECODES = new AtomicInteger();
+    private static boolean scanFailed;
+    private static boolean summaryLogged;
+
+    private BlockMaterialLibrary() {
+    }
+
+    /** Drop every cache (resource reload) - callable from a pack-reload hook later. */
+    public static void invalidate() {
+        synchronized (TEXTURES) {
+            TEXTURES.clear();
+            CACHE.clear();
+            scannedWith = null;
+            textureCount = 0;
+            normalCount = 0;
+            specularCount = 0;
+            FAILED_DECODES.set(0);
+            scanFailed = false;
+            summaryLogged = false;
+        }
+    }
+
+    /**
+     * Material for a block state, or {@code null} when the texture cannot be
+     * found/decoded (caller keeps its family fallback). Never throws.
+     */
+    public static Material material(BlockState state) {
+        if (state == null) {
+            return null;
+        }
+        Block block = state.getBlock();
+        synchronized (TEXTURES) {
+            Material cached = CACHE.get(block);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        try {
+            ensureScanned();
+            Material m = load(block);
+            synchronized (TEXTURES) {
+                CACHE.put(block, m);   // null caches a miss too: no rescan per frame
+            }
+            return m;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** One-line diagnostic (also logged once by the collector). */
+    public static String summary() {
+        synchronized (TEXTURES) {
+            return String.format(Locale.ROOT,
+                "textures=%d labpbr_n=%d labpbr_s=%d decoded_fail=%d%s",
+                textureCount, normalCount, specularCount, FAILED_DECODES.get(),
+                scanFailed ? " (scan failed)" : "");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // scanning
+    // ------------------------------------------------------------------
+
+    private static void ensureScanned() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return;
+        }
+        ResourceManager rm = mc.getResourceManager();
+        synchronized (TEXTURES) {
+            if (!TEXTURES.isEmpty() && scannedWith == rm) {
+                return;
+            }
+            TEXTURES.clear();
+            CACHE.clear();
+            scannedWith = rm;
+            textureCount = 0;
+            normalCount = 0;
+            specularCount = 0;
+            FAILED_DECODES.set(0);
+            scanFailed = false;
+            summaryLogged = false;
+        }
+        // listResources merges every active pack; the winning (top) resource per
+        // identifier is what the game would render, so this is pack-aware.
+        Map<Identifier, Resource> found = rm.listResources("textures/block",
+            id -> id.getPath().endsWith(".png"));
+        int n = 0;
+        int nrm = 0;
+        int spec = 0;
+        synchronized (TEXTURES) {
+            for (Map.Entry<Identifier, Resource> e : found.entrySet()) {
+                Identifier id = e.getKey();
+                if (!"minecraft".equals(id.getNamespace())) {
+                    continue;
+                }
+                String path = id.getPath();
+                final String prefix = "textures/block/";
+                if (!path.startsWith(prefix)) {
+                    continue;
+                }
+                String base = path.substring(prefix.length());
+                if (!base.endsWith(".png")) {
+                    continue;
+                }
+                base = base.substring(0, base.length() - 4);
+                TEXTURES.put(base, e.getValue());
+                ++n;
+                if (base.endsWith("_n")) {
+                    ++nrm;
+                } else if (base.endsWith("_s")) {
+                    ++spec;
+                }
+            }
+            textureCount = n;
+            normalCount = nrm;
+            specularCount = spec;
+            scanFailed = n == 0;
+        }
+        if (n == 0) {
+            System.err.println("[dx12-materials] block texture scan returned no textures "
+                + "(resource manager not ready?)");
+            System.err.flush();
+        }
+    }
+
+    private static Material load(Block block) {
+        Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+        if (key == null) {
+            return null;
+        }
+        String path = key.getPath();
+        // Wall variants reuse the standing texture; a few vanilla blocks use a
+        // different name than their id (lava still, campfire fire, ...).
+        String base = path.startsWith("wall_") ? path.substring(5) : path;
+        Resource tex = lookup(base);
+        if (tex == null) {
+            return null;
+        }
+        float[] rgb = averageLinear(tex);
+        if (rgb == null) {
+            return null;
+        }
+        // Keep the hue, preserve the previous light energy: the collector's
+        // intensity term already encodes emission, so normalise the colour.
+        float max = Math.max(rgb[0], Math.max(rgb[1], rgb[2]));
+        if (!(max > 1e-4f)) {
+            return null;
+        }
+        rgb[0] /= max;
+        rgb[1] /= max;
+        rgb[2] /= max;
+        boolean hasN;
+        boolean hasS;
+        synchronized (TEXTURES) {
+            hasN = TEXTURES.containsKey(base + "_n");
+            hasS = TEXTURES.containsKey(base + "_s");
+        }
+        return new Material(rgb[0], rgb[1], rgb[2], hasN, hasS,
+            "minecraft:textures/block/" + base + ".png");
+    }
+
+    /** Exact texture name first, then the shortest prefix match (torch_on ...). */
+    private static Resource lookup(String base) {
+        synchronized (TEXTURES) {
+            Resource exact = TEXTURES.get(base);
+            if (exact != null) {
+                return exact;
+            }
+        }
+        String best = null;
+        synchronized (TEXTURES) {
+            for (String name : TEXTURES.keySet()) {
+                if (name.endsWith("_n") || name.endsWith("_s")) {
+                    continue;
+                }
+                if (name.startsWith(base)
+                    && (best == null || name.length() < best.length())) {
+                    best = name;
+                }
+            }
+            return best == null ? null : TEXTURES.get(best);
+        }
+    }
+
+    /** Average colour of the first frame, sRGB -> linear. null on decode failure. */
+    private static float[] averageLinear(Resource res) {
+        try (InputStream in = res.open()) {
+            BufferedImage img = ImageIO.read(in);
+            if (img == null) {
+                FAILED_DECODES.incrementAndGet();
+                return null;
+            }
+            final int w = img.getWidth();
+            final int h = img.getHeight();
+            if (w <= 0 || h <= 0) {
+                return null;
+            }
+            // Animated textures are vertical strips: only the first frame.
+            final int frameH = (h > w * 3 / 2 && h % w == 0) ? w : h;
+            // Brightness-weighted average: a block's light colour is the colour of
+            // its EMISSIVE pixels, not the average of the whole sprite (a torch is
+            // a dark stick plus a small flame; a plain average turns the flame's
+            // orange into pale brown). Weighting by luminance^2 keeps the flame,
+            // and therefore the hue the player sees, dominant.
+            double r = 0, g = 0, b = 0, wsum = 0;
+            final int step = Math.max(1, Math.max(w, frameH) / 64);
+            for (int y = 0; y < frameH; y += step) {
+                for (int x = 0; x < w; x += step) {
+                    int argb = img.getRGB(x, y);
+                    int a = (argb >>> 24) & 0xFF;
+                    if (a < 8) {
+                        continue;   // fully transparent pixels carry no colour
+                    }
+                    float rr = srgbToLinear((argb >>> 16) & 0xFF);
+                    float gg = srgbToLinear((argb >>> 8) & 0xFF);
+                    float bb = srgbToLinear(argb & 0xFF);
+                    double lum = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+                    double weight = lum * lum;
+                    r += rr * weight;
+                    g += gg * weight;
+                    b += bb * weight;
+                    wsum += weight;
+                }
+            }
+            if (!(wsum > 1e-9)) {
+                return null;
+            }
+            return new float[]{(float) (r / wsum), (float) (g / wsum), (float) (b / wsum)};
+        } catch (Throwable t) {
+            FAILED_DECODES.incrementAndGet();
+            return null;
+        }
+    }
+
+    private static float srgbToLinear(int channel) {
+        return (float) Math.pow(channel / 255.0, 2.2);
+    }
+
+    // ------------------------------------------------------------------
+    // diagnostics
+    // ------------------------------------------------------------------
+
+    /** Log the one-time summary (called by the collector's first scan). */
+    public static void logSummaryOnce() {
+        synchronized (TEXTURES) {
+            if (summaryLogged) {
+                return;
+            }
+            summaryLogged = true;
+        }
+        StringBuilder samples = new StringBuilder();
+        Block[] interesting = {
+            Blocks.TORCH, Blocks.SOUL_TORCH, Blocks.LANTERN, Blocks.SEA_LANTERN,
+            Blocks.GLOWSTONE, Blocks.LAVA, Blocks.CAMPFIRE,
+        };
+        for (Block b : interesting) {
+            Material m = material(b.defaultBlockState());
+            if (m == null) {
+                continue;
+            }
+            samples.append(' ').append(BuiltInRegistries.BLOCK.getKey(b).getPath())
+                .append("=(").append(fmt(m.r())).append(',').append(fmt(m.g()))
+                .append(',').append(fmt(m.b())).append(')')
+                .append(m.normalMap() ? "N" : "").append(m.specularMap() ? "S" : "");
+        }
+        System.err.println("[dx12-materials] block textures: " + summary()
+            + " | linear rgb" + samples);
+        System.err.flush();
+    }
+
+    private static String fmt(float v) {
+        return String.format(Locale.ROOT, "%.2f", v);
+    }
+
+    /** True when the owner enabled the feature that consumes the library. */
+    public static boolean enabled() {
+        return Dx12Config.getInstance().getRtxLights() == 1;
+    }
+}
