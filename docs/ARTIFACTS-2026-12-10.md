@@ -1870,3 +1870,22 @@ denoised composite path still ignores the reflection buffer, so the feature curr
 `rt_denoise=0` (and `rt_nrc=0`). Extending it to the denoised/radiance/NRC composites is the next step.
 
 **Gate**: re-gated with the change; shipped path unaffected (flag-gated).
+
+## Reflections composited on the denoised path too (2026-12-11, round 91)
+
+`COMPOSITE_REFLECTIONS_DENOISED_PS` mirrors the denoised composite (SceneColor t0, Denoised t1) and adds the
+reflection buffer at t2 with the same `color*(1-F) + refl.rgb` blend. Selection: `rtx_reflections=1` **and**
+`useDenoised` **and** not the linear-radiance variant; otherwise the untouched original pipeline is used.
+
+Measured A/B (`bench/scenarios/reflections-ab-denoised.json`: rt_denoise=1, rt_hand_denoise=0, rt_nrc=0,
+water pose looking down):
+
+| pair | mean abs diff /255 | pixels >2 | pixels >8 | max |
+|---|---|---|---|---|
+| den-refl0 vs den-refl1 | **4.31** | 76.6% | 25.3% | 71 |
+
+So the blend works on the shipped Ray-Regeneration denoise path, not just the mask path.
+
+Open: with `rt_nrc=1` (the default shipping all-on profile) the NRC composite is selected instead and still
+ignores the reflection buffer (it binds 3 textures; the blend needs a fourth or a pre-blend). That and the
+radiance composite remain the last composite gaps.
