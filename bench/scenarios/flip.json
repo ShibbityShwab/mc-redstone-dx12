@@ -1,0 +1,9 @@
+{
+  "_comment": "Orientation A/B: same pose/time, one row with rt_denoise=0 and one with =1. Orientation is measured by comparing the top and bottom band brightness (upright outdoor frames are bright sky on top; an inverted frame puts it at the bottom).",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_hand_denoise": 0, "rt_nrc": 0 },
+  "scenarios": [
+    { "id": "flip-off", "time": 9000, "profile": { "rt_denoise": 0 } },
+    { "id": "flip-on", "time": 9000, "profile": { "rt_denoise": 1 } }
+  ]
+}

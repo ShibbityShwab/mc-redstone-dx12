@@ -2122,3 +2122,18 @@ on: mean diff 7.08/255, 45.4% of pixels >4, mean brightness 105.8 vs 106.8). The
 Caveat: both captured frames came out **vertically inverted** in this run while the live view right after
 was upright — a capture/denoise-path anomaly (both rows, so not NRC) that needs its own investigation before
 the visual A/B can be signed off. Client restored in-world at render_scale=100; save untouched.
+
+## Inverted bench captures: not NRC, not the denoiser (2026-12-11, round 103)
+
+Follow-up A/B (`bench/scenarios/flip.json`): one row with `rt_denoise=0`, one with `=1`, same pose/time.
+
+Both captures are **180° rotated** (player hand at the top-right, sky at the bottom, terrain hanging from
+the top) — so the flip is independent of NRC *and* Ray Regeneration. The live window at the same area
+immediately afterwards is upright, and its content (a grass pit) does not match the captured scene (trees,
+sky), which points at the **bench capture/pose path** (stale/rotated source or a camera state that differs
+from the reported pose) rather than the renderer.
+
+Next probe: dump the camera quaternion/position in the bench row at capture time, and/or take a CUA
+live capture while the bench holds that pose, to prove the live frame is upright at the same instant.
+
+Client restored in-world at render_scale=100; save untouched.
