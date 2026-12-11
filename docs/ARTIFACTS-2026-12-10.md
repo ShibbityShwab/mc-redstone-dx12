@@ -2084,3 +2084,23 @@ untouched.
 Applied to the owner's play profile for the **next launch**: `rt_hand_denoise=1`. The hand-denoise pipeline
 is configured once per session (`handConfigured` one-shot latch), so a live properties change does not
 engage it — the running session is unchanged and the next start picks it up.
+
+## LabPBR 1b: grid -> table -> albedo verified end to end (2026-12-11, round 101)
+
+The CPU reference lookup (the exact semantics the GPU consumer will mirror) is now verified on a real
+material: on the first uploaded grid with a non-zero cell, native looks up the material table row and logs
+once.
+
+```
+[rt-materials] grid self-check: node=-4398064336893 cell=0 id=-1133948840 found=1
+  albedo=(1.000,1.000,1.000)
+```
+
+`found=1` and a sane linear albedo (white — the frozen test world's surface block) prove the full chain:
+Java block states -> 16^3 per-section grid -> native storage -> block id -> 738-row material table -> linear
+albedo. The driver probe also now walks down to the first non-air cell (the previous probe position was air
+above the ocean and only exercised the empty case).
+
+**Gate**: `check.ps1 -Tag labpbr-ref-gate` PASS (9/9 rows within tolerance, build successful) deployed the
+queued builds — the device-removal diagnostics (`739c6b1`) and the reference lookup. Client restored
+in-world at render_scale=100 with the clean profile; save untouched.
