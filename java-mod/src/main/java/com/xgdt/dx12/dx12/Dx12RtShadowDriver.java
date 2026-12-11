@@ -549,6 +549,8 @@ public final class Dx12RtShadowDriver {
     private boolean basisLogged;
     /** One-shot guard: the block material table is uploaded once per session. */
     private boolean materialsPushed;
+    /** One-shot verification: read the section material grid under the camera. */
+    private boolean materialProbe;
     private boolean fovLogged;
     private long reflectionStatsFrames = -1;
 
@@ -595,7 +597,7 @@ public final class Dx12RtShadowDriver {
 
     /** Cache of the NRC composite pipelines keyed by (denoised, linear, debug). */
     private final long[] nrcCompositePipeline = new long[16];
-    private final int[] nrcCompositeFormat = new int[8];
+    private final int[] nrcCompositeFormat = new int[16];
 
     private Dx12GpuBuffer uniformBuffer;
     private GpuBufferSlice.MappedView uniformView;
@@ -894,6 +896,24 @@ public final class Dx12RtShadowDriver {
         // 3) 填 uniform（与光影包同一个布局）→ DispatchRays
         int slot = uniformSlot();
         writeUniforms(minecraft, colorWidth, colorHeight, slot);
+        // LabPBR 1b verification: once the section grids exist, read the material under the camera.
+        if (!this.materialProbe) {
+            try {
+                int sections = Dx12Native.dx12RtMaterialSections();
+                if (sections > 0) {
+                    this.materialProbe = true;
+                    int px = (int) Math.floor(this.uniformCameraX);
+                    int py = (int) Math.floor(this.uniformCameraY) - 1;
+                    int pz = (int) Math.floor(this.uniformCameraZ);
+                    System.err.println(TAG + " rt-materials probe: sections=" + sections
+                        + " at(" + px + "," + py + "," + pz + ")="
+                        + Dx12Native.dx12RtMaterialAt(px, py, pz));
+                    System.err.flush();
+                }
+            } catch (Throwable ignored) {
+                this.materialProbe = true;
+            }
+        }
         if (!Dx12Native.dx12RtDispatch(ctx, this.depthView.handle(), this.visibility.handle(),
                 this.uniformBuffer.handle(), slot, colorWidth, colorHeight)) {
             this.dispatchFail++;

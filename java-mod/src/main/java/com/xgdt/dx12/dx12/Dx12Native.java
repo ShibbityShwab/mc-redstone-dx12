@@ -1036,6 +1036,15 @@ public final class Dx12Native {
     /** Number of block material rows currently stored native-side (verification). */
     public static native int dx12RtxMaterialsCount();
 
+    /** LabPBR 1b: upload one section's 16x16x16 block-material id grid. */
+    public static native void dx12RtSectionMaterials(long node, int[] ids);
+
+    /** Number of section material grids stored native-side (verification). */
+    public static native int dx12RtMaterialSections();
+
+    /** Material id at a world block position (0 = air/unknown); for verification. */
+    public static native int dx12RtMaterialAt(int x, int y, int z);
+
     /**
      * Diagnostic: writes the current swapchain back buffer to a P6 PPM file. With
      * {@code amd_fg=1} that buffer is the FFX FrameInterpolationSwapchain output, i.e. the frame that

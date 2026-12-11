@@ -1972,3 +1972,33 @@ pack is present.
 
 **Gate**: `check.ps1 -Tag labpbr-table-gate` on this build (shipped path unchanged; table only uploads under
 the lighting flags).
+
+## LabPBR 1b: per-section block-id grid in native (2026-12-11, round 96)
+
+Second 1b slice: the block-id grid.
+
+* `Dx12RtScene.uploadMaterialGrid(node)` runs after a section's SOLID upload when `rt_lighting=1` or
+  `rtx_lights=1`: it fills a 16x16x16 `int[4096]` from the loaded level's block states, using the **same
+  hash ids as the material table**, and calls the new JNI `dx12RtSectionMaterials(node, ids)`.
+* Native stores one grid per section node (`unordered_map`, mutex-guarded) and exposes
+  `dx12RtMaterialSections()` / `dx12RtMaterialAt(x,y,z)`; the node packing matches
+  `SectionPos.asLong` (`x<<42 | z<<20 | y`).
+
+Mechanism (one-shot verification inside the first uploaded section):
+
+```
+[shaderpack] RT material grid uploaded: node=-24117246 sections=1 filled=3956
+  roundTrip=(-8, 40, -360)= -1133948840
+[rt-materials] section grids: 1 (node=-24117246)
+```
+
+3956 of 4096 cells filled and the world-position lookup returns the same id that was written — the grid is
+end-to-end (Java world data → native storage → lookup).
+
+**Bug fixed in the same pass**: the NRC composite pipeline cache was widened to 16 entries for the
+reflections variant but its format array stayed `int[8]`, so `rt_lighting=1 + rt_nrc=1 + rtx_reflections=1`
+hit `ArrayIndexOutOfBoundsException: Index 14 out of bounds for length 8` on the render thread (frame fell
+back to plain rendering). Both arrays are now 16; the re-run shows **zero** frame failures.
+
+Next for 1b: bind the grids to the radiance/G-buffer passes and replace the estimated albedo with the
+table's true albedo, then `_n`/`_s` normals/roughness when a LabPBR pack is present.

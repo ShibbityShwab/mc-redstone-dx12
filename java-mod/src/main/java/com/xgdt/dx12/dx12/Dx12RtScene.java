@@ -57,6 +57,7 @@ public final class Dx12RtScene {
     /** 移除 section 几何的次数。 */
     private static final AtomicLong removedSections = new AtomicLong();
     private static final AtomicBoolean loggedFirstAttempt = new AtomicBoolean();
+    private static final AtomicBoolean materialGridsLogged = new AtomicBoolean();
     private static final AtomicBoolean loggedFirstAccepted = new AtomicBoolean();
     private static final AtomicBoolean loggedFirstRejected = new AtomicBoolean();
     /** P80: one-shot probe of the TRANSLUCENT packed stream (water BLAS feasibility). */
@@ -115,7 +116,9 @@ public final class Dx12RtScene {
                 vertexBuffer, recordBytes, vertexBytes / recordBytes,
                 indexBuffer, indexCount, index32);
             if (ok) {
-                uploadAttempts.incrementAndGet();
+ 
+                uploadMaterialGrid(node);
+               uploadAttempts.incrementAndGet();
                 uploadAccepted.incrementAndGet();
                 if (loggedWaterFirst.compareAndSet(false, true)) {
                     LOGGER.info("[shaderpack] RT water scene first section: node={} faces={}"
@@ -326,4 +329,58 @@ public final class Dx12RtScene {
 
     private static volatile boolean reportedUploadError = false;
     private static final AtomicBoolean loggedUnaligned = new AtomicBoolean();
+
+    /** LabPBR 1b: one-shot per section upload of the 16x16x16 block-material id grid. */
+    private static void uploadMaterialGrid(long node) {
+        if (!Dx12Native.isLoaded()) {
+            return;
+        }
+        try {
+            var config = com.xgdt.dx12.config.Dx12Config.getInstance();
+            if (config.getRtxLights() != 1 && config.getRtLighting() != 1) {
+                return;
+            }
+            var level = net.minecraft.client.Minecraft.getInstance().level;
+            if (level == null) {
+                return;
+            }
+            final int baseX = SectionPos.x(node) << 4;
+            final int baseY = SectionPos.y(node) << 4;
+            final int baseZ = SectionPos.z(node) << 4;
+            final int[] ids = new int[4096];
+            int filled = 0;
+            final java.util.HashMap<net.minecraft.world.level.block.Block, Integer> cache =
+                new java.util.HashMap<>();
+            for (int ly = 0; ly < 16; ++ly) {
+                for (int lz = 0; lz < 16; ++lz) {
+                    for (int lx = 0; lx < 16; ++lx) {
+                        var state = level.getBlockState(new net.minecraft.core.BlockPos(
+                            baseX + lx, baseY + ly, baseZ + lz));
+                        if (state.isAir()) {
+                            continue;
+                        }
+                        Integer id = cache.get(state.getBlock());
+                        if (id == null) {
+                            var key = net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                                .getKey(state.getBlock());
+                            id = key == null ? state.getBlock().hashCode()
+                                : key.toString().hashCode();
+                            cache.put(state.getBlock(), id);
+                        }
+                        ids[(ly * 16 + lz) * 16 + lx] = id;
+                        ++filled;
+                    }
+                }
+            }
+            Dx12Native.dx12RtSectionMaterials(node, ids);
+            if (materialGridsLogged.compareAndSet(false, true)) {
+                final int roundTrip = Dx12Native.dx12RtMaterialAt(baseX + 8, baseY + 8, baseZ + 8);
+                LOGGER.info("[shaderpack] RT material grid uploaded: node={} sections={} filled={}"
+                    + " roundTrip=({}, {}, {})= {}", node, Dx12Native.dx12RtMaterialSections(),
+                    filled, baseX + 8, baseY + 8, baseZ + 8, roundTrip);
+            }
+        } catch (Throwable ignored) {
+            // material capture must never affect terrain meshing
+        }
+    }
 }

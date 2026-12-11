@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <unordered_map>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -919,5 +920,69 @@ JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount(
     JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gBlockMaterialsMutex);
     return (jint)gBlockMaterials.size();
+}
+// ---- LabPBR phase 1b: per-section block material grid ----------------------
+// Java writes 16x16x16 block-material ids per section (the same hash ids as the
+// table). Native keeps them for the albedo/roughness consumer that follows.
+namespace {
+std::unordered_map<long long, std::vector<int>> gSectionMaterials;
+std::mutex gSectionMaterialsMutex;
+}  // namespace
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials(
+    JNIEnv* env, jclass, jlong node, jintArray ids) {
+    if (ids == nullptr) {
+        return;
+    }
+    const jsize n = env->GetArrayLength(ids);
+    if (n < 4096) {
+        return;
+    }
+    jint* p = env->GetIntArrayElements(ids, nullptr);
+    if (!p) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+        auto& grid = gSectionMaterials[(long long)node];
+        grid.assign(p, p + 4096);
+    }
+    env->ReleaseIntArrayElements(ids, p, JNI_ABORT);
+    static long long logged = 0;
+    long long count = 0;
+    {
+        std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+        count = (long long)gSectionMaterials.size();
+    }
+    if (logged == 0 || count % 64 == 0) {
+        logged = count;
+        diagLogLine("[rt-materials] section grids: %lld (node=%lld)", count, (long long)node);
+    }
+}
+
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialSections(
+    JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+    return (jint)gSectionMaterials.size();
+}
+
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialAt(
+    JNIEnv*, jclass, jint x, jint y, jint z) {
+    const int sx = x >> 4;
+    const int sy = y >> 4;
+    const int sz = z >> 4;
+    // Matches Minecraft SectionPos.asLong: x<<42 | z<<20 | y.
+    const long long node = ((long long)(sx & 0x3FFFFF) << 42) |
+                           ((long long)(sz & 0x3FFFFF) << 20) |
+                           (long long)(sy & 0xFFFFF);
+    std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+    auto it = gSectionMaterials.find(node);
+    if (it == gSectionMaterials.end()) {
+        return 0;
+    }
+    const int lx = x & 15;
+    const int ly = y & 15;
+    const int lz = z & 15;
+    return it->second[(ly * 16 + lz) * 16 + lx];
 }
 }  // extern "C" for the LabPBR material table exports
