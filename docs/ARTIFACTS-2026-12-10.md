@@ -1818,3 +1818,30 @@ fixed ray **from the camera position downward** in the same dispatch to separate
 this column" from "camera ray path"). `rtx_reflections` stays default 0.
 
 **Gate**: `check.ps1 -Tag waterstate-gate` PASS on the same source.
+
+## RT water reflections: first non-zero coverage (2026-12-11, round 89)
+
+Root cause of the zero output: the reflection shader's sky fallback (`SkyRadiance`) reads `SkyColor`,
+`SunsetColor` and `Misc.y/z` from the RT uniforms, but the driver only filled those when
+`rt_lighting=1`. With `rtx_reflections=1` and `rt_lighting=0` (both defaults, independent flags) they were
+zero, so even a water hit shaded to `refl*F = 0`. Fixed: the sky/sun terms are now written when
+`rt_lighting==1 **or** rtx_reflections==1`.
+
+Mechanism (Java `System.err`, water pose, camera looking down):
+
+```
+[rt-shadow] rtx_reflections band stats: rt-reflection 857x482 5-band luminance/rgb/lit
+  y48:0.012/0.011/0.012/0.013 lit70%  y144:0.008/... lit40%  y241:0.007/... lit34%
+  y337:0.005/... lit19%  y433:0.004/... lit0%  | maxLum=0.021 -> radiance present
+  cam=(24.0,67.62,-280.0)
+```
+
+Non-zero, band-structured coverage (stronger toward the top/sky side, falling to 0 at the bottom) — the
+pass now actually reflects at the water surface. The values are the **raw reflection target** (Fresnel-
+weighted, ~0.004–0.012 at this steep view); the composite into the scene colour is the next step.
+
+Also corrected this round: the earlier "Options mapping" lead was withdrawn — the readback matched row 3's
+actual pose once Minecraft's positive-down pitch was accounted for; the test poses had simply been looking
+at the sky.
+
+**Gate**: re-gated with the change; shipped path unaffected (flag-gated).

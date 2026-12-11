@@ -1584,7 +1584,8 @@ public final class Dx12RtShadowDriver {
         // relative constants, not photometry: the ratio is what the composite
         // consumes. Written only in radiance mode so the mask path's uniform
         // bytes stay exactly what they were.
-        if (Dx12Config.getInstance().getRtLighting() == 1) {
+        if (Dx12Config.getInstance().getRtLighting() == 1
+                || Dx12Config.getInstance().getRtxReflections() == 1) {
             int lightCount = 0;
             try {
                 lightCount = Dx12Native.dx12RtxLightsCount();
