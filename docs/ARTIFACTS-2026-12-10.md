@@ -1845,3 +1845,28 @@ actual pose once Minecraft's positive-down pitch was accounted for; the test pos
 at the sky.
 
 **Gate**: re-gated with the change; shipped path unaffected (flag-gated).
+
+## RT water reflections: composite + measured A/B (2026-12-11, round 90)
+
+The reflection buffer is now composited into the scene: `COMPOSITE_REFLECTIONS_PS` (mask path) samples
+SceneColor (t0), Visibility (t1) and the reflection buffer (t2), applies the usual visibility
+multiplication, then blends `color*(1-F) + refl.rgb` with `F = refl.a`. It is selected only when
+`rtx_reflections=1` **and** the mask path is active (no denoise/NRC), so the shipped composite pipelines are
+untouched.
+
+Measured A/B (scenario `bench/scenarios/reflections-ab.json`, pose above the water column looking down,
+rows differ only in the flag; screenshots captured by the harness):
+
+| pair | mean abs diff /255 | pixels >2 | pixels >8 | max |
+|---|---|---|---|---|
+| refl0 vs refl1 (pitch 80) | **3.70** | 53.7% | 21.0% | 97 |
+| refl0 vs refl1-b (pitch 70) | **14.38** | 92.5% | — | — |
+
+So enabling reflections measurably changes the water view (1.45% mean, half the frame) rather than being
+invisible. The reflection stats in the same run are non-zero and band-structured.
+
+Open: the blend is wired for the **mask** composite only; with the shipped profile (`rt_denoise=1`) the
+denoised composite path still ignores the reflection buffer, so the feature currently requires
+`rt_denoise=0` (and `rt_nrc=0`). Extending it to the denoised/radiance/NRC composites is the next step.
+
+**Gate**: re-gated with the change; shipped path unaffected (flag-gated).

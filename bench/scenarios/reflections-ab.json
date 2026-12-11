@@ -1,0 +1,11 @@
+{
+  "_comment": "rtx_reflections visual A/B on the mask composite path (rt_denoise=0/rt_hand_denoise=0/rt_nrc=0 so COMPOSITE_REFLECTIONS_PS runs). Camera above the water column looking DOWN (pitch positive). refl0 vs refl1 differ only in the reflection flag.",
+  "pose": [24.0, 66.0, -280.0, 0.0, 80.0],
+  "profile": { "rt_denoise": 0, "rt_hand_denoise": 0, "rt_nrc": 0 },
+  "scenarios": [
+    { "id": "ab-refl0", "time": 9000, "profile": { "rtx_reflections": 0 } },
+    { "id": "ab-refl1", "time": 9000, "profile": { "rtx_reflections": 1 } },
+    { "id": "ab-refl1-b", "time": 9000, "pose": [24.0, 66.0, -280.0, 0.0, 70.0],
+      "profile": { "rtx_reflections": 1 } }
+  ]
+}

@@ -93,6 +93,33 @@ public final class Dx12RtShadowDriver {
         """;
 
     /**
+     * Mask-path composite with the RT water-reflection blend.
+     *
+     * <p>Same visibility multiplication as {@link #COMPOSITE_PS}, then applies the reflection
+     * buffer: its rgb is the Fresnel-weighted reflected colour and its a is the Fresnel weight, so
+     * the blend is {@code color*(1-F) + refl.rgb}. Only selected when {@code rtx_reflections=1};
+     * the shipped composite pipeline stays untouched.
+     */
+    private static final String COMPOSITE_REFLECTIONS_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float4> Visibility : register(t1);
+        Texture2D<float4> Reflections : register(t2);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float visible = saturate(Visibility.Sample(InSampler, uv).r);
+            float occlusion = (1.0 - visible) * saturate(PassParams.x);
+            float3 color = scene.rgb * (1.0 - occlusion);
+            float4 refl = Reflections.Sample(InSampler, uv);
+            float fresnel = saturate(refl.a);
+            color = color * (1.0 - fresnel) + refl.rgb;
+            return float4(color, scene.a);
+        }
+        """;
+
+    /**
      * Composite with the NRC GI term.
      *
      * <p>This is NOT "add the prediction on top of the tonemapped colour" (that
@@ -430,6 +457,9 @@ public final class Dx12RtShadowDriver {
     /** Linear-light composite for the radiance path (rt_lighting=1). */
     private long compositeRadiancePipeline;
     private int compositeRadianceFormat = -1;
+    /** Mask-path composite with the water-reflection blend (rtx_reflections=1). */
+    private long compositeReflectionsPipeline;
+    private int compositeReflectionsFormat = -1;
     // ---- rtx_sky: physical sky replacement ----------------------------------
     /** World-colour copy with the physical sky in place of vanilla's. */
     private Dx12GpuTexture skyCopy;
@@ -928,6 +958,7 @@ public final class Dx12RtShadowDriver {
         // the RTGI radiance pair; any fallback (guideless, failed dispatch) keeps
         // the legacy display-space path unchanged.
         final boolean linearRadiance = rrRan && this.lastDenoiseRadiance;
+        boolean useReflectionsComposite = false;
         if (nrcRan) {
             // One shader for every rt_nrc debug view: Stage D2 decides what goes
             // into GiTex.rgb and whether GiTex.a attenuates (0) or not.
@@ -938,6 +969,11 @@ public final class Dx12RtShadowDriver {
             pipeline = linearRadiance
                 ? compositeRadiancePipeline(color.getFormat().ordinal())
                 : compositeDenoisedPipeline(color.getFormat().ordinal());
+        } else if (Dx12Config.getInstance().getRtxReflections() == 1
+                && this.reflectionTex != null) {
+            // Water reflections: same mask composite plus the reflection buffer blend.
+            pipeline = compositeReflectionsPipeline(color.getFormat().ordinal());
+            useReflectionsComposite = true;
         } else {
             pipeline = compositePipeline(color.getFormat().ordinal());
         }
@@ -966,6 +1002,15 @@ public final class Dx12RtShadowDriver {
                         shadowFormat, 3),
                     new Dx12ShaderPackRenderer.Dx12TextureRef(this.nrcGi,
                         this.nrcGiView, GpuFormat.RGBA16_FLOAT.ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+            } else if (useReflectionsComposite) {
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(sceneTex,
+                        sceneView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(shadowTex, shadowView,
+                        shadowFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.reflectionTex,
+                        this.reflectionView, GpuFormat.RGBA16_FLOAT.ordinal(), 3)),
                     this.uniformBuffer.handle(), slot);
             } else {
                 Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
@@ -2923,6 +2968,10 @@ public final class Dx12RtShadowDriver {
             Dx12Native.dx12DestroyPipeline(this.compositeRadiancePipeline);
             this.compositeRadiancePipeline = 0L;
         }
+        if (this.compositeReflectionsPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
+            this.compositeReflectionsPipeline = 0L;
+        }
         long handle = Dx12ShaderPackRenderer.createPipeline(
             Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_RADIANCE_PS, formatOrdinal,
             new int[]{3, 3}, 0, 0);
@@ -2944,6 +2993,24 @@ public final class Dx12RtShadowDriver {
             new int[]{3, 3}, 0, 0);
         this.compositePipeline = handle;
         this.compositeFormat = formatOrdinal;
+        return handle;
+    }
+
+    /** Mask-path composite pipeline that blends the RT water-reflection buffer. */
+    private long compositeReflectionsPipeline(int formatOrdinal) {
+        if (this.compositeReflectionsPipeline != 0L
+                && this.compositeReflectionsFormat == formatOrdinal) {
+            return this.compositeReflectionsPipeline;
+        }
+        if (this.compositeReflectionsPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
+            this.compositeReflectionsPipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_REFLECTIONS_PS, formatOrdinal,
+            new int[]{3, 3, 3}, 0, 0);
+        this.compositeReflectionsPipeline = handle;
+        this.compositeReflectionsFormat = formatOrdinal;
         return handle;
     }
 
@@ -3208,6 +3275,10 @@ public final class Dx12RtShadowDriver {
         if (this.compositeRadiancePipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositeRadiancePipeline);
             this.compositeRadiancePipeline = 0L;
+        }
+        if (this.compositeReflectionsPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.compositeReflectionsPipeline);
+            this.compositeReflectionsPipeline = 0L;
         }
         for (int i = 0; i < this.skyPipeline.length; ++i) {
             if (this.skyPipeline[i] != 0L) {
