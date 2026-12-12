@@ -694,6 +694,57 @@ std::string wideToUtf8Dred(const wchar_t* w) {
     return s;
 }
 
+static const char* autoBreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP op) {
+    switch (op) {
+        case D3D12_AUTO_BREADCRUMB_OP_SETMARKER: return "SETMARKER";
+        case D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT: return "BEGINEVENT";
+        case D3D12_AUTO_BREADCRUMB_OP_ENDEVENT: return "ENDEVENT";
+        case D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED: return "DRAWINSTANCED";
+        case D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED: return "DRAWINDEXEDINSTANCED";
+        case D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT: return "EXECUTEINDIRECT";
+        case D3D12_AUTO_BREADCRUMB_OP_DISPATCH: return "DISPATCH";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION: return "COPYBUFFERREGION";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION: return "COPYTEXTUREREGION";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE: return "COPYRESOURCE";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYTILES: return "COPYTILES";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE: return "RESOLVESUBRESOURCE";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW: return "CLEARRENDERTARGETVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARUNORDEREDACCESSVIEW: return "CLEARUNORDEREDACCESSVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW: return "CLEARDEPTHSTENCILVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER: return "RESOURCEBARRIER";
+        case D3D12_AUTO_BREADCRUMB_OP_EXECUTEBUNDLE: return "EXECUTEBUNDLE";
+        case D3D12_AUTO_BREADCRUMB_OP_PRESENT: return "PRESENT";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA: return "RESOLVEQUERYDATA";
+        case D3D12_AUTO_BREADCRUMB_OP_BEGINSUBMISSION: return "BEGINSUBMISSION";
+        case D3D12_AUTO_BREADCRUMB_OP_ENDSUBMISSION: return "ENDSUBMISSION";
+        case D3D12_AUTO_BREADCRUMB_OP_WRITEBUFFERIMMEDIATE: return "WRITEBUFFERIMMEDIATE";
+        case D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE: return "BUILDRAYTRACINGACCELERATIONSTRUCTURE";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYRAYTRACINGACCELERATIONSTRUCTURE: return "COPYRAYTRACINGACCELERATIONSTRUCTURE";
+        case D3D12_AUTO_BREADCRUMB_OP_DISPATCHRAYS: return "DISPATCHRAYS";
+        case D3D12_AUTO_BREADCRUMB_OP_SETPIPELINESTATE1: return "SETPIPELINESTATE1";
+        default: return "OP";
+    }
+}
+
+// Names/types of the DRED allocations whose VA ranges match the page fault:
+// existing first, then recently freed. A freed matching allocation is the
+// classic use-after-free signal (CASE-0003).
+static std::string dredAllocationNodes(const D3D12_DRED_ALLOCATION_NODE* head,
+                                       const char* tag, int maxNodes) {
+    std::string s;
+    int shown = 0;
+    for (const D3D12_DRED_ALLOCATION_NODE* n = head; n && shown < maxNodes;
+         n = n->pNext, ++shown) {
+        s += " | ";
+        s += tag;
+        s += "[" + std::to_string(shown) + "] type="
+            + std::to_string((long long)n->AllocationType);
+        const std::string name = wideToUtf8Dred(n->ObjectNameW);
+        if (!name.empty()) s += " name=" + name;
+    }
+    return s;
+}
+
 // Called from deviceStatusText() when the device is removed: the auto-breadcrumb
 // chain names the command list that was running and which recorded op was last
 // completed, which is usually enough to identify the guilty pass.
@@ -716,10 +767,14 @@ std::string dredDiagnostics() {
             s += " | dred[" + std::to_string(shown) + "] cmdlist=";
             const std::string name = wideToUtf8Dred(n->pCommandListDebugNameW);
             s += name.empty() ? "<unnamed>" : name;
+            const std::string queue = wideToUtf8Dred(n->pCommandQueueDebugNameW);
+            s += " queue=" + (queue.empty() ? std::string("<unnamed>") : queue);
             s += " ops=" + std::to_string((long long)count)
                 + " done=" + std::to_string((long long)done);
             if (n->pCommandHistory && done < count) {
-                s += " lastOp=" + std::to_string((long long)n->pCommandHistory[done]);
+                const D3D12_AUTO_BREADCRUMB_OP op = n->pCommandHistory[done];
+                s += " nextOp=" + std::string(autoBreadcrumbOpName(op))
+                    + "(" + std::to_string((long long)op) + ")";
             }
         }
         if (shown > 0) {
@@ -731,6 +786,8 @@ std::string dredDiagnostics() {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)fault.PageFaultVA);
         s += " | dred-pagefault=" + std::string(buf);
+        s += dredAllocationNodes(fault.pHeadExistingAllocationNode, "pf-existing", 6);
+        s += dredAllocationNodes(fault.pHeadRecentFreedAllocationNode, "pf-freed", 6);
     }
     return s;
 }

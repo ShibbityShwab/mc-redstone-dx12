@@ -12,7 +12,38 @@
     }
   ],
   "createdAt": "2026-12-12T08:25:00Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0003/dred-removal-window-03c59d3b0afc.log",
+      "attachedAt": "2026-12-12T12:59:18.870140Z",
+      "bytes": 27033,
+      "kind": "log",
+      "note": "CASE-0003 first DRED removal capture (run RUN-20261212-194129-06963a)",
+      "runId": null,
+      "sha256": "03c59d3b0afccfa9b73ce45863dc77d2b9e47e8536663993ff85ee437b0a71e3",
+      "source": ".agents/scratch/case-0003/dll-diag-removal-window.log"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/crash-report-19.42.28-438faa3b47e0.txt",
+      "attachedAt": "2026-12-12T12:59:19.142284Z",
+      "bytes": 30620,
+      "kind": "log",
+      "note": "CASE-0003 first DRED removal capture (run RUN-20261212-194129-06963a)",
+      "runId": null,
+      "sha256": "438faa3b47e0566ecf3b200301e47b4374802e2a975b4a558b8d799554b6e245",
+      "source": ".agents/scratch/case-0003/crash-2026-12-12_19.42.28-client.txt"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/core-check-stdout-e651a54036e4.log",
+      "attachedAt": "2026-12-12T12:59:19.407992Z",
+      "bytes": 5492,
+      "kind": "log",
+      "note": "CASE-0003 first DRED removal capture (run RUN-20261212-194129-06963a)",
+      "runId": null,
+      "sha256": "e651a54036e4fffc0d9095d55498d6b5667abe85a1751ec10eeebc7682ee7163",
+      "source": ".agents/scratch/case-0003/core_check.stdout.log"
+    }
+  ],
   "fingerprint": "core:device-removed",
   "history": [
     {
@@ -32,6 +63,12 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0003-root-cause-device-removed-0x887a0005-wit tier=core"
+    },
+    {
+      "at": "2026-12-12T12:59:19.677225Z",
+      "by": "factory",
+      "event": "note",
+      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first capture with reason+chain. After fixing the arm path (0b01d49 D3D12GetDebugInterface), the core gate client crashed at 19:42:28. dll-diag: DEVICE LOST at mapBuffer hr=0x887A0005 GetDeviceRemovedReason=0x887A0006; breadcrumbs: dred[3] cmdlist=<unnamed> ops=1567 done=1281 nextOp=DISPATCH(6); 8 nodes; FG getInterpolationCommandList() fully done; dred-pagefault=0x25BEEB000. So the GPU faulted around a compute Dispatch in the main command list (page fault at a GPU VA). Intermittent: an earlier core run passed, this one hung; the hangs seen at 16:29-16:54 are the same 0x887A0006 family. Next: richer allocation-node logging (pf-existing/pf-freed, op names) built in 8090a411, then rerun with DX12_DEBUG_LAYER=1 and bisect the dispatching pass (FSR4 blit / NRC / denoiser / RT) via the last-op neighbourhood and PIX capture."
     }
   ],
   "id": "CASE-0003",
@@ -52,5 +89,5 @@
   },
   "status": "working",
   "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
-  "updatedAt": "2026-12-12T12:05:55.542976Z"
+  "updatedAt": "2026-12-12T12:59:19.677225Z"
 }
