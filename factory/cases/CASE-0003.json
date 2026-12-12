@@ -61,6 +61,56 @@
       "kind": "json",
       "runId": "RUN-20261212-213125-73ea0e",
       "sha256": "4fd52e81bdd963615af89bba2cc40e4f2cde08d4758cb01258ffe649e1af6de1"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/verifier-core-report-5b3f06af43d5.json",
+      "attachedAt": "2026-12-12T15:20:27.517718Z",
+      "bytes": 48511,
+      "kind": "json",
+      "note": "clean-checkout core acceptance artifact",
+      "runId": "RUN-20261212-220524-a95a72",
+      "sha256": "5b3f06af43d55a96363acd555b86de1b166e23e07d635c084f68973f13f4ad5f",
+      "source": "factory/runs/RUN-20261212-220524-a95a72/report.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/client-watch-162-samples-0798d6a40c1f.json",
+      "attachedAt": "2026-12-12T15:20:27.805897Z",
+      "bytes": 6642,
+      "kind": "json",
+      "note": "clean-checkout core acceptance artifact",
+      "runId": "RUN-20261212-220524-a95a72",
+      "sha256": "0798d6a40c1f47e370ac3698d5ac169394e7a9e30faa5a9a457cb23b20437185",
+      "source": "factory/runs/RUN-20261212-220524-a95a72/watch/watch.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/soak-130-rows-c95e091e8c53.jsonl",
+      "attachedAt": "2026-12-12T15:20:28.100271Z",
+      "bytes": 347841,
+      "kind": "json",
+      "note": "clean-checkout core acceptance artifact",
+      "runId": "RUN-20261212-220524-a95a72",
+      "sha256": "c95e091e8c53b21367dd7c2791c4a664adb309efc6603402b752a86ee4449f1a",
+      "source": "factory/runs/RUN-20261212-220524-a95a72/soak-130-rows.jsonl"
+    },
+    {
+      "acceptedAt": "2026-12-12T15:20:28.380278Z",
+      "candidate": "8d3b5fb7c57eedb66d1456ece8ee689c304706dc",
+      "checks": [
+        "runtime.device_removed",
+        "runtime.dred.breadcrumbs"
+      ],
+      "report": "factory/runs/RUN-20261212-220524-a95a72/report.json",
+      "runId": "RUN-20261212-220524-a95a72"
+    },
+    {
+      "acceptedAt": "2026-12-12T15:20:28.380278Z",
+      "candidate": "8d3b5fb7c57eedb66d1456ece8ee689c304706dc",
+      "checks": [
+        "runtime.device_removed",
+        "runtime.dred.breadcrumbs"
+      ],
+      "report": "factory/runs/RUN-20261212-220524-a95a72/report.json",
+      "runId": "RUN-20261212-220524-a95a72"
     }
   ],
   "fingerprint": "core:device-removed",
@@ -94,6 +144,18 @@
       "by": "factory",
       "event": "note",
       "note": "Second capture, richer DRED (s ..."
+    },
+    {
+      "at": "2026-12-12T15:20:28.380278Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261212-22 ..."
+    },
+    {
+      "at": "2026-12-12T15:20:28.387000Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-f clean checkout 8d3b ..."
     }
   ],
   "id": "CASE-0003",
@@ -112,7 +174,7 @@
     "kind": "manual",
     "note": "docs/HANDOFF-2026-12-11.md open item 2"
   },
-  "status": "working",
+  "status": "done",
   "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
-  "updatedAt": "2026-12-12T14:34:19.255441Z"
+  "updatedAt": "2026-12-12T15:20:28.387000Z"
 }
