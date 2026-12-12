@@ -362,7 +362,6 @@ not a second build system.
   current stable (repo pins loader `0.20.1` / API `0.169.2+26.4`), and the Minecraft Wiki is gameplay
   only. `verify --online` reports upstream drift; `index` is the deliberate re-pin.
 - `static.spec_pins` (unit tier via `python factory/cli.py tick --tier unit`) fails if
-  `java-mod/gradle.properties` moves without re-pinning the registry, so stale references are caught
-  deterministically instead of in review prose.
+  `java-mod/gradle.properties` moves without re-pinning the registry.
 
 

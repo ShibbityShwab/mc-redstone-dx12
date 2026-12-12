@@ -25,7 +25,7 @@
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged (not reproducible after idle; 6/6 clean sessions vs 4/4 hung at 16:29-16:54; restore hypothesis unsupported; readiness-detector lane bug fixed in 112308e/b1d0d73). DEVICE_REMOVED acceptance stays open; recurrence plan and probe evidence live in CASE-0008 and docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Next action if it recurs: capture dll-diag/latest.log/crash before re-provisioning and bisect launch history/DRED."
+      "note": "2026-12-12: cross-ref CASE-0008 triage (not reproducible; recurrence plan + lane fixes). DEVICE_REMOVED acceptance stays open; see docs/TRIAGE-2026-12-12-DEVICE-HUNG.md."
     }
   ],
   "id": "CASE-0003",
