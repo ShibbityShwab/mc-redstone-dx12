@@ -2346,6 +2346,20 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## LabPBR consumer: image-level A/B (round 49)
+
+Same pose and time (`cm-2` row of `soak-mat`), comparing the captured frame with the materials path on
+(`rt_lighting=1`, consumer active, 52% of pixels taking the table albedo) versus off (`rt_lighting=0`):
+
+| comparison | mean absolute difference | max | pixels >4 | pixels >12 |
+|---|---|---|---|---|
+| materials **on vs off** (row cm-2) | **15.69 / 255 (6.2%)** | 221 | 62.8% | 51.3% |
+| same-run temporal baseline (cm-2 vs cm-5) | 4.08 / 255 (1.6%) | — | 39.5% | — |
+
+The materials mode changes the final image **3.8× more** than the temporal noise floor at an identical pose.
+Caveat: this A/B includes the radiance path that `rt_lighting=1` also enables, not only the albedo swap; the
+consumer-specific evidence remains the coverage counters (52% of pixels) and the albedo-guide shift.
+
 ## Glass source census: the translucent pass does contain glass (round 48)
 
 `bench/scenarios/glass-water.json` (glass probe + `rtx_reflections=1`) logs a one-shot census of the first
