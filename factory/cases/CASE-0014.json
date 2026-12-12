@@ -34,18 +34,6 @@
       ],
       "report": "factory/runs/RUN-20261213-010328-a2425a/report.json",
       "runId": "RUN-20261213-010328-a2425a"
-    },
-    {
-      "acceptedAt": "2026-12-12T18:06:34.368010Z",
-      "candidate": "7d291c3d5a3a7699977ddc6a6c8c0f354763ec2b",
-      "checks": [
-        "guard.world_install",
-        "smoke.check",
-        "guard.client_watch",
-        "guard.save_after"
-      ],
-      "report": "factory/runs/RUN-20261213-010328-a2425a/report.json",
-      "runId": "RUN-20261213-010328-a2425a"
     }
   ],
   "fingerprint": "offline:restricted-handles:1",
@@ -54,7 +42,7 @@
       "at": "2026-12-12T18:06:34.373768Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-i c ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0014",

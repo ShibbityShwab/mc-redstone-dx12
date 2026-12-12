@@ -28,17 +28,6 @@
       ],
       "report": "factory/runs/RUN-20261212-165352-b58806/report.json",
       "runId": "RUN-20261212-165352-b58806"
-    },
-    {
-      "acceptedAt": "2026-12-12T10:11:55.257919Z",
-      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
-      "checks": [
-        "unit.controller_selftest",
-        "static.factory_state",
-        "static.context_budget"
-      ],
-      "report": "factory/runs/RUN-20261212-165352-b58806/report.json",
-      "runId": "RUN-20261212-165352-b58806"
     }
   ],
   "fingerprint": "controller:loop-v2",
@@ -47,7 +36,7 @@
       "at": "2026-12-12T10:11:55.265930Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b . ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0007",

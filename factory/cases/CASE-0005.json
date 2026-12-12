@@ -52,21 +52,6 @@
       ],
       "report": "factory/runs/RUN-20261212-164428-f3e0d2/report.json",
       "runId": "RUN-20261212-164428-f3e0d2"
-    },
-    {
-      "acceptedAt": "2026-12-12T09:46:47.266876Z",
-      "candidate": "78e5ba7ec26106c905a7718d0fdc77802a01ff4d",
-      "checks": [
-        "integration.pid_scoped_refusal",
-        "integration.user_hold_refusal",
-        "guard.save_before",
-        "guard.save_after",
-        "integration.check",
-        "static.factory_instance",
-        "static.client_kill_scope"
-      ],
-      "report": "factory/runs/RUN-20261212-164428-f3e0d2/report.json",
-      "runId": "RUN-20261212-164428-f3e0d2"
     }
   ],
   "fingerprint": "integration:pid-scoped-lane",
@@ -75,7 +60,7 @@
       "at": "2026-12-12T09:46:47.275915Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-a . ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0005",

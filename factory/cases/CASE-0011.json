@@ -28,17 +28,6 @@
       ],
       "report": "factory/runs/RUN-20261212-212742-a9accc/report.json",
       "runId": "RUN-20261212-212742-a9accc"
-    },
-    {
-      "acceptedAt": "2026-12-12T14:29:31.208451Z",
-      "candidate": "d0f66b33eab00896320afba650bca73c6c1af29b",
-      "checks": [
-        "static.gfx_scenes",
-        "unit.controller_selftest",
-        "static.context_budget"
-      ],
-      "report": "factory/runs/RUN-20261212-212742-a9accc/report.json",
-      "runId": "RUN-20261212-212742-a9accc"
     }
   ],
   "fingerprint": "gfx:scene-isolation:1",
@@ -47,7 +36,7 @@
       "at": "2026-12-12T14:29:31.215322Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-e . ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0011",

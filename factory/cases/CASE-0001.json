@@ -16,15 +16,6 @@
       ],
       "report": "factory/runs/RUN-20261213-012142-e840e4/report.json",
       "runId": "RUN-20261213-012142-e840e4"
-    },
-    {
-      "acceptedAt": "2026-12-12T18:23:05.642220Z",
-      "candidate": "536003e3693310d5f552788c592ac697c604a22d",
-      "checks": [
-        "shader.sun_cone"
-      ],
-      "report": "factory/runs/RUN-20261213-012142-e840e4/report.json",
-      "runId": "RUN-20261213-012142-e840e4"
     }
   ],
   "fingerprint": "shader:shader.sun_cone",
@@ -33,7 +24,7 @@
       "at": "2026-12-12T18:23:05.648950Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-j c ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0001",

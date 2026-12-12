@@ -34,18 +34,6 @@
       ],
       "report": "factory/runs/RUN-20261212-172636-17a515/report.json",
       "runId": "RUN-20261212-172636-17a515"
-    },
-    {
-      "acceptedAt": "2026-12-12T10:27:49.122478Z",
-      "candidate": "73954637c883fd93ec1334496ef4d9eb91dd67b7",
-      "checks": [
-        "static.spec_pins",
-        "unit.controller_selftest",
-        "static.context_budget",
-        "static.factory_state"
-      ],
-      "report": "factory/runs/RUN-20261212-172636-17a515/report.json",
-      "runId": "RUN-20261212-172636-17a515"
     }
   ],
   "fingerprint": "docs:spec-pins",
@@ -54,7 +42,7 @@
       "at": "2026-12-12T10:27:49.127940Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-c c ..."
+      "note": "verifier ..."
     }
   ],
   "id": "CASE-0009",
