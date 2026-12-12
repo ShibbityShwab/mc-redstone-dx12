@@ -2346,6 +2346,12 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Gate on the glass-probe build (round 51)
+
+`check.ps1 -Tag glass-probe-gate` on the build carrying the glass tagging probe: build successful, **9/9 rows
+within tolerance**, `tlasFail=0`, FG fails=0, **PASS** (the cross-launch determinism row remains
+informational). Client restored in-world at `render_scale=100` with the clean profile afterwards.
+
 ## Glass tagging primitive works (round 50)
 
 `native/src/rtx_material_probe.h` + `rtxGlassTriangleCount()` classify a translucent section triangle by
