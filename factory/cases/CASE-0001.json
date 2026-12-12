@@ -39,7 +39,6 @@
   "id": "CASE-0001",
   "lane": "shader",
   "needsOwner": false,
-  "notes": [],
   "risk": "low",
   "schema": "factory/case/1",
   "scope": [

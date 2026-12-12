@@ -25,7 +25,6 @@
   "id": "CASE-0002",
   "lane": "opt",
   "needsOwner": true,
-  "notes": [],
   "risk": "high",
   "schema": "factory/case/1",
   "scope": [

@@ -20,7 +20,6 @@
   "id": "CASE-0004",
   "lane": "opt",
   "needsOwner": true,
-  "notes": [],
   "risk": "high",
   "schema": "factory/case/1",
   "scope": [

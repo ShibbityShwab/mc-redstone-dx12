@@ -46,7 +46,6 @@
   "id": "CASE-0003",
   "lane": "core",
   "needsOwner": false,
-  "notes": [],
   "risk": "high",
   "schema": "factory/case/1",
   "scope": [
