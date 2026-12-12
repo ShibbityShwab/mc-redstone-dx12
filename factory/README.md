@@ -79,6 +79,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 | `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, context budget | no |
 | `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
+| `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
 | `core` | `scripts/check.ps1` (full matrix vs baseline) plus the committed 10-minute `case-0003-soak.json` matrix, then the `runtime.device_removed` + `runtime.dred.breadcrumbs` gates (DRED armed via `DX12_DRED=1`) | client lease |
 | `integration` | deterministic lane proof: static contracts, user-hold refusal, unowned-kill refusal cases, save guard, then one PID-scoped smoke run | client lease |
 | `full` | core plus determinism work (not yet wired in v1) | client lease |
@@ -173,6 +174,9 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
+- `../bench/scenes/*.json` — self-contained safe scenes for the `gfx` tier (platform, safe spawn/gamerules, frozen sky, no live feature toggles).
+- `../scripts/gfx-suite.py` — runs the scene suite, writes `../bench/gfx-suite/summary.json` + contact sheet, fails on unsafe/dead/drifted rows.
+- `../docs/BENCHMARKING-2026-12-12.md` — why there is no official Minecraft Java benchmark and how the `gfx` eval is specified.
 
 ## DSH integration
 

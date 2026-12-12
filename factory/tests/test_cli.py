@@ -159,13 +159,31 @@ class FactoryCliTest(unittest.TestCase):
                   "// GENERATED FILE\n// source sha256 = " + digest + "\n")
         write(self.repo / "bench" / "scenarios" / "ok.json",
               json.dumps({"pose": [0, 0, 0, 0], "scenarios": [{"id": "s", "time": 9000}]}))
+        # Safe graphics benchmark fixture: the static contract reads the scene file.
+        write(self.repo / "scripts" / "gfx-suite.py",
+              "# fixture summary.json unsafe_rows playerHealth scene\n")
+        write(self.repo / "bench" / "scenes" / "arena-scenes.json", json.dumps({
+            "profile": {},
+            "scenarios": [{
+                "id": "arena", "time": 9000, "pose": [20.0, 70.0, -382.0, 45.0, 0.0],
+                "samples": 3, "warmup": 120, "capture": True,
+                "commands": [
+                    "gamerule doMobSpawning false",
+                    "gamerule fallDamage false",
+                    "fill 16 69 -386 24 69 -378 minecraft:stone",
+                    "effect give @s minecraft:resistance 999999 4 true",
+                    "setworldspawn 20 70 -382",
+                    "spawnpoint @s 20 70 -382",
+                ],
+            }],
+        }))
 
     def test_static_checks_and_drift(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 8)
+        self.assertEqual(len(data["checks"]), 9)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -255,6 +273,60 @@ class FactoryCliTest(unittest.TestCase):
         soak = next(step for step in steps if step["id"] == "core.soak")
         self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
         self.assertIn("case-0003-soak.json", " ".join(soak["args"]))
+
+    def test_gfx_tier_wires_suite_and_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        steps = mod.build_steps(self.repo, "gfx", False)
+        ids = [step["id"] for step in steps]
+        for expected in ("static.gfx_scenes", "gfx.build_native", "gfx.deploy",
+                         "runtime.channels_start", "guard.save_before", "gfx.suite",
+                         "guard.device_hung", "runtime.device_removed",
+                         "runtime.dred.breadcrumbs", "gfx.safety", "gfx.masks",
+                         "guard.save_after"):
+            self.assertIn(expected, ids, ids)
+        deploy = next(step for step in steps if step["id"] == "gfx.deploy")
+        self.assertEqual(deploy["env"].get("DX12_DRED"), "1")
+
+    def test_gfx_suite_checks_gate_safety_and_masks(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        ctx = {"runId": "RUN-GFX", "runDir": str(self.repo / "factory" / "runs" / "RUN-GFX"),
+               "tier": "gfx"}
+        write(self.repo / "bench" / "gfx-suite" / "capture.png", "png")
+        summary = {"scenes": [{"scene": "arena", "rows": [{
+            "id": "arena", "playerHealth": 20.0, "playerAlive": True,
+            "capture": "bench/gfx-suite/capture.png", "warnings": [],
+            "maskRaw": 0.5, "maskHand": 0.5, "maskResolved": 0.5, "fps": 80.0,
+        }]}]}
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_safety(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_gfx_masks(self.repo, ctx)["status"], "pass")
+
+        summary["scenes"][0]["rows"][0]["playerHealth"] = 4.0
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_safety(self.repo, ctx)["status"], "fail")
+
+        summary["scenes"][0]["rows"][0].update({"playerHealth": 20.0, "maskRaw": 1.5})
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_masks(self.repo, ctx)["status"], "fail")
+
+    def test_gfx_scene_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.gfx_scenes"]["status"], "pass")
+
+        scene = self.repo / "bench" / "scenes" / "arena-scenes.json"
+        scene.write_text(json.dumps({"scenarios": [{
+            "id": "unsafe", "time": 9000, "pose": [0, 70, 0], "capture": True,
+            "commands": ["tp @s 0 70 0"],
+        }]}), encoding="utf-8")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
+        self.assertEqual(bad[0]["status"], "fail")
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

@@ -316,7 +316,10 @@ not a second build system.
 - `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
   the factory Prism instance, the built DLL, the client kill-scope contract and the GPU sensors are present.
 - `python factory/cli.py tick --tier unit` is the fast inner loop (~10 s CPU sensors -> cases). Explicit runs:
-  `run start --tier unit|shader|smoke|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `run start --tier unit|shader|smoke|gfx|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `gfx` runs the safe scene benchmark (`bench/scenes/*.json` via `scripts/gfx-suite.py`) and gates
+  `gfx.safety`/`gfx.masks` plus device-removal/DRED; scenes must be self-contained (platform, safe
+  spawn/gamerules, frozen sky, no live feature toggles) or the tier fails.
   `shader` runs offscreen `dx12host` GPU self-tests + the PIX capture sensor; `integration` is the client-lane
   acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing

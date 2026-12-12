@@ -1450,11 +1450,152 @@ def check_sensors(repo: Path) -> dict:
     }
 
 
+def check_gfx_scenes(repo: Path) -> dict:
+    """Static contract for the safe graphics benchmark scenes (factory gfx tier)."""
+    check_id = "static.gfx_scenes"
+    errors, rows = [], []
+    suite = repo / "scripts" / "gfx-suite.py"
+    if not suite.exists():
+        errors.append("missing scripts/gfx-suite.py")
+    else:
+        text = suite.read_text(encoding="utf-8", errors="replace")
+        for marker in ("summary.json", "unsafe_rows", "playerHealth", "scene"):
+            if marker not in text:
+                errors.append(f"scripts/gfx-suite.py: missing {marker!r}")
+    scenes = sorted((repo / "bench" / "scenes").glob("*.json")) \
+        if (repo / "bench" / "scenes").is_dir() else []
+    if not scenes:
+        errors.append("no bench/scenes/*.json scene files")
+    # Every scene row must be self-contained: platform under the pose, safe spawn and
+    # gamerules, invulnerability, capture on. A row that only teleports is exactly the
+    # class of scene that spawned the player in mid-air and killed them.
+    required = ("fill ", "setworldspawn", "spawnpoint",
+                "gamerule doMobSpawning false", "gamerule fallDamage false",
+                "effect give @s minecraft:resistance")
+    for scene in scenes:
+        try:
+            data = json.loads(scene.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{rel(repo, scene)}: invalid JSON ({exc})")
+            continue
+        scenarios = data.get("scenarios") or []
+        rows.append({"file": rel(repo, scene), "scenarios": len(scenarios)})
+        if not scenarios:
+            errors.append(f"{rel(repo, scene)}: no scenarios")
+        for row in scenarios:
+            rid = row.get("id", "?")
+            if len(row.get("pose") or []) < 3:
+                errors.append(f"{rel(repo, scene)}[{rid}]: missing pose")
+            if row.get("capture") is not True:
+                errors.append(f"{rel(repo, scene)}[{rid}]: capture must be true")
+            commands = " ".join(str(c) for c in (row.get("commands") or []))
+            for marker in required:
+                if marker not in commands:
+                    errors.append(f"{rel(repo, scene)}[{rid}]: missing safe setup {marker!r}")
+    return {"id": check_id, "name": "safe graphics scenes are self-contained",
+            "status": "fail" if errors else "pass",
+            "detail": (f"{len(scenes)} scene file(s) valid"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
+def _gfx_summary(repo: Path):
+    path = repo / "bench" / "gfx-suite" / "summary.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _gfx_rows(summary) -> list[tuple[str, dict]]:
+    rows = []
+    for scene in (summary or {}).get("scenes", []):
+        for row in scene.get("rows") or []:
+            rows.append((str(scene.get("scene")), row))
+    return rows
+
+
+def check_gfx_safety(repo: Path, ctx: dict) -> dict:
+    """Gfx acceptance gate: every captured row stayed safe and on its requested pose."""
+    summary = _gfx_summary(repo)
+    issues, total = [], 0
+    if summary is None:
+        issues.append("missing bench/gfx-suite/summary.json (gfx.suite did not run)")
+    else:
+        for scene, row in _gfx_rows(summary):
+            total += 1
+            rid = row.get("id", "?")
+            if row.get("playerAlive") is not True:
+                issues.append(f"{scene}/{rid}: player not alive")
+            health = row.get("playerHealth")
+            if not isinstance(health, (int, float)) or health < 20:
+                issues.append(f"{scene}/{rid}: player health {health!r} < 20")
+            capture = row.get("capture")
+            if not capture or not (repo / capture).exists():
+                issues.append(f"{scene}/{rid}: missing capture PNG")
+            for warning in row.get("warnings") or []:
+                if "pose drift" in str(warning) or "player unsafe" in str(warning):
+                    issues.append(f"{scene}/{rid}: {warning}")
+    return {"id": "gfx.safety", "name": "graphics suite rows are safe and pose-locked",
+            "status": "fail" if issues or total == 0 else "pass",
+            "detail": (f"{total} row(s) safe: player alive at 20 hp, capture present, no pose drift"
+                       if not issues else "; ".join(issues[:6])),
+            "data": {"rows": total, "issues": issues}}
+
+
+def check_gfx_masks(repo: Path, ctx: dict) -> dict:
+    """Gfx acceptance gate: every row produced numeric shadow masks and a valid fps."""
+    summary = _gfx_summary(repo)
+    issues, total = [], 0
+    if summary is None:
+        issues.append("missing bench/gfx-suite/summary.json (gfx.suite did not run)")
+    else:
+        for scene, row in _gfx_rows(summary):
+            total += 1
+            rid = row.get("id", "?")
+            for key in ("maskRaw", "maskHand", "maskResolved"):
+                value = row.get(key)
+                if not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+                    issues.append(f"{scene}/{rid}: {key}={value!r} not in [0,1]")
+            fps = row.get("fps")
+            if not isinstance(fps, (int, float)) or fps <= 0:
+                issues.append(f"{scene}/{rid}: fps={fps!r} invalid")
+    return {"id": "gfx.masks", "name": "graphics suite produced shadow masks and fps",
+            "status": "fail" if issues or total == 0 else "pass",
+            "detail": (f"{total} row(s) with numeric raw/hand/resolved masks and fps"
+                       if not issues else "; ".join(issues[:6])),
+            "data": {"rows": total, "issues": issues}}
+
+
+def run_gfx_suite(repo: Path, ctx: dict) -> dict:
+    """Execute the committed safe scene suite and classify on its exit contract."""
+    logs = Path(ctx["runDir"]) / "logs"
+    env = dict(os.environ)
+    env.update({"DX12_DRED": "1", "DX12_WORKSPACE": str(repo),
+                "DX12_INSTANCE": factory_instance(repo)})
+    res = run_process(
+        [sys.executable, str(repo / "scripts" / "gfx-suite.py"), "--no-build"],
+        repo, 1500,
+        logs / "gfx_suite.stdout.log", logs / "gfx_suite.stderr.log", env=env)
+    if res.get("timedOut"):
+        return {"id": "gfx.suite", "name": "safe graphics scene suite",
+                "status": "error", "detail": "gfx suite timed out", "data": res}
+    tail = [line.strip() for line in (res.get("stdoutTail") or "").splitlines() if line.strip()]
+    status = "pass" if res.get("exitCode") == 0 else "fail"
+    return {"id": "gfx.suite", "name": "safe graphics scene suite",
+            "status": status,
+            "detail": (tail[-1][:300] if status == "pass"
+                       else "; ".join(tail[-3:])[:300] or f"gfx suite exit {res.get('exitCode')}"),
+            "data": {"exitCode": res.get("exitCode")}}
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
-               check_sensors):
+               check_sensors, check_gfx_scenes):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -1593,6 +1734,17 @@ def classify_pixcapture(res: dict) -> tuple[str, str]:
     return "fail", "; ".join(fails) or f"pix capture exit {res.get('exitCode')}"
 
 
+def classify_build(res: dict) -> tuple[str, str]:
+    """Classify a build/deploy/suite script that only promises exit-code 0."""
+    if res.get("timedOut"):
+        return "error", "timeout"
+    if res.get("exitCode") == 0:
+        return "pass", "exit 0"
+    lines = [line.strip() for line in ((res.get("stderrTail") or "")
+                                       + (res.get("stdoutTail") or "")).splitlines() if line.strip()]
+    return "fail", ("; ".join(lines[-2:])[:300] or f"exit {res.get('exitCode')}")
+
+
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
@@ -1610,7 +1762,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.context_budget", check_context_budget),
                         ("static.factory_instance", check_factory_instance),
                         ("static.client_kill_scope", check_client_kill_scope),
-                        ("static.sensors", check_sensors)):
+                        ("static.sensors", check_sensors),
+                        ("static.gfx_scenes", check_gfx_scenes)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
@@ -1690,6 +1843,32 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         steps.append({"kind": "py", "id": "integration.pid_scoped_refusal",
                       "fn": check_pid_scoped_refusal})
         steps.extend(client_steps("integration", True, 2400))
+        return steps
+    if tier == "gfx":
+        # Safe, self-contained graphics benchmark: static scene contract -> build
+        # native/java -> deploy -> run scripts/gfx-suite.py -> gate the suite's
+        # safety/mask checks and the run-wide device-removal/DRED checks.
+        steps.extend(static_steps())
+        factory = factory_instance(repo)
+        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        steps.append(ps_step("gfx.build_native", "scripts/build-native-26.4.ps1",
+                             ["-RepoRoot", str(repo)], 900, classify_build))
+        steps.append(ps_step("gfx.deploy", "scripts/deploy-dx12-26.4.ps1",
+                             ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
+                             900, classify_build, env=env))
+        steps.append({"kind": "py", "id": "runtime.channels_start",
+                      "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.save_before",
+                      "fn": make_save_guard_before("guard.save_before")})
+        steps.append({"kind": "py", "id": "gfx.suite", "fn": run_gfx_suite})
+        steps.append({"kind": "py", "id": "guard.device_hung", "fn": check_device_hung})
+        steps.append({"kind": "py", "id": "runtime.device_removed",
+                      "fn": check_runtime_device_removed})
+        steps.append({"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred})
+        steps.append({"kind": "py", "id": "gfx.safety", "fn": check_gfx_safety})
+        steps.append({"kind": "py", "id": "gfx.masks", "fn": check_gfx_masks})
+        steps.append({"kind": "py", "id": "guard.save_after",
+                      "fn": make_save_guard_after("guard.save_after")})
         return steps
     if tier == "smoke":
         return client_steps("smoke", True, 1800)
@@ -1793,7 +1972,7 @@ def run_exec(args) -> int:
         save()
         tier = run["tier"]
         include_gpu = bool(run.get("includeGpu"))
-        needs_client = tier in ("smoke", "core", "full", "integration")
+        needs_client = tier in ("smoke", "core", "full", "integration", "gfx")
         needs_gpu = tier == "shader" or include_gpu or needs_client
         if needs_gpu:
             hold = hold_view(repo)
@@ -2390,7 +2569,8 @@ def cmd_next(args) -> int:
 
 
 TIER_BY_LANE = {"unit": "unit", "shader": "shader", "smoke": "smoke", "core": "core",
-                "full": "full", "integration": "integration", "opt": "unit", "refactor": "unit"}
+                "full": "full", "integration": "integration", "gfx": "gfx",
+                "opt": "unit", "refactor": "unit"}
 
 
 def case_tier(case: dict) -> str:
@@ -3039,7 +3219,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = csub.add_parser("new", parents=[common], help="create a case")
     p.add_argument("--title", required=True)
     p.add_argument("--severity", default="P2", choices=["P0", "P1", "P2", "P3"])
-    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "opt", "refactor"])
+    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "refactor"])
     p.add_argument("--risk", default="low", choices=["low", "high"])
     p.add_argument("--scope", action="append", default=[])
     p.add_argument("--check", action="append", default=[])
@@ -3154,7 +3334,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
     rsub = run.add_subparsers(dest="run_command", required=True)
     p = rsub.add_parser("start", parents=[common])
-    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration"])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.set_defaults(func=cmd_run_start)
@@ -3181,7 +3361,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run_cancel)
 
     p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
-    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration"])
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.add_argument("--timeout", type=float, default=1800)

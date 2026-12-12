@@ -29,6 +29,12 @@
       "client": true,
       "timeoutSec": 1800
     },
+    "gfx": {
+      "description": "safe graphics benchmark: static scene contract, build/deploy, scripts/gfx-suite.py safe scenes (masks/PNG/health/pose), then gfx.safety + gfx.masks + device-removal/DRED gates; GPU/client lease",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 2400
+    },
     "integration": {
       "description": "deterministic integration-lane proof: static contracts, refusal paths, then one PID-scoped smoke run on the factory instance with a user-save fingerprint before/after",
       "gpu": true,
@@ -71,6 +77,7 @@
     "unit": "fix + static sensors",
     "shader": "authored HLSL sensors",
     "smoke": "integration smoke (one client launch)",
+    "gfx": "safe graphics benchmark scenes (masks/PNG/health/pose)",
     "core": "full matrix gate (one client launch)",
     "opt": "performance experiments; paired runs, owner-gated",
     "refactor": "behavior-preserving changes; unit + core"
@@ -105,6 +112,11 @@
       "shader.sun_cone (report-only until CASE-0001 is fixed)",
       "shader.pix_capture (report-only; artifact-classified)",
       "smoke.check",
+      "gfx.suite",
+      "gfx.safety",
+      "gfx.masks",
+      "runtime.device_removed",
+      "runtime.dred.breadcrumbs",
       "core.check",
       "integration.*"
     ],
@@ -136,6 +148,14 @@
       "case": "CASE-0008",
       "scans": "this run's dll-diag.log window + factory latest.log",
       "recovery": "after a reported hang, re-provision the factory instance (`instance provision --force`) before the next acceptance run; the abandoned session is unsaved, and reseeding the world from the user harness copy was measured to cause an early device-hung"
+    },
+    "gfxSuite": {
+      "tier": "gfx",
+      "script": "scripts/gfx-suite.py",
+      "scenes": "bench/scenes/*.json",
+      "checks": ["gfx.suite", "gfx.safety", "gfx.masks"],
+      "requires": "safe self-contained scenes (platform, spawn, gamerules, no live feature toggles); DRED armed via DX12_DRED=1",
+      "artifacts": "bench/gfx-suite/summary.json + contact.png; per-row PNG/masks/fps/health/pose"
     }
   },
   "controller": {

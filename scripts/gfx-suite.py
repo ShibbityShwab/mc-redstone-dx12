@@ -154,7 +154,12 @@ def main() -> int:
     }
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     unsafe = 0
+    failed_runs = 0
     for result in results:
+        if result["exit"] != 0 or not result["rows"]:
+            failed_runs += 1
+            print(f"  RUN-FAILED {result['scene']} exit={result['exit']} rows={len(result['rows'])}",
+                  flush=True)
         for row in result["rows"]:
             flags = []
             if row["playerAlive"] is False or (row["playerHealth"] is not None and row["playerHealth"] < 20):
@@ -165,8 +170,9 @@ def main() -> int:
             print(f"  {result['scene']}/{row['id']}: mask {row['maskRaw']}/{row['maskHand']}/"
                   f"{row['maskResolved']} fps {round(row['fps'] or 0, 1)} hp {row['playerHealth']} "
                   f"{' '.join(flags)}", flush=True)
-    print(f"summary: {OUT / 'summary.json'}  contact: {summary['contact']}  unsafe_rows={unsafe}")
-    return 0 if unsafe == 0 else 1
+    print(f"summary: {OUT / 'summary.json'}  contact: {summary['contact']}  "
+          f"unsafe_rows={unsafe} failed_runs={failed_runs}")
+    return 0 if unsafe == 0 and failed_runs == 0 else 1
 
 
 if __name__ == "__main__":

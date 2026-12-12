@@ -60,6 +60,21 @@ Harness-safety fixes that came out of this:
   safe spawn (20, 71, -382), peaceful, and safe gamerules, including deleting the saved player so
   each launch starts clean instead of falling to death.
 
+## Factory integration (gfx tier)
+
+The suite is a first-class factory tier, not a side script:
+
+```
+python factory/cli.py run start --tier gfx --case CASE-<id> --json
+```
+
+Steps: `static.gfx_scenes` (scene contract) -> build native -> deploy -> `runtime.channels_start`
+-> save guard -> `gfx.suite` (runs `scripts/gfx-suite.py`, DRED armed) -> `runtime.device_removed`
+-> `runtime.dred.breadcrumbs` -> `gfx.safety` -> `gfx.masks` -> save guard. A case can only be
+accepted from a `gfx` report whose suite/safety/masks checks pass. `static.gfx_scenes` is also part
+of `check-static`, so a scene that lacks a platform/safe gamerules fails the unit tier immediately.
+`bench/gfx-suite/` is ignored output; the summary/contact sheet are attached as case evidence.
+
 ## Next steps to make it a proper "certified" benchmark
 
 1. Version the scene set + profile + build hashes in `bench/scenes/BENCHMARK-SPEC.md`; publish
