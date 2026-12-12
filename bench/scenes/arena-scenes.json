@@ -1,0 +1,81 @@
+{
+  "_comment": "Safe automated graphics scenes: the player is teleported onto a built stone platform, mobs/boats near the pose are cleared, weather/time are frozen, the player is invulnerable + regenerating, and spawn is pinned to the platform. Rows are pure camera/time moves, so the suite never drops the player.",
+  "profile": {},
+  "scenarios": [
+    {
+      "id": "arena-sunset",
+      "time": 12000,
+      "pose": [20.5, 70.0, -382.5, 45.0, 0.0],
+      "samples": 3,
+      "warmup": 120,
+      "capture": true,
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "fill 16 69 -386 24 69 -378 minecraft:stone",
+        "fill 16 70 -386 24 73 -378 minecraft:air",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..128]",
+        "forceload add 1 -24 1 -24",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382"
+      ]
+    },
+    {
+      "id": "arena-noon",
+      "time": 6000,
+      "pose": [20.5, 70.0, -382.5, 45.0, 0.0],
+      "samples": 3,
+      "warmup": 120,
+      "capture": true,
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "fill 16 69 -386 24 69 -378 minecraft:stone",
+        "fill 16 70 -386 24 73 -378 minecraft:air",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..128]",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382"
+      ]
+    },
+    {
+      "id": "arena-look-north",
+      "time": 9000,
+      "pose": [20.5, 70.0, -382.5, 180.0, 10.0],
+      "samples": 3,
+      "warmup": 120,
+      "capture": true,
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "fill 16 69 -386 24 69 -378 minecraft:stone",
+        "fill 16 70 -386 24 73 -378 minecraft:air",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..128]",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382"
+      ]
+    }
+  ]
+}

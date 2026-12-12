@@ -1,0 +1,32 @@
+{
+ "_comment": "Sun-angle graphics debug views (time only, no feature toggle). Shipped profile applied at launch.",
+ "pose": [
+  20.17,
+  68.62,
+  -381.82,
+  45.0
+ ],
+ "profile": {},
+ "scenarios": [
+  {
+   "id": "sun-noon-06000",
+   "time": 6000,
+   "samples": 3,
+   "warmup": 120,
+   "capture": true,
+   "commands": [
+    "ride @s dismount"
+   ]
+  },
+  {
+   "id": "sun-sunset-12000",
+   "time": 12000,
+   "samples": 3,
+   "warmup": 120,
+   "capture": true,
+   "commands": [
+    "ride @s dismount"
+   ]
+  }
+ ]
+}

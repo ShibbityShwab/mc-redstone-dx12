@@ -21,6 +21,7 @@ bench/*.png
 bench/*.json
 bench/*.done
 bench/matrix-*.jsonl
+bench/gfx-suite/
 bench/*.lock
 *.tmp
 .tmp/

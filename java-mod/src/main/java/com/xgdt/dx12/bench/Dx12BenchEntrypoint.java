@@ -674,6 +674,13 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.poseRequested = String.format(Locale.ROOT, "%.2f,%.2f,%.2f", this.poseX,
             this.poseY, this.poseZ);
         if (client.player != null) {
+            // A leftover vehicle (e.g. the water-mask boat summoned by an older
+            // scenario) repositions the player every tick and silently invalidates
+            // the requested pose: captures then show a drifting camera. Dismount
+            // before the teleport so lockPose() actually owns the position.
+            if (client.player.getVehicle() != null) {
+                client.player.stopRiding();
+            }
             String name = client.player.getName().getString();
             cmd(client, String.format(Locale.ROOT, "tp %s %.3f %.3f %.3f %.1f %.1f",
                 name, this.poseX, this.poseY, this.poseZ, this.poseYaw, this.posePitch));
@@ -717,6 +724,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private void lockPose(Minecraft client) {
         if (!this.poseActive || client.player == null) {
             return;
+        }
+        if (client.player.getVehicle() != null) {
+            client.player.stopRiding();
         }
         client.player.setPos(this.poseX, this.poseY, this.poseZ);
         client.player.setDeltaMovement(0.0, 0.0, 0.0);
@@ -787,6 +797,26 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         if (this.samplesTaken >= want) {
             this.sunMeasured = readSunDeg();
             this.camPose = readCamPose();
+            if (this.poseActive) {
+                // A capture is only comparable if the camera is where the scenario
+                // asked; a drifting vehicle/teleport race must be reported, not
+                // silently saved as a "fixed pose" image.
+                try {
+                    String[] parts = this.camPose.split(",");
+                    // readCamPose() returns the camera eye position: y = feet + 1.62.
+                    double dx = Double.parseDouble(parts[0].trim()) - this.poseX;
+                    double dy = Double.parseDouble(parts[1].trim()) - (this.poseY + 1.62);
+                    double dz = Double.parseDouble(parts[2].trim()) - this.poseZ;
+                    double drift = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    if (drift > 1.5) {
+                        this.warnings.add(String.format(Locale.ROOT,
+                            "pose drift: requested %.2f,%.2f,%.2f actual %s (%.2f blocks)",
+                            this.poseX, this.poseY, this.poseZ, this.camPose, drift));
+                    }
+                } catch (RuntimeException ignored) {
+                    // camPose is diagnostic; never fail a row on its formatting.
+                }
+            }
             if (!Double.isNaN(this.sunRequested)) {
                 double err = Math.abs(wrapDelta(this.sunMeasured - this.sunRequested));
                 if (err > 0.15) {
@@ -1109,6 +1139,20 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         }
         row.put("poseRequested", this.poseRequested);
         row.put("camPose", this.camPose);
+        // Automated scenes must never kill or nearly-kill the player (observed:
+        // teleports into water/void with a leftover boat, falling to death). A row
+        // that captured with a hurt/dead player is not a valid visual sample.
+        if (client.player != null) {
+            float health = client.player.getHealth();
+            boolean dead = client.player.isDeadOrDying();
+            row.put("playerHealth", round6(health));
+            row.put("playerAlive", !dead);
+            if (dead || health < 20.0f) {
+                this.warnings.add(String.format(Locale.ROOT,
+                    "player unsafe: health=%.1f dead=%s (scene setup must provide a safe platform)",
+                    health, dead));
+            }
+        }
         row.put("yaw", round6(this.poseYaw));
         row.put("pitch", round6(this.posePitch));
         row.put("sunRequested", Double.isNaN(this.sunRequested) ? null
