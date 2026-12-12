@@ -1404,6 +1404,47 @@ static void uploadMaterialTableGpu(DeviceContext& dev,
 
 namespace dx12mc {
 // GPU view for the G-buffer consumer (C++ linkage, outside the JNI extern "C" block).
+// Glass tagging probe: how many of a translucent section's triangles sit on a
+// glass-flagged block cell. Used to prove the water pass carries glass geometry.
+int rtxGlassTriangleCount(int bx, int by, int bz, const float* positions, std::size_t verts,
+                          const std::uint32_t* indices, std::size_t indexCount) {
+    std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+    const long long key = ((long long)bx << 42) | ((long long)(bz & 0x3FFFFF) << 20)
+        | (long long)(by & 0xFFFFF);
+    auto it = gSectionMaterials.find(key);
+    if (it == gSectionMaterials.end() || !positions || !indices) {
+        return -1;
+    }
+    std::unordered_set<std::uint32_t> glassIds;
+    for (const auto& row : gBlockMaterials) {
+        if ((row.flags & 4) != 0) {
+            glassIds.insert((std::uint32_t)row.blockId);
+        }
+    }
+    if (glassIds.empty()) {
+        return 0;
+    }
+    const std::vector<int>& grid = it->second;
+    int glassTris = 0;
+    for (std::size_t i = 0; i + 2 < indexCount; i += 3) {
+        const std::uint32_t i0 = indices[i];
+        if ((std::size_t)i0 >= verts) {
+            continue;
+        }
+        // Decoded positions are SECTION-LOCAL corner coordinates (0..16).
+        const int lx = (int)std::floor(positions[(std::size_t)i0 * 3 + 0]);
+        const int ly = (int)std::floor(positions[(std::size_t)i0 * 3 + 1]);
+        const int lz = (int)std::floor(positions[(std::size_t)i0 * 3 + 2]);
+        if (lx < 0 || lx > 15 || ly < 0 || ly > 15 || lz < 0 || lz > 15) {
+            continue;
+        }
+        const int cell = grid[(std::size_t)((ly * 16 + lz) * 16 + lx)];
+        if (cell != 0 && glassIds.count((std::uint32_t)cell) != 0) {
+            ++glassTris;
+        }
+    }
+    return glassTris;
+}
 RtxMaterialsGpuView rtxMaterialsGpuView() {
     RtxMaterialsGpuView v;
     v.table = gMaterialGpu.table.Get();

@@ -2346,6 +2346,26 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass tagging primitive works (round 50)
+
+`native/src/rtx_material_probe.h` + `rtxGlassTriangleCount()` classify a translucent section triangle by
+mapping its **section-local** decoded position to the material grid cell and checking the glass flag. Wired
+into the water-scene decode with a one-shot diagnostic (`rt_lighting=1` + `rtx_reflections=1` are both needed:
+the grids only exist when the materials path is on):
+
+```
+[rt-water] glass tris=20 of 48 section=(1,4,-23)
+[rt-water] glass tris=42 of 96 section=(2,4,-23)
+[rt-water] glass tris=0 of 24 section=(1,3,-23)
+[rt-water] glass tris=0 of 472 section=(-3,3,-20)
+```
+
+So the water pass genuinely carries **glass geometry**, and per-triangle glass tagging is now available —
+the primitive a mask raster + composite will consume.
+
+Note recorded: decoded water positions are **section-local corner coordinates** (0..16), not world space;
+the first version subtracted the section origin and mis-tagged everything.
+
 ## LabPBR consumer: image-level A/B (round 49)
 
 Same pose and time (`cm-2` row of `soak-mat`), comparing the captured frame with the materials path on

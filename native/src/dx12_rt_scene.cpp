@@ -19,6 +19,7 @@
 #include "rt_sun_cone_hlsl.h"
 #include "rt_lighting_hlsl.h"
 #include "rt_reflections_hlsl.h"
+#include "rtx_material_probe.h"
 #include "rtx_lights.h"
 
 #include <windows.h>
@@ -1068,6 +1069,16 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
                 static_cast<const uint8_t*>(vertices) + (size_t)vertexBytes);
         }
     } else {
+        {
+            const int glassTris = dx12mc::rtxGlassTriangleCount(cx, cy, cz, positions.data(),
+                positions.size() / 3u, decodedIndices.data(), decodedIndices.size());
+            static int glassLogs = 0;
+            if (glassLogs < 4) {
+                ++glassLogs;
+                diagLogLine("[rt-water] glass tris=%d of %d section=(%d,%d,%d)",
+                    glassTris, (int)(decodedIndices.size() / 3u), cx, cy, cz);
+            }
+        }
         static int waterDecodeLogs = 0;
         if (waterDecodeLogs < 2) {
             ++waterDecodeLogs;
