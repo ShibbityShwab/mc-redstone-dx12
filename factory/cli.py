@@ -1781,6 +1781,11 @@ def run_world_template(repo: Path, action: str, world: str = "FrozenAB2") -> dic
 
 def install_world_template(repo: Path, ctx: dict) -> dict:
     """Reset the factory world from the committed benchmark template before launch."""
+    if str(os.environ.get("DX12_SKIP_WORLD_INSTALL") or "") == "1":
+        return {"id": "guard.world_install", "name": "benchmark world template installed",
+                "status": "pass", "skipped": True,
+                "detail": "world install skipped (DX12_SKIP_WORLD_INSTALL=1; fresh-world bootstrap)",
+                "data": {}}
     res = run_world_template(repo, "install")
     if res["ok"]:
         data = res["result"] or {}
