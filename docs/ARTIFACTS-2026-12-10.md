@@ -2371,6 +2371,14 @@ in the tree.
 Next attempt should collect without holding the grid mutex across the triangle loop (snapshot the grid under
 the lock, classify afterwards) or collect on the Java side.
 
+## Final session gate + soak (round 54)
+
+* `check.ps1 -Tag final-cumulative-gate`: build successful, **9/9 rows within tolerance**, `tlasFail=0`,
+  FG fails=0, **PASS**.
+* `soak-clean` (clean play profile, fixed pose/time), 6 rows: fps 118.8 / 119.5 / 118.8 / 118.9 / 118.2 /
+  119.1, mask means 0.696 / 0.673 / 0.683 / 0.679 / 0.673 / 0.675 — **PASS**, stable across repeats.
+* Client left **in-world** at `render_scale=100` on the clean profile afterwards (`rt_hand_denoise=1` queued).
+
 ## Gate on the glass-probe build (round 51)
 
 `check.ps1 -Tag glass-probe-gate` on the build carrying the glass tagging probe: build successful, **9/9 rows
