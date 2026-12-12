@@ -2346,6 +2346,18 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass triangle collection attempt — reverted (round 52)
+
+`rtxCollectGlassTriangles()` (world-space positions per glass triangle, stored per section in
+`gGlassTriangles`) built and deployed, but the `glass-water` run ended without finishing cleanly: no crash and
+no device-loss line, so the likely cause is a lock/contention problem in the decode path (the collector takes
+`gSectionMaterialsMutex` for the whole triangle loop, the same mutex the per-section grid upload uses). Reverted
+to the gated build (`5242e971`); the round-50 **count** probe remains and is still the only glass-tagging code
+in the tree.
+
+Next attempt should collect without holding the grid mutex across the triangle loop (snapshot the grid under
+the lock, classify afterwards) or collect on the Java side.
+
 ## Gate on the glass-probe build (round 51)
 
 `check.ps1 -Tag glass-probe-gate` on the build carrying the glass tagging probe: build successful, **9/9 rows
