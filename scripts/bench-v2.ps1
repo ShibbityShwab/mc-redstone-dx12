@@ -56,6 +56,10 @@ New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
 # Native diagnostics (dll-diag.log, PGM dumps) land in the workspace root; default it to
 # the repo (native/src/dx12_diag_log.h). Inherited by every client this script launches.
 if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
+# Harness runs arm DRED (auto-breadcrumbs + page faults) so a device removal leaves
+# a breadcrumb chain naming the last recorded op. The play client launched by the
+# deploy script stays DRED-free (no overhead).
+if (-not $env:DX12_DRED) { $env:DX12_DRED = '1' }
 
 function Log([string]$s) { Write-Host $s }
 function Die([string]$s) { Write-Host ("REFUSED: " + $s); exit 2 }

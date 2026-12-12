@@ -2346,6 +2346,16 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Device-removal diagnostics: DRED unavailable on this host (round 45)
+
+`enableDredIfRequested()` already reads auto-breadcrumbs and page-fault data when the device is removed, but
+arming it needs `DXGIGetDebugInterface1(ID3D12DeviceRemovedExtendedDataSettings)`, which **fails with
+E_NOINTERFACE (0x80004002)** on this machine — so no breadcrumb chain is produced and post-mortems must rely
+on the validation sink plus the info-queue tail. `scripts/bench-v2.ps1` now requests `DX12_DRED=1` for harness
+runs (harmless where unsupported, automatic where it becomes available); the play client launched by the
+deploy script stays DRED-free. Verified: harness `dredcheck` PASS with the one-line
+`[dx12-dred] … DRED unavailable` notice.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
