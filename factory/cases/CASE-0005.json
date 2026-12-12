@@ -75,13 +75,13 @@
       "at": "2026-12-12T09:11:57.906742Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2A. Dedicated DX ..."
+      "note": "Phase 2A. Dedica ..."
     },
     {
       "at": "2026-12-12T09:32:57.059982Z",
       "by": "factory",
       "event": "state:new->triaged",
-      "note": "fixer=lead: dedicated  ..."
+      "note": "fixer=lead: dedi ..."
     },
     {
       "at": "2026-12-12T09:32:57.388155Z",
@@ -93,13 +93,13 @@
       "at": "2026-12-12T09:46:47.266876Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-202 ..."
+      "note": "acceptance run R ..."
     },
     {
       "at": "2026-12-12T09:46:47.275915Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-a clean check ..."
+      "note": "verifier-a clean ..."
     }
   ],
   "id": "CASE-0005",

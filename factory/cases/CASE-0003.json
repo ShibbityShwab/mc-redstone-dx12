@@ -100,43 +100,43 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Instrumentation is dep ..."
+      "note": "Instrumentation  ..."
     },
     {
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-refer ..."
+      "note": "2026-12-12 cross ..."
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branc ..."
+      "note": "dispatched fixer ..."
     },
     {
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42 ..."
+      "note": "2026-12-12 19:41 ..."
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer ..."
+      "note": "Second capture,  ..."
     },
     {
       "at": "2026-12-12T15:20:28.380278Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-202 ..."
+      "note": "acceptance run R ..."
     },
     {
       "at": "2026-12-12T15:20:28.387000Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-f clean check ..."
+      "note": "verifier-f clean ..."
     }
   ],
   "id": "CASE-0003",

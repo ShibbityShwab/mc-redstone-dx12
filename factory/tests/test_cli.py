@@ -134,7 +134,11 @@ class FactoryCliTest(unittest.TestCase):
         # The kill-scope contract reads real markers, so the fixture carries them.
         write(self.repo / "scripts" / "factory-client.ps1",
               "# fixture: Test-OwnedRow Stop-Process -Id FACTORY-CLIENT: "
-              "factory refuses to kill an unowned -ProcessSnapshot\n")
+              "factory refuses to kill an unowned -ProcessSnapshot "
+              "# offline lane DX12_OFFLINE FactoryBench --accessToken\n")
+        write(self.repo / "scripts" / "offline-template.ps1",
+              "# fixture CommandLineToArgvW offline-launch/1 --accessToken "
+              "FactoryBench --gameDir\n")
         for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):
             write(self.repo / name, "# fixture PidScoped factory-client.ps1\n")
         # Hermetic install root: the static factory-instance check must not read the host.
@@ -185,7 +189,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 9)
+        self.assertEqual(len(data["checks"]), 10)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -363,6 +367,19 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(mod.client_watch_verdict(dict(good, deviceLost=True))[0], "fail")
         self.assertEqual(mod.client_watch_verdict(dict(good, clientSeen=False))[0], "warn")
         self.assertEqual(mod.client_watch_verdict(None)[0], "warn")
+
+    def test_offline_launch_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.offline_launch"]["status"], "pass")
+
+        write(self.repo / "scripts" / "offline-template.ps1", "# empty\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.offline_launch"]
+        self.assertEqual(bad[0]["status"], "fail")
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

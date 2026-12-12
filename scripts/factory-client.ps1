@@ -413,11 +413,56 @@ if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
 $env:DX12_INSTANCE = $instName
 
 $startedAt = (Get-Date).ToUniversalTime().ToString('o')
-$launcherProcess = Start-Process -FilePath $prismExe -ArgumentList '--launch', $instName -PassThru
-$launcherPid = [int]$launcherProcess.Id
-$launcherExe = $prismExe
-$launcherHash = Get-CommandHash ($prismExe + ' --launch ' + $instName)
-$launcherCreation = Get-RowCreation (Get-ClientRows | Where-Object { [int]$_.ProcessId -eq $launcherPid } | Select-Object -First 1)
+if ($env:DX12_OFFLINE -eq '1') {
+    # Offline lane: replay a captured launch template with dummy credentials.
+    # Singleplayer needs no session; this bypasses Prism/account validation entirely.
+    $templatePath = if ($env:DX12_OFFLINE_TEMPLATE) { $env:DX12_OFFLINE_TEMPLATE }
+        else { Join-Path $repo 'factory\offline-launch.json' }
+    if (-not (Test-Path -LiteralPath $templatePath)) {
+        Write-ClientResult ([ordered]@{
+            ok = $false; refused = $true
+            reason = ("offline lane template missing: {0}; launch a Prism client once and run factory/cli.py client template" -f $templatePath)
+        })
+        exit 2
+    }
+    try { $tpl = Get-Content -Raw -LiteralPath $templatePath | ConvertFrom-Json }
+    catch {
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = "offline template invalid: $($_.Exception.Message)" })
+        exit 2
+    }
+    $javaExe = [string]$tpl.javaExe
+    $workDir = [string]$tpl.workingDir
+    $argList = @($tpl.args | ForEach-Object { [string]$_ })
+    if (-not $javaExe -or -not $workDir -or $argList.Count -eq 0) {
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline template is incomplete (javaExe/workingDir/args)' })
+        exit 2
+    }
+    $credentialKeys = @('--accessToken', '--uuid', '--username', '--userType', '--xuid', '--clientId', '--authSession')
+    for ($i = 0; $i -lt $argList.Count - 1; $i++) {
+        if ($credentialKeys -contains $argList[$i]) {
+            $argList[$i + 1] = switch ($argList[$i]) {
+                '--username' { 'FactoryBench' }
+                '--uuid' { '00000000-0000-0000-0000-000000000000' }
+                '--userType' { 'legacy' }
+                default { '0' }
+            }
+        }
+    }
+    $quoted = @($argList | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        })
+    $launcherProcess = Start-Process -FilePath $javaExe -ArgumentList ($quoted -join ' ') -WorkingDirectory $workDir -PassThru
+    $launcherPid = [int]$launcherProcess.Id
+    $launcherExe = $javaExe
+    $launcherHash = Get-CommandHash ($javaExe + ' ' + ($argList -join ' '))
+    $launcherCreation = Get-RowCreation (Get-ClientRows | Where-Object { [int]$_.ProcessId -eq $launcherPid } | Select-Object -First 1)
+} else {
+    $launcherProcess = Start-Process -FilePath $prismExe -ArgumentList '--launch', $instName -PassThru
+    $launcherPid = [int]$launcherProcess.Id
+    $launcherExe = $prismExe
+    $launcherHash = Get-CommandHash ($prismExe + ' --launch ' + $instName)
+    $launcherCreation = Get-RowCreation (Get-ClientRows | Where-Object { [int]$_.ProcessId -eq $launcherPid } | Select-Object -First 1)
+}
 
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
 $gamePid = 0

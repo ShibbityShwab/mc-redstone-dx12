@@ -1715,11 +1715,40 @@ def stop_client_watch(repo: Path, ctx: dict) -> dict:
             "status": status, "detail": detail, "data": data}
 
 
+def check_offline_launch(repo: Path) -> dict:
+    """Static contract for the factory-owned offline launch lane."""
+    check_id = "static.offline_launch"
+    errors, rows = [], []
+    client = repo / "scripts" / "factory-client.ps1"
+    template = repo / "scripts" / "offline-template.ps1"
+    requirements = {
+        "factory-client": (client, ["DX12_OFFLINE", "offline lane", "FactoryBench",
+                                    "--accessToken"]),
+        "offline-template": (template, ["CommandLineToArgvW", "offline-launch/1",
+                                        "--accessToken", "FactoryBench", "--gameDir"]),
+    }
+    for name, (path, markers) in requirements.items():
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for marker in markers:
+            found = marker in text
+            rows.append({"file": rel(repo, path), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, path)}: missing offline marker {marker!r}")
+    return {"id": check_id, "name": "factory-owned offline launch lane is wired",
+            "status": "fail" if errors else "pass",
+            "detail": ("offline lane: sanitized javaw template + dummy credentials; no account changes"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
-               check_sensors, check_gfx_scenes):
+               check_sensors, check_gfx_scenes, check_offline_launch):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -1887,7 +1916,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.factory_instance", check_factory_instance),
                         ("static.client_kill_scope", check_client_kill_scope),
                         ("static.sensors", check_sensors),
-                        ("static.gfx_scenes", check_gfx_scenes)):
+                        ("static.gfx_scenes", check_gfx_scenes),
+                        ("static.offline_launch", check_offline_launch)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
@@ -2965,6 +2995,46 @@ def cmd_client_launch(args) -> int:
     return EXIT_OK if res["exitCode"] == 0 else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
 
 
+def cmd_client_template(args) -> int:
+    """Capture a sanitized offline-launch template from the running factory client.
+
+    Replays the Prism-generated javaw command with dummy credentials later, so
+    client runs need no Microsoft sign-in and never touch the user's account.
+    """
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to template non-factory instance {instance!r}; the factory lane only targets {factory!r}")
+    script = repo / "scripts" / "offline-template.ps1"
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, script)}")
+    out = Path(args.out) if args.out else (repo / "factory" / "offline-launch.json")
+    if not out.is_absolute():
+        out = repo / out
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-InstanceId", instance, "-RepoRoot", str(repo), "-OutFile", str(out)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
+                              timeout=90, errors="replace")
+    except subprocess.TimeoutExpired:
+        raise FactoryError(EXIT_PARTIAL, "offline template capture timed out")
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    ok = proc.returncode == 0 and any(line.startswith("TEMPLATE-OK") for line in lines)
+    detail = next((line for line in lines if line.startswith(("TEMPLATE-OK", "TEMPLATE-ERROR"))),
+                  (proc.stderr or "").strip()[:300] or f"exit {proc.returncode}")
+    data = {
+        "ok": ok, "exitCode": proc.returncode, "instance": instance,
+        "templatePath": rel(repo, out) if out.exists() else str(out),
+        "detail": detail,
+        "summary": (f"offline launch template captured ({detail.split(' args=')[-1]})"
+                    if ok else f"offline template capture failed: {detail}"),
+    }
+    emit(args, data)
+    return EXIT_OK if ok else EXIT_FAIL
+
+
 def cmd_client_stop(args) -> int:
     repo = repo_from_args(args)
     factory = factory_instance(repo)
@@ -3484,6 +3554,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-unleased", action="store_true",
                    help="diagnostic only: bypass the client lease requirement")
     p.set_defaults(func=cmd_client_launch)
+    p = clsub.add_parser("template", parents=[common],
+                         help="capture a sanitized offline-launch template from the running factory client")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--out", default="", help="template path (default factory/offline-launch.json)")
+    p.set_defaults(func=cmd_client_template)
     p = clsub.add_parser("stop", parents=[common], help="stop only PIDs recorded by the factory client state")
     p.add_argument("--instance", default="", help="must be the policy factory instance")
     p.add_argument("--state", default="")

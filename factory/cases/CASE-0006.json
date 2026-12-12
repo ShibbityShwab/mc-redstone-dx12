@@ -72,31 +72,31 @@
       "at": "2026-12-12T09:38:15.944817Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2B. Offscreen dx ..."
+      "note": "Phase 2B. Offscr ..."
     },
     {
       "at": "2026-12-12T09:48:15.126826Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triaged for  ..."
+      "note": "dispatch: triage ..."
     },
     {
       "at": "2026-12-12T09:48:15.135139Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branc ..."
+      "note": "dispatched fixer ..."
     },
     {
       "at": "2026-12-12T10:11:54.935034Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-202 ..."
+      "note": "acceptance run R ..."
     },
     {
       "at": "2026-12-12T10:11:54.941910Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b clean check ..."
+      "note": "verifier-b clean ..."
     }
   ],
   "id": "CASE-0006",
