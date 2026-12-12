@@ -1448,6 +1448,10 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                 {"kind": "py", "id": "unit.controller_selftest", "fn": check_controller_selftest},
             ])
             steps.extend(static_steps())
+        if tier == "shader":
+            # The shader tier carries the same static contracts as the other
+            # tiers so a sensor case can be accepted from its own report.
+            steps.extend(static_steps())
         if tier == "shader" or include_gpu:
             run_root = runs_dir(repo)
             fsr_dir = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "dx12mod"
