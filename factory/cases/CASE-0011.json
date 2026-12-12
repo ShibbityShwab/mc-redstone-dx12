@@ -1,0 +1,59 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.gfx_scenes",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "unit.controller_selftest",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.context_budget",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T14:23:27.970085Z",
+  "evidence": [],
+  "fingerprint": "gfx:scene-isolation:1",
+  "history": [
+    {
+      "at": "2026-12-12T14:23:27.970085Z",
+      "by": "factory",
+      "event": "created",
+      "note": "The first gfx scenes built their platform at the committed core-matrix pose (20,68,-382), silently changing the baseline world and making the next core gate fail masks (-10..-16%) and same-session determinism (18%). Fix: relocated scenes to a forceloaded stage at (2000.5,100,2000.5), restored changed region files from the original FrozenAB2 (backed up), and added a static.gfx_scenes rule rejecting any scene pose within 256 horizontal blocks of a pose in bench/scenarios/*.json. Acceptance: unit-tier report with static.gfx_scenes, unit.controller_selftest, static.context_budget pass from a clean candidate checkout."
+    },
+    {
+      "at": "2026-12-12T14:23:30.895247Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "dispatch: triaged for a fixer"
+    },
+    {
+      "at": "2026-12-12T14:23:30.901644Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0011-isolate-the-gfx-scene-stage-from-benchma tier=unit"
+    }
+  ],
+  "id": "CASE-0011",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "bench/scenes/",
+    "factory/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "working",
+  "title": "Isolate the gfx scene stage from benchmark baselines (256-block rule)",
+  "updatedAt": "2026-12-12T14:23:30.901644Z"
+}
