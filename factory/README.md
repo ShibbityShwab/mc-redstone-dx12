@@ -76,7 +76,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, context budget | no |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, context budget | no |
 | `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
@@ -176,6 +176,7 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `../scripts/client-watch.ps1` — client watchdog for smoke/gfx/core/integration: screenshots, frame/log stall, hung window, DEVICE LOST, working set; `guard.client_watch` fails a run that froze/device-lost/ran away.
 - **Offline lane:** `client template` captures a sanitized javaw template once (ignored); `DX12_OFFLINE=1` replays it with dummy credentials through `CreateProcess` with a restricted handle list (no sign-in, no account/token changes). Direct launch returns in <1 s and a full smoke run passes (normal Prism lane 52 s, offline lane ~97 s with one gate retry); template stays machine-local.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
+- ../docs/SPECS.md, ../docs/specs/sources.json, ../docs/specs/anchors.json, ../scripts/specs.py — pinned spec/reference layer (static.spec_pins).
 - **Benchmark world:** client tiers run `guard.world_install` first: a hash-verified template (fixed seed 20261213, fresh factory terrain) beside the Prism instance is copied over the factory save every run (manifest `bench/worlds/FrozenAB2.manifest.json` committed; world files not). A run cannot mutate the baseline world; the user save is untouched. Baseline is the per-row median of 3 core matrices (`docs/BENCHMARK-WORLD-2026-12-13.md`).
 - `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.
 - `../docs/BENCHMARKING-2026-12-12.md` — no official Minecraft Java benchmark; the `gfx` eval spec.

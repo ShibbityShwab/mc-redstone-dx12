@@ -24,16 +24,6 @@
   "createdAt": "2026-12-12T14:08:38.613803Z",
   "evidence": [
     {
-      "artifact": "gfx-suite-summary-cf820245c694.json",
-      "kind": "json",
-      "runId": "RUN-20261212-211214-77ddce"
-    },
-    {
-      "artifact": "gfx-suite-contact-98c6d523ba77.png",
-      "kind": "pix",
-      "runId": "RUN-20261212-211214-77ddce"
-    },
-    {
       "artifact": "verifier-gfx-report-65f57a15c3fe.json",
       "kind": "json",
       "runId": "RUN-20261212-211214-77ddce"

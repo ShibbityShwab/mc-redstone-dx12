@@ -1857,12 +1857,130 @@ def check_world_template(repo: Path) -> dict:
             "data": {"rows": rows, "errors": errors}}
 
 
+def check_spec_pins(repo: Path) -> dict:
+    """The spec registry must agree with the repo pins and stay internally valid.
+
+    This is the deterministic guard against agents citing a deprecated spec: if
+    java-mod/gradle.properties moves and docs/specs/sources.json is not re-pinned,
+    the unit tier goes red instead of the repo quietly documenting the wrong
+    Minecraft/Fabric/Java version.
+    """
+    check_id = "static.spec_pins"
+    errors, warns, rows = [], [], []
+    files = {
+        "sources": repo / "docs" / "specs" / "sources.json",
+        "anchors": repo / "docs" / "specs" / "anchors.json",
+        "guide": repo / "docs" / "SPECS.md",
+        "tool": repo / "scripts" / "specs.py",
+    }
+    for name, path in files.items():
+        exists = path.exists()
+        rows.append({"file": rel(repo, path), "exists": exists})
+        if not exists:
+            errors.append(f"missing {rel(repo, path)}")
+    required_sources = ["d3d12-spec", "learn-directx", "jls25", "jvms25", "jni25",
+                        "fabric-docs", "fabric-meta", "minecraft-26-4-version"]
+    required_oracles = ["windows-sdk-d3d12-headers", "jdk-javap", "loom-remapped-client-jar"]
+    sources = {}
+    if files["sources"].exists():
+        try:
+            sources = read_json(files["sources"], {})
+        except Exception as exc:
+            errors.append(f"{rel(repo, files['sources'])}: {exc}")
+    ids: set[str] = set()
+    if sources:
+        if sources.get("schema") != "mc-redstone-dx12/specs/1":
+            errors.append(f"unexpected sources schema {sources.get('schema')!r}")
+        entries = sources.get("sources") or []
+        ids = {str(row.get("id")) for row in entries if isinstance(row, dict)}
+        missing = [sid for sid in required_sources if sid not in ids]
+        if missing:
+            errors.append("missing source ids: " + ", ".join(missing))
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("id", "title", "authority", "useFor"):
+                if not entry.get(key):
+                    errors.append(f"source {entry.get('id')}: missing {key!r}")
+        oracle_ids = {str(row.get("id")) for row in sources.get("oracles") or []}
+        missing_oracles = [oid for oid in required_oracles if oid not in oracle_ids]
+        if missing_oracles:
+            errors.append("missing oracle ids: " + ", ".join(missing_oracles))
+        pins = sources.get("repoPins") or {}
+        gradle = _gradle_pins(repo)
+        pin_rows = []
+        for key in ("minecraft", "fabricLoader", "fabricApi"):
+            match = str(pins.get(key)) == str(gradle.get(key))
+            pin_rows.append({"pin": key, "registry": pins.get(key),
+                             "gradle": gradle.get(key), "match": match})
+            if not match:
+                errors.append(f"registry {key}={pins.get(key)!r} != gradle.properties "
+                              f"{key}={gradle.get(key)!r}; run `python scripts/specs.py index`")
+        try:
+            java_major = int(pins.get("javaMajor") or 0)
+        except (TypeError, ValueError):
+            java_major = 0
+        if java_major != 25:
+            errors.append(f"registry javaMajor={pins.get('javaMajor')!r} != 25")
+        rows.append({"pins": pin_rows, "javaMajor": java_major})
+        if sources.get("indexErrors"):
+            warns.append(f"last specs index had {len(sources['indexErrors'])} source error(s)")
+    if files["anchors"].exists():
+        try:
+            anchors = read_json(files["anchors"], {})
+        except Exception as exc:
+            anchors = {}
+            errors.append(f"{rel(repo, files['anchors'])}: {exc}")
+        if anchors:
+            if anchors.get("schema") != "mc-redstone-dx12/specs-anchors/1":
+                errors.append(f"unexpected anchors schema {anchors.get('schema')!r}")
+            anchor_ids = set((anchors.get("sources") or {}).keys())
+            unknown = sorted(anchor_ids - ids) if ids else []
+            if unknown:
+                errors.append("anchors index unknown source ids: " + ", ".join(unknown))
+            docs = sum((row.get("documentCount") or 0)
+                       for row in (anchors.get("sources") or {}).values())
+            anchor_count = sum((row.get("anchorCount") or 0)
+                               for row in (anchors.get("sources") or {}).values())
+            if docs <= 0:
+                errors.append("anchors index has no documents")
+            rows.append({"indexedSources": len(anchor_ids), "documents": docs,
+                         "anchors": anchor_count})
+    status = "fail" if errors else ("warn" if warns else "pass")
+    detail = ("; ".join(errors[:5]) if errors else
+              ("; ".join(warns[:3]) if warns else
+               "spec registry in sync with gradle pins; local oracles referenced"))
+    return {"id": check_id, "name": "spec registry is pinned in sync with the repo",
+            "status": status, "detail": detail,
+            "data": {"rows": rows, "errors": errors, "warnings": warns}}
+
+
+def _gradle_pins(repo: Path) -> dict:
+    path = repo / "java-mod" / "gradle.properties"
+    values = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"minecraft": "", "fabricLoader": "", "fabricApi": ""}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return {
+        "minecraft": values.get("minecraft_version", ""),
+        "fabricLoader": values.get("loader_version", ""),
+        "fabricApi": values.get("fabric_api_version", ""),
+    }
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
                check_sensors, check_gfx_scenes, check_offline_launch,
-               check_world_template):
+               check_world_template, check_spec_pins):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -2032,7 +2150,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.sensors", check_sensors),
                         ("static.gfx_scenes", check_gfx_scenes),
                         ("static.offline_launch", check_offline_launch),
-                        ("static.world_template", check_world_template)):
+                        ("static.world_template", check_world_template),
+                        ("static.spec_pins", check_spec_pins)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 

@@ -51,30 +51,6 @@
   "fingerprint": "offline:restricted-handles:1",
   "history": [
     {
-      "at": "2026-12-12T18:00:25.293963Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Factory-owne ..."
-    },
-    {
-      "at": "2026-12-12T18:00:25.594940Z",
-      "by": "lead",
-      "event": "state:new->triaged",
-      "note": "dispatch: tr ..."
-    },
-    {
-      "at": "2026-12-12T18:00:25.601646Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": "dispatched f ..."
-    },
-    {
-      "at": "2026-12-12T18:06:34.369017Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance r ..."
-    },
-    {
       "at": "2026-12-12T18:06:34.373768Z",
       "by": "factory",
       "event": "state:review->done",

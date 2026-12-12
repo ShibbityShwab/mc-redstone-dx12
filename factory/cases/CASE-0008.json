@@ -14,46 +14,6 @@
   "createdAt": "2026-12-12T09:46:57.483139Z",
   "evidence": [
     {
-      "artifact": "devichung-run3-excerpt-49727292363f.txt",
-      "kind": "log",
-      "runId": "RUN-20261212-164428-f3e0d2"
-    },
-    {
-      "artifact": "latest-run3-b49bb210eb25.log",
-      "kind": "log",
-      "runId": "RUN-20261212-164428-f3e0d2"
-    },
-    {
-      "artifact": "probe-summary-6499bb386bf4.json",
-      "kind": "json",
-      "runId": null
-    },
-    {
-      "artifact": "probeA-6rows-profile-empty-0960e1747d31.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
-      "artifact": "probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
-      "artifact": "probeB3-restore-active-normal-stop-965590336736.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
-      "artifact": "cycle1-6ef7f0a54c9d.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
-      "artifact": "cycle2-15bb4adf38db.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
       "artifact": "cycle3-c3c2ded1a117.jsonl",
       "kind": "json",
       "runId": null
