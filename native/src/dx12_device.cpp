@@ -1219,8 +1219,11 @@ bool ensureDevice(std::string& errorOut) {
     }
     gCtx.device = device;
     gCtx.adapterName = queryAdapterName(device.Get());
-    // 538 归因：只有调试层真正启用时才给对象命名（无层时没人读名字）。
-    gDebugObjectNames = debugEnabled;
+    // 538 归因 / CASE-0003: names are read by the debug layer AND by DRED page-fault
+    // allocation nodes, so enable them for DRED sessions as well (debug layer off).
+    // The name string formatting cost is acceptable on the diagnostic/factory lane.
+    const char* dredEnv = std::getenv("DX12_DRED");
+    gDebugObjectNames = debugEnabled || (dredEnv && dredEnv[0] == '1');
     // 验证会话从设备创建成功开始：独立文件 + 去重计数（见文件头的设计说明）。
     if (debugEnabled) {
         if (!validationBeginSession(gpuValidationEnabled)) {
