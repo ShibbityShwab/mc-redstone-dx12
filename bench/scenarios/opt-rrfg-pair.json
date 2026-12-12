@@ -1,4 +1,11 @@
 {
+  "_comment": "Opt-lane RR/FG paired rows at the committed core pose, Native AA, NRC off. amd_fg is startup-latched: run once with -Overrides amd_fg=0 and once with amd_fg=1 (default maxFps override needed to stay below the cap). Rows only toggle rt_denoise in-session.",
+  "pose": [
+    20.17,
+    68.62,
+    -381.82,
+    45.0
+  ],
   "profile": {
     "render_scale": 100,
     "hud_native": 1,
@@ -7,14 +14,55 @@
     "rt_sun_angle": 0.267,
     "rt_denoise": 1,
     "rt_hand_denoise": 1,
-    "amd_fg": 1,
     "rt_nrc": 0,
     "rt_shadow_strength": 55
   },
   "scenarios": [
-    {"id": "rr-on-a", "worldTime": 6000, "warmup": 200, "samples": 5, "capture": true},
-    {"id": "rr-off-a", "profile": {"rt_denoise": 0}, "worldTime": 6000, "warmup": 160, "samples": 5, "capture": true},
-    {"id": "rr-on-b", "worldTime": 6000, "warmup": 200, "samples": 5, "capture": true},
-    {"id": "rr-off-b", "profile": {"rt_denoise": 0}, "worldTime": 6000, "warmup": 160, "samples": 5, "capture": true}
+    {
+      "id": "rr-on-a",
+      "time": 6000,
+      "samples": 5,
+      "warmup": 200,
+      "capture": true,
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule fallDamage false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "difficulty peaceful",
+        "weather clear",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382"
+      ]
+    },
+    {
+      "id": "rr-off-a",
+      "profile": {
+        "rt_denoise": 0
+      },
+      "time": 6000,
+      "samples": 5,
+      "warmup": 160,
+      "capture": true
+    },
+    {
+      "id": "rr-on-b",
+      "time": 6000,
+      "samples": 5,
+      "warmup": 200,
+      "capture": true
+    },
+    {
+      "id": "rr-off-b",
+      "profile": {
+        "rt_denoise": 0
+      },
+      "time": 6000,
+      "samples": 5,
+      "warmup": 160,
+      "capture": true
+    }
   ]
 }

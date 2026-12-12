@@ -7,7 +7,18 @@
     }
   ],
   "createdAt": "2026-12-12T08:25:00Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0004/opt-rrfg-pair-b-d84a0fb13fcb.json",
+      "attachedAt": "2026-12-12T18:53:22.657858Z",
+      "bytes": 552,
+      "kind": "json",
+      "note": "Paired factory-world campaign, Native AA, NRC off, maxFps requested 0: all four cells ~118.5-119.7 fps (cap-bound), interaction -0.6% (within noise). The old 31% RR+FG pair cost is NOT visible at 1280x720 Native AA; a valid measurement needs a heavier operating point (2560x1440) or frame-time instrumentation.",
+      "runId": null,
+      "sha256": "d84a0fb13fcb58aa0eb19a919b2ca7c22bb28dd6d51680a9a1d694f915aeec48",
+      "source": "factory/evidence/opt-rrfg-pair-b-report.json"
+    }
+  ],
   "fingerprint": "opt:rr-fg-cost",
   "history": [
     {
@@ -35,5 +46,5 @@
   },
   "status": "new",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-12T08:25:00Z"
+  "updatedAt": "2026-12-12T18:53:22.658897Z"
 }
