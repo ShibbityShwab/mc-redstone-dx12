@@ -454,22 +454,44 @@ $statePayload = [ordered]@{
 Save-State ([pscustomobject]$statePayload)
 
 # Wait for the mod to reach the world. Prism rotates latest.log at every launch,
-# so a byte offset into the previous file is unreliable: accept markers only from
-# a latest.log whose mtime is newer than the launch, and parse the whole (small)
-# log rather than a tail window that could miss the early configureSurface line.
+# so a byte offset into the previous file is unreliable. Readiness accepts any
+# DX12 backend/pipeline marker from a latest.log that changed since the launch,
+# and records a short poll diagnostic in the result so a false timeout is
+# explainable instead of silent (a healthy client can render for minutes while
+# this detector says "unknown" if its marker set is too narrow).
 $waitState = 'unknown'
 $launchUtc = [datetime]::UtcNow
-while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 3
-    if (-not (Test-Path -LiteralPath $logPath)) { continue }
+$waitDeadline = (Get-Date).AddSeconds(120)
+$readyPattern = 'configureSurface|COMPILE OK|\[dx12-java\]|\[dx12-fsr\]|\[rt-shadow\] ok'
+$errorPattern = 'InvalidInjectionException|BackendCreationException|MalformedJson|Could not execute entrypoint|NoSuchMethod|NoSuchField|MixinApplyError'
+$waitDiag = @()
+$poll = 0
+while ((Get-Date) -lt $waitDeadline) {
+    Start-Sleep -Seconds 2
+    $poll++
+    if (-not (Test-Path -LiteralPath $logPath)) {
+        if ($poll % 10 -eq 0) { $waitDiag += ("t={0}s latest.log missing" -f ($poll * 2)) }
+        continue
+    }
     $fi = Get-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
-    if (-not $fi -or $fi.LastWriteTimeUtc -le $launchUtc) { continue }
+    if (-not $fi) { continue }
+    $changed = ($fi.Length -ne $logOffset) -or ($fi.LastWriteTimeUtc -gt $launchUtc)
+    if (-not $changed) {
+        if ($poll % 10 -eq 0) {
+            $waitDiag += ("t={0}s size={1} mtime={2} (unchanged since launch)" -f `
+                ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'))
+        }
+        continue
+    }
     try { $text = [IO.File]::ReadAllText($logPath) } catch { $text = '' }
-    if ($text -match 'COMPILE OK|configureSurface') { $waitState = 'DX12 RUNNING'; break }
-    if ($text -match 'InvalidInjectionException|BackendCreationException|MalformedJson|Could not execute entrypoint|NoSuchMethod|NoSuchField|MixinApplyError') {
-        $waitState = 'ERROR'; break
+    if ($text -match $readyPattern) { $waitState = 'DX12 RUNNING'; break }
+    if ($text -match $errorPattern) { $waitState = 'ERROR'; break }
+    if ($poll % 10 -eq 0) {
+        $waitDiag += ("t={0}s size={1} mtime={2} read={3} no-marker-yet" -f `
+            ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'), $text.Length)
     }
 }
+$waitDiag = @($waitDiag | Select-Object -Last 12)
 $statePayload.waitLog = $waitState
 Save-State ([pscustomobject]$statePayload)
 if ($waitState -ne 'DX12 RUNNING') {
@@ -480,6 +502,9 @@ if ($waitState -ne 'DX12 RUNNING') {
         launcherPid = $launcherPid
         gamePid = $gamePid
         stopped = $result.stopped
+        waitDiag = $waitDiag
+        logPath = $logPath
+        logSize = $(if (Test-Path -LiteralPath $logPath) { (Get-Item -LiteralPath $logPath).Length } else { 0 })
     })
     exit 1
 }
@@ -490,6 +515,7 @@ Write-ClientResult ([ordered]@{
     gamePid = $gamePid
     logPath = $logPath
     waitLog = $waitState
+    waitDiag = $waitDiag
     stateFile = $StateFile
 })
 exit 0
