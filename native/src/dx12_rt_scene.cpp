@@ -169,7 +169,7 @@ struct PendingFree {
     ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12Resource> instance;   // 实例缓冲扩容时替换下来的旧缓冲
     int framesLeft = 0;
-    UINT64 fenceTarget = 0;            // GPU must reach this fence before release
+    UINT64 tlasSerial = 0;             // TLAS generation at queue time
 };
 
 std::mutex gSceneMutex;
@@ -186,17 +186,24 @@ std::atomic<size_t> gGlassTriangleTotal{ 0 };
 std::atomic<int> gGlassSections{ 0 };
 std::vector<PendingFree> gPendingFree;
 bool gTlasDirty = true;
+// Incremented every time a new TLAS generation becomes active (or no TLAS is
+// active). A BLAS/scratch buffer queued for free at serial S may only be released
+// after the active TLAS no longer references it, i.e. after a newer generation
+// was built. The 2026-12-12 CASE-0003 capture showed a DISPATCH traversing a TLAS
+// whose BLAS had been freed, so a gate on a stale queue fence alone is not enough.
+std::atomic<UINT64> gTlasBuildSerial{ 0 };
 
-// CASE-0003: queue a free that may only run after the GPU reaches the fence of
-// the next submit. The commands that can still reference the resource are either
-// already submitted (current queueFenceValue) or are being recorded into this
-// frame's command list (next submit => queueFenceValue+1); requiring the next
-// value covers both. Devices without a fence fall back to the frame count only.
+// CASE-0003: queue a free that may only run after the GPU has completed every
+// submit that can still reference it. The old code captured queueFenceValue+1 at
+// enqueue time, but under a GPU backlog the resource is referenced by dispatches
+// submitted in the following frames too; 8 frames later that stale target was
+// already complete. Release therefore checks the CURRENT submitted value, and
+// additionally waits for a newer TLAS generation that cannot reference the
+// resource (which also covers a failed TLAS rebuild keeping the old TLAS active).
 static void queuePendingFree(PendingFree pending)
 {
-    DeviceContext& dev = deviceContextForJni();
     pending.framesLeft = kGeomFreeDelayFrames;
-    pending.fenceTarget = dev.queueFence ? (dev.queueFenceValue + 1) : 0;
+    pending.tlasSerial = gTlasBuildSerial.load();
     gPendingFree.push_back(std::move(pending));
 }
 
@@ -1319,6 +1326,7 @@ void rtResetScene()
     gSections.clear();
     gTlasDirty = true;
     gTlasActive = -1;
+    gTlasBuildSerial.fetch_add(1);
 }
 
 // ---- NRC GI 集成用的只读访问器 --------------------------------------------
@@ -1636,6 +1644,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     if (entries.empty()) {
         gTlasActive = -1;
         gTlasDirty = false;
+        gTlasBuildSerial.fetch_add(1);
         std::string waterErr;
         if (!buildWaterTlas(list4, waterErr)) {
             ++gWaterTlasFailures;
@@ -1753,6 +1762,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     gTlasIndex = slot;
     gTlasActive = slot;
     gTlasDirty = false;
+    gTlasBuildSerial.fetch_add(1);
     std::string waterErr;
     if (!buildWaterTlas(list4, waterErr)) {
         ++gWaterTlasFailures;
@@ -1802,34 +1812,50 @@ bool rtBuildAccelerationStructures(CommandContext* ctx, std::string& err)
         // 单个 section 失败不致命（可能是退化三角形），继续下一个。
     }
 
-    // 2) 延迟释放 BLAS 已消费的几何缓冲。frame count is only a lower bound:
-    // also require the GPU to have completed the fence that covers the last
-    // submit which can reference them (CASE-0003 use-after-free capture).
+    // 2) 延迟释放 BLAS 已消费的几何缓冲。frame count is only a lower bound.
+    // The 2026-12-12 capture faulted a DISPATCH traversing a TLAS whose BLAS had
+    // been freed, because the old gate compared against a fence value captured 8
+    // frames earlier. Now require BOTH: (a) the GPU has completed every submit
+    // issued so far, and (b) a newer TLAS generation is active (so the active
+    // TLAS cannot reference the queued BLAS; a failed rebuild keeps the old TLAS
+    // active and therefore keeps the release blocked).
     DeviceContext& pfDev = deviceContextForJni();
     const UINT64 pfGpuDone = pfDev.queueFence
         ? pfDev.queueFence->GetCompletedValue() : UINT64_MAX;
+    const UINT64 pfSubmitFence = pfDev.queueFence ? pfDev.queueFenceValue : 0;
+    const UINT64 pfTlasSerial = gTlasBuildSerial.load();
     size_t heldByFence = 0;
+    size_t heldByTlas = 0;
     for (size_t i = 0; i < gPendingFree.size();) {
         PendingFree& p = gPendingFree[i];
         if (--p.framesLeft > 0) {
             ++i;
             continue;
         }
-        if (p.fenceTarget != 0 && pfGpuDone < p.fenceTarget) {
+        if (pfSubmitFence != 0 && pfGpuDone < pfSubmitFence) {
             ++heldByFence;
+            ++i;
+            continue;
+        }
+        if (pfTlasSerial <= p.tlasSerial) {
+            ++heldByTlas;
             ++i;
             continue;
         }
         gPendingFree.erase(gPendingFree.begin() + (long long)i);
     }
-    if (heldByFence > 0) {
-        static long long sHeldByFenceTotal = 0;
+    if (heldByFence > 0 || heldByTlas > 0) {
+        static long long sHeldFenceTotal = 0;
+        static long long sHeldTlasTotal = 0;
         static long long sHeldLogs = 0;
-        sHeldByFenceTotal += (long long)heldByFence;
+        sHeldFenceTotal += (long long)heldByFence;
+        sHeldTlasTotal += (long long)heldByTlas;
         if (sHeldLogs++ % 600 == 0) {
-            diagLogLine("rt-shadow pending-free held by GPU fence: held=%zu totalHeld=%lld "
-                "gpuDone=%llu pending=%zu", heldByFence, sHeldByFenceTotal,
-                (unsigned long long)pfGpuDone, gPendingFree.size());
+            diagLogLine("rt-shadow pending-free held: fence=%zu tlas=%zu totalFence=%lld "
+                "totalTlas=%lld gpuDone=%llu submit=%llu tlasSerial=%llu pending=%zu",
+                heldByFence, heldByTlas, sHeldFenceTotal, sHeldTlasTotal,
+                (unsigned long long)pfGpuDone, (unsigned long long)pfSubmitFence,
+                (unsigned long long)pfTlasSerial, gPendingFree.size());
         }
     }
 

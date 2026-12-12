@@ -175,7 +175,7 @@ while ($true) {
 
     $sample = [ordered]@{
         ts = (Get-Date).ToUniversalTime().ToString('o')
-        elapsedSec = [Math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
+        elapsedSec = [Math]::Round((((Get-Date).ToUniversalTime()) - $startedAt).TotalSeconds, 1)
         clientAlive = $alive
         clientPid = $pidSeen
         hung = $hung
