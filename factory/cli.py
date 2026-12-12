@@ -2043,12 +2043,15 @@ def classify_suncone(res: dict) -> tuple[str, str]:
     if res.get("timedOut"):
         return "error", "timeout"
     out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
-    if re.search(r"\bFAIL\b", out):
-        fails = [line.strip() for line in out.splitlines() if re.search(r"\bFAIL\b", line)][:4]
-        return "fail", "; ".join(fails)
-    if res.get("exitCode") != 0:
-        return "fail", f"exit {res.get('exitCode')}"
-    return "pass", "no FAIL lines"
+    new = re.search(r"new authored cone shader\s*:\s*([0-9.]+)x\s*\((PASS|FAIL)\)", out)
+    old = re.search(r"old embedded 1-ray shader\s*:\s*([0-9.]+)x\s*\((.*?)\)", out)
+    if new and new.group(2) == "PASS" and res.get("exitCode") == 0:
+        if old and "FAIL: distance independent" not in old.group(2):
+            return "fail", "old 1-ray control unexpectedly passed (test invalid)"
+        return "pass", f"authored cone ratio {new.group(1)}x (old control {old.group(1) if old else '?'}x as expected)"
+    fails = [line.strip() for line in out.splitlines()
+             if re.search(r"\bFAIL\b", line) and "old embedded 1-ray shader" not in line][:4]
+    return "fail", "; ".join(fails) or f"authored cone ratio missing/failed (exit {res.get('exitCode')})"
 
 
 def classify_check(res: dict) -> tuple[str, str]:
@@ -2225,7 +2228,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                                   "-WorkDir", str(run_root / "{RUN}" / "pix")], 240,
                                  classify_pixcapture, report_only=True))
             steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
-                                 ["4", "0.267"], 300, classify_suncone, report_only=True))
+                                 ["4", "1.5"], 300, classify_suncone, report_only=True))
         return steps
     if tier == "integration":
         # Deterministic proof bundle for the integration lane itself: static

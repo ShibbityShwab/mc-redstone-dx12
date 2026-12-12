@@ -122,13 +122,15 @@ Mat4 inverse(const Mat4& a)
     return r;
 }
 
-// HLSL declares the matrices column_major, so memory order is column-major.
+// Mat4 is row-vector (v' = v * A). The shader does mul(InvViewProj, v) with a
+// column_major HLSL float4x4, which is M * v with M = A^T. Uploading A row-major
+// makes HLSL read exactly A^T from column-major storage (the old code stored A,
+// so the reconstructed position was transposed onto the view ray: zero normals,
+// every pixel shadowed as sky). 
 void storeColumnMajor(const Mat4& a, float* out16)
 {
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            out16[col * 4 + row] = a.m[row * 4 + col];
-        }
+    for (int i = 0; i < 16; ++i) {
+        out16[i] = a.m[i];
     }
 }
 
@@ -214,6 +216,14 @@ constexpr int kHeight = 723;
 static float kSunAzimuthDirX = 0.6f;   // toward the sun (argv[3] override)
 constexpr float kSunY = 0.8f;
 constexpr float kNear = 0.05f;
+// Geometry is built in camera space with the camera 55 blocks above the ground,
+// so the ground plane is y = kGroundY (NOT y = 0 at the camera origin).
+constexpr float kGroundY = -55.0f;
+// A perfectly view-perpendicular ground gives a CONSTANT reversed-Z depth, so the
+// shader's depth-derived normal collapses (cross = 0) and every pixel is treated
+// as sky. The harness ground is therefore a gentle slope: depth varies across the
+// image while the surface normal stays well-defined.
+constexpr float kGroundSlope = 0.15f;
 constexpr float kFovY = 40.0f;
 // D3D12 requires texture-copy row pitch to be 256-byte aligned.
 constexpr UINT kDepthRowPitch = ((UINT)kWidth * sizeof(float) + 255u) & ~255u;
@@ -238,7 +248,7 @@ struct Geometry {
     // ground, i.e. ground y = -55, and the wall column moves to x = +8.
     static Vec3 toCameraSpace(Vec3 v)
     {
-        return Vec3{ v.x + 8.0f, v.y - 55.0f, v.z };
+        return Vec3{ v.x + 8.0f, v.y - 55.0f + kGroundSlope * (v.x + 8.0f), v.z };
     }
 
     void addQuad(Vec3 a, Vec3 b, Vec3 c, Vec3 d)
@@ -266,8 +276,9 @@ struct Geometry {
         const float h = wallHeight;
         wallMin = toCameraSpace({ -t, 0.0f, z0 });
         wallMax = toCameraSpace({ t, h, z1 });
-        // ceiling (debug: every sun ray must hit something)
-        addQuad({ -100, 100, -100 }, { -100, 100, 100 }, { 100, 100, 100 }, { 100, 100, -100 });
+        // NOTE: no debug ceiling here. A ceiling above the camera occludes every
+        // upward sun ray, which makes the visibility mask constant and the penumbra
+        // measurement meaningless (CASE-0001). Misses are the correct result.
         // +x face, -x face, top face (bottom is on the ground).
         addQuad({ t, 0, z0 }, { t, 0, z1 }, { t, h, z1 }, { t, h, z0 });
         addQuad({ -t, 0, z1 }, { -t, 0, z0 }, { -t, h, z0 }, { -t, h, z1 });
@@ -324,7 +335,7 @@ void buildDepth(const Geometry& geom, const Camera& cam, std::vector<float>& dep
             float bestT = 1e30f;
             // ground plane y = 0
             if (dirW.y < -1e-6f) {
-                const float t = -cam.position.y / dirW.y;
+                const float t = kGroundY / (dirW.y - kGroundSlope * dirW.x);
                 if (t > 0.0f) {
                     bestT = std::min(bestT, t);
                 }
@@ -1056,7 +1067,7 @@ Profile measure(const std::vector<float>& mask, const Camera& cam)
         if (dirW.y > -1e-4f) {
             continue;
         }
-        const float t = -cam.position.y / dirW.y;
+        const float t = kGroundY / (dirW.y - kGroundSlope * dirW.x);
         const Vec3 P = cam.position + dirW * t;
         if (std::fabs(P.z) > 30.0f) {   // stay away from the ground quad edges
             continue;
@@ -1069,6 +1080,22 @@ Profile measure(const std::vector<float>& mask, const Camera& cam)
     for (int x = 0; x < kWidth; ++x) {
         column[(size_t)x] = count[(size_t)x] > 0.0 ? column[(size_t)x] / count[(size_t)x] : 0.0;
     }
+    if (std::getenv("SUN_CONE_DEBUG") != nullptr) {
+        double lo = 1e9, hi = -1e9;
+        int loX = -1;
+        double used = count[0];
+        for (int x = 0; x < kWidth; ++x) {
+            if (column[(size_t)x] < lo) { lo = column[(size_t)x]; loX = x; }
+            if (column[(size_t)x] > hi) { hi = column[(size_t)x]; }
+        }
+        int desc = -1;
+        for (int x = kWidth - 2; x >= 1; --x) {
+            if (column[(size_t)x] >= 0.5 && column[(size_t)x + 1] < 0.5) { desc = x; break; }
+        }
+        std::printf("  [measure] rows=%0.f col min=%.3f@%d max=%.3f desc=%d "
+                    "col700=%.3f col780=%.3f col820=%.3f\n",
+                    used, lo, loX, hi, desc, column[700], column[780], column[820]);
+    }
 
     // world x per column: ground point at the centre row direction
     auto worldXAt = [&](int x) {
@@ -1076,7 +1103,7 @@ Profile measure(const std::vector<float>& mask, const Camera& cam)
         const Vec3 dirCam{ ndcX * aspect / f, 0.0f, -1.0f };
         const Vec3 dirW = normalize(cam.right * dirCam.x + cam.up * dirCam.y
             + cam.back * dirCam.z);
-        const float t = -cam.position.y / dirW.y;
+        const float t = kGroundY / (dirW.y - kGroundSlope * dirW.x);
         const Vec3 P = cam.position + dirW * t;
         return (double)P.x;
     };
@@ -1091,30 +1118,40 @@ Profile measure(const std::vector<float>& mask, const Camera& cam)
             i50 = x;
             Profile p;
             p.x50 = worldXAt(x) * (1.0 - t) + worldXAt(x + 1) * t;
-            // 5%..95% width, walking down from the lit side.
+            // 5%..95% width. Search the whole 1-D profile for level crossings and
+            // keep the one nearest the 0.5 crossing: the previous code walked only
+            // left (assuming lit-on-the-right), so on a descending lit->shadow edge
+            // it never found the level and returned worldXAt(0) for both, making
+            // every width 0 (CASE-0001).
             auto crossing = [&](double level) {
-                for (int k = x; k >= 1; --k) {
-                    const double hi = column[(size_t)k];
-                    const double lo = column[(size_t)k - 1];
-                    if (hi >= level && lo < level) {
-                        const double tt = (hi - level) / std::max(1e-9, (hi - lo));
-                        return worldXAt(k) * (1.0 - tt) + worldXAt(k - 1) * tt;
+                double best = 1e30;
+                for (int k = 1; k < kWidth; ++k) {
+                    const double a = column[(size_t)k - 1];
+                    const double b = column[(size_t)k];
+                    if ((a - level) * (b - level) > 0.0 || a == b) {
+                        continue;
+                    }
+                    const double tt = (a - level) / (a - b);
+                    const double pos = worldXAt(k - 1) * (1.0 - tt) + worldXAt(k) * tt;
+                    if (std::fabs(pos - p.x50) < std::fabs(best - p.x50)) {
+                        best = pos;
                     }
                 }
-                return worldXAt(0);
+                return best;
             };
             const double x95 = crossing(0.95);
             const double x05 = crossing(0.05);
-            p.widthBlocks = std::fabs(x95 - x05);
+            p.widthBlocks = (x95 > -1e29 && x05 > -1e29) ? std::fabs(x95 - x05) : 0.0;
             int col95 = -1, col05 = -1;
-            for (int k = x; k >= 1 && col95 < 0; --k) {
-                if (column[(size_t)k] >= 0.95 && column[(size_t)k - 1] < 0.95) {
-                    col95 = k;
+            for (int k = 1; k < kWidth; ++k) {
+                const double a = column[(size_t)k - 1];
+                const double b = column[(size_t)k];
+                if (a == b) continue;
+                if ((a - 0.95) * (b - 0.95) <= 0.0) {
+                    if (col95 < 0 || std::abs(k - x) < std::abs(col95 - x)) col95 = k;
                 }
-            }
-            for (int k = x; k >= 1 && col05 < 0; --k) {
-                if (column[(size_t)k] >= 0.05 && column[(size_t)k - 1] < 0.05) {
-                    col05 = k;
+                if ((a - 0.05) * (b - 0.05) <= 0.0) {
+                    if (col05 < 0 || std::abs(k - x) < std::abs(col05 - x)) col05 = k;
                 }
             }
             p.widthPixels = (col95 >= 0 && col05 >= 0) ? std::fabs((double)(col95 - col05)) : 1.0;

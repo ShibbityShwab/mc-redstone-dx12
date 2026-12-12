@@ -439,6 +439,23 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(bad[0]["status"], "fail")
         self.assertIn("gradle.properties", bad[0]["detail"])
 
+    def test_suncone_classifier_expects_old_control_to_fail(self):
+        mod = load_cli_module()
+        good = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
+            "new authored cone shader  : 5.92x  (PASS)")}
+        status, detail = mod.classify_suncone(good)
+        self.assertEqual(status, "pass", detail)
+        self.assertIn("5.92", detail)
+        bad_new = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
+            "new authored cone shader  : 3.79x  (FAIL)")}
+        self.assertEqual(mod.classify_suncone(bad_new)[0], "fail")
+        old_passed = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 6.00x  (pass)\n"
+            "new authored cone shader  : 5.92x  (PASS)")}
+        self.assertEqual(mod.classify_suncone(old_passed)[0], "fail")
+
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"
         mc = instances / "DX12-26.4" / ".minecraft"
