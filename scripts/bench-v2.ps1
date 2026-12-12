@@ -29,6 +29,11 @@ param(
     [ValidateSet('shipped', 'rawmask', 'denoise1', 'noshadow')]
     [string]$Profile = 'shipped',
     [string]$Tag = '',
+    # Opt-lane A/B support: semicolon-separated profile overrides applied on top of
+    # -Profile (e.g. "amd_fg=0;render_scale=100"), and an uncapped options.txt maxFps
+    # for paired performance measurements (default 120 = shipped cap).
+    [string]$Overrides = '',
+    [int]$MaxFps = 120,
     [switch]$KeepClient,
     [switch]$UpdateBaseline,
     [switch]$Determinism,
@@ -135,6 +140,20 @@ $runProfile['rt_sun_cone_live'] = '0'
 if ($Mode -eq 'parallel') {
     $runProfile['render_scale'] = '50'
 }
+if ($Overrides) {
+    foreach ($part in ($Overrides -split ';')) {
+        if (-not $part.Trim()) { continue }
+        if ($part -notmatch '^\s*([A-Za-z0-9_]+)\s*=\s*(\S+)\s*$') {
+            Die "bad -Overrides entry: $part (expected key=value)"
+        }
+        $k = $Matches[1]
+        if (-not $profileKeys.Contains($k)) {
+            Die "unsupported -Overrides key: $k"
+        }
+        $runProfile[$k] = $Matches[2]
+    }
+    Log ("overrides: " + (($runProfile.GetEnumerator() | Where-Object { $_.Name -in ($Overrides -replace '\s','' -split ';' | ForEach-Object { ($_ -split '=')[0] }) } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
+}
 
 function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep = '=') {
     if (-not (Test-Path $path)) { return }
@@ -185,7 +204,7 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     Set-KeyFile $opt 'overrideHeight' "$height" ':'
     Set-KeyFile $opt 'guiScale' "$guiScale" ':'
     Set-KeyFile $opt 'pauseOnLostFocus' 'false' ':'
-    Set-KeyFile $opt 'maxFps' '120' ':'
+    Set-KeyFile $opt 'maxFps' "$MaxFps" ':'
     # 26.4's vanilla AFK throttle ("inactivityFpsLimit":"afk" -> 30 fps after ~1 min
     # without input) silently caps long automated runs; with Frame Generation on it
     # shows up as rendered=30/presented=60. Force "minimized" for the run and restore

@@ -14,14 +14,24 @@
   "createdAt": "2026-12-12T09:46:57.483139Z",
   "evidence": [
     {
-      "artifact": "dll-diag-probeB-tail-6384cef9299d.log",
+      "artifact": "factory/evidence/CASE-0008/devhung-optnrc-dll-diag-c8ba14be736a.log",
+      "attachedAt": "2026-12-12T18:45:52.447293Z",
+      "bytes": 241831,
       "kind": "log",
-      "runId": null
+      "note": "dll-diag for the same device-removed event (NRC on, FG on, factory/user instance DX12-26.4).",
+      "runId": null,
+      "sha256": "c8ba14be736ae846b7dd2de2f2ba52c4cfd00ee0f6e2e6ec8437d4db983de722",
+      "source": "factory/evidence/devhung-optnrc-dll-diag-20261212T184535Z.log"
     },
     {
-      "artifact": "dll-diag-b3-cycles-tail-5254d0411f5d.log",
-      "kind": "log",
-      "runId": null
+      "artifact": "factory/evidence/CASE-0008/devhung-optnrc-summary-3ee257ff37ed.json",
+      "attachedAt": "2026-12-12T18:45:59.730084Z",
+      "bytes": 1437,
+      "kind": "json",
+      "note": "Structured summary of the 2026-12-13 NRC A/B device-removed recurrence (DRED: freed BLAS, in-flight DISPATCH(6), pagefault 0x245E00000).",
+      "runId": null,
+      "sha256": "3ee257ff37edc15e04fb7818a8bf4d1c319c0c914cb63026b57118eeecdd0f0b",
+      "source": "factory/evidence/devhung-optnrc-summary-20261212T184535Z.json"
     }
   ],
   "fingerprint": "runtime:post-bench-device-hung",
@@ -49,5 +59,5 @@
   },
   "status": "triaged",
   "title": "Post-bench teardown DEVICE_HUNG (0x887A0006): fires after sampling on the factory client, 3/3 runs",
-  "updatedAt": "2026-12-12T10:45:30.356250Z"
+  "updatedAt": "2026-12-12T18:45:59.730084Z"
 }
