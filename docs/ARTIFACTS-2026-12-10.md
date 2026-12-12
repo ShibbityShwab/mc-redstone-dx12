@@ -2346,6 +2346,11 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Gate on the glass-mask build (round 57)
+
+`check.ps1 -Tag mask-build-gate`: build successful, **9/9 rows within tolerance**, `tlasFail=0`, FG fails=0,
+**PASS**. The mask is inert (nothing consumes it) and the CPU raster only runs when `rtx_reflections=1`.
+
 ## Glass mask raster (partial, round 56)
 
 `rtGlassMaskRaster()` (CPU, `dx12_rt_scene.cpp`) projects the collected world-space glass triangles with the
