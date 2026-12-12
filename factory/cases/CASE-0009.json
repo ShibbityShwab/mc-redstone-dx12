@@ -1,0 +1,66 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.spec_pins",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "unit.controller_selftest",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.context_budget",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.factory_state",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T10:25:28.868162Z",
+  "evidence": [],
+  "fingerprint": "docs:spec-pins",
+  "history": [
+    {
+      "at": "2026-12-12T10:25:28.868162Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Phase 2 reference layer. docs/specs/sources.json pins MS/learn/DirectX-Specs, Java SE 25 JLS/JVMS/JNI, Fabric docs/meta/API, Mojang 26.4 version data, and local oracles; anchors.json is generated (1304 docs / 1731 anchors, no vendored text); scripts/specs.py provides index/verify/find/oracles/decl; static.spec_pins fails when java-mod/gradle.properties drifts from the registry. Acceptance: unit-tier run from a clean candidate checkout with all four checks pass and provenance dirty=0."
+    },
+    {
+      "at": "2026-12-12T10:25:35.792281Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "dispatch: triaged for a fixer"
+    },
+    {
+      "at": "2026-12-12T10:25:35.798265Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0009-authoritative-spec-reference-layer-pinne tier=unit"
+    }
+  ],
+  "id": "CASE-0009",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "docs/",
+    "scripts/",
+    "factory/",
+    "AGENTS.md"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "working",
+  "title": "Authoritative spec/reference layer: pinned registry, generated anchors, drift gate",
+  "updatedAt": "2026-12-12T10:25:35.798265Z"
+}
