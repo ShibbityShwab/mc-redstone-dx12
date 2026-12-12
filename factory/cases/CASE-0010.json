@@ -28,30 +28,24 @@
       "attachedAt": "2026-12-12T14:14:09.194017Z",
       "bytes": 2459,
       "kind": "json",
-      "note": "CASE-0010 clean-checkout ...",
       "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "cf820245c694e856cda4ae32418c3914eabc1f283d82e7784b00a636709edb31",
-      "source": "bench/gfx-suite/summary.json"
+      "sha256": "cf820245c694e856cda4ae32418c3914eabc1f283d82e7784b00a636709edb31"
     },
     {
       "artifact": "factory/evidence/CASE-0010/gfx-suite-contact-98c6d523ba77.png",
       "attachedAt": "2026-12-12T14:14:09.461975Z",
       "bytes": 359506,
       "kind": "pix",
-      "note": "CASE-0010 clean-checkout ...",
       "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "98c6d523ba77199fc748345876e1986a58314da6726b64c0c61ddb13b7a5a358",
-      "source": "bench/gfx-suite/contact.png"
+      "sha256": "98c6d523ba77199fc748345876e1986a58314da6726b64c0c61ddb13b7a5a358"
     },
     {
       "artifact": "factory/evidence/CASE-0010/verifier-gfx-report-65f57a15c3fe.json",
       "attachedAt": "2026-12-12T14:14:09.732249Z",
       "bytes": 36707,
       "kind": "json",
-      "note": "CASE-0010 clean-checkout ...",
       "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "65f57a15c3fe0a20edf3925d0846e71afd8cd57cce434e3c98b65f0014f5f075",
-      "source": "factory/runs/RUN-20261212-211214-77ddce/report.json"
+      "sha256": "65f57a15c3fe0a20edf3925d0846e71afd8cd57cce434e3c98b65f0014f5f075"
     },
     {
       "acceptedAt": "2026-12-12T14:14:09.995752Z",
@@ -84,7 +78,7 @@
       "at": "2026-12-12T14:08:38.613803Z",
       "by": "factory",
       "event": "created",
-      "note": "Promote the safe graphics benchmark into the factory/eval loop. Deliverables: be ..."
+      "note": "Promote the safe graphics benchmark into the factory/eval lo ..."
     },
     {
       "at": "2026-12-12T14:08:44.163525Z",
@@ -96,7 +90,7 @@
       "at": "2026-12-12T14:08:44.169891Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0010-safe-graphics-benchmark-tier-scenes-ma ..."
+      "note": "dispatched fixer branch=factory/case-0010-safe-graphics-benc ..."
     },
     {
       "at": "2026-12-12T14:14:09.996763Z",
@@ -108,7 +102,7 @@
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-d clean checkout 0ffde44: gfx tier RUN-20261212-211214-77ddce verdict p ..."
+      "note": "verifier-d clean checkout 0ffde44: gfx tier RUN-20261212-211 ..."
     }
   ],
   "id": "CASE-0010",

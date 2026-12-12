@@ -75,13 +75,13 @@
       "at": "2026-12-12T09:11:57.906742Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2A. Dedicated DX12-26.4-factory instance provisioned from DX12-26.4 with t ..."
+      "note": "Phase 2A. Dedicated DX12-26.4-factory instance provisioned f ..."
     },
     {
       "at": "2026-12-12T09:32:57.059982Z",
       "by": "factory",
       "event": "state:new->triaged",
-      "note": "fixer=lead: dedicated instance + PID-scoped lane implemented; integration tier g ..."
+      "note": "fixer=lead: dedicated instance + PID-scoped lane implemented ..."
     },
     {
       "at": "2026-12-12T09:32:57.388155Z",
@@ -99,7 +99,7 @@
       "at": "2026-12-12T09:46:47.275915Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-a clean checkout at 78e5ba7; run3 healthy row (fps 73.7 +2.6%, masks wi ..."
+      "note": "verifier-a clean checkout at 78e5ba7; run3 healthy row (fps  ..."
     }
   ],
   "id": "CASE-0005",

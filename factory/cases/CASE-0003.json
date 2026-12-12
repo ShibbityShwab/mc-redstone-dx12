@@ -18,60 +18,48 @@
       "attachedAt": "2026-12-12T12:59:18.870140Z",
       "bytes": 27033,
       "kind": "log",
-      "note": "CASE-0003 first DRED remo...",
       "runId": null,
-      "sha256": "03c59d3b0afccfa9b73ce45863dc77d2b9e47e8536663993ff85ee437b0a71e3",
-      "source": ".agents/scratch/case-0003/dll-diag-removal-window.log"
+      "sha256": "03c59d3b0afccfa9b73ce45863dc77d2b9e47e8536663993ff85ee437b0a71e3"
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-19.42.28-438faa3b47e0.txt",
       "attachedAt": "2026-12-12T12:59:19.142284Z",
       "bytes": 30620,
       "kind": "log",
-      "note": "CASE-0003 first DRED remo...",
       "runId": null,
-      "sha256": "438faa3b47e0566ecf3b200301e47b4374802e2a975b4a558b8d799554b6e245",
-      "source": ".agents/scratch/case-0003/crash-2026-12-12_19.42.28-client.txt"
+      "sha256": "438faa3b47e0566ecf3b200301e47b4374802e2a975b4a558b8d799554b6e245"
     },
     {
       "artifact": "factory/evidence/CASE-0003/core-check-stdout-e651a54036e4.log",
       "attachedAt": "2026-12-12T12:59:19.407992Z",
       "bytes": 5492,
       "kind": "log",
-      "note": "CASE-0003 first DRED remo...",
       "runId": null,
-      "sha256": "e651a54036e4fffc0d9095d55498d6b5667abe85a1751ec10eeebc7682ee7163",
-      "source": ".agents/scratch/case-0003/core_check.stdout.log"
+      "sha256": "e651a54036e4fffc0d9095d55498d6b5667abe85a1751ec10eeebc7682ee7163"
     },
     {
       "artifact": "factory/evidence/CASE-0003/dred-removal-window-soak-run-195923-73668e21e709.log",
       "attachedAt": "2026-12-12T13:07:39.533117Z",
       "bytes": 25933,
       "kind": "log",
-      "note": "CASE-0003 second DRED cap...",
       "runId": null,
-      "sha256": "73668e21e709c0b8d9bf2de05b2462bd55c56cb4964ff14946070dc537f13e2f",
-      "source": ".agents/scratch/case-0003/dll-diag-removal-window-soak.log"
+      "sha256": "73668e21e709c0b8d9bf2de05b2462bd55c56cb4964ff14946070dc537f13e2f"
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-20.05.08-ed28ee20c000.txt",
       "attachedAt": "2026-12-12T13:07:39.808654Z",
       "bytes": 30791,
       "kind": "log",
-      "note": "CASE-0003 second DRED cap...",
       "runId": null,
-      "sha256": "ed28ee20c000d2c3c472ab96ab5cabea4f1477eb8fa16a67dbe386eb2c6d0fb3",
-      "source": ".agents/scratch/case-0003/crash-2026-12-12_20.05.08-client.txt"
+      "sha256": "ed28ee20c000d2c3c472ab96ab5cabea4f1477eb8fa16a67dbe386eb2c6d0fb3"
     },
     {
       "artifact": "factory/evidence/CASE-0003/soak-42-of-130-rows-before-hang-43c3802023eb.jsonl",
       "attachedAt": "2026-12-12T13:07:40.075939Z",
       "bytes": 110626,
       "kind": "json",
-      "note": "CASE-0003 second DRED cap...",
       "runId": null,
-      "sha256": "43c3802023eb7fe17b0e3f427a9c4abcf1fb8f4787a95226df7c023649dd960e",
-      "source": "bench/matrix-factory-soak-RUN-20261212-195923-381a76.jsonl"
+      "sha256": "43c3802023eb7fe17b0e3f427a9c4abcf1fb8f4787a95226df7c023649dd960e"
     }
   ],
   "fingerprint": "core:device-removed",
@@ -80,31 +68,31 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Instrumentation is deployed; the factory should capture DRED + RGD evidence on t ..."
+      "note": "Instrumentation is deployed; the factory should capture DRED ..."
     },
     {
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged  ..."
+      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidenc ..."
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0003-root-cause-device-removed-0x887a0005-w ..."
+      "note": "dispatched fixer branch=factory/case-0003-root-cause-device- ..."
     },
     {
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first capture with reason+ch ..."
+      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first ca ..."
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer DRED (soak, run RUN-20261212-195923-381a76, row 42/130, t ..."
+      "note": "Second capture, richer DRED (soak, run RUN-20261212-195923-3 ..."
     }
   ],
   "id": "CASE-0003",

@@ -24,7 +24,7 @@
       "at": "2026-12-12T14:23:27.970085Z",
       "by": "factory",
       "event": "created",
-      "note": "The first gfx scenes built their platform at the committed core-matrix pose (20,68,-382), silently changing the baseline world and making the next core gate fail masks (-10..-16%) and same-session determinism (18%). Fix: relocated scenes to a forceloaded stage at (2000.5,100,2000.5), restored changed region files from the original FrozenAB2 (backed up), and added a static.gfx_scenes rule rejecting any scene pose within 256 horizontal blocks of a pose in bench/scenarios/*.json. Acceptance: unit-tier report with static.gfx_scenes, unit.controller_selftest, static.context_budget pass from a clean candidate checkout."
+      "note": "The first gfx scenes built their platform at the committed c ..."
     },
     {
       "at": "2026-12-12T14:23:30.895247Z",
@@ -36,7 +36,7 @@
       "at": "2026-12-12T14:23:30.901644Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0011-isolate-the-gfx-scene-stage-from-benchma tier=unit"
+      "note": "dispatched fixer branch=factory/case-0011-isolate-the-gfx-sc ..."
     }
   ],
   "id": "CASE-0011",
