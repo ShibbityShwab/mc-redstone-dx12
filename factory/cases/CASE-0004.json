@@ -27,6 +27,16 @@
       "runId": null,
       "sha256": "6ce143561ea56330f5dba518575baa44b2a4bb8b4d38dbe72cc1684ba988dec7",
       "source": "factory/evidence/opt-rrfg-1080-report.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0004/opt-rrfg-summary-1080-32269c452564.json",
+      "attachedAt": "2026-12-12T19:03:22.803479Z",
+      "bytes": 1032,
+      "kind": "json",
+      "note": "1080p paired campaign + FG async experiment. RR/FG pair cost ~67% at uncapped 1080p (not 31%); interaction ~-17%. DX12_FG_ASYNC=1 raises FG-on rr-on 129->153 fps and rr-off 197->254 fps (~20-32%), image mean diff ~0.1-0.2%, no device loss; opt-in env only.",
+      "runId": null,
+      "sha256": "32269c4525647a86cc0d9d14a8507fc24a59cae1d5e75ff5a0274e469e6d4583",
+      "source": "factory/evidence/opt-rrfg-summary-1080.json"
     }
   ],
   "fingerprint": "opt:rr-fg-cost",
@@ -56,5 +66,5 @@
   },
   "status": "new",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-12T18:58:43.287957Z"
+  "updatedAt": "2026-12-12T19:03:22.803479Z"
 }

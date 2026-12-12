@@ -136,34 +136,63 @@ def nrc_metrics(on_rows: list[dict], off_rows: list[dict],
 
 
 def paired_metrics(fg0_rows: list[dict], fg1_rows: list[dict]) -> dict:
-    def cells(rs, prefix):
-        return [float(r.get("fps", 0.0)) for r in rs
-                if str(r.get("id", "")).startswith(prefix) and float(r.get("fps", 0.0)) > 0]
+    """Per-launch RR cost, then FG-on vs FG-off interaction.
+
+    The FG state is startup-latched, so each launch has one FG state and both RR
+    states. Clock/power drift between launches dominates global medians; computing
+    the RR cost inside each launch and only then comparing the FG-on/FG-off pairs
+    removes that drift.
+    """
+    def launches(rs):
+        out: dict[str, dict[str, list[float]]] = {}
+        for r in rs:
+            rid = str(r.get("id", ""))
+            fps = float(r.get("fps", 0.0))
+            if fps <= 0 or not (rid.startswith("rr-on") or rid.startswith("rr-off")):
+                continue
+            tag = str(r.get("runTag") or f"launch-{len(out)}")
+            slot = "on" if rid.startswith("rr-on") else "off"
+            out.setdefault(tag, {"on": [], "off": []})[slot].append(fps)
+        return out
 
     def med(v):
         return statistics.median(v) if v else 0.0
 
-    fg0_on, fg0_off = cells(fg0_rows, "rr-on"), cells(fg0_rows, "rr-off")
-    fg1_on, fg1_off = cells(fg1_rows, "rr-on"), cells(fg1_rows, "rr-off")
-    if min(len(fg0_on), len(fg0_off), len(fg1_on), len(fg1_off)) < 2:
-        return {"status": "error", "issues": [f"need >=2 rows/cell, got {len(fg0_on)},{len(fg0_off)},{len(fg1_on)},{len(fg1_off)}"]}
-    m0_on, m0_off = med(fg0_on), med(fg0_off)
-    m1_on, m1_off = med(fg1_on), med(fg1_off)
-    fg_cost_rr_on = 1.0 - m1_on / m0_on if m0_on else 0.0
-    fg_cost_rr_off = 1.0 - m1_off / m0_off if m0_off else 0.0
-    interaction = fg_cost_rr_on - fg_cost_rr_off
-    spread = max((max(v) - min(v)) / med(v) for v in (fg0_on, fg0_off, fg1_on, fg1_off) if med(v))
+    fg0 = launches(fg0_rows)
+    fg1 = launches(fg1_rows)
+    fg0 = {t: v for t, v in fg0.items() if v["on"] and v["off"]}
+    fg1 = {t: v for t, v in fg1.items() if v["on"] and v["off"]}
+    if len(fg0) < 1 or len(fg1) < 1:
+        return {"status": "error",
+                "issues": [f"need >=1 launch with rr-on+rr-off per FG state, got {len(fg0)}/{len(fg1)}"]}
+    tags0 = sorted(fg0)
+    tags1 = sorted(fg1)
+    n = min(len(tags0), len(tags1))
+    rows = []
+    for i in range(n):
+        c0 = 1.0 - med(fg0[tags0[i]]["on"]) / med(fg0[tags0[i]]["off"])
+        c1 = 1.0 - med(fg1[tags1[i]]["on"]) / med(fg1[tags1[i]]["off"])
+        rows.append({"repeat": i + 1, "tag_fg0": tags0[i], "tag_fg1": tags1[i],
+                     "rr_cost_fg0": round(c0, 4), "rr_cost_fg1": round(c1, 4),
+                     "interaction": round(c1 - c0, 4),
+                     "fg0_on": round(med(fg0[tags0[i]]["on"]), 2),
+                     "fg0_off": round(med(fg0[tags0[i]]["off"]), 2),
+                     "fg1_on": round(med(fg1[tags1[i]]["on"]), 2),
+                     "fg1_off": round(med(fg1[tags1[i]]["off"]), 2)})
+    interactions = [r["interaction"] for r in rows]
+    med_i = statistics.median(interactions)
+    spread = max(interactions) - min(interactions)
+    # No claimed interaction if the median is inside the repeat spread.
+    status = "pass" if abs(med_i) <= max(spread, 0.02) else "fail"
     return {
-        "status": "pass" if abs(interaction) <= spread + 0.02 else "fail",
-        "cells": {"fg0_rr_on": [round(m0_on, 2), len(fg0_on)],
-                  "fg0_rr_off": [round(m0_off, 2), len(fg0_off)],
-                  "fg1_rr_on": [round(m1_on, 2), len(fg1_on)],
-                  "fg1_rr_off": [round(m1_off, 2), len(fg1_off)]},
-        "marginal_fg_cost_rr_on": round(fg_cost_rr_on, 4),
-        "marginal_fg_cost_rr_off": round(fg_cost_rr_off, 4),
-        "interaction": round(interaction, 4),
-        "run_spread": round(spread, 4),
-        "note": "requires both FG states and all cells below the FPS cap; masks/images compared separately",
+        "status": status,
+        "per_launch": rows,
+        "rr_cost_fg0_median": round(statistics.median([r["rr_cost_fg0"] for r in rows]), 4),
+        "rr_cost_fg1_median": round(statistics.median([r["rr_cost_fg1"] for r in rows]), 4),
+        "interaction_median": round(med_i, 4),
+        "interaction_spread": round(spread, 4),
+        "note": ("RR cost is measured inside each launch; interaction = rr_cost(fg1)-rr_cost(fg0). "
+                 "Requires both FG states below the fps cap; masks/images compared separately."),
     }
 
 
