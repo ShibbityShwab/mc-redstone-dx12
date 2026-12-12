@@ -87,7 +87,7 @@ ComPtr<ID3D12PipelineState> gPipeline;
 ComPtr<ID3D12DescriptorHeap> gHeap;
 UINT gHeapInc = 0;
 constexpr UINT kSrvBase = 0;
-constexpr UINT kSrvCount = 9;   // t0..t4 guides + t5..t8 LabPBR material data
+constexpr UINT kSrvCount = 10;  // t0..t4 guides + t5..t9 LabPBR material data
 constexpr UINT kUavBase = kSrvCount;
 constexpr UINT kUavCount = 6;   // u5 = LabPBR material-albedo hit counter
 
@@ -228,6 +228,7 @@ StructuredBuffer<uint4> gMatTable      : register(t5);
 StructuredBuffer<uint4> gMatTableHash  : register(t6);
 StructuredBuffer<uint>  gGrids         : register(t7);
 StructuredBuffer<uint4> gSectionHash   : register(t8);
+StructuredBuffer<uint>  gMatFlags      : register(t9);   // bit2 = glass-like
 
 RWTexture2D<float4> uNormals  : register(u0);
 RWTexture2D<float4> uDiffAlb  : register(u1);
@@ -723,6 +724,7 @@ void writeDescriptors(GbufSlot& s, ID3D12Resource* depth, ID3D12Resource* mv,
     bufferSrv(6, matView.tableHash, matView.tableHashSlots, 16);
     bufferSrv(7, matView.grids, matView.gridCells, 4);
     bufferSrv(8, matView.sectionHash, matView.sectionHashSlots, 16);
+    bufferSrv(9, matView.flags, matView.flagCount, 4);
 
     auto uav = [&](UINT index, ID3D12Resource* res) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC d{};

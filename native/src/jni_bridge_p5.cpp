@@ -1066,6 +1066,7 @@ struct RtxMaterialGpu {
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired;  // old buffers frames may still read
     Microsoft::WRL::ComPtr<ID3D12Resource> table;
     Microsoft::WRL::ComPtr<ID3D12Resource> tableHash;
+    Microsoft::WRL::ComPtr<ID3D12Resource> flags;
     Microsoft::WRL::ComPtr<ID3D12Resource> grids;
     Microsoft::WRL::ComPtr<ID3D12Resource> hash;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;   // 3 SRVs: table, grids, hash
@@ -1074,6 +1075,7 @@ struct RtxMaterialGpu {
     UINT gridSections = 0;
     UINT gridCapacitySections = 0;
     UINT gridCells = 0;
+    UINT flagCount = 0;
     UINT hashSlots = 0;
 };
 RtxMaterialGpu gMaterialGpu;
@@ -1118,7 +1120,7 @@ static bool ensureMaterialGridBuffers(DeviceContext& dev, UINT sectionsNeeded) {
     if (!gMaterialGpu.heap) {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        hd.NumDescriptors = 4;
+        hd.NumDescriptors = 5;
         hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(dev.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gMaterialGpu.heap)))) {
             return false;
@@ -1284,7 +1286,7 @@ static void uploadMaterialTableGpu(DeviceContext& dev,
     if (!gMaterialGpu.heap) {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        hd.NumDescriptors = 4;   // 0 table, 1 table hash, 2 grids, 3 section hash
+        hd.NumDescriptors = 5;   // 0 table, 1 table hash, 2 grids, 3 section hash, 4 flags
         hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(dev.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gMaterialGpu.heap)))) {
             diagLogLine("[rt-materials] gpu table: descriptor heap failed");
@@ -1346,6 +1348,51 @@ static void uploadMaterialTableGpu(DeviceContext& dev,
             gMaterialGpu.tableHash = hashBuf;
             gMaterialGpu.tableHashSlots = tableHashSlots;
             diagLogLine("[rt-materials] gpu table hash: slots=%u", (unsigned)tableHashSlots);
+            // Per-row flags (bit2 = glass-like); the G-buffer uses it for the glass mask.
+            std::vector<uint32_t> flags(rows.size(), 0u);
+            unsigned glassRows = 0;
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const uint32_t f = (uint32_t)(rows[i].flags & 0xFFFFu);
+                flags[i] = f;
+                if ((f & 4u) != 0u) {
+                    ++glassRows;
+                }
+            }
+            D3D12_HEAP_PROPERTIES fhp{};
+            fhp.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC frd{};
+            frd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            frd.Width = (UINT64)flags.size() * sizeof(uint32_t);
+            frd.Height = 1;
+            frd.DepthOrArraySize = 1;
+            frd.MipLevels = 1;
+            frd.Format = DXGI_FORMAT_UNKNOWN;
+            frd.SampleDesc.Count = 1;
+            frd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Microsoft::WRL::ComPtr<ID3D12Resource> flagsBuf;
+            if (SUCCEEDED(dev.device->CreateCommittedResource(&fhp, D3D12_HEAP_FLAG_NONE, &frd,
+                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&flagsBuf)))) {
+                void* fp = nullptr;
+                if (SUCCEEDED(flagsBuf->Map(0, nullptr, &fp)) && fp) {
+                    std::memcpy(fp, flags.data(), flags.size() * sizeof(uint32_t));
+                    flagsBuf->Unmap(0, nullptr);
+                    const UINT finc = dev.device->GetDescriptorHandleIncrementSize(
+                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    D3D12_CPU_DESCRIPTOR_HANDLE fh = gMaterialGpu.heap->GetCPUDescriptorHandleForHeapStart();
+                    fh.ptr += (SIZE_T)(finc * 4);
+                    D3D12_SHADER_RESOURCE_VIEW_DESC fsd{};
+                    fsd.Format = DXGI_FORMAT_UNKNOWN;
+                    fsd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                    fsd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    fsd.Buffer.NumElements = (UINT)flags.size();
+                    fsd.Buffer.StructureByteStride = 4;
+                    dev.device->CreateShaderResourceView(flagsBuf.Get(), &fsd, fh);
+                    gMaterialGpu.flags = flagsBuf;
+                    gMaterialGpu.flagCount = (UINT)flags.size();
+                    diagLogLine("[rt-materials] gpu table flags: rows=%u glass=%u",
+                        (unsigned)flags.size(), glassRows);
+                }
+            }
         }
     }
     gMaterialGpu.table = buffer;
@@ -1367,6 +1414,8 @@ RtxMaterialsGpuView rtxMaterialsGpuView() {
     v.tableHashSlots = gMaterialGpu.tableHashSlots;
     v.gridCells = gMaterialGpu.gridCells;
     v.sectionHashSlots = gMaterialGpu.hashSlots;
+    v.flags = gMaterialGpu.flags.Get();
+    v.flagCount = gMaterialGpu.flagCount;
     return v;
 }
 }  // namespace dx12mc

@@ -2319,6 +2319,21 @@ FG fails=0, **PASS** (shipped profile: no materials, inert consumer).
 
 The per-pixel atomics only run when `gMaterialRows > 0`, i.e. only in the experimental materials path.
 
+## Glass reflections — step 1: glass material flag (2026-12-12, round 42)
+
+Groundwork for reflections on glass surfaces:
+
+* `BlockMaterialLibrary` marks glass-like blocks (identifier contains `glass`) with flag bit 2 alongside the
+  existing normal/specular bits — **35 rows** of the 738-entry table.
+* Native uploads a per-row flags buffer (`rows * 4 B`) and exposes it via a fifth descriptor in the material
+  heap; `rtxMaterialsGpuView()` returns `flags`/`flagCount`.
+* The G-buffer binds it as `t9` (`kSrvCount` 10) with the same dummy fallback, ready for the glass mask.
+
+Evidence: `[rt-materials] gpu table flags: rows=738 glass=35`.
+
+Next: write a glass mask from the G-buffer (block id → flag bit 2), then composite reflections on it behind a
+new `rtx_glass` flag (default 0, Realms-safe).
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.

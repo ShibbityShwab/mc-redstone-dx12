@@ -108,6 +108,8 @@ public final class BlockMaterialLibrary {
 
 
     /** One-shot upload of the compact block material table to native (LabPBR 1b foundation). */
+    private static final int[] glassRows = new int[1];
+
     public static void pushToNative() {
         if (pushed) {
             return;
@@ -124,11 +126,17 @@ public final class BlockMaterialLibrary {
                         continue;
                     }
                     Identifier key = BuiltInRegistries.BLOCK.getKey(block);
-                    ids.add(key == null ? block.hashCode() : key.toString().hashCode());
+                    final String blockKey = key == null ? "" : key.toString();
+                    // Bit 2 = glass-like (reflective surface); consumed by the RT glass path.
+                    final boolean glassLike = blockKey.contains("glass");
+                    if (glassLike) {
+                        glassRows[0]++;
+                    }
+                    ids.add(key == null ? block.hashCode() : blockKey.hashCode());
                     colours.add(m.r());
                     colours.add(m.g());
                     colours.add(m.b());
-                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0));
+                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0) | (glassLike ? 4 : 0));
                 } catch (Throwable ignored) {
                     // one bad block must not abort the table
                 }
