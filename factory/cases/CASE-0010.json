@@ -24,17 +24,17 @@
   "createdAt": "2026-12-12T14:08:38.613803Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0010/gfx-suite-summary-cf820245c694.json",
+      "artifact": "gfx-suite-summary-cf820245c694.json",
       "kind": "json",
       "runId": "RUN-20261212-211214-77ddce"
     },
     {
-      "artifact": "factory/evidence/CASE-0010/gfx-suite-contact-98c6d523ba77.png",
+      "artifact": "gfx-suite-contact-98c6d523ba77.png",
       "kind": "pix",
       "runId": "RUN-20261212-211214-77ddce"
     },
     {
-      "artifact": "factory/evidence/CASE-0010/verifier-gfx-report-65f57a15c3fe.json",
+      "artifact": "verifier-gfx-report-65f57a15c3fe.json",
       "kind": "json",
       "runId": "RUN-20261212-211214-77ddce"
     },
@@ -69,7 +69,7 @@
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-d ..."
+      "note": "verifier-d . ..."
     }
   ],
   "id": "CASE-0010",

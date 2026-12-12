@@ -14,57 +14,57 @@
   "createdAt": "2026-12-12T09:46:57.483139Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0008/devichung-run3-excerpt-49727292363f.txt",
+      "artifact": "devichung-run3-excerpt-49727292363f.txt",
       "kind": "log",
       "runId": "RUN-20261212-164428-f3e0d2"
     },
     {
-      "artifact": "factory/evidence/CASE-0008/latest-run3-b49bb210eb25.log",
+      "artifact": "latest-run3-b49bb210eb25.log",
       "kind": "log",
       "runId": "RUN-20261212-164428-f3e0d2"
     },
     {
-      "artifact": "factory/evidence/CASE-0008/probe-summary-6499bb386bf4.json",
+      "artifact": "probe-summary-6499bb386bf4.json",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/probeA-6rows-profile-empty-0960e1747d31.jsonl",
+      "artifact": "probeA-6rows-profile-empty-0960e1747d31.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
+      "artifact": "probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/probeB3-restore-active-normal-stop-965590336736.jsonl",
+      "artifact": "probeB3-restore-active-normal-stop-965590336736.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/cycle1-6ef7f0a54c9d.jsonl",
+      "artifact": "cycle1-6ef7f0a54c9d.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/cycle2-15bb4adf38db.jsonl",
+      "artifact": "cycle2-15bb4adf38db.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/cycle3-c3c2ded1a117.jsonl",
+      "artifact": "cycle3-c3c2ded1a117.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/dll-diag-probeB-tail-6384cef9299d.log",
+      "artifact": "dll-diag-probeB-tail-6384cef9299d.log",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0008/dll-diag-b3-cycles-tail-5254d0411f5d.log",
+      "artifact": "dll-diag-b3-cycles-tail-5254d0411f5d.log",
       "kind": "log",
       "runId": null
     }
@@ -75,7 +75,7 @@
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 ..."
+      "note": "2026-12-12 . ..."
     }
   ],
   "id": "CASE-0008",

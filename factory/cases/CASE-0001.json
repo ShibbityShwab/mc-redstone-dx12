@@ -21,7 +21,7 @@
       "at": "2026-12-12T08:48:06.145821Z",
       "by": "factory",
       "event": "recurred",
-      "note": "run RUN-20 ..."
+      "note": "run RUN-20 . ..."
     }
   ],
   "id": "CASE-0001",

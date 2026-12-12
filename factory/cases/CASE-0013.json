@@ -54,7 +54,7 @@
       "at": "2026-12-12T17:44:13.199729Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-h clean checkout 193f12d: smoke RUN-20261213-004210-44ca06 verdict pass 62.56s; guard.world_install pass (36 files/9,484,368 bytes/tree eafb3de89ac8 matching committed manifest), smoke.check pass (CHECK RESULT: PASS, masks within tolerance, fps -12% within 15%), guard.client_watch pass (12 samples/no freeze-lost), guard.save_after pass (New World level.dat sha unchanged), 0 device removals, provenance dirty=0; baseline-matrix 9 rows; template outside git"
+      "note": "verifier-h c ..."
     }
   ],
   "id": "CASE-0013",

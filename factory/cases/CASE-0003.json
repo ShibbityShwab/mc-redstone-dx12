@@ -14,52 +14,52 @@
   "createdAt": "2026-12-12T08:25:00Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0003/dred-removal-window-03c59d3b0afc.log",
+      "artifact": "dred-removal-window-03c59d3b0afc.log",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/crash-report-19.42.28-438faa3b47e0.txt",
+      "artifact": "crash-report-19.42.28-438faa3b47e0.txt",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/core-check-stdout-e651a54036e4.log",
+      "artifact": "core-check-stdout-e651a54036e4.log",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/dred-removal-window-soak-run-195923-73668e21e709.log",
+      "artifact": "dred-removal-window-soak-run-195923-73668e21e709.log",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/crash-report-20.05.08-ed28ee20c000.txt",
+      "artifact": "crash-report-20.05.08-ed28ee20c000.txt",
       "kind": "log",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/soak-42-of-130-rows-before-hang-43c3802023eb.jsonl",
+      "artifact": "soak-42-of-130-rows-before-hang-43c3802023eb.jsonl",
       "kind": "json",
       "runId": null
     },
     {
-      "artifact": "factory/evidence/CASE-0003/gfx-watch-device-lost-dred-20261212-4fd52e81bdd9.log",
+      "artifact": "gfx-watch-device-lost-dred-20261212-4fd52e81bdd9.log",
       "kind": "json",
       "runId": "RUN-20261212-213125-73ea0e"
     },
     {
-      "artifact": "factory/evidence/CASE-0003/verifier-core-report-5b3f06af43d5.json",
+      "artifact": "verifier-core-report-5b3f06af43d5.json",
       "kind": "json",
       "runId": "RUN-20261212-220524-a95a72"
     },
     {
-      "artifact": "factory/evidence/CASE-0003/client-watch-162-samples-0798d6a40c1f.json",
+      "artifact": "client-watch-162-samples-0798d6a40c1f.json",
       "kind": "json",
       "runId": "RUN-20261212-220524-a95a72"
     },
     {
-      "artifact": "factory/evidence/CASE-0003/soak-130-rows-c95e091e8c53.jsonl",
+      "artifact": "soak-130-rows-c95e091e8c53.jsonl",
       "kind": "json",
       "runId": "RUN-20261212-220524-a95a72"
     },
@@ -90,7 +90,7 @@
       "at": "2026-12-12T15:20:28.387000Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-f ..."
+      "note": "verifier-f . ..."
     }
   ],
   "id": "CASE-0003",

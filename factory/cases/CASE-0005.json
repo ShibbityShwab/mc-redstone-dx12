@@ -75,7 +75,7 @@
       "at": "2026-12-12T09:46:47.275915Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-a ..."
+      "note": "verifier-a . ..."
     }
   ],
   "id": "CASE-0005",
