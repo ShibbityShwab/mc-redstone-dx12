@@ -458,11 +458,17 @@ if ($env:DX12_OFFLINE -eq '1') {
     $stdinDir = Split-Path -Parent $stdinPath
     if ($stdinDir -and -not (Test-Path -LiteralPath $stdinDir)) { New-Item -ItemType Directory -Force -Path $stdinDir | Out-Null }
     [IO.File]::WriteAllLines($stdinPath, $stdinLines, (New-Object System.Text.UTF8Encoding($false)))
+    # Redirect the child's stdio to files: if javaw inherits the caller's captured
+    # stdout (deploy/bench run factory-client through `& ... 2>&1`), the parent waits
+    # for javaw to exit before returning, which looks exactly like a hung launch.
+    $clientOut = Join-Path $repo 'factory\tmp\offline-client.stdout.log'
+    $clientErr = Join-Path $repo 'factory\tmp\offline-client.stderr.log'
     $quoted = @($argList | ForEach-Object {
             if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
         })
     $launcherProcess = Start-Process -FilePath $javaExe -ArgumentList ($quoted -join ' ') `
-        -WorkingDirectory $workDir -RedirectStandardInput $stdinPath -PassThru
+        -WorkingDirectory $workDir -RedirectStandardInput $stdinPath `
+        -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr -PassThru
     $launcherPid = [int]$launcherProcess.Id
     $launcherExe = $javaExe
     $launcherHash = Get-CommandHash ($javaExe + ' ' + ($argList -join ' '))
