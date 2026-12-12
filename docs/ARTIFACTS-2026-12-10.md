@@ -2260,6 +2260,40 @@ informational — the 1e-3 bound is not a gate in `check.ps1`.)
 Deployed DLL `088583EE…` / jar `630F0BAB…` match the repo build; the client was restored in-world at
 `render_scale=100` afterwards with the clean profile and `rt_hand_denoise=1` queued for the next launch.
 
+## LabPBR 1b consumer finished (experimental, gated) (2026-12-12)
+
+The G-buffer consumer is implemented and stable. Two bugs were found on the way:
+
+1. **Grids were only uploaded from the water-section path**, so the consumer never saw them on the normal
+   terrain path. `uploadMaterialGrid` is now called from the SOLID section branch as well.
+2. **The material GPU buffers were recreated on every section upload** while the G-buffer (sharing one
+   descriptor heap across frames in flight) was reading them — that is a use-after-free and produced
+   `DXGI_ERROR_DEVICE_HUNG` (0x887A0006) crashes. The buffers are now **stable**: the section-hash buffer is
+   created once and the grids buffer is fixed-capacity (512 sections), both rewritten in place; if the grids
+   must grow, the old buffer is retained for frames still in flight.
+
+Consumer: `rt_gbuffer.cpp` binds t5 table, t6 blockId hash, t7 grids, t8 section hash (dummy fallbacks and a
+`materialRows>0` guard keep the shipped denoise path byte-identical), reconstructs the world position from
+depth, packs the section node as `(lo,hi)` (SM5.1 has no 64-bit ints), and replaces the estimated albedo with
+the table albedo when the grid covers the pixel.
+
+Mechanism (materials-on session, denoise on):
+
+```
+gbuffer: material albedo active rows=738 tableHash=2048 sectionHash=4096 gridCells=2097152
+gbuffer guides: albedo(INPUT) encMean=0.529 linMean=0.384 linRGB=0.394/0.434/0.324
+```
+
+Control (same scenario, materials off): `encMean=0.527 linMean=0.382 linRGB=0.392/0.432/0.322`. The albedo
+guide shifts modestly (+0.4%) because only ~8 section grids had loaded at the sample time; coverage grows as
+the world meshes. Runs complete with **zero** frame failures, device-lost events and crash reports.
+
+**Gate**: `check.ps1 -Tag consumer-gate` → build successful, 9/9 rows within tolerance, `tlasFail=0`, FG
+fails=0, **PASS** (the shipped profile never uploads materials, so the consumer is inert there).
+
+Status: the consumer is **experimental** — reachable only with `rt_lighting=1`/`rtx_lights=1` **and** denoise.
+Next: a cheap hit-counter in the shader to report coverage, then an A/B in a fully-meshed world.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.

@@ -1072,6 +1072,7 @@ struct RtxMaterialGpu {
     UINT rows = 0;
     UINT tableHashSlots = 0;
     UINT gridSections = 0;
+    UINT gridCapacitySections = 0;
     UINT gridCells = 0;
     UINT hashSlots = 0;
 };
@@ -1081,6 +1082,96 @@ RtxMaterialGpu gMaterialGpu;
 // Called after every grid upload; grids are small (16 KiB per section), so a full
 // rebuild keeps the GPU copy trivially consistent with the CPU one.
 }  // namespace
+
+static constexpr UINT kGridCapacitySections = 512;   // 512 * 16 KiB = 8 MiB
+static constexpr UINT kSectionHashSlotCount = 4096;
+
+// Stable GPU resources: the section-hash buffer is created once, the grids buffer is
+// created/grown rarely. Both are rewritten in place, so the G-buffer's shared descriptor
+// heap always points at valid resources (frames in flight can still read the old buffer
+// when a growth happens, so it is retained).
+static bool ensureMaterialGridBuffers(DeviceContext& dev, UINT sectionsNeeded) {
+    if (!dev.device) {
+        return false;
+    }
+    auto makeUpload = [&](UINT64 bytes) -> Microsoft::WRL::ComPtr<ID3D12Resource> {
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        hp.CreationNodeMask = 1;
+        hp.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = bytes;
+        rd.Height = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_UNKNOWN;
+        rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Microsoft::WRL::ComPtr<ID3D12Resource> b;
+        if (FAILED(dev.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&b)))) {
+            return nullptr;
+        }
+        return b;
+    };
+    if (!gMaterialGpu.heap) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        hd.NumDescriptors = 4;
+        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        if (FAILED(dev.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gMaterialGpu.heap)))) {
+            return false;
+        }
+    }
+    const UINT inc = dev.device->GetDescriptorHandleIncrementSize(
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const D3D12_CPU_DESCRIPTOR_HANDLE base =
+        gMaterialGpu.heap->GetCPUDescriptorHandleForHeapStart();
+    if (!gMaterialGpu.hash) {
+        auto hashBuf = makeUpload((UINT64)kSectionHashSlotCount * 16ull);
+        if (!hashBuf) {
+            return false;
+        }
+        D3D12_CPU_DESCRIPTOR_HANDLE h3 = base;
+        h3.ptr += (SIZE_T)(inc * 3);
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_UNKNOWN;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Buffer.NumElements = kSectionHashSlotCount;
+        sd.Buffer.StructureByteStride = 16;
+        dev.device->CreateShaderResourceView(hashBuf.Get(), &sd, h3);
+        gMaterialGpu.hash = hashBuf;
+        gMaterialGpu.hashSlots = kSectionHashSlotCount;
+    }
+    if (!gMaterialGpu.grids || gMaterialGpu.gridCapacitySections < sectionsNeeded) {
+        UINT newCap = kGridCapacitySections;
+        while (newCap < sectionsNeeded) {
+            newCap *= 2;
+        }
+        auto grids = makeUpload((UINT64)newCap * 4096ull * 4ull);
+        if (!grids) {
+            return false;
+        }
+        if (gMaterialGpu.grids) {
+            gMaterialGpu.retired.push_back(gMaterialGpu.grids);
+        }
+        D3D12_CPU_DESCRIPTOR_HANDLE h2 = base;
+        h2.ptr += (SIZE_T)(inc * 2);
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_UNKNOWN;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Buffer.NumElements = newCap * 4096u;
+        sd.Buffer.StructureByteStride = 4;
+        dev.device->CreateShaderResourceView(grids.Get(), &sd, h2);
+        gMaterialGpu.grids = grids;
+        gMaterialGpu.gridCapacitySections = newCap;
+        gMaterialGpu.gridCells = newCap * 4096u;
+    }
+    return true;
+}
 
 static void uploadSectionGridsGpu(DeviceContext& dev) {
     if (!dev.device) {
@@ -1100,14 +1191,30 @@ static void uploadSectionGridsGpu(DeviceContext& dev) {
     if (nodes.empty()) {
         return;
     }
-    const UINT hashSlots = 4096;
-    std::vector<uint32_t> hash((size_t)hashSlots * 4u, 0u);
+    if (!ensureMaterialGridBuffers(dev, (UINT)nodes.size())) {
+        diagLogLine("[rt-materials] gpu grids: buffer creation failed");
+        return;
+    }
+    auto writeBuf = [](ID3D12Resource* res, const void* data, size_t bytes) {
+        if (!res || !data || bytes == 0) {
+            return;
+        }
+        void* p = nullptr;
+        if (FAILED(res->Map(0, nullptr, &p)) || p == nullptr) {
+            return;
+        }
+        std::memcpy(p, data, bytes);
+        res->Unmap(0, nullptr);
+    };
+    // In-place rewrite: same resources, so the shared descriptors stay valid.
+    writeBuf(gMaterialGpu.grids.Get(), cells.data(), cells.size() * sizeof(uint32_t));
+    std::vector<uint32_t> hash((size_t)gMaterialGpu.hashSlots * 4u, 0u);
     for (size_t i = 0; i < nodes.size(); ++i) {
         const uint64_t node = (uint64_t)nodes[i];
         const uint32_t lo = (uint32_t)(node & 0xFFFFFFFFull);
         const uint32_t hi = (uint32_t)(node >> 32);
-        uint32_t slot = (lo ^ (hi * 2654435761u)) & (hashSlots - 1u);
-        for (UINT probe = 0; probe < hashSlots; ++probe) {
+        uint32_t slot = (lo ^ (hi * 2654435761u)) & (gMaterialGpu.hashSlots - 1u);
+        for (UINT probe = 0; probe < gMaterialGpu.hashSlots; ++probe) {
             uint32_t* e = &hash[(size_t)slot * 4u];
             if (e[3] == 0u) {
                 e[0] = lo;
@@ -1116,98 +1223,19 @@ static void uploadSectionGridsGpu(DeviceContext& dev) {
                 e[3] = 1u;
                 break;
             }
-            slot = (slot + 1u) & (hashSlots - 1u);
+            slot = (slot + 1u) & (gMaterialGpu.hashSlots - 1u);
         }
     }
-    auto makeBuffer = [&](size_t bytes) -> Microsoft::WRL::ComPtr<ID3D12Resource> {
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-        hp.CreationNodeMask = 1;
-        hp.VisibleNodeMask = 1;
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = (UINT64)bytes;
-        rd.Height = 1;
-        rd.DepthOrArraySize = 1;
-        rd.MipLevels = 1;
-        rd.Format = DXGI_FORMAT_UNKNOWN;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        Microsoft::WRL::ComPtr<ID3D12Resource> buf;
-        if (FAILED(dev.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buf)))) {
-            return nullptr;
-        }
-        return buf;
-    };
-    auto grids = makeBuffer(cells.size() * sizeof(uint32_t));
-    auto hashBuf = makeBuffer(hash.size() * sizeof(uint32_t));
-    if (!grids || !hashBuf) {
-        diagLogLine("[rt-materials] gpu grids: buffer creation failed");
-        return;
-    }
-    void* p = nullptr;
-    if (FAILED(grids->Map(0, nullptr, &p)) || !p) {
-        return;
-    }
-    std::memcpy(p, cells.data(), cells.size() * sizeof(uint32_t));
-    grids->Unmap(0, nullptr);
-    if (FAILED(hashBuf->Map(0, nullptr, &p)) || !p) {
-        return;
-    }
-    std::memcpy(p, hash.data(), hash.size() * sizeof(uint32_t));
-    hashBuf->Unmap(0, nullptr);
-    if (!gMaterialGpu.heap) {
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        hd.NumDescriptors = 4;
-        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        if (FAILED(dev.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gMaterialGpu.heap)))) {
-            diagLogLine("[rt-materials] gpu grids: descriptor heap failed");
-            return;
-        }
-    }
-    const UINT inc = dev.device->GetDescriptorHandleIncrementSize(
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    D3D12_CPU_DESCRIPTOR_HANDLE h0 = gMaterialGpu.heap->GetCPUDescriptorHandleForHeapStart();
-    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-    sd.Format = DXGI_FORMAT_UNKNOWN;
-    sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sd.Buffer.FirstElement = 0;
-    sd.Buffer.NumElements = (UINT)cells.size();
-    sd.Buffer.StructureByteStride = 4;
-    D3D12_CPU_DESCRIPTOR_HANDLE h1 = h0;
-    h1.ptr += (SIZE_T)(inc * 2);   // slot 2: grids
-    D3D12_CPU_DESCRIPTOR_HANDLE h2 = h1;
-    h2.ptr += (SIZE_T)inc;          // slot 3: section hash
-    dev.device->CreateShaderResourceView(grids.Get(), &sd, h1);
-    D3D12_SHADER_RESOURCE_VIEW_DESC sh{};
-    sh.Format = DXGI_FORMAT_UNKNOWN;
-    sh.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-    sh.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sh.Buffer.FirstElement = 0;
-    sh.Buffer.NumElements = hashSlots;
-    sh.Buffer.StructureByteStride = 16;
-    dev.device->CreateShaderResourceView(hashBuf.Get(), &sh, h2);
-    if (gMaterialGpu.grids && gMaterialGpu.grids->GetDesc().Width != (UINT64)cells.size() * sizeof(uint32_t)) {
-        // The previous buffer may still be read by frames in flight; keep it alive.
-        gMaterialGpu.retired.push_back(gMaterialGpu.grids);
-    }
-    gMaterialGpu.grids = grids;
-    gMaterialGpu.hash = hashBuf;
+    writeBuf(gMaterialGpu.hash.Get(), hash.data(), hash.size() * sizeof(uint32_t));
     gMaterialGpu.gridSections = (UINT)nodes.size();
-    gMaterialGpu.gridCells = (UINT)(nodes.size() * 4096u);
-    gMaterialGpu.hashSlots = hashSlots;
     static UINT lastLogged = 0xFFFFFFFFu;
     if (gMaterialGpu.gridSections != lastLogged) {
         lastLogged = gMaterialGpu.gridSections;
         diagLogLine("[rt-materials] gpu grids: sections=%u cells=%u hash=%u",
-            (unsigned)gMaterialGpu.gridSections, (unsigned)cells.size(), (unsigned)hashSlots);
+            (unsigned)gMaterialGpu.gridSections, (unsigned)cells.size(),
+            (unsigned)gMaterialGpu.hashSlots);
     }
 }
-
-
 static void uploadMaterialTableGpu(DeviceContext& dev,
                                    const std::vector<RtxBlockMaterialRow>& rows) {
     if (!dev.device || rows.empty()) {
