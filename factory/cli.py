@@ -2172,6 +2172,7 @@ def run_exec(args) -> int:
                 save()
                 continue
             started = time.monotonic()
+            attempts = 1 + int(step.get("retries") or 0)
             attempt_logs = []
             result = None
             for attempt in range(attempts):
