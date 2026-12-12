@@ -18,12 +18,6 @@
   "fingerprint": "shader:shader.sun_cone",
   "history": [
     {
-      "at": "2026-12-12T08:25:00Z",
-      "by": "factory",
-      "event": "created",
-      "note": "native/tes ..."
-    },
-    {
       "at": "2026-12-12T08:48:06.145821Z",
       "by": "factory",
       "event": "recurred",

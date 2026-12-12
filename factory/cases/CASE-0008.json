@@ -72,12 +72,6 @@
   "fingerprint": "runtime:post-bench-device-hung",
   "history": [
     {
-      "at": "2026-12-12T10:12:03.429237Z",
-      "by": "factory",
-      "event": "note",
-      "note": "Added repo ..."
-    },
-    {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",

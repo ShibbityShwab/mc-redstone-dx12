@@ -66,12 +66,6 @@
   "fingerprint": "sensors:gpu",
   "history": [
     {
-      "at": "2026-12-12T10:11:54.935034Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance ..."
-    },
-    {
       "at": "2026-12-12T10:11:54.941910Z",
       "by": "factory",
       "event": "state:review->done",

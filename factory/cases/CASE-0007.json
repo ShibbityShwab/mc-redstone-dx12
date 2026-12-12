@@ -44,12 +44,6 @@
   "fingerprint": "controller:loop-v2",
   "history": [
     {
-      "at": "2026-12-12T10:11:55.259000Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance ..."
-    },
-    {
       "at": "2026-12-12T10:11:55.265930Z",
       "by": "factory",
       "event": "state:review->done",

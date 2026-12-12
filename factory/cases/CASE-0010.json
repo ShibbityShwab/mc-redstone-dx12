@@ -66,12 +66,6 @@
   "fingerprint": "gfx:scene-suite:1",
   "history": [
     {
-      "at": "2026-12-12T14:14:09.996763Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance ..."
-    },
-    {
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",

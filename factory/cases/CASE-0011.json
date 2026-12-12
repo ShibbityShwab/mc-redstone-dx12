@@ -44,12 +44,6 @@
   "fingerprint": "gfx:scene-isolation:1",
   "history": [
     {
-      "at": "2026-12-12T14:29:31.209449Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance ..."
-    },
-    {
       "at": "2026-12-12T14:29:31.215322Z",
       "by": "factory",
       "event": "state:review->done",

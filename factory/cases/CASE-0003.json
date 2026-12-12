@@ -87,12 +87,6 @@
   "fingerprint": "core:device-removed",
   "history": [
     {
-      "at": "2026-12-12T15:20:28.380278Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance ..."
-    },
-    {
       "at": "2026-12-12T15:20:28.387000Z",
       "by": "factory",
       "event": "state:review->done",

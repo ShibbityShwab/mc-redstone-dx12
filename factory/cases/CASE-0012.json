@@ -51,12 +51,6 @@
   "fingerprint": "world:template:1",
   "history": [
     {
-      "at": "2026-12-12T17:13:14.183234Z",
-      "by": "factory",
-      "event": "state:working->review",
-      "note": "acceptance run RUN-2 ..."
-    },
-    {
       "at": "2026-12-12T17:13:14.189660Z",
       "by": "factory",
       "event": "state:review->done",
