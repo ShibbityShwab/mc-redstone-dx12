@@ -433,8 +433,13 @@ if ($env:DX12_OFFLINE -eq '1') {
     $javaExe = [string]$tpl.javaExe
     $workDir = [string]$tpl.workingDir
     $argList = @($tpl.args | ForEach-Object { [string]$_ })
-    if (-not $javaExe -or -not $workDir -or $argList.Count -eq 0) {
-        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline template is incomplete (javaExe/workingDir/args)' })
+    $stdinLines = @($tpl.stdin | ForEach-Object { [string]$_ })
+    if (-not $javaExe -or -not $workDir -or $argList.Count -eq 0 -or $stdinLines.Count -eq 0) {
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline template is incomplete (javaExe/workingDir/args/stdin)' })
+        exit 2
+    }
+    if ($stdinLines -notcontains 'launch') {
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline template stdin has no launch line' })
         exit 2
     }
     $credentialKeys = @('--accessToken', '--uuid', '--username', '--userType', '--xuid', '--clientId', '--authSession')
@@ -448,10 +453,16 @@ if ($env:DX12_OFFLINE -eq '1') {
             }
         }
     }
+    $stdinPath = if ($env:DX12_OFFLINE_STDIN) { $env:DX12_OFFLINE_STDIN }
+        else { Join-Path $repo 'factory\tmp\offline-stdin.txt' }
+    $stdinDir = Split-Path -Parent $stdinPath
+    if ($stdinDir -and -not (Test-Path -LiteralPath $stdinDir)) { New-Item -ItemType Directory -Force -Path $stdinDir | Out-Null }
+    [IO.File]::WriteAllLines($stdinPath, $stdinLines, (New-Object System.Text.UTF8Encoding($false)))
     $quoted = @($argList | ForEach-Object {
             if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
         })
-    $launcherProcess = Start-Process -FilePath $javaExe -ArgumentList ($quoted -join ' ') -WorkingDirectory $workDir -PassThru
+    $launcherProcess = Start-Process -FilePath $javaExe -ArgumentList ($quoted -join ' ') `
+        -WorkingDirectory $workDir -RedirectStandardInput $stdinPath -PassThru
     $launcherPid = [int]$launcherProcess.Id
     $launcherExe = $javaExe
     $launcherHash = Get-CommandHash ($javaExe + ' ' + ($argList -join ' '))

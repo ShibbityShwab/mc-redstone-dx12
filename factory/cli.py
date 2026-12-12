@@ -1724,8 +1724,8 @@ def check_offline_launch(repo: Path) -> dict:
     requirements = {
         "factory-client": (client, ["DX12_OFFLINE", "offline lane", "FactoryBench",
                                     "--accessToken"]),
-        "offline-template": (template, ["CommandLineToArgvW", "offline-launch/1",
-                                        "--accessToken", "FactoryBench", "--gameDir"]),
+        "offline-template": (template, ["CommandLineToArgvW", "offline-launch/2",
+                                        "stdin", "assetIndex", "FactoryBench"]),
     }
     for name, (path, markers) in requirements.items():
         if not path.exists():

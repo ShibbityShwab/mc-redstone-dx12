@@ -137,8 +137,8 @@ class FactoryCliTest(unittest.TestCase):
               "factory refuses to kill an unowned -ProcessSnapshot "
               "# offline lane DX12_OFFLINE FactoryBench --accessToken\n")
         write(self.repo / "scripts" / "offline-template.ps1",
-              "# fixture CommandLineToArgvW offline-launch/1 --accessToken "
-              "FactoryBench --gameDir\n")
+              "# fixture CommandLineToArgvW offline-launch/2 stdin assetIndex "
+              "FactoryBench\n")
         for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):
             write(self.repo / name, "# fixture PidScoped factory-client.ps1\n")
         # Hermetic install root: the static factory-instance check must not read the host.
