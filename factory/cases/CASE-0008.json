@@ -32,6 +32,96 @@
       "runId": "RUN-20261212-164428-f3e0d2",
       "sha256": "b49bb210eb25a340f47952c4f198af4c836907f362ec81113aa2d974b3a2b0cd",
       "source": "factory/runs/RUN-20261212-164428-f3e0d2/latest.log"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/probe-summary-6499bb386bf4.json",
+      "attachedAt": "2026-12-12T10:45:18.318963Z",
+      "bytes": 5958,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "6499bb386bf4a45ebcb8821eb9da4fde13e4e5e0ae29d16256431ee00cc994ca",
+      "source": ".agents/scratch/device-hung/device-hung-2026-12-12-probe-summary.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/probeA-6rows-profile-empty-0960e1747d31.jsonl",
+      "attachedAt": "2026-12-12T10:45:18.588776Z",
+      "bytes": 15995,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "0960e1747d31a567d8bcf895f7e79023366dfaec3d1f0c807c1114ccfc9e13b0",
+      "source": "bench/matrix-hungprobe6.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
+      "attachedAt": "2026-12-12T10:45:18.857542Z",
+      "bytes": 2663,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "61d84a2874b2a575d6bb24fa2708e54fd6230ad56b530858a493bf20c19ecc36",
+      "source": "bench/matrix-hungprobeB2.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/probeB3-restore-active-normal-stop-965590336736.jsonl",
+      "attachedAt": "2026-12-12T10:45:19.122822Z",
+      "bytes": 2665,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "965590336736000483d3d632c8d63c97912c05312b60c4841f64f2b5ca5551e7",
+      "source": "bench/matrix-hungprobeB3.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/cycle1-6ef7f0a54c9d.jsonl",
+      "attachedAt": "2026-12-12T10:45:19.406334Z",
+      "bytes": 2662,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "6ef7f0a54c9daad308e4004f9e6fac237a3faaac1e45eb6d99a201de2b8caf3c",
+      "source": "bench/matrix-hungcycle1.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/cycle2-15bb4adf38db.jsonl",
+      "attachedAt": "2026-12-12T10:45:19.669299Z",
+      "bytes": 2661,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "15bb4adf38db64578158a8ddbf0345b9a011254199315610f3bb0e507993e49d",
+      "source": "bench/matrix-hungcycle2.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/cycle3-c3c2ded1a117.jsonl",
+      "attachedAt": "2026-12-12T10:45:19.935300Z",
+      "bytes": 2666,
+      "kind": "json",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "c3c2ded1a117f50e40f347c27de7e0c49c6c2f640bbbdb59d8bc816a0658de21",
+      "source": "bench/matrix-hungcycle3.jsonl"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/dll-diag-probeB-tail-6384cef9299d.log",
+      "attachedAt": "2026-12-12T10:45:20.202381Z",
+      "bytes": 114291,
+      "kind": "log",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "6384cef9299d363080e9e5089b869fcc1c5db43766de690fc46e45f764275123",
+      "source": ".agents/scratch/device-hung/dll-diag-probeB-tail.log"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/dll-diag-b3-cycles-tail-5254d0411f5d.log",
+      "attachedAt": "2026-12-12T10:45:20.477186Z",
+      "bytes": 168489,
+      "kind": "log",
+      "note": "2026-12-12 device-hung probe (CASE-0008 triage)",
+      "runId": null,
+      "sha256": "5254d0411f5d917eec129e31411b146c7957b6a6e9fc88c0a19a1e10ec7ec345",
+      "source": ".agents/scratch/device-hung/dll-diag-b3-cycles-tail.log"
     }
   ],
   "fingerprint": "runtime:post-bench-device-hung",
@@ -47,6 +137,12 @@
       "by": "factory",
       "event": "note",
       "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on DEVICE LOST / GetDeviceRemovedReason 0x887A0005/0x887A0006 lines). Additional observation 2026-12-12 17:01: attempt to reset the factory harness world from the user instance's FrozenAB2 (to work around the stale-session consequence) produced an EARLY device-hung during initial world render (GlobalSettingsUniform.update -> dx12MapBuffer, 0x887A0006) before any bench artifacts; run RUN-20261212-170046-8e4f84 was cancelled and the unproven world-reset change reverted. Recovery guidance: after a run whose guard.device_hung is fail, re-provision the factory instance (instance provision --force) before the next acceptance run; do not reseed the world from the user's harness copy."
+    },
+    {
+      "at": "2026-12-12T10:45:30.356250Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idle gap. 6 consecutive clean client sessions (A: 6 rows, profile {} -> no restore, 6/6 + ~300s idle; B2: smoke restore-active keep-client 1/1 + >300s; B3: smoke restore-active normal stop 1/1; 3 back-to-back churn cycles 1/1 each): 0 DEVICE LOST, 0 ReportedException. Full 34-key restoreConfig ran in B2/B3, so the bench-restore hypothesis is not supported. Found+fixed a real lane bug exposed by the probes: the readiness detector missed healthy clients (waitDiag read=0) -> fixes 112308e (markers/rotation/waitDiag) + b1d0d73 (FileShare.ReadWrite). Case stays open on runtime.device_removed; recurrence plan + probe evidence attached, write-up in docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Do not re-seed the factory world from the user copy."
     }
   ],
   "id": "CASE-0008",
@@ -63,7 +159,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "new",
+  "status": "triaged",
   "title": "Post-bench teardown DEVICE_HUNG (0x887A0006): fires after sampling on the factory client, 3/3 runs",
-  "updatedAt": "2026-12-12T10:12:03.429237Z"
+  "updatedAt": "2026-12-12T10:45:30.356250Z"
 }
