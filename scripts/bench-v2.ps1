@@ -35,6 +35,10 @@ param(
     [switch]$NoBuild,
     [switch]$DryRun,
     [switch]$NoReport,
+    # Factory lane: deploy/launch/stop through scripts\factory-client.ps1 so no
+    # unowned javaw/PrismLauncher can ever be killed by a factory run.
+    [switch]$PidScoped,
+    [string]$ClientStateFile = '',
     [int]$TimeoutSec = 900,
     [int]$PerInstanceVramMb = 1800,
     [string]$Baseline = '',
@@ -71,6 +75,9 @@ if ($Mode -eq 'matrix' -and $PSBoundParameters.ContainsKey('Instances') -and $In
     Log "note: -Instances is ignored in matrix mode (fps is only valid serially)"
 }
 if ($Mode -eq 'matrix') { $Instances = 1 }
+if ($Mode -eq 'parallel' -and $PidScoped) {
+    Die "-Mode parallel cannot run -PidScoped: the factory lane is one instance; slot copies have no verified client state"
+}
 if ($Mode -eq 'parallel') {
     if ($Instances -lt 2) { Die "-Mode parallel needs -Instances >= 2 (got $Instances)" }
     if ($Instances -gt 3) {
@@ -387,12 +394,27 @@ function Invoke-DeployRun([bool]$build) {
     $deployArgs = @('-SkipBuild')
     if ($build) { $deployArgs = @() }
     $deployArgs += @('-RepoRoot', $repo, '-InstanceId', $primaryId, '-PrismInstances', $instRoot)
-    $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-        (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+    if ($PidScoped) {
+        $deployArgs += @('-PidScoped')
+        if ($ClientStateFile) { $deployArgs += @('-ClientStateFile', $ClientStateFile) }
+    }
+    # PS 5.1 turns a native child's stderr into a terminating error when the
+    # caller's ErrorActionPreference is Stop (known pitfall; see check.ps1). The
+    # deploy child legitimately writes step progress there, so keep it
+    # non-terminating and use its exit code + STATE marker as the signal.
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+        $depRc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
     $text = $dep -join "`n"
-    if ($text -notmatch 'STATE: DX12 RUNNING') {
+    if ($text -notmatch 'STATE: DX12 RUNNING' -or $depRc -ne 0) {
         Log $text
-        Die "client did not reach DX12 RUNNING (deploy/launch failed)"
+        Die "client did not reach DX12 RUNNING (deploy/launch failed, exit $depRc)"
     }
     return $text
 }
@@ -523,7 +545,19 @@ foreach ($k in $script:origInactivity.Keys) {
 }
 
 if (-not $KeepClient) {
-    foreach ($s in $slots) { Stop-InstanceClient $s.Id }
+    if ($PidScoped) {
+        $stopArgs = @('-Action', 'stop', '-InstanceId', $primaryId, '-PrismInstances', $instRoot, '-RepoRoot', $repo)
+        if ($ClientStateFile) { $stopArgs += @('-StateFile', $ClientStateFile) }
+        $stopOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            (Join-Path $PSScriptRoot 'factory-client.ps1') @stopArgs 2>&1
+        $stopRc = $LASTEXITCODE
+        $stopOut | ForEach-Object { Log ([string]$_) }
+        if ($stopRc -ne 0) {
+            Log "WARN: PID-scoped stop exited $stopRc; a stale factory client may remain (client status shows ownership)"
+        }
+    } else {
+        foreach ($s in $slots) { Stop-InstanceClient $s.Id }
+    }
     Log "clients stopped (use -KeepClient to leave one in-world)"
 } else {
     Log "client(s) left running; shipped profile restored (rt_sun_cone_live applies next launch)"

@@ -48,4 +48,5 @@ factory/runs/
 factory/STATUS.md
 factory/OWNER-QUEUE.md
 factory/tmp/
+factory/env.local.json
 __pycache__/

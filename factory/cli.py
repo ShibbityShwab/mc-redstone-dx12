@@ -15,6 +15,7 @@ import contextlib
 import csv
 import ctypes
 import hashlib
+import inspect
 import json
 import os
 import platform
@@ -68,10 +69,18 @@ REQUIRED_SCRIPTS = [
     "scripts/common.ps1",
     "scripts/deploy-dx12-26.4.ps1",
     "scripts/build-native-26.4.ps1",
+    "scripts/factory-client.ps1",
     "native/tests/build-and-run.ps1",
     "native/tests/build-and-run-tex-copy-math.ps1",
     "native/tests/build-and-run-sun-cone.ps1",
 ]
+
+# Tokens that must never appear in the PID-scoped client path: a name/wildcard
+# kill cannot prove ownership, so it is forbidden there by static contract.
+KILL_SCOPE_FORBIDDEN = ["Stop-Process -Name", "Stop-Process -Id $_.", "taskkill /IM",
+                        "Get-Process prismlauncher | Stop-Process", "kill-process -name"]
+SAVE_GUARD_SCHEMA = "factory/save-guard/1"
+CLIENT_SCHEMA = "factory/client/1"
 
 
 class FactoryError(Exception):
@@ -180,6 +189,305 @@ def load_policy(repo: Path) -> dict:
     if not path.exists():
         return {}
     return read_json(path, {})
+
+
+# ---------------------------------------------------------------------------
+# install topology: user instance vs the dedicated factory instance
+# ---------------------------------------------------------------------------
+
+def policy_repo(policy: dict) -> dict:
+    return policy.get("repo", {}) if isinstance(policy, dict) else {}
+
+
+def factory_instance(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("factoryInstance") or "DX12-26.4-factory")
+
+
+def user_instance(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("instance") or "DX12-26.4")
+
+
+def user_save_name(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("userSave") or "New World")
+
+
+def harness_save_name(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("harnessSave") or "FrozenAB2")
+
+
+def prism_instances_dir(repo: Path) -> Path:
+    policy = load_policy(repo)
+    explicit = policy_repo(policy).get("prismInstances")
+    if explicit:
+        return Path(str(explicit))
+    env = os.environ.get("PRISM_INSTANCES")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("APPDATA", "")) / "PrismLauncher" / "instances"
+
+
+def instance_dir(repo: Path, name: str) -> Path:
+    return prism_instances_dir(repo) / name
+
+
+def client_script(repo: Path) -> Path:
+    return repo / "scripts" / "factory-client.ps1"
+
+
+def client_state_path(repo: Path, instance: str | None = None, run_id: str | None = None) -> Path:
+    inst = instance or factory_instance(repo)
+    if run_id:
+        return runs_dir(repo) / run_id / "client-state.json"
+    return repo / "factory" / "tmp" / f"client-{inst}.json"
+
+
+def run_factory_client(repo: Path, action: str, instance: str, state: Path, *,
+                       timeout: int = 300, extra: list[str] | None = None,
+                       process_snapshot: Path | None = None) -> dict:
+    """Invoke scripts/factory-client.ps1 with an argument list (no shell)."""
+    script = client_script(repo)
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing PID-scoped client script: {rel(repo, script)}")
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-Action", action, "-InstanceId", instance, "-RepoRoot", str(repo),
+           "-StateFile", str(state), "-TimeoutSec", str(int(timeout))]
+    if process_snapshot:
+        cmd += ["-ProcessSnapshot", str(process_snapshot)]
+    if extra:
+        cmd += list(extra)
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
+                              timeout=max(90, int(timeout) + 90), errors="replace")
+    except subprocess.TimeoutExpired:
+        raise FactoryError(EXIT_PARTIAL, f"factory-client {action} timed out")
+    payload = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("FACTORY-CLIENT: "):
+            try:
+                payload = json.loads(line[len("FACTORY-CLIENT: "):])
+            except json.JSONDecodeError:
+                payload = None
+    return {
+        "action": action, "exitCode": proc.returncode, "ok": proc.returncode == 0,
+        "result": payload,
+        "stdout": proc.stdout[-16000:], "stderr": proc.stderr[-8000:],
+    }
+
+
+# ---------------------------------------------------------------------------
+# save guard + offscreen sensor checks
+# ---------------------------------------------------------------------------
+
+def _hash_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_digest(root: Path) -> dict:
+    """Deterministic fingerprint of a directory tree (path + size + sha256)."""
+    root = root.resolve()
+    files: list[dict] = []
+    total = 0
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in sorted(filenames):
+                p = Path(dirpath) / name
+                try:
+                    if p.is_symlink() or not p.is_file():
+                        continue
+                    size = p.stat().st_size
+                    files.append({"path": str(p.relative_to(root)).replace("\\", "/"),
+                                  "size": size, "sha256": _hash_file(p)})
+                    total += size
+                except OSError:
+                    continue
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f["path"].encode("utf-8"))
+        h.update(b"\0")
+        h.update(f["sha256"].encode("ascii"))
+        h.update(b"\n")
+    return {"root": str(root), "exists": root.is_dir(), "files": len(files),
+            "bytes": total, "sha256": h.hexdigest() if files else ""}
+
+
+def user_save_dir(repo: Path) -> Path:
+    return instance_dir(repo, user_instance(repo)) / ".minecraft" / "saves" / user_save_name(repo)
+
+
+def capture_user_save(repo: Path) -> dict:
+    return {"schema": SAVE_GUARD_SCHEMA, "instance": user_instance(repo),
+            "save": user_save_name(repo), "tree": tree_digest(user_save_dir(repo)),
+            "capturedAt": now_ts()}
+
+
+def make_save_guard_before(check_id: str):
+    def fn(repo: Path, ctx: dict) -> dict:
+        snapshot = capture_user_save(repo)
+        path = Path(ctx["runDir"]) / "save-guard.json"
+        atomic_write_json(path, snapshot)
+        tree = snapshot["tree"]
+        if not tree["exists"]:
+            return {"id": check_id, "name": "user save fingerprint captured",
+                    "status": "fail", "detail": f"user save missing: {tree['root']}",
+                    "data": {"snapshot": rel(repo, path), "tree": tree}}
+        return {"id": check_id, "name": "user save fingerprint captured", "status": "pass",
+                "detail": f"{tree['files']} file(s), {tree['bytes']} bytes, treeSha256={tree['sha256'][:16]}",
+                "data": {"snapshot": rel(repo, path), "tree": tree}}
+    return fn
+
+
+def make_save_guard_after(check_id: str):
+    def fn(repo: Path, ctx: dict) -> dict:
+        path = Path(ctx["runDir"]) / "save-guard.json"
+        if not path.exists():
+            return {"id": check_id, "name": "user save unchanged by the client run",
+                    "status": "fail", "detail": "no before-snapshot; guard did not run"}
+        before = read_json(path, {})
+        after = capture_user_save(repo)
+        tree_after = after["tree"]
+        before_tree = before.get("tree", {})
+        same = bool(before_tree.get("exists")) and before_tree.get("sha256") == tree_after.get("sha256")
+        detail = ("user save tree unchanged" if same else
+                  f"USER SAVE CHANGED: before={str(before_tree.get('sha256'))[:16]} after={str(tree_after.get('sha256'))[:16]}")
+        detail += f" ({tree_after['files']} file(s), {tree_after['bytes']} bytes)"
+        return {"id": check_id, "name": "user save unchanged by the client run",
+                "status": "pass" if same else "fail", "detail": detail,
+                "data": {"before": before_tree, "after": tree_after}}
+    return fn
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_pid_scoped_refusal(repo: Path, ctx: dict) -> dict:
+    """Deterministic proof that the client kill scope is PID/ownership only.
+
+    Feeds synthetic process tables to scripts/factory-client.ps1: an unowned
+    javaw for the factory instance, an unrelated PrismLauncher, another
+    instance's client, an owned row (replaceable), and a PID whose command line
+    no longer matches the recorded state. The script must refuse every unowned
+    case and accept only the owned one. No real process is touched.
+    """
+    check_id = "integration.pid_scoped_refusal"
+    factory = factory_instance(repo)
+    other = user_instance(repo)
+    inst_root = prism_instances_dir(repo)
+    fixture_dir = Path(ctx["runDir"]) / "pid-scope"
+    fixture_dir.mkdir(parents=True, exist_ok=True)
+    javaw_path = r"C:\jdk-25\bin\javaw.exe"
+    prism_path = r"C:\PrismLauncher\prismlauncher.exe"
+    unowned_cmd = f"javaw.exe --gameDir C:/Prism/instances/{factory}/.minecraft"
+    other_cmd = f"prismlauncher.exe --launch {other}"
+    bare_cmd = "prismlauncher.exe"
+    owned_row = {"Name": "javaw.exe", "ProcessId": 41001, "ExecutablePath": javaw_path,
+                 "CommandLine": unowned_cmd}
+    other_row = {"Name": "prismlauncher.exe", "ProcessId": 41002,
+                 "ExecutablePath": prism_path, "CommandLine": other_cmd}
+    bare_row = {"Name": "prismlauncher.exe", "ProcessId": 41003,
+                "ExecutablePath": prism_path, "CommandLine": bare_cmd}
+    owned_state = {"schema": CLIENT_SCHEMA, "instance": factory, "gamePid": 41001,
+                   "gameExe": javaw_path, "gameCmdlineHash": _sha256_text(unowned_cmd)}
+    rows, errors = [], []
+
+    def run_case(name, snapshot_rows, *, state=None, action="preflight", expect=0,
+                 reason_contains=""):
+        snap = fixture_dir / f"{name}.snapshot.json"
+        st = fixture_dir / f"{name}.state.json"
+        atomic_write_json(snap, snapshot_rows)
+        if state is not None:
+            atomic_write_json(st, state)
+        else:
+            st.unlink(missing_ok=True)
+        res = run_factory_client(repo, action, factory, st, timeout=60,
+                                 extra=["-PrismInstances", str(inst_root)],
+                                 process_snapshot=snap)
+        payload = res["result"] or {}
+        reason = str(payload.get("reason") or "")
+        ok = res["exitCode"] == expect and (not reason_contains or reason_contains in reason)
+        rows.append({"case": name, "action": action, "expectExit": expect,
+                     "exit": res["exitCode"], "ok": ok, "refused": payload.get("refused"),
+                     "reason": reason[:300]})
+        if not ok:
+            errors.append(f"{name}: exit={res['exitCode']} expected={expect} "
+                          f"reason={reason[:200]!r} stderr={res['stderr'][-300:]!r}")
+        return payload
+
+    if not (inst_root / factory).is_dir():
+        return {"id": check_id, "name": "PID-scoped client refuses unowned kill",
+                "status": "warn",
+                "detail": f"factory instance {factory!r} not provisioned; run `instance provision`",
+                "data": {"rows": rows, "errors": errors}}
+
+    run_case("empty", [])
+    run_case("unowned-target", [owned_row], expect=2, reason_contains="refuses to kill")
+    run_case("other-instance", [other_row], expect=2, reason_contains="refuses to kill")
+    run_case("bare-launcher", [bare_row], expect=2, reason_contains="refuses to kill")
+    run_case("owned-replaceable", [owned_row], state=owned_state, expect=0)
+    changed_row = dict(owned_row, CommandLine=f"javaw.exe --gameDir C:/Prism/instances/{other}/.minecraft")
+    run_case("identity-changed", [changed_row], state=owned_state, action="stop", expect=2)
+    status = "pass" if not errors else "fail"
+    return {"id": check_id, "name": "PID-scoped client refuses unowned kill", "status": status,
+            "detail": (f"{len(rows)} kill-scope case(s) verified; no real process touched"
+                       if not errors else "; ".join(errors[:4])),
+            "data": {"rows": rows, "errors": errors, "instance": factory}}
+
+
+def check_user_hold_refusal(repo: Path, ctx: dict) -> dict:
+    """Prove a user hold makes a client-tier run refuse before touching anything."""
+    check_id = "integration.user_hold_refusal"
+    existing = hold_view(repo)
+    we_set = not bool(existing.get("held"))
+    before_pids = sorted(process_pids({"javaw.exe", "prismlauncher.exe"}))
+    run_id, status, error = None, None, ""
+    try:
+        if we_set:
+            set_hold(repo, "factory integration refusal probe")
+        started = start_run(repo, "smoke", None, False)
+        run_id = started["runId"]
+        run = wait_run(repo, run_id, 180)
+        status = run.get("status")
+        error = str(run.get("error") or "")
+    finally:
+        if we_set:
+            clear_hold(repo)
+    after_pids = sorted(process_pids({"javaw.exe", "prismlauncher.exe"}))
+    ok = (status == "refused" and "user hold" in error and before_pids == after_pids)
+    return {"id": check_id, "name": "user hold refuses a client-tier run", "status": "pass" if ok else "fail",
+            "detail": (f"run {run_id} refused before lease/launch; client pids unchanged ({len(before_pids)})"
+                       if ok else
+                       f"hold refusal not proven: status={status} error={error!r} pids {before_pids}->{after_pids}"),
+            "data": {"runId": run_id, "status": status, "error": error,
+                     "holdWasSet": not we_set, "pidsBefore": before_pids, "pidsAfter": after_pids}}
+
+
+def load_local_env(repo: Path) -> dict:
+    """Apply machine-local, git-ignored environment (factory/env.local.json).
+
+    Worktrees are clean checkouts: toolchain paths that live beside the main
+    checkout (NGX SDK, CMake, Ninja, JDK, gradle cache, FSR DLLs) are inherited
+    from the main repo's legacy layout only when the script runs from there. A
+    local, ignored env file makes the factory lane reproducible from any
+    worktree without committing machine paths. An already-set variable wins.
+    """
+    path = repo / "factory" / "env.local.json"
+    if os.environ.get("FACTORY_ENV_FILE"):
+        path = Path(os.environ["FACTORY_ENV_FILE"])
+    if not path.exists():
+        return {}
+    data = read_json(path, {})
+    applied = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(key, str) and isinstance(value, str) and key not in os.environ:
+                os.environ[key] = value
+                applied[key] = value
+    return applied
 
 
 def git_common_dir(repo: Path) -> Path:
@@ -560,6 +868,11 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
         "smoke.check": ["scripts/", "java-mod/", "native/"],
         "core.check": ["scripts/", "java-mod/", "native/"],
         "full.check": ["scripts/", "java-mod/", "native/"],
+        "integration.check": ["scripts/", "factory/", "java-mod/", "native/"],
+        "integration.pid_scoped_refusal": ["scripts/", "factory/"],
+        "integration.user_hold_refusal": ["factory/"],
+        "guard.save_before": ["factory/"],
+        "guard.save_after": ["factory/"],
     }
     existing = None
     for c in load_cases(repo):
@@ -808,9 +1121,91 @@ def check_scripts(repo: Path) -> dict:
     }
 
 
+def check_factory_instance(repo: Path) -> dict:
+    """The dedicated instance is the only client the factory lane may target."""
+    check_id = "static.factory_instance"
+    root = prism_instances_dir(repo)
+    factory = factory_instance(repo)
+    user = user_instance(repo)
+    user_save = user_save_name(repo)
+    harness = harness_save_name(repo)
+    fdir = root / factory
+    marker = fdir / "factory-instance.json"
+    errors, warns = [], []
+    if not root.is_dir():
+        warns.append(f"Prism instances dir not found: {root}")
+    if not (fdir / ".minecraft").is_dir():
+        warns.append(f"factory instance not provisioned: {fdir}")
+    else:
+        if not marker.exists():
+            errors.append(f"{rel(repo, marker)} missing: instance provenance unproven")
+        saves = fdir / ".minecraft" / "saves"
+        if not (saves / harness).is_dir():
+            errors.append(f"factory instance is missing harness save {harness!r}")
+        if (saves / user_save).exists():
+            errors.append(f"factory instance contains the user save {user_save!r}; it must be excluded")
+        if not (fdir / ".minecraft" / "mods").is_dir():
+            errors.append("factory instance has no mods directory")
+    user_dir = root / user / ".minecraft" / "saves" / user_save
+    if root.is_dir() and not user_dir.is_dir():
+        warns.append(f"user save not found: {user_dir}")
+    if errors:
+        status = "fail"
+        detail = "; ".join(errors[:5])
+    elif warns:
+        status = "warn"
+        detail = "; ".join(warns[:5])
+    else:
+        status = "pass"
+        detail = f"{factory}: harness save {harness!r}, user save {user_save!r} excluded"
+    return {"id": check_id, "name": "dedicated factory instance is provisioned and isolated",
+            "status": status, "detail": detail,
+            "data": {"instancesDir": str(root), "factoryInstance": factory,
+                     "userInstance": user, "userSave": user_save,
+                     "harnessSave": harness, "errors": errors, "warnings": warns}}
+
+
+def check_client_kill_scope(repo: Path) -> dict:
+    """Static contract: the PID-scoped path can only kill verified-owned PIDs."""
+    check_id = "static.client_kill_scope"
+    errors, rows = [], []
+    script = client_script(repo)
+    required_markers = ["Test-OwnedRow", "Stop-Process -Id", "FACTORY-CLIENT:",
+                        "factory refuses to kill an unowned", "-ProcessSnapshot"]
+    if not script.exists():
+        errors.append(f"missing {rel(repo, script)}")
+    else:
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for marker in required_markers:
+            rows.append({"file": rel(repo, script), "marker": marker, "found": marker in text})
+            if marker not in text:
+                errors.append(f"{rel(repo, script)}: missing ownership marker {marker!r}")
+        lowered = text.lower()
+        for forbidden in KILL_SCOPE_FORBIDDEN:
+            found = forbidden.lower() in lowered
+            rows.append({"file": rel(repo, script), "forbidden": forbidden, "found": found})
+            if found:
+                errors.append(f"{rel(repo, script)}: forbidden unowned-kill token {forbidden!r}")
+    for name in ("scripts/deploy-dx12-26.4.ps1", "scripts/bench-v2.ps1", "scripts/check.ps1"):
+        p = repo / name
+        text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+        has = "PidScoped" in text
+        if name != "scripts/check.ps1":
+            has = has and "factory-client.ps1" in text
+        rows.append({"file": name, "marker": "pid-scoped plumbing", "found": has})
+        if not has:
+            errors.append(f"{name}: missing -PidScoped plumbing")
+    return {"id": check_id, "name": "client kill scope is PID/ownership only",
+            "status": "fail" if errors else "pass",
+            "detail": ("kill scope verified: no name/wildcard kill in the factory path"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
-    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state, check_context_budget):
+    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
+               check_context_budget, check_factory_instance, check_client_kill_scope):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -896,10 +1291,38 @@ def classify_check(res: dict) -> tuple[str, str]:
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
-    def ps_step(sid, script, args, timeout, classify, report_only=False):
+    def ps_step(sid, script, args, timeout, classify, report_only=False, env=None):
         return {"kind": "ps", "id": sid, "script": script, "args": args,
                 "timeout": timeout, "classify": classify, "reportOnly": report_only,
-                "exe": ps}
+                "exe": ps, "env": env or {}}
+
+    def static_steps(tier_prefix: bool = False):
+        out = []
+        for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
+                        ("static.scenario_schema", check_scenarios),
+                        ("static.scripts_present", check_scripts),
+                        ("static.factory_state", check_factory_state),
+                        ("static.context_budget", check_context_budget),
+                        ("static.factory_instance", check_factory_instance),
+                        ("static.client_kill_scope", check_client_kill_scope)):
+            out.append({"kind": "py", "id": sid, "fn": fn})
+        return out
+
+    def client_steps(tier_name: str, fast: bool, timeout: int) -> list[dict]:
+        factory = factory_instance(repo)
+        state = "factory/runs/{RUN}/client-state.json"
+        args = ["-Fast"] if fast else []
+        args += ["-Tag", f"factory-{tier_name}-{'-'.join([]) or ''}{{RUN}}".replace("--", "-"),
+                 "-InstanceId", factory, "-PidScoped", "-ClientStateFile", state]
+        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo)}
+        return [
+            {"kind": "py", "id": "guard.save_before",
+             "fn": make_save_guard_before("guard.save_before")},
+            ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
+                    classify_check, env=env),
+            {"kind": "py", "id": "guard.save_after",
+             "fn": make_save_guard_after("guard.save_after")},
+        ]
 
     steps: list[dict] = []
     if tier in ("unit", "shader"):
@@ -908,23 +1331,26 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                 ps_step("unit.motion_harness", "native/tests/build-and-run.ps1", [], 300, classify_motion),
                 ps_step("unit.tex_copy_math", "native/tests/build-and-run-tex-copy-math.ps1", [], 300, classify_texcopy),
             ])
-            for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
-                            ("static.scenario_schema", check_scenarios),
-                            ("static.scripts_present", check_scripts),
-                            ("static.factory_state", check_factory_state),
-                            ("static.context_budget", check_context_budget)):
-                steps.append({"kind": "py", "id": sid, "fn": fn})
+            steps.extend(static_steps())
         if tier == "shader" or include_gpu:
             steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
                                  ["4", "0.267"], 300, classify_suncone, report_only=True))
         return steps
-    if tier == "smoke":
-        return [ps_step("smoke.check", "scripts/check.ps1", ["-Fast", "-Tag", "factory-{RUN}"],
-                        1800, classify_check)]
-    if tier in ("core", "full"):
-        steps = [ps_step(f"{tier}.check", "scripts/check.ps1", ["-Tag", "factory-{RUN}"],
-                         3600, classify_check)]
+    if tier == "integration":
+        # Deterministic proof bundle for the integration lane itself: static
+        # contracts, refusal paths, then one smoke-tier client run guarded by a
+        # user-save fingerprint before/after.
+        steps.extend(static_steps())
+        steps.append({"kind": "py", "id": "integration.user_hold_refusal",
+                      "fn": check_user_hold_refusal})
+        steps.append({"kind": "py", "id": "integration.pid_scoped_refusal",
+                      "fn": check_pid_scoped_refusal})
+        steps.extend(client_steps("integration", True, 2400))
         return steps
+    if tier == "smoke":
+        return client_steps("smoke", True, 1800)
+    if tier in ("core", "full"):
+        return client_steps(tier, False, 3600)
     raise FactoryError(EXIT_REFUSED, f"unknown tier: {tier}")
 
 
@@ -1023,7 +1449,7 @@ def run_exec(args) -> int:
         save()
         tier = run["tier"]
         include_gpu = bool(run.get("includeGpu"))
-        needs_client = tier in ("smoke", "core", "full")
+        needs_client = tier in ("smoke", "core", "full", "integration")
         needs_gpu = tier == "shader" or include_gpu or needs_client
         if needs_gpu:
             hold = hold_view(repo)
@@ -1051,10 +1477,25 @@ def run_exec(args) -> int:
                 save()
                 return EXIT_REFUSED
             lease_kind = "client" if needs_client else "gpu"
+            if needs_client:
+                fdir = instance_dir(repo, factory_instance(repo))
+                if not (fdir / ".minecraft").is_dir():
+                    run["status"] = "refused"
+                    run["error"] = (f"dedicated factory instance {factory_instance(repo)!r} is not provisioned "
+                                    f"at {fdir}; run `python factory/cli.py instance provision --json`")
+                    run.setdefault("steps", []).append({
+                        "id": "preflight", "name": "factory instance precondition", "status": "refused",
+                        "detail": run["error"], "durationSec": 0.0, "reportOnly": False,
+                    })
+                    run["finishedAt"] = now_ts()
+                    write_report(repo, run)
+                    save()
+                    return EXIT_REFUSED
             lease = acquire_lease(repo, lease_kind, f"factory:{run_id}", 7200,
                                   note=f"tier={tier} run={run_id}")
             run["lease"] = {"kind": lease_kind, "leaseId": lease["leaseId"]}
             save()
+        run_ctx = {"runId": run_id, "runDir": rdir, "tier": tier}
         steps = build_steps(repo, tier, include_gpu)
         for step in steps:
             sid = step["id"]
@@ -1063,7 +1504,11 @@ def run_exec(args) -> int:
             started = time.monotonic()
             if step["kind"] == "py":
                 try:
-                    result = step["fn"](repo)
+                    fn = step["fn"]
+                    param_count = len(inspect.signature(fn).parameters)
+                    result = fn(repo, run_ctx) if param_count >= 2 else fn(repo)
+                    result.setdefault("id", sid)
+                    result.setdefault("name", sid)
                     result.setdefault("durationSec", round(time.monotonic() - started, 2))
                     result.setdefault("reportOnly", False)
                 except Exception as exc:
@@ -1074,9 +1519,12 @@ def run_exec(args) -> int:
                 step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
                 cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
                        "-File", str(repo / step["script"]), *step_args]
+                step_env = dict(os.environ)
+                step_env.update({str(k): str(v) for k, v in (step.get("env") or {}).items()})
                 res = run_process(cmd, repo, step["timeout"],
                                   Path(str(log_base) + ".stdout.log"),
-                                  Path(str(log_base) + ".stderr.log"))
+                                  Path(str(log_base) + ".stderr.log"),
+                                  env=step_env)
                 status, detail = step["classify"](res)
                 result = {"id": sid, "name": sid, "status": status, "detail": detail,
                           "durationSec": res["durationSec"], "exitCode": res["exitCode"],
@@ -1126,6 +1574,16 @@ def run_exec(args) -> int:
         return EXIT_INTERNAL
     finally:
         stop.set()
+        if run.get("tier") in ("smoke", "core", "full", "integration"):
+            # Best-effort PID-scoped cleanup: if the harness died before its own
+            # stop path, only state-recorded PIDs are stopped. The state file is
+            # the sole proof of ownership; unowned processes are never touched.
+            try:
+                state = client_state_path(repo, factory_instance(repo), run_id)
+                if state.exists():
+                    run_factory_client(repo, "stop", factory_instance(repo), state, timeout=90)
+            except Exception:
+                pass
         if lease and lease_kind:
             try:
                 release_lease(repo, lease_kind, lease["leaseId"])
@@ -1334,16 +1792,44 @@ def cmd_doctor(args) -> int:
     presentmon = shutil.which("PresentMon.exe") or shutil.which("presentmon")
     add("PresentMon", bool(presentmon), presentmon or "not found",
         "winget install Intel.PresentMon.Console; independent frame timing", kind="warn")
-    instances = Path(os.environ.get("APPDATA", "")) / "PrismLauncher" / "instances"
+    instances = prism_instances_dir(repo)
     add("Prism instances", instances.is_dir(), str(instances), "install Prism / set PRISM_INSTANCES", kind="warn")
     if instances.is_dir():
         names = {p.name for p in instances.iterdir() if p.is_dir()}
-        add("Prism DX12-26.4", "DX12-26.4" in names,
+        add("Prism user instance", user_instance(repo) in names,
             ", ".join(sorted(n for n in names if n.startswith("DX12"))) or "none",
-            "create/install the DX12-26.4 instance", kind="warn")
-        add("Prism factory instance", "DX12-26.4-factory" in names,
-            "DX12-26.4-factory" if "DX12-26.4-factory" in names else "not created",
-            "recommended: dedicated instance so factory launches never kill the user's client", kind="warn")
+            "create/install the user instance", kind="warn")
+    inst_check = check_factory_instance(repo)
+    add("Prism factory instance", inst_check["status"] == "pass", inst_check["detail"],
+        "python factory/cli.py instance provision --json", kind="warn")
+    save_tree = tree_digest(user_save_dir(repo))
+    add("user save", save_tree["exists"],
+        (f"{user_save_name(repo)}: {save_tree['files']} file(s), sha256={save_tree['sha256'][:16]}"
+         if save_tree["exists"] else f"missing: {user_save_dir(repo)}"),
+        "the factory fingerprints this save before/after every client run", kind="warn")
+    kill_scope = check_client_kill_scope(repo)
+    add("client kill scope", kill_scope["status"] == "pass", kill_scope["detail"],
+        "restore scripts/factory-client.ps1", kind="warn")
+    if (instance_dir(repo, factory_instance(repo)) / ".minecraft").is_dir():
+        try:
+            res = run_factory_client(repo, "status", factory_instance(repo),
+                                     client_state_path(repo), timeout=60)
+            payload = res["result"] or {}
+            procs = payload.get("processes") or {}
+            unowned = ((procs.get("targetUnowned") or []) + (procs.get("otherInstance") or [])
+                       + (procs.get("unrelatedLauncher") or []))
+            owned = procs.get("owned") or []
+            add("factory client ownership", not unowned,
+                f"owned={len(owned)} unowned={len(unowned)} "
+                f"state={'yes' if client_state_path(repo).exists() else 'no'}",
+                "`client stop` only stops state-recorded PIDs; unowned processes are never killed",
+                kind="warn")
+        except FactoryError as exc:
+            add("factory client ownership", False, exc.message,
+                "check scripts/factory-client.ps1", kind="warn")
+    sensor_script = repo / "native" / "tests" / "build-and-run-dx12host.ps1"
+    add("dx12host sensor", sensor_script.exists(), rel(repo, sensor_script) if sensor_script.exists() else "not built yet",
+        "offscreen self-tests sensor (shader tier)", kind="warn")
     vcvars = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
     add("vcvars64", vcvars.exists(), str(vcvars), "install MSVC 2022 Build Tools", kind="warn")
     dxc = repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll"
@@ -1550,13 +2036,240 @@ def cmd_client_release(args) -> int:
     return EXIT_OK
 
 
+def client_status_data(repo: Path) -> dict:
+    factory = factory_instance(repo)
+    state = client_state_path(repo, factory)
+    pids = process_pids({"javaw.exe", "prismlauncher.exe"})
+    data = {
+        "hold": hold_view(repo),
+        "pids": pids,
+        "leases": {k: lease_view(repo, k) for k in ("gpu", "client")},
+        "factoryInstance": factory,
+        "userInstance": user_instance(repo),
+        "factoryInstanceDir": str(instance_dir(repo, factory)),
+        "factoryInstanceProvisioned": (instance_dir(repo, factory) / ".minecraft").is_dir(),
+        "stateFile": str(state),
+        "state": read_json(state, None) if state.exists() else None,
+    }
+    script = client_script(repo)
+    if script.exists() and (instance_dir(repo, factory) / ".minecraft").is_dir():
+        try:
+            res = run_factory_client(repo, "status", factory, state, timeout=60)
+            data["client"] = res["result"]
+            data["clientExit"] = res["exitCode"]
+        except FactoryError as exc:
+            data["client"] = {"ok": False, "error": exc.message}
+    else:
+        data["client"] = {"ok": False, "error": "factory client script or instance missing"}
+    client = data.get("client") or {}
+    owned = (client.get("processes") or {}).get("owned") or []
+    data["summary"] = (f"hold={data['hold'].get('held')} pids={pids or 'none'} "
+                       f"factoryInstance={factory} provisioned={data['factoryInstanceProvisioned']} "
+                       f"owned={len(owned)} clientLease={data['leases']['client'].get('held')}")
+    return data
+
+
 def cmd_client_status(args) -> int:
     repo = repo_from_args(args)
-    data = {"hold": hold_view(repo), "pids": process_pids({"javaw.exe", "prismlauncher.exe"}),
-            "leases": {k: lease_view(repo, k) for k in ("gpu", "client")}}
-    data["summary"] = (f"hold={data['hold'].get('held')} running={data['pids'] or 'none'} "
-                       f"clientLease={data['leases']['client'].get('held')}")
+    data = client_status_data(repo)
     emit(args, {"ok": True, **data})
+    return EXIT_OK
+
+
+def cmd_client_launch(args) -> int:
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to launch non-factory instance {instance!r}; the factory lane only targets {factory!r}")
+    hold = hold_view(repo)
+    if hold.get("held"):
+        raise FactoryError(EXIT_REFUSED, "user hold is set: " + str(hold.get("reason")))
+    lease = lease_view(repo, "client")
+    if not lease.get("held") and not getattr(args, "allow_unleased", False):
+        raise FactoryError(EXIT_REFUSED,
+                           "client lease is not held; acquire one with `python factory/cli.py lease acquire --kind client --owner <name>`")
+    if not (instance_dir(repo, instance) / ".minecraft").is_dir():
+        raise FactoryError(EXIT_REFUSED, f"factory instance not provisioned: {instance_dir(repo, instance)}")
+    state = Path(args.state) if args.state else client_state_path(repo, instance)
+    res = run_factory_client(repo, "launch", instance, state, timeout=args.timeout)
+    data = {"ok": res["exitCode"] == 0, "exitCode": res["exitCode"],
+            "instance": instance, "stateFile": str(state), "client": res["result"],
+            "stdout": res["stdout"], "stderr": res["stderr"],
+            "summary": (f"{'launched' if res['exitCode'] == 0 else 'launch failed'} {instance} "
+                        f"(exit {res['exitCode']}) state={state}")}
+    emit(args, data)
+    return EXIT_OK if res["exitCode"] == 0 else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+def cmd_client_stop(args) -> int:
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to stop non-factory instance {instance!r}; the factory lane only owns {factory!r}")
+    state = Path(args.state) if args.state else client_state_path(repo, instance)
+    if not (client_script(repo)).exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, client_script(repo))}")
+    res = run_factory_client(repo, "stop", instance, state, timeout=args.timeout)
+    data = {"ok": res["exitCode"] == 0, "exitCode": res["exitCode"],
+            "instance": instance, "stateFile": str(state), "client": res["result"],
+            "stdout": res["stdout"], "stderr": res["stderr"],
+            "summary": (f"stopped {instance} (exit {res['exitCode']})" if res["exitCode"] == 0
+                        else f"stop refused/failed for {instance} (exit {res['exitCode']})")}
+    emit(args, data)
+    return EXIT_OK if res["exitCode"] == 0 else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+# ---------------------------------------------------------------------------
+# instance provisioning (dedicated factory Prism instance)
+# ---------------------------------------------------------------------------
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _set_ini_name(cfg: Path, name: str) -> None:
+    text = cfg.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    text = re.sub(r"(?m)^name=.*$", f"name={name}", text)
+    if re.search(r"(?m)^JoinWorldOnLaunch=", text):
+        text = re.sub(r"(?m)^JoinWorldOnLaunch=.*$", "JoinWorldOnLaunch=", text)
+    elif "[UI]" in text:
+        text = text.replace("[UI]", "JoinWorldOnLaunch=\n[UI]", 1)
+    else:
+        text = text.rstrip("\n") + "\nJoinWorldOnLaunch=\n"
+    atomic_write_bytes(cfg, text.replace("\n", "\r\n").encode("utf-8"))
+
+
+def _copy_instance_tree(src: Path, dst: Path, *, user_save: str) -> dict:
+    skip_dirs = {"logs", "crash-reports", "screenshots"}
+    copied = skipped = total = 0
+    for dirpath, dirnames, filenames in os.walk(src):
+        relp = Path(dirpath).relative_to(src)
+        parts = relp.parts
+        keep = []
+        for d in sorted(dirnames):
+            if parts == (".minecraft",) and d in skip_dirs:
+                skipped += 1
+                continue
+            if parts == (".minecraft", "saves") and d == user_save:
+                skipped += 1
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        target_dir = dst / relp
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in sorted(filenames):
+            if parts == (".minecraft", "saves", user_save):
+                skipped += 1
+                continue
+            sp = Path(dirpath) / name
+            if sp.is_symlink() or not sp.is_file():
+                continue
+            tp = target_dir / name
+            shutil.copy2(sp, tp)
+            copied += 1
+            try:
+                total += tp.stat().st_size
+            except OSError:
+                pass
+    return {"copied": copied, "skipped": skipped, "bytes": total}
+
+
+def cmd_instance_status(args) -> int:
+    repo = repo_from_args(args)
+    root = prism_instances_dir(repo)
+    factory = factory_instance(repo)
+    user = user_instance(repo)
+    names = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    fdir = root / factory
+    marker = read_json(fdir / "factory-instance.json", None) if (fdir / "factory-instance.json").exists() else None
+    mods = sorted(p.name for p in (fdir / ".minecraft" / "mods").glob("*")) if (fdir / ".minecraft" / "mods").is_dir() else []
+    dll = fdir / ".minecraft" / "dx12mod" / "dx12_mc.dll"
+    data = {
+        "instancesDir": str(root), "instances": names,
+        "factoryInstance": factory, "factoryInstanceDir": str(fdir),
+        "factoryExists": fdir.is_dir(),
+        "factoryProvisioned": bool(marker),
+        "marker": marker,
+        "factoryMods": mods,
+        "factoryDll": {"path": str(dll), "exists": dll.exists(),
+                       "sha256": _hash_file(dll)[:16] if dll.exists() else ""},
+        "userInstance": user, "userSave": str(user_save_dir(repo)),
+        "userSaveSha256": tree_digest(user_save_dir(repo)).get("sha256", "")[:16],
+    }
+    data["summary"] = (f"instances={len(names)} factory={factory} provisioned={data['factoryProvisioned']} "
+                       f"userSave={user_save_name(repo)} sha={data['userSaveSha256']}")
+    emit(args, {"ok": True, **data})
+    return EXIT_OK
+
+
+def cmd_instance_provision(args) -> int:
+    repo = repo_from_args(args)
+    root = prism_instances_dir(repo)
+    src_name = args.from_instance or user_instance(repo)
+    dst_name = args.to_instance or factory_instance(repo)
+    if src_name == dst_name:
+        raise FactoryError(EXIT_REFUSED, "source and target are the same instance")
+    src = root / src_name
+    dst = root / dst_name
+    if not (src / ".minecraft").is_dir():
+        raise FactoryError(EXIT_REFUSED, f"source instance missing: {src}")
+    marker = dst / "factory-instance.json"
+    if dst.exists():
+        if not args.force:
+            raise FactoryError(EXIT_REFUSED,
+                               f"target instance already exists: {dst} (rerun with --force to replace a factory-provisioned instance)")
+        if not marker.exists():
+            raise FactoryError(EXIT_REFUSED,
+                               f"refusing to delete {dst}: no factory-instance.json marker, so the factory did not create it")
+        shutil.rmtree(dst)
+    user_save = user_save_name(repo)
+    harness = harness_save_name(repo)
+    user_dir = src / ".minecraft" / "saves" / user_save
+    before = tree_digest(user_dir)
+    copy = _copy_instance_tree(src, dst, user_save=user_save)
+    cfg = dst / "instance.cfg"
+    if cfg.exists():
+        _set_ini_name(cfg, dst_name)
+    saves = dst / ".minecraft" / "saves"
+    for lock in saves.glob("*/session.lock"):
+        lock.unlink(missing_ok=True)
+    after = tree_digest(user_dir)
+    checks = {
+        "harnessSavePresent": (saves / harness).is_dir(),
+        "userSaveExcluded": not (saves / user_save).exists(),
+        "userSaveUnchanged": before.get("sha256") == after.get("sha256"),
+        "minecraftPresent": (dst / ".minecraft").is_dir(),
+    }
+    failed = [k for k, v in checks.items() if not v]
+    marker_data = {
+        "schema": "factory/instance/1", "factoryVersion": VERSION,
+        "createdAt": now_ts(), "sourceInstance": src_name, "instance": dst_name,
+        "userSaveExcluded": user_save, "harnessSave": harness,
+        "copy": copy, "sourceUserSaveSha256": before.get("sha256"),
+        "checks": checks,
+    }
+    if failed:
+        atomic_write_json(marker, {**marker_data, "checks": checks, "ok": False})
+        raise FactoryError(EXIT_FAIL, f"instance provisioning verification failed: {failed}",
+                           {"target": str(dst), "checks": checks})
+    atomic_write_json(marker, {**marker_data, "ok": True})
+    emit(args, {"ok": True, "instance": dst_name, "dir": str(dst),
+                "source": src_name, "copy": copy, "checks": checks,
+                "userSave": {"path": str(user_dir), "sha256": before.get("sha256"),
+                             "unchanged": checks["userSaveUnchanged"]},
+                "harnessSave": str(saves / harness),
+                "summary": (f"provisioned {dst_name} from {src_name}: {copy['copied']} files, "
+                            f"{copy['bytes']} bytes, user save excluded and unchanged")})
     return EXIT_OK
 
 
@@ -1722,6 +2435,8 @@ def cmd_tick(args) -> int:
         })
         mapping = {"pass": EXIT_OK, "fail": EXIT_FAIL, "refused": EXIT_REFUSED,
                    "error": EXIT_INTERNAL, "cancelled": EXIT_REFUSED}
+        if run.get("status") == "refused":
+            return EXIT_REFUSED
         return mapping.get(report.get("verdict"), EXIT_FAIL)
 
 
@@ -1813,7 +2528,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = csub.add_parser("new", parents=[common], help="create a case")
     p.add_argument("--title", required=True)
     p.add_argument("--severity", default="P2", choices=["P0", "P1", "P2", "P3"])
-    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "opt", "refactor"])
+    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "opt", "refactor"])
     p.add_argument("--risk", default="low", choices=["low", "high"])
     p.add_argument("--scope", action="append", default=[])
     p.add_argument("--check", action="append", default=[])
@@ -1871,7 +2586,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", default="", choices=["", "gpu", "client"])
     p.set_defaults(func=cmd_lease_status)
 
-    client = sub.add_parser("client", parents=[common], help="user hold and client state")
+    client = sub.add_parser("client", parents=[common],
+                            help="user hold, PID-scoped factory client, client state")
     clsub = client.add_subparsers(dest="client_command", required=True)
     p = clsub.add_parser("hold", parents=[common])
     p.add_argument("--reason", default="user is playing")
@@ -1880,11 +2596,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_client_release)
     p = clsub.add_parser("status", parents=[common])
     p.set_defaults(func=cmd_client_status)
+    p = clsub.add_parser("launch", parents=[common], help="launch the dedicated factory client (PID-scoped)")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--state", default="", help="client ownership state file")
+    p.add_argument("--timeout", type=int, default=300)
+    p.add_argument("--allow-unleased", action="store_true",
+                   help="diagnostic only: bypass the client lease requirement")
+    p.set_defaults(func=cmd_client_launch)
+    p = clsub.add_parser("stop", parents=[common], help="stop only PIDs recorded by the factory client state")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--state", default="")
+    p.add_argument("--timeout", type=int, default=120)
+    p.set_defaults(func=cmd_client_stop)
+
+    instance = sub.add_parser("instance", parents=[common],
+                              help="dedicated factory Prism instance")
+    isub = instance.add_subparsers(dest="instance_command", required=True)
+    p = isub.add_parser("status", parents=[common])
+    p.set_defaults(func=cmd_instance_status)
+    p = isub.add_parser("provision", parents=[common],
+                        help="copy the user instance into the dedicated factory instance, excluding the user save")
+    p.add_argument("--from", dest="from_instance", default="")
+    p.add_argument("--to", dest="to_instance", default="")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_instance_provision)
 
     run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
     rsub = run.add_subparsers(dest="run_command", required=True)
     p = rsub.add_parser("start", parents=[common])
-    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.set_defaults(func=cmd_run_start)
@@ -1911,7 +2651,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run_cancel)
 
     p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
-    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.add_argument("--timeout", type=float, default=1800)
@@ -1954,6 +2694,12 @@ def main(argv=None) -> int:
         args.repo = ""
     if not hasattr(args, "json"):
         args.json = False
+    env_repo = Path(args.repo).resolve() if getattr(args, "repo", None) else ROOT
+    if (env_repo / "factory").is_dir():
+        try:
+            load_local_env(env_repo)
+        except FactoryError:
+            pass
     try:
         return int(args.func(args) or 0)
     except FactoryError as exc:

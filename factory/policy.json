@@ -4,6 +4,8 @@
   "repo": {
     "instance": "DX12-26.4",
     "factoryInstance": "DX12-26.4-factory",
+    "userSave": "New World",
+    "harnessSave": "FrozenAB2",
     "smokeScenario": "bench/scenarios/smoke.json",
     "coreScenario": "bench/scenarios/sun-times.json"
   },
@@ -22,10 +24,16 @@
       "timeoutSec": 300
     },
     "smoke": {
-      "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast",
+      "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast on the dedicated factory instance, PID-scoped",
       "gpu": true,
       "client": true,
       "timeoutSec": 1800
+    },
+    "integration": {
+      "description": "deterministic integration-lane proof: static contracts, refusal paths, then one PID-scoped smoke run on the factory instance with a user-save fingerprint before/after",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 2400
     },
     "core": {
       "description": "full matrix gate via scripts/check.ps1",

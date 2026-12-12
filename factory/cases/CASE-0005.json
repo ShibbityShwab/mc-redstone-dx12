@@ -1,0 +1,79 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "integration.pid_scoped_refusal",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.user_hold_refusal",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.save_before",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.save_after",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.check",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.factory_instance",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.client_kill_scope",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:11:57.906742Z",
+  "evidence": [],
+  "fingerprint": "integration:pid-scoped-lane",
+  "history": [
+    {
+      "at": "2026-12-12T09:11:57.906742Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Phase 2A. Dedicated DX12-26.4-factory instance provisioned from DX12-26.4 with the user save excluded; scripts/factory-client.ps1 records launcher+game PIDs and refuses unowned processes; check/deploy/bench forward -PidScoped; integration tier proves hold refusal, synthetic unowned-kill refusal, and one smoke run on the factory instance with a user-save fingerprint before/after."
+    },
+    {
+      "at": "2026-12-12T09:32:57.059982Z",
+      "by": "factory",
+      "event": "state:new->triaged",
+      "note": "fixer=lead: dedicated instance + PID-scoped lane implemented; integration tier green in fixer validation RUN-20261212-162938-734832"
+    },
+    {
+      "at": "2026-12-12T09:32:57.388155Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": ""
+    }
+  ],
+  "id": "CASE-0005",
+  "lane": "integration",
+  "needsOwner": false,
+  "risk": "high",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "scripts/"
+  ],
+  "severity": "P1",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "working",
+  "title": "Integration lane: dedicated Prism instance + PID-scoped factory client + refusal proofs + save-guarded smoke",
+  "updatedAt": "2026-12-12T09:32:57.388155Z"
+}
