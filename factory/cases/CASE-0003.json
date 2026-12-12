@@ -68,31 +68,31 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Instrumentation is deployed; the factory should capture DRED ..."
+      "note": "Instrumentation is deployed; the factory ..."
     },
     {
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidenc ..."
+      "note": "2026-12-12 cross-reference: the CASE-000 ..."
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0003-root-cause-device- ..."
+      "note": "dispatched fixer branch=factory/case-000 ..."
     },
     {
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first ca ..."
+      "note": "2026-12-12 19:41-19:42: REPRODUCED with  ..."
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer DRED (soak, run RUN-20261212-195923-3 ..."
+      "note": "Second capture, richer DRED (soak, run R ..."
     }
   ],
   "id": "CASE-0003",

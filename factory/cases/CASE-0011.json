@@ -17,14 +17,37 @@
     }
   ],
   "createdAt": "2026-12-12T14:23:27.970085Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T14:29:31.208451Z",
+      "candidate": "d0f66b33eab00896320afba650bca73c6c1af29b",
+      "checks": [
+        "static.gfx_scenes",
+        "unit.controller_selftest",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-212742-a9accc/report.json",
+      "runId": "RUN-20261212-212742-a9accc"
+    },
+    {
+      "acceptedAt": "2026-12-12T14:29:31.208451Z",
+      "candidate": "d0f66b33eab00896320afba650bca73c6c1af29b",
+      "checks": [
+        "static.gfx_scenes",
+        "unit.controller_selftest",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-212742-a9accc/report.json",
+      "runId": "RUN-20261212-212742-a9accc"
+    }
+  ],
   "fingerprint": "gfx:scene-isolation:1",
   "history": [
     {
       "at": "2026-12-12T14:23:27.970085Z",
       "by": "factory",
       "event": "created",
-      "note": "The first gfx scenes built their platform at the committed c ..."
+      "note": "The first gfx scenes built their platfor ..."
     },
     {
       "at": "2026-12-12T14:23:30.895247Z",
@@ -36,7 +59,19 @@
       "at": "2026-12-12T14:23:30.901644Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0011-isolate-the-gfx-sc ..."
+      "note": "dispatched fixer branch=factory/case-001 ..."
+    },
+    {
+      "at": "2026-12-12T14:29:31.209449Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261212-212742-a9acc ..."
+    },
+    {
+      "at": "2026-12-12T14:29:31.215322Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-e clean checkout d0f66b3: unit  ..."
     }
   ],
   "id": "CASE-0011",
@@ -53,7 +88,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "working",
+  "status": "done",
   "title": "Isolate the gfx scene stage from benchmark baselines (256-block rule)",
-  "updatedAt": "2026-12-12T14:23:30.901644Z"
+  "updatedAt": "2026-12-12T14:29:31.215322Z"
 }

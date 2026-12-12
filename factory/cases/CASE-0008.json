@@ -108,19 +108,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: ..."
+      "note": "Observed during CASE-0005 verification o ..."
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report-only guard.device_hung to smoke/core/integratio ..."
+      "note": "Added report-only guard.device_hung to s ..."
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idl ..."
+      "note": "2026-12-12 17:28-17:44 triage: not repro ..."
     }
   ],
   "id": "CASE-0008",
