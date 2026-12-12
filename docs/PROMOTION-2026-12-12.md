@@ -9,7 +9,7 @@ the exact order, tips and evidence so the owner can promote deliberately.
    Phase 2 factory lane (dedicated Prism instance + PID-scoped client, GPU sensors, controller loop,
    device-hung report-only guard), plus the two client-readiness fixes found during the CASE-0008
    probes (`112308e`, `b1d0d73`) and the CASE-0003/0008 triage (`028784c`, `e9f9ca3`).
-2. **`docs-spec-pins`** — tip `526ccd8`
+2. **`docs-spec-pins`** — tip `526ccd8`, plus this promotion note as the commit after it
    Everything in the factory branch (it is merged in as an ancestor) plus the pinned spec/reference
    layer, its `static.spec_pins` unit gate, and the accepted CASE-0009.
 
