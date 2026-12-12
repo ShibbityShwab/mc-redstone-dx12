@@ -1,44 +1,50 @@
 {
-  "schema": "factory/case/1",
-  "id": "CASE-0003",
-  "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
-  "status": "triaged",
-  "severity": "P1",
-  "lane": "core",
-  "risk": "high",
-  "scope": [
-    "native/src/",
-    "scripts/",
-    "docs/"
-  ],
   "acceptance": [
     {
-      "kind": "check",
+      "expect": "0 removals across a core gate + 10-minute soak",
       "id": "runtime.device_removed",
-      "expect": "0 removals across a core gate + 10-minute soak"
+      "kind": "check"
     },
     {
-      "kind": "check",
+      "expect": "on any removal, dll-diag carries the reason + last op chain",
       "id": "runtime.dred.breadcrumbs",
-      "expect": "on any removal, dll-diag carries the reason + last op chain"
+      "kind": "check"
     }
   ],
-  "fingerprint": "core:device-removed",
-  "source": {
-    "kind": "manual",
-    "note": "docs/HANDOFF-2026-12-11.md open item 2"
-  },
-  "needsOwner": false,
   "createdAt": "2026-12-12T08:25:00Z",
-  "updatedAt": "2026-12-12T08:25:00Z",
+  "evidence": [],
+  "fingerprint": "core:device-removed",
   "history": [
     {
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
       "note": "Instrumentation is deployed; the factory should capture DRED + RGD evidence on the next occurrence and bisect if reproducible. Do not guess at a fix without a removal capture."
+    },
+    {
+      "at": "2026-12-12T10:45:57.305367Z",
+      "by": "factory",
+      "event": "note",
+      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged (not reproducible after idle; 6/6 clean sessions vs 4/4 hung at 16:29-16:54; restore hypothesis unsupported; readiness-detector lane bug fixed in 112308e/b1d0d73). DEVICE_REMOVED acceptance stays open; recurrence plan and probe evidence live in CASE-0008 and docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Next action if it recurs: capture dll-diag/latest.log/crash before re-provisioning and bisect launch history/DRED."
     }
   ],
-  "evidence": [],
-  "notes": []
+  "id": "CASE-0003",
+  "lane": "core",
+  "needsOwner": false,
+  "notes": [],
+  "risk": "high",
+  "schema": "factory/case/1",
+  "scope": [
+    "native/src/",
+    "scripts/",
+    "docs/"
+  ],
+  "severity": "P1",
+  "source": {
+    "kind": "manual",
+    "note": "docs/HANDOFF-2026-12-11.md open item 2"
+  },
+  "status": "triaged",
+  "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
+  "updatedAt": "2026-12-12T10:45:57.305367Z"
 }
