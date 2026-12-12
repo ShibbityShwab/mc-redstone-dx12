@@ -21,13 +21,13 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "native/tests/build-and-run-sun ..."
+      "note": "native/tests/build-and ..."
     },
     {
       "at": "2026-12-12T08:48:06.145821Z",
       "by": "factory",
       "event": "recurred",
-      "note": "run RUN-20261212-154801-0d3563 ..."
+      "note": "run RUN-20261212-15480 ..."
     }
   ],
   "id": "CASE-0001",

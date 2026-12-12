@@ -47,31 +47,31 @@
       "at": "2026-12-12T14:23:27.970085Z",
       "by": "factory",
       "event": "created",
-      "note": "The first gfx scenes built the ..."
+      "note": "The first gfx scenes b ..."
     },
     {
       "at": "2026-12-12T14:23:30.895247Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triaged for a fixer"
+      "note": "dispatch: triaged for  ..."
     },
     {
       "at": "2026-12-12T14:23:30.901644Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factor ..."
+      "note": "dispatched fixer branc ..."
     },
     {
       "at": "2026-12-12T14:29:31.209449Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-21 ..."
+      "note": "acceptance run RUN-202 ..."
     },
     {
       "at": "2026-12-12T14:29:31.215322Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-e clean checkout d0f6 ..."
+      "note": "verifier-e clean check ..."
     }
   ],
   "id": "CASE-0011",

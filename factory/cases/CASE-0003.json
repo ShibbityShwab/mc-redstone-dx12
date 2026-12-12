@@ -15,82 +15,63 @@
   "evidence": [
     {
       "artifact": "factory/evidence/CASE-0003/dred-removal-window-03c59d3b0afc.log",
-      "bytes": 27033,
       "kind": "log",
       "runId": null,
       "sha256": "03c59d3b0afccfa9b73ce45863dc77d2b9e47e8536663993ff85ee437b0a71e3"
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-19.42.28-438faa3b47e0.txt",
-      "bytes": 30620,
       "kind": "log",
       "runId": null,
       "sha256": "438faa3b47e0566ecf3b200301e47b4374802e2a975b4a558b8d799554b6e245"
     },
     {
       "artifact": "factory/evidence/CASE-0003/core-check-stdout-e651a54036e4.log",
-      "bytes": 5492,
       "kind": "log",
       "runId": null,
       "sha256": "e651a54036e4fffc0d9095d55498d6b5667abe85a1751ec10eeebc7682ee7163"
     },
     {
       "artifact": "factory/evidence/CASE-0003/dred-removal-window-soak-run-195923-73668e21e709.log",
-      "bytes": 25933,
       "kind": "log",
       "runId": null,
       "sha256": "73668e21e709c0b8d9bf2de05b2462bd55c56cb4964ff14946070dc537f13e2f"
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-20.05.08-ed28ee20c000.txt",
-      "bytes": 30791,
       "kind": "log",
       "runId": null,
       "sha256": "ed28ee20c000d2c3c472ab96ab5cabea4f1477eb8fa16a67dbe386eb2c6d0fb3"
     },
     {
       "artifact": "factory/evidence/CASE-0003/soak-42-of-130-rows-before-hang-43c3802023eb.jsonl",
-      "bytes": 110626,
       "kind": "json",
       "runId": null,
       "sha256": "43c3802023eb7fe17b0e3f427a9c4abcf1fb8f4787a95226df7c023649dd960e"
     },
     {
       "artifact": "factory/evidence/CASE-0003/gfx-watch-device-lost-dred-20261212-4fd52e81bdd9.log",
-      "bytes": 13038,
       "kind": "json",
       "runId": "RUN-20261212-213125-73ea0e",
       "sha256": "4fd52e81bdd963615af89bba2cc40e4f2cde08d4758cb01258ffe649e1af6de1"
     },
     {
       "artifact": "factory/evidence/CASE-0003/verifier-core-report-5b3f06af43d5.json",
-      "attachedAt": "2026-12-12T15:20:27.517718Z",
-      "bytes": 48511,
       "kind": "json",
-      "note": "clean-checkout core acceptance artifact",
       "runId": "RUN-20261212-220524-a95a72",
-      "sha256": "5b3f06af43d55a96363acd555b86de1b166e23e07d635c084f68973f13f4ad5f",
-      "source": "factory/runs/RUN-20261212-220524-a95a72/report.json"
+      "sha256": "5b3f06af43d55a96363acd555b86de1b166e23e07d635c084f68973f13f4ad5f"
     },
     {
       "artifact": "factory/evidence/CASE-0003/client-watch-162-samples-0798d6a40c1f.json",
-      "attachedAt": "2026-12-12T15:20:27.805897Z",
-      "bytes": 6642,
       "kind": "json",
-      "note": "clean-checkout core acceptance artifact",
       "runId": "RUN-20261212-220524-a95a72",
-      "sha256": "0798d6a40c1f47e370ac3698d5ac169394e7a9e30faa5a9a457cb23b20437185",
-      "source": "factory/runs/RUN-20261212-220524-a95a72/watch/watch.json"
+      "sha256": "0798d6a40c1f47e370ac3698d5ac169394e7a9e30faa5a9a457cb23b20437185"
     },
     {
       "artifact": "factory/evidence/CASE-0003/soak-130-rows-c95e091e8c53.jsonl",
-      "attachedAt": "2026-12-12T15:20:28.100271Z",
-      "bytes": 347841,
       "kind": "json",
-      "note": "clean-checkout core acceptance artifact",
       "runId": "RUN-20261212-220524-a95a72",
-      "sha256": "c95e091e8c53b21367dd7c2791c4a664adb309efc6603402b752a86ee4449f1a",
-      "source": "factory/runs/RUN-20261212-220524-a95a72/soak-130-rows.jsonl"
+      "sha256": "c95e091e8c53b21367dd7c2791c4a664adb309efc6603402b752a86ee4449f1a"
     },
     {
       "acceptedAt": "2026-12-12T15:20:28.380278Z",
@@ -119,43 +100,43 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Instrumentation is deployed; t ..."
+      "note": "Instrumentation is dep ..."
     },
     {
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: th ..."
+      "note": "2026-12-12 cross-refer ..."
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factor ..."
+      "note": "dispatched fixer branc ..."
     },
     {
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42: REPROD ..."
+      "note": "2026-12-12 19:41-19:42 ..."
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer DRED (s ..."
+      "note": "Second capture, richer ..."
     },
     {
       "at": "2026-12-12T15:20:28.380278Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-22 ..."
+      "note": "acceptance run RUN-202 ..."
     },
     {
       "at": "2026-12-12T15:20:28.387000Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-f clean checkout 8d3b ..."
+      "note": "verifier-f clean check ..."
     }
   ],
   "id": "CASE-0003",

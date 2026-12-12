@@ -25,21 +25,18 @@
   "evidence": [
     {
       "artifact": "factory/evidence/CASE-0006/pix-gpu-capture-59778f015c43.wpix",
-      "bytes": 328509,
       "kind": "pix",
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "59778f015c4361f9ef9a207f0ed73a295f08de0c80d82fc398759397c41ed804"
     },
     {
       "artifact": "factory/evidence/CASE-0006/pix-gpu-screenshot-92dfdc19ced2.png",
-      "bytes": 937,
       "kind": "pix",
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "92dfdc19ced2eca7d0cfe32f7b06bb3af09017b3c2a70e7540b160101ff3aac6"
     },
     {
       "artifact": "factory/evidence/CASE-0006/dx12host-sensor-eb24c56b0d14.json",
-      "bytes": 1602,
       "kind": "json",
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "eb24c56b0d149a6ef7c76058d7f4e36dd2a1839791298a6870e78f98e41207ba"
@@ -75,31 +72,31 @@
       "at": "2026-12-12T09:38:15.944817Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2B. Offscreen dx12host l ..."
+      "note": "Phase 2B. Offscreen dx ..."
     },
     {
       "at": "2026-12-12T09:48:15.126826Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triaged for a fixer"
+      "note": "dispatch: triaged for  ..."
     },
     {
       "at": "2026-12-12T09:48:15.135139Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factor ..."
+      "note": "dispatched fixer branc ..."
     },
     {
       "at": "2026-12-12T10:11:54.935034Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-16 ..."
+      "note": "acceptance run RUN-202 ..."
     },
     {
       "at": "2026-12-12T10:11:54.941910Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b clean checkout c41f ..."
+      "note": "verifier-b clean check ..."
     }
   ],
   "id": "CASE-0006",
