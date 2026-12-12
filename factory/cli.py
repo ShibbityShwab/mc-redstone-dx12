@@ -1466,6 +1466,21 @@ def check_gfx_scenes(repo: Path) -> dict:
         if (repo / "bench" / "scenes").is_dir() else []
     if not scenes:
         errors.append("no bench/scenes/*.json scene files")
+    # gfx scenes must not build platforms/clear entities near a committed benchmark
+    # pose: doing that once silently invalidated the core-matrix baseline. Keep the
+    # scene stage >=256 horizontal blocks away from every non-gfx scenario pose.
+    baseline_poses = []
+    for scenario in sorted((repo / "bench" / "scenarios").glob("*.json")):
+        if scenario.name.startswith(("gfx-", "graphics-debug")):
+            continue
+        try:
+            data = json.loads(scenario.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        candidates = [data.get("pose")] + [row.get("pose") for row in data.get("scenarios") or []]
+        for pose in candidates:
+            if isinstance(pose, list) and len(pose) >= 3:
+                baseline_poses.append((float(pose[0]), float(pose[2]), scenario.name))
     # Every scene row must be self-contained: platform under the pose, safe spawn and
     # gamerules, invulnerability, capture on. A row that only teleports is exactly the
     # class of scene that spawned the player in mid-air and killed them.
@@ -1486,6 +1501,14 @@ def check_gfx_scenes(repo: Path) -> dict:
             rid = row.get("id", "?")
             if len(row.get("pose") or []) < 3:
                 errors.append(f"{rel(repo, scene)}[{rid}]: missing pose")
+            else:
+                px, pz = float(row["pose"][0]), float(row["pose"][2])
+                for bx, bz, bfile in baseline_poses:
+                    dist = ((px - bx) ** 2 + (pz - bz) ** 2) ** 0.5
+                    if dist < 256.0:
+                        errors.append(f"{rel(repo, scene)}[{rid}]: pose {dist:.0f} blocks from "
+                                      f"benchmark pose in {bfile} (must be >=256)")
+                        break
             if row.get("capture") is not True:
                 errors.append(f"{rel(repo, scene)}[{rid}]: capture must be true")
             commands = " ".join(str(c) for c in (row.get("commands") or []))

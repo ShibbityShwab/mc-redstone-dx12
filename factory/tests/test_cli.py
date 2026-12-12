@@ -328,6 +328,22 @@ class FactoryCliTest(unittest.TestCase):
         bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
         self.assertEqual(bad[0]["status"], "fail")
 
+        # A scene that builds near a committed benchmark pose must fail too: that is
+        # how the gfx platform silently invalidated the core baseline once.
+        command_list = ["gamerule doMobSpawning false", "gamerule fallDamage false",
+                        "fill 0 69 -2 2 69 2 minecraft:stone",
+                        "effect give @s minecraft:resistance 999999 4 true",
+                        "setworldspawn 0 70 0", "spawnpoint @s 0 70 0"]
+        scene.write_text(json.dumps({"scenarios": [{
+            "id": "near-baseline", "pose": [0.0, 70.0, 0.0], "capture": True,
+            "commands": command_list,
+        }]}), encoding="utf-8")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
+        self.assertEqual(bad[0]["status"], "fail")
+        self.assertIn("256", bad[0]["detail"])
+
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"
         mc = instances / "DX12-26.4" / ".minecraft"
