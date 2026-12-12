@@ -2346,6 +2346,26 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass triangle collection works (round 55)
+
+The round-53 failure was **not** the lock: it was a missing globals block plus a stale build (the guard skipped
+adding `gGlassTriangles` because the call site already mentioned the name, so the build failed and the old DLL
+ran). With the globals in place and the lock-safe collector (grid + id set copied under their locks, triangle
+loop unlocked) the collection is verified:
+
+```
+[rt-water] glass tris=20 of 48 section=(1,4,-23)
+[rt-water] glass tris=42 of 96 section=(2,4,-23)
+[rt-glass] collected triangles=62 sections=3
+[rt-glass] collected triangles=128 sections=11
+```
+
+Also added a one-shot layer probe (`[rt-scene] update layer=0|1 water=0` for the first updates) which showed
+the water (layer 2) uploads arriving later than the solid/cutout ones, as expected.
+
+Next: rasterize the collected world-space triangles into a screen-space glass mask, then composite behind
+`rtx_glass` (default 0).
+
 ## Glass triangle collection, round 2 — reverted (round 53)
 
 Re-added the collector with the lock fix (grid + id set copied under their locks, triangle loop unlocked) and

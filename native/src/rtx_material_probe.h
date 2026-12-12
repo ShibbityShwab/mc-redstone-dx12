@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace dx12mc {
 
@@ -11,5 +12,9 @@ namespace dx12mc {
 // triangles, or -1 when the section has no material grid yet.
 int rtxGlassTriangleCount(int bx, int by, int bz, const float* positions, std::size_t verts,
                           const std::uint32_t* indices, std::size_t indexCount);
+
+int rtxCollectGlassTriangles(int bx, int by, int bz, const float* positions, std::size_t verts,
+                             const std::uint32_t* indices, std::size_t indexCount,
+                             std::vector<float>& out);
 
 }  // namespace dx12mc

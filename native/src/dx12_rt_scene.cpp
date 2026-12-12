@@ -167,6 +167,13 @@ std::unordered_map<RtKey, std::unique_ptr<RtSection>, RtKeyHash> gSections;
 // Baked-quad palette per section node, captured from the SOLID/CUTOUT upload. The
 // TRANSLUCENT layer carries faces only; its palette is the same section palette.
 std::unordered_map<long long, std::vector<uint8_t>> gSectionPalette;
+
+// LabPBR glass tagging: per translucent section, WORLD-space glass triangle
+// positions (9 floats per triangle) for a future glass mask raster.
+std::unordered_map<long long, std::vector<float>> gGlassTriangles;
+std::mutex gGlassMutex;
+std::atomic<size_t> gGlassTriangleTotal{ 0 };
+std::atomic<int> gGlassSections{ 0 };
 std::vector<PendingFree> gPendingFree;
 bool gTlasDirty = true;
 
@@ -1030,6 +1037,14 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
     float packedHi[3] = { 0.0f, 0.0f, 0.0f };
     float packedInRange = 0.0f;
     const bool water = (layer == 2);
+    {
+        static int layerLogs = 0;
+        if (layerLogs < 8) {
+            ++layerLogs;
+            diagLogLine("[rt-scene] update layer=%d water=%d verts=%d bytes=%d pos=(%d,%d,%d)",
+                (int)layer, water ? 1 : 0, (int)vertexCount, (int)vertexBytes, cx, cy, cz);
+        }
+    }
     std::vector<uint8_t> combined;
     const void* decodeBytes = vertices;
     size_t decodeSize = (size_t)vertexBytes;
@@ -1072,11 +1087,31 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
         {
             const int glassTris = dx12mc::rtxGlassTriangleCount(cx, cy, cz, positions.data(),
                 positions.size() / 3u, decodedIndices.data(), decodedIndices.size());
+            std::vector<float> glassTrisWorld;
+            const int collected = dx12mc::rtxCollectGlassTriangles(cx, cy, cz, positions.data(),
+                positions.size() / 3u, decodedIndices.data(), decodedIndices.size(), glassTrisWorld);
+            if (collected >= 0) {
+                std::lock_guard<std::mutex> g(gGlassMutex);
+                gGlassTriangles[key].swap(glassTrisWorld);
+                size_t total = 0;
+                for (const auto& kv : gGlassTriangles) {
+                    total += kv.second.size() / 9u;
+                }
+                gGlassTriangleTotal.store(total);
+                gGlassSections.store((int)gGlassTriangles.size());
+            }
             static int glassLogs = 0;
             if (glassLogs < 4) {
                 ++glassLogs;
                 diagLogLine("[rt-water] glass tris=%d of %d section=(%d,%d,%d)",
                     glassTris, (int)(decodedIndices.size() / 3u), cx, cy, cz);
+            }
+            static size_t loggedGlassTotal = 0;
+            const size_t totalNow = gGlassTriangleTotal.load();
+            if (totalNow >= loggedGlassTotal + 50) {
+                loggedGlassTotal = totalNow;
+                diagLogLine("[rt-glass] collected triangles=%u sections=%d",
+                    (unsigned)totalNow, (int)gGlassSections.load());
             }
         }
         static int waterDecodeLogs = 0;

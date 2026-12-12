@@ -1445,6 +1445,71 @@ int rtxGlassTriangleCount(int bx, int by, int bz, const float* positions, std::s
     }
     return glassTris;
 }
+// Glass triangle collector: grid + glass-id set copied under their locks, triangle
+// loop unlocked (holding the grid lock across the loop stalled the upload path).
+int rtxCollectGlassTriangles(int bx, int by, int bz, const float* positions, std::size_t verts,
+                             const std::uint32_t* indices, std::size_t indexCount,
+                             std::vector<float>& out) {
+    out.clear();
+    if (!positions || !indices) {
+        return -1;
+    }
+    const long long key = ((long long)bx << 42) | ((long long)(bz & 0x3FFFFF) << 20)
+        | (long long)(by & 0xFFFFF);
+    std::vector<int> grid;
+    {
+        std::lock_guard<std::mutex> lk(gSectionMaterialsMutex);
+        auto it = gSectionMaterials.find(key);
+        if (it == gSectionMaterials.end()) {
+            return -1;
+        }
+        grid = it->second;
+    }
+    std::unordered_set<std::uint32_t> glassIds;
+    {
+        std::lock_guard<std::mutex> bk(gBlockMaterialsMutex);
+        for (const auto& row : gBlockMaterials) {
+            if ((row.flags & 4) != 0) {
+                glassIds.insert((std::uint32_t)row.blockId);
+            }
+        }
+    }
+    if (glassIds.empty()) {
+        return 0;
+    }
+    const float ox = (float)(bx * 16);
+    const float oy = (float)(by * 16);
+    const float oz = (float)(bz * 16);
+    int count = 0;
+    for (std::size_t i = 0; i + 2 < indexCount; i += 3) {
+        const std::uint32_t i0 = indices[i];
+        if ((std::size_t)i0 >= verts) {
+            continue;
+        }
+        const int lx = (int)std::floor(positions[(std::size_t)i0 * 3 + 0]);
+        const int ly = (int)std::floor(positions[(std::size_t)i0 * 3 + 1]);
+        const int lz = (int)std::floor(positions[(std::size_t)i0 * 3 + 2]);
+        if (lx < 0 || lx > 15 || ly < 0 || ly > 15 || lz < 0 || lz > 15) {
+            continue;
+        }
+        const int cell = grid[(std::size_t)((ly * 16 + lz) * 16 + lx)];
+        if (cell == 0 || glassIds.count((std::uint32_t)cell) == 0) {
+            continue;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t vi = indices[i + (std::size_t)k];
+            if ((std::size_t)vi >= verts) {
+                out.insert(out.end(), 3, 0.0f);
+                continue;
+            }
+            out.push_back(positions[(std::size_t)vi * 3 + 0] + ox);
+            out.push_back(positions[(std::size_t)vi * 3 + 1] + oy);
+            out.push_back(positions[(std::size_t)vi * 3 + 2] + oz);
+        }
+        ++count;
+    }
+    return count;
+}
 RtxMaterialsGpuView rtxMaterialsGpuView() {
     RtxMaterialsGpuView v;
     v.table = gMaterialGpu.table.Get();
