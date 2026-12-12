@@ -26,6 +26,12 @@
       "by": "factory",
       "event": "note",
       "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged (not reproducible after idle; 6/6 clean sessions vs 4/4 hung at 16:29-16:54; restore hypothesis unsupported; readiness-detector lane bug fixed in 112308e/b1d0d73). DEVICE_REMOVED acceptance stays open; recurrence plan and probe evidence live in CASE-0008 and docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Next action if it recurs: capture dll-diag/latest.log/crash before re-provisioning and bisect launch history/DRED."
+    },
+    {
+      "at": "2026-12-12T12:05:55.542976Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0003-root-cause-device-removed-0x887a0005-wit tier=core"
     }
   ],
   "id": "CASE-0003",
@@ -44,7 +50,7 @@
     "kind": "manual",
     "note": "docs/HANDOFF-2026-12-11.md open item 2"
   },
-  "status": "triaged",
+  "status": "working",
   "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
-  "updatedAt": "2026-12-12T10:45:57.305367Z"
+  "updatedAt": "2026-12-12T12:05:55.542976Z"
 }
