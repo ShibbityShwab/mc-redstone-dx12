@@ -2346,6 +2346,19 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass mask raster (partial, round 56)
+
+`rtGlassMaskRaster()` (CPU, `dx12_rt_scene.cpp`) projects the collected world-space glass triangles with the
+frame camera view-projection and fills a coverage mask; `Dx12Native.dx12RtGlassMask(camera, w, h)` exposes it
+and the driver calls it from the G-buffer path when `rtx_reflections=1`, logging the covered pixel count once.
+The matrix is column-vector convention (`clip = M * v`), the same as the shaders.
+
+Status: **partial** — the pipeline runs (diagnostic `[rt-glass] raster tris=20/62 first=(30.4,66.0,-360.4)
+vp=…`), but coverage logged **0** at the sampled moments: the first collected triangles sit **behind** the
+camera (negative w), and the probe view does not reliably contain the collected glass at sample time. The mask
+is not consumed by any pass yet, so this is inert; the next step is to confirm coverage at a camera that faces
+the glass cube (or log per-triangle projection stats before concluding).
+
 ## Glass triangle collection works (round 55)
 
 The round-53 failure was **not** the lock: it was a missing globals block plus a stale build (the guard skipped

@@ -3609,4 +3609,102 @@ void rtResetAll()
     gRadianceLoggedFirst = false;
 }
 
+// CPU raster of the collected glass triangles. viewProj is row-major (row vectors:
+// x' = x*M[0] + y*M[4] + z*M[8] + M[12]). Trivial clip only (triangles with a
+// vertex behind the camera are skipped); the mask is coverage, no depth test.
+int rtGlassMaskRaster(const float* viewProj, int width, int height) {
+    if (!viewProj || width <= 0 || height <= 0) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> g(gGlassMutex);
+    std::size_t triCount = 0;
+    for (const auto& kv : gGlassTriangles) {
+        triCount += kv.second.size() / 9u;
+    }
+    if (triCount == 0) {
+        return 0;
+    }
+    static std::vector<std::uint8_t> mask;
+    mask.assign((std::size_t)width * (std::size_t)height, 0u);
+
+    auto project = [&](float x, float y, float z, float& sx, float& sy) -> bool {
+        // Column-vector convention (clip = M * v), matching the shaders.
+        const float cx = viewProj[0] * x + viewProj[1] * y + viewProj[2] * z + viewProj[3];
+        const float cy = viewProj[4] * x + viewProj[5] * y + viewProj[6] * z + viewProj[7];
+        const float cw = viewProj[12] * x + viewProj[13] * y + viewProj[14] * z + viewProj[15];
+        if (!(cw > 1e-5f)) {
+            return false;
+        }
+        sx = (cx / cw * 0.5f + 0.5f) * (float)width;
+        sy = (0.5f - cy / cw * 0.5f) * (float)height;
+        return true;
+    };
+
+    int covered = 0;
+    {
+        static int rasterDbg = 0;
+        if (rasterDbg < 2 && triCount > 0) {
+            ++rasterDbg;
+            float fx = 0, fy = 0, fz = 0;
+            for (const auto& kv : gGlassTriangles) {
+                if (kv.second.size() >= 3) {
+                    fx = kv.second[0];
+                    fy = kv.second[1];
+                    fz = kv.second[2];
+                    break;
+                }
+            }
+            diagLogLine("[rt-glass] raster tris=%u first=(%.1f,%.1f,%.1f) vp=(%.2f %.2f %.2f %.2f / %.2f %.2f %.2f %.2f)",
+                (unsigned)triCount, (double)fx, (double)fy, (double)fz,
+                (double)viewProj[0], (double)viewProj[1], (double)viewProj[2], (double)viewProj[3],
+                (double)viewProj[12], (double)viewProj[13], (double)viewProj[14], (double)viewProj[15]);
+        }
+    }
+    for (const auto& kv : gGlassTriangles) {
+        const std::vector<float>& v = kv.second;
+        for (std::size_t i = 0; i + 8 < v.size(); i += 9) {
+            float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f, x2 = 0.0f, y2 = 0.0f;
+            if (!project(v[i + 0], v[i + 1], v[i + 2], x0, y0)
+                || !project(v[i + 3], v[i + 4], v[i + 5], x1, y1)
+                || !project(v[i + 6], v[i + 7], v[i + 8], x2, y2)) {
+                continue;
+            }
+            const float fminX = std::min(std::min(x0, x1), x2);
+            const float fmaxX = std::max(std::max(x0, x1), x2);
+            const float fminY = std::min(std::min(y0, y1), y2);
+            const float fmaxY = std::max(std::max(y0, y1), y2);
+            const int minX = std::max(0, (int)std::floor(fminX));
+            const int maxX = std::min(width - 1, (int)std::ceil(fmaxX));
+            const int minY = std::max(0, (int)std::floor(fminY));
+            const int maxY = std::min(height - 1, (int)std::ceil(fmaxY));
+            if (minX > maxX || minY > maxY) {
+                continue;
+            }
+            const float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+            if (std::fabs(area) < 1e-6f) {
+                continue;
+            }
+            for (int py = minY; py <= maxY; ++py) {
+                for (int px = minX; px <= maxX; ++px) {
+                    const float qx = (float)px + 0.5f;
+                    const float qy = (float)py + 0.5f;
+                    const float w0 = ((x1 - qx) * (y2 - qy) - (y1 - qy) * (x2 - qx)) / area;
+                    const float w1 = ((x2 - qx) * (y0 - qy) - (y2 - qy) * (x0 - qx)) / area;
+                    const float w2 = 1.0f - w0 - w1;
+                    if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) {
+                        std::uint8_t& cell = mask[(std::size_t)py * (std::size_t)width
+                            + (std::size_t)px];
+                        if (cell == 0u) {
+                            cell = 1u;
+                            ++covered;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return covered;
+}
+
+
 }  // namespace dx12mc

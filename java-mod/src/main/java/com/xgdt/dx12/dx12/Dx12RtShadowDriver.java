@@ -639,6 +639,8 @@ public final class Dx12RtShadowDriver {
 
     // ---- P1 shared G-buffer --------------------------------------------------
     private boolean gbufferConfigured;
+    /** One-shot latch for the glass mask coverage log. */
+    private boolean glassMaskLogged;
     private long gbufferOk;
     private long gbufferFail;
     private boolean gbufferFirstOkLogged;
@@ -1444,6 +1446,15 @@ public final class Dx12RtShadowDriver {
                 System.err.flush();
             }
             buildCameraBlock(minecraft);
+            if (com.xgdt.dx12.config.Dx12Config.getInstance().getRtxReflections() == 1) {
+                final int glassPx = Dx12Native.dx12RtGlassMask(this.cameraBlock, width, height);
+                if (glassPx > 0 && !this.glassMaskLogged) {
+                    this.glassMaskLogged = true;
+                    System.err.println(TAG + " glass mask covered=" + glassPx + " px ("
+                        + width + "x" + height + ")");
+                    System.err.flush();
+                }
+            }
             boolean ok = Dx12Native.dx12RtGbufferFrame(ctx, this.colorCopy.handle(),
                 this.visibility.handle(), safeWaterMaskHandle(), this.cameraBlock,
                 width, height);

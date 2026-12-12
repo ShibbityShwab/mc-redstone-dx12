@@ -144,4 +144,9 @@ bool rtSceneBounds(float lower[3], float upper[3]);
 // 设备重建时释放全部资源。
 void rtResetAll();
 
+// CPU raster of the collected glass triangles into a screen coverage mask.
+// viewProj is the row-major 16-float world->clip matrix from the frame camera
+// block. Returns the covered pixel count (0 = no glass, -1 = bad input).
+int rtGlassMaskRaster(const float* viewProj, int width, int height);
+
 }  // namespace dx12mc

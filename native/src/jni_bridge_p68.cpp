@@ -215,4 +215,16 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats
     return env->NewStringUTF(summary.c_str());
 }
 
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGlassMask(
+    JNIEnv* env, jclass, jfloatArray camera, jint width, jint height) {
+    if (!camera) {
+        return -1;
+    }
+    if (env->GetArrayLength(camera) < 16) {
+        return -1;
+    }
+    float viewProj[16];
+    env->GetFloatArrayRegion(camera, 0, 16, viewProj);
+    return (jint)dx12mc::rtGlassMaskRaster(viewProj, (int)width, (int)height);
+}
 }  // extern "C"

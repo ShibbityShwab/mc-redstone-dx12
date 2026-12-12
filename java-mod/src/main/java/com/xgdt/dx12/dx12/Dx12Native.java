@@ -1036,6 +1036,9 @@ public final class Dx12Native {
     /** Number of block material rows currently stored native-side (verification). */
     public static native int dx12RtxMaterialsCount();
 
+    /** CPU raster of the collected glass triangles; returns covered pixels (-1 = bad input). */
+    public static native int dx12RtGlassMask(float[] camera, int width, int height);
+
     /** LabPBR 1b: upload one section's 16x16x16 block-material id grid. */
     public static native void dx12RtSectionMaterials(long node, int[] ids);
 
