@@ -1,0 +1,52 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "shader.sun_cone",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T08:25:00Z",
+  "evidence": [
+    {
+      "check": "shader.sun_cone",
+      "report": "factory/runs/RUN-20261212-154801-0d3563/report.json",
+      "runId": "RUN-20261212-154801-0d3563",
+      "status": "fail"
+    }
+  ],
+  "fingerprint": "shader:shader.sun_cone",
+  "history": [
+    {
+      "at": "2026-12-12T08:25:00Z",
+      "by": "factory",
+      "event": "created",
+      "note": "native/tests/build-and-run-sun-cone.ps1 4 0.267 reports penumbra ratio 0.00x for both old and new shaders; STATUS-26.3 line 729 claims the authored cone passed at 5.98x vs 6.00x. Decide: harness regression, shader regression, or stale doc. Report-only until triaged."
+    },
+    {
+      "at": "2026-12-12T08:48:06.145821Z",
+      "by": "factory",
+      "event": "recurred",
+      "note": "run RUN-20261212-154801-0d3563: shader.sun_cone fail"
+    }
+  ],
+  "id": "CASE-0001",
+  "lane": "shader",
+  "needsOwner": false,
+  "notes": [],
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "native/tests/",
+    "native/shaders/",
+    "docs/"
+  ],
+  "severity": "P3",
+  "source": {
+    "kind": "manual",
+    "note": "triage seed from docs/STATUS-26.3-d3d12.md and a 2026-12-12 local harness run"
+  },
+  "status": "triaged",
+  "title": "Sun-cone harness reports 0.00x penumbra ratio (both shaders)",
+  "updatedAt": "2026-12-12T08:48:06.145821Z"
+}

@@ -306,4 +306,26 @@ A clean negative with numbers is a valid and valuable outcome. Overstating a res
 unacceptable one — the project's worst regressions were shipped on the strength of "verified" claims that
 had measured the wrong thing.
 
+---
+
+## 10. Local factory (repo-local control plane)
+
+`factory/` is the machine interface for autonomous work. It wraps the existing scripts and harnesses; it is
+not a second build system.
+
+- `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
+  the factory Prism instance and the built DLL are present.
+- `python factory/cli.py tick --tier unit` is the fast inner loop (~10 s CPU sensors -> cases). Explicit runs:
+  `run start --tier unit|shader|smoke|core`, then `run wait --id <id>` and `run report --id <id> --json`.
+- **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing
+  scripts with `powershell.exe -File` and argument lists, so quoting and 5.1 pitfalls stay out of agent text.
+- GPU/client work takes a lease stored in the shared git directory (`lease acquire --kind gpu|client`).
+  Run `client hold` before playing; the factory refuses to launch while a client/launcher is running.
+- `next --json` picks the highest-priority workable case. Close a case with
+  `case accept --id CASE-... --run RUN-... --json` only: every acceptance check must pass in that
+  run's report; a run verdict alone is not evidence.
+- Cases live in `factory/cases/` (committed); runs and evidence in `factory/runs/` (ignored). The factory
+  never merges to main. Owner gates: shipped defaults, visual quality, dependencies/SDKs, merge to main.
+- Details: `factory/README.md`. DSH skill: `.dsh/skills/redstone-factory/SKILL.md`.
+
 

@@ -1,0 +1,1849 @@
+#!/usr/bin/env python3
+"""factory - repo-local autonomous software factory for mc-redstone-dx12.
+
+Design rules (see factory/README.md):
+  * stdout is one JSON object when --json is passed; logs go to stderr/files.
+  * no agent-composed shell: every operation is an argument list, never a string.
+  * long work is a detached run with run.json, logs and a report on disk.
+  * GPU/client work takes a lease stored in the shared git directory.
+  * cases are JSON files under factory/cases (committed); runs under factory/runs.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import ctypes
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unittest
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+VERSION = "0.1.0"
+ROOT = Path(__file__).resolve().parent.parent
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_REFUSED = 2
+EXIT_NONDET = 3
+EXIT_PARTIAL = 4
+EXIT_INTERNAL = 5
+
+CASE_STATES = ["new", "triaged", "working", "review", "blocked", "done", "cancelled"]
+CASE_TRANSITIONS = {
+    "new": {"triaged", "cancelled"},
+    "triaged": {"working", "blocked", "cancelled", "done"},
+    "working": {"review", "blocked", "cancelled"},
+    "review": {"working", "blocked", "done", "cancelled"},
+    "blocked": {"triaged", "working", "cancelled"},
+    "done": set(),
+    "cancelled": set(),
+}
+TERMINAL_CASE_STATES = {"done", "cancelled"}
+RUN_TERMINAL = {"pass", "fail", "refused", "error", "cancelled", "partial"}
+
+HLSL_EMBEDS = {
+    "rt_sun_cone_shadow.hlsl": "rt_sun_cone_hlsl.h",
+    "rt_lighting.hlsl": "rt_lighting_hlsl.h",
+    "rt_reflections.hlsl": "rt_reflections_hlsl.h",
+}
+ALLOWED_PROFILE_KEYS = {
+    "render_scale", "hud_native", "rt_shadows", "rt_samples", "rt_sun_angle",
+    "rt_denoise", "rt_hand_denoise", "rt_shadow_strength", "amd_fg", "rt_nrc",
+    "rt_lighting", "rtx_lights", "rtx_sky", "rtx_reflections",
+}
+REQUIRED_SCRIPTS = [
+    "scripts/check.ps1",
+    "scripts/bench-v2.ps1",
+    "scripts/common.ps1",
+    "scripts/deploy-dx12-26.4.ps1",
+    "scripts/build-native-26.4.ps1",
+    "native/tests/build-and-run.ps1",
+    "native/tests/build-and-run-tex-copy-math.ps1",
+    "native/tests/build-and-run-sun-cone.ps1",
+]
+
+
+class FactoryError(Exception):
+    def __init__(self, code: int, message: str, detail=None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.detail = detail
+
+
+# ---------------------------------------------------------------------------
+# small utilities
+# ---------------------------------------------------------------------------
+
+def now_ts() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def epoch() -> float:
+    return time.time()
+
+
+def read_json(path: Path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        if default is not None:
+            return default
+        raise
+    except json.JSONDecodeError as exc:
+        raise FactoryError(EXIT_INTERNAL, f"invalid JSON: {path}", str(exc))
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def atomic_write_json(path: Path, data) -> None:
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def tail_text(path: Path, limit: int = 16000) -> str:
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > limit:
+                f.seek(size - limit)
+            data = f.read()
+        text = data.decode("utf-8", errors="replace")
+        return ("[tail: last %d bytes]\n" % limit) + text if size > limit else text
+    except FileNotFoundError:
+        return ""
+
+
+def rel(repo: Path, path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(repo.resolve())).replace("\\", "/")
+    except ValueError:
+        return str(path)
+
+
+@contextlib.contextmanager
+def file_lock(path: Path, timeout: float = 10.0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, str(os.getpid()).encode("ascii"))
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                raise FactoryError(EXIT_REFUSED, f"lock busy: {path}")
+            try:
+                if time.time() - path.stat().st_mtime > 30:
+                    path.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def repo_from_args(args) -> Path:
+    repo = Path(args.repo).resolve() if getattr(args, "repo", None) else ROOT
+    if not (repo / "factory").is_dir():
+        raise FactoryError(EXIT_REFUSED, f"not a factory repo (missing factory/): {repo}")
+    return repo
+
+
+def load_policy(repo: Path) -> dict:
+    path = repo / "factory" / "policy.json"
+    if not path.exists():
+        return {}
+    return read_json(path, {})
+
+
+def git_common_dir(repo: Path) -> Path:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+            text=True, stderr=subprocess.STDOUT, timeout=20,
+        ).strip()
+    except (subprocess.SubprocessError, FileNotFoundError) as exc:
+        raise FactoryError(EXIT_REFUSED, "git-common-dir unavailable", str(exc))
+    p = Path(out)
+    if not p.is_absolute():
+        p = (repo / p).resolve()
+    return p
+
+
+def git_provenance(repo: Path) -> dict:
+    def git(*args):
+        try:
+            return subprocess.check_output(
+                ["git", "-C", str(repo), *args], text=True,
+                stderr=subprocess.DEVNULL, timeout=20,
+            ).strip()
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return ""
+    porcelain = git("status", "--porcelain")
+    dirty = [line for line in porcelain.splitlines() if line.strip()]
+    return {
+        "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "head": git("rev-parse", "HEAD"),
+        "dirty": len(dirty),
+        "dirtySample": dirty[:20],
+    }
+
+
+def pid_alive(pid: int) -> bool:
+    if not pid:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def kill_tree(pid: int) -> None:
+    if not pid:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        try:
+            os.killpg(int(pid), 9)
+        except OSError:
+            try:
+                os.kill(int(pid), 9)
+            except OSError:
+                pass
+
+
+def powershell_exe() -> str:
+    candidate = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(candidate) if candidate.exists() else "powershell.exe"
+
+
+def process_pids(names: set[str]) -> list[int]:
+    if os.name != "nt":
+        return []
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
+                             text=True, timeout=20, errors="replace").stdout
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return []
+    pids: list[int] = []
+    for row in csv.reader(out.splitlines()):
+        if len(row) >= 2 and row[0].lower() in names:
+            try:
+                pids.append(int(row[1]))
+            except ValueError:
+                pass
+    return pids
+
+
+def run_process(cmd: list[str], cwd: Path, timeout_sec: float, out_path: Path,
+                err_path: Path, env=None) -> dict:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    err_path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    timed_out = False
+    rc = -999
+    with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                stdout=fo, stderr=fe, env=env,
+            )
+        except OSError as exc:
+            return {
+                "exitCode": -1, "timedOut": False, "durationSec": 0.0,
+                "stdoutPath": rel(cwd, out_path), "stderrPath": rel(cwd, err_path),
+                "stdoutTail": "", "stderrTail": str(exc), "spawnError": str(exc),
+            }
+        try:
+            rc = proc.wait(timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_tree(proc.pid)
+            try:
+                rc = proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                rc = -9
+    duration = time.monotonic() - started
+    return {
+        "exitCode": rc,
+        "timedOut": timed_out,
+        "durationSec": round(duration, 2),
+        "stdoutPath": rel(cwd, out_path),
+        "stderrPath": rel(cwd, err_path),
+        "stdoutTail": tail_text(out_path),
+        "stderrTail": tail_text(err_path),
+    }
+
+
+def probe(cmd: list[str], cwd: Path, timeout: float = 20.0) -> dict:
+    try:
+        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                           timeout=timeout, errors="replace")
+        return {"ok": p.returncode == 0, "exitCode": p.returncode,
+                "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+    except (subprocess.SubprocessError, FileNotFoundError, OSError) as exc:
+        return {"ok": False, "exitCode": -1, "stdout": "", "stderr": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# leases and user hold
+# ---------------------------------------------------------------------------
+
+def lease_file(repo: Path, kind: str) -> Path:
+    return git_common_dir(repo) / f"factory-lease-{kind}.json"
+
+
+def hold_file(repo: Path) -> Path:
+    return git_common_dir(repo) / "factory-user-hold.json"
+
+
+def lease_view(repo: Path, kind: str) -> dict:
+    path = lease_file(repo, kind)
+    if not path.exists():
+        return {"kind": kind, "held": False}
+    data = read_json(path, {})
+    alive = pid_alive(int(data.get("pid", 0)))
+    fresh = epoch() - float(data.get("heartbeat", 0)) < float(data.get("ttlSec", 0) or 0)
+    age = epoch() - float(data.get("heartbeat", 0))
+    return {
+        "kind": kind, "held": True, "stale": (not fresh) or ((not alive) and age > 30),
+        "graceSec": 30,
+        "leaseId": data.get("leaseId"), "owner": data.get("owner"),
+        "pid": data.get("pid"), "alive": alive, "fresh": fresh,
+        "createdAt": data.get("createdAt"), "heartbeat": data.get("heartbeat"),
+        "ttlSec": data.get("ttlSec"), "note": data.get("note"),
+        "path": str(path),
+    }
+
+
+def acquire_lease(repo: Path, kind: str, owner: str, ttl: int, note: str = "") -> dict:
+    path = lease_file(repo, kind)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(20):
+        if path.exists():
+            view = lease_view(repo, kind)
+            if not view.get("stale"):
+                raise FactoryError(EXIT_REFUSED,
+                                   f"{kind} lease held by {view.get('owner') or '?'} (pid {view.get('pid')})",
+                                   view)
+            old = read_json(path, {})
+            path.unlink(missing_ok=True)
+            (repo / "factory" / "runs").mkdir(parents=True, exist_ok=True)
+            with open(repo / "factory" / "runs" / "leases.log", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": now_ts(), "event": "stale-replaced", "kind": kind, "old": old}) + "\n")
+        payload = {
+            "schema": "factory/lease/1", "kind": kind, "leaseId": uuid.uuid4().hex,
+            "owner": owner, "pid": os.getpid(), "host": platform.node(),
+            "createdAt": now_ts(), "heartbeat": epoch(), "ttlSec": int(ttl), "note": note,
+        }
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            time.sleep(0.05)
+            continue
+        try:
+            os.write(fd, json.dumps(payload, indent=2).encode("utf-8"))
+        finally:
+            os.close(fd)
+        return payload
+    raise FactoryError(EXIT_REFUSED, f"could not acquire {kind} lease (contention)")
+
+
+def renew_lease(repo: Path, kind: str, lease_id: str) -> dict:
+    path = lease_file(repo, kind)
+    data = read_json(path, {})
+    if data.get("leaseId") != lease_id:
+        raise FactoryError(EXIT_REFUSED, "lease id mismatch")
+    data["heartbeat"] = epoch()
+    atomic_write_json(path, data)
+    return data
+
+
+def release_lease(repo: Path, kind: str, lease_id: str) -> dict:
+    path = lease_file(repo, kind)
+    if not path.exists():
+        return {"released": False, "reason": "not held"}
+    data = read_json(path, {})
+    if data.get("leaseId") != lease_id:
+        raise FactoryError(EXIT_REFUSED, "lease id mismatch (not owner)")
+    path.unlink(missing_ok=True)
+    return {"released": True, "kind": kind, "leaseId": lease_id}
+
+
+def hold_view(repo: Path) -> dict:
+    path = hold_file(repo)
+    if not path.exists():
+        return {"held": False}
+    data = read_json(path, {})
+    return {"held": True, "path": str(path), **data}
+
+
+def set_hold(repo: Path, reason: str) -> dict:
+    path = hold_file(repo)
+    data = {"schema": "factory/hold/1", "reason": reason, "pid": os.getpid(),
+            "createdAt": now_ts(), "host": platform.node()}
+    atomic_write_json(path, data)
+    return data
+
+
+def clear_hold(repo: Path) -> dict:
+    path = hold_file(repo)
+    if path.exists():
+        path.unlink()
+        return {"held": False, "released": True}
+    return {"held": False, "released": False}
+
+
+# ---------------------------------------------------------------------------
+# cases
+# ---------------------------------------------------------------------------
+
+def cases_dir(repo: Path) -> Path:
+    d = repo / "factory" / "cases"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def case_files(repo: Path) -> list[Path]:
+    return sorted(p for p in cases_dir(repo).glob("*.json"))
+
+
+def load_cases(repo: Path) -> list[dict]:
+    out = []
+    for p in case_files(repo):
+        try:
+            data = read_json(p)
+        except FactoryError:
+            continue
+        if isinstance(data, dict):
+            data["_path"] = p
+            out.append(data)
+    return out
+
+
+def case_by_id(repo: Path, case_id: str) -> dict | None:
+    for c in load_cases(repo):
+        if c.get("id") == case_id:
+            return c
+    return None
+
+
+def next_case_id(repo: Path) -> str:
+    highest = 0
+    for c in load_cases(repo):
+        m = re.match(r"CASE-(\d+)$", str(c.get("id", "")))
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return f"CASE-{highest + 1:04d}"
+
+
+def save_case(case: dict) -> None:
+    path = Path(case["_path"])
+    data = {k: v for k, v in case.items() if not k.startswith("_")}
+    data["updatedAt"] = now_ts()
+    atomic_write_json(path, data)
+    case.update(data)
+
+
+def create_case(repo: Path, title: str, *, severity="P2", lane="unit", risk="low",
+                scope=None, checks=None, fingerprint="", source=None, note="",
+                needs_owner=False, status="new") -> dict:
+    with file_lock(cases_dir(repo) / ".lock"):
+        if fingerprint:
+            for existing in load_cases(repo):
+                if existing.get("fingerprint") == fingerprint and existing.get("status") not in TERMINAL_CASE_STATES:
+                    return {"case": existing, "created": False}
+        case = {
+            "schema": "factory/case/1",
+            "id": next_case_id(repo),
+            "title": title,
+            "status": status,
+            "severity": severity,
+            "lane": lane,
+            "risk": risk,
+            "scope": list(scope or []),
+            "acceptance": [{"kind": "check", "id": c, "expect": "pass"} for c in (checks or [])],
+            "fingerprint": fingerprint,
+            "source": source or {"kind": "manual"},
+            "needsOwner": bool(needs_owner),
+            "createdAt": now_ts(),
+            "updatedAt": now_ts(),
+            "history": [{"at": now_ts(), "by": "factory", "event": "created", "note": note}],
+            "evidence": [],
+        }
+        case["_path"] = cases_dir(repo) / f"{case['id']}.json"
+        save_case(case)
+        return {"case": case, "created": True}
+
+
+def update_case(repo: Path, case: dict, *, state=None, note=None, owner=None,
+                severity=None, needs_owner=None, evidence=None) -> dict:
+    path = Path(case["_path"])
+    with file_lock(cases_dir(repo) / ".lock"):
+        current = read_json(path)
+        old_state = current.get("status")
+        if state and state != old_state:
+            if state not in CASE_TRANSITIONS.get(old_state, set()):
+                raise FactoryError(EXIT_REFUSED, f"illegal case transition {old_state} -> {state}")
+            current["status"] = state
+            current.setdefault("history", []).append(
+                {"at": now_ts(), "by": owner or "factory", "event": f"state:{old_state}->{state}",
+                 "note": note or ""})
+        elif note:
+            current.setdefault("history", []).append(
+                {"at": now_ts(), "by": owner or "factory", "event": "note", "note": note})
+        if severity:
+            current["severity"] = severity
+        if needs_owner is not None:
+            current["needsOwner"] = bool(needs_owner)
+        if evidence:
+            current.setdefault("evidence", []).append(evidence)
+        current["updatedAt"] = now_ts()
+        atomic_write_json(path, current)
+        current["_path"] = path
+        return current
+
+
+def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
+    check_id = str(check.get("id"))
+    run_id = report.get("runId")
+    fingerprint = f"{report.get('tier')}:{check_id}"
+    title = f"[{report.get('tier')}] {check_id} failing: {str(check.get('detail') or '')[:160]}"
+    scope_map = {
+        "unit.motion_harness": ["native/tests/", "native/src/rt_motion_policy.cpp"],
+        "unit.tex_copy_math": ["native/tests/", "native/src/"],
+        "static.hlsl_embed_drift": ["native/shaders/", "native/src/"],
+        "static.scenario_schema": ["bench/scenarios/"],
+        "shader.sun_cone": ["native/tests/", "native/shaders/"],
+        "smoke.check": ["scripts/", "java-mod/", "native/"],
+        "core.check": ["scripts/", "java-mod/", "native/"],
+        "full.check": ["scripts/", "java-mod/", "native/"],
+    }
+    existing = None
+    for c in load_cases(repo):
+        if c.get("fingerprint") == fingerprint and c.get("status") not in TERMINAL_CASE_STATES:
+            existing = c
+            break
+    if existing:
+        with file_lock(cases_dir(repo) / ".lock"):
+            current = read_json(Path(existing["_path"]))
+            current.setdefault("history", []).append({
+                "at": now_ts(), "by": "factory", "event": "recurred",
+                "note": f"run {run_id}: {check_id} {check.get('status')}",
+            })
+            ev = {"runId": run_id, "check": check_id, "status": check.get("status"),
+                  "report": report.get("reportPath")}
+            current.setdefault("evidence", []).append(ev)
+            current["updatedAt"] = now_ts()
+            atomic_write_json(Path(existing["_path"]), current)
+            current["_path"] = Path(existing["_path"])
+            return {"case": current, "created": False}
+    created = create_case(
+        repo, title,
+        severity="P3" if check.get("reportOnly") else "P2",
+        lane=str(report.get("tier") or "unit"),
+        risk="low",
+        scope=scope_map.get(check_id, []),
+        checks=[check_id],
+        fingerprint=fingerprint,
+        source={"kind": "tick", "runId": run_id, "report": report.get("reportPath")},
+        note=f"{check_id} status={check.get('status')} detail={check.get('detail')}",
+    )
+    case = created["case"]
+    update_case(repo, case, evidence={"runId": run_id, "check": check_id,
+                                      "status": check.get("status"),
+                                      "report": report.get("reportPath")})
+    return {"case": case, "created": created["created"]}
+
+
+# ---------------------------------------------------------------------------
+# static checks
+# ---------------------------------------------------------------------------
+
+def check_hlsl_embed(repo: Path) -> dict:
+    errors, rows = [], []
+    for src_name, hdr_name in HLSL_EMBEDS.items():
+        src = repo / "native" / "shaders" / src_name
+        hdr = repo / "native" / "src" / hdr_name
+        if not src.exists():
+            errors.append(f"missing source {rel(repo, src)}")
+            continue
+        if not hdr.exists():
+            errors.append(f"missing generated header {rel(repo, hdr)}")
+            continue
+        text = src.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        match = re.search(r"source sha256 = ([0-9a-f]{64})",
+                          hdr.read_text(encoding="utf-8", errors="replace"))
+        if not match:
+            errors.append(f"{rel(repo, hdr)}: source sha256 line missing")
+            continue
+        expected = match.group(1)
+        rows.append({"source": rel(repo, src), "header": rel(repo, hdr),
+                     "sha256": digest, "matches": digest == expected})
+        if digest != expected:
+            errors.append(f"{src_name}: generated header is stale ({expected[:12]} != {digest[:12]})")
+    return {
+        "id": "static.hlsl_embed_drift", "name": "HLSL embed headers match source",
+        "status": "fail" if errors else "pass",
+        "detail": "; ".join(errors) if errors else f"{len(rows)} embed(s) in sync",
+        "data": {"rows": rows, "errors": errors},
+    }
+
+
+def check_scenarios(repo: Path) -> dict:
+    errors, warnings, rows = [], [], []
+    scenarios_dir = repo / "bench" / "scenarios"
+    files = sorted(scenarios_dir.glob("*.json")) if scenarios_dir.is_dir() else []
+    if not files:
+        return {"id": "static.scenario_schema", "name": "bench scenarios are valid",
+                "status": "fail", "detail": "no scenario files found", "data": {}}
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"{rel(repo, p)}: invalid JSON: {exc}")
+            continue
+        if not isinstance(data, dict):
+            errors.append(f"{rel(repo, p)}: root must be an object")
+            continue
+        items = data.get("scenarios")
+        if not isinstance(items, list) or not items:
+            errors.append(f"{rel(repo, p)}: scenarios must be a non-empty list")
+            continue
+        base_profile = data.get("profile") or {}
+        if not isinstance(base_profile, dict):
+            errors.append(f"{rel(repo, p)}: profile must be an object")
+            base_profile = {}
+        for key in base_profile:
+            if key not in ALLOWED_PROFILE_KEYS:
+                warnings.append(f"{rel(repo, p)}: unknown profile key {key!r}")
+        pose = data.get("pose")
+        if pose is not None and not (isinstance(pose, list) and 3 <= len(pose) <= 5
+                                     and all(isinstance(v, (int, float)) for v in pose)):
+            errors.append(f"{rel(repo, p)}: pose must be a list of 3-5 numbers")
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                errors.append(f"{rel(repo, p)}: scenario[{idx}] must be an object")
+                continue
+            sid = item.get("id")
+            if not isinstance(sid, str) or not sid.strip():
+                errors.append(f"{rel(repo, p)}: scenario[{idx}] missing string id")
+            if "time" in item and not (isinstance(item["time"], int) and 0 <= item["time"] <= 23999):
+                errors.append(f"{rel(repo, p)}: scenario[{idx}] time must be int 0..23999")
+            if "samples" in item and not (isinstance(item["samples"], int) and 1 <= item["samples"] <= 8):
+                warnings.append(f"{rel(repo, p)}: scenario[{idx}] samples={item['samples']!r} outside 1..8; the runner clamps it")
+            if "warmup" in item and not (isinstance(item["warmup"], int) and item["warmup"] >= 0):
+                errors.append(f"{rel(repo, p)}: scenario[{idx}] warmup must be int >= 0")
+            profile = item.get("profile")
+            if profile is not None:
+                if not isinstance(profile, dict):
+                    errors.append(f"{rel(repo, p)}: scenario[{idx}] profile must be an object")
+                else:
+                    for key in profile:
+                        if key not in ALLOWED_PROFILE_KEYS:
+                            warnings.append(f"{rel(repo, p)}: scenario[{idx}] unknown profile key {key!r}")
+        rows.append({"file": rel(repo, p), "scenarios": len(items)})
+    return {
+        "id": "static.scenario_schema", "name": "bench scenarios are valid",
+        "status": "fail" if errors else "pass",
+        "detail": "; ".join(errors) if errors else f"{len(files)} scenarios file(s) valid ({len(warnings)} warning(s))",
+        "data": {"rows": rows, "errors": errors, "warnings": warnings},
+    }
+
+
+def check_scripts(repo: Path) -> dict:
+    missing = [s for s in REQUIRED_SCRIPTS if not (repo / s).exists()]
+    return {
+        "id": "static.scripts_present", "name": "required harness scripts exist",
+        "status": "fail" if missing else "pass",
+        "detail": "missing: " + ", ".join(missing) if missing else f"{len(REQUIRED_SCRIPTS)} scripts present",
+        "data": {"missing": missing},
+    }
+
+
+def static_checks(repo: Path) -> list[dict]:
+    checks = []
+    for fn in (check_hlsl_embed, check_scenarios, check_scripts):
+        try:
+            checks.append(fn(repo))
+        except Exception as exc:
+            checks.append({"id": fn.__name__, "name": fn.__name__, "status": "error",
+                           "detail": str(exc)})
+    return checks
+
+
+# ---------------------------------------------------------------------------
+# run executor
+# ---------------------------------------------------------------------------
+
+def runs_dir(repo: Path) -> Path:
+    d = repo / "factory" / "runs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def run_dir(repo: Path, run_id: str) -> Path:
+    return runs_dir(repo) / run_id
+
+
+def load_run(repo: Path, run_id: str) -> dict:
+    path = run_dir(repo, run_id) / "run.json"
+    if not path.exists():
+        raise FactoryError(EXIT_REFUSED, f"run not found: {run_id}")
+    return read_json(path)
+
+
+def save_run(repo: Path, run_id: str, run: dict) -> None:
+    run["updatedAt"] = now_ts()
+    atomic_write_json(run_dir(repo, run_id) / "run.json", run)
+
+
+def classify_motion(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    if "BUILD FAILED" in res.get("stdoutTail", "") or "BUILD FAILED" in res.get("stderrTail", ""):
+        return "fail", "build failed"
+    if res.get("exitCode") != 0:
+        return "fail", f"exit {res.get('exitCode')}"
+    if "HARNESS PASS" in res.get("stdoutTail", ""):
+        return "pass", "HARNESS PASS"
+    return "fail", "HARNESS PASS line missing"
+
+
+def classify_texcopy(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    if "BUILD FAILED" in res.get("stdoutTail", "") or "BUILD FAILED" in res.get("stderrTail", ""):
+        return "fail", "build failed"
+    if res.get("exitCode") != 0:
+        return "fail", f"exit {res.get('exitCode')}"
+    if "RESULT: PASS" in res.get("stdoutTail", ""):
+        return "pass", "RESULT: PASS"
+    return "fail", "RESULT: PASS line missing"
+
+
+def classify_suncone(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
+    if re.search(r"\bFAIL\b", out):
+        fails = [line.strip() for line in out.splitlines() if re.search(r"\bFAIL\b", line)][:4]
+        return "fail", "; ".join(fails)
+    if res.get("exitCode") != 0:
+        return "fail", f"exit {res.get('exitCode')}"
+    return "pass", "no FAIL lines"
+
+
+def classify_check(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "")
+    if "CHECK RESULT: PASS" in out and res.get("exitCode") == 0:
+        return "pass", "CHECK RESULT: PASS"
+    fails = [line.strip() for line in out.splitlines() if line.strip().startswith("FAIL:")]
+    if fails:
+        return "fail", "; ".join(fails[:6])
+    return "fail", f"check.ps1 exit {res.get('exitCode')}"
+
+
+def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
+    ps = powershell_exe()
+
+    def ps_step(sid, script, args, timeout, classify, report_only=False):
+        return {"kind": "ps", "id": sid, "script": script, "args": args,
+                "timeout": timeout, "classify": classify, "reportOnly": report_only,
+                "exe": ps}
+
+    steps: list[dict] = []
+    if tier in ("unit", "shader"):
+        if tier == "unit":
+            steps.extend([
+                ps_step("unit.motion_harness", "native/tests/build-and-run.ps1", [], 300, classify_motion),
+                ps_step("unit.tex_copy_math", "native/tests/build-and-run-tex-copy-math.ps1", [], 300, classify_texcopy),
+            ])
+            for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
+                            ("static.scenario_schema", check_scenarios),
+                            ("static.scripts_present", check_scripts)):
+                steps.append({"kind": "py", "id": sid, "fn": fn})
+        if tier == "shader" or include_gpu:
+            steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
+                                 ["4", "0.267"], 300, classify_suncone, report_only=True))
+        return steps
+    if tier == "smoke":
+        return [ps_step("smoke.check", "scripts/check.ps1", ["-Fast", "-Tag", "factory-{RUN}"],
+                        1800, classify_check)]
+    if tier in ("core", "full"):
+        steps = [ps_step(f"{tier}.check", "scripts/check.ps1", ["-Tag", "factory-{RUN}"],
+                         3600, classify_check)]
+        return steps
+    raise FactoryError(EXIT_REFUSED, f"unknown tier: {tier}")
+
+
+def preflight_client(repo: Path) -> dict:
+    hold = hold_view(repo)
+    if hold.get("held"):
+        return {"ok": False, "reason": "user hold is set", "hold": hold}
+    pids = process_pids({"javaw.exe", "prismlauncher.exe"})
+    if pids:
+        return {"ok": False, "reason": "a client/launcher is already running", "pids": pids}
+    return {"ok": True}
+
+
+def write_report(repo: Path, run: dict) -> dict:
+    run_id = run["runId"]
+    rdir = run_dir(repo, run_id)
+    checks = run.get("steps", [])
+    gate = [c for c in checks if c.get("status") in ("fail", "error", "refused") and not c.get("reportOnly")]
+    report_only = [c for c in checks if c.get("status") in ("fail", "error", "refused") and c.get("reportOnly")]
+    verdict = "pass" if not gate else "fail"
+    report = {
+        "schema": "factory/eval/1",
+        "factoryVersion": VERSION,
+        "runId": run_id,
+        "tier": run.get("tier"),
+        "caseId": run.get("caseId"),
+        "verdict": verdict,
+        "startedAt": run.get("startedAt"),
+        "finishedAt": now_ts(),
+        "durationSec": run.get("durationSec"),
+        "provenance": {"git": git_provenance(repo), "python": sys.version.split()[0],
+                        "platform": platform.platform(), "host": platform.node()},
+        "checks": checks,
+        "gateFailures": [c.get("id") for c in gate],
+        "reportOnlyFailures": [c.get("id") for c in report_only],
+        "artifacts": [rel(repo, p) for p in sorted(rdir.rglob("*")) if p.is_file()][:200],
+        "reportPath": rel(repo, rdir / "report.json"),
+        "logPath": rel(repo, rdir / "runner.log"),
+    }
+    atomic_write_json(rdir / "report.json", report)
+    lines = [
+        f"# factory report - {run_id}",
+        "",
+        f"- tier: `{run.get('tier')}`",
+        f"- case: `{run.get('caseId') or '-'}`",
+        f"- verdict: **{verdict}**",
+        f"- started: {report['startedAt']}",
+        f"- finished: {report['finishedAt']}",
+        f"- git: {report['provenance']['git'].get('branch')} @ {str(report['provenance']['git'].get('head'))[:12]} (dirty {report['provenance']['git'].get('dirty')})",
+        "",
+        "| check | status | duration | detail |",
+        "|---|---|---|---|",
+    ]
+    for c in checks:
+        detail = str(c.get("detail") or "").replace("|", "/").replace("\n", " ")[:200]
+        lines.append(f"| `{c.get('id')}` | {c.get('status')} | {c.get('durationSec', 0)}s | {detail} |")
+    if report["gateFailures"]:
+        lines += ["", "## Gate failures", ""] + [f"- `{x}`" for x in report["gateFailures"]]
+    if report["reportOnlyFailures"]:
+        lines += ["", "## Report-only failures", ""] + [f"- `{x}`" for x in report["reportOnlyFailures"]]
+    lines += ["", f"Artifacts: `{rel(repo, rdir)}`", ""]
+    atomic_write_text(rdir / "report.md", "\n".join(lines))
+    return report
+
+
+def run_exec(args) -> int:
+    repo = repo_from_args(args)
+    run_id = args.run_id
+    run = load_run(repo, run_id)
+    rdir = run_dir(repo, run_id)
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def save():
+        with lock:
+            save_run(repo, run_id, run)
+
+    def heartbeat():
+        while not stop.wait(5.0):
+            with lock:
+                run["heartbeat"] = epoch()
+                try:
+                    save_run(repo, run_id, run)
+                except Exception:
+                    pass
+
+    hb = threading.Thread(target=heartbeat, daemon=True)
+    hb.start()
+    lease = None
+    lease_kind = None
+    try:
+        run["status"] = "running"
+        run["startedAt"] = now_ts()
+        run["heartbeat"] = epoch()
+        save()
+        tier = run["tier"]
+        include_gpu = bool(run.get("includeGpu"))
+        needs_client = tier in ("smoke", "core", "full")
+        needs_gpu = tier == "shader" or include_gpu or needs_client
+        if needs_gpu:
+            hold = hold_view(repo)
+            if hold.get("held"):
+                run["status"] = "refused"
+                run["error"] = "user hold is set: " + str(hold.get("reason"))
+                run.setdefault("steps", []).append({
+                    "id": "preflight", "name": "client precondition", "status": "refused",
+                    "detail": run["error"], "durationSec": 0.0, "reportOnly": False,
+                })
+                run["finishedAt"] = now_ts()
+                write_report(repo, run)
+                save()
+                return EXIT_REFUSED
+            pids = process_pids({"javaw.exe", "prismlauncher.exe"})
+            if pids:
+                run["status"] = "refused"
+                run["error"] = f"client/launcher already running (pids {pids}); refusing to kill it"
+                run.setdefault("steps", []).append({
+                    "id": "preflight", "name": "client precondition", "status": "refused",
+                    "detail": run["error"], "durationSec": 0.0, "reportOnly": False,
+                })
+                run["finishedAt"] = now_ts()
+                write_report(repo, run)
+                save()
+                return EXIT_REFUSED
+            lease_kind = "client" if needs_client else "gpu"
+            lease = acquire_lease(repo, lease_kind, f"factory:{run_id}", 7200,
+                                  note=f"tier={tier} run={run_id}")
+            run["lease"] = {"kind": lease_kind, "leaseId": lease["leaseId"]}
+            save()
+        steps = build_steps(repo, tier, include_gpu)
+        for step in steps:
+            sid = step["id"]
+            run["currentStep"] = sid
+            save()
+            started = time.monotonic()
+            if step["kind"] == "py":
+                try:
+                    result = step["fn"](repo)
+                    result.setdefault("durationSec", round(time.monotonic() - started, 2))
+                    result.setdefault("reportOnly", False)
+                except Exception as exc:
+                    result = {"id": sid, "name": sid, "status": "error", "detail": str(exc),
+                              "durationSec": round(time.monotonic() - started, 2), "reportOnly": False}
+            else:
+                log_base = rdir / "logs" / sid.replace(".", "_")
+                step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
+                cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
+                       "-File", str(repo / step["script"]), *step_args]
+                res = run_process(cmd, repo, step["timeout"],
+                                  Path(str(log_base) + ".stdout.log"),
+                                  Path(str(log_base) + ".stderr.log"))
+                status, detail = step["classify"](res)
+                result = {"id": sid, "name": sid, "status": status, "detail": detail,
+                          "durationSec": res["durationSec"], "exitCode": res["exitCode"],
+                          "timedOut": res["timedOut"], "stdoutPath": res["stdoutPath"],
+                          "stderrPath": res["stderrPath"],
+                          "stdoutTail": res["stdoutTail"], "stderrTail": res["stderrTail"],
+                          "reportOnly": bool(step.get("reportOnly"))}
+            result.setdefault("reportOnly", False)
+            run["steps"].append(result)
+            run["durationSec"] = round((run.get("durationSec") or 0) + float(result.get("durationSec") or 0), 2)
+            save()
+        report = write_report(repo, run)
+        run["verdict"] = report["verdict"]
+        run["status"] = report["verdict"]
+        run["finishedAt"] = now_ts()
+        save()
+        return EXIT_OK if report["verdict"] == "pass" else EXIT_FAIL
+    except FactoryError as exc:
+        run["status"] = "refused" if exc.code == EXIT_REFUSED else "error"
+        run["error"] = exc.message
+        run["finishedAt"] = now_ts()
+        run.setdefault("steps", []).append({
+            "id": "preflight", "name": "run precondition", "status":
+                "refused" if exc.code == EXIT_REFUSED else "error",
+            "detail": exc.message, "durationSec": 0.0, "reportOnly": False,
+        })
+        run["finishedAt"] = now_ts()
+        try:
+            write_report(repo, run)
+        except Exception:
+            pass
+        save()
+        return exc.code
+    except Exception as exc:
+        run["status"] = "error"
+        run["error"] = f"{type(exc).__name__}: {exc}"
+        run["finishedAt"] = now_ts()
+        run.setdefault("steps", []).append({
+            "id": "internal", "name": "runner internal", "status": "error",
+            "detail": run["error"], "durationSec": 0.0, "reportOnly": False,
+        })
+        try:
+            write_report(repo, run)
+        except Exception:
+            pass
+        save()
+        return EXIT_INTERNAL
+    finally:
+        stop.set()
+        if lease and lease_kind:
+            try:
+                release_lease(repo, lease_kind, lease["leaseId"])
+            except Exception:
+                pass
+
+
+def start_run(repo: Path, tier: str, case_id: str | None, include_gpu: bool) -> dict:
+    run_id = "RUN-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    rdir = run_dir(repo, run_id)
+    rdir.mkdir(parents=True, exist_ok=False)
+    (rdir / "logs").mkdir()
+    run = {
+        "schema": "factory/run/1", "runId": run_id, "tier": tier, "caseId": case_id,
+        "includeGpu": bool(include_gpu), "status": "queued", "verdict": None,
+        "createdAt": now_ts(), "updatedAt": now_ts(), "heartbeat": epoch(),
+        "pid": None, "steps": [], "durationSec": 0.0,
+        "reportPath": rel(repo, rdir / "report.json"),
+        "logPath": rel(repo, rdir / "runner.log"),
+    }
+    save_run(repo, run_id, run)
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--repo", str(repo),
+           "__run_exec", "--run-id", run_id]
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    log_path = rdir / "runner.log"
+    with open(log_path, "ab") as log:
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT,
+                                    creationflags=flags, close_fds=True)
+        except OSError as exc:
+            run["status"] = "error"
+            run["error"] = f"spawn failed: {exc}"
+            save_run(repo, run_id, run)
+            raise FactoryError(EXIT_INTERNAL, "failed to spawn runner", str(exc))
+    run["pid"] = proc.pid
+    save_run(repo, run_id, run)
+    time.sleep(0.2)
+    return {"runId": run_id, "pid": proc.pid, "runDir": rel(repo, rdir),
+            "status": load_run(repo, run_id).get("status"),
+            "summary": f"started {run_id} tier={tier} pid={proc.pid}"}
+
+
+def wait_run(repo: Path, run_id: str, timeout: float) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        run = load_run(repo, run_id)
+        if run.get("status") in RUN_TERMINAL:
+            # the runner writes report.json just before publishing the terminal state;
+            # give the filesystem a bounded moment so callers never read a stale report path
+            report_path = repo / str(run.get("reportPath") or "")
+            grace = time.monotonic() + 5.0
+            while not report_path.exists() and time.monotonic() < grace:
+                time.sleep(0.1)
+                try:
+                    run = load_run(repo, run_id)
+                except FactoryError:
+                    pass
+            return run
+        if time.monotonic() > deadline:
+            return run
+        time.sleep(0.5)
+
+
+# ---------------------------------------------------------------------------
+# status rendering
+# ---------------------------------------------------------------------------
+
+def status_data(repo: Path) -> dict:
+    cases = load_cases(repo)
+    counts = {state: 0 for state in CASE_STATES}
+    for c in cases:
+        if c.get("status") in counts:
+            counts[c["status"]] += 1
+    owner_queue = [c for c in cases if c.get("needsOwner") or c.get("status") == "blocked"]
+    runs = []
+    rd = runs_dir(repo)
+    for p in sorted(rd.glob("RUN-*/run.json"))[-10:]:
+        try:
+            r = read_json(p)
+        except FactoryError:
+            continue
+        runs.append({"runId": r.get("runId"), "tier": r.get("tier"),
+                     "status": r.get("status"), "verdict": r.get("verdict"),
+                     "startedAt": r.get("startedAt"), "finishedAt": r.get("finishedAt"),
+                     "report": r.get("reportPath")})
+    leases = {k: lease_view(repo, k) for k in ("gpu", "client")}
+    return {
+        "schema": "factory/status/1", "generatedAt": now_ts(),
+        "repo": str(repo), "git": git_provenance(repo),
+        "cases": {"total": len(cases), "counts": counts,
+                  "ownerQueue": [{"id": c.get("id"), "title": c.get("title"),
+                                   "status": c.get("status"), "severity": c.get("severity")}
+                                  for c in owner_queue]},
+        "runs": runs,
+        "leases": leases,
+        "hold": hold_view(repo),
+        "policy": load_policy(repo),
+        "factoryVersion": VERSION,
+    }
+
+
+def status_markdown(data: dict) -> str:
+    git = data["git"]
+    lines = [
+        "# Factory status",
+        "",
+        f"Generated: {data['generatedAt']}",
+        f"Repo: {data['repo']}",
+        f"Git: `{git.get('branch')}` @ {str(git.get('head'))[:12]} (dirty {git.get('dirty')})",
+        "",
+        "## Cases",
+        "",
+        "| state | count |",
+        "|---|---|",
+    ]
+    for state, count in data["cases"]["counts"].items():
+        lines.append(f"| {state} | {count} |")
+    if data["cases"]["ownerQueue"]:
+        lines += ["", "## Owner queue", ""]
+        for c in data["cases"]["ownerQueue"]:
+            lines.append(f"- `{c['id']}` [{c['severity']}] {c['title']} ({c['status']})")
+    lines += ["", "## Leases", "", "| kind | held | owner | pid | stale |", "|---|---|---|---|---|"]
+    for kind, lease in data["leases"].items():
+        lines.append(f"| {kind} | {lease.get('held')} | {lease.get('owner') or '-'} | {lease.get('pid') or '-'} | {lease.get('stale', '-')} |")
+    hold = data["hold"]
+    lines += ["", f"User hold: {'YES - ' + str(hold.get('reason')) if hold.get('held') else 'no'}",
+              "", "## Recent runs", ""]
+    if data["runs"]:
+        lines += ["| run | tier | status | started | report |", "|---|---|---|---|---|"]
+        for r in data["runs"]:
+            lines.append(f"| {r['runId']} | {r['tier']} | {r['status']} | {r.get('startedAt') or '-'} | {r.get('report') or '-'} |")
+    else:
+        lines.append("No runs yet. Start one with `python factory/cli.py run start --tier unit`.")
+    lines += ["", "## Owner gates", ""] + [f"- {g}" for g in data["policy"].get("ownerGates", [])]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_status(repo: Path) -> dict:
+    data = status_data(repo)
+    atomic_write_text(repo / "factory" / "STATUS.md", status_markdown(data))
+    return data
+
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+
+def cmd_doctor(args) -> int:
+    repo = repo_from_args(args)
+    checks = []
+
+    def add(name, ok, detail, hint="", kind="pass"):
+        status = "pass" if ok else ("warn" if kind == "warn" else "fail")
+        checks.append({"name": name, "status": status, "detail": detail, "hint": hint})
+
+    add("repo", True, str(repo))
+    for name, path in (("factory", repo / "factory"), ("cases", cases_dir(repo)),
+                       ("runs", runs_dir(repo)), ("tests", repo / "factory" / "tests")):
+        add(f"path:{name}", path.exists(), str(path), "create it with factory init")
+    add("python", sys.version_info >= (3, 10), platform.python_version(), "Python >= 3.10 required")
+    ps = powershell_exe()
+    ps_probe = probe([ps, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], repo)
+    add("powershell", ps_probe["ok"] and ps_probe["stdout"].startswith("5.1"),
+        f"{ps} -> {ps_probe['stdout'] or ps_probe['stderr'][:120]}",
+        "Windows PowerShell 5.1 is expected; new logic lives in Python.")
+    add("git", probe(["git", "--version"], repo)["ok"], probe(["git", "--version"], repo)["stdout"],
+        "install git")
+    try:
+        common = git_common_dir(repo)
+        add("git-common-dir", common.exists(), str(common), "run from a git checkout")
+    except FactoryError as exc:
+        add("git-common-dir", False, exc.message, "run from a git checkout")
+    missing = [s for s in REQUIRED_SCRIPTS if not (repo / s).exists()]
+    add("scripts", not missing, "missing: " + ", ".join(missing) if missing else f"{len(REQUIRED_SCRIPTS)} present",
+        "restore scripts from the repo")
+    tests = repo / "native" / "tests"
+    add("native-tests", tests.is_dir(), str(tests), "harness scripts live there")
+    policy_path = repo / "factory" / "policy.json"
+    try:
+        read_json(policy_path)
+        add("policy", True, str(policy_path))
+    except Exception as exc:
+        add("policy", False, str(exc), "create factory/policy.json")
+    try:
+        cases = load_cases(repo)
+        add("cases", True, f"{len(cases)} case file(s)")
+    except Exception as exc:
+        add("cases", False, str(exc), "check factory/cases/*.json")
+    # optional tooling: warnings only
+    pix = sorted(Path(r"C:\Program Files\Microsoft PIX").glob("*")) if Path(r"C:\Program Files\Microsoft PIX").exists() else []
+    pixtool = next((p / "pixtool.exe" for p in reversed(pix) if (p / "pixtool.exe").exists()), None)
+    add("pix/pixtool", bool(pixtool), str(pixtool) if pixtool else "not found",
+        "install PIX; used for automated GPU captures", kind="warn")
+    rdts = Path(r"C:\Program Files\AMD")
+    rgd = None
+    if rdts.exists():
+        for p in rdts.rglob("RadeonDeveloperPanelCLI.exe"):
+            rgd = p
+            break
+    add("RDTS (RGP/RGD)", bool(rgd), str(rgd) if rgd else "not found",
+        "install Radeon Developer Tool Suite; enables crash analysis and RGP capture", kind="warn")
+    presentmon = shutil.which("PresentMon.exe") or shutil.which("presentmon")
+    add("PresentMon", bool(presentmon), presentmon or "not found",
+        "winget install Intel.PresentMon.Console; independent frame timing", kind="warn")
+    instances = Path(os.environ.get("APPDATA", "")) / "PrismLauncher" / "instances"
+    add("Prism instances", instances.is_dir(), str(instances), "install Prism / set PRISM_INSTANCES", kind="warn")
+    if instances.is_dir():
+        names = {p.name for p in instances.iterdir() if p.is_dir()}
+        add("Prism DX12-26.4", "DX12-26.4" in names,
+            ", ".join(sorted(n for n in names if n.startswith("DX12"))) or "none",
+            "create/install the DX12-26.4 instance", kind="warn")
+        add("Prism factory instance", "DX12-26.4-factory" in names,
+            "DX12-26.4-factory" if "DX12-26.4-factory" in names else "not created",
+            "recommended: dedicated instance so factory launches never kill the user's client", kind="warn")
+    vcvars = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
+    add("vcvars64", vcvars.exists(), str(vcvars), "install MSVC 2022 Build Tools", kind="warn")
+    dxc = repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll"
+    add("dxc", dxc.exists(), str(dxc), "the sun-cone harness loads tools/dxc", kind="warn")
+    dll = repo / "native" / "build-native" / "bin" / "dx12_mc.dll"
+    add("built DLL", dll.exists(), str(dll), "run scripts/build-native-26.4.ps1", kind="warn")
+    hold = hold_view(repo)
+    add("user hold", not hold.get("held"), hold.get("reason") or "not held",
+        "use `client release` after playing", kind="warn")
+    fails = [c for c in checks if c["status"] == "fail"]
+    warns = [c for c in checks if c["status"] == "warn"]
+    data = {"schema": "factory/doctor/1", "generatedAt": now_ts(), "repo": str(repo),
+            "checks": checks, "fail": len(fails), "warn": len(warns),
+            "ok": not fails,
+            "summary": f"doctor: {len(checks)} checks, {len(fails)} fail, {len(warns)} warn"}
+    emit(args, data)
+    return EXIT_OK if not fails else EXIT_FAIL
+
+
+def cmd_status(args) -> int:
+    repo = repo_from_args(args)
+    data = status_data(repo)
+    if getattr(args, "write", False):
+        atomic_write_text(repo / "factory" / "STATUS.md", status_markdown(data))
+        data["statusPath"] = rel(repo, repo / "factory" / "STATUS.md")
+    data["summary"] = (f"cases={data['cases']['total']} open={sum(v for k, v in data['cases']['counts'].items() if k not in TERMINAL_CASE_STATES)} "
+                       f"ownerQueue={len(data['cases']['ownerQueue'])} "
+                       f"gpuLease={data['leases']['gpu'].get('held')} clientLease={data['leases']['client'].get('held')} "
+                       f"userHold={data['hold'].get('held')} runs={len(data['runs'])}")
+    emit(args, data)
+    return EXIT_OK
+
+
+def cmd_case_new(args) -> int:
+    repo = repo_from_args(args)
+    result = create_case(repo, args.title, severity=args.severity, lane=args.lane,
+                         risk=args.risk, scope=args.scope or [], checks=args.check or [],
+                         fingerprint=args.fingerprint or "", note=args.note or "",
+                         needs_owner=args.needs_owner,
+                         source={"kind": "manual", "by": os.environ.get("DSH_SESSION_ID", "cli")})
+    case = result["case"]
+    write_status(repo)
+    emit(args, {"ok": True, "created": result["created"], "case": public_case(case),
+                "summary": f"{'created' if result['created'] else 'deduped'} {case['id']} - {case['title']}"})
+    return EXIT_OK
+
+
+def public_case(case: dict) -> dict:
+    return {k: v for k, v in case.items() if not k.startswith("_")}
+
+
+def cmd_case_list(args) -> int:
+    repo = repo_from_args(args)
+    cases = load_cases(repo)
+    if args.state:
+        cases = [c for c in cases if c.get("status") == args.state]
+    if args.lane:
+        cases = [c for c in cases if c.get("lane") == args.lane]
+    rows = [{"id": c.get("id"), "status": c.get("status"), "severity": c.get("severity"),
+             "lane": c.get("lane"), "risk": c.get("risk"), "title": c.get("title"),
+             "fingerprint": c.get("fingerprint")} for c in cases]
+    emit(args, {"ok": True, "count": len(rows), "cases": rows,
+                "summary": "\n".join(f"{r['id']} [{r['status']}] {r['title']}" for r in rows) or "no cases"})
+    return EXIT_OK
+
+
+def cmd_case_show(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    emit(args, {"ok": True, "case": public_case(case)})
+    return EXIT_OK
+
+
+def cmd_case_update(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    needs = True if args.needs_owner else (False if args.clear_needs_owner else None)
+    updated = update_case(repo, case, state=args.state, note=args.note, owner=args.owner,
+                          severity=args.severity, needs_owner=needs)
+    write_status(repo)
+    emit(args, {"ok": True, "case": public_case(updated),
+                "summary": f"{updated['id']} -> {updated['status']}"})
+    return EXIT_OK
+
+
+def cmd_case_accept(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    rdir = run_dir(repo, args.run)
+    report_path = rdir / "report.json"
+    if not report_path.exists():
+        raise FactoryError(EXIT_REFUSED, f"no report for run {args.run}")
+    report = read_json(report_path)
+    by_id = {str(c.get("id")): c for c in report.get("checks", [])}
+    required = [str(a.get("id")) for a in case.get("acceptance", []) if a.get("kind") == "check"]
+    if not required:
+        raise FactoryError(EXIT_REFUSED, "case has no machine-checkable acceptance checks")
+    missing = [c for c in required if c not in by_id]
+    failed = [c for c in required if c in by_id and by_id[c].get("status") != "pass"]
+    if missing or failed:
+        raise FactoryError(EXIT_FAIL, "acceptance checks are not met",
+                           {"required": required, "missing": missing, "failed": failed,
+                            "report": rel(repo, report_path),
+                            "verdict": report.get("verdict")})
+    evidence = {"runId": args.run, "report": rel(repo, report_path),
+                "checks": required, "acceptedAt": now_ts()}
+    if case.get("status") == "working":
+        case = update_case(repo, case, state="review", note=f"acceptance run {args.run}", evidence=evidence)
+    if case.get("status") not in ("triaged", "review"):
+        raise FactoryError(EXIT_REFUSED,
+                           f"case state {case.get('status')} cannot be accepted; move it to review first")
+    updated = update_case(repo, case, state="done",
+                          note=args.note or f"accepted on {args.run}",
+                          evidence=evidence)
+    write_status(repo)
+    emit(args, {"ok": True, "case": public_case(updated), "run": args.run,
+                "summary": f"accepted {updated['id']} with {args.run}"})
+    return EXIT_OK
+
+
+def cmd_next(args) -> int:
+    repo = repo_from_args(args)
+    severity_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    cases = load_cases(repo)
+    workable = [c for c in cases if c.get("status") in ("new", "triaged")
+                and not c.get("needsOwner")]
+    workable.sort(key=lambda c: (severity_order.get(c.get("severity"), 9),
+                                 str(c.get("createdAt") or "")))
+    owner = [c for c in cases if c.get("needsOwner") or c.get("status") == "blocked"]
+    chosen = workable[0] if workable else None
+    result = {"ok": True, "case": public_case(chosen) if chosen else None,
+              "ownerQueue": [{"id": c.get("id"), "title": c.get("title"),
+                               "severity": c.get("severity"), "status": c.get("status")}
+                              for c in owner],
+              "counts": {"workable": len(workable), "ownerQueue": len(owner)}}
+    if chosen:
+        slug = re.sub(r"[^a-z0-9]+", "-", str(chosen.get("title", "case")).lower()).strip("-")[:48]
+        result["suggestedBranch"] = f"factory/{str(chosen.get('id')).lower()}-{slug or 'case'}"
+    result["summary"] = (f"next: {chosen.get('id')} [{chosen.get('severity')}] {chosen.get('title')}"
+                         if chosen else "no workable cases; owner queue only")
+    emit(args, result)
+    return EXIT_OK
+
+
+def cmd_case_close(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    updated = update_case(repo, case, state="done", note=args.note or "closed by owner", owner=args.owner)
+    write_status(repo)
+    emit(args, {"ok": True, "case": public_case(updated), "summary": f"closed {updated['id']}"})
+    return EXIT_OK
+
+
+def cmd_lease_acquire(args) -> int:
+    repo = repo_from_args(args)
+    payload = acquire_lease(repo, args.kind, args.owner, args.ttl, note=args.note or "")
+    emit(args, {"ok": True, "lease": lease_view(repo, args.kind),
+                "summary": f"{args.kind} lease {payload['leaseId'][:8]} acquired by {args.owner}"})
+    return EXIT_OK
+
+
+def cmd_lease_renew(args) -> int:
+    repo = repo_from_args(args)
+    payload = renew_lease(repo, args.kind, args.id)
+    emit(args, {"ok": True, "leaseId": payload["leaseId"], "heartbeat": payload["heartbeat"],
+                "summary": f"renewed {args.kind} lease {args.id[:8]}"})
+    return EXIT_OK
+
+
+def cmd_lease_release(args) -> int:
+    repo = repo_from_args(args)
+    result = release_lease(repo, args.kind, args.id)
+    emit(args, {"ok": True, **result, "summary": f"released {args.kind} lease"})
+    return EXIT_OK
+
+
+def cmd_lease_status(args) -> int:
+    repo = repo_from_args(args)
+    kinds = [args.kind] if args.kind else ["gpu", "client"]
+    data = {k: lease_view(repo, k) for k in kinds}
+    emit(args, {"ok": True, "leases": data,
+                "summary": "\n".join(f"{k}: held={v.get('held')} owner={v.get('owner')}" for k, v in data.items())})
+    return EXIT_OK
+
+
+def cmd_client_hold(args) -> int:
+    repo = repo_from_args(args)
+    data = set_hold(repo, args.reason)
+    emit(args, {"ok": True, "hold": data, "summary": f"user hold set: {args.reason}"})
+    return EXIT_OK
+
+
+def cmd_client_release(args) -> int:
+    repo = repo_from_args(args)
+    emit(args, {"ok": True, "hold": clear_hold(repo), "summary": "user hold released"})
+    return EXIT_OK
+
+
+def cmd_client_status(args) -> int:
+    repo = repo_from_args(args)
+    data = {"hold": hold_view(repo), "pids": process_pids({"javaw.exe", "prismlauncher.exe"}),
+            "leases": {k: lease_view(repo, k) for k in ("gpu", "client")}}
+    data["summary"] = (f"hold={data['hold'].get('held')} running={data['pids'] or 'none'} "
+                       f"clientLease={data['leases']['client'].get('held')}")
+    emit(args, {"ok": True, **data})
+    return EXIT_OK
+
+
+def cmd_run_start(args) -> int:
+    repo = repo_from_args(args)
+    result = start_run(repo, args.tier, args.case, args.include_gpu)
+    write_status(repo)
+    emit(args, {"ok": True, **result})
+    return EXIT_OK
+
+
+def run_summary(run: dict) -> str:
+    return (f"{run.get('runId')} tier={run.get('tier')} status={run.get('status')} "
+            f"verdict={run.get('verdict')} steps={len(run.get('steps') or [])} "
+            f"report={run.get('reportPath')}")
+
+
+def cmd_run_status(args) -> int:
+    repo = repo_from_args(args)
+    run = load_run(repo, args.id)
+    emit(args, {"ok": True, "run": run, "summary": run_summary(run)})
+    return EXIT_OK
+
+
+def cmd_run_wait(args) -> int:
+    repo = repo_from_args(args)
+    run = wait_run(repo, args.id, args.timeout)
+    if run.get("status") not in RUN_TERMINAL:
+        emit(args, {"ok": False, "run": run, "summary": f"timeout waiting for {args.id}"})
+        return EXIT_PARTIAL
+    write_status(repo)
+    emit(args, {"ok": run.get("status") == "pass", "run": run, "summary": run_summary(run)})
+    mapping = {"pass": EXIT_OK, "fail": EXIT_FAIL, "refused": EXIT_REFUSED,
+               "error": EXIT_INTERNAL, "cancelled": EXIT_REFUSED, "partial": EXIT_PARTIAL}
+    return mapping.get(run.get("status"), EXIT_INTERNAL)
+
+
+def cmd_run_list(args) -> int:
+    repo = repo_from_args(args)
+    rows = []
+    for p in sorted(runs_dir(repo).glob("RUN-*/run.json")):
+        try:
+            rows.append(load_run(repo, p.parent.name))
+        except FactoryError:
+            continue
+    emit(args, {"ok": True, "count": len(rows), "runs": rows,
+                "summary": "\n".join(run_summary(r) for r in rows) or "no runs"})
+    return EXIT_OK
+
+
+def cmd_run_logs(args) -> int:
+    repo = repo_from_args(args)
+    rdir = run_dir(repo, args.id)
+    if not rdir.exists():
+        raise FactoryError(EXIT_REFUSED, f"run not found: {args.id}")
+    if args.step:
+        base = rdir / "logs" / args.step.replace(".", "_")
+        text = tail_text(Path(str(base) + ".stdout.log"), args.tail)
+        err = tail_text(Path(str(base) + ".stderr.log"), args.tail)
+        emit(args, {"ok": True, "runId": args.id, "step": args.step,
+                    "stdout": text, "stderr": err, "summary": f"logs for {args.step}"})
+        return EXIT_OK
+    entries = []
+    logs_dir = rdir / "logs"
+    if logs_dir.is_dir():
+        for p in sorted(logs_dir.glob("*.log")):
+            entries.append({"path": rel(repo, p), "tail": tail_text(p, args.tail)})
+    emit(args, {"ok": True, "runId": args.id, "logs": entries,
+                "summary": f"{len(entries)} log file(s) for {args.id}"})
+    return EXIT_OK
+
+
+def cmd_run_report(args) -> int:
+    repo = repo_from_args(args)
+    rdir = run_dir(repo, args.id)
+    report_json = rdir / "report.json"
+    if not report_json.exists():
+        raise FactoryError(EXIT_REFUSED, f"no report for {args.id}")
+    if args.markdown:
+        emit(args, {"ok": True, "runId": args.id,
+                    "markdown": (rdir / "report.md").read_text(encoding="utf-8"),
+                    "summary": f"report {args.id}"})
+        return EXIT_OK
+    report = read_json(report_json)
+    emit(args, {"ok": report.get("verdict") == "pass", "report": report,
+                "summary": f"{args.id}: verdict={report.get('verdict')} "
+                           f"gateFailures={report.get('gateFailures')} "
+                           f"reportOnly={report.get('reportOnlyFailures')}"})
+    return EXIT_OK
+
+
+def cmd_run_cancel(args) -> int:
+    repo = repo_from_args(args)
+    run = load_run(repo, args.id)
+    if run.get("status") in RUN_TERMINAL:
+        emit(args, {"ok": True, "run": run, "summary": f"{args.id} already {run.get('status')}"})
+        return EXIT_OK
+    pid = int(run.get("pid") or 0)
+    if pid:
+        kill_tree(pid)
+    run["status"] = "cancelled"
+    run["error"] = "cancelled by user"
+    run["finishedAt"] = now_ts()
+    save_run(repo, args.id, run)
+    emit(args, {"ok": True, "run": run, "summary": f"cancelled {args.id}"})
+    return EXIT_OK
+
+
+def cmd_check_static(args) -> int:
+    repo = repo_from_args(args)
+    checks = static_checks(repo)
+    fails = [c for c in checks if c.get("status") == "fail"]
+    emit(args, {"ok": not fails, "checks": checks, "fail": len(fails),
+                "summary": "; ".join(f"{c['id']}={c['status']}" for c in checks)})
+    return EXIT_OK if not fails else EXIT_FAIL
+
+
+def cmd_tick(args) -> int:
+    repo = repo_from_args(args)
+    tick_lock = repo / "factory" / "tmp" / "tick.lock"
+    tick_lock.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(tick_lock, timeout=0.1):
+        started = start_run(repo, args.tier, args.case, args.include_gpu)
+        run = wait_run(repo, started["runId"], args.timeout)
+        if run.get("status") not in RUN_TERMINAL:
+            emit(args, {"ok": False, "run": run, "cases": [],
+                        "summary": f"tick timeout; {started['runId']} still {run.get('status')}"})
+            return EXIT_PARTIAL
+        report = {}
+        report_path = run_dir(repo, started["runId"]) / "report.json"
+        if report_path.exists():
+            report = read_json(report_path)
+        changes = []
+        for check in report.get("checks", []):
+            if check.get("status") not in ("fail", "error", "refused"):
+                continue
+            if check.get("id") in ("preflight", "internal"):
+                continue
+            try:
+                changes.append(upsert_case_from_check(repo, report, check))
+            except Exception as exc:
+                changes.append({"error": str(exc), "check": check.get("id")})
+        status = write_status(repo)
+        created = [c for c in changes if c.get("created")]
+        updated = [c for c in changes if c.get("created") is False and c.get("case")]
+        emit(args, {
+            "ok": report.get("verdict") == "pass",
+            "run": run,
+            "report": report,
+            "cases": {"created": [public_case(c["case"]) for c in created],
+                      "updated": [public_case(c["case"]) for c in updated],
+                      "errors": [c for c in changes if c.get("error")]},
+            "status": status,
+            "summary": f"{run.get('runId')}: {report.get('verdict')} "
+                       f"gate={report.get('gateFailures')} reportOnly={report.get('reportOnlyFailures')} "
+                       f"casesCreated={len(created)} casesUpdated={len(updated)}",
+        })
+        mapping = {"pass": EXIT_OK, "fail": EXIT_FAIL, "refused": EXIT_REFUSED,
+                   "error": EXIT_INTERNAL, "cancelled": EXIT_REFUSED}
+        return mapping.get(report.get("verdict"), EXIT_FAIL)
+
+
+def cmd_selftest(args) -> int:
+    repo = repo_from_args(args)
+    proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s",
+                           str(repo / "factory" / "tests"), "-v"],
+                          cwd=str(repo), capture_output=True, text=True, timeout=300)
+    passed = proc.returncode == 0
+    emit(args, {"ok": passed, "exitCode": proc.returncode,
+                "stdout": proc.stdout[-20000:], "stderr": proc.stderr[-8000:],
+                "summary": f"selftest {'PASS' if passed else 'FAIL'} (exit {proc.returncode})"})
+    return EXIT_OK if passed else EXIT_FAIL
+
+
+def cmd_gc(args) -> int:
+    repo = repo_from_args(args)
+    policy = load_policy(repo)
+    retention = int(args.days or policy.get("limits", {}).get("retentionDays", 14))
+    cutoff = time.time() - retention * 86400
+    deleted = []
+    kept = 0
+    for p in sorted(runs_dir(repo).glob("RUN-*")):
+        try:
+            mtime = p.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if mtime < cutoff:
+            if args.apply:
+                shutil.rmtree(p, ignore_errors=True)
+                deleted.append(p.name)
+            else:
+                deleted.append(p.name)
+        else:
+            kept += 1
+    emit(args, {"ok": True, "days": retention, "apply": args.apply,
+                "deleted": deleted, "kept": kept,
+                "summary": f"{'deleted' if args.apply else 'would delete'} {len(deleted)} run(s), kept {kept}"})
+    return EXIT_OK
+
+
+def cmd_policy(args) -> int:
+    repo = repo_from_args(args)
+    emit(args, {"ok": True, "policy": load_policy(repo), "summary": "policy loaded"})
+    return EXIT_OK
+
+
+def emit(args, data: dict) -> None:
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, ensure_ascii=True))
+    else:
+        summary = data.get("summary")
+        if summary:
+            print(summary)
+        else:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# argparse
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--repo", default=argparse.SUPPRESS, help="repo root (default: discovered from this file)")
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit one JSON object on stdout")
+
+    parser = argparse.ArgumentParser(prog="factory", description="Repo-local software factory CLI.",
+                                     parents=[common])
+    parser.add_argument("--version", action="version", version=f"factory {VERSION}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("doctor", parents=[common], help="check environment and prerequisites")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("status", parents=[common], help="show cases, runs, leases, hold")
+    p.add_argument("--write", action="store_true", help="also write factory/STATUS.md")
+    p.set_defaults(func=cmd_status)
+
+    case = sub.add_parser("case", parents=[common], help="case ledger")
+    csub = case.add_subparsers(dest="case_command", required=True)
+    p = csub.add_parser("new", parents=[common], help="create a case")
+    p.add_argument("--title", required=True)
+    p.add_argument("--severity", default="P2", choices=["P0", "P1", "P2", "P3"])
+    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "opt", "refactor"])
+    p.add_argument("--risk", default="low", choices=["low", "high"])
+    p.add_argument("--scope", action="append", default=[])
+    p.add_argument("--check", action="append", default=[])
+    p.add_argument("--fingerprint", default="")
+    p.add_argument("--note", default="")
+    p.add_argument("--needs-owner", action="store_true")
+    p.set_defaults(func=cmd_case_new)
+    p = csub.add_parser("list", parents=[common])
+    p.add_argument("--state", default="")
+    p.add_argument("--lane", default="")
+    p.set_defaults(func=cmd_case_list)
+    p = csub.add_parser("show", parents=[common])
+    p.add_argument("--id", required=True, dest="id")
+    p.set_defaults(func=cmd_case_show)
+    p = csub.add_parser("update", parents=[common])
+    p.add_argument("--id", required=True, dest="id")
+    p.add_argument("--state", default="", choices=[""] + CASE_STATES)
+    p.add_argument("--note", default="")
+    p.add_argument("--owner", default="")
+    p.add_argument("--severity", default="", choices=["", "P0", "P1", "P2", "P3"])
+    p.add_argument("--needs-owner", action="store_true")
+    p.add_argument("--clear-needs-owner", action="store_true")
+    p.set_defaults(func=cmd_case_update)
+    p = csub.add_parser("close", parents=[common])
+    p.add_argument("--id", required=True, dest="id")
+    p.add_argument("--note", default="")
+    p.add_argument("--owner", default="owner")
+    p.set_defaults(func=cmd_case_close)
+    p = csub.add_parser("accept", parents=[common], help="accept a case only with a passing evidence run")
+    p.add_argument("--id", required=True, dest="id")
+    p.add_argument("--run", required=True)
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_case_accept)
+
+    p = sub.add_parser("next", parents=[common], help="pick the next workable case, owner queue excluded")
+    p.set_defaults(func=cmd_next)
+
+    lease = sub.add_parser("lease", parents=[common], help="GPU/client leases shared by worktrees")
+    lsub = lease.add_subparsers(dest="lease_command", required=True)
+    p = lsub.add_parser("acquire", parents=[common])
+    p.add_argument("--kind", required=True, choices=["gpu", "client"])
+    p.add_argument("--owner", default="factory")
+    p.add_argument("--ttl", type=int, default=7200)
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_lease_acquire)
+    p = lsub.add_parser("renew", parents=[common])
+    p.add_argument("--kind", required=True, choices=["gpu", "client"])
+    p.add_argument("--id", required=True)
+    p.set_defaults(func=cmd_lease_renew)
+    p = lsub.add_parser("release", parents=[common])
+    p.add_argument("--kind", required=True, choices=["gpu", "client"])
+    p.add_argument("--id", required=True)
+    p.set_defaults(func=cmd_lease_release)
+    p = lsub.add_parser("status", parents=[common])
+    p.add_argument("--kind", default="", choices=["", "gpu", "client"])
+    p.set_defaults(func=cmd_lease_status)
+
+    client = sub.add_parser("client", parents=[common], help="user hold and client state")
+    clsub = client.add_subparsers(dest="client_command", required=True)
+    p = clsub.add_parser("hold", parents=[common])
+    p.add_argument("--reason", default="user is playing")
+    p.set_defaults(func=cmd_client_hold)
+    p = clsub.add_parser("release", parents=[common])
+    p.set_defaults(func=cmd_client_release)
+    p = clsub.add_parser("status", parents=[common])
+    p.set_defaults(func=cmd_client_status)
+
+    run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
+    rsub = run.add_subparsers(dest="run_command", required=True)
+    p = rsub.add_parser("start", parents=[common])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--case", default=None)
+    p.add_argument("--include-gpu", action="store_true")
+    p.set_defaults(func=cmd_run_start)
+    p = rsub.add_parser("status", parents=[common])
+    p.add_argument("--id", required=True)
+    p.set_defaults(func=cmd_run_status)
+    p = rsub.add_parser("wait", parents=[common])
+    p.add_argument("--id", required=True)
+    p.add_argument("--timeout", type=float, default=1800)
+    p.set_defaults(func=cmd_run_wait)
+    p = rsub.add_parser("list", parents=[common])
+    p.set_defaults(func=cmd_run_list)
+    p = rsub.add_parser("logs", parents=[common])
+    p.add_argument("--id", required=True)
+    p.add_argument("--step", default="")
+    p.add_argument("--tail", type=int, default=8000)
+    p.set_defaults(func=cmd_run_logs)
+    p = rsub.add_parser("report", parents=[common])
+    p.add_argument("--id", required=True)
+    p.add_argument("--markdown", action="store_true")
+    p.set_defaults(func=cmd_run_report)
+    p = rsub.add_parser("cancel", parents=[common])
+    p.add_argument("--id", required=True)
+    p.set_defaults(func=cmd_run_cancel)
+
+    p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--case", default=None)
+    p.add_argument("--include-gpu", action="store_true")
+    p.add_argument("--timeout", type=float, default=1800)
+    p.set_defaults(func=cmd_tick)
+
+    p = sub.add_parser("check-static", parents=[common], help="run static checks only")
+    p.set_defaults(func=cmd_check_static)
+
+    p = sub.add_parser("selftest", parents=[common], help="run factory CLI tests")
+    p.set_defaults(func=cmd_selftest)
+
+    p = sub.add_parser("gc", parents=[common], help="prune old run artifacts")
+    p.add_argument("--days", type=int, default=0)
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_gc)
+
+    p = sub.add_parser("policy", parents=[common], help="print factory policy")
+    p.set_defaults(func=cmd_policy)
+
+    # internal detached runner
+    p = sub.add_parser("__run_exec", parents=[common])
+    p.add_argument("--run-id", required=True)
+    p.set_defaults(func=run_exec)
+
+    return parser
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not hasattr(args, "repo"):
+        args.repo = ""
+    if not hasattr(args, "json"):
+        args.json = False
+    try:
+        return int(args.func(args) or 0)
+    except FactoryError as exc:
+        payload = {"ok": False, "error": exc.message, "code": exc.code, "detail": exc.detail}
+        print(json.dumps(payload, indent=2, ensure_ascii=True) if args.json else f"factory: {exc.message}", file=sys.stdout if args.json else sys.stderr)
+        return exc.code
+    except KeyboardInterrupt:
+        return EXIT_REFUSED
+    except Exception as exc:
+        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "code": EXIT_INTERNAL}
+        print(json.dumps(payload, indent=2, ensure_ascii=True) if args.json else f"factory: {exc}", file=sys.stdout if args.json else sys.stderr)
+        return EXIT_INTERNAL
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

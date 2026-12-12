@@ -1,0 +1,44 @@
+{
+  "schema": "factory/case/1",
+  "id": "CASE-0003",
+  "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
+  "status": "triaged",
+  "severity": "P1",
+  "lane": "core",
+  "risk": "high",
+  "scope": [
+    "native/src/",
+    "scripts/",
+    "docs/"
+  ],
+  "acceptance": [
+    {
+      "kind": "check",
+      "id": "runtime.device_removed",
+      "expect": "0 removals across a core gate + 10-minute soak"
+    },
+    {
+      "kind": "check",
+      "id": "runtime.dred.breadcrumbs",
+      "expect": "on any removal, dll-diag carries the reason + last op chain"
+    }
+  ],
+  "fingerprint": "core:device-removed",
+  "source": {
+    "kind": "manual",
+    "note": "docs/HANDOFF-2026-12-11.md open item 2"
+  },
+  "needsOwner": false,
+  "createdAt": "2026-12-12T08:25:00Z",
+  "updatedAt": "2026-12-12T08:25:00Z",
+  "history": [
+    {
+      "at": "2026-12-12T08:25:00Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Instrumentation is deployed; the factory should capture DRED + RGD evidence on the next occurrence and bisect if reproducible. Do not guess at a fix without a removal capture."
+    }
+  ],
+  "evidence": [],
+  "notes": []
+}

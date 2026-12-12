@@ -42,3 +42,10 @@ tags
 bench/renderdoc/
 
 tools/sysinternals/
+
+# Factory runtime state (cases and policy are committed)
+factory/runs/
+factory/STATUS.md
+factory/OWNER-QUEUE.md
+factory/tmp/
+__pycache__/

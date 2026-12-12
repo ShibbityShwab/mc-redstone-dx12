@@ -1,0 +1,70 @@
+{
+  "schema": "factory/policy/1",
+  "description": "Repo-local software factory policy for mc-redstone-dx12. Cases and policy are committed; runs and leases are not.",
+  "repo": {
+    "instance": "DX12-26.4",
+    "factoryInstance": "DX12-26.4-factory",
+    "smokeScenario": "bench/scenarios/smoke.json",
+    "coreScenario": "bench/scenarios/sun-times.json"
+  },
+  "tiers": {
+    "unit": {
+      "description": "CPU harnesses plus static contracts; no client launch",
+      "gpu": false,
+      "client": false,
+      "timeoutSec": 600
+    },
+    "shader": {
+      "description": "Authored HLSL sun-cone harness on DXR; GPU lease required",
+      "gpu": true,
+      "client": false,
+      "reportOnly": true,
+      "timeoutSec": 300
+    },
+    "smoke": {
+      "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 1800
+    },
+    "core": {
+      "description": "full matrix gate via scripts/check.ps1",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 3600
+    },
+    "full": {
+      "description": "core gate plus determinism work (not yet wired in v1)",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 5400
+    }
+  },
+  "limits": {
+    "unitTimeoutSec": 600,
+    "clientTimeoutSec": 3600,
+    "retentionDays": 14,
+    "maxRunsPerHour": 12,
+    "maxArtifactGb": 10
+  },
+  "ownerGates": [
+    "shipped-defaults",
+    "visual-quality",
+    "dependencies-and-sdks",
+    "merge-to-main"
+  ],
+  "merge": {
+    "autoMerge": false,
+    "factoryBranch": "factory/auto",
+    "mainBranch": "main",
+    "note": "v1: the factory never merges to main. It produces branches and evidence; the owner promotes."
+  },
+  "lanes": {
+    "unit": "fix + static sensors",
+    "shader": "authored HLSL sensors",
+    "smoke": "integration smoke (one client launch)",
+    "core": "full matrix gate (one client launch)",
+    "opt": "performance experiments; paired runs, owner-gated",
+    "refactor": "behavior-preserving changes; unit + core"
+  }
+}

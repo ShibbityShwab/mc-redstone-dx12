@@ -1,0 +1,40 @@
+{
+  "schema": "factory/case/1",
+  "id": "CASE-0004",
+  "title": "RR+FG pair costs about 31% (open performance item)",
+  "status": "new",
+  "severity": "P2",
+  "lane": "opt",
+  "risk": "high",
+  "scope": [
+    "native/src/fsr_ray_regeneration.cpp",
+    "native/src/amd_fg.cpp",
+    "native/src/fsr4_upscale.cpp",
+    "docs/"
+  ],
+  "acceptance": [
+    {
+      "kind": "check",
+      "id": "opt.rr-fg.paired-cost",
+      "expect": "paired A/B beyond measured noise with masks/images unchanged"
+    }
+  ],
+  "fingerprint": "opt:rr-fg-cost",
+  "source": {
+    "kind": "manual",
+    "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/ARTIFACTS-2026-12-10.md maxFps caveat"
+  },
+  "needsOwner": true,
+  "createdAt": "2026-12-12T08:25:00Z",
+  "updatedAt": "2026-12-12T08:25:00Z",
+  "history": [
+    {
+      "at": "2026-12-12T08:25:00Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Earlier cost readings were partly masked by the vanilla maxFps:120 cap. Any experiment must raise the cap, record it, use paired runs and report CIs/MDE. Owner decides whether a quality/perf tradeoff ships."
+    }
+  ],
+  "evidence": [],
+  "notes": []
+}

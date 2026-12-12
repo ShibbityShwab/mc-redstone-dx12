@@ -1,0 +1,45 @@
+{
+  "schema": "factory/case/1",
+  "id": "CASE-0002",
+  "title": "NRC composite: translucent camera-parallaxed veil and sky darkening",
+  "status": "triaged",
+  "severity": "P1",
+  "lane": "opt",
+  "risk": "high",
+  "scope": [
+    "native/src/nrc_gi.cpp",
+    "native/src/fsr_radiance_cache.cpp",
+    "native/src/rt_gbuffer.cpp",
+    "docs/"
+  ],
+  "acceptance": [
+    {
+      "kind": "check",
+      "id": "opt.nrc.sky.identity",
+      "expect": "nrc-on sky matches nrc-off within 1e-3"
+    },
+    {
+      "kind": "check",
+      "id": "opt.nrc.veil.metric",
+      "expect": "low-frequency additive component below owner-approved bound"
+    }
+  ],
+  "fingerprint": "opt:nrc-veil",
+  "source": {
+    "kind": "manual",
+    "note": "docs/ARTIFACTS-2026-12-10.md A/B matrix; owner-observed"
+  },
+  "needsOwner": true,
+  "createdAt": "2026-12-12T08:25:00Z",
+  "updatedAt": "2026-12-12T08:25:00Z",
+  "history": [
+    {
+      "at": "2026-12-12T08:25:00Z",
+      "by": "factory",
+      "event": "created",
+      "note": "A/B isolated NRC as the translucent moving mask/glare; NRC also darkens no-material sky 2.9-8%. Candidate mitigations in docs/ARTIFACTS-2026-12-10.md: raise nrc_res_div, lower nrc_gain, gate composite on material/albedo confidence. Visual acceptance is owner-gated."
+    }
+  ],
+  "evidence": [],
+  "notes": []
+}
