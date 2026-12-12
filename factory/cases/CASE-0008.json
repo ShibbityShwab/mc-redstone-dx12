@@ -14,11 +14,6 @@
   "createdAt": "2026-12-12T09:46:57.483139Z",
   "evidence": [
     {
-      "artifact": "cycle3-c3c2ded1a117.jsonl",
-      "kind": "json",
-      "runId": null
-    },
-    {
       "artifact": "dll-diag-probeB-tail-6384cef9299d.log",
       "kind": "log",
       "runId": null

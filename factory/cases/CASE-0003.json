@@ -14,11 +14,6 @@
   "createdAt": "2026-12-12T08:25:00Z",
   "evidence": [
     {
-      "artifact": "soak-130-rows-c95e091e8c53.jsonl",
-      "kind": "json",
-      "runId": "RUN-20261212-220524-a95a72"
-    },
-    {
       "acceptedAt": "2026-12-12T15:20:28.380278Z",
       "candidate": "8d3b5fb7c57eedb66d1456ece8ee689c304706dc",
       "checks": [

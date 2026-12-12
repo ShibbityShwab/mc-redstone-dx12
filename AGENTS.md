@@ -353,8 +353,8 @@ not a second build system.
 
 ## 11. Authoritative references (verify, don't remember)
 
-The reference layer is docs/SPECS.md + docs/specs/sources.json (pinned registry) +
-docs/specs/anchors.json + python scripts/specs.py (ind, decl, oracles, erify, index).
+The reference layer is `docs/SPECS.md` + `docs/specs/sources.json` (pinned registry) +
+`docs/specs/anchors.json` + `python scripts/specs.py` (`find`, `decl`, `oracles`, `verify`, `index`).
 Authority: machine oracle > pinned machine data > canonical spec > community docs. Never cite an
-older Java spec (repo targets Java 25). static.spec_pins (unit tier) fails if
-java-mod/gradle.properties moves without re-pinning the registry.
+older Java spec (repo targets Java 25). `static.spec_pins` (unit tier) fails if
+`java-mod/gradle.properties` moves without re-pinning the registry.

@@ -24,11 +24,6 @@
   "createdAt": "2026-12-12T09:38:15.944817Z",
   "evidence": [
     {
-      "artifact": "dx12host-sensor-eb24c56b0d14.json",
-      "kind": "json",
-      "runId": "RUN-20261212-164745-8d73d0"
-    },
-    {
       "acceptedAt": "2026-12-12T10:11:54.935034Z",
       "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
       "checks": [

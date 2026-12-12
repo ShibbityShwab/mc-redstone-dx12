@@ -54,7 +54,7 @@
       "at": "2026-12-12T10:27:49.127940Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-c clean checkout 7395463: unit tier 12/12 (static.spec_pins, unit.controller_selftest 16 tests, context budget, factory_state all pass); specs.py verify 10/10 offline incl installed d3d12.h/javap/Loom oracles; find+decl spot checks match; provenance dirty=0"
+      "note": "verifier-c c ..."
     }
   ],
   "id": "CASE-0009",
