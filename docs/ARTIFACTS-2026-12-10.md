@@ -2346,6 +2346,19 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass triangle collection, round 2 — reverted (round 53)
+
+Re-added the collector with the lock fix (grid + id set copied under their locks, triangle loop unlocked) and
+wired it to a `[rt-glass] collected triangles=N` line. The verification run passed (water scene live:
+`RT water scene first section … faces=402`) but **neither** the new `[rt-glass]` line **nor** the existing
+`[rt-water] decode/glass tris` diagnostics appeared, so the decode block that hosts them was not reached in
+that configuration — the same code path had produced them in round 50. Reverted again to the gated tree
+(`87ebffa2`).
+
+Conclusion: the glass mask needs a dedicated session that first pins down which decode path runs when
+`rtx_reflections=1` + `rt_lighting=1` + denoise are combined (the round-50 logs came from a run without the
+full materials profile). The count probe (round 50) remains the only committed glass-tagging code.
+
 ## Glass triangle collection attempt — reverted (round 52)
 
 `rtxCollectGlassTriangles()` (world-space positions per glass triangle, stored per section in
