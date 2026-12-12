@@ -34,6 +34,10 @@ param(
     # for paired performance measurements (default 120 = shipped cap).
     [string]$Overrides = '',
     [int]$MaxFps = 120,
+    # Window size for matrix runs (default 1280x720). Opt-lane paired measurements
+    # need a heavier operating point than the 120 fps cap to expose real cost.
+    [int]$WinWidth = 1280,
+    [int]$WinHeight = 720,
     [switch]$KeepClient,
     [switch]$UpdateBaseline,
     [switch]$Determinism,
@@ -489,7 +493,7 @@ foreach ($s in $slots) {
     if ($Mode -eq 'parallel') {
         Set-Options $s.Mc 640 360 2 $true
     } else {
-        Set-Options $s.Mc 1280 720 0 $false
+        Set-Options $s.Mc $WinWidth $WinHeight 0 $false
     }
     Log ("configured {0}: tag={1} cfg={2}" -f $s.Id, $rt, $cfg)
 }
