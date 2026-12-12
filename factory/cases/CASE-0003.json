@@ -87,36 +87,6 @@
   "fingerprint": "core:device-removed",
   "history": [
     {
-      "at": "2026-12-12T08:25:00Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Instrument ..."
-    },
-    {
-      "at": "2026-12-12T10:45:57.305367Z",
-      "by": "factory",
-      "event": "note",
-      "note": "2026-12-12 ..."
-    },
-    {
-      "at": "2026-12-12T12:05:55.542976Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": "dispatched ..."
-    },
-    {
-      "at": "2026-12-12T12:59:19.677225Z",
-      "by": "factory",
-      "event": "note",
-      "note": "2026-12-12 ..."
-    },
-    {
-      "at": "2026-12-12T13:07:40.355666Z",
-      "by": "factory",
-      "event": "note",
-      "note": "Second cap ..."
-    },
-    {
       "at": "2026-12-12T15:20:28.380278Z",
       "by": "factory",
       "event": "state:working->review",

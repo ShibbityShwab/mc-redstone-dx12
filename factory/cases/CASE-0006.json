@@ -66,24 +66,6 @@
   "fingerprint": "sensors:gpu",
   "history": [
     {
-      "at": "2026-12-12T09:38:15.944817Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Phase 2B.  ..."
-    },
-    {
-      "at": "2026-12-12T09:48:15.126826Z",
-      "by": "lead",
-      "event": "state:new->triaged",
-      "note": "dispatch:  ..."
-    },
-    {
-      "at": "2026-12-12T09:48:15.135139Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": "dispatched ..."
-    },
-    {
       "at": "2026-12-12T10:11:54.935034Z",
       "by": "factory",
       "event": "state:working->review",

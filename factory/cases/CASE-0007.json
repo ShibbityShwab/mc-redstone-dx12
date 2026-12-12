@@ -44,24 +44,6 @@
   "fingerprint": "controller:loop-v2",
   "history": [
     {
-      "at": "2026-12-12T09:38:16.575903Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Phase 2C.  ..."
-    },
-    {
-      "at": "2026-12-12T09:48:15.280609Z",
-      "by": "lead",
-      "event": "state:new->triaged",
-      "note": "dispatch:  ..."
-    },
-    {
-      "at": "2026-12-12T09:48:15.285151Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": "dispatched ..."
-    },
-    {
       "at": "2026-12-12T10:11:55.259000Z",
       "by": "factory",
       "event": "state:working->review",

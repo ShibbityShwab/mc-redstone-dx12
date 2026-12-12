@@ -72,24 +72,6 @@
   "fingerprint": "integration:pid-scoped-lane",
   "history": [
     {
-      "at": "2026-12-12T09:11:57.906742Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Phase 2A.  ..."
-    },
-    {
-      "at": "2026-12-12T09:32:57.059982Z",
-      "by": "factory",
-      "event": "state:new->triaged",
-      "note": "fixer=lead ..."
-    },
-    {
-      "at": "2026-12-12T09:32:57.388155Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": ""
-    },
-    {
       "at": "2026-12-12T09:46:47.266876Z",
       "by": "factory",
       "event": "state:working->review",

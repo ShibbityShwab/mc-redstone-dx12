@@ -72,12 +72,6 @@
   "fingerprint": "runtime:post-bench-device-hung",
   "history": [
     {
-      "at": "2026-12-12T09:46:57.483139Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Observed d ..."
-    },
-    {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",

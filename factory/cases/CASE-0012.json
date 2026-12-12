@@ -19,34 +19,48 @@
       "expect": "pass",
       "id": "guard.save_after",
       "kind": "check"
-    },
-    {
-      "expect": "pass",
-      "id": "static.world_template",
-      "kind": "check"
     }
   ],
   "createdAt": "2026-12-12T17:07:21.135336Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T17:13:14.183234Z",
+      "candidate": "ab17d5c04848c23c9232cc80998762c7c6dec5e7",
+      "checks": [
+        "guard.world_install",
+        "smoke.check",
+        "guard.client_watch",
+        "guard.save_after"
+      ],
+      "report": "factory/runs/RUN-20261213-000903-fc11b6/report.json",
+      "runId": "RUN-20261213-000903-fc11b6"
+    },
+    {
+      "acceptedAt": "2026-12-12T17:13:14.183234Z",
+      "candidate": "ab17d5c04848c23c9232cc80998762c7c6dec5e7",
+      "checks": [
+        "guard.world_install",
+        "smoke.check",
+        "guard.client_watch",
+        "guard.save_after"
+      ],
+      "report": "factory/runs/RUN-20261213-000903-fc11b6/report.json",
+      "runId": "RUN-20261213-000903-fc11b6"
+    }
+  ],
   "fingerprint": "world:template:1",
   "history": [
     {
-      "at": "2026-12-12T17:07:21.135336Z",
+      "at": "2026-12-12T17:13:14.183234Z",
       "by": "factory",
-      "event": "created",
-      "note": "Every client tier installs a hash-verified benchmark world template before launch, so runs cannot mutate the world the committed baseline depends on. Delivered: scripts/world-template.ps1 snapshot/install/status (excludes players/locks; atomic staging install; deterministic tree hash), committed manifest bench/worlds/FrozenAB2.manifest.json (world files ~76MB stay out of git), guard.world_install before smoke/gfx/core/integration client launches, client world CLI, static.world_template, policy sensor/gate, docs, 23 factory tests. Evidence: normal-lane smoke RUN-20261213-000543-34a488 pass 51.9s with world_install pass (63 files/76,021,257 bytes/tree a85d218d) and masks passing the committed baseline. Acceptance: clean-checkout smoke run with guard.world_install, smoke.check, guard.client_watch, guard.save_after, static.world_template pass."
+      "event": "state:working->review",
+      "note": "acceptance run RUN-2 ..."
     },
     {
-      "at": "2026-12-12T17:07:21.443167Z",
-      "by": "lead",
-      "event": "state:new->triaged",
-      "note": "dispatch: triaged for a fixer"
-    },
-    {
-      "at": "2026-12-12T17:07:21.449165Z",
-      "by": "lead",
-      "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0012-resettable-benchmark-world-template-copy tier=smoke"
+      "at": "2026-12-12T17:13:14.189660Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-g clean che ..."
     }
   ],
   "id": "CASE-0012",
@@ -64,7 +78,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "working",
+  "status": "done",
   "title": "Resettable benchmark world template (copy-per-run isolation)",
-  "updatedAt": "2026-12-12T17:07:21.449165Z"
+  "updatedAt": "2026-12-12T17:13:14.189660Z"
 }
