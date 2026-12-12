@@ -27,6 +27,7 @@ python factory/cli.py run start --tier unit  # detached CPU sensors
 python factory/cli.py run wait --id <id>
 python factory/cli.py run report --id <id>
 python factory/cli.py tick --tier unit       # sensors -> cases
+python factory/cli.py context --json         # injected vs on-demand agent context footprint
 python factory/cli.py next --json            # highest-priority workable case (owner queue excluded)
 python factory/cli.py case accept --id CASE-0001 --run RUN-... --json
 ```
@@ -34,6 +35,24 @@ python factory/cli.py case accept --id CASE-0001 --run RUN-... --json
 `case accept` is the only way to close a case with evidence: every acceptance check must
 appear in the run's `report.json` with status `pass`; otherwise it exits `1` and leaves the
 case open. A run verdict alone is not enough.
+
+## Design principles
+
+These come from the software-factory discussion in
+[RESEARCH-2026-12-12-software-factories.md](RESEARCH-2026-12-12-software-factories.md) and are
+encoded in `policy.json`:
+
+1. **A factory is a trigger in a loop.** Fix the loop before automating it; v1 has triggers
+   (`tick`, `run start`) but no auto-fix or auto-merge.
+2. **Quality before throughput.** Automation of a low-trust loop creates review bottlenecks
+   and slop. The factory stays L1 until the promotion criteria are met.
+3. **Deterministic first.** Types, static analysis, compilers, tests and the harness are
+   gates; prose rules, skills, LLM judges and human review are the expensive top of the
+   cost pyramid. `case accept` only reads deterministic checks.
+4. **Keep context small.** AGENTS.md and skill descriptions are injected every conversation.
+   `factory context` reports injected vs on-demand size; the static check warns over budget.
+5. **The factory is a byproduct.** The renderer is the product. Do not add dashboards,
+   orchestrators or more prose unless they shorten the loop.
 
 For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 `0` pass, `1` gate fail, `2` refused/invalid transition, `3` nondeterministic (reserved),
@@ -43,7 +62,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift, scenario schema, required scripts | no |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift, scenario schema, required scripts, factory ledger, context budget | no |
 | `shader` | authored-HLSL sun-cone harness (report-only; currently known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` (build, deploy, one scenario, gate) | client lease |
 | `core` | `scripts/check.ps1` (full matrix vs baseline) | client lease |

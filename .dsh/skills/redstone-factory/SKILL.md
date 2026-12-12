@@ -15,23 +15,30 @@ arguments, runs without a shell, and returns one JSON object.
 1. **No agent-composed shell.** If the CLI does not have the operation, add it to the CLI
    (with a test) rather than writing `powershell -Command ...`. The only shell in the loop
    is the CLI invoking existing scripts with `-File` and an argument list.
-2. **Read the state first.** `python factory/cli.py status --json` and
-   `python factory/cli.py doctor --json`. If the doctor reports a missing prerequisite,
-   report it; do not guess.
-3. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`
-   and any GPU or client work need a lease. If `factory client status --json` reports a
-   user hold or a running `javaw`/PrismLauncher, stop and ask; do not kill it.
-4. **Fixers work in a worktree and produce a case-scoped diff.** The case has `scope`
+2. **Quality before throughput.** Do not add triggers, bulk automation or merges while the
+   acceptance gate is red. `case accept` is the only close; every acceptance check must pass
+   in the run report. LLM judges and reviewer prose are advisory, never gates.
+3. **Deterministic first.** If you correct the same thing twice, move it into `static.*` or
+   `unit.*` (with a test) instead of adding another paragraph to a skill or AGENTS.md.
+4. **Keep context small.** `context --json` reports injected vs on-demand tokens. Do not
+   load whole reports or logs: use `run report --json` summary and read the failing check's
+   evidence only. `next --json` bounds the next case.
+5. **Read the state first.** `status --json` and `doctor --json`; if a prerequisite is
+   missing, report it instead of guessing.
+6. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`
+   and any GPU or client work need a lease. If `client status --json` reports a user hold or
+   a running `javaw`/PrismLauncher, stop and ask; do not kill it.
+7. **Fixers work in a worktree and produce a case-scoped diff.** The case has `scope`
    paths; do not touch files outside them. The verifier re-runs the acceptance tier from a
    clean checkout of the candidate branch.
-5. **Evidence or it did not happen.** A case closes only with a report under
+8. **Evidence or it did not happen.** A case closes only with a report under
    `factory/runs/<id>/report.json` whose acceptance check passes, plus the mechanism log
-   line, the effect number, and the no-regression result. `factory run report --id <id>`
-   is the evidence read.
-6. **Never merge to main.** The factory produces a branch and evidence. Owner gates:
+   line, the effect number, and the no-regression result.
+9. **Never merge to main.** The factory produces a branch and evidence. Owner gates:
    shipped defaults, visual-quality tradeoffs, dependencies/SDKs, merge to main.
-7. **No self-modification.** Changes to `factory/policy.json`, `factory/cli.py` gates, or
-   acceptance checks are their own cases and need owner approval.
+10. **No self-modification.** Changes to `factory/policy.json`, `factory/cli.py` gates, or
+    acceptance checks are their own cases and need owner approval. The factory is a
+    byproduct of improving the renderer, not the product.
 
 ## Loop
 

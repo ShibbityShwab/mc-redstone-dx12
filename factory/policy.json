@@ -66,5 +66,47 @@
     "core": "full matrix gate (one client launch)",
     "opt": "performance experiments; paired runs, owner-gated",
     "refactor": "behavior-preserving changes; unit + core"
+  },
+  "principles": {
+    "source": "factory/RESEARCH-2026-12-12-software-factories.md",
+    "qualityBeforeThroughput": true,
+    "deterministicFirst": true,
+    "llmJudgesAreAdvisory": true,
+    "factoryIsAByproduct": true,
+    "contextBudgetChars": 80000,
+    "note": "A factory is a trigger in a loop. Fix the loop before automating it; push verification into deterministic checks; keep prose context small.",
+    "injectedBudgetChars": 40000
+  },
+  "autonomy": {
+    "level": "L1",
+    "autoMerge": false,
+    "promotion": {
+      "requires": [
+        "10 consecutive core gate passes",
+        "0 escaped regressions",
+        "owner sign-off"
+      ],
+      "note": "Quality before throughput; do not promote on one green run."
+    }
+  },
+  "evals": {
+    "gateChecks": [
+      "static.*",
+      "unit.*",
+      "shader.sun_cone (report-only until CASE-0001 is fixed)",
+      "smoke.check",
+      "core.check"
+    ],
+    "advisory": [
+      "agent reviewer verdict",
+      "LLM-as-judge rubric"
+    ],
+    "note": "Only deterministic checks close a case (case accept); LLM judges never override a failing deterministic check."
+  },
+  "triggers": {
+    "manual": "python factory/cli.py tick --tier unit",
+    "schedule": "DSH schedule_create tick --tier unit (not enabled in v1)",
+    "failure": "tick creates/updates cases from failed checks",
+    "crash": "not wired in v1 (PIX/RGD capture comes later)"
   }
 }

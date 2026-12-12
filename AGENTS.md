@@ -324,6 +324,9 @@ not a second build system.
 - `next --json` picks the highest-priority workable case. Close a case with
   `case accept --id CASE-... --run RUN-... --json` only: every acceptance check must pass in that
   run's report; a run verdict alone is not evidence.
+- Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
+  tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
+  more prose until the loop is high-trust.
 - Cases live in `factory/cases/` (committed); runs and evidence in `factory/runs/` (ignored). The factory
   never merges to main. Owner gates: shipped defaults, visual quality, dependencies/SDKs, merge to main.
 - Details: `factory/README.md`. DSH skill: `.dsh/skills/redstone-factory/SKILL.md`.

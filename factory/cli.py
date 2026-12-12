@@ -602,6 +602,110 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
 # static checks
 # ---------------------------------------------------------------------------
 
+def _skill_frontmatter_chars(text: str) -> int:
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            return end + 4
+    return min(len(text), 500)
+
+
+def context_footprint(repo: Path) -> dict:
+    """Measure the context an agent pays for before it does any work.
+
+    Injected context (AGENTS.md + skill catalog descriptions) is paid on every
+    conversation. On-demand context (README, policy, skill bodies, cases) is only
+    paid when read. The talk's cost pyramid says to keep both small and move
+    repeated prose into deterministic tools.
+    """
+    policy = load_policy(repo)
+    principles = policy.get("principles", {})
+    budget = int(principles.get("contextBudgetChars", 80000) or 80000)
+    injected_budget = int(principles.get("injectedBudgetChars", 40000) or 40000)
+    files = []
+
+    def add(label, path: Path, scope: str):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        chars = len(text)
+        files.append({"label": label, "path": rel(repo, path), "scope": scope,
+                      "chars": chars, "approxTokens": (chars + 3) // 4})
+
+    add("workspace instructions", repo / "AGENTS.md", "injected")
+    add("factory README", repo / "factory" / "README.md", "on-demand")
+    add("factory policy", repo / "factory" / "policy.json", "on-demand")
+    for skill in sorted((repo / ".dsh" / "skills").glob("*/SKILL.md")):
+        text = skill.read_text(encoding="utf-8")
+        head = _skill_frontmatter_chars(text)
+        files.append({"label": f"skill:{skill.parent.name}:catalog", "path": rel(repo, skill),
+                      "scope": "injected", "chars": head, "approxTokens": (head + 3) // 4})
+        body = len(text) - head
+        if body > 0:
+            files.append({"label": f"skill:{skill.parent.name}:body", "path": rel(repo, skill),
+                          "scope": "on-demand", "chars": body, "approxTokens": (body + 3) // 4})
+    for case in sorted((repo / "factory" / "cases").glob("*.json")):
+        add(f"case:{case.stem}", case, "on-demand")
+    injected = sum(f["chars"] for f in files if f["scope"] == "injected")
+    on_demand = sum(f["chars"] for f in files if f["scope"] == "on-demand")
+    injected_tokens = (injected + 3) // 4
+    total_tokens = (injected + on_demand + 3) // 4
+    warnings = []
+    if injected > injected_budget:
+        warnings.append(f"injected context {injected} chars exceeds budget {injected_budget}")
+    if injected + on_demand > budget:
+        warnings.append(f"total context {injected + on_demand} chars exceeds budget {budget}")
+    return {
+        "files": files,
+        "injectedChars": injected, "injectedTokens": injected_tokens,
+        "onDemandChars": on_demand,
+        "totalChars": injected + on_demand, "approxTokens": total_tokens,
+        "injectedBudgetChars": injected_budget, "budgetChars": budget,
+        "warnings": warnings,
+        "summary": (f"injected~{injected_tokens}tok ({injected} chars), "
+                    f"on-demand={on_demand} chars, total~{total_tokens}tok, "
+                    f"warnings={len(warnings)}"),
+    }
+
+
+def check_factory_state(repo: Path) -> dict:
+    errors = []
+    try:
+        load_policy(repo)
+    except Exception as exc:
+        errors.append(f"policy: {exc}")
+    cases = 0
+    for p in sorted((repo / "factory" / "cases").glob("*.json")):
+        cases += 1
+        try:
+            data = read_json(p)
+        except Exception as exc:
+            errors.append(f"{rel(repo, p)}: {exc}")
+            continue
+        for key in ("id", "title", "status", "lane", "severity"):
+            if key not in data:
+                errors.append(f"{rel(repo, p)}: missing {key}")
+        if data.get("status") not in CASE_STATES:
+            errors.append(f"{rel(repo, p)}: invalid status {data.get('status')!r}")
+    return {
+        "id": "static.factory_state", "name": "factory policy and case ledger are valid",
+        "status": "fail" if errors else "pass",
+        "detail": "; ".join(errors[:6]) if errors else f"policy valid; {cases} case file(s) valid",
+        "data": {"errors": errors, "cases": cases},
+    }
+
+
+def check_context_budget(repo: Path) -> dict:
+    ctx = context_footprint(repo)
+    return {
+        "id": "static.context_budget", "name": "agent context footprint is bounded",
+        "status": "warn" if ctx["warnings"] else "pass",
+        "detail": "; ".join(ctx["warnings"]) if ctx["warnings"] else ctx["summary"],
+        "data": ctx,
+    }
+
+
 def check_hlsl_embed(repo: Path) -> dict:
     errors, rows = [], []
     for src_name, hdr_name in HLSL_EMBEDS.items():
@@ -706,7 +810,7 @@ def check_scripts(repo: Path) -> dict:
 
 def static_checks(repo: Path) -> list[dict]:
     checks = []
-    for fn in (check_hlsl_embed, check_scenarios, check_scripts):
+    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state, check_context_budget):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -806,7 +910,9 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             ])
             for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
                             ("static.scenario_schema", check_scenarios),
-                            ("static.scripts_present", check_scripts)):
+                            ("static.scripts_present", check_scripts),
+                            ("static.factory_state", check_factory_state),
+                            ("static.context_budget", check_context_budget)):
                 steps.append({"kind": "py", "id": sid, "fn": fn})
         if tier == "shader" or include_gpu:
             steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
@@ -913,6 +1019,7 @@ def run_exec(args) -> int:
         run["status"] = "running"
         run["startedAt"] = now_ts()
         run["heartbeat"] = epoch()
+        run["pid"] = os.getpid()
         save()
         tier = run["tier"]
         include_gpu = bool(run.get("includeGpu"))
@@ -1056,8 +1163,7 @@ def start_run(repo: Path, tier: str, case_id: str | None, include_gpu: bool) -> 
             run["error"] = f"spawn failed: {exc}"
             save_run(repo, run_id, run)
             raise FactoryError(EXIT_INTERNAL, "failed to spawn runner", str(exc))
-    run["pid"] = proc.pid
-    save_run(repo, run_id, run)
+    atomic_write_text(rdir / "pid", str(proc.pid))
     time.sleep(0.2)
     return {"runId": run_id, "pid": proc.pid, "runDir": rel(repo, rdir),
             "status": load_run(repo, run_id).get("status"),
@@ -1118,6 +1224,7 @@ def status_data(repo: Path) -> dict:
         "runs": runs,
         "leases": leases,
         "hold": hold_view(repo),
+        "context": context_footprint(repo),
         "policy": load_policy(repo),
         "factoryVersion": VERSION,
     }
@@ -1265,7 +1372,7 @@ def cmd_status(args) -> int:
     data["summary"] = (f"cases={data['cases']['total']} open={sum(v for k, v in data['cases']['counts'].items() if k not in TERMINAL_CASE_STATES)} "
                        f"ownerQueue={len(data['cases']['ownerQueue'])} "
                        f"gpuLease={data['leases']['gpu'].get('held')} clientLease={data['leases']['client'].get('held')} "
-                       f"userHold={data['hold'].get('held')} runs={len(data['runs'])}")
+                       f"userHold={data['hold'].get('held')} runs={len(data['runs'])} injectedContext=~{data['context']['injectedTokens']}tok")
     emit(args, data)
     return EXIT_OK
 
@@ -1548,6 +1655,12 @@ def cmd_run_cancel(args) -> int:
         emit(args, {"ok": True, "run": run, "summary": f"{args.id} already {run.get('status')}"})
         return EXIT_OK
     pid = int(run.get("pid") or 0)
+    pid_file = run_dir(repo, args.id) / "pid"
+    if not pid and pid_file.exists():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+        except ValueError:
+            pid = 0
     if pid:
         kill_tree(pid)
     run["status"] = "cancelled"
@@ -1647,6 +1760,13 @@ def cmd_gc(args) -> int:
     emit(args, {"ok": True, "days": retention, "apply": args.apply,
                 "deleted": deleted, "kept": kept,
                 "summary": f"{'deleted' if args.apply else 'would delete'} {len(deleted)} run(s), kept {kept}"})
+    return EXIT_OK
+
+
+def cmd_context(args) -> int:
+    repo = repo_from_args(args)
+    ctx = context_footprint(repo)
+    emit(args, {"ok": True, "context": ctx, "summary": ctx["summary"]})
     return EXIT_OK
 
 
@@ -1807,6 +1927,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--days", type=int, default=0)
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_gc)
+
+    p = sub.add_parser("context", parents=[common], help="measure the agent context footprint")
+    p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("policy", parents=[common], help="print factory policy")
     p.set_defaults(func=cmd_policy)

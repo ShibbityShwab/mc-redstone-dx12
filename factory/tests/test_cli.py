@@ -124,7 +124,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 3)
+        self.assertEqual(len(data["checks"]), 5)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -166,6 +166,21 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", bad_case, "--run", "RUN-BAD")
         self.assertEqual(rc, 1, data)
         self.assertIn("acceptance checks are not met", data.get("error", ""))
+
+    def test_context_command(self):
+        rc, data, _ = run_factory(self.repo, "context")
+        self.assertEqual(rc, 0, data)
+        self.assertGreater(data["context"]["totalChars"], 0)
+        self.assertIn("approxTokens", data["context"])
+        self.assertIsInstance(data["context"]["warnings"], list)
+
+    def test_factory_state_fails_on_bad_case(self):
+        self._make_static_fixture()
+        write(self.repo / "factory" / "cases" / "broken.json", "{not json")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        self.assertTrue(any(c["id"] == "static.factory_state" and c["status"] == "fail"
+                            for c in data["checks"]))
 
     def test_status_and_doctor_shape(self):
         rc, data, _ = run_factory(self.repo, "status")
