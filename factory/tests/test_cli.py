@@ -272,9 +272,11 @@ class FactoryCliTest(unittest.TestCase):
             self.assertIn(expected, ids)
         check = next(step for step in steps if step["id"] == "core.check")
         self.assertEqual(check["env"].get("DX12_DRED"), "1")
+        self.assertEqual(check.get("retries"), 1)
         soak = next(step for step in steps if step["id"] == "core.soak")
         self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
         self.assertIn("case-0003-soak.json", " ".join(soak["args"]))
+        self.assertEqual(soak.get("skipIfPriorFail"), ["core.check"])
 
     def test_gfx_tier_wires_suite_and_gates(self):
         self._make_static_fixture()

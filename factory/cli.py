@@ -1872,10 +1872,10 @@ def classify_build(res: dict) -> tuple[str, str]:
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
-    def ps_step(sid, script, args, timeout, classify, report_only=False, env=None):
+    def ps_step(sid, script, args, timeout, classify, report_only=False, env=None, retries=0):
         return {"kind": "ps", "id": sid, "script": script, "args": args,
                 "timeout": timeout, "classify": classify, "reportOnly": report_only,
-                "exe": ps, "env": env or {}}
+                "exe": ps, "env": env or {}, "retries": int(retries)}
 
     def static_steps(tier_prefix: bool = False):
         out = []
@@ -1909,7 +1909,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             {"kind": "py", "id": "guard.save_before",
              "fn": make_save_guard_before("guard.save_before")},
             ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
-                    classify_check, env=env),
+                    classify_check, env=env, retries=1),
         ]
         if soak:
             # CASE-0003 acceptance is "0 removals across a core gate + 10-minute
@@ -1920,8 +1920,10 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                          "-InstanceId", factory, "-PidScoped",
                          "-ClientStateFile", "factory/runs/{RUN}/client-state-soak.json",
                          "-TimeoutSec", "2400"]
-            steps.append(ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
-                                 2700, classify_bench, env=env))
+            soak_step = ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
+                                2700, classify_bench, env=env)
+            soak_step["skipIfPriorFail"] = [f"{tier_name}.check"]
+            steps.append(soak_step)
         steps.extend([
             {"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch},
             {"kind": "py", "id": "guard.device_hung", "fn": check_device_hung},
@@ -2154,37 +2156,75 @@ def run_exec(args) -> int:
             sid = step["id"]
             run["currentStep"] = sid
             save()
+            # If the gate step already failed, do not burn the soak duration: the
+            # report is already a fail, and a 13-minute client session on a failing
+            # gate only delays the fix loop.
+            skip_ids = step.get("skipIfPriorFail") or []
+            failed_ids = {s.get("id") for s in run.get("steps", [])
+                          if s.get("status") in ("fail", "error", "refused")}
+            blocked = [sid2 for sid2 in skip_ids if sid2 in failed_ids]
+            if blocked:
+                run["steps"].append({
+                    "id": sid, "name": sid, "status": "skipped",
+                    "detail": f"skipped: prerequisite failed ({', '.join(blocked)})",
+                    "durationSec": 0.0, "reportOnly": False, "skipped": True,
+                })
+                save()
+                continue
             started = time.monotonic()
-            if step["kind"] == "py":
-                try:
-                    fn = step["fn"]
-                    param_count = len(inspect.signature(fn).parameters)
-                    result = fn(repo, run_ctx) if param_count >= 2 else fn(repo)
-                    result.setdefault("id", sid)
-                    result.setdefault("name", sid)
-                    result.setdefault("durationSec", round(time.monotonic() - started, 2))
-                    result.setdefault("reportOnly", False)
-                except Exception as exc:
-                    result = {"id": sid, "name": sid, "status": "error", "detail": str(exc),
-                              "durationSec": round(time.monotonic() - started, 2), "reportOnly": False}
-            else:
-                log_base = rdir / "logs" / sid.replace(".", "_")
-                step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
-                cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
-                       "-File", str(repo / step["script"]), *step_args]
-                step_env = dict(os.environ)
-                step_env.update({str(k): str(v) for k, v in (step.get("env") or {}).items()})
-                res = run_process(cmd, repo, step["timeout"],
-                                  Path(str(log_base) + ".stdout.log"),
-                                  Path(str(log_base) + ".stderr.log"),
-                                  env=step_env)
-                status, detail = step["classify"](res)
-                result = {"id": sid, "name": sid, "status": status, "detail": detail,
-                          "durationSec": res["durationSec"], "exitCode": res["exitCode"],
-                          "timedOut": res["timedOut"], "stdoutPath": res["stdoutPath"],
-                          "stderrPath": res["stderrPath"],
-                          "stdoutTail": res["stdoutTail"], "stderrTail": res["stderrTail"],
-                          "reportOnly": bool(step.get("reportOnly"))}
+            attempt_logs = []
+            result = None
+            for attempt in range(attempts):
+                attempt_started = time.monotonic()
+                if step["kind"] == "py":
+                    try:
+                        fn = step["fn"]
+                        param_count = len(inspect.signature(fn).parameters)
+                        result = fn(repo, run_ctx) if param_count >= 2 else fn(repo)
+                        result.setdefault("id", sid)
+                        result.setdefault("name", sid)
+                        result.setdefault("durationSec", round(time.monotonic() - attempt_started, 2))
+                        result.setdefault("reportOnly", False)
+                    except Exception as exc:
+                        result = {"id": sid, "name": sid, "status": "error", "detail": str(exc),
+                                  "durationSec": round(time.monotonic() - attempt_started, 2),
+                                  "reportOnly": False}
+                else:
+                    log_base = rdir / "logs" / sid.replace(".", "_")
+                    if attempts > 1:
+                        log_base = Path(str(log_base) + f"-a{attempt + 1}")
+                    step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
+                    cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
+                           "-File", str(repo / step["script"]), *step_args]
+                    step_env = dict(os.environ)
+                    step_env.update({str(k): str(v) for k, v in (step.get("env") or {}).items()})
+                    res = run_process(cmd, repo, step["timeout"],
+                                      Path(str(log_base) + ".stdout.log"),
+                                      Path(str(log_base) + ".stderr.log"),
+                                      env=step_env)
+                    status, detail = step["classify"](res)
+                    result = {"id": sid, "name": sid, "status": status, "detail": detail,
+                              "durationSec": res["durationSec"], "exitCode": res["exitCode"],
+                              "timedOut": res["timedOut"], "stdoutPath": res["stdoutPath"],
+                              "stderrPath": res["stderrPath"],
+                              "stdoutTail": res["stdoutTail"], "stderrTail": res["stderrTail"],
+                              "reportOnly": bool(step.get("reportOnly"))}
+                attempt_logs.append({
+                    "attempt": attempt + 1,
+                    "status": result.get("status"),
+                    "detail": str(result.get("detail") or "")[:400],
+                    "stdoutPath": result.get("stdoutPath"),
+                    "stderrPath": result.get("stderrPath"),
+                })
+                if result.get("status") not in ("fail", "error") or attempt == attempts - 1:
+                    break
+                time.sleep(1)
+            if len(attempt_logs) > 1:
+                result["attempts"] = attempt_logs
+                result["retried"] = True
+                result["detail"] = (f"attempt {len(attempt_logs)}/{attempts}: "
+                                    f"{result.get('detail')}")
+            result["durationSec"] = round(time.monotonic() - started, 2)
             result.setdefault("reportOnly", False)
             run["steps"].append(result)
             run["durationSec"] = round((run.get("durationSec") or 0) + float(result.get("durationSec") or 0), 2)

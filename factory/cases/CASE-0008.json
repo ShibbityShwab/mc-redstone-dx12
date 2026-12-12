@@ -15,7 +15,6 @@
   "evidence": [
     {
       "artifact": "factory/evidence/CASE-0008/devichung-run3-excerpt-49727292363f.txt",
-      "attachedAt": "2026-12-12T09:47:03.425754Z",
       "bytes": 555,
       "kind": "log",
       "runId": "RUN-20261212-164428-f3e0d2",
@@ -23,7 +22,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/latest-run3-b49bb210eb25.log",
-      "attachedAt": "2026-12-12T09:47:03.742184Z",
       "bytes": 90356,
       "kind": "log",
       "runId": "RUN-20261212-164428-f3e0d2",
@@ -31,7 +29,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/probe-summary-6499bb386bf4.json",
-      "attachedAt": "2026-12-12T10:45:18.318963Z",
       "bytes": 5958,
       "kind": "json",
       "runId": null,
@@ -39,7 +36,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeA-6rows-profile-empty-0960e1747d31.jsonl",
-      "attachedAt": "2026-12-12T10:45:18.588776Z",
       "bytes": 15995,
       "kind": "json",
       "runId": null,
@@ -47,7 +43,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
-      "attachedAt": "2026-12-12T10:45:18.857542Z",
       "bytes": 2663,
       "kind": "json",
       "runId": null,
@@ -55,7 +50,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeB3-restore-active-normal-stop-965590336736.jsonl",
-      "attachedAt": "2026-12-12T10:45:19.122822Z",
       "bytes": 2665,
       "kind": "json",
       "runId": null,
@@ -63,7 +57,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle1-6ef7f0a54c9d.jsonl",
-      "attachedAt": "2026-12-12T10:45:19.406334Z",
       "bytes": 2662,
       "kind": "json",
       "runId": null,
@@ -71,7 +64,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle2-15bb4adf38db.jsonl",
-      "attachedAt": "2026-12-12T10:45:19.669299Z",
       "bytes": 2661,
       "kind": "json",
       "runId": null,
@@ -79,7 +71,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle3-c3c2ded1a117.jsonl",
-      "attachedAt": "2026-12-12T10:45:19.935300Z",
       "bytes": 2666,
       "kind": "json",
       "runId": null,
@@ -87,7 +78,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/dll-diag-probeB-tail-6384cef9299d.log",
-      "attachedAt": "2026-12-12T10:45:20.202381Z",
       "bytes": 114291,
       "kind": "log",
       "runId": null,
@@ -95,7 +85,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0008/dll-diag-b3-cycles-tail-5254d0411f5d.log",
-      "attachedAt": "2026-12-12T10:45:20.477186Z",
       "bytes": 168489,
       "kind": "log",
       "runId": null,
@@ -108,19 +97,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed during CASE-0005 verification o ..."
+      "note": "Observed during CASE-0005 veri ..."
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report-only guard.device_hung to s ..."
+      "note": "Added report-only guard.device ..."
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 17:28-17:44 triage: not repro ..."
+      "note": "2026-12-12 17:28-17:44 triage: ..."
     }
   ],
   "id": "CASE-0008",

@@ -47,7 +47,7 @@
       "at": "2026-12-12T09:38:16.575903Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2C. dispatch --role fixer claims a ..."
+      "note": "Phase 2C. dispatch --role fixe ..."
     },
     {
       "at": "2026-12-12T09:48:15.280609Z",
@@ -59,19 +59,19 @@
       "at": "2026-12-12T09:48:15.285151Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-000 ..."
+      "note": "dispatched fixer branch=factor ..."
     },
     {
       "at": "2026-12-12T10:11:55.259000Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-165352-b5880 ..."
+      "note": "acceptance run RUN-20261212-16 ..."
     },
     {
       "at": "2026-12-12T10:11:55.265930Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b clean checkout c41f8c7: unit  ..."
+      "note": "verifier-b clean checkout c41f ..."
     }
   ],
   "id": "CASE-0007",

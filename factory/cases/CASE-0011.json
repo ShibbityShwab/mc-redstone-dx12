@@ -47,7 +47,7 @@
       "at": "2026-12-12T14:23:27.970085Z",
       "by": "factory",
       "event": "created",
-      "note": "The first gfx scenes built their platfor ..."
+      "note": "The first gfx scenes built the ..."
     },
     {
       "at": "2026-12-12T14:23:30.895247Z",
@@ -59,19 +59,19 @@
       "at": "2026-12-12T14:23:30.901644Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-001 ..."
+      "note": "dispatched fixer branch=factor ..."
     },
     {
       "at": "2026-12-12T14:29:31.209449Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-212742-a9acc ..."
+      "note": "acceptance run RUN-20261212-21 ..."
     },
     {
       "at": "2026-12-12T14:29:31.215322Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-e clean checkout d0f66b3: unit  ..."
+      "note": "verifier-e clean checkout d0f6 ..."
     }
   ],
   "id": "CASE-0011",

@@ -75,13 +75,13 @@
       "at": "2026-12-12T09:11:57.906742Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2A. Dedicated DX12-26.4-factory in ..."
+      "note": "Phase 2A. Dedicated DX12-26.4- ..."
     },
     {
       "at": "2026-12-12T09:32:57.059982Z",
       "by": "factory",
       "event": "state:new->triaged",
-      "note": "fixer=lead: dedicated instance + PID-sco ..."
+      "note": "fixer=lead: dedicated instance ..."
     },
     {
       "at": "2026-12-12T09:32:57.388155Z",
@@ -93,13 +93,13 @@
       "at": "2026-12-12T09:46:47.266876Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-164428-f3e0d ..."
+      "note": "acceptance run RUN-20261212-16 ..."
     },
     {
       "at": "2026-12-12T09:46:47.275915Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-a clean checkout at 78e5ba7; ru ..."
+      "note": "verifier-a clean checkout at 7 ..."
     }
   ],
   "id": "CASE-0005",

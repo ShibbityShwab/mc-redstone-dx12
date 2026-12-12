@@ -25,7 +25,6 @@
   "evidence": [
     {
       "artifact": "factory/evidence/CASE-0010/gfx-suite-summary-cf820245c694.json",
-      "attachedAt": "2026-12-12T14:14:09.194017Z",
       "bytes": 2459,
       "kind": "json",
       "runId": "RUN-20261212-211214-77ddce",
@@ -33,7 +32,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0010/gfx-suite-contact-98c6d523ba77.png",
-      "attachedAt": "2026-12-12T14:14:09.461975Z",
       "bytes": 359506,
       "kind": "pix",
       "runId": "RUN-20261212-211214-77ddce",
@@ -41,7 +39,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0010/verifier-gfx-report-65f57a15c3fe.json",
-      "attachedAt": "2026-12-12T14:14:09.732249Z",
       "bytes": 36707,
       "kind": "json",
       "runId": "RUN-20261212-211214-77ddce",
@@ -78,7 +75,7 @@
       "at": "2026-12-12T14:08:38.613803Z",
       "by": "factory",
       "event": "created",
-      "note": "Promote the safe graphics benchmark into ..."
+      "note": "Promote the safe graphics benc ..."
     },
     {
       "at": "2026-12-12T14:08:44.163525Z",
@@ -90,19 +87,19 @@
       "at": "2026-12-12T14:08:44.169891Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-001 ..."
+      "note": "dispatched fixer branch=factor ..."
     },
     {
       "at": "2026-12-12T14:14:09.996763Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run RUN-20261212-211214-77ddc ..."
+      "note": "acceptance run RUN-20261212-21 ..."
     },
     {
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-d clean checkout 0ffde44: gfx t ..."
+      "note": "verifier-d clean checkout 0ffd ..."
     }
   ],
   "id": "CASE-0010",

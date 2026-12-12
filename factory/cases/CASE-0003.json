@@ -15,7 +15,6 @@
   "evidence": [
     {
       "artifact": "factory/evidence/CASE-0003/dred-removal-window-03c59d3b0afc.log",
-      "attachedAt": "2026-12-12T12:59:18.870140Z",
       "bytes": 27033,
       "kind": "log",
       "runId": null,
@@ -23,7 +22,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-19.42.28-438faa3b47e0.txt",
-      "attachedAt": "2026-12-12T12:59:19.142284Z",
       "bytes": 30620,
       "kind": "log",
       "runId": null,
@@ -31,7 +29,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0003/core-check-stdout-e651a54036e4.log",
-      "attachedAt": "2026-12-12T12:59:19.407992Z",
       "bytes": 5492,
       "kind": "log",
       "runId": null,
@@ -39,7 +36,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0003/dred-removal-window-soak-run-195923-73668e21e709.log",
-      "attachedAt": "2026-12-12T13:07:39.533117Z",
       "bytes": 25933,
       "kind": "log",
       "runId": null,
@@ -47,7 +43,6 @@
     },
     {
       "artifact": "factory/evidence/CASE-0003/crash-report-20.05.08-ed28ee20c000.txt",
-      "attachedAt": "2026-12-12T13:07:39.808654Z",
       "bytes": 30791,
       "kind": "log",
       "runId": null,
@@ -55,11 +50,17 @@
     },
     {
       "artifact": "factory/evidence/CASE-0003/soak-42-of-130-rows-before-hang-43c3802023eb.jsonl",
-      "attachedAt": "2026-12-12T13:07:40.075939Z",
       "bytes": 110626,
       "kind": "json",
       "runId": null,
       "sha256": "43c3802023eb7fe17b0e3f427a9c4abcf1fb8f4787a95226df7c023649dd960e"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0003/gfx-watch-device-lost-dred-20261212-4fd52e81bdd9.log",
+      "bytes": 13038,
+      "kind": "json",
+      "runId": "RUN-20261212-213125-73ea0e",
+      "sha256": "4fd52e81bdd963615af89bba2cc40e4f2cde08d4758cb01258ffe649e1af6de1"
     }
   ],
   "fingerprint": "core:device-removed",
@@ -68,31 +69,31 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Instrumentation is deployed; the factory ..."
+      "note": "Instrumentation is deployed; t ..."
     },
     {
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: the CASE-000 ..."
+      "note": "2026-12-12 cross-reference: th ..."
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-000 ..."
+      "note": "dispatched fixer branch=factor ..."
     },
     {
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42: REPRODUCED with  ..."
+      "note": "2026-12-12 19:41-19:42: REPROD ..."
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer DRED (soak, run R ..."
+      "note": "Second capture, richer DRED (s ..."
     }
   ],
   "id": "CASE-0003",
@@ -113,5 +114,5 @@
   },
   "status": "working",
   "title": "Root-cause DEVICE_REMOVED (0x887A0005) with DRED breadcrumbs",
-  "updatedAt": "2026-12-12T13:07:40.355666Z"
+  "updatedAt": "2026-12-12T14:34:19.255441Z"
 }
