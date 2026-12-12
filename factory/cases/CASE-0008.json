@@ -18,7 +18,7 @@
       "attachedAt": "2026-12-12T09:47:03.425754Z",
       "bytes": 555,
       "kind": "log",
-      "note": "run3: sampling completed at 16...",
+      "note": "run3: sampling completed ...",
       "runId": "RUN-20261212-164428-f3e0d2",
       "sha256": "49727292363f73cfaa7a445860a5262f9a4896d3c39a0686f6886f930f36d550",
       "source": "factory/tmp/device-hung-teardown-evidence.txt"
@@ -28,7 +28,7 @@
       "attachedAt": "2026-12-12T09:47:03.742184Z",
       "bytes": 90356,
       "kind": "log",
-      "note": "full client log of the hung te...",
+      "note": "full client log of the hu...",
       "runId": "RUN-20261212-164428-f3e0d2",
       "sha256": "b49bb210eb25a340f47952c4f198af4c836907f362ec81113aa2d974b3a2b0cd",
       "source": "factory/runs/RUN-20261212-164428-f3e0d2/latest.log"
@@ -38,7 +38,7 @@
       "attachedAt": "2026-12-12T10:45:18.318963Z",
       "bytes": 5958,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "6499bb386bf4a45ebcb8821eb9da4fde13e4e5e0ae29d16256431ee00cc994ca",
       "source": ".agents/scratch/device-hung/device-hung-2026-12-12-probe-summary.json"
@@ -48,7 +48,7 @@
       "attachedAt": "2026-12-12T10:45:18.588776Z",
       "bytes": 15995,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "0960e1747d31a567d8bcf895f7e79023366dfaec3d1f0c807c1114ccfc9e13b0",
       "source": "bench/matrix-hungprobe6.jsonl"
@@ -58,7 +58,7 @@
       "attachedAt": "2026-12-12T10:45:18.857542Z",
       "bytes": 2663,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "61d84a2874b2a575d6bb24fa2708e54fd6230ad56b530858a493bf20c19ecc36",
       "source": "bench/matrix-hungprobeB2.jsonl"
@@ -68,7 +68,7 @@
       "attachedAt": "2026-12-12T10:45:19.122822Z",
       "bytes": 2665,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "965590336736000483d3d632c8d63c97912c05312b60c4841f64f2b5ca5551e7",
       "source": "bench/matrix-hungprobeB3.jsonl"
@@ -78,7 +78,7 @@
       "attachedAt": "2026-12-12T10:45:19.406334Z",
       "bytes": 2662,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "6ef7f0a54c9daad308e4004f9e6fac237a3faaac1e45eb6d99a201de2b8caf3c",
       "source": "bench/matrix-hungcycle1.jsonl"
@@ -88,7 +88,7 @@
       "attachedAt": "2026-12-12T10:45:19.669299Z",
       "bytes": 2661,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "15bb4adf38db64578158a8ddbf0345b9a011254199315610f3bb0e507993e49d",
       "source": "bench/matrix-hungcycle2.jsonl"
@@ -98,7 +98,7 @@
       "attachedAt": "2026-12-12T10:45:19.935300Z",
       "bytes": 2666,
       "kind": "json",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "c3c2ded1a117f50e40f347c27de7e0c49c6c2f640bbbdb59d8bc816a0658de21",
       "source": "bench/matrix-hungcycle3.jsonl"
@@ -108,7 +108,7 @@
       "attachedAt": "2026-12-12T10:45:20.202381Z",
       "bytes": 114291,
       "kind": "log",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "6384cef9299d363080e9e5089b869fcc1c5db43766de690fc46e45f764275123",
       "source": ".agents/scratch/device-hung/dll-diag-probeB-tail.log"
@@ -118,7 +118,7 @@
       "attachedAt": "2026-12-12T10:45:20.477186Z",
       "bytes": 168489,
       "kind": "log",
-      "note": "2026-12-12 device-hung probe (...",
+      "note": "2026-12-12 device-hung pr...",
       "runId": null,
       "sha256": "5254d0411f5d917eec129e31411b146c7957b6a6e9fc88c0a19a1e10ec7ec345",
       "source": ".agents/scratch/device-hung/dll-diag-b3-cycles-tail.log"
@@ -130,19 +130,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling completes (healthy row), then within 1-88s d ..."
+      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling comp ..."
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on DEVICE LOST / GetDeviceRemovedReason 0x8 ..."
+      "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on  ..."
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idle gap. 6 consecutive clean client sessions (A: 6 rows, profi ..."
+      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idle gap. 6 consecutive ..."
     }
   ],
   "id": "CASE-0008",

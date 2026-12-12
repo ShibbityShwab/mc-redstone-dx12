@@ -47,7 +47,7 @@
       "at": "2026-12-12T09:38:16.575903Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2C. dispatch --role fixer claims a case and prints a bounded packet; dispatch --role verifier requires a candidate and prints the clean-checkout/run/accept commands. case accept now requires pass verdict + case-tied run + clean provenance + every acceptance check pass; case close only cancels. A daily scheduled DSH tick runs tick --tier unit. unit.controller_selftest re-runs the hermetic CLI contracts every unit tick."
+      "note": "Phase 2C. dispatch --role fixer claims a case and prints a bounded packet; dispa ..."
     },
     {
       "at": "2026-12-12T09:48:15.280609Z",
@@ -59,7 +59,7 @@
       "at": "2026-12-12T09:48:15.285151Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer branch=factory/case-0007-controller-loop-scheduled-unit-tick-fixe tier=unit"
+      "note": "dispatched fixer branch=factory/case-0007-controller-loop-scheduled-unit-tick-fi ..."
     },
     {
       "at": "2026-12-12T10:11:55.259000Z",
@@ -71,7 +71,7 @@
       "at": "2026-12-12T10:11:55.265930Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b clean checkout c41f8c7: unit tier 11/11 including unit.controller_selftest 15 tests; accept/dispatch gates spot-checked"
+      "note": "verifier-b clean checkout c41f8c7: unit tier 11/11 including unit.controller_sel ..."
     }
   ],
   "id": "CASE-0007",

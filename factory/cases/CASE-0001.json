@@ -21,7 +21,7 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "native/tests/build-and-run-sun-cone.ps1 4 0.267 reports penumbra ratio 0.00x for both old and new shaders; STATUS-26.3 line 729 claims the authored cone passed at 5.98x vs 6.00x. Decide: harness regression, shader regression, or stale doc. Report-only until triaged."
+      "note": "native/tests/build-and-run-sun-cone.ps1 4 0.267 reports penumbra ratio 0.00x for ..."
     },
     {
       "at": "2026-12-12T08:48:06.145821Z",
