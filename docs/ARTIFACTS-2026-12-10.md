@@ -2346,7 +2346,25 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
-## Device-removal diagnostics: DRED unavailable on this host (round 45)
+## Glass reflections: why the G-buffer cannot see glass (round 46)
+
+A glass probe was added to the harness (`bench/scenarios/glass-probe*.json` use the existing per-row
+`commands` field with `fill … minecraft:glass`; the capture shows a large glass cube in front of the pose).
+Instrumentation along the whole chain:
+
+* material table: `gpu table flags: rows=738 glass=35`;
+* flags SRV bound in the G-buffer: `material flags SRV: res=… count=738`;
+* grids contain glass: `gpu grids: … glassCells=408`;
+* per-pixel: `sectionHit≈13k cellNonAir≈5.3k tableApplied≈2.3k glassPixels=0 flaggedRows=0`.
+
+**Root cause:** the G-buffer reconstructs the world position from the **opaque depth buffer**, and glass does
+not write depth — every glass pixel resolves to the block *behind* the glass, which is exactly what
+`flaggedRows=0` reports. So neither the mask target (round 43) nor the albedo-alpha variant (round 46) can
+detect glass from the G-buffer's inputs. A glass reflection path needs a **transparent-surface source** first
+(the translucent/water pass geometry or a depth prepass that includes glass), not a G-buffer channel.
+
+Both experiments were reverted; the tree stays at the known-good `2890508` plus the probe scenarios. The glass
+flag groundwork (35 rows, GPU flags buffer, `t9`) remains and is correct — it is simply unreadable from depth.
 
 `enableDredIfRequested()` already reads auto-breadcrumbs and page-fault data when the device is removed, but
 arming it needs `DXGIGetDebugInterface1(ID3D12DeviceRemovedExtendedDataSettings)`, which **fails with
