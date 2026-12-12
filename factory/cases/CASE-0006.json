@@ -28,7 +28,7 @@
       "attachedAt": "2026-12-12T09:48:02.699928Z",
       "bytes": 328509,
       "kind": "pix",
-      "note": "PIX GPU capture of the committed Present fixture via one pixtool launch invocation",
+      "note": "PIX GPU capture of the committed Present fixture via on...",
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "59778f015c4361f9ef9a207f0ed73a295f08de0c80d82fc398759397c41ed804",
       "source": "factory/runs/RUN-20261212-164745-8d73d0/pix/pix-sensor.wpix"
@@ -48,7 +48,7 @@
       "attachedAt": "2026-12-12T09:48:03.312325Z",
       "bytes": 1602,
       "kind": "json",
-      "note": "4/4 offscreen self-tests PASS; exit codes are teardown-unreliable",
+      "note": "4/4 offscreen self-tests PASS; exit codes are teardown-...",
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "eb24c56b0d149a6ef7c76058d7f4e36dd2a1839791298a6870e78f98e41207ba",
       "source": "factory/runs/RUN-20261212-164745-8d73d0/dx12host/dx12host-sensor.json"
@@ -84,7 +84,7 @@
       "at": "2026-12-12T09:38:15.944817Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2B. Offscreen dx12host loader builds native/tools/dx12host.cpp and runs dxr/fsr4/rtDenoise/nrcGi self-tests, classified on PASS lines (teardown can crash after PASS). PIX GPU capture is Present-delimited and pixtool has no daemon: the sensor launches the committed Present-capable fixture native/tools/pix_present_test.cpp and captures in one invocation (attach GPU capture is refused PIXTOOL17; offscreen capture impossible). Captures are run artifacts attachable with case attach. Doctor reports both sensor scripts."
+      "note": "Phase 2B. Offscreen dx12host loader builds native/tools/dx12host.cpp and runs dxr/fsr4/rtDenoise/nrcGi self-tests, classified on PASS lines (teardown can crash after PASS). PIX GPU ... [see docs/ and evidence]"
     },
     {
       "at": "2026-12-12T09:48:15.126826Z",

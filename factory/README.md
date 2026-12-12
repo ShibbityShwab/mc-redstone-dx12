@@ -174,9 +174,8 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
-- `../bench/scenes/*.json` — self-contained safe scenes for the `gfx` tier (platform, safe spawn/gamerules, frozen sky, no live feature toggles).
-- `../scripts/gfx-suite.py` — runs the scene suite, writes `../bench/gfx-suite/summary.json` + contact sheet, fails on unsafe/dead/drifted rows.
-- `../docs/BENCHMARKING-2026-12-12.md` — why there is no official Minecraft Java benchmark and how the `gfx` eval is specified.
+- `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.
+- `../docs/BENCHMARKING-2026-12-12.md` — no official Minecraft Java benchmark; the `gfx` eval spec.
 
 ## DSH integration
 
