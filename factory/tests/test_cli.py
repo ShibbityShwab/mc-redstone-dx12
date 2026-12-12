@@ -150,13 +150,36 @@ class FactoryCliTest(unittest.TestCase):
                   "// GENERATED FILE\n// source sha256 = " + digest + "\n")
         write(self.repo / "bench" / "scenarios" / "ok.json",
               json.dumps({"pose": [0, 0, 0, 0], "scenarios": [{"id": "s", "time": 9000}]}))
+        # Spec registry fixture: matches gradle.properties so static.spec_pins is green.
+        write(self.repo / "java-mod" / "gradle.properties",
+              "minecraft_version=26.4\nloader_version=0.20.1\n"
+              "fabric_api_version=0.169.2+26.4\n")
+        required_sources = ["d3d12-spec", "learn-directx", "jls25", "jvms25", "jni25",
+                            "fabric-docs", "fabric-meta", "minecraft-26-4-version"]
+        write(self.repo / "docs" / "specs" / "sources.json", json.dumps({
+            "schema": "mc-redstone-dx12/specs/1",
+            "repoPins": {"minecraft": "26.4", "fabricLoader": "0.20.1",
+                         "fabricApi": "0.169.2+26.4", "javaMajor": 25},
+            "sources": [{"id": sid, "title": sid, "authority": "canonical",
+                         "useFor": ["fixture"]} for sid in required_sources],
+            "oracles": [{"id": oid, "title": oid} for oid in (
+                "windows-sdk-d3d12-headers", "jdk-javap", "loom-remapped-client-jar")],
+        }))
+        write(self.repo / "docs" / "specs" / "anchors.json", json.dumps({
+            "schema": "mc-redstone-dx12/specs-anchors/1",
+            "sources": {"d3d12-spec": {
+                "documentCount": 1, "anchorCount": 0,
+                "documents": [{"title": "fixture", "url": "https://example.invalid/"}]}},
+        }))
+        write(self.repo / "docs" / "SPECS.md", "# fixture specs guide\n")
+        write(self.repo / "scripts" / "specs.py", "# fixture specs tool\n")
 
     def test_static_checks_and_drift(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 8)
+        self.assertEqual(len(data["checks"]), 9)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -174,6 +197,7 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(ids["static.factory_instance"]["status"], "warn")  # not provisioned yet
         self.assertEqual(ids["static.client_kill_scope"]["status"], "pass")
         self.assertEqual(ids["static.sensors"]["status"], "pass")
+        self.assertEqual(ids["static.spec_pins"]["status"], "pass")
 
         # Breaking the PASS-line contract of the offscreen sensor must fail.
         write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
@@ -198,6 +222,20 @@ class FactoryCliTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         bad = [c for c in data["checks"] if c["id"] == "static.client_kill_scope"]
         self.assertEqual(bad[0]["status"], "fail")
+
+    def test_spec_pins_fail_on_gradle_drift(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        # A version bump without re-pinning the spec registry must fail the unit tier.
+        write(self.repo / "java-mod" / "gradle.properties",
+              "minecraft_version=26.5\nloader_version=0.20.1\n"
+              "fabric_api_version=0.169.2+26.4\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [c for c in data["checks"] if c["id"] == "static.spec_pins"]
+        self.assertEqual(bad[0]["status"], "fail")
+        self.assertIn("gradle.properties", bad[0]["detail"])
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

@@ -340,4 +340,29 @@ not a second build system.
   never merges to main. Owner gates: shipped defaults, visual quality, dependencies/SDKs, merge to main.
 - Details: `factory/README.md`. DSH skill: `.dsh/skills/redstone-factory/SKILL.md`.
 
+---
+
+## 11. Authoritative references (verify, don't remember)
+
+`docs/SPECS.md` + `docs/specs/sources.json` (pinned registry) + `docs/specs/anchors.json`
+(generated anchors/index) + `python scripts/specs.py` are the reference layer. The rules:
+
+- **Authority order:** local machine oracle (installed `d3d12.h`, `javap` on the exact jar, Loom-remapped
+  client jar, D3D12 debug layer) > pinned machine data (Mojang version JSON, Fabric meta, repo
+  `gradle.properties`) > canonical spec (DirectX-Specs, Java SE 25 JLS/JVMS/JNI) > human/community docs.
+  A lower level never overrules a higher one; it is stale or describing another version.
+- **Before citing an API:** `python scripts/specs.py find "<topic>"`. For exact D3D12 values use
+  `python scripts/specs.py decl <SYMBOL>` against the installed SDK header. For Java descriptors use
+  `javap` on the exact jar. Exact 26.4 class/method contracts come from the Loom client jar — Minecraft
+  has no official API docs, and its version JSON has no `client_mappings`.
+- **No older Java specs:** this repo targets Java 25; cite `se25` (JLS/JVMS/JNI) only. Java 21/17 pages
+  are not authoritative here.
+- **Docs are not contracts:** learn.microsoft.com D3D12 deep URLs move (several 404; hub `ms.date` 2018),
+  DirectX-Specs documents are proposal/functional specs gated by SDK+driver support, Fabric docs describe
+  current stable (repo pins loader `0.20.1` / API `0.169.2+26.4`), and the Minecraft Wiki is gameplay
+  only. `verify --online` reports upstream drift; `index` is the deliberate re-pin.
+- `static.spec_pins` (unit tier via `python factory/cli.py tick --tier unit`) fails if
+  `java-mod/gradle.properties` moves without re-pinning the registry, so stale references are caught
+  deterministically instead of in review prose.
+
 

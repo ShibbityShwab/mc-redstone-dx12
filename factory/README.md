@@ -76,7 +76,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, context budget | no |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, context budget | no |
 | `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `core` | `scripts/check.ps1` (full matrix vs baseline) on the factory instance | client lease |
@@ -173,6 +173,7 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
+- `../docs/SPECS.md`, `../docs/specs/sources.json`, `../docs/specs/anchors.json`, `../scripts/specs.py` — pinned authoritative spec/reference layer (`static.spec_pins`).
 
 ## DSH integration
 
