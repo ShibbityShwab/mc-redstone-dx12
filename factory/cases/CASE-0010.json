@@ -26,20 +26,17 @@
     {
       "artifact": "factory/evidence/CASE-0010/gfx-suite-summary-cf820245c694.json",
       "kind": "json",
-      "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "cf820245c694e856cda4ae32418c3914eabc1f283d82e7784b00a636709edb31"
+      "runId": "RUN-20261212-211214-77ddce"
     },
     {
       "artifact": "factory/evidence/CASE-0010/gfx-suite-contact-98c6d523ba77.png",
       "kind": "pix",
-      "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "98c6d523ba77199fc748345876e1986a58314da6726b64c0c61ddb13b7a5a358"
+      "runId": "RUN-20261212-211214-77ddce"
     },
     {
       "artifact": "factory/evidence/CASE-0010/verifier-gfx-report-65f57a15c3fe.json",
       "kind": "json",
-      "runId": "RUN-20261212-211214-77ddce",
-      "sha256": "65f57a15c3fe0a20edf3925d0846e71afd8cd57cce434e3c98b65f0014f5f075"
+      "runId": "RUN-20261212-211214-77ddce"
     },
     {
       "acceptedAt": "2026-12-12T14:14:09.995752Z",
@@ -72,31 +69,31 @@
       "at": "2026-12-12T14:08:38.613803Z",
       "by": "factory",
       "event": "created",
-      "note": "Promote the  ..."
+      "note": "Promote th ..."
     },
     {
       "at": "2026-12-12T14:08:44.163525Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: tr ..."
+      "note": "dispatch:  ..."
     },
     {
       "at": "2026-12-12T14:08:44.169891Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched f ..."
+      "note": "dispatched ..."
     },
     {
       "at": "2026-12-12T14:14:09.996763Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance r ..."
+      "note": "acceptance ..."
     },
     {
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-d c ..."
+      "note": "verifier-d ..."
     }
   ],
   "id": "CASE-0010",

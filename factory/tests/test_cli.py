@@ -141,6 +141,8 @@ class FactoryCliTest(unittest.TestCase):
               "FactoryBench\n")
         write(self.repo / "scripts" / "offline-launch.ps1",
               "# fixture RedirectStandardInput Start-Process offline-stdin.txt\n")
+        write(self.repo / "scripts" / "world-template.ps1",
+              "# fixture snapshot install status treeSha256 bench-template players\n")
         for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):
             write(self.repo / name, "# fixture PidScoped factory-client.ps1\n")
         # Hermetic install root: the static factory-instance check must not read the host.
@@ -191,7 +193,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 10)
+        self.assertEqual(len(data["checks"]), 11)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -272,7 +274,8 @@ class FactoryCliTest(unittest.TestCase):
         mod = load_cli_module()
         steps = mod.build_steps(self.repo, "core", False)
         ids = [step["id"] for step in steps]
-        for expected in ("runtime.channels_start", "guard.save_before", "core.check",
+        for expected in ("runtime.channels_start", "guard.world_install",
+                         "guard.client_watch_start", "guard.save_before", "core.check",
                          "core.soak", "guard.device_hung", "runtime.device_removed",
                          "runtime.dred.breadcrumbs", "guard.save_after"):
             self.assertIn(expected, ids)
@@ -290,10 +293,11 @@ class FactoryCliTest(unittest.TestCase):
         steps = mod.build_steps(self.repo, "gfx", False)
         ids = [step["id"] for step in steps]
         for expected in ("static.gfx_scenes", "gfx.build_native", "gfx.deploy",
-                         "runtime.channels_start", "guard.save_before", "gfx.suite",
-                         "guard.device_hung", "runtime.device_removed",
-                         "runtime.dred.breadcrumbs", "gfx.safety", "gfx.masks",
-                         "guard.save_after"):
+                         "runtime.channels_start", "guard.world_install",
+                         "guard.client_watch_start", "guard.save_before", "gfx.suite",
+                         "guard.client_watch", "guard.device_hung",
+                         "runtime.device_removed", "runtime.dred.breadcrumbs", "gfx.safety",
+                         "gfx.masks", "guard.save_after"):
             self.assertIn(expected, ids, ids)
         deploy = next(step for step in steps if step["id"] == "gfx.deploy")
         self.assertEqual(deploy["env"].get("DX12_DRED"), "1")
@@ -381,6 +385,19 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 1, data)
         bad = [check for check in data["checks"] if check["id"] == "static.offline_launch"]
+        self.assertEqual(bad[0]["status"], "fail")
+
+    def test_world_template_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.world_template"]["status"], "pass")
+
+        write(self.repo / "scripts" / "world-template.ps1", "# empty\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.world_template"]
         self.assertEqual(bad[0]["status"], "fail")
 
     def test_instance_provision_excludes_user_save(self):

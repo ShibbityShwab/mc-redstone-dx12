@@ -1,0 +1,18 @@
+{
+    "schema":  "mc-redstone-dx12/benchmark-world/1",
+    "world":  "FrozenAB2",
+    "sourceInstance":  "DX12-26.4-factory",
+    "capturedAt":  "2026-12-12T17:05:39.7322484Z",
+    "treeSha256":  "a85d218d6dcf264a42d6c26728bfd5fe021ad8bf50d01feefecf3515c7b96b9a",
+    "files":  63,
+    "bytes":  76021257,
+    "excludes":  [
+                     "players/",
+                     "session.lock",
+                     "level.dat_old",
+                     "logs/",
+                     "crash-reports/"
+                 ],
+    "templateDir":  "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\bench-template\\FrozenAB2",
+    "note":  "factory-owned resettable copy of the harness world; client tiers install before launch"
+}

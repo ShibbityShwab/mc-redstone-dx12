@@ -174,8 +174,9 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
 - `../scripts/client-watch.ps1` — client watchdog for smoke/gfx/core/integration: screenshots, frame/log stall, hung window, DEVICE LOST, working set; `guard.client_watch` fails a run that froze/device-lost/ran away.
-- **Offline lane (experimental):** with a factory client running, `client template` captures a sanitized javaw launch template (`factory/offline-launch.json`, ignored). Direct `client launch` with `DX12_OFFLINE=1` replays Prism's EntryPoint stdin with dummy credentials (verified: launches in <1 s, `Setting user: FactoryBench`); the full deploy/bench capture pipeline still hangs on inherited handles, so do **not** use it for acceptance runs until that is fixed. No Microsoft sign-in and no account/token changes.
+- **Offline lane (experimental):** `client template` captures a sanitized javaw template (ignored); `DX12_OFFLINE=1` replays Prism's EntryPoint stdin with dummy credentials. Direct launch verified <1 s; the deploy/bench capture pipeline still hangs, so don't use it for acceptance. No sign-in/account changes.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
+- **Benchmark world:** client tiers run `guard.world_install` first: a hash-verified template beside the Prism instance is copied over the factory save every run (manifest `bench/worlds/FrozenAB2.manifest.json` committed; world files not). A run cannot mutate the baseline world; the user save is untouched.
 - `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.
 - `../docs/BENCHMARKING-2026-12-12.md` — no official Minecraft Java benchmark; the `gfx` eval spec.
 

@@ -1757,11 +1757,106 @@ def check_offline_launch(repo: Path) -> dict:
             "data": {"rows": rows, "errors": errors}}
 
 
+def run_world_template(repo: Path, action: str, world: str = "FrozenAB2") -> dict:
+    """Invoke scripts/world-template.ps1 and return its WORLD-TEMPLATE payload."""
+    script = repo / "scripts" / "world-template.ps1"
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, script)}")
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-Action", action, "-InstanceId", factory_instance(repo), "-RepoRoot", str(repo),
+           "-WorldName", world]
+    proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
+                          timeout=600, errors="replace")
+    payload = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("WORLD-TEMPLATE: "):
+            try:
+                payload = json.loads(line[len("WORLD-TEMPLATE: "):])
+            except json.JSONDecodeError:
+                payload = None
+    return {"ok": proc.returncode == 0 and payload is not None,
+            "exitCode": proc.returncode, "result": payload,
+            "stdout": proc.stdout[-8000:], "stderr": proc.stderr[-4000:]}
+
+
+def install_world_template(repo: Path, ctx: dict) -> dict:
+    """Reset the factory world from the committed benchmark template before launch."""
+    res = run_world_template(repo, "install")
+    if res["ok"]:
+        data = res["result"] or {}
+        return {"id": "guard.world_install", "name": "benchmark world template installed",
+                "status": "pass",
+                "detail": (f"world reset from template ({data.get('files')} files, "
+                           f"{data.get('bytes')} bytes, sha {str(data.get('treeSha256'))[:12]})"),
+                "data": data}
+    detail = (res["stderr"] or res["stdout"] or f"exit {res['exitCode']}").strip().splitlines()
+    return {"id": "guard.world_install", "name": "benchmark world template installed",
+            "status": "fail",
+            "detail": ("world template install failed: " + "; ".join(detail[-3:]))[:300],
+            "data": res.get("result") or {}}
+
+
+def cmd_world(args) -> int:
+    repo = repo_from_args(args)
+    if args.world_command == "snapshot":
+        res = run_world_template(repo, "snapshot", args.world)
+        if res["ok"]:
+            data = res["result"] or {}
+            summary = (f"snapshot {args.world}: {data.get('files')} files, {data.get('bytes')} bytes, "
+                       f"tree {str(data.get('treeSha256'))[:16]}")
+        else:
+            summary = "world snapshot failed"
+    elif args.world_command == "install":
+        res = run_world_template(repo, "install", args.world)
+        summary = "world installed from template" if res["ok"] else "world install failed"
+    else:
+        res = run_world_template(repo, "status", args.world)
+        summary = ("world template OK" if res["ok"] else "world template missing/hash mismatch")
+    emit(args, {"ok": res["ok"], "exitCode": res["exitCode"], "world": args.world,
+                "result": res["result"], "stdout": res["stdout"], "stderr": res["stderr"],
+                "summary": summary})
+    return EXIT_OK if res["ok"] else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+def check_world_template(repo: Path) -> dict:
+    """Static contract for the resettable benchmark-world template."""
+    check_id = "static.world_template"
+    errors, rows = [], []
+    script = repo / "scripts" / "world-template.ps1"
+    if not script.exists():
+        errors.append(f"missing {rel(repo, script)}")
+    else:
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for marker in ("snapshot", "install", "status", "treeSha256", "bench-template",
+                       "players"):
+            found = marker in text
+            rows.append({"file": rel(repo, script), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, script)}: missing {marker!r}")
+    manifest = repo / "bench" / "worlds" / "FrozenAB2.manifest.json"
+    if manifest.exists():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            for key in ("schema", "treeSha256", "files", "bytes"):
+                if key not in data:
+                    errors.append(f"{rel(repo, manifest)}: missing {key!r}")
+            rows.append({"file": rel(repo, manifest), "marker": "manifest",
+                         "found": bool(data.get("treeSha256"))})
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{rel(repo, manifest)}: invalid JSON ({exc})")
+    return {"id": check_id, "name": "benchmark world template is resettable",
+            "status": "fail" if errors else "pass",
+            "detail": ("world template script/manifest verified (template files stay outside git)"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
-               check_sensors, check_gfx_scenes, check_offline_launch):
+               check_sensors, check_gfx_scenes, check_offline_launch,
+               check_world_template):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -1930,7 +2025,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.client_kill_scope", check_client_kill_scope),
                         ("static.sensors", check_sensors),
                         ("static.gfx_scenes", check_gfx_scenes),
-                        ("static.offline_launch", check_offline_launch)):
+                        ("static.offline_launch", check_offline_launch),
+                        ("static.world_template", check_world_template)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
@@ -1947,6 +2043,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         steps = [
             {"kind": "py", "id": "runtime.channels_start",
              "fn": record_runtime_channels_start},
+            {"kind": "py", "id": "guard.world_install", "fn": install_world_template},
             {"kind": "py", "id": "guard.client_watch_start",
              "fn": start_client_watch},
             {"kind": "py", "id": "guard.save_before",
@@ -2030,6 +2127,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                              900, classify_build, env=env))
         steps.append({"kind": "py", "id": "runtime.channels_start",
                       "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.world_install", "fn": install_world_template})
         steps.append({"kind": "py", "id": "guard.client_watch_start",
                       "fn": start_client_watch})
         steps.append({"kind": "py", "id": "guard.save_before",
@@ -3577,6 +3675,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--state", default="")
     p.add_argument("--timeout", type=int, default=120)
     p.set_defaults(func=cmd_client_stop)
+
+    world = sub.add_parser("world", parents=[common],
+                           help="resettable benchmark world template (snapshot/install/status)")
+    wsub = world.add_subparsers(dest="world_command", required=True)
+    for wname in ("status", "install", "snapshot"):
+        p = wsub.add_parser(wname, parents=[common])
+        p.add_argument("--world", default="FrozenAB2")
+        p.set_defaults(func=cmd_world)
 
     instance = sub.add_parser("instance", parents=[common],
                               help="dedicated factory Prism instance")

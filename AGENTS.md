@@ -337,9 +337,10 @@ not a second build system.
 - Client tiers run `scripts/client-watch.ps1` (`guard.client_watch`): it samples frame/log progress, hung-window
   state, DEVICE LOST and working set and takes PNG screenshots; a 45 s stall, device loss or runaway fails the
   run. Treat a hung tool call as a client freeze until the watcher artifacts say otherwise.
-- **Offline lane:** capture the launch template once with `client template` while a factory client runs, then set
-  `DX12_OFFLINE=1` for client tiers. It replays Prism's javaw command with dummy credentials (no sign-in, no account
-  or token changes); the template is machine-local and git-ignored.
+- Client tiers also reset the factory world first (`guard.world_install`): a hash-verified
+  template beside the Prism instance is copied over the save every run, so benchmark runs
+  cannot mutate the world the committed baseline depends on (manifest in `bench/worlds/`).
+- **Offline lane (experimental):** `client template` captures a sanitized javaw template; `DX12_OFFLINE=1` replays it with dummy credentials (no sign-in/account changes). Direct launch works; deploy/bench capture still hangs.
 - Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
   tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
   more prose until the loop is high-trust.

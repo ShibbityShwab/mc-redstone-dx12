@@ -16,68 +16,57 @@
     {
       "artifact": "factory/evidence/CASE-0008/devichung-run3-excerpt-49727292363f.txt",
       "kind": "log",
-      "runId": "RUN-20261212-164428-f3e0d2",
-      "sha256": "49727292363f73cfaa7a445860a5262f9a4896d3c39a0686f6886f930f36d550"
+      "runId": "RUN-20261212-164428-f3e0d2"
     },
     {
       "artifact": "factory/evidence/CASE-0008/latest-run3-b49bb210eb25.log",
       "kind": "log",
-      "runId": "RUN-20261212-164428-f3e0d2",
-      "sha256": "b49bb210eb25a340f47952c4f198af4c836907f362ec81113aa2d974b3a2b0cd"
+      "runId": "RUN-20261212-164428-f3e0d2"
     },
     {
       "artifact": "factory/evidence/CASE-0008/probe-summary-6499bb386bf4.json",
       "kind": "json",
-      "runId": null,
-      "sha256": "6499bb386bf4a45ebcb8821eb9da4fde13e4e5e0ae29d16256431ee00cc994ca"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeA-6rows-profile-empty-0960e1747d31.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "0960e1747d31a567d8bcf895f7e79023366dfaec3d1f0c807c1114ccfc9e13b0"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeB2-restore-active-keepclient-61d84a2874b2.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "61d84a2874b2a575d6bb24fa2708e54fd6230ad56b530858a493bf20c19ecc36"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/probeB3-restore-active-normal-stop-965590336736.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "965590336736000483d3d632c8d63c97912c05312b60c4841f64f2b5ca5551e7"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle1-6ef7f0a54c9d.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "6ef7f0a54c9daad308e4004f9e6fac237a3faaac1e45eb6d99a201de2b8caf3c"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle2-15bb4adf38db.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "15bb4adf38db64578158a8ddbf0345b9a011254199315610f3bb0e507993e49d"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/cycle3-c3c2ded1a117.jsonl",
       "kind": "json",
-      "runId": null,
-      "sha256": "c3c2ded1a117f50e40f347c27de7e0c49c6c2f640bbbdb59d8bc816a0658de21"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/dll-diag-probeB-tail-6384cef9299d.log",
       "kind": "log",
-      "runId": null,
-      "sha256": "6384cef9299d363080e9e5089b869fcc1c5db43766de690fc46e45f764275123"
+      "runId": null
     },
     {
       "artifact": "factory/evidence/CASE-0008/dll-diag-b3-cycles-tail-5254d0411f5d.log",
       "kind": "log",
-      "runId": null,
-      "sha256": "5254d0411f5d917eec129e31411b146c7957b6a6e9fc88c0a19a1e10ec7ec345"
+      "runId": null
     }
   ],
   "fingerprint": "runtime:post-bench-device-hung",
@@ -86,19 +75,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed dur ..."
+      "note": "Observed d ..."
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report ..."
+      "note": "Added repo ..."
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 1 ..."
+      "note": "2026-12-12 ..."
     }
   ],
   "id": "CASE-0008",

@@ -118,6 +118,7 @@
       "runtime.device_removed",
       "runtime.dred.breadcrumbs",
       "guard.client_watch",
+      "guard.world_install",
       "core.check",
       "integration.*"
     ],
@@ -165,6 +166,14 @@
       "samples": "process liveness, latest.log size/mtime/frames, dll-diag device lost, hung window, working set, PNG screenshots",
       "gates": "freeze (no log/frame progress for 45s), DEVICE LOST, runaway duration/working set",
       "artifacts": "factory/runs/<id>/watch/watch.jsonl + watch.json + PNGs"
+    },
+    "worldTemplate": {
+      "tier": "smoke|gfx|core|integration",
+      "script": "scripts/world-template.ps1",
+      "check": "guard.world_install",
+      "template": "Prism instance bench-template/<world> (files stay out of git)",
+      "manifest": "bench/worlds/<world>.manifest.json (committed tree hash)",
+      "gates": "template missing or hash mismatch fails before any client launch"
     }
   },
   "controller": {
