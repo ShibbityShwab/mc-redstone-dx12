@@ -11,6 +11,11 @@ This is the local control plane for **mc-redstone-dx12**. It is deliberately sma
 - **One GPU owner.** GPU/client work takes a lease stored in the shared git directory
   (`<git-common-dir>/factory-lease-*.json`), so all worktrees see it. A user hold file
   (`factory hold`) makes the factory refuse to touch the client while you play.
+- **The user client is sacred.** The integration lane runs a dedicated Prism instance
+  (`DX12-26.4-factory`) through `scripts/factory-client.ps1`, which records the launcher and
+  game PIDs it created and stops only PIDs whose live identity still matches. An unowned
+  javaw/PrismLauncher is a refusal, never a kill. Every client run fingerprints the user's
+  save tree before and after.
 - **Cases are durable.** `factory/cases/*.json` is the ledger. `factory tick` turns failed
   sensor checks into cases (deduped by fingerprint) and updates existing ones.
 - **The factory never merges to main.** It produces branches and evidence; the owner
@@ -23,18 +28,27 @@ This is the local control plane for **mc-redstone-dx12**. It is deliberately sma
 python factory/cli.py doctor                 # environment audit (JSON with --json)
 python factory/cli.py status                 # cases, runs, leases, user hold
 python factory/cli.py check-static           # fast static contracts
+python factory/cli.py instance provision     # create DX12-26.4-factory (excludes the user save)
+python factory/cli.py instance status        # factory/user instances, dll + save hashes
+python factory/cli.py client status          # PID ownership, hold, lease, factory instance
+python factory/cli.py client launch --allow-unleased   # diagnostic; run start does this for real
+python factory/cli.py client stop            # stops only state-recorded PIDs
 python factory/cli.py run start --tier unit  # detached CPU sensors
 python factory/cli.py run wait --id <id>
 python factory/cli.py run report --id <id>
 python factory/cli.py tick --tier unit       # sensors -> cases
-python factory/cli.py context --json         # injected vs on-demand agent context footprint
 python factory/cli.py next --json            # highest-priority workable case (owner queue excluded)
-python factory/cli.py case accept --id CASE-0001 --run RUN-... --json
+python factory/cli.py dispatch --case CASE-0005 --role fixer     # bounded fixer packet + claim
+python factory/cli.py dispatch --case CASE-0005 --role verifier --candidate <commit>
+python factory/cli.py case attach --id CASE-0005 --file <wpix|log|json>  # evidence (copied to factory/evidence)
+python factory/cli.py case accept --id CASE-0001 --run RUN-... --candidate <commit> --json
 ```
 
-`case accept` is the only way to close a case with evidence: every acceptance check must
-appear in the run's `report.json` with status `pass`; otherwise it exits `1` and leaves the
-case open. A run verdict alone is not enough.
+`case accept` is the only way to reach `done`: the run report must have verdict `pass`, a
+`caseId` equal to the case (start acceptance runs with `run start --case <id>`), a clean
+provenance (`dirty=0`, i.e. a verifier's clean candidate worktree), and every acceptance
+check `pass`. `case close` only **cancels** a case; it never records acceptance. A run verdict
+alone is not enough.
 
 ## Design principles
 
@@ -62,10 +76,11 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift, scenario schema, required scripts, factory ledger, context budget | no |
-| `shader` | authored-HLSL sun-cone harness (report-only; currently known red) | GPU lease |
-| `smoke` | `scripts/check.ps1 -Fast` (build, deploy, one scenario, gate) | client lease |
-| `core` | `scripts/check.ps1` (full matrix vs baseline) | client lease |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, context budget | no |
+| `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
+| `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
+| `core` | `scripts/check.ps1` (full matrix vs baseline) on the factory instance | client lease |
+| `integration` | deterministic lane proof: static contracts, user-hold refusal, unowned-kill refusal cases, save guard, then one PID-scoped smoke run | client lease |
 | `full` | core plus determinism work (not yet wired in v1) | client lease |
 
 `unit` is the inner loop (~10 s). `smoke`/`core` are the expensive integration lane and
@@ -84,36 +99,90 @@ the verifier must re-run the acceptance tier from a clean state before the case 
 
 ## Safety model
 
-- **User client is sacred.** `smoke`/`core` refuse if a `javaw`/PrismLauncher is already
-  running, or if a user hold is set. The existing deploy/check scripts kill those processes;
-  the factory will not run them until the machine is in a known state.
-- **Factory instance.** The policy expects `DX12-26.4-factory`; the deploy scripts currently
-  kill all PrismLauncher/javaw, so a dedicated instance alone is not sufficient. Until a
-  PID-scoped launcher exists, the integration lane is for a quiet machine.
+- **User client is sacred.** `smoke`/`core`/`integration` refuse when a user hold is set or
+  when any `javaw`/PrismLauncher is already running. The factory launch path is
+  `scripts/factory-client.ps1`: it starts the dedicated instance itself, records the
+  launcher + game PIDs with executable path and command-line hashes, and later stops only
+  PIDs whose live identity still matches. Name/wildcard kills are a static-contract failure
+  (`static.client_kill_scope`).
+- **Factory instance.** `instance provision` copies the primary Prism instance into
+  `DX12-26.4-factory`, excludes the user's save (`New World`), keeps the harness save
+  (`FrozenAB2`), records a provenance marker and verifies the user save hash is unchanged.
+  The factory lane only ever targets that instance; a non-factory `--instance` is refused.
+- **Save guard.** Every client-tier run fingerprints the user save tree before and after
+  (`guard.save_before` / `guard.save_after`); a change fails the run.
 - **No self-modification.** Changes to `factory/policy.json` or the evaluator are cases of
   their own and need owner approval. The factory does not edit its own gates.
 - **No auto-merge.** `factory/auto` is the only auto-merge target, and it is not wired yet.
 
+## Sensors
+
+- **dx12host offscreen self-tests** (`native/tests/build-and-run-dx12host.ps1`): builds the
+  no-JVM loader and runs `dxrSmokeTestStandalone`, `fsr4SmokeTestStandalone`,
+  `rtDenoiseSmokeTestStandalone`, `nrcGiSelfTestStandalone` against the built DLL on its own
+  D3D12 device. Classification is on the PASS lines, never the exit code: process teardown
+  can crash after a successful export. One work directory per run keeps `dll-diag.log` and
+  the PGM/PPM dumps from mixing.
+- **PIX capture** (`native/tests/build-and-run-pix-capture.ps1`): PIX GPU captures are
+  Present-delimited and pixtool has no daemon, so the sensor launches the committed
+  Present-capable fixture `native/tools/pix_present_test.cpp` and captures in one pixtool
+  invocation. Gate is artifact-based (`wpix` > 100 KiB + `png`); event lists/counters need
+  Windows Developer Mode and are not gated. Report-only until it has a pass history.
+- Captures/logs are run artifacts; attach them to the case with `case attach` (copied under
+  the ignored `factory/evidence/<case>/` so the case JSON records size + sha256).
+
+## Controller loop
+
+- **Scheduled tick:** a DSH scheduled task runs `tick --tier unit` daily (09:00 Asia/Bangkok)
+  and reports/via `next` when it creates or updates cases. Scheduled ticks never start
+  client/GPU tiers.
+- **Dispatch:** the controller (DSH session) is the only dispatcher. `dispatch --role fixer`
+  validates state, claims the case (`new -> triaged -> working`) and prints a bounded packet
+  (scope, acceptance checks, branch, evidence contract). `dispatch --role verifier
+  --candidate <commit>` prints the clean-checkout + run + accept commands; the verifier must
+  be a different agent from the fixer.
+- **Close:** only `case accept`, with a `pass` verdict, a case-tied run, clean provenance,
+  and every acceptance check `pass`. `case close` cancels.
+- The shared DSH team board mirrors cases for coordination (task per case, scope paths as
+  write scopes); `factory/cases` is still the system of record.
+
+## Machine environment
+
+Worktrees are clean checkouts, so toolchain assets that live beside the main checkout are
+supplied through a git-ignored `factory/env.local.json` (or `FACTORY_ENV_FILE` when running
+from a verifier worktree). The file is paths only, never secrets; it is documented in the
+committed examples below. This host additionally needs `DX12_GRADLE_JDK_HOME` (a standard
+runtime for the Gradle daemon) because the full JDK at `remixfeas/jdk` ships a patched
+`java.base` whose NIO writability checks deny everything (Fabric Loom/tiny-remapper then
+opens its output jars read-only). Gradle's toolchain still uses the full JDK for `javac`,
+configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_HOME.
+
 ## Files
 
 - `cli.py` — the whole CLI (stdlib only).
-- `policy.json` — tiers, limits, owner gates, merge policy.
+- `policy.json` — tiers, sensors, controller loop, limits, owner gates, merge policy.
 - `cases/` — committed case ledger.
 - `tests/test_cli.py` — hermetic CLI tests (`python -m unittest discover -s factory/tests`).
-- `runs/`, `STATUS.md` — ignored runtime output.
+- `runs/`, `evidence/`, `tmp/`, `STATUS.md`, `env.local.json` — ignored runtime/machine output.
+- `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
+- `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
+- `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
 
 ## DSH integration
 
 The committed skill `.dsh/skills/redstone-factory/SKILL.md` tells DSH agents how to use
 the CLI, what never to do (no shell composition), and which tiers to run when. The
-controller pattern is: scheduled/human-triggered tick -> cases -> fixer in a worktree ->
-verifier re-runs acceptance -> evidence bundle -> owner promotes. A third-party swarm
-orchestrator (`dsh-swarm-orchestrator`) can be added later as the board; this CLI is the
-sensor/lease/evidence layer either way.
+controller pattern is: scheduled/human-triggered tick -> cases -> `dispatch --role fixer` in a
+worktree -> `dispatch --role verifier --candidate <commit>` in a clean checkout ->
+`case accept` with the verifier's passing report -> owner promotes. A third-party swarm
+orchestrator can provide the board later; this CLI remains the sensor/lease/evidence layer.
 
 ## Not in v1
 
-- Automatic code edits or auto-merge.
-- PIX `pixtool`/RGP/RGD capture automation (doctor reports whether they are installed).
+- Automatic code edits, automatic verifier dispatch, or auto-merge.
+- PIX GPU capture of the in-world client: pixtool requires launch-wrapping (attach GPU
+  capture is refused; offscreen capture is impossible), so that is recorded as a future
+  lane change rather than silently changing the launch path. The capture sensor proves the
+  PIX path on a committed Present fixture; RGP/RGD is still absent on this host.
 - PresentMon frame timing.
 - Server/UI; DSH is the UI, this CLI is the machine interface.

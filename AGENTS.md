@@ -314,20 +314,29 @@ had measured the wrong thing.
 not a second build system.
 
 - `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
-  the factory Prism instance and the built DLL are present.
+  the factory Prism instance, the built DLL, the client kill-scope contract and the GPU sensors are present.
 - `python factory/cli.py tick --tier unit` is the fast inner loop (~10 s CPU sensors -> cases). Explicit runs:
-  `run start --tier unit|shader|smoke|core`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `run start --tier unit|shader|smoke|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `shader` runs offscreen `dx12host` GPU self-tests + the PIX capture sensor; `integration` is the client-lane
+  acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing
   scripts with `powershell.exe -File` and argument lists, so quoting and 5.1 pitfalls stay out of agent text.
 - GPU/client work takes a lease stored in the shared git directory (`lease acquire --kind gpu|client`).
   Run `client hold` before playing; the factory refuses to launch while a client/launcher is running.
-- `next --json` picks the highest-priority workable case. Close a case with
-  `case accept --id CASE-... --run RUN-... --json` only: every acceptance check must pass in that
-  run's report; a run verdict alone is not evidence.
+- **The client is PID-scoped.** `instance provision` creates the dedicated `DX12-26.4-factory` instance
+  (excludes the user's `New World` save); `client launch/stop` go through `scripts/factory-client.ps1`, which
+  stops only state-recorded PIDs after re-verifying their identity. Unowned javaw/PrismLauncher is never killed.
+- `next --json` picks the highest-priority workable case. Dispatch with `dispatch --role fixer` (claims the
+  case, prints the bounded packet) and `dispatch --role verifier --candidate <commit>`; mirror the case into
+  one DSH team task. Close a case with `case accept --id CASE-... --run RUN-... --candidate <commit> --json`
+  only: the report must be verdict pass, tied to the case, from a clean checkout, and every acceptance check
+  must pass. `case close` only cancels.
+- A scheduled DSH tick runs `tick --tier unit` daily (09:00 Asia/Bangkok); client/GPU tiers are deliberate.
 - Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
   tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
   more prose until the loop is high-trust.
-- Cases live in `factory/cases/` (committed); runs and evidence in `factory/runs/` (ignored). The factory
+- Cases live in `factory/cases/` (committed); runs/evidence in `factory/runs/`, `factory/evidence/` (ignored).
+  Machine toolchain paths live in the ignored `factory/env.local.json` (or `FACTORY_ENV_FILE`). The factory
   never merges to main. Owner gates: shipped defaults, visual quality, dependencies/SDKs, merge to main.
 - Details: `factory/README.md`. DSH skill: `.dsh/skills/redstone-factory/SKILL.md`.
 

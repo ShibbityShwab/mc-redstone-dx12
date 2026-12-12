@@ -60,7 +60,9 @@ class FactoryCliTest(unittest.TestCase):
 
         rc, data, _ = run_factory(self.repo, "case", "close", "--id", case_id, "--note", "test")
         self.assertEqual(rc, 0, data)
-        self.assertEqual(data["case"]["status"], "done")
+        self.assertEqual(data["case"]["status"], "cancelled")
+        self.assertIn("accept", data["summary"])
+        self.assertIn("passing run", data["summary"])
 
         rc, data, _ = run_factory(self.repo, "case", "update", "--id", case_id, "--state", "working")
         self.assertNotEqual(rc, 0)
@@ -104,8 +106,20 @@ class FactoryCliTest(unittest.TestCase):
             "native/tests/build-and-run.ps1",
             "native/tests/build-and-run-tex-copy-math.ps1",
             "native/tests/build-and-run-sun-cone.ps1",
+            "native/tests/build-and-run-dx12host.ps1",
+            "native/tests/build-and-run-pix-capture.ps1",
         ]:
             write(self.repo / script, "# fixture\n")
+        # The sensor contract reads real markers, so the fixtures carry them.
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
+              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
+              "rtDenoiseSmokeTestStandalone\n")
+        write(self.repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
+              "# fixture: take-capture save-capture save-screenshot CHECK RESULT: PASS\n"
+              "# CHECK RESULT: SKIP (pixtool not installed)\n")
+        write(self.repo / "native" / "tools" / "pix_present_test.cpp",
+              "// D3D12CreateDevice Present FLIP_DISCARD\n")
         # The kill-scope contract reads real markers, so the fixture carries them.
         write(self.repo / "scripts" / "factory-client.ps1",
               "# fixture: Test-OwnedRow Stop-Process -Id FACTORY-CLIENT: "
@@ -142,7 +156,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 7)
+        self.assertEqual(len(data["checks"]), 8)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -159,6 +173,20 @@ class FactoryCliTest(unittest.TestCase):
         ids = {c["id"]: c for c in data["checks"]}
         self.assertEqual(ids["static.factory_instance"]["status"], "warn")  # not provisioned yet
         self.assertEqual(ids["static.client_kill_scope"]["status"], "pass")
+        self.assertEqual(ids["static.sensors"]["status"], "pass")
+
+        # Breaking the PASS-line contract of the offscreen sensor must fail.
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture with no contract\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad_sensors = [c for c in data["checks"] if c["id"] == "static.sensors"]
+        self.assertEqual(bad_sensors[0]["status"], "fail")
+        # restore the sensor fixture for the rest of the assertions below
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
+              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
+              "rtDenoiseSmokeTestStandalone\n")
 
         # A name/wildcard kill in the PID-scoped path must fail the contract.
         write(self.repo / "scripts" / "factory-client.ps1",
@@ -239,38 +267,102 @@ class FactoryCliTest(unittest.TestCase):
         self.assertTrue(any(c["id"] == "preflight" and c["status"] == "refused"
                             for c in report["checks"]))
 
-    def test_case_accept_requires_passing_evidence(self):
+    def _make_case_and_run(self, checks, *, verdict="pass", dirty=0, case_id=None,
+                           run_id="RUN-TEST", head="a" * 40):
         rc, data, _ = run_factory(self.repo, "case", "new", "--title", "accept-me",
-                                  "--check", "unit.motion_harness")
+                                  *[arg for c in checks for arg in ("--check", c)])
         self.assertEqual(rc, 0, data)
-        case_id = data["case"]["id"]
-        rc, data, _ = run_factory(self.repo, "case", "update", "--id", case_id, "--state", "triaged")
+        cid = data["case"]["id"]
+        rc, data, _ = run_factory(self.repo, "case", "update", "--id", cid, "--state", "triaged")
         self.assertEqual(rc, 0, data)
-        run_dir = self.repo / "factory" / "runs" / "RUN-TEST"
-        run_dir.mkdir(parents=True)
+        run_dir = self.repo / "factory" / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
         write(run_dir / "report.json", json.dumps({
-            "schema": "factory/eval/1", "runId": "RUN-TEST", "verdict": "pass",
-            "checks": [{"id": "unit.motion_harness", "status": "pass"}],
+            "schema": "factory/eval/1", "runId": run_id, "verdict": verdict,
+            "caseId": case_id if case_id is not None else cid,
+            "provenance": {"git": {"branch": "factory/x", "head": head, "dirty": dirty}},
+            "checks": [{"id": c, "status": "pass"} for c in checks],
         }))
-        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-TEST")
+        return cid, head
+
+    def test_case_accept_requires_passing_evidence(self):
+        case_id, head = self._make_case_and_run(["unit.motion_harness"])
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id,
+                                  "--run", "RUN-TEST", "--candidate", head[:12])
         self.assertEqual(rc, 0, data)
         self.assertEqual(data["case"]["status"], "done")
         self.assertTrue(any(e.get("runId") == "RUN-TEST" for e in data["case"]["evidence"]))
+        self.assertTrue(any(e.get("candidate") == head for e in data["case"]["evidence"]))
 
-        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "do-not-accept",
-                                  "--check", "shader.sun_cone")
-        self.assertEqual(rc, 0, data)
-        bad_case = data["case"]["id"]
-        run_factory(self.repo, "case", "update", "--id", bad_case, "--state", "triaged")
-        bad_dir = self.repo / "factory" / "runs" / "RUN-BAD"
-        bad_dir.mkdir(parents=True)
+    def test_accept_rejects_dirty_untied_or_failed_report(self):
+        # Dirty checkout: not a clean candidate worktree.
+        case_id, _ = self._make_case_and_run(["unit.motion_harness"], dirty=3,
+                                             run_id="RUN-DIRTY")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-DIRTY")
+        self.assertEqual(rc, 2, data)
+        self.assertIn("dirty checkout", data.get("error", ""))
+        # Run not tied to the case.
+        case_id, head = self._make_case_and_run(["unit.motion_harness"],
+                                                case_id="CASE-9999", run_id="RUN-UNTIED")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-UNTIED")
+        self.assertEqual(rc, 2, data)
+        self.assertIn("not tied", data.get("error", ""))
+        # Verdict fail even though the acceptance check line says pass.
+        case_id, _ = self._make_case_and_run(["shader.sun_cone"], verdict="fail",
+                                             run_id="RUN-VERDICT")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-VERDICT")
+        self.assertEqual(rc, 1, data)
+        self.assertIn("verdict is not pass", data.get("error", ""))
+        # Failing acceptance check.
+        case_id, _ = self._make_case_and_run(["shader.sun_cone"], run_id="RUN-CHECK")
+        bad_dir = self.repo / "factory" / "runs" / "RUN-CHECK"
         write(bad_dir / "report.json", json.dumps({
-            "schema": "factory/eval/1", "runId": "RUN-BAD", "verdict": "fail",
+            "schema": "factory/eval/1", "runId": "RUN-CHECK", "verdict": "fail",
+            "caseId": case_id,
+            "provenance": {"git": {"branch": "factory/x", "head": "a" * 40, "dirty": 0}},
             "checks": [{"id": "shader.sun_cone", "status": "fail"}],
         }))
-        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", bad_case, "--run", "RUN-BAD")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-CHECK")
         self.assertEqual(rc, 1, data)
-        self.assertIn("acceptance checks are not met", data.get("error", ""))
+
+    def test_dispatch_packet_and_claim(self):
+        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "dispatch-me",
+                                  "--check", "unit.motion_harness")
+        self.assertEqual(rc, 0, data)
+        case_id = data["case"]["id"]
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "fixer",
+                                  "--owner", "fixer-1")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["role"], "fixer")
+        self.assertEqual(data["case"]["status"], "working")
+        self.assertIn("unit", data["brief"])
+        self.assertIn("unit.motion_harness", data["brief"])
+        self.assertIn("factory/", data["branch"])
+        self.assertIn("worktree", data["commands"])
+
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "verifier")
+        self.assertEqual(rc, 2, data)  # candidate required
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "verifier",
+                                  "--candidate", "b" * 40)
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["role"], "verifier")
+        self.assertIn("run start --tier unit", data["commands"]["run"])
+
+    def test_case_attach_copies_evidence(self):
+        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "attach-me")
+        self.assertEqual(rc, 0, data)
+        case_id = data["case"]["id"]
+        src = self.repo / "factory" / "runs" / "RUN-A" / "capture.wpix"
+        write(src, "fake-wpix-bytes")
+        rc, data, _ = run_factory(self.repo, "case", "attach", "--id", case_id,
+                                  "--file", str(src), "--kind", "pix", "--label", "pix-selftest")
+        self.assertEqual(rc, 0, data)
+        ev = data["evidence"]
+        self.assertEqual(ev["kind"], "pix")
+        self.assertEqual(ev["bytes"], len("fake-wpix-bytes"))
+        self.assertTrue((self.repo / ev["artifact"]).is_file())
+        rc, data, _ = run_factory(self.repo, "case", "show", "--id", case_id)
+        self.assertTrue(any(e.get("kind") == "pix" for e in data["case"]["evidence"]))
 
     def test_context_command(self):
         rc, data, _ = run_factory(self.repo, "context")

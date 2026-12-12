@@ -1,0 +1,96 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "shader.dx12host",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "shader.pix_capture",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.sensors",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.scripts_present",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:38:15.944817Z",
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0006/pix-gpu-capture-59778f015c43.wpix",
+      "attachedAt": "2026-12-12T09:48:02.699928Z",
+      "bytes": 328509,
+      "kind": "pix",
+      "note": "PIX GPU capture of the committed Present fixture via one pixtool launch invocation",
+      "runId": "RUN-20261212-164745-8d73d0",
+      "sha256": "59778f015c4361f9ef9a207f0ed73a295f08de0c80d82fc398759397c41ed804",
+      "source": "factory/runs/RUN-20261212-164745-8d73d0/pix/pix-sensor.wpix"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0006/pix-gpu-screenshot-92dfdc19ced2.png",
+      "attachedAt": "2026-12-12T09:48:03.008344Z",
+      "bytes": 937,
+      "kind": "pix",
+      "note": "",
+      "runId": "RUN-20261212-164745-8d73d0",
+      "sha256": "92dfdc19ced2eca7d0cfe32f7b06bb3af09017b3c2a70e7540b160101ff3aac6",
+      "source": "factory/runs/RUN-20261212-164745-8d73d0/pix/pix-sensor.png"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0006/dx12host-sensor-eb24c56b0d14.json",
+      "attachedAt": "2026-12-12T09:48:03.312325Z",
+      "bytes": 1602,
+      "kind": "json",
+      "note": "4/4 offscreen self-tests PASS; exit codes are teardown-unreliable",
+      "runId": "RUN-20261212-164745-8d73d0",
+      "sha256": "eb24c56b0d149a6ef7c76058d7f4e36dd2a1839791298a6870e78f98e41207ba",
+      "source": "factory/runs/RUN-20261212-164745-8d73d0/dx12host/dx12host-sensor.json"
+    }
+  ],
+  "fingerprint": "sensors:gpu",
+  "history": [
+    {
+      "at": "2026-12-12T09:38:15.944817Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Phase 2B. Offscreen dx12host loader builds native/tools/dx12host.cpp and runs dxr/fsr4/rtDenoise/nrcGi self-tests, classified on PASS lines (teardown can crash after PASS). PIX GPU capture is Present-delimited and pixtool has no daemon: the sensor launches the committed Present-capable fixture native/tools/pix_present_test.cpp and captures in one invocation (attach GPU capture is refused PIXTOOL17; offscreen capture impossible). Captures are run artifacts attachable with case attach. Doctor reports both sensor scripts."
+    },
+    {
+      "at": "2026-12-12T09:48:15.126826Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "dispatch: triaged for a fixer"
+    },
+    {
+      "at": "2026-12-12T09:48:15.135139Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0006-gpu-sensors-dx12host-offscreen-self-test tier=shader"
+    }
+  ],
+  "id": "CASE-0006",
+  "lane": "shader",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "native/tests/",
+    "native/tools/",
+    "factory/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "working",
+  "title": "GPU sensors: dx12host offscreen self-tests + PIX capture evidence",
+  "updatedAt": "2026-12-12T09:48:15.135139Z"
+}

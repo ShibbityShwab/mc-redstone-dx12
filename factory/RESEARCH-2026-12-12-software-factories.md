@@ -46,6 +46,22 @@ Short quotes (captions may be imperfect):
 - `factory/README.md`, `.dsh/skills/redstone-factory/SKILL.md`, `AGENTS.md` §10 updated.
 - `factory/tests/test_cli.py`: context and bad-ledger regression tests.
 
+## Phase 2 changes (2026-12-12, branch factory-phase2-integration)
+
+- **The loop's input is now trustworthy.** A dedicated Prism instance + PID/ownership-verified
+  client path (`scripts/factory-client.ps1`) means the factory can run a client without sharing
+  the user's kill surface; the `integration` tier re-proves refusal paths and the save guard.
+- **Verification is pushed into deterministic sensors.** `static.*` grew the factory-instance,
+  kill-scope and sensor contracts; the unit tier runs the CLI's own hermetic tests
+  (`unit.controller_selftest`); the shader tier gained offscreen dx12host self-tests and a PIX
+  capture sensor. A repeated correction now belongs in one of these, not in prose.
+- **The controller loop exists but stays L1.** Cases are mirrored on the DSH team board;
+  `dispatch` produces bounded fixer/verifier packets; `case accept` requires a pass verdict,
+  a case-tied clean-checkout report and every acceptance check. A daily scheduled unit tick
+  feeds the backlog; nothing auto-merges or auto-fixes.
+- **Context budget unchanged.** The skill body grew by ~1 KB; policy grew by ~1 KB; the
+  injected catalog line is untouched. `context --json` reports ~6.2 k injected tokens.
+
 ## Not done yet, and why
 
 - No auto-fix loop, no auto-merge: the deterministic gate and trust history do not exist yet.

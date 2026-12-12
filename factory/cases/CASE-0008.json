@@ -1,0 +1,63 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "runtime.device_removed",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.check",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:46:57.483139Z",
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0008/devichung-run3-excerpt-49727292363f.txt",
+      "attachedAt": "2026-12-12T09:47:03.425754Z",
+      "bytes": 555,
+      "kind": "log",
+      "note": "run3: sampling completed at 16:45:16, DEVICE LOST at 16:45:17 (0x887A0006)",
+      "runId": "RUN-20261212-164428-f3e0d2",
+      "sha256": "49727292363f73cfaa7a445860a5262f9a4896d3c39a0686f6886f930f36d550",
+      "source": "factory/tmp/device-hung-teardown-evidence.txt"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0008/latest-run3-b49bb210eb25.log",
+      "attachedAt": "2026-12-12T09:47:03.742184Z",
+      "bytes": 90356,
+      "kind": "log",
+      "note": "full client log of the hung teardown",
+      "runId": "RUN-20261212-164428-f3e0d2",
+      "sha256": "b49bb210eb25a340f47952c4f198af4c836907f362ec81113aa2d974b3a2b0cd",
+      "source": "factory/runs/RUN-20261212-164428-f3e0d2/latest.log"
+    }
+  ],
+  "fingerprint": "runtime:post-bench-device-hung",
+  "history": [
+    {
+      "at": "2026-12-12T09:46:57.483139Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling completes (healthy row), then within 1-88s during config restore/teardown the client hits HRESULT 0x887A0005 with GetDeviceRemovedReason=0x887A0006 (DEVICE_HUNG); channels: latest.log ReportedException + dx12MapBuffer/dx12CreateBuffer, dll-diag [dx12-device] DEVICE LOST. 3/3 runs (fixer green run, verifier run1, run3). Not during sampling; masks/fps valid. Consequence: the abandoned session is unsaved, so the NEXT run can load cold and fail the settle gate (verifier run2 invalid: settle timeout, pose not applied, masks -30%). Fixer/verifier lanes must treat a hung teardown as a container-health signal. Evidence attached (dll-diag excerpt + latest.log). Owner gate: renderer shutdown behavior."
+    }
+  ],
+  "id": "CASE-0008",
+  "lane": "integration",
+  "needsOwner": false,
+  "risk": "high",
+  "schema": "factory/case/1",
+  "scope": [
+    "native/src/",
+    "scripts/"
+  ],
+  "severity": "P1",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "new",
+  "title": "Post-bench teardown DEVICE_HUNG (0x887A0006): fires after sampling on the factory client, 3/3 runs",
+  "updatedAt": "2026-12-12T09:47:03.742184Z"
+}

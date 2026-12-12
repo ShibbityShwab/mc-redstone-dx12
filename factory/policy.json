@@ -17,11 +17,11 @@
       "timeoutSec": 600
     },
     "shader": {
-      "description": "Authored HLSL sun-cone harness on DXR; GPU lease required",
+      "description": "Authored HLSL sun-cone harness plus offscreen dx12host self-tests and a PIX capture sensor on DXR; GPU lease required",
       "gpu": true,
       "client": false,
       "reportOnly": true,
-      "timeoutSec": 300
+      "timeoutSec": 900
     },
     "smoke": {
       "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast on the dedicated factory instance, PID-scoped",
@@ -101,9 +101,12 @@
     "gateChecks": [
       "static.*",
       "unit.*",
+      "shader.dx12host",
       "shader.sun_cone (report-only until CASE-0001 is fixed)",
+      "shader.pix_capture (report-only; artifact-classified)",
       "smoke.check",
-      "core.check"
+      "core.check",
+      "integration.*"
     ],
     "advisory": [
       "agent reviewer verdict",
@@ -111,10 +114,38 @@
     ],
     "note": "Only deterministic checks close a case (case accept); LLM judges never override a failing deterministic check."
   },
+  "sensors": {
+    "dx12host": {
+      "tier": "shader",
+      "script": "native/tests/build-and-run-dx12host.ps1",
+      "exports": ["dxrSmokeTestStandalone", "fsr4SmokeTestStandalone", "rtDenoiseSmokeTestStandalone", "nrcGiSelfTestStandalone"],
+      "classify": "PASS lines, never the process exit code: teardown can crash after a successful export",
+      "artifacts": "factory/runs/<id>/dx12host/"
+    },
+    "pixCapture": {
+      "tier": "shader",
+      "script": "native/tests/build-and-run-pix-capture.ps1",
+      "target": "native/tools/pix_present_test.cpp (Present-capable fixture; PIX GPU capture is Present-delimited)",
+      "requires": "PIX pixtool; event-list/counters additionally need Windows Developer Mode",
+      "classify": "wpix > 100 KiB and png exist; report-only",
+      "reportOnly": true
+    }
+  },
+  "controller": {
+    "scheduledUnitTick": {
+      "enabled": true,
+      "rrule": "DTSTART;TZID=Asia/Bangkok:20261213T090000\nRRULE:FREQ=DAILY",
+      "tier": "unit",
+      "note": "Scheduled ticks stay unit-tier only; integration tiers are started deliberately."
+    },
+    "dispatch": "python factory/cli.py dispatch --case CASE-.... --role fixer|verifier --json",
+    "close": "case accept only, with a pass verdict, tied caseId, clean provenance and every acceptance check pass",
+    "teamBoard": "shared DSH team task per case; factory/cases is the system of record"
+  },
   "triggers": {
     "manual": "python factory/cli.py tick --tier unit",
-    "schedule": "DSH schedule_create tick --tier unit (not enabled in v1)",
+    "schedule": "DSH schedule_create, daily 09:00 Asia/Bangkok, target this controller session (enabled 2026-12-12)",
     "failure": "tick creates/updates cases from failed checks",
-    "crash": "not wired in v1 (PIX/RGD capture comes later)"
+    "crash": "PIX capture sensor + dx12host self-tests cover the crash/device-loss evidence channel"
   }
 }

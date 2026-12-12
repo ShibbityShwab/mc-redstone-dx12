@@ -45,6 +45,7 @@ tools/sysinternals/
 
 # Factory runtime state (cases and policy are committed)
 factory/runs/
+factory/evidence/
 factory/STATUS.md
 factory/OWNER-QUEUE.md
 factory/tmp/

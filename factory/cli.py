@@ -73,6 +73,8 @@ REQUIRED_SCRIPTS = [
     "native/tests/build-and-run.ps1",
     "native/tests/build-and-run-tex-copy-math.ps1",
     "native/tests/build-and-run-sun-cone.ps1",
+    "native/tests/build-and-run-dx12host.ps1",
+    "native/tests/build-and-run-pix-capture.ps1",
 ]
 
 # Tokens that must never appear in the PID-scoped client path: a name/wildcard
@@ -436,6 +438,32 @@ def check_pid_scoped_refusal(repo: Path, ctx: dict) -> dict:
             "detail": (f"{len(rows)} kill-scope case(s) verified; no real process touched"
                        if not errors else "; ".join(errors[:4])),
             "data": {"rows": rows, "errors": errors, "instance": factory}}
+
+
+def check_controller_selftest(repo: Path, ctx: dict) -> dict:
+    """Deterministic proof of the controller loop's CLI contracts.
+
+    Runs the hermetic factory test suite as a unit-tier check, so the
+    dispatch/attach/accept/cancel/kill-scope contracts are re-proven on every
+    unit tick instead of relying on prose.
+    """
+    check_id = "unit.controller_selftest"
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(repo / "factory" / "tests")],
+        cwd=str(repo), capture_output=True, text=True, timeout=300, errors="replace")
+    out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    passed = proc.returncode == 0 and "OK" in out
+    fails = [line.strip() for line in out.splitlines()
+             if line.strip().startswith(("FAIL:", "ERROR:"))][:6]
+    ran = re.search(r"Ran (\d+) tests?", out)
+    detail = (f"{ran.group(1) + ' ' if ran else ''}factory CLI tests OK"
+              if passed else ("; ".join(fails) or f"unittest exit {proc.returncode}"))
+    return {"id": check_id, "name": "factory controller selftest", "status": "pass" if passed else "fail",
+            "detail": detail, "durationSec": round(time.monotonic() - started, 2),
+            "data": {"exitCode": proc.returncode,
+                     "tests": int(ran.group(1)) if ran else None,
+                     "tail": out[-6000:]}}
 
 
 def check_user_hold_refusal(repo: Path, ctx: dict) -> dict:
@@ -1202,10 +1230,52 @@ def check_client_kill_scope(repo: Path) -> dict:
             "data": {"rows": rows, "errors": errors}}
 
 
+def check_sensors(repo: Path) -> dict:
+    """Static contract for the GPU sensors (offscreen self-tests + PIX capture)."""
+    check_id = "static.sensors"
+    errors, rows = [], []
+    dxh = repo / "native" / "tests" / "build-and-run-dx12host.ps1"
+    pix = repo / "native" / "tests" / "build-and-run-pix-capture.ps1"
+    fixture = repo / "native" / "tools" / "pix_present_test.cpp"
+    requirements = {
+        "dx12host": (dxh, ["CHECK RESULT: PASS", "dxrSmokeTestStandalone",
+                           "nrcGiSelfTestStandalone", "fsr4SmokeTestStandalone",
+                           "rtDenoiseSmokeTestStandalone"]),
+        "pix-capture": (pix, ["take-capture", "save-capture", "save-screenshot",
+                              "CHECK RESULT: PASS", "SKIP (pixtool not installed)"]),
+        "pix-fixture": (fixture, ["D3D12CreateDevice", "Present", "FLIP_DISCARD"]),
+    }
+    for name, (path, markers) in requirements.items():
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for marker in markers:
+            found = marker in text
+            rows.append({"file": rel(repo, path), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, path)}: missing {marker!r}")
+    if dxh.exists():
+        text = dxh.read_text(encoding="utf-8", errors="replace").lower()
+        ok = "exit code" in text and "pass line" in text
+        rows.append({"file": rel(repo, dxh), "marker": "PASS-line classification contract",
+                     "found": ok})
+        if not ok:
+            errors.append("build-and-run-dx12host.ps1 must document PASS-line (not exit-code) classification")
+    return {
+        "id": check_id, "name": "GPU sensor scripts carry deterministic contracts",
+        "status": "fail" if errors else "pass",
+        "detail": ("sensors verified: dx12host PASS-line contract + PIX capture artifacts"
+                   if not errors else "; ".join(errors[:5])),
+        "data": {"rows": rows, "errors": errors},
+    }
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
-               check_context_budget, check_factory_instance, check_client_kill_scope):
+               check_context_budget, check_factory_instance, check_client_kill_scope,
+               check_sensors):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -1288,6 +1358,50 @@ def classify_check(res: dict) -> tuple[str, str]:
     return "fail", f"check.ps1 exit {res.get('exitCode')}"
 
 
+# The dx12host self-tests print PASS and then can crash during process teardown
+# (measured: dxr exits 2170, rtDenoise/nrcGi 0xC0000409 after printing PASS).
+# The sensor therefore classifies on these PASS lines, never on the exit code.
+DX12HOST_PASS_PATTERNS = {
+    "dxr": r"\[dxr-standalone\] DXR smoke: PASS",
+    "fsr4": r"\[fsr4-standalone\] FSR4 smoke: PASS.*provider='4\.1\.2'",
+    "rtdenoise": r"\[rt-denoise-standalone\] RayRegen smoke: PASS",
+    "nrcgi": r"\[nrc-gi-standalone\] PASS:",
+}
+
+
+def classify_dx12host(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
+    if "BUILD FAILED" in out:
+        return "fail", "build failed"
+    missing = [name for name, pat in DX12HOST_PASS_PATTERNS.items() if not re.search(pat, out)]
+    fails = [line.strip() for line in out.splitlines()
+             if re.search(r"TEST \w+: FAIL", line)][:4]
+    if "CHECK RESULT: PASS" in out and not missing and not fails:
+        return "pass", "4 offscreen GPU self-tests PASS (PASS lines, not exit code)"
+    if fails:
+        return "fail", "; ".join(fails)
+    if missing:
+        return "fail", "missing PASS line(s): " + ", ".join(missing)
+    return "fail", "CHECK RESULT: PASS line missing"
+
+
+def classify_pixcapture(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "")
+    if "CHECK RESULT: SKIP" in out:
+        return "skipped", "pixtool not installed"
+    if "BUILD FAILED" in out:
+        return "fail", "build failed"
+    if "CHECK RESULT: PASS" in out:
+        return "pass", "PIX GPU capture wpix+png saved"
+    fails = [line.strip() for line in out.splitlines()
+             if line.strip().startswith("TEST pix-capture: FAIL")][:2]
+    return "fail", "; ".join(fails) or f"pix capture exit {res.get('exitCode')}"
+
+
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
@@ -1304,7 +1418,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.factory_state", check_factory_state),
                         ("static.context_budget", check_context_budget),
                         ("static.factory_instance", check_factory_instance),
-                        ("static.client_kill_scope", check_client_kill_scope)):
+                        ("static.client_kill_scope", check_client_kill_scope),
+                        ("static.sensors", check_sensors)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
@@ -1330,9 +1445,20 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             steps.extend([
                 ps_step("unit.motion_harness", "native/tests/build-and-run.ps1", [], 300, classify_motion),
                 ps_step("unit.tex_copy_math", "native/tests/build-and-run-tex-copy-math.ps1", [], 300, classify_texcopy),
+                {"kind": "py", "id": "unit.controller_selftest", "fn": check_controller_selftest},
             ])
             steps.extend(static_steps())
         if tier == "shader" or include_gpu:
+            run_root = runs_dir(repo)
+            fsr_dir = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "dx12mod"
+            steps.append(ps_step("shader.dx12host", "native/tests/build-and-run-dx12host.ps1",
+                                 ["-RepoRoot", str(repo),
+                                  "-WorkDir", str(run_root / "{RUN}" / "dx12host"),
+                                  "-FsrDllDir", str(fsr_dir)], 420, classify_dx12host))
+            steps.append(ps_step("shader.pix_capture", "native/tests/build-and-run-pix-capture.ps1",
+                                 ["-RepoRoot", str(repo),
+                                  "-WorkDir", str(run_root / "{RUN}" / "pix")], 240,
+                                 classify_pixcapture, report_only=True))
             steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
                                  ["4", "0.267"], 300, classify_suncone, report_only=True))
         return steps
@@ -1827,9 +1953,12 @@ def cmd_doctor(args) -> int:
         except FactoryError as exc:
             add("factory client ownership", False, exc.message,
                 "check scripts/factory-client.ps1", kind="warn")
-    sensor_script = repo / "native" / "tests" / "build-and-run-dx12host.ps1"
-    add("dx12host sensor", sensor_script.exists(), rel(repo, sensor_script) if sensor_script.exists() else "not built yet",
-        "offscreen self-tests sensor (shader tier)", kind="warn")
+    for name, path, hint in (
+            ("dx12host sensor", repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+             "offscreen GPU self-tests (shader tier; PASS-line classified)"),
+            ("pix capture sensor", repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
+             "PIX pixtool capture sensor (shader tier; requires PIX, Present-delimited target)")):
+        add(name, path.exists(), rel(repo, path) if path.exists() else "missing", hint, kind="warn")
     vcvars = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
     add("vcvars64", vcvars.exists(), str(vcvars), "install MSVC 2022 Build Tools", kind="warn")
     dxc = repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll"
@@ -1919,6 +2048,45 @@ def cmd_case_update(args) -> int:
     return EXIT_OK
 
 
+def _safe_label(text: str) -> str:
+    label = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(text)).strip("-")
+    return label[:64] or "artifact"
+
+
+def cmd_case_attach(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    src = Path(args.file)
+    if not src.is_absolute():
+        src = repo / src
+    if not src.exists():
+        raise FactoryError(EXIT_REFUSED, f"evidence file not found: {src}")
+    if not src.is_file():
+        raise FactoryError(EXIT_REFUSED, f"evidence must be a file: {src}")
+    suffix = src.suffix.lower()
+    kind = args.kind or ("pix" if suffix in (".wpix", ".png") else
+                         "log" if suffix in (".log", ".txt") else
+                         "json" if suffix == ".json" else "file")
+    size = src.stat().st_size
+    sha = _hash_file(src)
+    dest_dir = repo / "factory" / "evidence" / str(case["id"])
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    label = _safe_label(args.label or src.stem)
+    dest = dest_dir / f"{label}-{sha[:12]}{suffix}"
+    if src.resolve() != dest.resolve():
+        shutil.copy2(src, dest)
+    evidence = {"kind": kind, "artifact": rel(repo, dest), "sha256": sha, "bytes": size,
+                "attachedAt": now_ts(), "note": args.note or "",
+                "runId": args.run or None, "source": rel(repo, src)}
+    updated = update_case(repo, case, evidence=evidence)
+    write_status(repo)
+    emit(args, {"ok": True, "case": public_case(updated), "evidence": evidence,
+                "summary": f"attached {kind} {size}B sha256={sha[:16]} to {updated['id']}"})
+    return EXIT_OK
+
+
 def cmd_case_accept(args) -> int:
     repo = repo_from_args(args)
     case = case_by_id(repo, args.id)
@@ -1929,6 +2097,29 @@ def cmd_case_accept(args) -> int:
     if not report_path.exists():
         raise FactoryError(EXIT_REFUSED, f"no report for run {args.run}")
     report = read_json(report_path)
+    if report.get("verdict") != "pass":
+        raise FactoryError(EXIT_FAIL, "acceptance run verdict is not pass",
+                           {"run": args.run, "verdict": report.get("verdict"),
+                            "gateFailures": report.get("gateFailures"),
+                            "reportOnlyFailures": report.get("reportOnlyFailures")})
+    if str(report.get("caseId") or "") != str(case.get("id")):
+        raise FactoryError(EXIT_REFUSED,
+                           f"run {args.run} is not tied to {case.get('id')} (caseId={report.get('caseId')!r}); "
+                           "start acceptance runs with `run start --case <id>`",
+                           {"runCaseId": report.get("caseId"), "caseId": case.get("id")})
+    provenance = report.get("provenance") or {}
+    prov_git = provenance.get("git") or {}
+    if int(prov_git.get("dirty") or 0) != 0:
+        raise FactoryError(EXIT_REFUSED,
+                           "acceptance run came from a dirty checkout; verification must run from a clean "
+                           "candidate worktree",
+                           {"dirty": prov_git.get("dirty"), "dirtySample": prov_git.get("dirtySample")})
+    candidate = str(getattr(args, "candidate", "") or "")
+    head = str(prov_git.get("head") or "")
+    if candidate and not head.startswith(candidate):
+        raise FactoryError(EXIT_FAIL,
+                           f"acceptance run head {head[:12]} does not match candidate {candidate}",
+                           {"head": head, "candidate": candidate})
     by_id = {str(c.get("id")): c for c in report.get("checks", [])}
     required = [str(a.get("id")) for a in case.get("acceptance", []) if a.get("kind") == "check"]
     if not required:
@@ -1941,7 +2132,7 @@ def cmd_case_accept(args) -> int:
                             "report": rel(repo, report_path),
                             "verdict": report.get("verdict")})
     evidence = {"runId": args.run, "report": rel(repo, report_path),
-                "checks": required, "acceptedAt": now_ts()}
+                "checks": required, "candidate": head, "acceptedAt": now_ts()}
     if case.get("status") == "working":
         case = update_case(repo, case, state="review", note=f"acceptance run {args.run}", evidence=evidence)
     if case.get("status") not in ("triaged", "review"):
@@ -1980,14 +2171,116 @@ def cmd_next(args) -> int:
     return EXIT_OK
 
 
+TIER_BY_LANE = {"unit": "unit", "shader": "shader", "smoke": "smoke", "core": "core",
+                "full": "full", "integration": "integration", "opt": "unit", "refactor": "unit"}
+
+
+def case_tier(case: dict) -> str:
+    return TIER_BY_LANE.get(str(case.get("lane") or "unit"), "unit")
+
+
+def cmd_dispatch(args) -> int:
+    """Build a bounded fixer/verifier dispatch packet for a case.
+
+    The controller (DSH session) is the dispatcher; this command is the
+    deterministic part: it validates the case state, claims it for a fixer,
+    maps the lane to the acceptance tier, and prints the exact commands and
+    evidence contract. It never spawns agents and never merges.
+    """
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.case_id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.case_id}")
+    role = args.role
+    tier = case_tier(case)
+    acceptance = [str(a.get("id")) for a in case.get("acceptance", [])
+                  if a.get("kind") == "check"]
+    scope = list(case.get("scope") or [])
+    owner = args.owner or role
+    slug = re.sub(r"[^a-z0-9]+", "-", str(case.get("title", "case")).lower()).strip("-")[:40]
+    branch = args.branch or f"factory/{str(case['id']).lower()}-{slug or 'case'}"
+    base = args.candidate or "HEAD"
+
+    if role == "fixer":
+        if case.get("status") not in ("new", "triaged"):
+            raise FactoryError(EXIT_REFUSED,
+                               f"fixer dispatch requires case state new/triaged (is {case.get('status')})")
+        status = case.get("status")
+        if status == "new":
+            case = update_case(repo, case, state="triaged", owner=owner,
+                               note="dispatch: triaged for a fixer")
+        claimed = update_case(repo, case, state="working", owner=owner,
+                              note=f"dispatched fixer branch={branch} tier={tier}")
+        brief = "\n".join([
+            f"CASE {claimed['id']} [{claimed.get('severity')}] {claimed.get('title')}",
+            f"Lane/tier: {claimed.get('lane')} -> {tier}; risk={claimed.get('risk')}",
+            f"Branch: {branch} (from {base}); work in a worktree, produce a case-scoped diff.",
+            f"Write scope (do not touch outside): {', '.join(scope) or '(unset)'}",
+            f"Acceptance checks (must pass in the acceptance run report): {', '.join(acceptance) or '(none)'}",
+            "Evidence required: mechanism log line, effect number, no-regression result, provenance (clean commit).",
+            "Use `python factory/cli.py` for factory operations; never compose PowerShell for them.",
+            "Never merge main; never kill an unowned javaw/PrismLauncher; owner gates still apply.",
+        ])
+        emit(args, {
+            "ok": True, "role": "fixer", "tier": tier, "case": public_case(claimed),
+            "branch": branch, "base": base,
+            "worktreeHint": str(repo / ".agents" / "worktrees" / f"{str(claimed['id']).lower()}-fixer"),
+            "brief": brief,
+            "commands": {
+                "worktree": f"git -C {repo} worktree add -b {branch} <path> {base}",
+                "fixer_run": f"python factory/cli.py run start --tier {tier} --case {claimed['id']}",
+                "verify_later": f"python factory/cli.py dispatch --case {claimed['id']} --role verifier --candidate <commit>",
+            },
+            "summary": f"dispatched fixer for {claimed['id']} tier={tier} branch={branch}",
+        })
+        return EXIT_OK
+
+    # verifier
+    if case.get("status") not in ("working", "review"):
+        raise FactoryError(EXIT_REFUSED,
+                           f"verifier dispatch requires case state working/review (is {case.get('status')})")
+    if not args.candidate:
+        raise FactoryError(EXIT_REFUSED, "verifier dispatch requires --candidate <commit>")
+    if not acceptance:
+        raise FactoryError(EXIT_REFUSED, "case has no machine-checkable acceptance checks")
+    verify_dir = repo / ".agents" / "verify" / f"{str(case['id']).lower()}-{args.candidate[:8]}"
+    brief = "\n".join([
+        f"VERIFY CASE {case['id']} from a CLEAN checkout of candidate {args.candidate} (you are not the fixer).",
+        f"Acceptance tier: {tier}. Checks that must be pass in the run report: {', '.join(acceptance)}.",
+        f"1) git -C {repo} worktree add --detach {verify_dir} {args.candidate}",
+        f"2) in that worktree run: python factory/cli.py run start --tier {tier} --case {case['id']}",
+        "3) run wait --id <runId>, then run report --id <runId>; report head must equal the candidate and dirty=0.",
+        "4) report verdict + per-check status to the controller; the controller closes with case accept.",
+        "Do not edit tracked files, do not merge, do not kill processes outside the factory CLI.",
+    ])
+    emit(args, {
+        "ok": True, "role": "verifier", "tier": tier, "case": public_case(case),
+        "candidate": args.candidate, "verifyDir": str(verify_dir),
+        "brief": brief,
+        "commands": {
+            "checkout": f"git -C {repo} worktree add --detach {verify_dir} {args.candidate}",
+            "run": f"python factory/cli.py run start --tier {tier} --case {case['id']}",
+            "accept": f"python factory/cli.py case accept --id {case['id']} --run <runId> --candidate {args.candidate}",
+        },
+        "summary": f"verifier packet for {case['id']} candidate={args.candidate[:12]} tier={tier}",
+    })
+    return EXIT_OK
+
+
 def cmd_case_close(args) -> int:
+    """Cancel a case. `case accept` is the only path to state=done."""
     repo = repo_from_args(args)
     case = case_by_id(repo, args.id)
     if not case:
         raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
-    updated = update_case(repo, case, state="done", note=args.note or "closed by owner", owner=args.owner)
+    if case.get("status") in TERMINAL_CASE_STATES:
+        raise FactoryError(EXIT_REFUSED, f"case {args.id} is already {case.get('status')}")
+    updated = update_case(repo, case, state="cancelled",
+                          note=args.note or "cancelled by owner (accept is the only path to done)",
+                          owner=args.owner)
     write_status(repo)
-    emit(args, {"ok": True, "case": public_case(updated), "summary": f"closed {updated['id']}"})
+    emit(args, {"ok": True, "case": public_case(updated),
+                "summary": f"cancelled {updated['id']} (done requires case accept with a passing run)"})
     return EXIT_OK
 
 
@@ -2552,19 +2845,38 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--needs-owner", action="store_true")
     p.add_argument("--clear-needs-owner", action="store_true")
     p.set_defaults(func=cmd_case_update)
-    p = csub.add_parser("close", parents=[common])
+    p = csub.add_parser("close", parents=[common],
+                        help="cancel a case (accept is the only path to done)")
     p.add_argument("--id", required=True, dest="id")
     p.add_argument("--note", default="")
     p.add_argument("--owner", default="owner")
     p.set_defaults(func=cmd_case_close)
+    p = csub.add_parser("attach", parents=[common], help="attach evidence (capture/log/json) to a case")
+    p.add_argument("--id", required=True, dest="id")
+    p.add_argument("--file", required=True, help="artifact path (copied to factory/evidence/<case>/)")
+    p.add_argument("--kind", default="", choices=["", "pix", "log", "json", "file"])
+    p.add_argument("--label", default="")
+    p.add_argument("--run", default="")
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_case_attach)
     p = csub.add_parser("accept", parents=[common], help="accept a case only with a passing evidence run")
     p.add_argument("--id", required=True, dest="id")
     p.add_argument("--run", required=True)
+    p.add_argument("--candidate", default="", help="require the run provenance head to match this commit")
     p.add_argument("--note", default="")
     p.set_defaults(func=cmd_case_accept)
 
     p = sub.add_parser("next", parents=[common], help="pick the next workable case, owner queue excluded")
     p.set_defaults(func=cmd_next)
+
+    p = sub.add_parser("dispatch", parents=[common],
+                       help="build a bounded fixer/verifier packet for a case (controller dispatcher)")
+    p.add_argument("--case", required=True, dest="case_id")
+    p.add_argument("--role", required=True, choices=["fixer", "verifier"])
+    p.add_argument("--owner", default="")
+    p.add_argument("--branch", default="")
+    p.add_argument("--candidate", default="")
+    p.set_defaults(func=cmd_dispatch)
 
     lease = sub.add_parser("lease", parents=[common], help="GPU/client leases shared by worktrees")
     lsub = lease.add_subparsers(dest="lease_command", required=True)
