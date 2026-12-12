@@ -759,8 +759,12 @@ std::string dredDiagnostics() {
     if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&crumbs))
         && crumbs.pHeadAutoBreadcrumbNode) {
         int shown = 0;
+        int total = 0;
         for (const D3D12_AUTO_BREADCRUMB_NODE* n = crumbs.pHeadAutoBreadcrumbNode;
-             n && shown < 8; n = n->pNext, ++shown) {
+             n; n = n->pNext, ++total) {
+            if (shown >= 12) {
+                continue;
+            }
             const UINT count = n->BreadcrumbCount;
             const UINT done = (n->pLastBreadcrumbValue && *n->pLastBreadcrumbValue <= count)
                 ? *n->pLastBreadcrumbValue : count;
@@ -776,9 +780,13 @@ std::string dredDiagnostics() {
                 s += " nextOp=" + std::string(autoBreadcrumbOpName(op))
                     + "(" + std::to_string((long long)op) + ")";
             }
+            ++shown;
         }
-        if (shown > 0) {
-            s += " | dredNodes=" + std::to_string((long long)shown);
+        if (total > 0) {
+            s += " | dredNodes=" + std::to_string((long long)total);
+            if (shown < total) {
+                s += "(shown=" + std::to_string((long long)shown) + ")";
+            }
         }
     }
     D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
@@ -7457,6 +7465,14 @@ void asyncSendCommandsReady(CommandContext* ctx) {
 
 void clearAsyncRenderCtx() {
     gAsyncRenderCtx = nullptr;
+}
+
+// CASE-0003: public wrapper for the object naming used by DRED/debug-layer output.
+// Called by RT-scene resource creation so a page-fault allocation node names the
+// exact BLAS / scratch / vertex / instance buffer instead of "type=34" only.
+void setObjectDebugName(ID3D12Object* obj, const char* name) {
+    if (!obj || !name || !name[0] || !gDebugObjectNames) return;
+    setDebugNameUtf8(obj, "%s", name);
 }
 
 }  // namespace dx12mc

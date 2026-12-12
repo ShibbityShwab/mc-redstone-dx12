@@ -109,6 +109,9 @@ bool createRtBuffer(ID3D12Device* device, UINT64 size, D3D12_HEAP_TYPE heap,
         err = std::string(what) + " hr=0x" + hrText(hr);
         return false;
     }
+    // CASE-0003: DRED page-fault allocation nodes read debug names; name every RT
+    // scene resource so a future removed-device capture identifies its owner.
+    setObjectDebugName(*out, what);
     // WARNING 1328 mechanism：scratch/AS 缓冲的 InitialState 现在传 COMMON（buffer 的
     // InitialState 本来就被运行时忽略）。每条名字只记一次，证明修复后的创建路径真的
     // 走了，且不是靠停用某条路径把警告"藏"起来。
@@ -153,6 +156,12 @@ struct RtKeyHash {
 };
 
 // 等待释放的几何缓冲 / BLAS（TLAS 与非 PixelShader 阶段的 GPU 可能仍在引用）。
+// frame count alone is not a proof: under a GPU backlog (FG present queue, heavy
+// rows) the queue can still be executing work that references the resource after
+// kGeomFreeDelayFrames render-thread frames. CASE-0003 captured a DRED page fault
+// into six recently freed RESOURCE allocations, so every entry also records the
+// queue-fence value of the next submit and is only released once the GPU has
+// completed it.
 struct PendingFree {
     ComPtr<ID3D12Resource> vb;
     ComPtr<ID3D12Resource> ib;
@@ -160,6 +169,7 @@ struct PendingFree {
     ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12Resource> instance;   // 实例缓冲扩容时替换下来的旧缓冲
     int framesLeft = 0;
+    UINT64 fenceTarget = 0;            // GPU must reach this fence before release
 };
 
 std::mutex gSceneMutex;
@@ -176,6 +186,19 @@ std::atomic<size_t> gGlassTriangleTotal{ 0 };
 std::atomic<int> gGlassSections{ 0 };
 std::vector<PendingFree> gPendingFree;
 bool gTlasDirty = true;
+
+// CASE-0003: queue a free that may only run after the GPU reaches the fence of
+// the next submit. The commands that can still reference the resource are either
+// already submitted (current queueFenceValue) or are being recorded into this
+// frame's command list (next submit => queueFenceValue+1); requiring the next
+// value covers both. Devices without a fence fall back to the frame count only.
+static void queuePendingFree(PendingFree pending)
+{
+    DeviceContext& dev = deviceContextForJni();
+    pending.framesLeft = kGeomFreeDelayFrames;
+    pending.fenceTarget = dev.queueFence ? (dev.queueFenceValue + 1) : 0;
+    gPendingFree.push_back(std::move(pending));
+}
 
 // ---------------------------------------------------------------------------
 // 诊断（只写 <workspace>\dll-diag.log，见 dx12_diag_log.h）
@@ -1236,8 +1259,7 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
             pending.vb = it->second->vb;
             pending.ib = it->second->ib;
             pending.blas = it->second->blas;
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gSections[mapKey] = std::move(section);
         gTlasDirty = true;
@@ -1269,8 +1291,7 @@ bool rtRemoveSection(long long key)
             pending.vb = it->second->vb;
             pending.ib = it->second->ib;
             pending.blas = it->second->blas;
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         it = gSections.erase(it);
         removed = true;
@@ -1292,8 +1313,7 @@ void rtResetScene()
         pending.ib = entry.second->ib;
         pending.blas = entry.second->blas;
         if (pending.vb || pending.blas) {
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
     }
     gSections.clear();
@@ -1418,8 +1438,7 @@ bool buildOneBlas(ID3D12GraphicsCommandList4* list, RtSection& section, std::str
     {
         PendingFree pending;
         pending.scratch = scratch;
-        pending.framesLeft = kGeomFreeDelayFrames;
-        gPendingFree.push_back(std::move(pending));
+        queuePendingFree(std::move(pending));
     }
 
     D3D12_RESOURCE_BARRIER barrier{};
@@ -1481,8 +1500,7 @@ bool buildWaterTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
         if (gWaterInstanceBuffer[slot]) {
             PendingFree pending;
             pending.instance = gWaterInstanceBuffer[slot];
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gWaterInstanceBuffer[slot] = buffer;
         gWaterInstanceCapacity[slot] = capacity;
@@ -1647,8 +1665,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
             // 旧缓冲可能仍被在飞帧的 TLAS 构建命令读取，延迟释放。
             PendingFree pending;
             pending.instance = gInstanceBuffer[slot];
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gInstanceBuffer[slot] = buffer;
         gInstanceCapacity[slot] = capacity;
@@ -1785,13 +1802,34 @@ bool rtBuildAccelerationStructures(CommandContext* ctx, std::string& err)
         // 单个 section 失败不致命（可能是退化三角形），继续下一个。
     }
 
-    // 2) 延迟释放 BLAS 已消费的几何缓冲
+    // 2) 延迟释放 BLAS 已消费的几何缓冲。frame count is only a lower bound:
+    // also require the GPU to have completed the fence that covers the last
+    // submit which can reference them (CASE-0003 use-after-free capture).
+    DeviceContext& pfDev = deviceContextForJni();
+    const UINT64 pfGpuDone = pfDev.queueFence
+        ? pfDev.queueFence->GetCompletedValue() : UINT64_MAX;
+    size_t heldByFence = 0;
     for (size_t i = 0; i < gPendingFree.size();) {
         PendingFree& p = gPendingFree[i];
-        if (--p.framesLeft <= 0) {
-            gPendingFree.erase(gPendingFree.begin() + (long long)i);
-        } else {
+        if (--p.framesLeft > 0) {
             ++i;
+            continue;
+        }
+        if (p.fenceTarget != 0 && pfGpuDone < p.fenceTarget) {
+            ++heldByFence;
+            ++i;
+            continue;
+        }
+        gPendingFree.erase(gPendingFree.begin() + (long long)i);
+    }
+    if (heldByFence > 0) {
+        static long long sHeldByFenceTotal = 0;
+        static long long sHeldLogs = 0;
+        sHeldByFenceTotal += (long long)heldByFence;
+        if (sHeldLogs++ % 600 == 0) {
+            diagLogLine("rt-shadow pending-free held by GPU fence: held=%zu totalHeld=%lld "
+                "gpuDone=%llu pending=%zu", heldByFence, sHeldByFenceTotal,
+                (unsigned long long)pfGpuDone, gPendingFree.size());
         }
     }
 
