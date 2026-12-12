@@ -71,6 +71,21 @@ function Write-ClientResult($fields) {
     Write-Output ("FACTORY-CLIENT: " + ($obj | ConvertTo-Json -Compress -Depth 1))
 }
 
+function Read-SharedText([string]$Path) {
+    # The Java log handler keeps the file open for writing; a plain
+    # [IO.File]::ReadAllText can fail on sharing even though the file is a normal
+    # log (measured: readiness poll read 0 bytes for 120 s while the client was
+    # healthy). Open with FileShare.ReadWrite, which is what Get-Content uses.
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite)
+    try {
+        $reader = New-Object System.IO.StreamReader($fs, [Text.Encoding]::UTF8)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 function Get-CommandHash([string]$Text) {
     if (-not $Text) { return '' }
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -483,7 +498,12 @@ while ((Get-Date) -lt $waitDeadline) {
         }
         continue
     }
-    try { $text = [IO.File]::ReadAllText($logPath) } catch { $text = '' }
+    try { $text = Read-SharedText $logPath } catch {
+        $text = ''
+        if ($poll % 10 -eq 0) {
+            $waitDiag += ("t={0}s read failed: {1}" -f ($poll * 2), $_.Exception.Message)
+        }
+    }
     if ($text -match $readyPattern) { $waitState = 'DX12 RUNNING'; break }
     if ($text -match $errorPattern) { $waitState = 'ERROR'; break }
     if ($poll % 10 -eq 0) {
