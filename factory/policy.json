@@ -117,6 +117,7 @@
       "gfx.masks",
       "runtime.device_removed",
       "runtime.dred.breadcrumbs",
+      "guard.client_watch",
       "core.check",
       "integration.*"
     ],
@@ -156,6 +157,14 @@
       "checks": ["gfx.suite", "gfx.safety", "gfx.masks"],
       "requires": "safe self-contained scenes (platform, spawn, gamerules, no live feature toggles); DRED armed via DX12_DRED=1",
       "artifacts": "bench/gfx-suite/summary.json + contact.png; per-row PNG/masks/fps/health/pose"
+    },
+    "clientWatch": {
+      "tier": "smoke|gfx|core|integration",
+      "script": "scripts/client-watch.ps1",
+      "check": "guard.client_watch",
+      "samples": "process liveness, latest.log size/mtime/frames, dll-diag device lost, hung window, working set, PNG screenshots",
+      "gates": "freeze (no log/frame progress for 45s), DEVICE LOST, runaway duration/working set",
+      "artifacts": "factory/runs/<id>/watch/watch.jsonl + watch.json + PNGs"
     }
   },
   "controller": {

@@ -1423,6 +1423,9 @@ def check_sensors(repo: Path) -> dict:
         "pix-capture": (pix, ["take-capture", "save-capture", "save-screenshot",
                               "CHECK RESULT: PASS", "SKIP (pixtool not installed)"]),
         "pix-fixture": (fixture, ["D3D12CreateDevice", "Present", "FLIP_DISCARD"]),
+        "client-watch": (repo / "scripts" / "client-watch.ps1",
+                         ["IsHungAppWindow", "DEVICE LOST", "watch.json", "frozen",
+                          "screenshots"]),
     }
     for name, (path, markers) in requirements.items():
         if not path.exists():
@@ -1614,6 +1617,104 @@ def run_gfx_suite(repo: Path, ctx: dict) -> dict:
             "data": {"exitCode": res.get("exitCode")}}
 
 
+_CLIENT_WATCH_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def client_watch_verdict(summary) -> tuple[str, str, dict]:
+    """Classify a client-watch summary: freeze/device-lost/runaway fail the run."""
+    if not isinstance(summary, dict):
+        return "warn", "client watcher summary missing (watch start failed?)", {}
+    issues = []
+    if summary.get("frozen"):
+        issues.append(f"client froze ({summary.get('maxStallSec')}s without log/frame progress)")
+    if summary.get("deviceLost"):
+        issues.append("DEVICE LOST observed by the client watcher")
+    if summary.get("runaway"):
+        issues.append(f"runaway run duration {summary.get('durationSec')}s")
+    mem = summary.get("maxWorkingSetMb") or 0
+    limit = summary.get("memoryLimitMb") or 12288
+    if mem and mem > limit:
+        issues.append(f"working set {mem}MB > {limit}MB")
+    data = {
+        "samples": summary.get("samples"),
+        "clientSeen": summary.get("clientSeen"),
+        "frozen": summary.get("frozen"),
+        "deviceLost": summary.get("deviceLost"),
+        "runaway": summary.get("runaway"),
+        "maxStallSec": summary.get("maxStallSec"),
+        "maxWorkingSetMb": mem,
+        "screenshots": summary.get("screenshots") or [],
+        "reason": summary.get("reason"),
+    }
+    if issues:
+        return "fail", "; ".join(issues), data
+    if not summary.get("clientSeen"):
+        return "warn", "client watcher saw no client (launch refused or exited instantly)", data
+    return ("pass",
+            f"client watcher: {summary.get('samples')} samples, max stall "
+            f"{summary.get('maxStallSec')}s, {len(data['screenshots'])} screenshot(s), "
+            "no freeze/device-lost/runaway", data)
+
+
+def start_client_watch(repo: Path, ctx: dict) -> dict:
+    """Start the client watchdog before a client step; stopped after the last one."""
+    out = Path(ctx["runDir"]) / "watch"
+    out.mkdir(parents=True, exist_ok=True)
+    stop = out / "stop.flag"
+    if stop.exists():
+        stop.unlink()
+    script = repo / "scripts" / "client-watch.ps1"
+    if not script.exists():
+        return {"id": "guard.client_watch_start", "name": "client watchdog",
+                "status": "fail", "detail": "missing scripts/client-watch.ps1",
+                "data": {}}
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-InstanceId", factory_instance(repo), "-RepoRoot", str(repo),
+           "-OutDir", str(out), "-StopFile", str(stop),
+           "-IntervalSec", "5", "-FreezeSec", "45", "-MaxMinutes", "45"]
+    try:
+        stdout = open(out / "watcher.stdout.log", "wb")
+        stderr = open(out / "watcher.stderr.log", "wb")
+        proc = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL,
+                                stdout=stdout, stderr=stderr, env=dict(os.environ))
+    except OSError as exc:
+        return {"id": "guard.client_watch_start", "name": "client watchdog",
+                "status": "error", "detail": f"watcher spawn failed: {exc}", "data": {}}
+    _CLIENT_WATCH_PROCS[str(ctx["runId"])] = proc
+    (Path(ctx["runDir"]) / "watch.pid").write_text(str(proc.pid), encoding="utf-8")
+    return {"id": "guard.client_watch_start", "name": "client watchdog",
+            "status": "pass", "detail": f"watcher pid {proc.pid} started",
+            "data": {"pid": proc.pid, "outDir": rel(repo, out)}}
+
+
+def stop_client_watch(repo: Path, ctx: dict) -> dict:
+    """Stop the watchdog, read its summary and gate freeze/device-lost/runaway."""
+    out = Path(ctx["runDir"]) / "watch"
+    stop = out / "stop.flag"
+    out.mkdir(parents=True, exist_ok=True)
+    stop.write_text("stop\n", encoding="utf-8")
+    proc = _CLIENT_WATCH_PROCS.pop(str(ctx["runId"]), None)
+    if proc is not None:
+        try:
+            proc.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+    summary = None
+    summary_path = out / "watch.json"
+    if summary_path.exists():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            summary = None
+    status, detail, data = client_watch_verdict(summary)
+    return {"id": "guard.client_watch", "name": "client watchdog (freeze/crash/runaway)",
+            "status": status, "detail": detail, "data": data}
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
@@ -1803,6 +1904,8 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         steps = [
             {"kind": "py", "id": "runtime.channels_start",
              "fn": record_runtime_channels_start},
+            {"kind": "py", "id": "guard.client_watch_start",
+             "fn": start_client_watch},
             {"kind": "py", "id": "guard.save_before",
              "fn": make_save_guard_before("guard.save_before")},
             ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
@@ -1820,6 +1923,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             steps.append(ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
                                  2700, classify_bench, env=env))
         steps.extend([
+            {"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch},
             {"kind": "py", "id": "guard.device_hung", "fn": check_device_hung},
             {"kind": "py", "id": "runtime.device_removed",
              "fn": check_runtime_device_removed},
@@ -1881,9 +1985,12 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                              900, classify_build, env=env))
         steps.append({"kind": "py", "id": "runtime.channels_start",
                       "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.client_watch_start",
+                      "fn": start_client_watch})
         steps.append({"kind": "py", "id": "guard.save_before",
                       "fn": make_save_guard_before("guard.save_before")})
         steps.append({"kind": "py", "id": "gfx.suite", "fn": run_gfx_suite})
+        steps.append({"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch})
         steps.append({"kind": "py", "id": "guard.device_hung", "fn": check_device_hung})
         steps.append({"kind": "py", "id": "runtime.device_removed",
                       "fn": check_runtime_device_removed})

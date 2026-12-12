@@ -173,6 +173,7 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `runs/`, `evidence/`, `tmp/`, `STATUS.md`, `env.local.json` — ignored runtime/machine output.
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
+- `../scripts/client-watch.ps1` — client watchdog for smoke/gfx/core/integration: screenshots, frame/log stall, hung window, DEVICE LOST, working set; `guard.client_watch` fails a run that froze/device-lost/ran away.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
 - `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.
 - `../docs/BENCHMARKING-2026-12-12.md` — no official Minecraft Java benchmark; the `gfx` eval spec.

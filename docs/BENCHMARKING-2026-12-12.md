@@ -62,8 +62,6 @@ Harness-safety fixes that came out of this:
 
 ## Factory integration (gfx tier)
 
-The suite is a first-class factory tier, not a side script:
-
 ```
 python factory/cli.py run start --tier gfx --case CASE-<id> --json
 ```

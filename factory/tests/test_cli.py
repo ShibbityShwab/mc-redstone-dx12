@@ -129,6 +129,8 @@ class FactoryCliTest(unittest.TestCase):
               "# CHECK RESULT: SKIP (pixtool not installed)\n")
         write(self.repo / "native" / "tools" / "pix_present_test.cpp",
               "// D3D12CreateDevice Present FLIP_DISCARD\n")
+        write(self.repo / "scripts" / "client-watch.ps1",
+              "# fixture IsHungAppWindow DEVICE LOST watch.json frozen screenshots\n")
         # The kill-scope contract reads real markers, so the fixture carries them.
         write(self.repo / "scripts" / "factory-client.ps1",
               "# fixture: Test-OwnedRow Stop-Process -Id FACTORY-CLIENT: "
@@ -343,6 +345,22 @@ class FactoryCliTest(unittest.TestCase):
         bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
         self.assertEqual(bad[0]["status"], "fail")
         self.assertIn("256", bad[0]["detail"])
+
+    def test_client_watch_wiring_and_verdict(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        for tier in ("smoke", "gfx"):
+            ids = [step["id"] for step in mod.build_steps(self.repo, tier, False)]
+            self.assertIn("guard.client_watch_start", ids, (tier, ids))
+            self.assertIn("guard.client_watch", ids, (tier, ids))
+        good = {"samples": 10, "clientSeen": True, "frozen": False, "deviceLost": False,
+                "runaway": False, "maxStallSec": 2.0, "maxWorkingSetMb": 4000,
+                "screenshots": ["watch/sample.png"], "reason": "stopped"}
+        self.assertEqual(mod.client_watch_verdict(good)[0], "pass")
+        self.assertEqual(mod.client_watch_verdict(dict(good, frozen=True))[0], "fail")
+        self.assertEqual(mod.client_watch_verdict(dict(good, deviceLost=True))[0], "fail")
+        self.assertEqual(mod.client_watch_verdict(dict(good, clientSeen=False))[0], "warn")
+        self.assertEqual(mod.client_watch_verdict(None)[0], "warn")
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

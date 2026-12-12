@@ -334,6 +334,9 @@ not a second build system.
   only: the report must be verdict pass, tied to the case, from a clean checkout, and every acceptance check
   must pass. `case close` only cancels.
 - A scheduled DSH tick runs `tick --tier unit` daily (09:00 Asia/Bangkok); client/GPU tiers are deliberate.
+- Client tiers run `scripts/client-watch.ps1` (`guard.client_watch`): it samples frame/log progress, hung-window
+  state, DEVICE LOST and working set and takes PNG screenshots; a 45 s stall, device loss or runaway fails the
+  run. Treat a hung tool call as a client freeze until the watcher artifacts say otherwise.
 - Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
   tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
   more prose until the loop is high-trust.
