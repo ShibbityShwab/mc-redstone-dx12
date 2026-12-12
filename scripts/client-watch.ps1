@@ -129,7 +129,8 @@ $pidSeen = 0
 
 while ($true) {
     if (Test-Path -LiteralPath $StopFile) { break }
-    $elapsedMin = ((Get-Date) - $startedAt).TotalMinutes
+    $now = Get-Date
+    $elapsedMin = ($now.ToUniversalTime() - $startedAt).TotalMinutes
     if ($elapsedMin -gt $MaxMinutes) { $runaway = $true; break }
 
     $proc = Get-InstanceJavaw
