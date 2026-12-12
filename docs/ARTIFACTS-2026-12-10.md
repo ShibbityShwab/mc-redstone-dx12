@@ -2346,6 +2346,13 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Final soak on the glass-mask build (round 58)
+
+`soak-clean` (clean play profile, fixed pose/time), 6 rows: fps 119.8 / 119.6 / 119.6 / 119.6 / 119.0 / 119.2,
+mask means 0.681 / 0.689 / 0.683 / 0.689 / 0.698 / 0.674 — **PASS**, stable. The mask build adds only an inert
+CPU function (gated on `rtx_reflections=1`), so the shipped profile is untouched. Client left in-world at
+`render_scale=100` on the clean profile.
+
 ## Gate on the glass-mask build (round 57)
 
 `check.ps1 -Tag mask-build-gate`: build successful, **9/9 rows within tolerance**, `tlasFail=0`, FG fails=0,
