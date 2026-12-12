@@ -86,19 +86,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed during  ..."
+      "note": "Observed dur ..."
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report-onl ..."
+      "note": "Added report ..."
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 17:28 ..."
+      "note": "2026-12-12 1 ..."
     }
   ],
   "id": "CASE-0008",

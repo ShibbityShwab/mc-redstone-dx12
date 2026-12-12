@@ -47,31 +47,31 @@
       "at": "2026-12-12T09:38:16.575903Z",
       "by": "factory",
       "event": "created",
-      "note": "Phase 2C. dispat ..."
+      "note": "Phase 2C. di ..."
     },
     {
       "at": "2026-12-12T09:48:15.280609Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triage ..."
+      "note": "dispatch: tr ..."
     },
     {
       "at": "2026-12-12T09:48:15.285151Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer ..."
+      "note": "dispatched f ..."
     },
     {
       "at": "2026-12-12T10:11:55.259000Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run R ..."
+      "note": "acceptance r ..."
     },
     {
       "at": "2026-12-12T10:11:55.265930Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-b clean ..."
+      "note": "verifier-b c ..."
     }
   ],
   "id": "CASE-0007",

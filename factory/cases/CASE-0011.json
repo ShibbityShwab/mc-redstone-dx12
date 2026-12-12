@@ -47,31 +47,31 @@
       "at": "2026-12-12T14:23:27.970085Z",
       "by": "factory",
       "event": "created",
-      "note": "The first gfx sc ..."
+      "note": "The first gf ..."
     },
     {
       "at": "2026-12-12T14:23:30.895247Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triage ..."
+      "note": "dispatch: tr ..."
     },
     {
       "at": "2026-12-12T14:23:30.901644Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer ..."
+      "note": "dispatched f ..."
     },
     {
       "at": "2026-12-12T14:29:31.209449Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run R ..."
+      "note": "acceptance r ..."
     },
     {
       "at": "2026-12-12T14:29:31.215322Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-e clean ..."
+      "note": "verifier-e c ..."
     }
   ],
   "id": "CASE-0011",

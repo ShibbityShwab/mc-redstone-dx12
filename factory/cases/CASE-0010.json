@@ -72,31 +72,31 @@
       "at": "2026-12-12T14:08:38.613803Z",
       "by": "factory",
       "event": "created",
-      "note": "Promote the safe ..."
+      "note": "Promote the  ..."
     },
     {
       "at": "2026-12-12T14:08:44.163525Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "dispatch: triage ..."
+      "note": "dispatch: tr ..."
     },
     {
       "at": "2026-12-12T14:08:44.169891Z",
       "by": "lead",
       "event": "state:triaged->working",
-      "note": "dispatched fixer ..."
+      "note": "dispatched f ..."
     },
     {
       "at": "2026-12-12T14:14:09.996763Z",
       "by": "factory",
       "event": "state:working->review",
-      "note": "acceptance run R ..."
+      "note": "acceptance r ..."
     },
     {
       "at": "2026-12-12T14:14:10.002836Z",
       "by": "factory",
       "event": "state:review->done",
-      "note": "verifier-d clean ..."
+      "note": "verifier-d c ..."
     }
   ],
   "id": "CASE-0010",
