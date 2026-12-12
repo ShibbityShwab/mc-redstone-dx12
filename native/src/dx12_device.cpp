@@ -648,8 +648,11 @@ std::string queryAdapterName(ID3D12Device* dev) {
 // The 0x887A0005 device removals leave nothing useful behind unless DRED was
 // armed BEFORE device creation. This is env-gated: DX12_DRED=1, or any
 // validation run (DX12_DEBUG_LAYER=1) so debugging sessions get it for free.
-// The settings object must be configured on the DXGI debug interface before
-// D3D12CreateDevice; the output is queried from the device after a removal.
+// The settings object must be configured before D3D12CreateDevice. Microsoft's
+// documented accessor is D3D12GetDebugInterface; DXGIGetDebugInterface1 only
+// provides the (older) DXGI debug interface and returns E_NOINTERFACE for the
+// DRED settings interface on current runtimes. The output is queried from the
+// device after a removal.
 // ---------------------------------------------------------------------------
 void enableDredIfRequested() {
     static bool sDone = false;
@@ -662,17 +665,24 @@ void enableDredIfRequested() {
         return;
     }
     ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
-    const HRESULT hr = DXGIGetDebugInterface1(0, IID_PPV_ARGS(&settings));
+    HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings));
+    const char* via = "D3D12GetDebugInterface";
     if (FAILED(hr) || !settings) {
-        diagLogLine("[dx12-dred] DXGIGetDebugInterface1(ID3D12DeviceRemovedExtendedDataSettings) "
-                    "failed (0x%08X) — DRED unavailable", (unsigned)hr);
+        // Keep the DXGI path only as a fallback for older runtimes.
+        settings.Reset();
+        hr = DXGIGetDebugInterface1(0, IID_PPV_ARGS(&settings));
+        via = "DXGIGetDebugInterface1";
+    }
+    if (FAILED(hr) || !settings) {
+        diagLogLine("[dx12-dred] %s(ID3D12DeviceRemovedExtendedDataSettings) "
+                    "failed (0x%08X) — DRED unavailable", via, (unsigned)hr);
         return;
     }
     settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-    diagLogLine("[dx12-dred] DRED enabled for this device: auto-breadcrumbs=FORCED_ON "
-                "page-fault=FORCED_ON (a device removal will log the last command list "
-                "and breadcrumb)");
+    diagLogLine("[dx12-dred] DRED enabled for this device via %s: "
+                "auto-breadcrumbs=FORCED_ON page-fault=FORCED_ON (a device removal "
+                "will log the last command list and breadcrumb)", via);
 }
 
 std::string wideToUtf8Dred(const wchar_t* w) {
