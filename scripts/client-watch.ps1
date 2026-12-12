@@ -116,6 +116,7 @@ $lastProgressAt = Get-Date
 $firstFrameAt = $null
 $clientSeen = $false
 $clientExited = $false
+$wasAlive = $false
 $frozen = $false
 $deviceLost = $false
 $runaway = $false
@@ -135,9 +136,20 @@ while ($true) {
 
     $proc = Get-InstanceJavaw
     $alive = $null -ne $proc
+    if ($alive -and -not $wasAlive) {
+        # A client tier may stop the gate client and later launch the soak client.
+        # Reset the progress baseline so the second launch is not reported as a
+        # freeze and keep watching until the runner writes the stop flag.
+        $lastProgressAt = Get-Date
+        $firstFrameAt = $null
+        $lastFrames = $null
+        $lastLogLen = -1
+    }
+    $wasAlive = $alive
     $hung = $false
     if ($alive) {
         $clientSeen = $true
+        $clientExited = $false
         $pidSeen = [int]$proc.ProcessId
         $gp = Get-Process -Id $pidSeen -ErrorAction SilentlyContinue
         if ($gp) {
@@ -146,8 +158,9 @@ while ($true) {
             try { $maxWorkingSetMb = [Math]::Max($maxWorkingSetMb, [int]($gp.WorkingSet64 / 1MB)) } catch { }
         }
     } elseif ($clientSeen) {
+        # Keep running: the runner decides when the tier is done (StopFile). A
+        # short client-free phase between gate and soak is normal, not an exit.
         $clientExited = $true
-        break
     }
 
     $logLen = -1; $mtime = $null
@@ -166,8 +179,8 @@ while ($true) {
     if ($frames -ne $null) { $lastFrames = $frames }
     if ($logLen -ge 0) { $lastLogLen = $logLen }
     $stall = ((Get-Date) - $lastProgressAt).TotalSeconds
-    if ($clientSeen -and -not $frozen -and $stall -gt $maxStallSec) { $maxStallSec = $stall }
-    if ($clientSeen -and $firstFrameAt -ne $null -and $stall -ge $FreezeSec -and -not $frozen) {
+    if ($alive -and $clientSeen -and -not $frozen -and $stall -gt $maxStallSec) { $maxStallSec = $stall }
+    if ($alive -and $clientSeen -and $firstFrameAt -ne $null -and $stall -ge $FreezeSec -and -not $frozen) {
         $frozen = $true
         $shot = Save-Screenshot $hwnd ("freeze-{0:yyyyMMdd-HHmmss}.png" -f (Get-Date))
         if ($shot) { $screenshots += $shot }
