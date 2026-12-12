@@ -41,6 +41,12 @@
       "by": "factory",
       "event": "created",
       "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling completes (healthy row), then within 1-88s during config restore/teardown the client hits HRESULT 0x887A0005 with GetDeviceRemovedReason=0x887A0006 (DEVICE_HUNG); channels: latest.log ReportedException + dx12MapBuffer/dx12CreateBuffer, dll-diag [dx12-device] DEVICE LOST. 3/3 runs (fixer green run, verifier run1, run3). Not during sampling; masks/fps valid. Consequence: the abandoned session is unsaved, so the NEXT run can load cold and fail the settle gate (verifier run2 invalid: settle timeout, pose not applied, masks -30%). Fixer/verifier lanes must treat a hung teardown as a container-health signal. Evidence attached (dll-diag excerpt + latest.log). Owner gate: renderer shutdown behavior."
+    },
+    {
+      "at": "2026-12-12T10:12:03.429237Z",
+      "by": "factory",
+      "event": "note",
+      "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on DEVICE LOST / GetDeviceRemovedReason 0x887A0005/0x887A0006 lines). Additional observation 2026-12-12 17:01: attempt to reset the factory harness world from the user instance's FrozenAB2 (to work around the stale-session consequence) produced an EARLY device-hung during initial world render (GlobalSettingsUniform.update -> dx12MapBuffer, 0x887A0006) before any bench artifacts; run RUN-20261212-170046-8e4f84 was cancelled and the unproven world-reset change reverted. Recovery guidance: after a run whose guard.device_hung is fail, re-provision the factory instance (instance provision --force) before the next acceptance run; do not reseed the world from the user's harness copy."
     }
   ],
   "id": "CASE-0008",
@@ -59,5 +65,5 @@
   },
   "status": "new",
   "title": "Post-bench teardown DEVICE_HUNG (0x887A0006): fires after sampling on the factory client, 3/3 runs",
-  "updatedAt": "2026-12-12T09:47:03.742184Z"
+  "updatedAt": "2026-12-12T10:12:03.429237Z"
 }

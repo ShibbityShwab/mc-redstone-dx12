@@ -129,6 +129,13 @@
       "requires": "PIX pixtool; event-list/counters additionally need Windows Developer Mode",
       "classify": "wpix > 100 KiB and png exist; report-only",
       "reportOnly": true
+    },
+    "deviceHung": {
+      "check": "guard.device_hung",
+      "mode": "report-only",
+      "case": "CASE-0008",
+      "scans": "this run's dll-diag.log window + factory latest.log",
+      "recovery": "after a reported hang, re-provision the factory instance (`instance provision --force`) before the next acceptance run; the abandoned session is unsaved, and reseeding the world from the user harness copy was measured to cause an early device-hung"
     }
   },
   "controller": {

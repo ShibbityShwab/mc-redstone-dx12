@@ -111,6 +111,12 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   The factory lane only ever targets that instance; a non-factory `--instance` is refused.
 - **Save guard.** Every client-tier run fingerprints the user save tree before and after
   (`guard.save_before` / `guard.save_after`); a change fails the run.
+- **Device-hung sensor (report-only).** `guard.device_hung` scans this run's `dll-diag.log`
+  and the factory client's `latest.log` for `DEVICE LOST` / `GetDeviceRemovedReason=
+  0x887A0005|0x887A0006`. The renderer's teardown can hang after a healthy measurement
+  (CASE-0008); this never gates the run, but it is visible in `reportOnlyFailures`. After a
+  reported hang, re-provision the factory instance (`instance provision --force`) before the
+  next acceptance run: the abandoned session is unsaved and the next run can start cold.
 - **No self-modification.** Changes to `factory/policy.json` or the evaluator are cases of
   their own and need owner approval. The factory does not edit its own gates.
 - **No auto-merge.** `factory/auto` is the only auto-merge target, and it is not wired yet.

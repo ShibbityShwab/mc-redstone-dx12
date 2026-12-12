@@ -327,6 +327,54 @@ def capture_user_save(repo: Path) -> dict:
             "capturedAt": now_ts()}
 
 
+def check_device_hung(repo: Path, ctx: dict) -> dict:
+    """Report-only sensor: did this run end in a post-sampling device removal?
+
+    The renderer teardown can DEVICE_HUNG after a healthy measurement (CASE-0008);
+    this never gates the run, but it must be visible in the report so the next
+    run's validity and the case evidence are honest.
+    """
+    findings, rows = [], []
+    dll = repo / "dll-diag.log"
+    if dll.exists():
+        lines = tail_text(dll, 4_000_000).splitlines()
+        start = 0
+        for i in range(len(lines) - 1, -1, -1):
+            if "diag log opened" in lines[i]:
+                start = i
+                break
+        window = lines[start:]
+        for line in window:
+            if ("DEVICE LOST" in line or "GetDeviceRemovedReason" in line
+                    or "0x887A0006" in line or "0x887A0005" in line):
+                findings.append({"channel": "dll-diag", "line": line.strip()[:500]})
+    latest = (instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log")
+    if latest.exists():
+        try:
+            text = latest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            if ("GetDeviceRemovedReason" in line or "dx12MapBuffer: Map: HRESULT" in line
+                    or "dx12CreateBuffer: CreateCommittedResource" in line):
+                findings.append({"channel": "latest.log", "line": line.strip()[:500]})
+    dedup = []
+    seen = set()
+    for f in findings:
+        key = f["line"]
+        if key in seen:
+            continue
+        seen.add(key)
+        dedup.append(f)
+    status = "fail" if dedup else "pass"
+    return {"id": "guard.device_hung",
+            "name": "no post-sampling device removal in this run (report-only)",
+            "status": status, "reportOnly": True,
+            "detail": (f"{len(dedup)} device-removal line(s) after sampling; see CASE-0008"
+                       if dedup else "no device-removal lines in this run's channels"),
+            "data": {"findings": dedup[:10]}}
+
+
 def make_save_guard_before(check_id: str):
     def fn(repo: Path, ctx: dict) -> dict:
         snapshot = capture_user_save(repo)
@@ -1435,6 +1483,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
              "fn": make_save_guard_before("guard.save_before")},
             ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
                     classify_check, env=env),
+            {"kind": "py", "id": "guard.device_hung", "fn": check_device_hung},
             {"kind": "py", "id": "guard.save_after",
              "fn": make_save_guard_after("guard.save_after")},
         ]

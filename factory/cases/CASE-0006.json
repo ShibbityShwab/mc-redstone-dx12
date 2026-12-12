@@ -52,6 +52,30 @@
       "runId": "RUN-20261212-164745-8d73d0",
       "sha256": "eb24c56b0d149a6ef7c76058d7f4e36dd2a1839791298a6870e78f98e41207ba",
       "source": "factory/runs/RUN-20261212-164745-8d73d0/dx12host/dx12host-sensor.json"
+    },
+    {
+      "acceptedAt": "2026-12-12T10:11:54.935034Z",
+      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
+      "checks": [
+        "shader.dx12host",
+        "shader.pix_capture",
+        "static.sensors",
+        "static.scripts_present"
+      ],
+      "report": "factory/runs/RUN-20261212-165323-eeb5a6/report.json",
+      "runId": "RUN-20261212-165323-eeb5a6"
+    },
+    {
+      "acceptedAt": "2026-12-12T10:11:54.935034Z",
+      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
+      "checks": [
+        "shader.dx12host",
+        "shader.pix_capture",
+        "static.sensors",
+        "static.scripts_present"
+      ],
+      "report": "factory/runs/RUN-20261212-165323-eeb5a6/report.json",
+      "runId": "RUN-20261212-165323-eeb5a6"
     }
   ],
   "fingerprint": "sensors:gpu",
@@ -73,6 +97,18 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0006-gpu-sensors-dx12host-offscreen-self-test tier=shader"
+    },
+    {
+      "at": "2026-12-12T10:11:54.935034Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261212-165323-eeb5a6"
+    },
+    {
+      "at": "2026-12-12T10:11:54.941910Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-b clean checkout c41f8c7: shader tier 11/11 (dx12host 4/4, PIX wpix 328509B + png 937B, all static pass); sun_cone known-red report-only"
     }
   ],
   "id": "CASE-0006",
@@ -90,7 +126,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "working",
+  "status": "done",
   "title": "GPU sensors: dx12host offscreen self-tests + PIX capture evidence",
-  "updatedAt": "2026-12-12T09:48:15.135139Z"
+  "updatedAt": "2026-12-12T10:11:54.941910Z"
 }

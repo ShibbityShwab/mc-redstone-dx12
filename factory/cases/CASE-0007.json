@@ -17,7 +17,30 @@
     }
   ],
   "createdAt": "2026-12-12T09:38:16.575903Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T10:11:55.257919Z",
+      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
+      "checks": [
+        "unit.controller_selftest",
+        "static.factory_state",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-165352-b58806/report.json",
+      "runId": "RUN-20261212-165352-b58806"
+    },
+    {
+      "acceptedAt": "2026-12-12T10:11:55.257919Z",
+      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
+      "checks": [
+        "unit.controller_selftest",
+        "static.factory_state",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-165352-b58806/report.json",
+      "runId": "RUN-20261212-165352-b58806"
+    }
+  ],
   "fingerprint": "controller:loop-v2",
   "history": [
     {
@@ -37,6 +60,18 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0007-controller-loop-scheduled-unit-tick-fixe tier=unit"
+    },
+    {
+      "at": "2026-12-12T10:11:55.259000Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261212-165352-b58806"
+    },
+    {
+      "at": "2026-12-12T10:11:55.265930Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-b clean checkout c41f8c7: unit tier 11/11 including unit.controller_selftest 15 tests; accept/dispatch gates spot-checked"
     }
   ],
   "id": "CASE-0007",
@@ -53,7 +88,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "working",
+  "status": "done",
   "title": "Controller loop: scheduled unit tick, fixer/verifier dispatch, accept-only close",
-  "updatedAt": "2026-12-12T09:48:15.285151Z"
+  "updatedAt": "2026-12-12T10:11:55.265930Z"
 }
