@@ -78,6 +78,9 @@ int gCurrentSlot = 0;
 ComPtr<ID3D12Resource> gDummyWhite;   // 1x1 RGBA16F = 1 (missing colour)
 ComPtr<ID3D12Resource> gDummyBlack;   // 1x1 R32F    = 0 (missing mask)
 ComPtr<ID3D12Resource> gDummyStruct;  // 16 B zeroed structured buffer (missing material data)
+ComPtr<ID3D12Resource> gMatHitCounter;   // u5: pixels whose diffuse albedo came from the table
+ComPtr<ID3D12Resource> gMatHitReadback;  // CPU-readable copy of the counter
+UINT64 gMatHitFrames = 0;
 
 ComPtr<ID3D12RootSignature> gRootSig;
 ComPtr<ID3D12PipelineState> gPipeline;
@@ -86,7 +89,7 @@ UINT gHeapInc = 0;
 constexpr UINT kSrvBase = 0;
 constexpr UINT kSrvCount = 9;   // t0..t4 guides + t5..t8 LabPBR material data
 constexpr UINT kUavBase = kSrvCount;
-constexpr UINT kUavCount = 5;
+constexpr UINT kUavCount = 6;   // u5 = LabPBR material-albedo hit counter
 
 std::string gStatus = "gbuffer: idle";
 long long gFrames = 0;
@@ -231,6 +234,7 @@ RWTexture2D<float4> uDiffAlb  : register(u1);
 RWTexture2D<float4> uSpecAlb  : register(u2);
 RWTexture2D<float>  uLinDepth : register(u3);
 RWTexture2D<float4> uMotion   : register(u4);
+RWStructuredBuffer<uint> gMatHits : register(u5);   // material-albedo hit counter
 
 float3 WorldFromPixel(int2 px, float depthValue)
 {
@@ -400,7 +404,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     // (lo, hi) pair matching SectionPos.asLong: x<<42 | z<<20 | y.
     if (!isSky && gMaterialRows > 0u && gSectionHashSlots > 0u && gTableHashSlots > 0u)
     {
-        const float3 W = WorldFromPixel(px, d);
+        // WorldFromPixel is CAMERA-RELATIVE (see the note above): add the camera position
+        // before quantising to a block coordinate, or every section lookup misses.
+        const float3 W = WorldFromPixel(px, d) + gCameraPos.xyz;
         const int3 wb = (int3)floor(W);
         const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
         const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
@@ -418,6 +424,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         if (gridIdx >= 0)
         {
+            InterlockedAdd(gMatHits[1], 1u);
             const int lx = wb.x & 15;
             const int ly = wb.y & 15;
             const int lz = wb.z & 15;
@@ -425,6 +432,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             const uint id = gGrids[(uint)gridIdx * 4096u + cell];
             if (id != 0u)
             {
+                InterlockedAdd(gMatHits[2], 1u);
                 uint tslot = (id * 2654435761u) & (gTableHashSlots - 1u);
                 [loop] for (uint p2 = 0u; p2 < 8u; ++p2)
                 {
@@ -434,6 +442,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                     {
                         const uint4 row = gMatTable[te.y];
                         albedo = float3(asfloat(row.y), asfloat(row.z), asfloat(row.w));
+                        InterlockedAdd(gMatHits[3], 1u);
                         break;
                     }
                     tslot = (tslot + 1u) & (gTableHashSlots - 1u);
@@ -653,6 +662,35 @@ void writeDescriptors(GbufSlot& s, ID3D12Resource* depth, ID3D12Resource* mv,
 
     // LabPBR material data. When the material upload has not run (shipped denoise path),
     // bind a 1-element zero buffer and set materialRows=0 so the shader never reads it.
+    if (!gMatHitCounter) {
+        DeviceContext& dc3 = deviceContextForJni();
+        auto makeBuf = [&](UINT64 bytes, D3D12_HEAP_TYPE type,
+                           D3D12_RESOURCE_STATES state,
+                           D3D12_RESOURCE_FLAGS flags) -> Microsoft::WRL::ComPtr<ID3D12Resource> {
+            D3D12_HEAP_PROPERTIES hp{};
+            hp.Type = type;
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = bytes;
+            rd.Height = 1;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.Format = DXGI_FORMAT_UNKNOWN;
+            rd.SampleDesc.Count = 1;
+            rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            rd.Flags = flags;
+            Microsoft::WRL::ComPtr<ID3D12Resource> b;
+            if (FAILED(dc3.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                    state, nullptr, IID_PPV_ARGS(&b)))) {
+                return nullptr;
+            }
+            return b;
+        };
+        gMatHitCounter = makeBuf(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        gMatHitReadback = makeBuf(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_FLAG_NONE);
+    }
     if (!gDummyStruct) {
         DeviceContext& dc2 = deviceContextForJni();
         D3D12_HEAP_PROPERTIES hp{};
@@ -696,6 +734,15 @@ void writeDescriptors(GbufSlot& s, ID3D12Resource* depth, ID3D12Resource* mv,
     uav(2, s.specularAlbedo.tex.Get());
     uav(3, s.linearDepth.tex.Get());
     uav(4, s.motion.tex.Get());
+    if (gMatHitCounter) {
+        // Buffer UAV: the uav() helper above creates a Texture2D view and is invalid here.
+        D3D12_UNORDERED_ACCESS_VIEW_DESC hud{};
+        hud.Format = DXGI_FORMAT_UNKNOWN;
+        hud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        hud.Buffer.NumElements = 64;
+        hud.Buffer.StructureByteStride = 4;
+        dev->CreateUnorderedAccessView(gMatHitCounter.Get(), nullptr, &hud, at(kUavBase + 5));
+    }
 }
 
 }  // namespace
@@ -926,6 +973,18 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
 
     ID3D12DescriptorHeap* heaps[] = { gHeap.Get() };
     ctx->commandList->SetDescriptorHeaps(1, heaps);
+    if (gMatHitCounter) {
+        // Reset u5 before the dispatch; the readback below reports per-frame coverage.
+        const UINT hitInc = deviceContextForJni().device->GetDescriptorHandleIncrementSize(
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_GPU_DESCRIPTOR_HANDLE gpuHit = gHeap->GetGPUDescriptorHandleForHeapStart();
+        gpuHit.ptr += (SIZE_T)(hitInc * (kUavBase + 5));
+        D3D12_CPU_DESCRIPTOR_HANDLE cpuHit = gHeap->GetCPUDescriptorHandleForHeapStart();
+        cpuHit.ptr += (SIZE_T)(hitInc * (kUavBase + 5));
+        const UINT zeros[4] = { 0, 0, 0, 0 };
+        ctx->commandList->ClearUnorderedAccessViewUint(gpuHit, cpuHit, gMatHitCounter.Get(),
+            zeros, 0, nullptr);
+    }
     ctx->commandList->SetComputeRootSignature(gRootSig.Get());
     ctx->commandList->SetPipelineState(gPipeline.Get());
     ctx->commandList->SetComputeRoot32BitConstants(0,
@@ -955,6 +1014,33 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
     // records the first time leaving it bound broke later draws. Same contract as
     // the six other call sites (fsr4_upscale / fsr_ray_regeneration / amd_fg).
     rebindOwnDrawState(ctx);
+
+    if (++gMatHitFrames % 300 == 0 && gMatHitCounter && gMatHitReadback) {
+        D3D12_RESOURCE_BARRIER cb{};
+        cb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        cb.Transition.pResource = gMatHitCounter.Get();
+        cb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cb.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        cb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        ctx->commandList->ResourceBarrier(1, &cb);
+        ctx->commandList->CopyResource(gMatHitReadback.Get(), gMatHitCounter.Get());
+        cb.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cb.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+        ctx->commandList->ResourceBarrier(1, &cb);
+        std::string waitErr;
+        deviceWaitIdle(waitErr);
+        void* hp = nullptr;
+        if (SUCCEEDED(gMatHitReadback->Map(0, nullptr, &hp)) && hp != nullptr) {
+            const unsigned* hp32 = static_cast<const unsigned*>(hp);
+            const unsigned total = hp32[0];
+            const unsigned sec = hp32[1];
+            const unsigned cell = hp32[2];
+            const unsigned table = hp32[3];
+            gMatHitReadback->Unmap(0, nullptr);
+            diagLogLine("gbuffer: material albedo coverage: sectionHit=%u cellNonAir=%u tableApplied=%u",
+                sec, cell, table);
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lk(gMtx);

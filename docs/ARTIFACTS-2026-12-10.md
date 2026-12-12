@@ -2294,6 +2294,31 @@ fails=0, **PASS** (the shipped profile never uploads materials, so the consumer 
 Status: the consumer is **experimental** — reachable only with `rt_lighting=1`/`rtx_lights=1` **and** denoise.
 Next: a cheap hit-counter in the shader to report coverage, then an A/B in a fully-meshed world.
 
+## Consumer root cause, coverage and final gate (round 41)
+
+Two further bugs were found by instrumenting the lookup with stage counters (a buffer UAV `u5` cleared per
+dispatch and read back every 300 frames):
+
+1. **`WorldFromPixel` is camera-relative** — the lookup quantised the relative position to a block
+   coordinate, so every section hash probe missed (`sectionHit=0` even with grids loaded). It now adds
+   `gCameraPos.xyz` before quantising.
+2. The counter's UAV was initially created with the Texture2D helper, which is invalid for a buffer
+   (`DXGI_ERROR_INVALID_CALL`, `GetDeviceRemovedReason=0x887A0001`). It now uses a buffer UAV descriptor.
+
+Coverage when the uploaded grids cover the view (857x482 = 413,074 pixels):
+
+```
+gbuffer: material albedo coverage: sectionHit=242155 cellNonAir=220322 tableApplied=216209
+```
+
+That is **52% of pixels taking the table albedo** (58.6% found their section grid, 53.3% had a non-air
+block id). Views whose sections have not finished uploading report 0, which is the expected ramp.
+
+**Gate**: `check.ps1 -Tag consumer-final-gate` → build successful, 9/9 rows within tolerance, `tlasFail=0`,
+FG fails=0, **PASS** (shipped profile: no materials, inert consumer).
+
+The per-pixel atomics only run when `gMaterialRows > 0`, i.e. only in the experimental materials path.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
