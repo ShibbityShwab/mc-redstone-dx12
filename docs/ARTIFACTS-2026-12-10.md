@@ -2334,6 +2334,18 @@ Evidence: `[rt-materials] gpu table flags: rows=738 glass=35`.
 Next: write a glass mask from the G-buffer (block id → flag bit 2), then composite reflections on it behind a
 new `rtx_glass` flag (default 0, Realms-safe).
 
+### Glass mask attempt — reverted (same day)
+
+Adding a per-slot glass-mask target (R8_UNORM, then R32_FLOAT) written as `u6` in the G-buffer produced
+`DXGI_ERROR_DEVICE_REMOVED` with `GetDeviceRemovedReason=0x887A0001` (invalid call) on every materials-on run,
+while the same build without the mask is stable (`revertcheck` PASS). A debug-layer run showed no specific
+violation beyond the pre-existing 646/1161 entries, so the invalid call is not yet localised. The change was
+reverted to the last known-good tree (`ad014b9`): the glass **flag** (35 rows, GPU flags buffer, `t9`) stays,
+the mask target does not.
+
+Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
+(b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
+
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
 
 Client restored in-world at render_scale=100 (`rt_hand_denoise=1` for the next launch); save untouched.
