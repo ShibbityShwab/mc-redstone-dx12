@@ -140,7 +140,7 @@ class FactoryCliTest(unittest.TestCase):
               "# fixture CommandLineToArgvW offline-launch/2 stdin assetIndex "
               "FactoryBench\n")
         write(self.repo / "scripts" / "offline-launch.ps1",
-              "# fixture RedirectStandardInput Start-Process offline-stdin.txt\n")
+              "# fixture CreateProcessW PROC_THREAD_ATTRIBUTE_HANDLE_LIST offline-stdin.txt\n")
         write(self.repo / "scripts" / "world-template.ps1",
               "# fixture snapshot install status treeSha256 bench-template players\n")
         for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):

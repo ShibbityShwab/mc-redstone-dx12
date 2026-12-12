@@ -1738,7 +1738,8 @@ def check_offline_launch(repo: Path) -> dict:
         "offline-template": (template, ["CommandLineToArgvW", "offline-launch/2",
                                         "stdin", "assetIndex", "FactoryBench"]),
         "offline-launcher": (repo / "scripts" / "offline-launch.ps1",
-                             ["RedirectStandardInput", "Start-Process", "offline-stdin.txt"]),
+                             ["CreateProcessW", "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+                              "offline-stdin.txt"]),
     }
     for name, (path, markers) in requirements.items():
         if not path.exists():
