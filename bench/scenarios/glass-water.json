@@ -1,0 +1,14 @@
+{
+  "_comment": "Translucent-layer glass census: enables the water scene (rtx_reflections=1) at the glass probe pose and logs how many glass blocks the first accepted TRANSLUCENT section contains. Decides whether the water pass can feed a glass mask.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rtx_reflections": 1, "rt_denoise": 1, "rt_hand_denoise": 0, "rt_nrc": 0 },
+  "scenarios": [
+    {
+      "id": "glass-water",
+      "time": 9000,
+      "commands": ["fill 12 66 -380 17 72 -374 minecraft:glass"],
+      "warmup": 300,
+      "samples": 6
+    }
+  ]
+}

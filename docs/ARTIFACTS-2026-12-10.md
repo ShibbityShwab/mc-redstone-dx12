@@ -2346,6 +2346,21 @@ the mask target does not.
 Next attempt should either (a) isolate the mask in a standalone probe pass with the debug layer, or
 (b) derive the glass mask in the composite from the material id instead of adding a G-buffer target.
 
+## Glass source census: the translucent pass does contain glass (round 48)
+
+`bench/scenarios/glass-water.json` (glass probe + `rtx_reflections=1`) logs a one-shot census of the first
+accepted TRANSLUCENT section:
+
+```
+[shaderpack] water section census: node=8796068904964 glassBlocks=2
+[shaderpack] RT water scene first section: node=… faces=112 indices=144
+```
+
+So the water/translucent pass is a **viable glass source** (it carries glass geometry), unlike the G-buffer
+depth. Turning that into a glass mask still needs per-face block tagging in the translucent stream (the
+uploaded geometry is the packed translucent stream with a shared palette and no per-face identity), plus a
+mask raster and a composite — a multi-step feature, not a channel change.
+
 ## Glass reflections: why the G-buffer cannot see glass (round 46)
 
 A glass probe was added to the harness (`bench/scenarios/glass-probe*.json` use the existing per-row

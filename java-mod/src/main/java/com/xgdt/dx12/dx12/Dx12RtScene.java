@@ -78,6 +78,8 @@ public final class Dx12RtScene {
 
     /** One-shot latch for the first accepted water section. */
     private static final AtomicBoolean loggedWaterFirst = new AtomicBoolean();
+    /** One-shot translucent-layer glass census. */
+    private static final AtomicBoolean logWaterGlass = new AtomicBoolean();
 
     /**
      * Water scene upload (TRANSLUCENT). The native decoder appends the section's baked-quad
@@ -119,6 +121,32 @@ public final class Dx12RtScene {
  
                 uploadMaterialGrid(node);
                uploadAttempts.incrementAndGet();
+                if (logWaterGlass.compareAndSet(false, true)) {
+                    // One-shot census: does the TRANSLUCENT (water-scene) layer contain glass?
+                    // That decides whether the water pass can feed a glass mask.
+                    final var lvl = net.minecraft.client.Minecraft.getInstance().level;
+                    if (lvl != null) {
+                        int glass = 0;
+                        final int bx = SectionPos.x(node) << 4;
+                        final int by = SectionPos.y(node) << 4;
+                        final int bz = SectionPos.z(node) << 4;
+                        for (int yy = 0; yy < 16; ++yy) {
+                            for (int zz = 0; zz < 16; ++zz) {
+                                for (int xx = 0; xx < 16; ++xx) {
+                                    var st = lvl.getBlockState(new net.minecraft.core.BlockPos(
+                                        bx + xx, by + yy, bz + zz));
+                                    var k = net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                                        .getKey(st.getBlock());
+                                    if (k != null && k.toString().contains("glass")) {
+                                        ++glass;
+                                    }
+                                }
+                            }
+                        }
+                        LOGGER.info("[shaderpack] water section census: node={} glassBlocks={}",
+                            node, glass);
+                    }
+                }
                 uploadAccepted.incrementAndGet();
                 if (loggedWaterFirst.compareAndSet(false, true)) {
                     LOGGER.info("[shaderpack] RT water scene first section: node={} faces={}"
