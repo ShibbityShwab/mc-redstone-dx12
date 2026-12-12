@@ -413,6 +413,15 @@ if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
 $env:DX12_INSTANCE = $instName
 
 $startedAt = (Get-Date).ToUniversalTime().ToString('o')
+function Write-LaunchTrace([string]$message) {
+    try {
+        $p = Join-Path $repo 'factory\tmp\launch-trace.log'
+        [IO.File]::AppendAllText($p, ("{0} {1}`n" -f (Get-Date).ToString('HH:mm:ss.fff'), $message),
+            (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+Write-LaunchTrace ('launch begin offline=' + $env:DX12_OFFLINE)
+$offlineGamePid = 0
 if ($env:DX12_OFFLINE -eq '1') {
     # Offline lane: replay a captured launch template with dummy credentials.
     # Singleplayer needs no session; this bypasses Prism/account validation entirely.
@@ -442,37 +451,62 @@ if ($env:DX12_OFFLINE -eq '1') {
         Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline template stdin has no launch line' })
         exit 2
     }
-    $credentialKeys = @('--accessToken', '--uuid', '--username', '--userType', '--xuid', '--clientId', '--authSession')
-    for ($i = 0; $i -lt $argList.Count - 1; $i++) {
-        if ($credentialKeys -contains $argList[$i]) {
-            $argList[$i + 1] = switch ($argList[$i]) {
-                '--username' { 'FactoryBench' }
-                '--uuid' { '00000000-0000-0000-0000-000000000000' }
-                '--userType' { 'legacy' }
-                default { '0' }
+    # Start javaw through a short-lived helper whose own stdio is redirected to
+    # files. If javaw inherited our stdout pipe (deploy/bench capture with
+    # `& ... 2>&1`), the caller would wait for the whole game session to exit.
+    $helper = Join-Path $PSScriptRoot 'offline-launch.ps1'
+    if (-not (Test-Path -LiteralPath $helper)) {
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'missing scripts/offline-launch.ps1' })
+        exit 2
+    }
+    $helperOut = Join-Path $repo 'factory\tmp\offline-helper.stdout.log'
+    $helperErr = Join-Path $repo 'factory\tmp\offline-helper.stderr.log'
+    $helperArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helper,
+                    '-TemplatePath', $templatePath, '-RepoRoot', $repo)
+    $helperProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $helperArgs `
+        -RedirectStandardOutput $helperOut -RedirectStandardError $helperErr `
+        -WindowStyle Hidden -PassThru
+    Write-LaunchTrace ('helper started pid=' + $helperProc.Id)
+    $exited = $helperProc.WaitForExit(30000)
+    Write-LaunchTrace ('helper exited=' + $exited)
+    if (-not $exited) {
+        try { Stop-Process -Id $helperProc.Id -Force -ErrorAction SilentlyContinue } catch { }
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline launcher helper timed out' })
+        exit 2
+    }
+    # Do not read $helperProc.ExitCode here: on PS 5.1 with redirected stdio this
+    # can block forever even after WaitForExit returned. The pid file below is the
+    # success signal; a helper failure leaves it missing and surfaces below.
+    Write-LaunchTrace 'helper exited; checking pid file'
+    # The helper spawned javaw and recorded its pid (it is the game process, not a
+    # launcher). Discover the identity through the pid file so a WMI command-line
+    # scan is not on the launch critical path.
+    $pidFile = Join-Path $repo 'factory\tmp\offline-game.pid'
+    Write-LaunchTrace ('pid file=' + $pidFile + ' exists=' + (Test-Path -LiteralPath $pidFile))
+    $pidDeadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $pidDeadline) {
+        if (Test-Path -LiteralPath $pidFile) {
+            $rawPid = (Get-Content -Raw -LiteralPath $pidFile).Trim()
+            if ($rawPid -match '^\d+$') {
+                $candidate = [int]$rawPid
+                if (Get-Process -Id $candidate -ErrorAction SilentlyContinue) {
+                    $offlineGamePid = $candidate
+                    break
+                }
             }
         }
+        Start-Sleep -Milliseconds 500
     }
-    $stdinPath = if ($env:DX12_OFFLINE_STDIN) { $env:DX12_OFFLINE_STDIN }
-        else { Join-Path $repo 'factory\tmp\offline-stdin.txt' }
-    $stdinDir = Split-Path -Parent $stdinPath
-    if ($stdinDir -and -not (Test-Path -LiteralPath $stdinDir)) { New-Item -ItemType Directory -Force -Path $stdinDir | Out-Null }
-    [IO.File]::WriteAllLines($stdinPath, $stdinLines, (New-Object System.Text.UTF8Encoding($false)))
-    # Redirect the child's stdio to files: if javaw inherits the caller's captured
-    # stdout (deploy/bench run factory-client through `& ... 2>&1`), the parent waits
-    # for javaw to exit before returning, which looks exactly like a hung launch.
-    $clientOut = Join-Path $repo 'factory\tmp\offline-client.stdout.log'
-    $clientErr = Join-Path $repo 'factory\tmp\offline-client.stderr.log'
-    $quoted = @($argList | ForEach-Object {
-            if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
-        })
-    $launcherProcess = Start-Process -FilePath $javaExe -ArgumentList ($quoted -join ' ') `
-        -WorkingDirectory $workDir -RedirectStandardInput $stdinPath `
-        -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr -PassThru
-    $launcherPid = [int]$launcherProcess.Id
-    $launcherExe = $javaExe
-    $launcherHash = Get-CommandHash ($javaExe + ' ' + ($argList -join ' '))
-    $launcherCreation = Get-RowCreation (Get-ClientRows | Where-Object { [int]$_.ProcessId -eq $launcherPid } | Select-Object -First 1)
+    if ($offlineGamePid -le 0) {
+        Write-LaunchTrace 'offline pid file missing/dead'
+        Write-ClientResult ([ordered]@{ ok = $false; refused = $true; reason = 'offline launcher did not record a live game pid' })
+        exit 2
+    }
+    Write-LaunchTrace ('offline committed gamePid=' + $offlineGamePid)
+    $launcherPid = 0
+    $launcherExe = ''
+    $launcherHash = ''
+    $launcherCreation = ''
 } else {
     $launcherProcess = Start-Process -FilePath $prismExe -ArgumentList '--launch', $instName -PassThru
     $launcherPid = [int]$launcherProcess.Id
@@ -486,21 +520,33 @@ $gamePid = 0
 $gameExe = ''
 $gameHash = ''
 $gameCreation = ''
-while ((Get-Date) -lt $deadline) {
-    $game = @(Get-ClientRows | Where-Object {
-            ([string]$_.Name -ieq 'javaw.exe') -and (Test-InstanceToken ([string]$_.CommandLine) $instName)
-        } | Select-Object -First 1)
+if ($offlineGamePid -gt 0) {
+    $game = @(Get-ClientRows | Where-Object { [int]$_.ProcessId -eq $offlineGamePid } | Select-Object -First 1)
     if ($game.Count -gt 0) {
         $gamePid = [int]$game[0].ProcessId
         $gameExe = [string]$game[0].ExecutablePath
         $gameHash = Get-CommandHash ([string]$game[0].CommandLine)
         $gameCreation = Get-RowCreation $game[0]
-        if ($gameHash) { break }
     }
-    Start-Sleep -Milliseconds 500
+} else {
+    while ((Get-Date) -lt $deadline) {
+        $game = @(Get-ClientRows | Where-Object {
+                ([string]$_.Name -ieq 'javaw.exe') -and (Test-InstanceToken ([string]$_.CommandLine) $instName)
+            } | Select-Object -First 1)
+        if ($game.Count -gt 0) {
+            $gamePid = [int]$game[0].ProcessId
+            $gameExe = [string]$game[0].ExecutablePath
+            $gameHash = Get-CommandHash ([string]$game[0].CommandLine)
+            $gameCreation = Get-RowCreation $game[0]
+            if ($gameHash) { break }
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 if (-not $gameHash -and -not $gameCreation) {
-    Stop-Process -Id $launcherPid -Force -ErrorAction SilentlyContinue
+    Write-LaunchTrace 'game discovery failed'
+    if ($launcherPid -gt 0) { Stop-Process -Id $launcherPid -Force -ErrorAction SilentlyContinue }
+    if ($offlineGamePid -gt 0) { Stop-Process -Id $offlineGamePid -Force -ErrorAction SilentlyContinue }
     Write-ClientResult ([ordered]@{
         ok = $false; refused = $false
         reason = ("no javaw for instance {0} appeared within {1}s" -f $instName, $TimeoutSec)
@@ -531,49 +577,61 @@ $statePayload = [ordered]@{
 Save-State ([pscustomobject]$statePayload)
 
 # Wait for the mod to reach the world. Prism rotates latest.log at every launch,
+Write-LaunchTrace ('state saved gamePid=' + $gamePid + ' logOffset=' + $logOffset)
 # so a byte offset into the previous file is unreliable. Readiness accepts any
 # DX12 backend/pipeline marker from a latest.log that changed since the launch,
 # and records a short poll diagnostic in the result so a false timeout is
 # explainable instead of silent (a healthy client can render for minutes while
 # this detector says "unknown" if its marker set is too narrow).
 $waitState = 'unknown'
-$launchUtc = [datetime]::UtcNow
-$waitDeadline = (Get-Date).AddSeconds(120)
-$readyPattern = 'configureSurface|COMPILE OK|\[dx12-java\]|\[dx12-fsr\]|\[rt-shadow\] ok'
-$errorPattern = 'InvalidInjectionException|BackendCreationException|MalformedJson|Could not execute entrypoint|NoSuchMethod|NoSuchField|MixinApplyError'
 $waitDiag = @()
-$poll = 0
-while ((Get-Date) -lt $waitDeadline) {
-    Start-Sleep -Seconds 2
-    $poll++
-    if (-not (Test-Path -LiteralPath $logPath)) {
-        if ($poll % 10 -eq 0) { $waitDiag += ("t={0}s latest.log missing" -f ($poll * 2)) }
-        continue
-    }
-    $fi = Get-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
-    if (-not $fi) { continue }
-    $changed = ($fi.Length -ne $logOffset) -or ($fi.LastWriteTimeUtc -gt $launchUtc)
-    if (-not $changed) {
-        if ($poll % 10 -eq 0) {
-            $waitDiag += ("t={0}s size={1} mtime={2} (unchanged since launch)" -f `
-                ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'))
+if ($offlineGamePid -gt 0) {
+    # Offline lane: there is no Prism launch handshake to verify here. The
+    # benchmark entrypoint owns world-open detection and bench-v2 waits for its
+    # done file, so returning as soon as the game pid exists avoids piling a
+    # duplicate readiness detector on top of the harness one.
+    $waitState = 'DX12 RUNNING'
+    Write-LaunchTrace 'offline: readiness check deferred to bench done file'
+} else {
+    $launchUtc = [datetime]::UtcNow
+    $waitDeadline = (Get-Date).AddSeconds(120)
+    $readyPattern = 'configureSurface|COMPILE OK|\[dx12-java\]|\[dx12-fsr\]|\[rt-shadow\] ok'
+    $errorPattern = 'InvalidInjectionException|BackendCreationException|MalformedJson|Could not execute entrypoint|NoSuchMethod|NoSuchField|MixinApplyError'
+    $poll = 0
+    Write-LaunchTrace 'readiness loop begin'
+    while ((Get-Date) -lt $waitDeadline) {
+        Start-Sleep -Seconds 2
+        $poll++
+        if ($poll -le 2) { Write-LaunchTrace ('readiness poll ' + $poll) }
+        if (-not (Test-Path -LiteralPath $logPath)) {
+            if ($poll % 10 -eq 0) { $waitDiag += ("t={0}s latest.log missing" -f ($poll * 2)) }
+            continue
         }
-        continue
-    }
-    try { $text = Read-SharedText $logPath } catch {
-        $text = ''
+        $fi = Get-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+        if (-not $fi) { continue }
+        $changed = ($fi.Length -ne $logOffset) -or ($fi.LastWriteTimeUtc -gt $launchUtc)
+        if (-not $changed) {
+            if ($poll % 10 -eq 0) {
+                $waitDiag += ("t={0}s size={1} mtime={2} (unchanged since launch)" -f `
+                    ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'))
+            }
+            continue
+        }
+        try { $text = Read-SharedText $logPath } catch {
+            $text = ''
+            if ($poll % 10 -eq 0) {
+                $waitDiag += ("t={0}s read failed: {1}" -f ($poll * 2), $_.Exception.Message)
+            }
+        }
+        if ($text -match $readyPattern) { $waitState = 'DX12 RUNNING'; break }
+        if ($text -match $errorPattern) { $waitState = 'ERROR'; break }
         if ($poll % 10 -eq 0) {
-            $waitDiag += ("t={0}s read failed: {1}" -f ($poll * 2), $_.Exception.Message)
+            $waitDiag += ("t={0}s size={1} mtime={2} read={3} no-marker-yet" -f `
+                ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'), $text.Length)
         }
     }
-    if ($text -match $readyPattern) { $waitState = 'DX12 RUNNING'; break }
-    if ($text -match $errorPattern) { $waitState = 'ERROR'; break }
-    if ($poll % 10 -eq 0) {
-        $waitDiag += ("t={0}s size={1} mtime={2} read={3} no-marker-yet" -f `
-            ($poll * 2), $fi.Length, $fi.LastWriteTimeUtc.ToString('HH:mm:ss'), $text.Length)
-    }
+    $waitDiag = @($waitDiag | Select-Object -Last 12)
 }
-$waitDiag = @($waitDiag | Select-Object -Last 12)
 $statePayload.waitLog = $waitState
 Save-State ([pscustomobject]$statePayload)
 if ($waitState -ne 'DX12 RUNNING') {

@@ -267,13 +267,24 @@ def run_factory_client(repo: Path, action: str, instance: str, state: Path, *,
         cmd += ["-ProcessSnapshot", str(process_snapshot)]
     if extra:
         cmd += list(extra)
+    # File-backed stdio, not pipes: a launched javaw can inherit the caller's
+    # pipe handle, which makes capture_output wait for the whole game session even
+    # after factory-client exited. Files have no EOF wait.
+    tmp = repo / "factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    out_path = tmp / f"factory-client-{action}.stdout.log"
+    err_path = tmp / f"factory-client-{action}.stderr.log"
     try:
-        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
-                              timeout=max(90, int(timeout) + 90), errors="replace")
+        with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
+            proc = subprocess.run(cmd, cwd=str(repo), stdin=subprocess.DEVNULL,
+                                  stdout=fo, stderr=fe,
+                                  timeout=max(90, int(timeout) + 90))
     except subprocess.TimeoutExpired:
         raise FactoryError(EXIT_PARTIAL, f"factory-client {action} timed out")
+    stdout = out_path.read_text(encoding="utf-8", errors="replace")
+    stderr = err_path.read_text(encoding="utf-8", errors="replace")
     payload = None
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("FACTORY-CLIENT: "):
             try:
                 payload = json.loads(line[len("FACTORY-CLIENT: "):])
@@ -282,7 +293,7 @@ def run_factory_client(repo: Path, action: str, instance: str, state: Path, *,
     return {
         "action": action, "exitCode": proc.returncode, "ok": proc.returncode == 0,
         "result": payload,
-        "stdout": proc.stdout[-16000:], "stderr": proc.stderr[-8000:],
+        "stdout": stdout[-16000:], "stderr": stderr[-8000:],
     }
 
 
@@ -1722,10 +1733,12 @@ def check_offline_launch(repo: Path) -> dict:
     client = repo / "scripts" / "factory-client.ps1"
     template = repo / "scripts" / "offline-template.ps1"
     requirements = {
-        "factory-client": (client, ["DX12_OFFLINE", "offline lane", "FactoryBench",
-                                    "--accessToken"]),
+        "factory-client": (client, ["DX12_OFFLINE", "offline-launch.ps1",
+                                    "templatePath", "helper"]),
         "offline-template": (template, ["CommandLineToArgvW", "offline-launch/2",
                                         "stdin", "assetIndex", "FactoryBench"]),
+        "offline-launcher": (repo / "scripts" / "offline-launch.ps1",
+                             ["RedirectStandardInput", "Start-Process", "offline-stdin.txt"]),
     }
     for name, (path, markers) in requirements.items():
         if not path.exists():
