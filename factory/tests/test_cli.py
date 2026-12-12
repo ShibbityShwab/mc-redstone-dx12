@@ -254,7 +254,7 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(check["env"].get("DX12_DRED"), "1")
         soak = next(step for step in steps if step["id"] == "core.soak")
         self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
-        self.assertIn("s5-soak.json", " ".join(soak["args"]))
+        self.assertIn("case-0003-soak.json", " ".join(soak["args"]))
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

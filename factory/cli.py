@@ -1626,7 +1626,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             # CASE-0003 acceptance is "0 removals across a core gate + 10-minute
             # soak"; s5-soak.json is the committed 80-row soak matrix.
             soak_args = ["-Mode", "matrix",
-                         "-Scenarios", str(repo / "bench" / "scenarios" / "s5-soak.json"),
+                         "-Scenarios", str(repo / "bench" / "scenarios" / "case-0003-soak.json"),
                          "-Tag", "factory-soak-{RUN}", "-NoBuild", "-RepoRoot", str(repo),
                          "-InstanceId", factory, "-PidScoped",
                          "-ClientStateFile", "factory/runs/{RUN}/client-state-soak.json",

@@ -79,7 +79,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 | `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, context budget | no |
 | `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
-| `core` | `scripts/check.ps1` (full matrix vs baseline) plus the committed 10-minute `s5-soak.json` matrix, then the `runtime.device_removed` + `runtime.dred.breadcrumbs` gates (DRED armed via `DX12_DRED=1`) | client lease |
+| `core` | `scripts/check.ps1` (full matrix vs baseline) plus the committed 10-minute `case-0003-soak.json` matrix, then the `runtime.device_removed` + `runtime.dred.breadcrumbs` gates (DRED armed via `DX12_DRED=1`) | client lease |
 | `integration` | deterministic lane proof: static contracts, user-hold refusal, unowned-kill refusal cases, save guard, then one PID-scoped smoke run | client lease |
 | `full` | core plus determinism work (not yet wired in v1) | client lease |
 
