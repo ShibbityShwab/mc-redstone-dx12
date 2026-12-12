@@ -130,19 +130,19 @@
       "at": "2026-12-12T09:46:57.483139Z",
       "by": "factory",
       "event": "created",
-      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling completes (healthy row), then within 1-88s during config restore/teardown the client hits HRESULT 0x887A0005 with GetDeviceRemovedReason=0x887A0006 (DEVICE_HUNG); channels: latest.log ReportedException + dx12MapBuffer/dx12CreateBuffer, dll-diag [dx12-device] DEVICE LOST. 3/3 runs (fixer green run, verifier run1, run3). Not during sampling; masks/fps valid. Consequence: the abandoned session is unsaved, so the NEXT run can load cold and fail the settle gate (verifier run2 invalid: settle timeout, pose not applied, masks -30%). Fixer/verifier lanes must treat a hung teardown as a container-health signal. Evidence attached (dll-diag excerpt + latest.log). Owner gate: renderer shutdown behavior."
+      "note": "Observed during CASE-0005 verification on DX12-26.4-factory: smoke sampling completes (healthy row), then within 1-88s during config restore/teardown the client hits HRESULT 0x887A0005 with GetDeviceRemovedReason=0x887A0 ... [see docs/ and evidence attachments]"
     },
     {
       "at": "2026-12-12T10:12:03.429237Z",
       "by": "factory",
       "event": "note",
-      "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on DEVICE LOST / GetDeviceRemovedReason 0x887A0005/0x887A0006 lines). Additional observation 2026-12-12 17:01: attempt to reset the factory harness world from the user instance's FrozenAB2 (to work around the stale-session consequence) produced an EARLY device-hung during initial world render (GlobalSettingsUniform.update -> dx12MapBuffer, 0x887A0006) before any bench artifacts; run RUN-20261212-170046-8e4f84 was cancelled and the unproven world-reset change reverted. Recovery guidance: after a run whose guard.device_hung is fail, re-provision the factory instance (instance provision --force) before the next acceptance run; do not reseed the world from the user's harness copy."
+      "note": "Added report-only guard.device_hung to smoke/core/integration reports (fires on DEVICE LOST / GetDeviceRemovedReason 0x887A0005/0x887A0006 lines). Additional observation 2026-12-12 17:01: attempt to reset the factory har ... [see docs/ and evidence attachments]"
     },
     {
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idle gap. 6 consecutive clean client sessions (A: 6 rows, profile {} -> no restore, 6/6 + ~300s idle; B2: smoke restore-active keep-client 1/1 + >300s; B3: smoke restore-active normal stop 1/1; 3 back-to-back churn cycles 1/1 each): 0 DEVICE LOST, 0 ReportedException. Full 34-key restoreConfig ran in B2/B3, so the bench-restore hypothesis is not supported. Found+fixed a real lane bug exposed by the probes: the readiness detector missed healthy clients (waitDiag read=0) -> fixes 112308e (markers/rotation/waitDiag) + b1d0d73 (FileShare.ReadWrite). Case stays open on runtime.device_removed; recurrence plan + probe evidence attached, write-up in docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Do not re-seed the factory world from the user copy."
+      "note": "2026-12-12 17:28-17:44 triage: not reproducible after an idle gap. 6 consecutive clean client sessions (A: 6 rows, profile {} -> no restore, 6/6 + ~300s idle; B2: smoke restore-active keep-client 1/1 + >300s; B3: smoke r ... [see docs/ and evidence attachments]"
     }
   ],
   "id": "CASE-0008",

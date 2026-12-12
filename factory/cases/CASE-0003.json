@@ -86,7 +86,7 @@
       "at": "2026-12-12T10:45:57.305367Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged (not reproducible after idle; 6/6 clean sessions vs 4/4 hung at 16:29-16:54; restore hypothesis unsupported; readiness-detector lane bug fixed in 112308e/b1d0d73). DEVICE_REMOVED acceptance stays open; recurrence plan and probe evidence live in CASE-0008 and docs/TRIAGE-2026-12-12-DEVICE-HUNG.md. Next action if it recurs: capture dll-diag/latest.log/crash before re-provisioning and bisect launch history/DRED."
+      "note": "2026-12-12 cross-reference: the CASE-0008 0x887A0006 evidence chain was triaged (not reproducible after idle; 6/6 clean sessions vs 4/4 hung at 16:29-16:54; restore hypothesis unsupported; readiness-detector lane bug fix ... [see docs/ and evidence attachments]"
     },
     {
       "at": "2026-12-12T12:05:55.542976Z",
@@ -98,13 +98,13 @@
       "at": "2026-12-12T12:59:19.677225Z",
       "by": "factory",
       "event": "note",
-      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first capture with reason+chain. After fixing the arm path (0b01d49 D3D12GetDebugInterface), the core gate client crashed at 19:42:28. dll-diag: DEVICE LOST at mapBuffer hr=0x887A0005 GetDeviceRemovedReason=0x887A0006; breadcrumbs: dred[3] cmdlist=<unnamed> ops=1567 done=1281 nextOp=DISPATCH(6); 8 nodes; FG getInterpolationCommandList() fully done; dred-pagefault=0x25BEEB000. So the GPU faulted around a compute Dispatch in the main command list (page fault at a GPU VA). Intermittent: an earlier core run passed, this one hung; the hangs seen at 16:29-16:54 are the same 0x887A0006 family. Next: richer allocation-node logging (pf-existing/pf-freed, op names) built in 8090a411, then rerun with DX12_DEBUG_LAYER=1 and bisect the dispatching pass (FSR4 blit / NRC / denoiser / RT) via the last-op neighbourhood and PIX capture."
+      "note": "2026-12-12 19:41-19:42: REPRODUCED with DRED armed, first capture with reason+chain. After fixing the arm path (0b01d49 D3D12GetDebugInterface), the core gate client crashed at 19:42:28. dll-diag: DEVICE LOST at mapBuffe ... [see docs/ and evidence attachments]"
     },
     {
       "at": "2026-12-12T13:07:40.355666Z",
       "by": "factory",
       "event": "note",
-      "note": "Second capture, richer DRED (soak, run RUN-20261212-195923-381a76, row 42/130, t=245.2s): DEVICE LOST 0x887A0005/0x887A0006; dred-pagefault=0x25A480000 with six pf-freed nodes, ALL type=34 D3D12_DRED_ALLOCATION_TYPE_RESOURCE (no pf-existing) => GPU read from a RECENTLY FREED RESOURCE (use-after-free/stale descriptor). All 8 breadcrumb lists are fully done (7 on queue 'AMD FSR PresentQueue', incl getInterpolationCommandList()); no partially executed list was captured. Crash stack: dx12MapBuffer <- Dx12GpuBuffer.map <- Dx12TransientMemory.uploadStaging, i.e. loss surfaced on the next transient upload map. Soak row churn teleports across 4 poses (chunk/BLAS/TLAS streaming), which is the prime suspect for freeing a resource still referenced by in-flight GPU work. Next: (1) identify those resources by setting debug names on resources created in the RT/scene/transient paths and re-reproducing (soak dies ~4 min), (2) audit RT scene section-buffer retirement vs GPU fence/BLAS completion, (3) run one repro with DX12_DEBUG_LAYER=1 to see whether validation flags the stale descriptor/resource before the GPU fault."
+      "note": "Second capture, richer DRED (soak, run RUN-20261212-195923-381a76, row 42/130, t=245.2s): DEVICE LOST 0x887A0005/0x887A0006; dred-pagefault=0x25A480000 with six pf-freed nodes, ALL type=34 D3D12_DRED_ALLOCATION_TYPE_RESO ... [see docs/ and evidence attachments]"
     }
   ],
   "id": "CASE-0003",
