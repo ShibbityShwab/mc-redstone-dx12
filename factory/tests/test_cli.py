@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -7,6 +8,14 @@ import unittest
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "cli.py"
+
+
+def load_cli_module():
+    """Import cli.py in-process so the runtime gates can be unit-tested without a client."""
+    spec = importlib.util.spec_from_file_location("factory_cli_under_test", CLI)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_factory(repo: Path, *args: str, timeout: int = 60):
@@ -198,6 +207,54 @@ class FactoryCliTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         bad = [c for c in data["checks"] if c["id"] == "static.client_kill_scope"]
         self.assertEqual(bad[0]["status"], "fail")
+
+    def test_runtime_device_removal_and_dred_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        run_dir = self.repo / "factory" / "runs" / "RUN-TEST"
+        run_dir.mkdir(parents=True)
+        ctx = {"runId": "RUN-TEST", "runDir": str(run_dir), "tier": "core"}
+        self.assertEqual(mod.record_runtime_channels_start(self.repo, ctx)["status"], "pass")
+
+        dll = self.repo / "dll-diag.log"
+        write(dll, "[diag log opened] build=test\n"
+                   "[dx12-dred] DRED enabled for this device: auto-breadcrumbs=FORCED_ON "
+                   "page-fault=FORCED_ON\n")
+        self.assertEqual(mod.check_runtime_device_removed(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "pass")
+
+        # A removal with DRED breadcrumbs: device_removed fails, dred passes.
+        with open(dll, "a", encoding="utf-8") as handle:
+            handle.write("[dx12-device] DEVICE LOST at mapBuffer: hr=HRESULT 0x887A0005 | "
+                         "GetDeviceRemovedReason=HRESULT 0x887A0006 | dred[2] cmdlist=render "
+                         "| dredNodes=2\n")
+        self.assertEqual(mod.check_runtime_device_removed(self.repo, ctx)["status"], "fail")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "pass")
+
+        # A removal without breadcrumbs must fail the DRED gate.
+        with open(dll, "a", encoding="utf-8") as handle:
+            handle.write("[dx12-device] DEVICE LOST at mapBuffer: hr=HRESULT 0x887A0005 | "
+                         "GetDeviceRemovedReason=HRESULT 0x887A0006\n")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "fail")
+
+        # Re-arming the offset without a DRED line must fail: the gate needs proof.
+        self.assertEqual(mod.record_runtime_channels_start(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "fail")
+
+    def test_core_tier_includes_soak_and_runtime_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        steps = mod.build_steps(self.repo, "core", False)
+        ids = [step["id"] for step in steps]
+        for expected in ("runtime.channels_start", "guard.save_before", "core.check",
+                         "core.soak", "guard.device_hung", "runtime.device_removed",
+                         "runtime.dred.breadcrumbs", "guard.save_after"):
+            self.assertIn(expected, ids)
+        check = next(step for step in steps if step["id"] == "core.check")
+        self.assertEqual(check["env"].get("DX12_DRED"), "1")
+        soak = next(step for step in steps if step["id"] == "core.soak")
+        self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
+        self.assertIn("s5-soak.json", " ".join(soak["args"]))
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"

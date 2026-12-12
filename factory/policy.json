@@ -36,7 +36,7 @@
       "timeoutSec": 2400
     },
     "core": {
-      "description": "full matrix gate via scripts/check.ps1",
+      "description": "full matrix gate via scripts/check.ps1 plus the 10-minute s5 soak; DRED armed for the CASE-0003 runtime gates",
       "gpu": true,
       "client": true,
       "timeoutSec": 3600

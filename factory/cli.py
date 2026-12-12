@@ -375,6 +375,127 @@ def check_device_hung(repo: Path, ctx: dict) -> dict:
             "data": {"findings": dedup[:10]}}
 
 
+RUNTIME_CHANNELS_FILE = "runtime-channels-start.json"
+
+# Device-removal markers are the same ones the report-only guard uses, but these
+# checks are gating: CASE-0003 accepts only 0 removals across the core gate+soak,
+# and DRED breadcrumbs must be present on any removal.
+_DEVICE_REMOVAL_PATTERNS = (
+    "DEVICE LOST", "GetDeviceRemovedReason", "0x887A0005", "0x887A0006",
+    "dx12MapBuffer: Map: HRESULT", "dx12CreateBuffer: CreateCommittedResource",
+)
+
+
+def _is_device_removal_line(line: str) -> bool:
+    return any(pattern in line for pattern in _DEVICE_REMOVAL_PATTERNS)
+
+
+def record_runtime_channels_start(repo: Path, ctx: dict) -> dict:
+    """Record the byte offset of the native diag sink before any client launch.
+
+    dll-diag.log is append-only for the run, so an offset gives an exact slice of
+    this run's device-removal evidence (CASE-0003 needs both the core gate session
+    and the soak session, so the report-only guard's "last session" window is not
+    enough). latest.log rotates per launch and is therefore read whole.
+    """
+    dll = repo / "dll-diag.log"
+    latest = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log"
+    data = {
+        "at": now_ts(),
+        "tier": ctx.get("tier"),
+        "dllDiag": {"path": str(dll),
+                    "offset": dll.stat().st_size if dll.is_file() else 0},
+        "latestLog": {"path": str(latest),
+                      "size": latest.stat().st_size if latest.is_file() else 0},
+    }
+    atomic_write_json(Path(ctx["runDir"]) / RUNTIME_CHANNELS_FILE, data)
+    return {"id": "runtime.channels_start", "name": "channel offsets recorded",
+            "status": "pass",
+            "detail": f"dll-diag offset {data['dllDiag']['offset']} bytes",
+            "data": data}
+
+
+def _runtime_channel_slices(repo: Path, ctx: dict) -> list[dict]:
+    run_dir = Path(ctx["runDir"])
+    marker = run_dir / RUNTIME_CHANNELS_FILE
+    start = read_json(marker, {}) if marker.exists() else {}
+    dll = repo / "dll-diag.log"
+    latest = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log"
+    out = []
+    if dll.is_file():
+        offset = int((start.get("dllDiag") or {}).get("offset") or 0)
+        size = dll.stat().st_size
+        if offset < 0 or offset > size:
+            offset = 0
+        with open(dll, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read().decode("utf-8", errors="replace")
+        out.append({"channel": "dll-diag", "text": text, "offset": offset, "size": size})
+    if latest.is_file():
+        try:
+            text = latest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        out.append({"channel": "latest.log", "text": text, "offset": 0,
+                    "size": latest.stat().st_size,
+                    "note": "latest.log only holds the last client session"})
+    return out
+
+
+def check_runtime_device_removed(repo: Path, ctx: dict) -> dict:
+    """CASE-0003 gate: zero device removals across this run's client sessions."""
+    findings, channels = [], []
+    for channel in _runtime_channel_slices(repo, ctx):
+        lines = channel["text"].splitlines()
+        hits = [line.strip()[:500] for line in lines if _is_device_removal_line(line)]
+        channels.append({"channel": channel["channel"], "offset": channel["offset"],
+                         "lines": len(lines), "removals": len(hits)})
+        for line in hits:
+            findings.append({"channel": channel["channel"], "line": line})
+    dedup, seen = [], set()
+    for row in findings:
+        if row["line"] in seen:
+            continue
+        seen.add(row["line"])
+        dedup.append(row)
+    status = "fail" if dedup else "pass"
+    return {"id": "runtime.device_removed",
+            "name": "zero device removals across core gate + soak",
+            "status": status,
+            "detail": (f"{len(dedup)} device-removal line(s) in this run; see CASE-0008/0003"
+                       if dedup else
+                       "no device-removal lines in this run's channels"),
+            "data": {"channels": channels, "findings": dedup[:10]}}
+
+
+def check_runtime_dred(repo: Path, ctx: dict) -> dict:
+    """CASE-0003 gate: DRED must be armed, and any removal must carry breadcrumbs."""
+    dll_lines = []
+    for channel in _runtime_channel_slices(repo, ctx):
+        if channel["channel"] == "dll-diag":
+            dll_lines = channel["text"].splitlines()
+    armed = [line.strip()[:300] for line in dll_lines
+             if "[dx12-dred]" in line and "DRED enabled" in line]
+    losses = [line.strip()[:500] for line in dll_lines if _is_device_removal_line(line)]
+    unbreadcrumbed = [line for line in losses
+                      if "dred[" not in line.lower() and "drednodes" not in line.lower()]
+    if not armed:
+        status, detail = "fail", ("DRED not armed (no `[dx12-dred] DRED enabled` line); "
+                                  "client lane must launch with DX12_DRED=1")
+    elif unbreadcrumbed:
+        status, detail = "fail", (f"{len(unbreadcrumbed)} removal(s) without DRED breadcrumbs "
+                                  f"of {len(losses)} total")
+    else:
+        status = "pass"
+        detail = (f"DRED armed at {len(armed)} device creation(s); "
+                  f"{len(losses)} removal(s), all with breadcrumbs")
+    return {"id": "runtime.dred.breadcrumbs",
+            "name": "DRED armed; removals carry reason + last-op chain",
+            "status": status, "detail": detail,
+            "data": {"armed": armed[:3], "removals": losses[:5],
+                     "unbreadcrumbed": unbreadcrumbed[:5]}}
+
+
 def make_save_guard_before(check_id: str):
     def fn(repo: Path, ctx: dict) -> dict:
         snapshot = capture_user_save(repo)
@@ -1406,6 +1527,18 @@ def classify_check(res: dict) -> tuple[str, str]:
     return "fail", f"check.ps1 exit {res.get('exitCode')}"
 
 
+def classify_bench(res: dict) -> tuple[str, str]:
+    """Classify a direct `bench-v2.ps1` soak run (not wrapped by check.ps1)."""
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "")
+    if "BENCH-V2 RESULT: PASS" in out and res.get("exitCode") == 0:
+        return "pass", "BENCH-V2 RESULT: PASS"
+    fails = [line.strip() for line in out.splitlines()
+             if "BENCH-V2 RESULT: FAIL" in line or line.strip().startswith("FAIL:")]
+    return "fail", "; ".join(fails[:4]) or f"bench-v2 exit {res.get('exitCode')}"
+
+
 # The dx12host self-tests print PASS and then can crash during process teardown
 # (measured: dxr exits 2170, rtDenoise/nrcGi 0xC0000409 after printing PASS).
 # The sensor therefore classifies on these PASS lines, never on the exit code.
@@ -1471,22 +1604,44 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
-    def client_steps(tier_name: str, fast: bool, timeout: int) -> list[dict]:
+    def client_steps(tier_name: str, fast: bool, timeout: int, soak: bool = False) -> list[dict]:
         factory = factory_instance(repo)
         state = "factory/runs/{RUN}/client-state.json"
         args = ["-Fast"] if fast else []
         args += ["-Tag", f"factory-{tier_name}-{'-'.join([]) or ''}{{RUN}}".replace("--", "-"),
                  "-InstanceId", factory, "-PidScoped", "-ClientStateFile", state]
-        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo)}
-        return [
+        # DRED must be armed before device creation (native/src/dx12_device.cpp reads
+        # DX12_DRED at CreateDevice), otherwise a removal leaves no breadcrumbs and
+        # CASE-0003's runtime.dred.breadcrumbs gate can never be satisfied.
+        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        steps = [
+            {"kind": "py", "id": "runtime.channels_start",
+             "fn": record_runtime_channels_start},
             {"kind": "py", "id": "guard.save_before",
              "fn": make_save_guard_before("guard.save_before")},
             ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
                     classify_check, env=env),
+        ]
+        if soak:
+            # CASE-0003 acceptance is "0 removals across a core gate + 10-minute
+            # soak"; s5-soak.json is the committed 80-row soak matrix.
+            soak_args = ["-Mode", "matrix",
+                         "-Scenarios", str(repo / "bench" / "scenarios" / "s5-soak.json"),
+                         "-Tag", "factory-soak-{RUN}", "-NoBuild", "-RepoRoot", str(repo),
+                         "-InstanceId", factory, "-PidScoped",
+                         "-ClientStateFile", "factory/runs/{RUN}/client-state-soak.json",
+                         "-TimeoutSec", "2400"]
+            steps.append(ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
+                                 2700, classify_bench, env=env))
+        steps.extend([
             {"kind": "py", "id": "guard.device_hung", "fn": check_device_hung},
+            {"kind": "py", "id": "runtime.device_removed",
+             "fn": check_runtime_device_removed},
+            {"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred},
             {"kind": "py", "id": "guard.save_after",
              "fn": make_save_guard_after("guard.save_after")},
-        ]
+        ])
+        return steps
 
     steps: list[dict] = []
     if tier in ("unit", "shader"):
@@ -1529,7 +1684,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     if tier == "smoke":
         return client_steps("smoke", True, 1800)
     if tier in ("core", "full"):
-        return client_steps(tier, False, 3600)
+        return client_steps(tier, False, 3600, soak=(tier == "core"))
     raise FactoryError(EXIT_REFUSED, f"unknown tier: {tier}")
 
 
