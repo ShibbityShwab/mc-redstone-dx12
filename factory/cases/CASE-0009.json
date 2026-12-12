@@ -22,7 +22,32 @@
     }
   ],
   "createdAt": "2026-12-12T10:25:28.868162Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T10:27:49.122478Z",
+      "candidate": "73954637c883fd93ec1334496ef4d9eb91dd67b7",
+      "checks": [
+        "static.spec_pins",
+        "unit.controller_selftest",
+        "static.context_budget",
+        "static.factory_state"
+      ],
+      "report": "factory/runs/RUN-20261212-172636-17a515/report.json",
+      "runId": "RUN-20261212-172636-17a515"
+    },
+    {
+      "acceptedAt": "2026-12-12T10:27:49.122478Z",
+      "candidate": "73954637c883fd93ec1334496ef4d9eb91dd67b7",
+      "checks": [
+        "static.spec_pins",
+        "unit.controller_selftest",
+        "static.context_budget",
+        "static.factory_state"
+      ],
+      "report": "factory/runs/RUN-20261212-172636-17a515/report.json",
+      "runId": "RUN-20261212-172636-17a515"
+    }
+  ],
   "fingerprint": "docs:spec-pins",
   "history": [
     {
@@ -42,6 +67,18 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0009-authoritative-spec-reference-layer-pinne tier=unit"
+    },
+    {
+      "at": "2026-12-12T10:27:49.122478Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261212-172636-17a515"
+    },
+    {
+      "at": "2026-12-12T10:27:49.127940Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-c clean checkout 7395463: unit tier 12/12 (static.spec_pins, unit.controller_selftest 16 tests, context budget, factory_state all pass); specs.py verify 10/10 offline incl installed d3d12.h/javap/Loom oracles; find+decl spot checks match; provenance dirty=0"
     }
   ],
   "id": "CASE-0009",
@@ -60,7 +97,7 @@
     "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
     "kind": "manual"
   },
-  "status": "working",
+  "status": "done",
   "title": "Authoritative spec/reference layer: pinned registry, generated anchors, drift gate",
-  "updatedAt": "2026-12-12T10:25:35.798265Z"
+  "updatedAt": "2026-12-12T10:27:49.127940Z"
 }
