@@ -70,6 +70,15 @@ $buildCmd = (Quote-Cmd $ninja) + ' -C ' + (Quote-Cmd $BuildDir)
 if ($Jobs -gt 0) { $buildCmd += (" -j " + $Jobs) }
 $steps += $buildCmd
 
+# The host %TEMP% can be ACL/AV-broken for the MSVC tools (seen 2026-12-12: cl D8050
+# "failed to get command line into debug records" and link LNK1104 on lnk{GUID}.tmp,
+# while the same commands work with a repo-local temp). Use one from the start so the
+# build is reproducible; keep the LNK1104 retry below as a fallback.
+$localTmp = Join-Path $native '.tmp'
+New-Item -ItemType Directory -Force -Path $localTmp | Out-Null
+$env:TMP = $localTmp
+$env:TEMP = $localTmp
+
 $cmdLine = 'call ' + (Quote-Cmd $vcvars) + ' >nul 2>&1 && ' + ($steps -join ' && ')
 Write-Dx12Step ("configure: " + [string]$needConfigure)
 $out = & cmd.exe /d /c $cmdLine 2>&1

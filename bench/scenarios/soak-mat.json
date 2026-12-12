@@ -1,0 +1,13 @@
+{
+  "_comment": "Long multi-row run (world meshing continues through it) with rt_denoise=1 and rt_lighting pinned, so the section grids upload while the G-buffer is running and the material albedo consumer engages.",
+  "pose": [20.17, 69.0, -381.82, 45.0, 5.0],
+  "profile": { "rt_denoise": 1, "rt_hand_denoise": 0, "rt_nrc": 0 },
+  "scenarios": [
+    { "id": "cm-1", "time": 9000 },
+    { "id": "cm-2", "time": 9000 },
+    { "id": "cm-3", "time": 9000 },
+    { "id": "cm-4", "time": 9000 },
+    { "id": "cm-5", "time": 9000 },
+    { "id": "cm-6", "time": 9000 }
+  ]
+}

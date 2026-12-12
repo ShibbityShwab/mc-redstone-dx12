@@ -34,6 +34,7 @@
 
 #include "dx12_diag_log.h"
 #include "dx12_device.h"
+#include "rtx_materials_gpu.h"
 #include "ngx_dlss_render.h"
 
 using Microsoft::WRL::ComPtr;
@@ -76,13 +77,14 @@ int gCurrentSlot = 0;
 
 ComPtr<ID3D12Resource> gDummyWhite;   // 1x1 RGBA16F = 1 (missing colour)
 ComPtr<ID3D12Resource> gDummyBlack;   // 1x1 R32F    = 0 (missing mask)
+ComPtr<ID3D12Resource> gDummyStruct;  // 16 B zeroed structured buffer (missing material data)
 
 ComPtr<ID3D12RootSignature> gRootSig;
 ComPtr<ID3D12PipelineState> gPipeline;
 ComPtr<ID3D12DescriptorHeap> gHeap;
 UINT gHeapInc = 0;
 constexpr UINT kSrvBase = 0;
-constexpr UINT kSrvCount = 5;
+constexpr UINT kSrvCount = 9;   // t0..t4 guides + t5..t8 LabPBR material data
 constexpr UINT kUavBase = kSrvCount;
 constexpr UINT kUavCount = 5;
 
@@ -206,6 +208,10 @@ cbuffer Params : register(b0)
                                     // y = visibility available
                                     // z = water mask available
                                     // w = water material type
+    uint gMaterialRows;             // LabPBR: table rows (0 = not uploaded)
+    uint gTableHashSlots;           // blockId -> row hash slots
+    uint gSectionHashSlots;         // section node -> grid index hash slots
+    uint gMaterialPad;              // keeps the 16-byte alignment
 };
 
 Texture2D<float>   tDepth  : register(t0);
@@ -213,6 +219,12 @@ Texture2D<float2>  tMv     : register(t1);
 Texture2D<float4>  tVis    : register(t2);
 Texture2D<float4>  tColour : register(t3);
 Texture2D<float>   tWater  : register(t4);
+
+// LabPBR 1b: block material table, blockId hash, per-section 16^3 grids, section-node hash.
+StructuredBuffer<uint4> gMatTable      : register(t5);
+StructuredBuffer<uint4> gMatTableHash  : register(t6);
+StructuredBuffer<uint>  gGrids         : register(t7);
+StructuredBuffer<uint4> gSectionHash   : register(t8);
 
 RWTexture2D<float4> uNormals  : register(u0);
 RWTexture2D<float4> uDiffAlb  : register(u1);
@@ -383,6 +395,52 @@ void main(uint3 tid : SV_DispatchThreadID)
             albedo = float3(0.10, 0.20, 0.30);
         }
     }
+    // LabPBR 1b: replace the estimate with the true block albedo when the material grid
+    // covers this pixel. SM5.1 has no 64-bit integers, so the section node is handled as a
+    // (lo, hi) pair matching SectionPos.asLong: x<<42 | z<<20 | y.
+    if (!isSky && gMaterialRows > 0u && gSectionHashSlots > 0u && gTableHashSlots > 0u)
+    {
+        const float3 W = WorldFromPixel(px, d);
+        const int3 wb = (int3)floor(W);
+        const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
+        const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
+        const uint x22 = (uint)(wb.x >> 4) & 0x3FFFFFu;
+        const uint lo = (z22 << 20) | y20;
+        const uint hi = (x22 << 10) | (z22 >> 12);
+        uint slot = (lo ^ (hi * 2654435761u)) & (gSectionHashSlots - 1u);
+        int gridIdx = -1;
+        [loop] for (uint probe = 0u; probe < 8u; ++probe)
+        {
+            const uint4 e = gSectionHash[slot];
+            if (e.w == 0u) break;
+            if (e.x == lo && e.y == hi) { gridIdx = (int)e.z; break; }
+            slot = (slot + 1u) & (gSectionHashSlots - 1u);
+        }
+        if (gridIdx >= 0)
+        {
+            const int lx = wb.x & 15;
+            const int ly = wb.y & 15;
+            const int lz = wb.z & 15;
+            const uint cell = (uint)((ly * 16 + lz) * 16 + lx);
+            const uint id = gGrids[(uint)gridIdx * 4096u + cell];
+            if (id != 0u)
+            {
+                uint tslot = (id * 2654435761u) & (gTableHashSlots - 1u);
+                [loop] for (uint p2 = 0u; p2 < 8u; ++p2)
+                {
+                    const uint4 te = gMatTableHash[tslot];
+                    if (te.w == 0u) break;
+                    if (te.x == id)
+                    {
+                        const uint4 row = gMatTable[te.y];
+                        albedo = float3(asfloat(row.y), asfloat(row.z), asfloat(row.w));
+                        break;
+                    }
+                    tslot = (tslot + 1u) & (gTableHashSlots - 1u);
+                }
+            }
+        }
+    }
     uDiffAlb[px] = float4(sqrt(albedo), 1.0);
 
     // ---- specular albedo ---------------------------------------------------
@@ -407,6 +465,10 @@ struct GbufConstants {
     float size[4];
     float mat[4];
     float flags[4];
+    unsigned materialRows;
+    unsigned tableHashSlots;
+    unsigned sectionHashSlots;
+    unsigned materialPad;
 };
 
 bool ensurePipeline(std::string& err) {
@@ -588,6 +650,41 @@ void writeDescriptors(GbufSlot& s, ID3D12Resource* depth, ID3D12Resource* mv,
     srv(2, visibility);
     srv(3, colour ? colour : gDummyWhite.Get());
     srv(4, water ? water : gDummyBlack.Get());
+
+    // LabPBR material data. When the material upload has not run (shipped denoise path),
+    // bind a 1-element zero buffer and set materialRows=0 so the shader never reads it.
+    if (!gDummyStruct) {
+        DeviceContext& dc2 = deviceContextForJni();
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = 16;
+        rd.Height = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_UNKNOWN;
+        rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        dc2.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&gDummyStruct));
+    }
+    auto bufferSrv = [&](UINT index, ID3D12Resource* res, UINT numElements, UINT stride) {
+        if (!res || numElements == 0) { res = gDummyStruct.Get(); numElements = 1; stride = 16; }
+        if (!res) return;
+        D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+        d.Format = DXGI_FORMAT_UNKNOWN;
+        d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        d.Buffer.NumElements = numElements;
+        d.Buffer.StructureByteStride = stride;
+        dev->CreateShaderResourceView(res, &d, at(kSrvBase + index));
+    };
+    const RtxMaterialsGpuView matView = rtxMaterialsGpuView();
+    bufferSrv(5, matView.table, matView.tableRows, 16);
+    bufferSrv(6, matView.tableHash, matView.tableHashSlots, 16);
+    bufferSrv(7, matView.grids, matView.gridCells, 4);
+    bufferSrv(8, matView.sectionHash, matView.sectionHashSlots, 16);
 
     auto uav = [&](UINT index, ID3D12Resource* res) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
@@ -795,6 +892,19 @@ bool gbufFrame(CommandContext* ctx, ID3D12Resource* colour, ID3D12Resource* visi
     pc.flags[1] = visibility ? 1.0f : 0.0f;
     pc.flags[2] = water ? 1.0f : 0.0f;
     pc.flags[3] = (float)cfg.waterMaterialType;
+    // LabPBR 1b: feed the material lookup; rows=0 keeps the estimate path exactly as before.
+    const RtxMaterialsGpuView matView = rtxMaterialsGpuView();
+    pc.materialRows = matView.tableRows;
+    pc.tableHashSlots = matView.tableHashSlots;
+    pc.sectionHashSlots = matView.sectionHashSlots;
+    pc.materialPad = 0u;
+    static bool loggedMaterialAlbedo = false;
+    if (matView.tableRows > 0 && matView.sectionHashSlots > 0 && !loggedMaterialAlbedo) {
+        loggedMaterialAlbedo = true;
+        diagLogLine("gbuffer: material albedo active rows=%u tableHash=%u sectionHash=%u gridCells=%u",
+            (unsigned)matView.tableRows, (unsigned)matView.tableHashSlots,
+            (unsigned)matView.sectionHashSlots, (unsigned)matView.gridCells);
+    }
 
     for (GbufTex* t : { &slot.normals, &slot.diffuseAlbedo, &slot.specularAlbedo,
              &slot.linearDepth, &slot.motion }) {

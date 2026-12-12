@@ -1063,6 +1063,7 @@ JNIEXPORT jfloatArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterial
 // uint blockId, then r/g/b as float bit patterns so the shader can read either way).
 namespace {
 struct RtxMaterialGpu {
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired;  // old buffers frames may still read
     Microsoft::WRL::ComPtr<ID3D12Resource> table;
     Microsoft::WRL::ComPtr<ID3D12Resource> tableHash;
     Microsoft::WRL::ComPtr<ID3D12Resource> grids;
@@ -1071,6 +1072,7 @@ struct RtxMaterialGpu {
     UINT rows = 0;
     UINT tableHashSlots = 0;
     UINT gridSections = 0;
+    UINT gridCells = 0;
     UINT hashSlots = 0;
 };
 RtxMaterialGpu gMaterialGpu;
@@ -1188,9 +1190,14 @@ static void uploadSectionGridsGpu(DeviceContext& dev) {
     sh.Buffer.NumElements = hashSlots;
     sh.Buffer.StructureByteStride = 16;
     dev.device->CreateShaderResourceView(hashBuf.Get(), &sh, h2);
+    if (gMaterialGpu.grids && gMaterialGpu.grids->GetDesc().Width != (UINT64)cells.size() * sizeof(uint32_t)) {
+        // The previous buffer may still be read by frames in flight; keep it alive.
+        gMaterialGpu.retired.push_back(gMaterialGpu.grids);
+    }
     gMaterialGpu.grids = grids;
     gMaterialGpu.hash = hashBuf;
     gMaterialGpu.gridSections = (UINT)nodes.size();
+    gMaterialGpu.gridCells = (UINT)(nodes.size() * 4096u);
     gMaterialGpu.hashSlots = hashSlots;
     static UINT lastLogged = 0xFFFFFFFFu;
     if (gMaterialGpu.gridSections != lastLogged) {
@@ -1318,7 +1325,10 @@ static void uploadMaterialTableGpu(DeviceContext& dev,
     diagLogLine("[rt-materials] gpu table: rows=%u bytes=%llu srv=1", (unsigned)gMaterialGpu.rows,
         (unsigned long long)bytes);
 }
-// GPU view for the G-buffer consumer.
+}  // extern "C" for the LabPBR material table exports
+
+namespace dx12mc {
+// GPU view for the G-buffer consumer (C++ linkage, outside the JNI extern "C" block).
 RtxMaterialsGpuView rtxMaterialsGpuView() {
     RtxMaterialsGpuView v;
     v.table = gMaterialGpu.table.Get();
@@ -1327,7 +1337,8 @@ RtxMaterialsGpuView rtxMaterialsGpuView() {
     v.sectionHash = gMaterialGpu.hash.Get();
     v.tableRows = gMaterialGpu.rows;
     v.tableHashSlots = gMaterialGpu.tableHashSlots;
+    v.gridCells = gMaterialGpu.gridCells;
     v.sectionHashSlots = gMaterialGpu.hashSlots;
     return v;
 }
-}  // extern "C" for the LabPBR material table exports
+}  // namespace dx12mc

@@ -14,6 +14,7 @@ struct RtxMaterialsGpuView {
     ID3D12Resource* sectionHash = nullptr;// StructuredBuffer<uint4>: (nodeLo, nodeHi, idx, valid)
     unsigned tableRows = 0;
     unsigned tableHashSlots = 0;
+    unsigned gridCells = 0;
     unsigned sectionHashSlots = 0;
 };
 

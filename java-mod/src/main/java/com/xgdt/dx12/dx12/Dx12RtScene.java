@@ -260,6 +260,7 @@ public final class Dx12RtScene {
                 vertexBuffer, faceRecordBytes, packedBytes / faceRecordBytes,
                 PLACEHOLDER_INDICES, PLACEHOLDER_INDEX_COUNT, PLACEHOLDER_INDEX32);
             if (ok) {
+                uploadMaterialGrid(node);
                 uploadAccepted.incrementAndGet();
                 if (loggedFirstAccepted.compareAndSet(false, true)) {
                     LOGGER.info("[shaderpack] RT native 接受首个 section 几何: node={} layer={}",
