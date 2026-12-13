@@ -3,30 +3,27 @@
   "id": "gl4dx12",
   "version": "${version}",
   "name": "DirectXMod",
-  "description": "åœ¨å®˜æ–¹ GPU åŽç«¯æž¶æž„ä¸ŠåµŒå…¥åŽŸç”Ÿ D3D12 æ¸²æŸ“åŽç«¯ï¼ˆå­¦ä¹ å®˜æ–¹ Vulkan å®žçŽ°ï¼‰",
+  "description": "AMD-native Direct3D 12 renderer for Minecraft: Java Edition 26.4 (Fabric). Replaces the client's GPU backend with a native D3D12 renderer and the AMD FidelityFX Redstone stack (FSR 4 upscaling, Frame Generation, Ray Regeneration, Radiance Caching) plus hardware ray-traced sun shadows. AMD RDNA GPUs are the supported target (RDNA 4 for the full feature set); NVIDIA/Intel feature paths are being removed. Experimental; not affiliated with Mojang, Microsoft or AMD.",
   "authors": [
     "xiaozi Graphics Development Team"
   ],
-    "contributors": [
-      "Lelouch"
+  "contributors": [
+    "Lelouch"
   ],
   "contact": {},
-  "license": "Apache 2.0",
+  "license": "Apache-2.0",
   "icon": "assets/dx12mod/icon.png",
   "environment": "*",
   "entrypoints": {
     "client": [
       "com.xgdt.dx12.Dx12Mod",
       "com.xgdt.dx12.bench.Dx12BenchEntrypoint"
-    ],
-    "modmenu": [
-      "com.xgdt.dx12.ModMenuIntegration"
     ]
   },
   "depends": {
     "fabricloader": ">=0.16.0",
-    "minecraft": ">=26.2",
-    "java": ">=21",
+    "minecraft": ">=26.4",
+    "java": ">=25",
     "fabric-api": "*"
   },
   "mixins": [

@@ -22,17 +22,58 @@ SOFTWARE.
 
 ---
 
-Third-party notices
+Third-party notices and license scope
 
-* The Java mod in `java-mod/` is derived from the DirectXmod project
-  (https://github.com/quantumaidasan/DirectXmod) and has been ported from
-  Minecraft 26.2 to 26.3 to 26.4. Upstream authorship is retained; see the
-  package headers.
-* AMD FidelityFX Super Resolution SDK binaries and headers are the property of
-  Advanced Micro Devices, Inc. and are redistributed under the terms of the
-  AMD FidelityFX SDK license. Vendored headers in `native/third_party/fsr4/`
-  keep their original copyright notices.
-* This project is not affiliated with Mojang, Microsoft, NVIDIA or AMD.
-  Minecraft is a trademark of Mojang Synergies AB. You must own a legitimate
-  Minecraft Java account to run this client, and the client downloads the
-  vanilla game itself at build time.
+The MIT License above covers original work authored for this repository,
+including the Rust renderer being written under `renderer/`, the build,
+deploy and benchmark tooling, the documentation, and new code that is not
+copied or translated from upstream-derived code. Where this repository
+contains derived code, the obligations below apply as well.
+
+This repository is derived in part from the DirectXmod project,
+https://github.com/366862732/DirectXmod, which is licensed under the Apache
+License, Version 2.0. The Fabric Java mod in `java-mod/` is a source-level
+port of that project, and portions of the native C++ renderer in `native/`
+descend from the upstream native DLL and have been substantially modified
+here. Those derived portions remain under the Apache License, Version 2.0.
+The upstream NOTICE is reproduced, and a copy of the Apache-2.0 license is
+included, in `NOTICE`.
+
+Changes made to the upstream work include:
+
+* Ported the Java mod from Minecraft 26.2 to 26.3 to 26.4 (renderpearl and
+  GpuBackend API changes, pipeline creation, DeviceLimits field order, and
+  mixin retargets).
+* Added and integrated the AMD FidelityFX "Redstone" stack: FSR 4 upscaling,
+  FSR Frame Generation, FSR Ray Regeneration and FSR Radiance Caching, plus
+  extended DXR sun-shadow and denoising work.
+* Narrowed the product direction to AMD RDNA GPUs. The new native renderer
+  (Rust, under `renderer/`) targets AMD FidelityFX only, with no
+  NVIDIA/NGX/DLSS or Intel XeSS support; inherited DLSS/XeSS paths are being
+  removed from the frozen C++ tree.
+* Started a full rewrite of the native renderer in Rust; the C++ renderer is
+  frozen as a reference/oracle until the Rust implementation reaches parity.
+* Removed the `modmenu` entrypoint declaration from `fabric.mod.json` because
+  the declared `com.xgdt.dx12.ModMenuIntegration` class does not exist in
+  this source tree, rather than reimplementing the integration.
+* Corrected repository provenance metadata (`fabric.mod.json` description and
+  SPDX license field, this file, and `NOTICE`).
+
+No endorsement by the DirectXmod project, its authors, or any hardware vendor
+is implied.
+
+Third-party components:
+
+* AMD FidelityFX SDK headers are vendored in `native/third_party/fsr4/` and
+  retain AMD's copyright and license notices; see
+  `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`. AMD FidelityFX runtime
+  binaries are not committed to this repository. They remain
+  AMD-copyrighted and AMD-licensed, and are obtained and loaded at runtime by
+  the user.
+* Intel XeSS headers are vendored in `native/third_party/xess/` under the
+  license in `native/third_party/xess/LICENSE.txt`; no XeSS runtime binary is
+  committed. The NVIDIA NGX/DLSS SDK is not committed either.
+* This project is not affiliated with, or endorsed by, Mojang, Microsoft,
+  AMD, NVIDIA, Intel, or the DirectXmod project. Minecraft is a trademark of
+  Mojang Synergies AB. Running this mod requires a legitimate Minecraft: Java
+  Edition account; no Mojang or Microsoft assets are redistributed here.
