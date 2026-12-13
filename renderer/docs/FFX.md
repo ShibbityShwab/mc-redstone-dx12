@@ -316,26 +316,39 @@ capture/output-ring/dispatch/copy code with `compose_hud=false`, and returns `tr
 copy; every failure returns `false` so Java keeps the normal present path. `dx12DlssReset` clears
 capture history and the FSR4 reset latch.
 
-**Cross-context state (W5.8b).** The capture hook and the blit run on the shared encoder while the
-frontend's world pass can still be open on its own encoder, so the game colour/depth can be
-`RENDER_TARGET`/`DEPTH_WRITE` when the FSR4 capture and the dispatch-level colour barrier record.
-The `redstone-native` bridge tracks the open pass's attachments (registry handles, set by
-`dx12BeginRenderPass`, cleared by `dx12EndRenderPass`, and cleared by a submit of the pass's own
-encoder because the W2 end-of-list restore returns every attachment to `COMMON`). The capture and
-the colour barrier take their `Before` from that map and restore to it, so:
+**Capture/blit state (W5.8b, the tracker rule).** The capture hook and the blit run on the **same**
+`Dx12CommandEncoderBackend` as the frontend render pass — `Dx12Device.createCommandEncoder()`
+returns one cached `sharedCommandEncoder` and `Dx12Device.sharedEncoder()` is that instance, which
+is also the encoder `RenderSystem.getDevice().createCommandEncoder()` hands to vanilla. The real
+frame order (verified in the Java sources) is:
 
-* the attachment reads as `RENDER_TARGET`/`DEPTH_WRITE` only when the reader is the pass's own
-  encoder;
-* any other encoder observes `COMMON` (its list executes before the pass list, or after the pass
-  list was submitted — which restored it);
-* the pass's own end-of-pass restore (`RENDER_TARGET`/`DEPTH_WRITE → COMMON`) is then valid.
+1. `Dx12CommandEncoderBackend.createRenderPass` → `ensureListOpen()` + `dx12BeginRenderPass(ctx,
+   [#15 world colour], depth #14)` — the world pass is open; the context tracker now records
+   `#15 RENDER_TARGET`, `#14 DEPTH_WRITE`.
+2. Mixin at `LevelRenderer.render` AFTER (still inside `renderLevel`, i.e. before the vanilla
+   depth clear and before `submitRenderPass`): `DlssFrameCapture.captureWorldDepth()` →
+   `Dx12Device.sharedEncoder()` → `dx12DlssCaptureFrame(ctx, surface, #14, data)`. Then
+   `Dx12LodRenderer.renderFrame()`, `Dx12RtShadowDriver.renderFrame()` (composite pass on **#15**),
+   `Dx12ShaderPackRenderer.renderFrame()` (more passes on #15) — every one calls
+   `dx12BeginRenderPass`/`dx12EndRenderPass` **on the same ctx**, so the world pass's #14/#15 stay
+   `DEPTH_WRITE`/`RENDER_TARGET` in the tracker while other passes come and go.
+3. `submitRenderPass` → `dx12EndRenderPass(ctx)`; `blitFromTexture` → `dx12BlitSurface(ctx, #15)` →
+   `fsr4_blit_path`; `dx12Submit(ctx)`.
 
-Before this fix the capture hard-coded `COMMON -> NON_PIXEL` on the game depth and the blit
-hard-coded the same on the game colour, so a still-open pass produced debug-layer **ERROR 527 in
-both directions** every frame (`dx12-tex#14` depth, `dx12-tex#15` colour): the barrier's `Before`
-(COMMON) did not match the real `DEPTH_WRITE`/`RENDER_TARGET`, and the pass's own restore then saw
-`COMMON`. `state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean`
-covers both orders (same-encoder and cross-encoder) and is validation-clean.
+The capture and the FSR4 colour transition therefore **must use the caller's
+`CommandContext::transition_texture`**, not raw barriers: on one context every recorded transition
+goes through that tracker, so the tracker's `Before` is exactly the state the debug layer will see.
+`state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean` covers
+three orders over six frames: same-encoder; same-encoder **plus an inner pass on another target on
+another encoder** (the mod passes' begin/end, which defeat any "last pass I saw" heuristic); and
+cross-encoder. All report `error_lines=0`.
+
+Before this fix the capture hard-coded `COMMON -> NON_PIXEL` on #14 and the blit the same on #15,
+so the still-open world pass produced debug-layer **ERROR 527 in both directions** every frame
+(`dx12-tex#14` depth, `dx12-tex#15` colour): the barrier's `Before` (COMMON) did not match the real
+`DEPTH_WRITE`/`RENDER_TARGET`, and the pass's own restore then saw `COMMON`. A "remember the last
+`dx12BeginRenderPass` attachments" tracker was tried first and does **not** work: the LOD/RT/
+shader-pack passes overwrite it and their end clears it while the world pass is still open.
 
 **W5.2 follow-up (in-game `mv=SYNTHETIC`).** The frozen Java calls `captureWorldDepth()` at
 `renderLevel` TAIL (`GameRendererShaderPackMixin`), after `LevelRenderer.render` and after the W2
@@ -1205,10 +1218,11 @@ lines for it).
 
 The **valid** forced-HDR DX12 run (23:01, pid 5176) has **538 = 0**; its errors are 527 on the
 **named** world targets (`dx12-tex#14` 857x482 fmt=51 depth, `dx12-tex#15` 857x482 fmt=6 colour) and
-654/820. The 527 pairs are the cross-context capture/blit state bug fixed in §5.5 (the barrier's
-`Before` was hard-coded `COMMON` while the frontend world pass was still open). The probe
+654/820. The 527 pairs are the capture/blit state bug fixed in §5.5 (the barrier's `Before` was
+hard-coded `COMMON` while the frontend world pass was still open). The same 527 pair appears in
+SDR runs with the shipped profile (276 on #14, 132 on #15) — it is not HDR-specific. The probe
 `state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean` now covers
-both submission orders and reports `error_lines=0`:
+same-encoder, inner-pass-on-top and cross-encoder orders and reports `error_lines=0`:
 
 ```text
 [dx12-blit] cross-encoder pass/capture/blit frame 0..5 complete
@@ -1452,16 +1466,20 @@ confirm `[dx12-hdr] hdr=auto|force: HDR10 swapchain … colourSpace=12`, the `[d
 mode: hdr=1 …` line, `[dx12-hud] composite ok … pq=1`, and 0 `error=` in the validation sink; then
 `amd_fg=1` only after the PQ FI swapchain lands.
 
-**W5.8b forced-HDR validation gate** (repo root; the implementing task launched no client — this is
-the lead's command):
+**W5.8b 527 gate — SDR first, then forced HDR** (repo root; the implementing task launched no
+client — these are the lead's commands). The SDR run is the one that exposed the 276/132 527 pairs
+with `rt_shadows=1, rt_denoise=1, rt_nrc=1, amd_fg=1, hdr=1`; run it first because it needs no HDR
+panel and it exercises the same capture/blit sequence.
+
+*SDR (hdr=0 — forces an SDR swapchain even if Windows HDR is on):*
 
 ```powershell
 python factory/cli.py lease acquire --kind client --owner lead --ttl 3600 --json
-python factory/cli.py client hold --reason "W5.8b forced-HDR validation gate" --json
+python factory/cli.py client hold --reason "W5.8b SDR 527 gate" --json
 Copy-Item renderer/out/dx12_mc.dll "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll" -Force
 $cfg = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\config\redstonerender.properties"
 $lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg|hdr|rt_shadows|rt_denoise|rt_hand_denoise|rt_nrc|upscale_mode)=' }
-$lines += 'render_scale=67', 'hud_native=1', 'amd_fg=0', 'hdr=2', 'rt_shadows=0', 'rt_denoise=0', 'rt_hand_denoise=0', 'rt_nrc=0', 'upscale_mode=0'
+$lines += 'render_scale=67','hud_native=1','amd_fg=1','hdr=0','rt_shadows=1','rt_denoise=1','rt_hand_denoise=1','rt_nrc=1','upscale_mode=0'
 Set-Content -Path $cfg -Value $lines
 Remove-Item .\dll-diag-validation.log -ErrorAction SilentlyContinue
 python factory/cli.py client launch --instance DX12-26.4-factory --json
@@ -1469,6 +1487,10 @@ Start-Sleep -Seconds 40
 python factory/cli.py client status --json
 python factory/cli.py client stop --json
 ```
+
+*Forced HDR (hdr=2, FG off):* same block with `'amd_fg=0','hdr=2'`.
+
+Then (both runs):
 
 Expected in `latest.log` (Prism instance) and the repo-root sinks:
 
@@ -1590,8 +1612,8 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The **W5.8b build** produced a 2,653,696-byte `dx12_mc.dll`,
-`sha256(eafb089a3612bbe6ced4c0703850db49f022fe8f6769c6a6e4cf666338d6ffdd)`; exports are unchanged
+route is the one the probe asserts. The **W5.8b build** (tracker rule) produced a 2,653,696-byte
+`dx12_mc.dll`, `sha256(39262723b5620cb5f11f0d9b3bd9b41489dc172315a170486fb5e12cdc5653b7)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not

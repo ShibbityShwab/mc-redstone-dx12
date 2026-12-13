@@ -328,11 +328,19 @@ impl FrameCapture {
     /// depth texture's descriptor. The caller owns list begin/end, like the frozen
     /// `ngxDlssCaptureFrame` contract.
     ///
-    /// `depth_before` is the state the **game depth actually has now**. The Java capture hook runs
-    /// at `renderLevel` TAIL, i.e. while the vanilla world pass can still be open and the depth is
-    /// `DEPTH_WRITE`; a later call (after `endRenderPass`) sees `COMMON`. The pass must transition
-    /// from, and restore to, that state — restoring to `COMMON` unconditionally made the world
-    /// pass's own `DEPTH_WRITE -> COMMON` restore a debug-layer ERROR 527 (both directions).
+    /// `depth_before` controls who owns the game-depth transition:
+    ///
+    /// * `Some(state)` — this API owns it (the crate-level GPU probes): transition `state ->
+    ///   NON_PIXEL` before the pass and back to `state` after it.
+    /// * `None` — the **caller** already transitioned the depth through its command-context state
+    ///   tracker (`redstone-native` does this): record no depth barrier here.
+    ///
+    /// The caller-owned form is what the game needs: the Java capture hook runs at `renderLevel`
+    /// TAIL while the vanilla world pass can still be open, so the depth is `DEPTH_WRITE` at that
+    /// point. A hard-coded `COMMON` barrier there was a debug-layer ERROR 527 every frame (and its
+    /// `COMMON` restore made the world pass's own `DEPTH_WRITE -> COMMON` restore fail too). The
+    /// shared frontend encoder is the capture's own `CommandContext`, so its tracker already has
+    /// the exact state — no cross-context heuristic is needed.
     #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &mut self,
@@ -342,7 +350,7 @@ impl FrameCapture {
         depth: &ID3D12Resource,
         out: (u32, u32),
         data: &[f32],
-        depth_before: D3D12_RESOURCE_STATES,
+        depth_before: Option<D3D12_RESOURCE_STATES>,
     ) -> Result<(), CaptureError> {
         let camera = CameraCapture::parse(data)?;
         self.record(device, list, slot, depth, out, camera, false, depth_before)
@@ -358,7 +366,7 @@ impl FrameCapture {
         slot: usize,
         depth: &ID3D12Resource,
         out: (u32, u32),
-        depth_before: D3D12_RESOURCE_STATES,
+        depth_before: Option<D3D12_RESOURCE_STATES>,
     ) -> Result<(), CaptureError> {
         let desc = unsafe { depth.GetDesc() };
         let render = (desc.Width as u32, desc.Height);
@@ -391,7 +399,7 @@ impl FrameCapture {
         out: (u32, u32),
         camera: CameraCapture,
         synthetic_mv: bool,
-        depth_before: D3D12_RESOURCE_STATES,
+        depth_before: Option<D3D12_RESOURCE_STATES>,
     ) -> Result<(), CaptureError> {
         if slot >= CAPTURE_SLOTS {
             return Err(CaptureError::Slot { slot });
@@ -429,15 +437,16 @@ impl FrameCapture {
             .as_ref()
             .ok_or(CaptureError::Slot { slot })?;
 
-        // Game depth: <actual> -> NON_PIXEL_SHADER_RESOURCE, restored to <actual> after the pass.
-        // <actual> is DEPTH_WRITE while the vanilla world pass is still open (the common case:
-        // the Java hook runs at renderLevel TAIL, before endRenderPass) and COMMON afterwards.
-        transition(
-            list,
-            depth,
-            depth_before,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
+        // Game depth: the caller-owned form leaves the barrier to the caller's state tracker (the
+        // game path); the standalone form brackets it here for the crate-level GPU probes.
+        if let Some(depth_before) = depth_before {
+            transition(
+                list,
+                depth,
+                depth_before,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+        }
 
         let before = if capture_slot.state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS
@@ -541,12 +550,14 @@ impl FrameCapture {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             after,
         );
-        transition(
-            list,
-            depth,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            depth_before,
-        );
+        if let Some(depth_before) = depth_before {
+            transition(
+                list,
+                depth,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                depth_before,
+            );
+        }
         if let Some(capture_slot) = self.slots[slot].as_mut() {
             capture_slot.state = after;
         }
