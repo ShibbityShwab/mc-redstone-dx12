@@ -24,6 +24,13 @@
 //! contract. It creates objects and writes descriptors but submits no GPU work. The incident map is
 //! `renderer/docs/RESOURCES.md`; the descriptor-range and stride contracts it reuses are in
 //! `renderer/docs/CONTRACTS.md`.
+//!
+//! The W2 presentation layer is [`swapchain`] and [`surface`]: the DXGI flip-model swapchain with
+//! the HWND tier retry + DirectComposition fallback, the R8G8B8A8-SDR / R10G10B10A2-PQ HDR format
+//! decision (including the HDR colour-space acceptance rule), and the acquire/present/resize/
+//! device-lost state machine with per-back-buffer fence rotation. It creates the swapchain and
+//! back buffers but records no passes; the HUD/blit handoff contracts are in
+//! `renderer/docs/SURFACE.md`.
 
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -38,6 +45,8 @@ pub mod fence;
 pub mod footprint;
 pub mod heap;
 pub mod resource;
+pub mod surface;
+pub mod swapchain;
 
 pub use adapter::{AdapterEntry, AdapterInfo, AdapterList, AdapterLuid, AdapterSelection};
 pub use descriptor::{
@@ -63,6 +72,16 @@ pub use resource::{
     ResourceState, ResourceStateTracker, ResourceUse, SamplerDescription, Texture,
     TextureDescription, TextureDimension, TextureUsage, TransitionError, TransitionOutcome,
     TransitionRequest, UploadRows,
+};
+pub use surface::{
+    Acquired, BufferFences, ConfigureAction, ConfigureOutcome, PresentOutcome, PresentStatus,
+    Surface, SurfaceConfig, SurfaceError, SurfaceState, configure_action, resize_decision,
+    supported_present_modes,
+};
+pub use swapchain::{
+    HdrClock, HdrConfig, HdrDecision, HdrFormatCache, HdrMode, HdrOutput, PresentMode,
+    PresentParams, SURFACE_BUFFER_COUNT, SwapChain, SwapChainConfig, SwapChainError,
+    SwapChainFormat, SwapChainTier, choose_format, detect_output,
 };
 
 /// Human-readable name of the backend implemented by this crate.
