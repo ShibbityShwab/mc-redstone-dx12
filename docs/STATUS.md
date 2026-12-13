@@ -9,7 +9,7 @@ Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is
 
 | Item | Value | Evidence |
 |---|---|---|
-| Branch / head | `redstone-render` @ `dc2c242` when written; 9 commits ahead of the freeze tag (the branch advances) | `git log` |
+| Branch / head | `redstone-render` (advancing; W2 device/resources/swapchain + rebrand committed 2026-12-13) | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
 | Oracle role | `native/` + `java-mod/` are reference only; deployable for A/B, no new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
 | Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
@@ -57,24 +57,32 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 |---|---|---|
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
-| W2 | next / starting | device, queues, heaps, PSO cache, barriers, copies, swapchain, surface (72 exports) |
+| W2 | in progress | device + resources + swapchain done with leased GPU probes (validation clean); command layer/host next |
 | W3 / W4 / W5 | not started | raster/HUD/blit/LOD; DXR/BLAS/TLAS/SBT/G-buffer/denoise; FSR4/FG/RR/NRC |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
 packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java
-AMD-only settings surface (DLSS/XeSS controls removed).
+AMD-only settings surface; `6a182ad` jar notices; `dc2c242` AGENTS context diet; `2187817` canonical
+STATUS; `5d63c25` W2 device; `d6b774d` Redstone Render rebrand; `4819bf4` W2 resources; `3c3ca8d` W2
+swapchain/surface.
 
-Evidence (all CPU-side; no Minecraft launch, GPU lease or client tier):
+Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise CPU suites):
 
 - ABI: **197 Java natives / 199 `Java_*` exports**, 2 orphan exports, 50 declared-but-uncalled, 9
   oracle-only non-JNI entry points; the Rust DLL matches **199/199** (`missing=0 extra=0`) and a temp-JVM
   smoke resolves **197/197** natives; `gen_abi.py --check` is the gate ([ABI.md](../renderer/docs/ABI.md)).
+- GPU: leased probe on the RX 9070 XT created the device at **FL 12_2 / DXR 1.1 / mesh 1 / VRS 2 /
+  sampler feedback 1.0**; the resource probe passed with **0 validation errors/warnings**, and the
+  swapchain probe passed `ResizeBuffers ok (retry=0)` with a clean validation session. Two real W2 bugs
+  were caught and fixed: stale back-buffer COM refs blocking resize, and a no-op idle drain releasing a
+  resource while Present was in flight (validation ERROR 921).
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
-- Tests: **125** Rust tests (124 `#[test]` + 1 doctest; diag 36, gpu 53, rt 10, shaders 25), `cargo fmt`
+- Tests: **~230** Rust tests (diag 36, gpu 159 + 3 lease-gated ignored, rt 10, shaders 25, native/abi/
+  dx12host small), `cargo fmt`
   clean, `clippy -D warnings` clean per documented crate runs, `cargo check --workspace` clean.
 - DIAG: append-only file sink, levels, counters, validation sink, device-lost/DRED line formats
   ([DIAG.md](../renderer/docs/DIAG.md)).
@@ -104,7 +112,7 @@ Evidence (all CPU-side; no Minecraft launch, GPU lease or client tier):
 - Cases: **14 total = 13 done + 1 cancelled** (CASE-0008 DEVICE_HUNG was cancelled as a harness defect:
   the only reproduction was an unsafe scenario, and safe campaigns plus an unsafe retry were clean). No
   open/working/review cases; owner queue entries are done but owner-visible (CASE-0002, CASE-0004).
-- Latest runs: unit `RUN-20261213-123853-80e11c` **pass 15/15** (previous unit `RUN-20261213-123047-7c47d1`
+- Latest runs: unit `RUN-20261213-130945-dc04df` **pass 15/15** (previous unit `RUN-20261213-123853-80e11c`
   pass; opt, shader, smoke and core runs also pass).
 - Benchmark lane: one harness, `scripts/bench.ps1` (spec [HARNESS.md](HARNESS.md)); a fixed-seed factory
   world is installed from a hash-verified template before every client run and the user save is untouched;
@@ -126,8 +134,9 @@ Evidence (all CPU-side; no Minecraft launch, GPU lease or client tier):
 
 ## 6. Where to look next
 
-- **W2 device layer next**: `redstone-gpu` device/queues/heaps/PSO cache/barriers/copies/swapchain/surface.
-  Read [PORTING-MANIFEST-core.md](../renderer/docs/PORTING-MANIFEST-core.md) with
+- **W2 command layer next**: command allocators/lists, the 3-slot ring, copies/barriers, draw state and
+  PSO cache, then `dx12host` command-list smoke. Read
+  [PORTING-MANIFEST-core.md](../renderer/docs/PORTING-MANIFEST-core.md) with
   [CONTRACTS.md](../renderer/docs/CONTRACTS.md); W2 owns 72 exports and the first client-load smoke.
 - **Then W3-W5** in wave order: passes -> DXR/RT -> FFX (upscale, FG, RR, NRC); each wave has a row in
   [PORTING-MANIFEST.md](../renderer/docs/PORTING-MANIFEST.md) and an acceptance test.
