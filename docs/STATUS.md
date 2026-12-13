@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 baseline / W4 in-game RT | in-world Rust frame at 67 with scaled blit + HUD; 116.9 fps present baseline; RT shadows + hand denoise active in-game (1.48M tris); FSR/FG/RR/NRC next |
+| W3 / W4 / W5 | W4 in-game RT / W5 FSR4 provider | RT shadows + hand denoise active in-game (1.48M tris); FSR4 4.1.2 context + synthetic dispatch real; capture/present, FG/RR/NRC next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -74,7 +74,7 @@ pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2
 + W2 AS support + mask probe; `fbe7afe` shader catalog + authored sun mask + 512-byte uniforms;
 `c071858` radiance + reflection RTPSOs; `972fcfc` glass + G-buffer/denoise contracts; `b4caf1d` G-buffer
 + hand-denoiser dispatch; `050830c` LabPBR/glass/lights; `216c035` RGBA16F ordinal fix + in-game RT
-evidence.
+evidence; `a976917` FidelityFX loader + FSR4 context/synthetic dispatch; `88d87e8` SEH shim build fix.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -150,6 +150,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png). This also caught a real
   format bug: the mask target is Java `RGBA16_FLOAT` ordinal **43**, not 42; the fix plus a pinning test is
   committed. The bench's mask columns stay empty because `dx12ReadbackTexturePixels` is still a stub.
+- W5 FSR4 provider (2026-12-13, leased RX 9070 XT): data-driven loader for all five signed AMD DLLs with
+  the oracle search order and an MSVC SEH dispatch shim; provider versions **4.1.2 / 3.1.6 / 2.3.4**
+  reported, context created (`maxRender=1920x1080`, flags 0x128, 76 ms), and a real synthetic
+  **857x482 -> 1280x720** dispatch returned the exact input colour on a 100% coverage readback, validation
+  0/0 and no device removal. `dx12Fsr4IsAvailable/IsActive/GetFsr4Status/SetConfig/SetUpscaleParams` are
+  wired; `dx12Fsr4Present` still returns false pending frame capture/output-ring integration, so the
+  in-game present path remains bilinear.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -175,7 +182,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | in-game RT shadows + hand denoise run (1.48M tris); motion is camera-derived (no MV handle), FSR4/CAS, frame generation, Ray Regeneration/NRC and HDR10 SDR→PQ are still open; the bench mask readback export is a stub | [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png) |
+| Rust visual parity incomplete | RT shadows + hand denoise run in-game; FSR4 provider/context/dispatch are real but the present path is still bilinear (no capture/output ring), FG/RR/NRC and HDR10 PQ are open; mask readback export is a stub | [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -208,9 +215,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W5 FidelityFX next**: FSR4 upscaling first (replace the bilinear present blit), then Frame Generation,
-  Ray Regeneration and Radiance Caching; each needs provider load, dispatch, state rebind and a factory
-  A/B. Then a pose-matched C++/Rust comparison and the first Rust all-on baseline. Read
+- **W5 capture + FSR4 present next**: port the 98-float camera block/depth copy/MV compute from the frozen
+  `ngx_dlss_render.*`, then wire the FSR4 output ring, blit-path dispatch, double-upscale latch and
+  HUD-after-upscale composite. Then Frame Generation, Ray Regeneration and Radiance Caching. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
