@@ -38,7 +38,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Command model | each encoder is a W2 `CommandContext` (3-slot allocator/list ring, one open list); one process-wide `CommandSync` (open-list count + highest submitted queue-fence value) and one deferred-delete queue live in the session |
 | Teardown | encoder destroy waits its last submission, closes a stray list, and drains the deferred queue when the whole queue is provably idle; `dx12DestroyResource` defers while a list is open or the GPU is behind |
 | Surfaces | a third generation-checked `HandleTable<Surface>`; `dx12CreateSurface` uses the window client rect and `HdrConfig::from_env(0, 203)`, `configure`/`acquire`/`present` map to the W2 state machine, and a successful configure sets the oracle's `gActiveSurface` |
-| Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a same-size/same-format source is a `CopyTextureRegion`; **any other size/format is the fullscreen sampling blit** (`blit.rs`: lazily compiled fullscreen-triangle VS + bilinear PS, `LinearClamp` static sampler, top-left UV) into the acquired back buffer — the `render_scale != 100` present path. FSR/CAS sharpening remains W5 |
+| Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a same-size/same-format source is a `CopyTextureRegion`; **any other size/format is the fullscreen sampling blit** (`blit.rs`: lazily compiled fullscreen-triangle VS + one of six PS variants, `LinearClamp` static sampler, top-left UV) into the acquired back buffer — the `render_scale != 100` present path. The variants are the oracle's `pso`/`psoSharpen`/`psoHdr`/`psoHdrSharpen`/`psoHud`/`psoHdrHud` set (W5.8): HDR10 sRGB→PQ/Rec.2020 at the pushed paper white, CAS sharpening on the non-upscaler path, and the PQ HUD overlay. The exact-size fast path is bypassed when HDR or CAS is active (§7 #18) |
 | HUD overlay | `dx12SetHudOverlay(tex, w, h)` stores the **generation-checked** handle of Java's native-resolution GUI colour target in the session (`HudOverlayState`, the oracle's `gHudTex`/`gHudW`/`gHudH`); `0` clears it, a stale/wrong-kind push disables it with one evidence line, and destroying that texture clears it. After the world blit (copy **or** scaled) the same open list composites the overlay full-screen with the oracle's premultiplied-alpha `ONE`/`INV_SRC_ALPHA` PSO (`BlitVariant::Hud`, one per back-buffer format) before the `COMMON`/present handoff — the `hud_native=1` path (§6.7) |
 | Submit/present handoff | `dx12Submit` records the queue-fence ticket on the active surface's acquired back buffer (`Surface::note_submitted`, the oracle's `submitCommandList` write), so a reacquire can wait for in-flight GPU work; `dx12PresentSurface` flushes the deferred-delete queue after the present fence |
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
@@ -47,7 +47,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
 | Evidence | eight temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **51/51**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone, the W3 scaled-blit harness **83/83** in SDR and **83/83** in HDR10, and the W3.7 HUD-composite harness **139/139** in SDR and **139/139** in HDR10 (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5/§6.6/§6.7) |
-| Remaining for the visible frame | the async renderer, `dx12GetTimestampNow` (documented `0` tombstone), the HDR push, FSR/CAS upscaling and the HDR10 SDR→PQ transfer; the scaled present blit (§6.6) and the `hud_native` overlay composite (§6.7) are delivered, and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
+| Remaining for the visible frame | the async renderer and `dx12GetTimestampNow` (documented `0` tombstone); the scaled present blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), **CAS sharpening and the HDR10 SDR→PQ transfer incl. the PQ HUD (W5.8, §6.6/§6.7)** are delivered, and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -362,8 +362,9 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Texture readback / dump / active colour**: `dx12ReadbackTexturePixels` (the surface sibling
   `dx12ReadbackSurfacePixels` is wired, §4.4), `dx12DumpTextureToFile`, `dx12DumpSurfaceToPpm`,
   `dx12GetActiveColorTexture`.
-* **HDR config push**: `dx12SetHdrConfig` / `dx12GetHdrStatus` — the W2 HDR decision exists, but the
-  ABI push is still a stub, so `dx12CreateSurface` resolves `HdrConfig::from_env(0, 203)` (§7.1 gap 3).
+* **HDR config push — wired in W5.8**: `dx12SetHdrConfig` stores the resolved `HdrConfig` on the
+  bridge and applies it to live surfaces; `dx12GetHdrStatus` returns the mode + effective
+  `fmt=`/`hdr=` + paper white (§7.1 gap 3, §7 #19).
 * **Device raw handles**: `dx12GetDeviceHandle`, `dx12GetQueueHandle` — need
   `windows::core::Interface::as_raw`, i.e. a raw-handle accessor from `redstone-gpu` (this crate
   deliberately does not depend on `windows`). FFX (W5) consumes them.
@@ -907,14 +908,12 @@ are delivered. What remains on the visible-frame path, in priority order:
 
 1. **Indirect draws** (`dx12DrawIndexedIndirect`/`dx12DrawIndirect`): stubbed, one-shot reason line
    (§7.2 gap 7).
-2. **FSR/CAS upscaling and the HDR10 SDR→PQ transfer** (§7.1 gap 4). The fullscreen **bilinear**
-   present blit is delivered (§6.6) and so is the **`hud_native` overlay composite** (§6.7): the
-   shipped profile's `render_scale=67` world image is sampled into the acquired back buffer and the
-   native-resolution GUI target is blended over it. What remains of this block is
-   `dx12SetUpscaleParams` (CAS sharpening) and the FSR4/DLSS/XeSS SR handoff — both W5, with
-   `redstone-passes` still an empty crate. The HDR10 present and overlay pipelines write
-   normalized SDR values into `R10G10B10A2_UNORM` with **no PQ** (a documented W5 fallback, §6.7).
-3. **HDR push**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
+2. **FSR/CAS upscaling and the HDR10 SDR→PQ transfer — delivered (W5.2 + W5.8).** The fullscreen
+   sampling blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), CAS
+   sharpening and the HDR10 PQ present/overlay are wired; the HDR10 variants are measured (§6.6 +
+   `FFX.md` §8.8). What remains of the wider block is the DLSS/XeSS providers and the AMD-FG HDR
+   HUD route (`FFX.md` §9.2).
+3. **HDR push — closed (W5.8)**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
 4. **The async renderer bundle**: `Dx12AsyncContext` already falls back to serial recording on the
    `0` handles `dx12InitAsyncRenderer` returns. Timestamp query pools are delivered (§4.7/§6.5);
    only `dx12GetTimestampNow` remains a documented `0` tombstone.
@@ -1060,14 +1059,17 @@ oracle's P22 fullscreen draw (`dx12_surface.cpp:1497-1617`, `initBlitPipeline` 6
 
 | Piece | Implementation | Oracle |
 |---|---|---|
-| VS/PS | embedded HLSL literals in `blit.rs`, `D3DCompile`d through the existing `graphics::compile_stage` (`vs_5_1`/`ps_5_1`, entry `main`, flags 0) | `kBlitVS`/`kBlitPS` in `dx12_blit_shaders.h`, `compileShaderBytecode` |
+| VS/PS | embedded HLSL literals in `blit.rs`, `D3DCompile`d through the existing `graphics::compile_stage` (`vs_5_1`/`ps_5_1`, entry `main`, flags 0). Six PS variants (W5.8): `FULLSCREEN_PS`, `SHARPEN_PS`, `HDR_PS`, `HDR_SHARPEN_PS`, `HDR_HUD_PS` (+ the SDR HUD reusing the bilinear body) | `kBlitVS` + `kBlitPS`/`kBlitSharpenPS`/`kBlitHudPS` and `kHdrPrelude`+`kBlitHdrBody`/`kBlitHdrSharpenBody`/`kBlitHdrHudBody` in `dx12_blit_shaders.h` |
 | Geometry | fullscreen **triangle** from `SV_VertexID` (`(-1,1)`, `(3,1)`, `(-1,-3)`), `DrawInstanced(3,1,0,0)`, no vertex/index buffer | 4-vertex quad + 6 indices, `DrawIndexedInstanced(6,1,0,0)` |
 | UV | `tc` is `(0,0)` at the attachment top-left; the source is presented upright (no Y flip) | the quad's `(-1,1)→(0,0)` / `(1,-1)→(1,1)` mapping |
 | Sampler | `BindingKind::SampledImage` → the W2 root signature's static `MIN_MAG_MIP_LINEAR` + `CLAMP` sampler (`s0`); `t0` is the one SRV table | the `D3D12_FILTER_MIN_MAG_MIP_LINEAR`/`CLAMP` static sampler, `t0` table |
-| PSO | `PipelineCache::get_or_create` from a `GraphicsPipelineDesc` (one opaque colour target, no depth, triangle list, cull off), one pipeline per back-buffer format: SDR `R8G8B8A8_UNORM` (GpuFormat 6) and HDR10 `R10G10B10A2_UNORM` (GpuFormat 48) | one PSO pair per RTV format (`pso`/`psoHdr`), cull none, `FrontCounterClockwise = FALSE` |
-| Descriptors | `push_descriptors` copies the source SRV from the session SRV heap into this frame's draw-ring slot and binds the table; the transient SRV slot is released immediately after the copy | `blitBindRawTextureSRV` writes the SRV into the draw ring and binds the table (the P24 fix: the handle must belong to the bound heap) |
+| PSO | `PipelineCache::get_or_create` from a `GraphicsPipelineDesc` (one opaque-or-blended colour target, no depth, triangle list, cull off), one pipeline per (back-buffer format, variant): SDR `R8G8B8A8_UNORM` (GpuFormat 6) and HDR10 `R10G10B10A2_UNORM` (GpuFormat 48) × `pso`/`psoSharpen`/`psoHdr`/`psoHdrSharpen`/`psoHud`/`psoHdrHud` | the oracle's six-PSO set (`dx12_device.cpp:6402-6411`), cull none, `FrontCounterClockwise = FALSE` |
+| Parameters | `b0` (sharpness, 1/srcW, 1/srcH) and `b1` (paper white, display peak, hdrEnabled) are **root CBVs** from one UPLOAD buffer (two 16-byte blocks per ring slot × draw, 256-byte aligned); the register layout is the oracle's cbuffer text verbatim | the oracle binds the same two cbuffers as **root constants** (root params 1/2, `initBlitPipeline` 6234-6247; `setBlitHdrParams` writes `b1`) |
+| Descriptors | the SRV is written with `CreateShaderResourceView` into a private 3×2-slot shader-visible ring (one slot per command-ring slot × draw) and bound with `SetGraphicsRootDescriptorTable`; no descriptor is copied | `blitBindRawTextureSRV` writes the SRV straight into the draw ring and binds the table (the P24 fix: the handle must belong to the bound heap). The W2 `push_descriptors` texture path is **not** used: it copies from a shader-visible heap, which the debug layer rejects (ERROR 654) |
 | Back buffer | raw `ForeignDispatch` block: `COMMON→RENDER_TARGET`, `OMSetRenderTargets`, full-attachment viewport/scissor, `DrawInstanced`, `RENDER_TARGET→COMMON` | the oracle's `transitionTo`/`RSSetViewports`/`OMSetRenderTargets`/draw/restore block |
 | Source state | `transition_texture(source, ResourceUse::ShaderRead)` before the draw, `ResourceUse::Common` after | `transitionTextureTo(..., PIXEL|NON_PIXEL_SHADER_RESOURCE)` then `COMMON` (step 7) |
+| CAS | `mode=1 && sharpness>0` selects `psoSharpen`/`psoHdrSharpen`; sharpening happens in SDR-encoded space before the PQ transfer, `clamp(±0.15)`, `saturate`; an FSR4 output never sharpens | `dx12_surface.cpp:1559-1585` |
+| HDR10 | `R10G10B10A2_UNORM` + HDR active selects `psoHdr`/`psoHdrSharpen`/`psoHdrHud`: sRGB EOTF → Rec.709/2020 matrix → × paper white (203 default) → SMPTE ST 2084 PQ; the HUD de-premultiplies → PQ → re-premultiplies | `kHdrPrelude` + the three HDR bodies; `setBlitHdrParams` paper white |
 
 The pipeline is **lazy** (first scaled blit) and the PSO is cached per format; a compile/PSO failure
 is remembered so the per-frame path never retries. All fallible setup happens before the first
@@ -1167,7 +1169,7 @@ not a second shader — performs the composite.
 | Ordering | world blit (copy or scaled) → `Session::compose_hud_overlay` → back buffer back in `COMMON` → Java submits/presents. Both world branches composite; the null-source black clear does **not** (the oracle returns before the HUD block) | world draw → HUD draw → `RENDER_TARGET -> PRESENT` |
 | Source state | overlay `-> PIXEL|NON_PIXEL_SHADER_RESOURCE` through the W2 tracker before sampling, `-> COMMON` after (the next frame's GUI pass starts from `COMMON`) | `blitBindSourceTexture` + step 7 `COMMON` restore |
 | Recorder | `blit::record_hud_composite` reuses `record_fullscreen_sample` (the world blit's recorder), so the two draws differ only in the pipeline, the labels and the counter | the HUD block reuses the blit pipeline/root signature |
-| HDR10 | the HUD variant exists on `R10G10B10A2_UNORM` but writes the sampled SDR values with **no PQ**, consistent with the world blit's documented W5 gap (§7 #18). Deliberate **W5 SDR-only fallback**: a `psoHdrHud`-equivalent (de-premultiply → ST 2084 PQ → re-premultiply, `kBlitHdrHudBody`) lands with the SDR→PQ transfer so both drawings stay in one transfer function | `psoHdrHud` + `setBlitHdrParams` (b1 paper white) |
+| HDR10 | **delivered (W5.8)**: `BlitVariant::HudHdr` runs the oracle's `kHdrPrelude + kBlitHdrHudBody` (de-premultiply → Rec.2020 ST 2084 PQ at the paper white → re-premultiply) with the same `(ONE, INV_SRC_ALPHA)` blend and the same `b1` block the world present used; the SDR overlay is byte-identical to W3 | `psoHdrHud` + `setBlitHdrParams` (b1 paper white) |
 | Failure policy | every failure (stale handle, unsampled kind, PSO failure, recording failure) logs one `[dx12-hud] composite skipped:` line per **distinct** reason, counts `native.surface.hud.skipped`, and returns; the world frame still presents | `gHudCompositeFail` + `gHudLastError`, `[dx12-hud] composite skipped:` |
 
 `renderer/.tmp/jni-harness/HudHarness.java` drives the real adapter on a real SDL HWND: it pushes
@@ -1255,7 +1257,7 @@ no Minecraft client was launched. The same DLL then passed the whole no-regressi
 | 2 | handles are raw `Dx12Object*`; stale = arbitrary memory | `(generation, slot)` + kind check; stale/wrong-kind throw | `PORTING-MANIFEST-support.md` §3 requires `Handle<T>` + registry + generation |
 | 3 | `createBuffer` stores `size` and derives stride from `Height == 1` at the FFX boundary | `BufferDescription::for_buffer(BRIDGE_BUFFER_STRIDE = 1, size)` | the JNI ABI has no stride field; stride 1 is at least *explicit*. W5 must add a stride-carrying path for FFX buffers (`CONTRACTS.md` §1) |
 | 4 | SRV mip range is `max(0, baseMip)`/`max(1, mipLevels)`, out-of-chain accepted | the range is clamped into the chain, once-warned | the typed `SrvViewDescription` rejects out-of-range mips; the ABI boundary must not fail where C++ succeeded |
-| 5 | SRV created in a CPU-only mirror heap **and** the shader-visible heap | shader-visible heap only | the mirror existed only as a `CopyDescriptorsSimple` source for `pushDescriptors` (`RESOURCES.md` §7); the bridge has no push path yet. `CbvSrvUavHeap::create_with_cpu_mirror` is the switch when W3 draw state lands |
+| 5 | SRV created in a CPU-only mirror heap **and** the shader-visible heap | shader-visible heap only for the Java-facing views; the fullscreen present draws create their SRV directly in a private shader-visible ring (`blit.rs`) instead of copying descriptors | the debug layer rejects `CopyDescriptorsSimple` whose source is a shader-visible heap ([ERROR 654](https://learn.microsoft.com/windows/win32/direct3d12/descriptors): such a heap is CPU write-only), so `push_descriptors`' texture path is not used by the blit; `CbvSrvUavHeap::create_with_cpu_mirror` remains the switch if the W2 push path is fixed |
 | 6 | `destroyObject` enqueues a deferred delete keyed by the queue fence | same mechanism, in the bridge: the session owns a W2 `RetireQueue` over the registry entries and releases when `open_lists == 0` and `completed >= queue_fence_value`; an object destroyed while a list is open gets the oracle's sentinel and is back-filled at flush | `RESOURCES.md` §9; `Destroy` cannot throw, so a *stale* handle is still a warn-only no-op unlike the oracle's UB on a dangling pointer |
 | 7 | `EnsureDevice` creates draw/RTV/DSV heaps too | creates the SRV/UAV + sampler heaps and the oracle's 622,592-slot draw ring; per-frame RTV/DSV heaps stay with their owners (`RESOURCES.md` §6) | the draw ring is needed by `dx12SetPipeline`/`dx12PushDescriptors`, so it moved into the session with the pipeline layer; the per-context/per-surface RTV/DSV heaps remain where their lifetime is |
 | 8 | `mapBuffer(read=false, write=false)` maps and returns a pointer | `InvalidArgument` | the Java `MappedView` contract always sets one direction; a request with neither is a caller bug |
@@ -1267,9 +1269,9 @@ no Minecraft client was launched. The same DLL then passed the whole no-regressi
 | 14 | `destroyCommandEncoder` only decrements the open-list count and flushes | `CommandContext::destroy` waits the context's last ticket, closes a stray list, then the bridge drains the session queue **only when the whole queue is idle**, else flushes | a one-shot encoder that submitted work would otherwise leave its post-submit deferred deletes pending until the next frame's submit (`queue_fence_value + 1`); draining on a provably idle queue is the oracle's `flushPendingDeletes(force=true)` precondition and what "teardown drains" means here |
 | 15 | `dx12CreateSurface` prints the error and returns `nullptr` | logs the typed error and returns `0` | identical observable behaviour: `Dx12GpuSurface`'s constructor throws its own `IllegalStateException` on a zero handle (`jni_bridge_p5.cpp:47-58`) |
 | 16 | `dx12GetActiveSurfaceHandle` returns the raw `Dx12Surface*` | returns the registry handle | the value is opaque to Java and only fed back into the bridge's own exports (`dx12ReadbackSurfacePixels`); a stale one fails fast instead of dangling |
-| 17 | `readbackSurfacePixels` decodes HDR10 PQ→SDR (`hdrDecodeTexelToSdr8`) | 10-bit channels are scaled to 8-bit, **no PQ decode** | the PQ transfer function belongs to HDR presentation (W5/W6); the diagnostic samples only need "black vs not black", and no colour-accurate HDR claim is made |
-| 18 | a non-null blit is a fullscreen shader draw (bilinear/CAS + FSR/DLSS/XeSS), so a smaller source is upscaled | same-size/same-format source → `CopyTextureRegion` (the exact-size fast path); any other size/format → the bilinear fullscreen sampling blit (§6.6); the `hud_native` overlay is a second blend-enabled PSO of that same draw (§6.7). CAS sharpening and the FSR4/DLSS/XeSS handoff are W5 | the draw itself is now real and measured (corner/centre pixels in §6.6/§6.7), so the upscale and composite claims are no longer overstatements; the upscaler providers and the sharpening pass still need their W5 ports, and the HDR10 variant deliberately lays out SDR values without PQ |
-| 19 | Java's `hdr=` mode reaches native through `dx12SetHdrConfig` before the first surface | that export is still an ABI v1 stub, so `dx12CreateSurface` resolves `HdrConfig::from_env(0, 203)` (SDR unless `DX12_HDR` overrides) | the W2 HDR decision exists but the push/status ABI is a separate W2 integration item; the surface layer must still create a working SDR swapchain until then |
+| 17 | `readbackSurfacePixels` decodes HDR10 PQ→SDR (`hdrDecodeTexelToSdr8`) | 10-bit channels are scaled to 8-bit, **no PQ decode** | the diagnostic contract predates the PQ present and only needs "black vs not black"; the HDR10 present writes PQ (W5.8), and the ignored GPU probes decode the codes with a test-only SMPTE ST 2084 reference (`blit::pq`) instead of changing this export |
+| 18 | a non-null blit is a fullscreen shader draw (bilinear/CAS + FSR/DLSS/XeSS), so a smaller source is upscaled | same-size/same-format source → `CopyTextureRegion` (the exact-size fast path), **unless HDR10 or CAS is active**, because the copy cannot apply the PQ transfer or the unsharp mask; any other size/format → the fullscreen sampling blit (§6.6) selecting the oracle PSO (`pso`/`psoSharpen`/`psoHdr`/`psoHdrSharpen`); the `hud_native` overlay is a blend-enabled PQ/SDR variant of that same draw (§6.7) | **W5.8 closed the CAS and HDR10 halves**: `dx12SetUpscaleParams` now drives the sharpen variant exactly where the oracle applies it (`upscale_mode=1 && sharpness>0`, never over an FSR4 output), and the HDR10 variants are measured (PQ codes, HUD composite, CAS A/B; `FFX.md` §8.8) |
+| 19 | Java's `hdr=` mode reaches native through `dx12SetHdrConfig` before the first surface | **wired (W5.8)**: the push is resolved through `DX12_HDR`/`DX12_HDR_PAPER_WHITE`, stored on the bridge, applied to every live surface (their next configure re-decides the format), and `dx12CreateSurface` uses it (falling back to the env when Java never pushed) | the oracle stores the mode/paper white in globals and decides at swapchain creation (`hdrSetConfig`, `dx12_hdr.cpp:179-200`); the Rust bridge keeps the same lifetime and the same environment override |
 | 20 | `createGraphicsPipeline` prints to stderr and returns `nullptr` for **every** failure, including a truncated packed buffer | a malformed descriptor throws `IllegalStateException` with the field name and byte offset; a `D3DCompile`/`CreateGraphicsPipelineState` failure logs and returns `0` | the Java packer is the only writer of the buffer, so a zero handle would hide a packing bug. A compile/PSO failure is *not* a packing bug: Java handles `0` as "pipeline skipped, non-fatal" (the 26.4 optional pipelines need that path) |
 | 21 | a pipeline handle is a raw `Dx12Pipeline*`; `destroyPipeline` deletes it immediately | a generation-checked registry handle around `Arc<W2 GraphicsPipeline>`; destroy evicts the `CreateInfo` and defers the `Arc` release through the session retire queue while a list is open or the queue fence is behind | `PORTING-MANIFEST-support.md` §3 (generation-checked handles) plus the same no-release-under-in-flight-work rule the resources use; the oracle could only rely on Java's teardown ordering |
 | 22 | `setPipeline` returns false for a null pipeline / closed list; a dangling pointer is UB | also returns false (never throws) for an unknown/stale/wrong-kind pipeline handle; the error names the actual kind | `Dx12RenderPassBackend.applyPipeline` is mid-frame when this runs: a `false` skips the pass (and tries the alternate PSO variant), while a throw would abort the frame |
@@ -1284,8 +1286,8 @@ no Minecraft client was launched. The same DLL then passed the whole no-regressi
 | 31 | `dx12GetTimestampNow` ran a temporary heap + one-shot `EndQuery`/resolve and returned a real GPU tick | returns `0` (`getTimestampCalibrationOffset` then computes `gpuNanos = 0`) | a per-call temporary heap needs a W2 query API (§7.2 gap 11); the only consumer is the profiler calibration, and real ticks are available through the wired query-pool exports |
 | 32 | the HUD overlay is a raw `Dx12Object*` in `gHudTex`; a resize that destroyed the GUI target left a dangling pointer, and `destroyObject` never touched it | `Session.hud` stores the **generation-checked registry handle**; `dx12SetHudOverlay` validates kind + generation at push (a bad push disables the overlay with one line), the blit re-validates at use (a handle that dies between the push and the blit is skipped, not dereferenced), and `dx12DestroyResource` clears the overlay when the destroyed texture is the pushed one | the raw pointer was the one place in the surface path where a Java lifetime bug became UB instead of a defined frame; Java re-pushes every frame, so clearing is always safe |
 | 33 | the HUD draw runs inside the world blit's `RENDER_TARGET` bracket (one barrier pair for both draws) | the composite is a second `COMMON -> RENDER_TARGET -> COMMON` bracket recorded after the world blit returns | the world blit's recorder must stay fail-soft per draw (§6.6): keeping the bracket open across two independent, individually fallible recordings would leave the back buffer in `RENDER_TARGET` when the second one fails. `COMMON`/`PRESENT` are the same value and the transition preserves content, so the frame is identical; the cost is one extra barrier pair per frame with the overlay on |
-| 34 | HDR10 uses `psoHdrHud`, which de-premultiplies, converts Rec.709 SDR → Rec.2020 PQ at the pushed paper white, then re-premultiplies (and `setBlitHdrParams` fills `b1`) | the HUD variant exists on `R10G10B10A2_UNORM` but writes the sampled SDR values with no PQ — the **same** documented gap as the HDR10 world blit (§7 #18) | the world image in that back buffer is not PQ-encoded either; applying PQ to the overlay alone would make the GUI materially darker than the world. Both transfer functions land together in W5 |
-| 35 | the composite evidence line names the producer: `world=fsr4\|dlss\|xess\|direct` | `world=direct` (no upscaler exists in W3) plus `path=scaled\|copy` naming the present branch that wrote the back buffer, in the contract's field order (`hud=… backbuf=… world=… blend=premult-alpha`, `PORTING-MANIFEST-support.md` §5) | the upscaler names are W5; the contract's no-regression form (`[dx12-hud] composite ok hud=1280x720 backbuf=1280x720`) is preserved verbatim, and the extra field is additive |
+| 34 | HDR10 uses `psoHdrHud`, which de-premultiplies, converts Rec.709 SDR → Rec.2020 PQ at the pushed paper white, then re-premultiplies (and `setBlitHdrParams` fills `b1`) | **delivered (W5.8)**: `BlitVariant::HudHdr` is the oracle body (`kHdrPrelude + kBlitHdrHudBody`) with the same `(ONE, INV_SRC_ALPHA)` blend and the same `b1` paper-white block the world present used; the SDR overlay stays byte-identical | the HDR10 world present (`psoHdr`/`psoHdrSharpen`) landed in the same wave, so the overlay and the world share one transfer function; the measured composite over PQ black is `[0.2346, 0.2864, 0.1740]` against the analytic `[0.2341, 0.2860, 0.1737]` (`FFX.md` §8.8) |
+| 35 | the composite evidence line names the producer: `world=fsr4\|dlss\|xess\|direct` | `world=direct` plus `path=scaled\|copy` naming the present branch that wrote the back buffer and `pq=0/1` naming the overlay transfer, in the contract's field order (`hud=… backbuf=… world=… blend=premult-alpha`, `PORTING-MANIFEST-support.md` §5) | the contract's no-regression form (`[dx12-hud] composite ok hud=1280x720 backbuf=1280x720`) is preserved verbatim; the `pq=` field is additive and the FSR4 producer name is on the `[dx12-fsr]` lines |
 | 36 | `dx12RtUpdateSection` created the section's vertex/index buffers **during** the upload (on a chunk-worker thread) | the upload decodes and stores CPU geometry only; `dx12RtBuildScene` creates the VB/IB and the BLAS on the render thread | one process-wide bridge mutex serializes uploads (the oracle had a per-scene mutex and device calls are thread-free). Moving allocation out of the lock's long tail keeps worker stalls short and every D3D12 call on the render thread; the observable contract (`true`/`false` + one WARN) is unchanged |
 | 37 | `dx12RtUpdateSection` returned `false` when no device existed | the export lazily creates the session device like the other W3 resource exports | the bridge convention (`dx12CreateTexture` etc.) is create-or-reuse; Java calls `dx12CreateDevice` first, so this only matters for an out-of-order startup, where creating is better than silently dropping the world's first chunks |
 | 38 | `dx12RtEnsurePipeline`/`dx12RtDispatch` were stubs; the mask mechanics were proven by the leased `redstone_rt::sun_mask` probe over a real built TLAS | **wired in W4.3**: the authored `rt_sun_cone_shadow.hlsl` from the shader catalog, the oracle's 4-parameter root signature, and the real 336-byte `ShaderPackUniforms` CBV over `AccelScene::active_tlas()` | the authored HLSL, define set and uniform prefix now exist, so the shipped shader runs behind the game's exact dispatch instead of a synthetic stand-in (`RT.md` §10–§11) |
@@ -1320,20 +1322,24 @@ that same policy: malformed data throws, environment failures keep the oracle's 
    and logs the residual; on this runtime's debug layer the footprint is not flagged (§5), but a
    stricter validator could. Fix: padded readback allocation on the Java side, or a W2
    `copy_texture_to_buffer_padded`.
-3. **The HDR config push/status ABI is still a stub.** `HdrConfig`/`HdrDecision` are implemented in
-   W2, but `dx12SetHdrConfig`/`dx12GetHdrStatus` are not wired, so the surface ignores Java's
-   `hdr=` push and resolves only `DX12_HDR`/`DX12_HDR_PAPER_WHITE`. Fix: store the pushed config in
-   the session and pass it to every new `SurfaceConfig`.
+3. **Resolved (W5.8): the HDR config push/status ABI.** `dx12SetHdrConfig` resolves the Java push
+   through `DX12_HDR`/`DX12_HDR_PAPER_WHITE`, stores it on the bridge and applies it to every live
+   surface (the next configure re-decides the format); `dx12CreateSurface` reads it, falling back
+   to the environment when Java never pushed (so an automation-only `DX12_HDR=2` run is unchanged).
+   `dx12GetHdrStatus` returns a non-empty line in every state, including the **effective**
+   `fmt=`/`hdr=` pair, so a forced mode on an SDR panel cannot be misread as active HDR10.
 4. **Resolved for the bilinear present path and the `hud_native` composite (W3/W3.7): the
    fullscreen sampling draws.** W2 still has no back-buffer-shaped draw API (gap 1), so the bridge
    records both through `ForeignDispatch` (`blit.rs`); the pipeline/SRV/sampler are W2 objects, so
    nothing here duplicates the descriptor, root-signature or PSO layers, and the overlay is a second
    `CreateInfo`/PSO variant of the same recorder, not a second renderer. A render-resolution source
    (the shipped `render_scale=67` path) is upscaled and presented and the native-resolution GUI
-   target is composited over it (§6.6/§6.7, SDR and HDR10 measured). **Still open (W5):** FSR4 /
-   DLSS / XeSS, CAS sharpening (`dx12SetUpscaleParams`), the HDR10 SDR→PQ transfer — which also
-   buys the oracle's `psoHdrHud` variant (§7 #34) — and the AMD-FG HUD routes (`uiResource` /
-   present-callback shadow copy, `amd_fg.cpp:761-802`), all of which need `redstone-passes`/W5.
+   target is composited over it (§6.6/§6.7, SDR and HDR10 measured). **Closed since:** the FSR4
+   handoff (W5.2, `FFX.md` §5.5), CAS sharpening (`dx12SetUpscaleParams` now selects the sharpen
+   PSO, W5.8), the HDR10 SDR→PQ transfer for the world **and** the overlay (`psoHdr`,
+   `psoHdrSharpen`, `psoHdrHud`; W5.8, `FFX.md` §8.8). **Still open:** DLSS/XeSS and the AMD-FG
+   HUD routes (`uiResource` / present-callback HDR PQ, `amd_fg.cpp:761-802`), which need
+   `redstone-passes`/W6.
 5. **`cmd::Retired` is resource-shaped.** It only carries `Texture`/`Buffer` (its own copy-scratch
    use), so deferring a destroyed sampler/texture-view needed a bridge-owned
    `RetireQueue<DeferredObject>`; `RetireQueue<T>` is generic but one shared queue type would avoid
@@ -1507,8 +1513,12 @@ W3.7 HUD composite adds `blit::tests::*` (3 more, no device and no compiler): th
 one colour target of the back-buffer format with `blend = Some(PREMULTIPLIED_OVER)` whose ordinals
 are exactly `ONE`(4)/`INV_SRC_ALPHA`(9)/`ADD`(0) for colour and alpha, the same `t0` + `LinearClamp`
 root plan, no vertex input and cull off; the blend state separates the present and overlay
-`PipelineKey`s (and the HDR10 overlay variant is a third identity); and the overlay shares the world
-blit's VS/PS bytecode and root layout with no PQ/oetf code in the fallback shader. `state::tests::*`
+`PipelineKey`s (and the HDR10 overlay variant is a third identity); the overlay shares the SDR world
+blit's VS/PS bytecode and root layout, while the HDR10 bodies carry exactly one PQ transfer and the
+SDR bodies none (`blit::tests::the_hdr_variants_apply_exactly_one_transfer_and_one_gamma_decode`).
+W5.8 adds the six-variant identity/root-plan table (`the_six_variants_have_distinct_create_info_
+identities_and_root_plans`), the CAS body/parameter packing and the ST 2084 reference values.
+`state::tests::*`
 adds 3: the `HudOverlayState` set/clear/destroy transitions (including "destroying a different
 texture must not clear the overlay"), the `composite ok #N` log filter (#1–#3 then every 600th) and
 the once-per-distinct-reason skip/reject lines, and a push before `dx12CreateDevice` that is
@@ -1534,12 +1544,13 @@ leak: each harness's own validation window (device creation → teardown) is cle
 The render-pass / clear / draw block (§4.6) and the rasterizer state (§7.2 gap 1) are done. Next,
 in dependency order:
 
-1. **FSR/CAS present hooks + HDR10 transfer (W5)**: the bilinear scaled blit (§6.6) and the
-   `hud_native` composite (§6.7) are delivered, so `render_scale != 100` plus `hud_native=1`
-   presents the upscaled world with the native-resolution GUI on top. Still to hand to the present
-   hooks: the CAS sharpen pass (`dx12SetUpscaleParams`), the FSR4/DLSS/XeSS SR handoff, the HDR10
-   SDR→PQ transfer (which also buys the oracle's `psoHdrHud` overlay variant, §7 #34), and the
-   AMD-FG HUD routes (`uiResource` / present-callback shadow copy).
+1. **FSR/CAS present hooks + HDR10 transfer — delivered (W5.2 + W5.8).** The bilinear scaled blit
+   (§6.6), the `hud_native` composite (§6.7), the FSR4 handoff (`FFX.md` §5.5), CAS sharpening and
+   the HDR10 SDR→PQ transfer for the world **and** the overlay (`psoHdr`/`psoHdrSharpen`/
+   `psoHdrHud`) are in place, so `render_scale != 100` + `hud_native=1` presents the upscaled world
+   with the native-resolution GUI on top in SDR and HDR10. Still open: the DLSS/XeSS providers and
+   the AMD-FG HUD routes under HDR (live FG attach is refused on HDR10, so the blit composites the
+   PQ HUD; `FFX.md` §9.2).
 2. **Indirect draws (§7.2 gap 7)**: a `CommandContext` API for `ExecuteIndirect` that keeps the
    draw state valid, then wire `dx12DrawIndexedIndirect`/`dx12DrawIndirect`.
 3. **Empty scissor (§7.2 gap 8)**: an `Empty` scissor the bridge can record instead of skipping.
@@ -1554,9 +1565,9 @@ in dependency order:
    process exit and its `Device::Drop` (InfoQueue callback unregister + validation-session end)
    never runs. W6 needs either a new export or a JVM shutdown hook to close the validation
    inventory deterministically on debug-layer runs.
-8. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
-   `dx12CreateSurface` applies Java's `hdr=` mode (today only `DX12_HDR` reaches the surface,
-   §7.1 gap 3 and §7 #19).
+8. **HDR push/status — closed (W5.8)**: `dx12SetHdrConfig`/`dx12GetHdrStatus` are wired to the W2
+   `HdrConfig`; `dx12CreateSurface` applies Java's `hdr=` mode (with the environment as the
+   no-push/automation override, §7.1 gap 3 and §7 #19).
 9. **W2 query-heap API (§7.2 gap 11)**: a W2 `QueryHeap` + `CommandContext::end_query` /
    `resolve_query_data` replaces `query_raw.rs`'s raw D3D12 + `ForeignDispatch`, stops timestamp
    writes from invalidating the draw-state cache, and lets `dx12GetTimestampNow` return a real tick
@@ -1580,7 +1591,7 @@ surface record.
 | `dx12GetFsr4Status` | settings page (0 direct call sites today) | One-line status; non-null in every state: `not initialised` / `unavailable: <error>` / `ready provider='…' (id=0x…) … enabled=… active=… frames=…`. |
 | `dx12Fsr4SetPresentInputs(depth, mv, width, height)` | `Dx12GpuSurface` when the capture handles change | Records the push in `Bridge::fsr4_present_inputs` (depth/MV handles, render size, push count); logs once when the inputs change. The depth is the **depth-only fallback** when no frame capture exists. |
 | `dx12Fsr4Present(ctx, surface, color, depth, mv, renderW, renderH)` | `Dx12GpuSurface.present()` | The present **fallback**: Java skips it when the blit path owns FSR4, in which case it returns `false` with the oracle's one-shot "already upscaled by blit path this process" latch. For a no-blit frame it acquires the back buffer and runs capture → FSR4 → output copy with `compose_hud=false`; returns `true` only after the copy, never on failure. |
-| `dx12SetUpscaleParams(mode, sharpness)` | `Dx12Backend.pushUpscaleParams()` | Records the mode and clamps sharpness to `0..=1`, logs once on change. The bilinear scaled blit stays active; CAS/FSR4 sharpening is not claimed. |
+| `dx12SetUpscaleParams(mode, sharpness)` | `Dx12Backend.pushUpscaleParams()` | Records the mode and clamps sharpness to `0..=1`, logs once on change. **W5.8**: `mode=1 && sharpness>0` selects the CAS variant on the non-upscaler sampled present (SDR `psoSharpen`, HDR `psoHdrSharpen`); it also bypasses the exact-size copy so the mask runs at 1:1. An FSR4 output is never sharpened (the oracle's rule). FSR4's own `enableSharpening` stays `false` (no JNI field). |
 
 The seven FSR4/upscale bodies live in `crates/native/src/exports/w5.rs` (six) and `w3.rs`
 (`dx12SetUpscaleParams`)
@@ -1607,7 +1618,8 @@ The shared-capture aliases are wired in the same file:
 * The present fallback returns `true` only after its output copy; a failure is a logged `false`,
   never a false "FSR-upscaled" signal. It is skipped once the blit latch is non-zero (the oracle's
   process-wide latch).
-* `dx12SetUpscaleParams` records the push but does not pretend the CAS pass ran.
+* `dx12SetUpscaleParams` records the push and selects the CAS variant where the oracle does
+  (`upscale_mode=1 && sharpness>0`, never over an FSR4 output).
 * `Bridge::default()` has no session; the unit test
   `state::tests::fsr4_without_a_device_is_inactive_and_never_creates_one` pins that all three
   availability/active answers stay false and no device is created.
@@ -1665,11 +1677,12 @@ Release DLL: `renderer/out/dx12_mc.dll`, 2,066,944 bytes, sha256 `2b001d71bf1951
 Delivered and offscreen-verified: shared capture, the 3-slot output ring, exactly-one-per-frame
 latch, `ForeignDispatch` rebind, back-buffer copy, and the validation-clean native blit path. Pending
 the lead's in-game acceptance run: the same sequence inside Minecraft (in-world HUD/overlay, HDR,
-resize/recreate). Still deferred: RR/NRC provider calls, CAS/FSR4 sharpening, motion policy, the
-present fallback's dedicated encoder and HUD composite, HDR10 measurement, and the FG HUD present
-callback (the live FG surface, interpolation and `PrepareV2` landed in W5.3b, §12.4). No Minecraft
-client was launched in this task; no in-game `[dx12-fsr] blit-path dispatch ok` line is claimed until
-the lead runs the factory client.
+resize/recreate). **Closed since (W5.8):** CAS sharpening, the HDR10 SDR→PQ transfer (world +
+overlay), and the FSR4→HDR10 present (`FFX.md` §8.8). Still deferred: RR/NRC provider calls, the
+motion policy, the present fallback's dedicated encoder and HUD composite, HDR10 FG, and the FG HUD
+present callback (the live FG surface, interpolation and `PrepareV2` landed in W5.3b, §12.4). No
+Minecraft client was launched in this task; no in-game `[dx12-fsr] blit-path dispatch ok` line is
+claimed until the lead runs the factory client.
 
 ## 12. W5.3 Frame Generation JNI wiring (this task)
 
@@ -1927,3 +1940,68 @@ reports coverage. The offscreen shader-level probe is `renderer/docs/FFX.md` §8
 signatures are unchanged and the DLL still exports 199 `Java_*` names. Not exercised: the exports
 through a real JVM and the in-game `resolved/raw` gate; the lead's factory client command is in
 `FFX.md` §8.6.
+
+## 16. W5.8 HDR10 PQ + CAS present (this task)
+
+### 16.1 Exports
+
+| Export | Java caller | Behaviour |
+|---|---|---|
+| `dx12SetHdrConfig(mode, paperWhiteNits)` | `Dx12Backend.pushHdrConfig()` before the first surface | Resolves `mode`/nits through `DX12_HDR`/`DX12_HDR_PAPER_WHITE` (env wins, like `hdrSetConfig`), logs the oracle's `[dx12-hdr] config:` line, stores the config on the bridge and applies it to every live `Surface` (their next configure re-decides and recreates the swapchain if the format changed). Never creates a device or a surface. |
+| `dx12GetHdrStatus()` | settings/status page | One line, non-empty in every state: `HDR: off (hdr=0)` when mode 0, otherwise mode + `ACTIVE`/`display is in SDR mode` + panel peak/min + colour-space name + paper white + the **effective** `fmt=`/`hdr=` pair. The display probe runs on this user-triggered call (`IDXGIOutput6`), never per frame. |
+| `dx12SetUpscaleParams(mode, sharpness)` | `Dx12Backend.pushUpscaleParams()` | Unchanged storage + clamp; `mode=1 && sharpness>0` now selects `psoSharpen` (SDR) / `psoHdrSharpen` (HDR) on the sampled world present and bypasses the exact-size copy (so CAS also runs at 1:1, as in the oracle). One `[dx12-blit] upscale params:` line on change; one `[dx12-blit] present mode:` line when the resulting present mode changes. |
+
+### 16.2 Present selection
+
+`blit_surface` computes `hdr = surface.is_hdr()` (the surface's **effective** format, not the config),
+`paperWhite = surface.hdr_config().paper_white_nits`, and `sharpen = sharpen_requested(upscale)`:
+
+| Condition | Variant |
+|---|---|
+| SDR, no CAS, any size | `pso` (bilinear; the byte-identical W3 path) |
+| SDR, CAS | `psoSharpen` |
+| HDR10, no CAS | `psoHdr` |
+| HDR10, CAS | `psoHdrSharpen` |
+| overlay, SDR | `psoHud` |
+| overlay, HDR10 | `psoHdrHud` |
+
+The FSR4 blit path always selects the non-sharpen variant (`psoHdr` under HDR) and forces the sampled
+draw over the output copy when HDR is active: an FSR4 output is display-resolution and must not be
+sharpened twice, and an exact-size copy cannot apply the PQ transfer.
+
+`b1` carries the paper white, `displayPeakNits = 0` (the native layer has no display-peak accessor
+and the shipped shader ignores it) and `hdrEnabled = 1`; `b0` carries the sharpness and the **source**
+texel size, exactly the oracle's root-constant payloads bound as root CBVs.
+
+### 16.3 Validation hazard found and fixed
+
+The W3 blit bound its source SRV with `push_descriptors`, which copies with
+`CopyDescriptorsSimple` out of the session's shader-visible SRV heap. The debug layer flags that as
+**ERROR 654** ("SrcDescriptorRangeStart points to a descriptor heap type that is CPU write only"):
+a shader-visible heap is CPU write-only, so it cannot be a copy source. The blit now owns a
+private 6-slot shader-visible ring (3 command-ring slots × world/HUD) and writes the SRV with
+`CreateShaderResourceView` (the oracle's `blitBindRawTextureSRV` shape), so the draw is
+validation-clean. The world and HUD draws **must not share** a ring slot: sharing one let the HUD's
+descriptor overwrite the world draw's before the list executed (caught by the HDR10 HUD probe, which
+then read the GUI texture as the world).
+
+### 16.4 Evidence
+
+GPU probes (factory GPU lease, RX 9070 XT, `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`); full log lines in
+`FFX.md` §8.8:
+
+```text
+cargo test -p redstone-native --lib the_hdr10_present_writes_the_pq_curve_and_cas_energy -- --ignored
+  PQ curve codes [0.0, 0.30303, 0.42815, 0.51320, 0.58065] for SDR [0, .25, .5, .75, 1];
+  HDR CAS energy 22.49 -> 41.22 (1.833x); HUD composite [0.2346, 0.2864, 0.1740];
+  validation error/corruption 0; removed_reason=0
+cargo test -p redstone-native --lib cas_sharpening_increases_high_frequency_energy_on_the_sdr_present -- --ignored
+  edge energy 53.29 -> 91.30 (1.713x); validation error/corruption 0; removed_reason=0
+cargo test -p redstone-native --lib the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain -- --ignored
+  provider SDR [64,128,191] -> PQ [0.37830, 0.42424, 0.50635] (expected [0.37844, 0.42431, 0.50681]);
+  validation error/corruption 0; removed_reason=0
+```
+
+`cargo test -p redstone-native --lib`: 65 passed, 14 GPU-ignored (the three probes above plus the
+pre-existing ones). The JNI signatures are unchanged; the release DLL exports **199** `Java_*` names
+(`gen_abi.py --verify-dll`: expected=199 actual=199 missing=0 extra=0).

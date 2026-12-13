@@ -44,6 +44,7 @@ use redstone_diag::{Level, counter, diag, evidence};
 use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, RetireQueue};
 use redstone_gpu::contracts::{BufferDescription, ContractError, ScissorRect, StrideBytes};
 use redstone_gpu::device::feature_level_text;
+use redstone_gpu::swapchain::color_space_name;
 use redstone_gpu::{
     Buffer, BufferUsage, CbvSrvUavHeap, ClearHint, ColorAttachment, DEFAULT_WAIT_TIMEOUT,
     DepthAttachment, DescriptorError, Device, DeviceConfig, DrawBinding, DrawHeap, GpuError,
@@ -52,8 +53,8 @@ use redstone_gpu::{
     TextureDescription, TextureUsage, TextureView,
 };
 use redstone_gpu::{
-    ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceState, ResourceUse, Surface,
-    SurfaceConfig, SurfaceError,
+    ConfigureOutcome, HdrConfig, HdrMode, HdrOutput, PresentMode, PresentStatus, ResourceState,
+    ResourceUse, Surface, SurfaceConfig, SurfaceError, SwapChainFormat,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
@@ -71,15 +72,15 @@ use redstone_ffx::radiance_cache::{NrcConfig, NrcRuntime};
 use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
 
-use crate::blit::{self, BlitPipelines, BlitVariant};
+use crate::blit::{self, BlitParamValues, BlitPipelines, BlitVariant};
 use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
 use crate::surface_raw;
 
 /// The Java `dx12SetUpscaleParams` state (0 = bilinear, 1 = CAS).
 ///
-/// W3 recorded nothing; W5.1 records the push so the state is honest, but the CAS/FSR4
-/// sharpening passes themselves are still deferred (see `renderer/docs/FFX.md`).
+/// The CAS value is consumed by [`crate::blit`] on the sampled world present (`upscale_mode == 1
+/// && sharpness > 0`), exactly the oracle's predicate; an FSR4 output bypasses it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct UpscaleParams {
     pub(crate) mode: i32,
@@ -187,6 +188,15 @@ fn fsr4_skip(path: &mut Fsr4PathState, reason: String) {
     }
 }
 
+/// The oracle's CAS predicate (`dx12_surface.cpp:1559-1566`).
+///
+/// `upscale_mode == 1 && sharpness > 0` requests the sharpen PSO; an upscaler (FSR4) output is
+/// display-resolution and bypasses it, which is why this predicate is only consulted on the
+/// non-upscaler sampled present.
+fn sharpen_requested(upscale: UpscaleParams) -> bool {
+    upscale.mode == 1 && upscale.sharpness > 0.0
+}
+
 fn capture_note(last: &mut Option<String>, text: String) {
     if last.as_deref() != Some(&text) {
         evidence(format!("[dx12-capture] {text}"));
@@ -213,6 +223,8 @@ fn fsr4_blit_path(
     back_buffer: &ID3D12Resource,
     rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
     depth_hint: Option<&Texture>,
+    hdr: bool,
+    paper_white_nits: u32,
     compose_hud: bool,
     present_path: bool,
 ) -> bool {
@@ -388,11 +400,16 @@ fn fsr4_blit_path(
         }
     };
 
-    let output_matches = session.fsr4_outputs.get(slot).is_some_and(|output| {
-        output.width() == surface_width
-            && output.height() == surface_height
-            && output.dxgi_format().0 == surface_format.0
-    });
+    // The exact-size copy fast path is only valid when the output already carries the back
+    // buffer's transfer. An HDR10 back buffer is PQ-encoded and the FSR4 output is SDR-encoded
+    // (the world target is RGBA8), so HDR always takes the sampled blit — the oracle always
+    // draws, it has no copy path at all (`dx12_surface.cpp:1497-1617`).
+    let output_matches = !hdr
+        && session.fsr4_outputs.get(slot).is_some_and(|output| {
+            output.width() == surface_width
+                && output.height() == surface_height
+                && output.dxgi_format().0 == surface_format.0
+        });
     if output_matches {
         {
             let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
@@ -430,12 +447,17 @@ fn fsr4_blit_path(
             );
         }
     } else {
+        // FSR4 output is display-resolution: CAS must not run over it (the oracle skips
+        // sharpening for every SR output, `dx12_surface.cpp:1563`). Under HDR the present takes
+        // the PQ variant; no upscaler output is ever sharpened.
+        let variant = BlitVariant::present(hdr, false);
+        let values = BlitParamValues::for_variant(variant, paper_white_nits, 0.0, 0, 0);
         let pipeline = match session.blit.pipeline_for(
             &session.device,
             &mut session.pipeline_cache,
             &mut session.roots,
             surface_format,
-            BlitVariant::Present,
+            variant,
         ) {
             Ok(pipeline) => pipeline,
             Err(error) => {
@@ -453,10 +475,12 @@ fn fsr4_blit_path(
         if let Err(error) = blit::record_scaled_blit(
             &mut encoder.context,
             &session.device,
-            &mut session.srv_heap,
+            &mut session.blit,
             &pipeline,
             output,
             &back_buffer_view,
+            variant,
+            values,
         ) {
             fsr4_skip(path, format!("FSR4 scaled blit: {error}"));
             return false;
@@ -478,6 +502,8 @@ fn fsr4_blit_path(
             &back_buffer_view,
             surface_format,
             "fsr4",
+            hdr,
+            paper_white_nits,
         );
     }
 
@@ -994,6 +1020,11 @@ impl<T> HandleTable<T> {
     pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }
+
+    /// Iterate the live values mutably (used by the `dx12SetHdrConfig` push).
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.slots.iter_mut().filter_map(|slot| slot.value.as_mut())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,6 +1538,7 @@ impl Session {
     /// export is `void`, Java pushes again next frame, and a missing overlay must never abort a
     /// frame or clear the world image. The reason is logged once per distinct cause
     /// (`gHudLastError`) and counted (`native.surface.hud.skipped`).
+    #[allow(clippy::too_many_arguments)]
     fn compose_hud_overlay(
         &mut self,
         objects: &HandleTable<Object>,
@@ -1514,6 +1546,8 @@ impl Session {
         back_buffer: &blit::ScaledBackBuffer<'_>,
         target: DXGI_FORMAT,
         world_path: &'static str,
+        hdr: bool,
+        paper_white_nits: u32,
     ) {
         let Some(handle) = self.hud.handle() else {
             return;
@@ -1544,29 +1578,36 @@ impl Session {
         }
         let Session {
             device,
-            srv_heap,
             pipeline_cache,
             roots,
             blit: blit_pipelines,
             hud,
             ..
         } = self;
-        let pipeline = match blit_pipelines.pipeline_for(
+        // HDR10 back buffers take the oracle's `psoHdrHud`: de-premultiply -> PQ -> re-premultiply
+        // so the same `(ONE, INV_SRC_ALPHA)` over-blend stays valid. The SDR variant is
+        // byte-identical to the W3 composite.
+        let variant = BlitVariant::hud(hdr);
+        let values = BlitParamValues::for_variant(variant, paper_white_nits, 0.0, 0, 0);
+        let pipeline =
+            match blit_pipelines.pipeline_for(device, pipeline_cache, roots, target, variant) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    let reason = error.to_string();
+                    log_hud_skip(hud, &reason);
+                    return;
+                }
+            };
+        match blit::record_hud_composite(
+            context,
             device,
-            pipeline_cache,
-            roots,
-            target,
-            BlitVariant::Hud,
+            blit_pipelines,
+            &pipeline,
+            overlay,
+            back_buffer,
+            variant,
+            values,
         ) {
-            Ok(pipeline) => pipeline,
-            Err(error) => {
-                let reason = error.to_string();
-                log_hud_skip(hud, &reason);
-                return;
-            }
-        };
-        match blit::record_hud_composite(context, device, srv_heap, &pipeline, overlay, back_buffer)
-        {
             Ok(()) => {
                 let composites = hud.note_composite();
                 let (hud_width, hud_height) = hud.size();
@@ -1574,13 +1615,17 @@ impl Session {
                 // line stays off the hot path while the first frames prove the path end-to-end.
                 // The field order is the porting contract's
                 // (`PORTING-MANIFEST-support.md` §5: `hud=… backbuf=… world=… blend=premult-alpha`);
-                // `world=direct` means no upscaler ran in front of the composite (FSR4/DLSS/XeSS
-                // are W5), and `path=` names the world-present branch that wrote the back buffer.
+                // `world=direct` means no upscaler ran in front of the composite, `path=` names
+                // the world-present branch that wrote the back buffer, and `pq=` says which
+                // transfer the overlay used.
                 if composites <= 3 || composites % 600 == 0 {
                     evidence(format!(
                         "[dx12-hud] composite ok #{composites}: hud={hud_width}x{hud_height} \
-                         backbuf={}x{} world=direct blend=premult-alpha path={world_path}",
-                        back_buffer.width, back_buffer.height,
+                         backbuf={}x{} world=direct blend=premult-alpha path={world_path} \
+                         pq={}",
+                        back_buffer.width,
+                        back_buffer.height,
+                        u8::from(hdr),
                     ));
                 }
             }
@@ -1630,6 +1675,17 @@ impl Session {
     /// healthy; any failure leaves the blit composite in charge (one log per distinct reason).
     fn ensure_framegen_hud(&mut self, objects: &HandleTable<Object>, target: DXGI_FORMAT) -> bool {
         if !self.fg_hud_callback_route() {
+            return false;
+        }
+        if target == DXGI_FORMAT_R10G10B10A2_UNORM {
+            // The FG present callback composites an SDR premultiplied HUD and its self-test
+            // asserts SDR blend values; FFX's UI-composition route has no SDR->PQ transfer
+            // either (`amd_fg.cpp:773-798`). Live HDR10 FG attach is refused in `framegen_attach`,
+            // so this route is unreachable today; the guard keeps the HUD correct if that gate
+            // ever opens by letting the blit composite the PQ variant instead.
+            self.log_fg_hud_setup(
+                "HDR10 back buffer: the present-callback HUD is SDR-only in this milestone",
+            );
             return false;
         }
         let Some(hud) = self.hud.handle() else {
@@ -1815,8 +1871,20 @@ pub(crate) struct Bridge {
     fsr4_path: Fsr4PathState,
     /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
     upscale_params: UpscaleParams,
+    /// Last logged `dx12BlitSurface` present mode, so a CAS/HDR10 change emits one line and the
+    /// per-frame path stays quiet.
+    blit_mode_log: Option<String>,
     /// The `dx12Fsr4SetPresentInputs` push (recorded; present dispatch still deferred).
     fsr4_present_inputs: Fsr4PresentInputs,
+    /// The last `dx12SetHdrConfig` push, already resolved through `DX12_HDR` /
+    /// `DX12_HDR_PAPER_WHITE` exactly like `hdrSetConfig`.
+    ///
+    /// `None` means Java has not pushed yet; surface creation falls back to
+    /// `HdrConfig::from_env(0, 203)` so an automation-only `DX12_HDR=2` run keeps working. The
+    /// push stores the config here and applies it to every live surface (their next `configure`
+    /// recreates the swapchain when the format decision changed, because the swapchain format is
+    /// fixed at creation).
+    hdr_config: Option<HdrConfig>,
     /// One-shot evidence that `dx12Fsr4IsAvailable` was called without a device.
     fsr4_no_device_logged: bool,
     /// Ray Regeneration live failures (first + every 600th, like the frozen host).
@@ -2561,6 +2629,10 @@ impl Bridge {
             surface_ref.height(),
             surface_ref.format().dxgi(),
         );
+        let (hdr, paper_white_nits) = (
+            surface_ref.is_hdr(),
+            surface_ref.hdr_config().paper_white_nits,
+        );
         let depth_hint = if depth != 0 {
             objects.get(depth).ok().and_then(|object| match object {
                 Object::Texture(texture) => Some(texture),
@@ -2590,6 +2662,8 @@ impl Bridge {
             back_buffer,
             rtv,
             depth_hint,
+            hdr,
+            paper_white_nits,
             false,
             true,
         );
@@ -2614,7 +2688,13 @@ impl Bridge {
         dispatched
     }
 
-    /// `dx12SetUpscaleParams`: record mode/sharpness honestly (the CAS pass itself is deferred).
+    /// `dx12SetUpscaleParams`: store the Java upscale push (`0 = bilinear`, `1 = CAS`).
+    ///
+    /// CAS is applied by [`crate::blit`] on the **non-upscaler** sampled present path only, when
+    /// `mode == 1 && sharpness > 0` — exactly the oracle's `sharpen` predicate
+    /// (`dx12_surface.cpp:1559-1566`). An FSR4 output is already display-resolution and is never
+    /// sharpened again (the oracle skips CAS for every SR output too, `:1563`). The push is
+    /// logged only when the values change so a video-settings drag does not flood the sink.
     fn set_upscale_params(&mut self, mode: i32, sharpness: f32) {
         let next = UpscaleParams {
             mode,
@@ -2622,11 +2702,56 @@ impl Bridge {
         };
         if next != self.upscale_params {
             evidence(format!(
-                "[dx12-blit] upscale params: mode={} sharpness={:.2} (recorded; the bilinear \
-                 scaled blit stays the active path, CAS/FSR4 sharpening not wired)",
-                next.mode, next.sharpness
+                "[dx12-blit] upscale params: mode={} ({}) sharpness={:.2} (CAS applies to the \
+                 sampled world present when mode=1 && sharpness>0; FSR4 output bypasses CAS)",
+                next.mode,
+                if next.mode == 1 { "CAS" } else { "bilinear" },
+                next.sharpness
             ));
             self.upscale_params = next;
+        }
+    }
+
+    // -- HDR10 presentation (W5.8) ----------------------------------------
+
+    /// `dx12SetHdrConfig`: store Java's HDR10 push and apply it to every live surface.
+    ///
+    /// Mirrors `hdrSetConfig` (`dx12_hdr.cpp:179-200`): the environment override wins at push
+    /// time, the paper white is clamped to `80..=2000`, the decision cache is invalidated, and one
+    /// `[dx12-hdr] config:` line is emitted. The swapchain format is fixed at creation, so
+    /// applying the config here only makes the **next** `configure`/resize take the decision; it
+    /// never recreates a swapchain under an acquired frame.
+    fn set_hdr_config(&mut self, mode: i32, paper_white_nits: i32) {
+        let config = HdrConfig::from_env(mode, paper_white_nits);
+        config.log();
+        self.hdr_config = Some(config);
+        for surface in self.surfaces.values_mut() {
+            surface.set_hdr_config(config);
+        }
+    }
+
+    /// `dx12GetHdrStatus`: the oracle's one-line status, always non-empty.
+    ///
+    /// The display probe runs here (not at config time) because the push happens before the
+    /// window exists; a Java status request is user-triggered, so one `IDXGIOutput6` query is
+    /// acceptable. The line reports the **effective** surface format (`hdr=0/1`) next to the
+    /// configured mode, so "hdr=1 but Windows HDR is off" cannot be misread as active HDR10.
+    fn hdr_status_text(&self) -> String {
+        let config = self
+            .hdr_config
+            .unwrap_or_else(|| HdrConfig::from_env(0, 203));
+        let surface = self
+            .active_surface
+            .and_then(|handle| self.surfaces.get(handle).ok())
+            .or_else(|| self.surfaces.values().next());
+        match surface {
+            Some(surface) => {
+                let format = surface.format();
+                let detection =
+                    redstone_gpu::detect_output(surface.hwnd()).map_err(|error| error.to_string());
+                hdr_status_line(&config, Some((format, detection)))
+            }
+            None => hdr_status_line(&config, None),
         }
     }
 
@@ -5994,12 +6119,15 @@ impl Bridge {
         let raw_hwnd = hwnd;
         let hwnd = HWND(hwnd as usize as *mut core::ffi::c_void);
         let (width, height) = client_size(hwnd);
-        // `dx12SetHdrConfig` is still an ABI v1 stub (W2 integration item, JNI-BRIDGE.md §10),
-        // so Java's hdr mode never reaches this layer yet. The environment override
-        // (`DX12_HDR`/`DX12_HDR_PAPER_WHITE`) still resolves here and the decision is logged by
-        // the W2 layer; the default is the shipped SDR swapchain.
+        // The Java `hdr=` push (`dx12SetHdrConfig`) is stored on the bridge; without a push the
+        // environment override (`DX12_HDR`/`DX12_HDR_PAPER_WHITE`) still resolves here, so an
+        // automation run keeps working exactly as before. The shipped default is `hdr=1` (auto:
+        // SDR unless Windows HDR is on) and the decision is logged by the W2 surface layer.
+        let hdr = self
+            .hdr_config
+            .unwrap_or_else(|| HdrConfig::from_env(0, 203));
         let config = SurfaceConfig {
-            hdr: HdrConfig::from_env(0, 203),
+            hdr,
             ..SurfaceConfig::new(hwnd, width, height)
         };
         let Bridge {
@@ -6252,10 +6380,21 @@ impl Bridge {
             framegen,
             fsr4_path,
             fsr4_present_inputs,
+            upscale_params,
+            blit_mode_log,
             ..
         } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
-        let (index, surface_width, surface_height, surface_format, back_buffer, rtv) = {
+        let (
+            index,
+            surface_width,
+            surface_height,
+            surface_format,
+            hdr,
+            paper_white_nits,
+            back_buffer,
+            rtv,
+        ) = {
             let surface = require_surface_mut(surfaces, objects, encoders, surface_handle)?;
             let index = surface
                 .acquired_index()
@@ -6282,6 +6421,8 @@ impl Bridge {
                 surface.width(),
                 surface.height(),
                 surface.format(),
+                surface.is_hdr(),
+                surface.hdr_config().paper_white_nits,
                 back_buffer,
                 rtv,
             )
@@ -6358,6 +6499,30 @@ impl Bridge {
             None
         };
         let compose_hud = present_callback.is_none();
+        // The oracle's CAS predicate (`dx12_surface.cpp:1559-1566`): only the non-upscaler
+        // sampled present sharpens, and only when `upscale_mode=1 && sharpness>0`. The same
+        // predicate forces the draw over the exact-size copy, because the oracle has no copy
+        // branch at all: a 1:1 CAS request must still run the 5-tap mask.
+        let sharpen = sharpen_requested(*upscale_params);
+        let draw_required = hdr || sharpen;
+        let mode_line = format!(
+            "[dx12-blit] present mode: hdr={} paperWhite={} nits cas={} sharpness={:.2} \
+             variant={} (SDR copy fast path {})",
+            u8::from(hdr),
+            paper_white_nits,
+            u8::from(sharpen),
+            upscale_params.sharpness,
+            BlitVariant::present(hdr, sharpen).name(),
+            if draw_required {
+                "bypassed"
+            } else {
+                "eligible"
+            },
+        );
+        if blit_mode_log.as_deref() != Some(&mode_line) {
+            evidence(&mode_line);
+            *blit_mode_log = Some(mode_line);
+        }
         // FSR4 owns the world upscale on the blit path (26.4's primary path). It uses the shared
         // capture when this frame has one, else the Java-pushed main-depth hint.
         let depth_hint = if fsr4_present_inputs.depth == 0 {
@@ -6384,13 +6549,16 @@ impl Bridge {
             &back_buffer,
             rtv,
             depth_hint,
+            hdr,
+            paper_white_nits,
             compose_hud,
             false,
         ) {
             framegen_prepare_frame(session, framegen, encoder, present_callback);
             return Ok(());
         }
-        let same_shape = source_width == surface_width
+        let same_shape = !draw_required
+            && source_width == surface_width
             && source_height == surface_height
             && source_format.0 == target_format.0;
         if !same_shape {
@@ -6403,20 +6571,27 @@ impl Bridge {
             // export is `void`, so the game cannot observe an exception and must keep rendering.
             let Session {
                 device,
-                srv_heap,
                 pipeline_cache,
                 roots,
                 blit: blit_pipelines,
                 ..
             } = session;
             let sampleable = !source.is_volume() && !source.usage().cubemap_compatible();
+            let variant = BlitVariant::present(hdr, sharpen);
+            let values = BlitParamValues::for_variant(
+                variant,
+                paper_white_nits,
+                upscale_params.sharpness,
+                source_width,
+                source_height,
+            );
             let pipeline = if sampleable {
                 match blit_pipelines.pipeline_for(
                     device,
                     pipeline_cache,
                     roots,
                     target_format,
-                    BlitVariant::Present,
+                    variant,
                 ) {
                     Ok(pipeline) => Some(pipeline),
                     Err(error) => {
@@ -6440,10 +6615,12 @@ impl Bridge {
                 if let Err(error) = blit::record_scaled_blit(
                     &mut encoder.context,
                     device,
-                    srv_heap,
+                    blit_pipelines,
                     &pipeline,
                     source,
                     &back_buffer_view,
+                    variant,
+                    values,
                 ) {
                     diag!(
                         Level::Warn,
@@ -6476,6 +6653,8 @@ impl Bridge {
                             &back_buffer_view,
                             target_format,
                             "scaled",
+                            hdr,
+                            paper_white_nits,
                         );
                     }
                     counter!("native.surface.blit.ok").inc();
@@ -6532,6 +6711,8 @@ impl Bridge {
                 &back_buffer_view,
                 target_format,
                 "copy",
+                hdr,
+                paper_white_nits,
             );
         }
         counter!("native.surface.blit.ok").inc();
@@ -6618,6 +6799,37 @@ impl Bridge {
     /// does (acquired -> last blit -> swapchain current) so the sample is the frame the renderer
     /// just wrote, not the next unused buffer.
     fn readback_surface_pixels(&mut self, handle: u64) -> Result<Vec<i32>, BridgeError> {
+        let readback = self.read_back_buffer_bytes(handle)?;
+        let pixels = sample_back_buffer(
+            &readback.bytes,
+            readback.pitch,
+            readback.width,
+            readback.height,
+            readback.format,
+        );
+        evidence(format!(
+            "[dx12-native] readbackSurfacePixels ok handle=0x{handle:016X} idx={} \
+             {}x{} fmt={} fence={} centre=({}, {}, {}, {})",
+            readback.index,
+            readback.width,
+            readback.height,
+            readback.format.0,
+            readback.fence,
+            pixels[16],
+            pixels[17],
+            pixels[18],
+            pixels[19]
+        ));
+        counter!("native.surface.readback").inc();
+        Ok(pixels.to_vec())
+    }
+
+    /// Copy the current back buffer into a READBACK buffer and return its raw bytes.
+    ///
+    /// Shared by the 3x3 `dx12ReadbackSurfacePixels` diagnostic and the HDR10/CAS GPU probes
+    /// (which need whole rows: 10-bit PQ code values and a high-frequency-energy A/B cannot be
+    /// measured from three samples).
+    fn read_back_buffer_bytes(&mut self, handle: u64) -> Result<BackBufferReadback, BridgeError> {
         let Bridge {
             session, surfaces, ..
         } = self;
@@ -6680,7 +6892,7 @@ impl Bridge {
         // `dx12GetFenceValue() + 1`, so the shared counter must not lag the hardware fence or a
         // later token could complete before the frame's submit (`state.rs` section 1.1).
         let queue_fence = session.sync.update_queue_fence(value);
-        let pixels = {
+        let bytes = {
             let range =
                 staging
                     .map(MapAccess::Read, 0, total)
@@ -6688,16 +6900,18 @@ impl Bridge {
                         kind: "readback surface map",
                         source,
                     })?;
-            sample_back_buffer(range.as_slice(), row_pitch, width, height, format)
+            range.as_slice().to_vec()
         };
         staging.unmap();
-        evidence(format!(
-            "[dx12-native] readbackSurfacePixels ok handle=0x{handle:016X} idx={index} \
-             {width}x{height} fmt={} fence={queue_fence} centre=({}, {}, {}, {})",
-            format.0, pixels[16], pixels[17], pixels[18], pixels[19]
-        ));
-        counter!("native.surface.readback").inc();
-        Ok(pixels.to_vec())
+        Ok(BackBufferReadback {
+            bytes,
+            pitch: row_pitch,
+            width,
+            height,
+            format,
+            index,
+            fence: queue_fence,
+        })
     }
 
     // -- the oracle's resource self-test ----------------------------------
@@ -7293,12 +7507,34 @@ fn aligned_pitch(width: u32, bytes_per_texel: u32) -> Result<u32, BridgeError> {
     })
 }
 
+/// One whole-back-buffer READBACK result, for the diagnostic sample and the GPU probes.
+struct BackBufferReadback {
+    /// The staged texel bytes, `pitch` bytes per row.
+    bytes: Vec<u8>,
+    /// Row pitch of `bytes` (256-byte aligned).
+    pitch: u32,
+    /// Back-buffer width in texels.
+    width: u32,
+    /// Back-buffer height in texels.
+    height: u32,
+    /// `R8G8B8A8_UNORM` or `R10G10B10A2_UNORM`.
+    format: DXGI_FORMAT,
+    /// The back-buffer index that was read.
+    index: u32,
+    /// The fence value the readback submission reached.
+    fence: u64,
+}
+
 /// A 3x3 RGBA sample at the corners/centre, in the order the Java diagnostic expects.
 ///
 /// The layout is `[r,g,b,a]` per texel, row-major, 36 ints. HDR10 texels are scaled from their
 /// 10-bit channels; the PQ transfer function is **not** decoded here (the oracle's
 /// `hdrDecodeTexelToSdr8` is the W5/W6 HDR presentation work), so an HDR sample is comparable
 /// "black vs not black", not a colour-accurate SDR value.
+///
+/// This is deliberately the *diagnostic* contract, not a colour pipeline: the HDR10 present
+/// itself writes PQ codes (`crate::blit`), and the GPU probe decodes them with
+/// [`crate::blit::pq`] rather than changing this readback.
 fn sample_back_buffer(
     bytes: &[u8],
     pitch: u32,
@@ -7346,6 +7582,56 @@ fn decode_texel(texel: &[u8], format: DXGI_FORMAT) -> [i32; 4] {
     [0, 0, 0, 0]
 }
 
+/// The `dx12GetHdrStatus` line, assembled from an already-resolved config.
+///
+/// `surface` is `None` before the first `dx12CreateSurface`; otherwise it carries the surface's
+/// **effective** swapchain format plus the result of one `IDXGIOutput6` probe. The wording is the
+/// oracle's (`hdrStatusText`, `dx12_hdr.cpp:322-343`) with two additions this port made
+/// necessary: the effective `fmt=`/`hdr=` pair (so a forced mode on an SDR panel cannot be
+/// misread as active HDR10), and the reason the display was not probed instead of a silent
+/// "not probed yet".
+fn hdr_status_line(
+    config: &HdrConfig,
+    surface: Option<(SwapChainFormat, Result<HdrOutput, String>)>,
+) -> String {
+    if config.mode == HdrMode::Off {
+        return "HDR: off (hdr=0)".to_owned();
+    }
+    let Some((format, detection)) = surface else {
+        return format!(
+            "HDR: mode={} ({}) | paperWhite={} nits | display not probed yet (no surface)",
+            config.mode.ordinal(),
+            config.mode.label(),
+            config.paper_white_nits
+        );
+    };
+    let fmt = format.dxgi().0;
+    let hdr = u8::from(format.is_hdr());
+    match detection {
+        Ok(output) => format!(
+            "HDR: mode={} {} | panel peak={:.0} nits min={:.3} | colourSpace={} ({}) | \
+             paperWhite={} nits | fmt={fmt} hdr={hdr}",
+            config.mode.ordinal(),
+            if output.hdr_active {
+                "ACTIVE"
+            } else {
+                "display is in SDR mode"
+            },
+            output.max_luminance,
+            output.min_luminance,
+            output.color_space,
+            color_space_name(output.color_space),
+            config.paper_white_nits
+        ),
+        Err(reason) => format!(
+            "HDR: mode={} display not probed yet ({reason}) | paperWhite={} nits | \
+             fmt={fmt} hdr={hdr}",
+            config.mode.ordinal(),
+            config.paper_white_nits
+        ),
+    }
+}
+
 /// One evidence line for the scaled-blit failure that fell back to the oracle's black clear.
 ///
 /// The scaled path itself is implemented (`crate::blit`); this line only marks that the built
@@ -7359,7 +7645,7 @@ fn warn_scaled_blit_fallback_once(reason: &str) {
     evidence(format!(
         "[dx12-blit] fullscreen scaled blit unavailable ({reason}); the acquired back buffer was \
          cleared instead. Without the sampling blit a render-resolution source cannot be \
-         presented (FSR/CAS sharpening remains W5)"
+         presented"
     ));
 }
 
@@ -7418,7 +7704,7 @@ fn first_scaled_blit_evidence(
     evidence(format!(
         "[dx12-blit] fullscreen scaled blit ok handle=0x{surface:016X} idx={index} \
          src={}x{} fmt={} -> back buffer {}x{} fmt={} sampler=LinearClamp uv=top-left \
-         (FSR/CAS are W5; the hud_native overlay composites separately)",
+         (the hud_native overlay composites separately)",
         source.0, source.1, source.2, target.0, target.1, target.2
     ));
 }
@@ -7734,12 +8020,27 @@ pub(crate) fn amd_fg_status() -> String {
         .unwrap_or_else(|_| "AMD FG: bridge unavailable".to_owned())
 }
 
-/// `dx12SetUpscaleParams`: record the blit upscale push (the CAS pass remains deferred).
+/// `dx12SetUpscaleParams`: record the blit upscale push (CAS is applied by the sampled present).
 pub(crate) fn set_upscale_params(mode: i32, sharpness: f32) {
     let _ = with_bridge(|bridge| {
         bridge.set_upscale_params(mode, sharpness);
         Ok(())
     });
+}
+
+/// `dx12SetHdrConfig`: store Java's HDR10 push (before surface creation) and apply it to live
+/// surfaces.
+pub(crate) fn set_hdr_config(mode: i32, paper_white_nits: i32) {
+    let _ = with_bridge(|bridge| {
+        bridge.set_hdr_config(mode, paper_white_nits);
+        Ok(())
+    });
+}
+
+/// `dx12GetHdrStatus`: one non-empty line in every state (never throws).
+pub(crate) fn hdr_status_text() -> String {
+    with_bridge(|bridge| Ok(bridge.hdr_status_text()))
+        .unwrap_or_else(|_| "HDR: bridge unavailable".to_owned())
 }
 
 /// `dx12DlssBeginFrame` (ABI v1 name; neutral frame-capture semantics).
@@ -9217,6 +9518,70 @@ mod tests {
     }
 
     #[test]
+    fn the_hdr_status_line_never_claims_hdr_when_the_surface_is_sdr() {
+        // hdr=0 is the oracle's exact wording and ignores the surface/display entirely.
+        assert_eq!(hdr_status_line(&HdrConfig::OFF, None), "HDR: off (hdr=0)");
+        // hdr=2 on an SDR panel: the effective format is what proves the transfer function.
+        let forced = HdrConfig::new(HdrMode::Force, 203);
+        let line = hdr_status_line(
+            &forced,
+            Some((SwapChainFormat::Sdr, Err("no DXGI output".to_owned()))),
+        );
+        assert!(line.contains("mode=2"), "{line}");
+        assert!(line.contains("paperWhite=203 nits"), "{line}");
+        assert!(line.contains("fmt=28 hdr=0"), "{line}");
+        assert!(line.contains("display not probed yet"), "{line}");
+        // An active HDR10 swapchain reports ACTIVE, the panel peak and hdr=1.
+        let output = HdrOutput {
+            valid: true,
+            hdr_active: true,
+            color_space: 12,
+            min_luminance: 0.05,
+            max_luminance: 1000.0,
+            max_full_frame_luminance: 600.0,
+            desktop_rect: (0, 0, 1920, 1080),
+            primary: true,
+        };
+        let line = hdr_status_line(
+            &HdrConfig::new(HdrMode::Auto, 400),
+            Some((SwapChainFormat::Hdr10, Ok(output))),
+        );
+        assert!(line.contains("mode=1 ACTIVE"), "{line}");
+        assert!(line.contains("panel peak=1000 nits"), "{line}");
+        assert!(
+            line.contains("colourSpace=12 (RGB_FULL_G2084_NONE_P2020"),
+            "{line}"
+        );
+        assert!(line.contains("paperWhite=400 nits"), "{line}");
+        assert!(line.contains("fmt=24 hdr=1"), "{line}");
+        // Before the first surface there is no format to report; the line still says so.
+        let line = hdr_status_line(&forced, None);
+        assert!(line.contains("no surface"), "{line}");
+        assert!(!line.contains("fmt="), "{line}");
+    }
+
+    #[test]
+    fn cas_is_requested_only_for_mode_one_with_a_positive_sharpness() {
+        assert!(!sharpen_requested(UpscaleParams::default()));
+        assert!(!sharpen_requested(UpscaleParams {
+            mode: 1,
+            sharpness: 0.0
+        }));
+        assert!(!sharpen_requested(UpscaleParams {
+            mode: 0,
+            sharpness: 1.0
+        }));
+        assert!(sharpen_requested(UpscaleParams {
+            mode: 1,
+            sharpness: 0.01
+        }));
+        assert!(sharpen_requested(UpscaleParams {
+            mode: 1,
+            sharpness: 1.0
+        }));
+    }
+
+    #[test]
     fn surface_handles_that_are_not_surfaces_name_the_actual_kind() {
         let mut surfaces = HandleTable::<Surface>::default();
         let objects = HandleTable::<Object>::default();
@@ -10131,7 +10496,7 @@ mod tests {
     }
 
     #[test]
-    fn the_upscale_param_push_is_recorded_and_clamped_without_claiming_a_cas_pass() {
+    fn the_upscale_param_push_is_recorded_clamped_and_drives_the_cas_predicate() {
         let mut bridge = Bridge::default();
         bridge.set_upscale_params(1, 1.5);
         assert_eq!(
@@ -10141,6 +10506,7 @@ mod tests {
                 sharpness: 1.0
             }
         );
+        assert!(sharpen_requested(bridge.upscale_params));
         bridge.set_upscale_params(0, -0.25);
         assert_eq!(
             bridge.upscale_params,
@@ -10149,6 +10515,10 @@ mod tests {
                 sharpness: 0.0
             }
         );
+        assert!(!sharpen_requested(bridge.upscale_params));
+        // Mode 1 with the sharpness clamped to 0 is still no CAS (the oracle's `> 0.0f`).
+        bridge.set_upscale_params(1, 0.0);
+        assert!(!sharpen_requested(bridge.upscale_params));
     }
 
     #[test]
@@ -10264,6 +10634,557 @@ mod tests {
                 })
         })
         .expect("restore common");
+    }
+
+    /// Fill a render-target colour texture with a constant value and submit it, leaving COMMON.
+    fn fill_color_texture(encoder: u64, texture: u64, rgba: [f32; 4]) {
+        begin_command_list(encoder, None).expect("begin fill");
+        clear_color_texture(encoder, texture, rgba).expect("clear colour");
+        restore_common(encoder, texture);
+        let value = submit(encoder).expect("submit fill");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fill fence"),
+            "fill submission completed"
+        );
+    }
+
+    /// Copy `band` into every other 8-texel column of `source`: a vertical two-level band pattern
+    /// that gives the CAS unsharp mask strong, non-monotonic high-frequency content.
+    fn build_banded_source(encoder: u64, source: u64, band: u64) {
+        const WIDTH: i32 = 857;
+        const HEIGHT: i32 = 482;
+        begin_command_list(encoder, None).expect("begin bands");
+        let mut x = 8;
+        while x < WIDTH {
+            let width = (WIDTH - x).min(8);
+            copy_texture_to_texture(encoder, band, source, 0, 0, x, 0, x, 0, width, HEIGHT)
+                .expect("copy band");
+            x += 16;
+        }
+        restore_common(encoder, source);
+        restore_common(encoder, band);
+        let value = submit(encoder).expect("submit bands");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("band fence"),
+            "band submission completed"
+        );
+    }
+
+    /// Blit `source` (857x482) into the 1280x720 back buffer, read row `row` back, present.
+    ///
+    /// The row is decoded to normalized RGBA: SDR 8-bit codes or HDR10 PQ codes. The readback
+    /// happens **before** the present so it always sees the frame the blit just wrote
+    /// (`last_blit_index` after present is the same buffer, but the ordering is explicit).
+    fn blit_present_and_read_row(
+        surface: u64,
+        encoder: u64,
+        source: u64,
+        row: u32,
+    ) -> (Vec<[f32; 4]>, bool) {
+        acquire_surface(surface).expect("acquire");
+        begin_command_list(encoder, None).expect("begin blit");
+        blit_surface(encoder, surface, source).expect("blit");
+        let value = submit(encoder).expect("submit blit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("blit fence"),
+            "blit submission completed"
+        );
+        let readback =
+            with_bridge(|bridge| bridge.read_back_buffer_bytes(surface)).expect("readback");
+        let hdr = readback.format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        let mut pixels = Vec::with_capacity(readback.width as usize);
+        for x in 0..readback.width as usize {
+            let offset = row as usize * readback.pitch as usize + x * 4;
+            let texel = &readback.bytes[offset..offset + 4];
+            pixels.push(if hdr {
+                blit::pq::decode_r10g10b10a2([texel[0], texel[1], texel[2], texel[3]])
+            } else {
+                let rgba = decode_texel(texel, readback.format);
+                [
+                    rgba[0] as f32 / 255.0,
+                    rgba[1] as f32 / 255.0,
+                    rgba[2] as f32 / 255.0,
+                    rgba[3] as f32 / 255.0,
+                ]
+            });
+        }
+        present_surface(surface).expect("present");
+        (pixels, hdr)
+    }
+
+    fn row_luma(pixel: [f32; 4]) -> f32 {
+        (pixel[0] + pixel[1] + pixel[2]) / 3.0
+    }
+
+    /// Sum of adjacent-pixel luma differences: the CAS A/B metric (contrast gain raises it).
+    fn high_frequency_energy(row: &[[f32; 4]]) -> f64 {
+        row.windows(2)
+            .map(|pair| (row_luma(pair[1]) - row_luma(pair[0])).abs() as f64)
+            .sum()
+    }
+
+    /// Device-removal + debug-layer validation gate shared by the HDR10/CAS GPU probes.
+    fn assert_probe_device_clean(label: &str) {
+        let (removed, debug_layer) = with_bridge(|bridge| {
+            Ok(bridge.session.as_ref().map_or((0, false), |session| {
+                (
+                    session.device.removed_reason(),
+                    session.device.debug_layer_enabled(),
+                )
+            }))
+        })
+        .expect("device health");
+        evidence(format!(
+            "[dx12-blit] {label} device health: removed_reason=0x{removed:08X} \
+             debug_layer={debug_layer}"
+        ));
+        assert_eq!(
+            removed, 0,
+            "DEVICE REMOVED during the {label} probe: 0x{removed:08X}"
+        );
+        if debug_layer {
+            let log =
+                std::fs::read_to_string(redstone_diag::validation_log_path()).unwrap_or_default();
+            // The sink is append-only across probe runs; inspect only this session.
+            let session = log.rsplit("[val-session] begin").next().unwrap_or_default();
+            let errors = session
+                .lines()
+                .filter(|line| {
+                    line.contains("[val] first sev=ERROR")
+                        || line.contains("[val] first sev=CORRUPTION")
+                        || line.contains("[val-count] sev=ERROR")
+                        || line.contains("[val-count] sev=CORRUPTION")
+                })
+                .count();
+            evidence(format!(
+                "[dx12-blit] {label} validation: debug_layer=1 error_lines={errors} sink='{}'",
+                redstone_diag::validation_log_path().display()
+            ));
+            assert_eq!(
+                errors, 0,
+                "the debug layer recorded an error during the {label} probe"
+            );
+        } else {
+            evidence(format!(
+                "[dx12-blit] {label} validation: debug_layer=0 (DX12_DEBUG_LAYER unset or \
+                 unavailable); the DRED/device-removal check still ran"
+            ));
+        }
+    }
+
+    /// CAS A/B on the SDR present: `mode=1, sharpness=1` must raise the high-frequency energy of
+    /// a synthetic band edge over the bilinear baseline, without moving flat band interiors.
+    #[test]
+    #[ignore = "GPU lease required: CAS sharpening A/B on a synthetic band edge"]
+    fn cas_sharpening_increases_high_frequency_energy_on_the_sdr_present() {
+        let _ = create_device().expect("device");
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        with_bridge(|bridge| {
+            assert!(
+                !bridge.surfaces.get(surface).expect("surface").is_hdr(),
+                "this probe needs the default SDR swapchain"
+            );
+            Ok(())
+        })
+        .expect("sdr surface");
+        let encoder = create_command_encoder().expect("encoder");
+        let source = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("source");
+        let band = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("band source");
+        fill_color_texture(encoder, source, [0.25, 0.25, 0.25, 1.0]);
+        fill_color_texture(encoder, band, [0.75, 0.75, 0.75, 1.0]);
+        build_banded_source(encoder, source, band);
+        // A/B: bilinear (`pso`) vs CAS (`psoSharpen`) at sharpness 1.0, same source and frame.
+        set_upscale_params(0, 0.0);
+        let (baseline, hdr) = blit_present_and_read_row(surface, encoder, source, 360);
+        assert!(!hdr, "the SDR probe must read an 8-bit back buffer");
+        set_upscale_params(1, 1.0);
+        let (sharpened, _) = blit_present_and_read_row(surface, encoder, source, 360);
+        set_upscale_params(0, 0.0);
+        let energy_off = high_frequency_energy(&baseline);
+        let energy_on = high_frequency_energy(&sharpened);
+        evidence(format!(
+            "[dx12-blit] CAS A/B probe: edgeEnergy off={energy_off:.2} on={energy_on:.2} \
+             ratio={:.3} row=360 width=1280",
+            energy_on / energy_off.max(f64::MIN_POSITIVE)
+        ));
+        assert!(
+            energy_off > 1.0,
+            "the band pattern must produce edge energy: {energy_off}"
+        );
+        assert!(
+            energy_on > energy_off * 1.02,
+            "CAS did not raise high-frequency energy: off={energy_off:.2} on={energy_on:.2}"
+        );
+        // Flat interiors: the unsharp mask sees blur == c there, so both must stay at 0.25.
+        let dark = row_luma(baseline[2]);
+        let dark_cas = row_luma(sharpened[2]);
+        assert!(
+            (dark - 0.25).abs() < 0.02,
+            "bilinear band interior {dark} is not 0.25"
+        );
+        assert!(
+            (dark_cas - dark).abs() < 0.03,
+            "CAS moved a flat band interior: {dark} -> {dark_cas}"
+        );
+        assert_probe_device_clean("CAS SDR A/B");
+        destroy_resource(source);
+        destroy_resource(band);
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// HDR10 present: force the `R10G10B10A2_UNORM` swapchain (`hdr=2`), blit five constant SDR
+    /// sources and check the back-buffer PQ codes against the SMPTE ST 2084 reference, then run
+    /// the CAS A/B on the HDR path (`psoHdrSharpen`) in PQ code space.
+    #[test]
+    #[ignore = "GPU lease required: forced HDR10 PQ curve + CAS on a synthetic band edge"]
+    fn the_hdr10_present_writes_the_pq_curve_and_cas_energy() {
+        let _ = create_device().expect("device");
+        // `hdr=2` forces the HDR10 swapchain even on an SDR panel (`DX12_HDR=2` does the same
+        // through the environment override).
+        set_hdr_config(2, 203);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        with_bridge(|bridge| {
+            let surface = bridge.surfaces.get(surface).expect("surface");
+            assert!(
+                surface.is_hdr(),
+                "hdr=2 must force the HDR10 swapchain: {:?}",
+                surface.hdr_config()
+            );
+            assert_eq!(
+                surface.format().dxgi().0,
+                24,
+                "the forced swapchain must be R10G10B10A2_UNORM"
+            );
+            Ok(())
+        })
+        .expect("hdr surface");
+        let encoder = create_command_encoder().expect("encoder");
+        // The SDR->PQ curve at the default paper white (203 nits).
+        let mut codes = Vec::new();
+        for (index, value) in [0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
+            let source = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("source");
+            fill_color_texture(encoder, source, [value, value, value, 1.0]);
+            let (row, hdr) = blit_present_and_read_row(surface, encoder, source, 360);
+            assert!(hdr, "the HDR10 probe must read a 10-bit back buffer");
+            assert_eq!(row.len(), 1280, "the back buffer must be display-width");
+            let centre = row[640];
+            for channel in centre {
+                assert!(channel.is_finite(), "PQ code is not finite: {centre:?}");
+                assert!(
+                    (0.0..=1.0).contains(&channel),
+                    "PQ code {channel} is outside 0..1"
+                );
+            }
+            assert!(
+                (centre[3] - 1.0).abs() < 2.0 / 3.0,
+                "the world present must keep alpha opaque: {centre:?}"
+            );
+            // The clear quantizes to 8 bits first; the reference starts from that value.
+            let quantized = (value * 255.0).round() / 255.0;
+            let expected = blit::pq::sdr_to_pq(quantized, blit::pq::DEFAULT_PAPER_WHITE_NITS);
+            assert!(
+                (centre[0] - expected).abs() <= 4.0 / 1023.0,
+                "HDR10 PQ code for SDR {value}: got {} expected {expected}",
+                centre[0]
+            );
+            if index == 2 {
+                // PQ is a distinct transfer: a 0.5 SDR grey must NOT read ~0.5.
+                assert!(
+                    (centre[0] - 0.5).abs() > 0.05,
+                    "0.5 SDR grey was not PQ-encoded: {}",
+                    centre[0]
+                );
+            }
+            codes.push(centre[0]);
+            destroy_resource(source);
+        }
+        assert!(
+            codes.windows(2).all(|pair| pair[1] > pair[0]),
+            "the PQ curve is not increasing: {codes:?}"
+        );
+        assert!(
+            (codes[4] - 0.580_688_9).abs() < 4.0 / 1023.0,
+            "SDR white must map to PQ(203 nits), not 1.0: {}",
+            codes[4]
+        );
+        // CAS on the HDR path: the band edge must gain high-frequency energy in PQ codes while
+        // the flat band interiors keep their exact PQ values.
+        let source = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("source");
+        let band = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("band");
+        fill_color_texture(encoder, source, [0.25, 0.25, 0.25, 1.0]);
+        fill_color_texture(encoder, band, [0.75, 0.75, 0.75, 1.0]);
+        build_banded_source(encoder, source, band);
+        set_upscale_params(0, 0.0);
+        let (baseline, _) = blit_present_and_read_row(surface, encoder, source, 360);
+        set_upscale_params(1, 1.0);
+        let (sharpened, _) = blit_present_and_read_row(surface, encoder, source, 360);
+        set_upscale_params(0, 0.0);
+        let energy_off = high_frequency_energy(&baseline);
+        let energy_on = high_frequency_energy(&sharpened);
+        evidence(format!(
+            "[dx12-blit] HDR10 CAS A/B probe: pqEnergy off={energy_off:.2} on={energy_on:.2} \
+             ratio={:.3} paperWhite=203 codes={codes:?}",
+            energy_on / energy_off.max(f64::MIN_POSITIVE)
+        ));
+        assert!(
+            energy_off > 0.5,
+            "the banded PQ row has no edge energy: {energy_off}"
+        );
+        assert!(
+            energy_on > energy_off * 1.02,
+            "CAS on the HDR path did not raise PQ edge energy: off={energy_off:.2} \
+             on={energy_on:.2}"
+        );
+        let dark = row_luma(baseline[2]);
+        let expected_dark = blit::pq::sdr_to_pq(64.0 / 255.0, 203.0);
+        assert!(
+            (dark - expected_dark).abs() < 0.01,
+            "HDR10 band interior PQ code {dark} != {expected_dark}"
+        );
+        // HUD after upscale (`psoHdrHud`): a premultiplied green overlay must de-premultiply,
+        // PQ-encode at the paper white and re-premultiply over the world. Expected for
+        // straight SDR (0,1,0) at alpha 0.5: Rec.709->2020 (0.3293, 0.9195, 0.0880), x203 nits,
+        // PQ, x0.5 = (0.2341, 0.2860, 0.1737).
+        let hud = create_texture(1 | 4 | 8, 6, 1280, 720, 1, 1).expect("hud");
+        fill_color_texture(encoder, hud, [0.0, 0.5, 0.0, 0.5]);
+        set_hud_overlay(hud, 1280, 720);
+        let black = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("black source");
+        fill_color_texture(encoder, black, [0.0, 0.0, 0.0, 1.0]);
+        let (with_hud, _) = blit_present_and_read_row(surface, encoder, black, 360);
+        set_hud_overlay(0, 0, 0);
+        let (without_hud, _) = blit_present_and_read_row(surface, encoder, black, 360);
+        let composed = with_hud[640];
+        let expected_hud = [0.234_115, 0.285_970, 0.173_666];
+        for (channel, expected) in composed[..3].iter().zip(expected_hud) {
+            assert!(
+                (*channel - expected).abs() <= 4.0 / 1023.0,
+                "HDR10 HUD PQ composite {composed:?} != expected {expected_hud:?}"
+            );
+        }
+        assert!(
+            composed[1] > composed[0] && composed[1] > composed[2],
+            "the green HUD must stay green-dominant: {composed:?}"
+        );
+        assert!(
+            row_luma(without_hud[640]).abs() < 2.0 / 1023.0,
+            "the world without a HUD must stay at PQ black: {:?}",
+            without_hud[640]
+        );
+        evidence(format!(
+            "[dx12-blit] HDR10 HUD composite probe: over black={composed:?} without HUD={:?}",
+            without_hud[640]
+        ));
+        assert_probe_device_clean("HDR10 PQ+CAS");
+        let status = hdr_status_text();
+        evidence(format!("[dx12-blit] HDR10 probe status: {status}"));
+        assert!(
+            status.contains("hdr=1") && status.contains("fmt=24"),
+            "the status line must expose the active HDR10 mode: {status}"
+        );
+        destroy_resource(source);
+        destroy_resource(band);
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// FSR4 world output on the HDR10 swapchain: the provider's SDR output must reach the 10-bit
+    /// back buffer through the PQ variant, measured against the **provider's own** SDR values
+    /// (read back from the FSR4 output ring), not a hard-coded colour.
+    #[test]
+    #[ignore = "GPU lease + FSR4 DLLs: FSR4 output -> HDR10 PQ present"]
+    fn the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain() {
+        let _ = create_device().expect("device");
+        assert!(fsr4_is_available(), "FSR4 context");
+        set_hdr_config(2, 203);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        with_bridge(|bridge| {
+            assert!(
+                bridge.surfaces.get(surface).expect("surface").is_hdr(),
+                "hdr=2 must force the HDR10 swapchain"
+            );
+            Ok(())
+        })
+        .expect("hdr surface");
+        let color = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("color");
+        let depth = create_texture(4 | 8, 44, 857, 482, 1, 1).expect("depth");
+        let encoder = create_command_encoder().expect("encoder");
+        begin_command_list(encoder, None).expect("begin");
+        clear_color_texture(encoder, color, [0.25, 0.50, 0.75, 1.0]).expect("clear color");
+        clear_color_texture(encoder, depth, [0.5, 0.0, 0.0, 0.0]).expect("clear depth");
+        restore_common(encoder, color);
+        restore_common(encoder, depth);
+        let value = submit(encoder).expect("submit clears");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("clear fence"),
+            "clear submission completed"
+        );
+        dlss_begin_frame(true, false);
+        assert!(
+            dlss_capture_frame(encoder, surface, depth, &probe_camera_block()),
+            "capture"
+        );
+        let capture_value = submit(encoder).expect("submit capture");
+        assert!(
+            wait_for_fence(encoder, capture_value, 5_000_000_000).expect("capture fence"),
+            "capture submission completed"
+        );
+        acquire_surface(surface).expect("acquire");
+        begin_command_list(encoder, None).expect("begin blit");
+        // The ring slot this list records into is also the FSR4 output slot.
+        let dispatch_slot = with_bridge(|bridge| {
+            Ok(bridge
+                .encoders
+                .get(encoder)
+                .expect("encoder")
+                .context
+                .current_slot())
+        })
+        .expect("dispatch slot");
+        blit_surface(encoder, surface, color).expect("blit");
+        with_bridge(|bridge| {
+            assert_eq!(
+                bridge.fsr4_path.blit_successes,
+                1,
+                "the FSR4 blit path did not dispatch ({}); the PQ assertion below would be \
+                 meaningless",
+                bridge
+                    .fsr4_path
+                    .last_skip
+                    .as_deref()
+                    .unwrap_or("no skip reason")
+            );
+            Ok(())
+        })
+        .expect("fsr4 dispatch latch");
+        let value = submit(encoder).expect("submit blit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("blit fence"),
+            "blit submission completed"
+        );
+        let readback =
+            with_bridge(|bridge| bridge.read_back_buffer_bytes(surface)).expect("readback");
+        let centre_offset = 360 * readback.pitch as usize + 640 * 4;
+        let centre = blit::pq::decode_r10g10b10a2(
+            readback.bytes[centre_offset..centre_offset + 4]
+                .try_into()
+                .expect("4-byte texel"),
+        );
+        let back_buffer_sample = |x: usize| -> [f32; 4] {
+            let at = 360 * readback.pitch as usize + x * 4;
+            blit::pq::decode_r10g10b10a2(
+                readback.bytes[at..at + 4].try_into().expect("4-byte texel"),
+            )
+        };
+        evidence(format!(
+            "[dx12-blit] HDR back buffer samples: x=638 {:?} x=640 {:?} x=642 {:?}",
+            back_buffer_sample(638),
+            back_buffer_sample(640),
+            back_buffer_sample(642)
+        ));
+        // The provider's actual SDR output for this slot (read the ring texture directly).
+        let fsr4_sdr = with_bridge(|bridge| -> Result<[u8; 3], BridgeError> {
+            let session = bridge.session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let output = session
+                .fsr4_outputs
+                .get(dispatch_slot)
+                .ok_or_else(|| BridgeError::Argument {
+                    message: "no FSR4 output for the dispatch slot".to_owned(),
+                })?
+                .raw()
+                .clone();
+            let pitch = aligned_pitch(1280, 4)?;
+            let total = u64::from(pitch) * 720;
+            let description = BufferDescription::for_buffer(4, total).map_err(|source| {
+                BridgeError::Contract {
+                    kind: "fsr4 output readback",
+                    source,
+                }
+            })?;
+            let mut staging = Buffer::create(&session.device, BufferUsage::READBACK, description)
+                .map_err(|source| BridgeError::Resource {
+                kind: "fsr4 output staging",
+                source,
+            })?;
+            let fence = surface_raw::read_back_buffer(
+                &session.device,
+                &output,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                1280,
+                720,
+                pitch,
+                staging.raw(),
+            )?;
+            let _ = session.sync.update_queue_fence(fence);
+            let range =
+                staging
+                    .map(MapAccess::Read, 0, total)
+                    .map_err(|source| BridgeError::Resource {
+                        kind: "fsr4 output map",
+                        source,
+                    })?;
+            let offset = 360 * pitch as usize + 640 * 4;
+            let bytes = range.as_slice();
+            let sample = |x: usize, y: usize| -> [u8; 3] {
+                let at = y * pitch as usize + x * 4;
+                [bytes[at], bytes[at + 1], bytes[at + 2]]
+            };
+            evidence(format!(
+                "[dx12-blit] FSR4 output ring samples: centre={:?} left={:?} right={:?} \
+                 top={:?} bottom={:?} quarter={:?}",
+                [bytes[offset], bytes[offset + 1], bytes[offset + 2]],
+                sample(638, 360),
+                sample(642, 360),
+                sample(640, 358),
+                sample(640, 362),
+                sample(320, 180)
+            ));
+            Ok([bytes[offset], bytes[offset + 1], bytes[offset + 2]])
+        })
+        .expect("fsr4 output readback");
+        // The colour is not grey, so the Rec.709->Rec.2020 matrix must be applied before PQ; a
+        // per-channel `sdr_to_pq` would silently skip it (and mispredict this exact red).
+        let linear = [
+            blit::pq::srgb_to_linear(fsr4_sdr[0] as f32 / 255.0),
+            blit::pq::srgb_to_linear(fsr4_sdr[1] as f32 / 255.0),
+            blit::pq::srgb_to_linear(fsr4_sdr[2] as f32 / 255.0),
+        ];
+        let primaries = blit::pq::rec709_to_rec2020(linear);
+        let expected = [
+            blit::pq::linear_to_pq(primaries[0] * 203.0),
+            blit::pq::linear_to_pq(primaries[1] * 203.0),
+            blit::pq::linear_to_pq(primaries[2] * 203.0),
+        ];
+        evidence(format!(
+            "[dx12-blit] FSR4 HDR10 sample: providerSDR={fsr4_sdr:?} backBufferPQ=[{:.5}, \
+             {:.5}, {:.5}] expectedPQ=[{:.5}, {:.5}, {:.5}]",
+            centre[0], centre[1], centre[2], expected[0], expected[1], expected[2]
+        ));
+        for (index, (got, want)) in centre[..3].iter().zip(expected).enumerate() {
+            assert!(
+                (got - want).abs() <= 4.0 / 1023.0,
+                "FSR4->PQ channel {index}: back buffer {got} != PQ({}) = {want}",
+                fsr4_sdr[index]
+            );
+            assert!(
+                (got - fsr4_sdr[index] as f32 / 255.0).abs() > 0.02,
+                "the FSR4 output was not PQ-encoded (channel {index} still looks linear SDR): \
+                 {got}"
+            );
+        }
+        assert_probe_device_clean("FSR4 HDR10");
+        present_surface(surface).expect("present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
     }
 
     #[test]

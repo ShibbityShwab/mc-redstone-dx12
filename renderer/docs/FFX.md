@@ -6,8 +6,10 @@ synthetic prepare/dispatch/readback probe, with the live G-buffer path deferred;
 (W5.5) has its provider, worker-thread context prewarm, the 44/12/4 buffer contract and honest JNI
 wiring, and (W5.7) the **live A–D frame path** — seven build-time `cs_6_5` kernels recorded in the
 frozen order against the caller's depth/predTex/giTex and the chunk TLAS — with a synthetic GPU
-probe that passes end to end. In-game client run pending the lead's acceptance launch and the FG
-live-surface handoff (§9.2); the exact NRC acceptance command is §12.** This document is the
+probe that passes end to end. W5.8 adds the **HDR10 PQ present** (`psoHdr`/`psoHdrSharpen`/
+`psoHdrHud` equivalents), the **CAS sharpening stage** used by `dx12SetUpscaleParams`, and the wired
+`dx12SetHdrConfig`/`dx12GetHdrStatus` ABI (§8.8). In-game client run pending the lead's acceptance
+launch and the FG live-surface handoff (§9.2); the exact NRC acceptance command is §12.** This document is the
 contract for `redstone-ffx`'s
 `api`/`loader`/`guarded`/`capture`/`upscale`/`framegen`/`rayregen`/`contract`/`radiance_cache`
 modules and the FSR4/FG/RR/NRC JNI wiring in `redstone-native`. The authoritative porting contract
@@ -19,8 +21,9 @@ No Minecraft client was launched for this milestone. GPU evidence is the offscre
 FG context + `PrepareV2` + presents), under a factory GPU lease on the RX 9070 XT; the exact lines
 are in §8. W5.4/RR adds a synthetic provider probe (`rayregen_gpu.rs`, §8.4); W5.5/NRC adds the
 provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A–D probe**
-(`radiance_cache_live_gpu.rs`, §8.7). The remaining in-game gap is **verification and the
-live-surface handoff**, not the provider binding.
+(`radiance_cache_live_gpu.rs`, §8.7). W5.8's HDR10/CAS evidence is the three ignored
+`redstone-native` GPU probes (§8.8), not an FFX provider. The remaining in-game gap is
+**verification and the live-surface handoff** (plus HDR10 FG), not the provider binding.
 
 ## 1. What is implemented
 
@@ -62,6 +65,10 @@ live-surface handoff**, not the provider binding.
 | NRC JNI `Configure` / `Prewarm` / `Ensure` / `Status` / `Shutdown` / `Frame` / `Diag` | **done** | config/status never create a device; prewarm/ensure need the session device; `dx12NrcFrame` resolves the four Java textures + TLAS + 86-float camera block and records the A–D chain; `dx12NrcDiag` returns the frozen 33-float array (§9.4) |
 | NRC live A–D frame path (`clear → emit → trace → provider → metric → copy → calib → modulate`) | **done (GPU-proven)** | `radiance_cache_live_gpu`: counters `16704/2048` (= 14,400 grid + 256 hold-out + 2,048 training), canary `0x00C0FFEE`, grid echo 14,400, prediction maxRGB 0.03998 / composite maxRGB 0.03323, 0 non-finite, DRED 0, validation 0 (§8.7) |
 | NRC in-world `rt_nrc=1` acceptance | **pending (lead run; this task launched no client)** | exact factory command + gates in §12 |
+| HDR10 present: `psoHdr`/`psoHdrSharpen`/`psoHdrHud` equivalents (sRGB→Rec.2020 PQ at the paper white, HUD de-/re-premultiply) | **done (W5.8)** | `[dx12-blit] present mode: hdr=1 …`; PQ probe codes `[0, 0.30303, 0.42815, 0.51320, 0.58065]` for SDR `[0,.25,.5,.75,1]` (ST 2084 reference ±4/1023); HUD composite `[0.2346, 0.2864, 0.1740]` vs analytic `[0.2341, 0.2860, 0.1737]`; §8.8 |
+| FSR4 output → HDR10 PQ (sampled draw, never the SDR copy) | **done (W5.8)** | provider SDR `[64,128,191]` → PQ `[0.37830, 0.42424, 0.50635]` (expected `[0.37844, 0.42431, 0.50681]`); §8.8 |
+| CAS sharpening via `dx12SetUpscaleParams` (SDR + HDR, non-upscaler path only) | **done (W5.8)** | edge energy `53.29 → 91.30` (SDR, 1.713×) and `22.49 → 41.22` (HDR PQ, 1.833×); validation 0; §8.8 |
+| `dx12SetHdrConfig` / `dx12GetHdrStatus` wired (env override, paper-white clamp, effective format in status) | **done (W5.8)** | `[dx12-hdr] config: mode=2 (force) paperWhite=203 nits`; status `HDR: mode=2 ACTIVE \| panel peak=465 nits … \| fmt=24 hdr=1`; §8.8 |
 
 ## 2. Crate layout
 
@@ -202,8 +209,9 @@ deployment failure is one readable log line instead of an exception.
   unsupported device degrades to the normal blit, not a crash.
 * `dx12Fsr4SetConfig(enabled, quality)` makes Java authoritative in both directions; quality is
   clamped to `0..=4` and is display-only (FSR selects its mode from `renderSize/upscaleSize`).
-  Sharpening stays off: the shipped config accepts `enableSharpening=false`, and the JNI surface
-  has no sharpness field.
+  FSR4's own sharpening stays off: the shipped config accepts `enableSharpening=false`, and the JNI
+  surface has no sharpness field. The `dx12SetUpscaleParams` CAS stage is a **separate** fullscreen
+  pass in `blit.rs` and never runs over an FSR4 output (W5.8, §5.6).
 
 ### 5.2 Context (`ensureContext`)
 
@@ -321,6 +329,31 @@ the first call and every active toggle, plus one `called frame/slot/open` line p
 If the next run shows `begin active=true` but no `called`, Java's `captureWorldDepth()` returned
 before JNI (`frameActive`/`matricesReady`/shared encoder/surface/depth/camera); that is a Java-side
 contract, not a native early return.
+
+### 5.6 W5.8 HDR10 present and CAS (the sampled present path)
+
+The FSR4 output is presented by the same fullscreen draw as any render-resolution source
+(`crates/native/src/blit.rs`, oracle `blitSurfaceReal`). W5.8 completes that draw's variant set, so
+the FSR4 world output reaches an HDR10 back buffer correctly and `dx12SetUpscaleParams` is real:
+
+* **Variants**: `pso` (SDR bilinear, byte-identical to W3), `psoSharpen` (SDR CAS),
+  `psoHdr` (SDR→Rec.2020 PQ), `psoHdrSharpen` (CAS then PQ), `psoHud` (SDR premultiplied over) and
+  `psoHdrHud` (de-premultiply → PQ → re-premultiply). The bodies are the oracle's
+  `kBlitPS`/`kBlitSharpenPS`/`kHdrPrelude`+`kBlitHdr*` text; `SHADERS.md` §3.1 maps them.
+* **Transfer**: sRGB EOTF → Rec.709/2020 matrix → × paper white (`hdr_paper_white_nits`, default
+  203) → SMPTE ST 2084 PQ. The world target is SDR-encoded, so this is the inverse of the world's
+  encode, not a second gamma. `b1` carries `{paperWhiteNits, displayPeakNits=0, hdrEnabled=1}`;
+  the native layer reports 0 for the peak because it has no display-peak accessor and the shader
+  ignores the field (documented in `JNI-BRIDGE.md` §16.2).
+* **CAS**: `upscale_mode=1 && sharpness>0` selects the sharpen variant on the non-upscaler path
+  (and bypasses the exact-size copy so 1:1 sharpening still runs, as in the oracle); an FSR4 output
+  is never sharpened (already display-resolution; the oracle skips every SR output too).
+* **FSR4 + HDR**: the FSR4 blit path forces the sampled draw over the output copy when the surface
+  is HDR10, so the PQ variant is always the one that writes the back buffer. The measured
+  end-to-end probe is in §8.8.
+* **ABI**: `dx12SetHdrConfig` resolves/stores the Java push (environment wins, like
+  `hdrSetConfig`), `dx12CreateSurface` uses it, and `dx12GetHdrStatus` reports the mode plus the
+  **effective** `fmt=`/`hdr=` pair so a forced mode on an SDR panel is not misread as active HDR10.
 
 ## 6. Frame Generation runtime
 
@@ -1064,6 +1097,71 @@ submitted at the start of the next frame (queue order: frame N kernels → copy 
 with a dedicated fence polled by `dx12NrcDiag`. This makes the numbers one-to-two frames old but
 never blocks the render thread.
 
+### 8.8 W5.8 HDR10 PQ and CAS present probes
+
+Lease: factory GPU `bb3b6f98301f47bba72b3a1e9132edcb`, owner `w5-hdr`, AMD Radeon RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_WORKSPACE=<renderer>`. No Minecraft client was launched.
+Three ignored `redstone-native` unit tests; each creates a real hidden-window flip swapchain, blits a
+synthetic 857x482 source into a 1280x720 back buffer, and reads the whole row back.
+
+**Forced HDR10 PQ curve, HDR CAS and the HUD overlay**
+(`DX12_HDR=2 cargo test -p redstone-native --lib the_hdr10_present_writes_the_pq_curve_and_cas_energy -- --ignored --nocapture`):
+
+```text
+[dx12-hdr] config: mode=2 (force) paperWhite=203 nits
+[dx12-hdr] hdr=force: HDR10 swapchain R10G10B10A2 PQ/P2020 (colourSpace=12 …, peak=465 nits, paperWhite=203 nits)
+[dx12-hdr] swapchain colour space set to 12 (PQ/P2020 HDR10), support=0x1
+[dx12-blit] present mode: hdr=1 paperWhite=203 nits cas=0 sharpness=0.00 variant=dx12BlitHdr (SDR copy fast path bypassed)
+[dx12-blit] pipeline ok rt=R10G10B10A2_UNORM fmt=24 … variant=dx12BlitHdr pq=1 sharp=0 blend=opaque rootParams=cbv1+srv1 …
+[dx12-blit] SRV ring ready: 6 slots (shader-visible, written with CreateShaderResourceView; no descriptor copy source)
+[dx12-blit] present mode: hdr=1 paperWhite=203 nits cas=1 sharpness=1.00 variant=dx12BlitHdrSharpen …
+[dx12-blit] pipeline ok rt=R10G10B10A2_UNORM fmt=24 … variant=dx12BlitHdrSharpen pq=1 sharp=1 … ps=3096B
+[dx12-blit] HDR10 CAS A/B probe: pqEnergy off=22.49 on=41.22 ratio=1.833 paperWhite=203 codes=[0.0, 0.3030303, 0.4281525, 0.51319647, 0.58064514]
+[dx12-hud] pipeline ok rt=R10G10B10A2_UNORM fmt=24 … variant=dx12BlitHudHdr pq=1 … blend=premult-alpha
+[dx12-hud] composite ok #1: hud=1280x720 backbuf=1280x720 world=direct blend=premult-alpha path=scaled pq=1
+[dx12-blit] HDR10 HUD composite probe: over black=[0.2346041, 0.2864125, 0.17399804, 1.0] without HUD=[0.0, 0.0, 0.0, 1.0]
+[dx12-blit] HDR10 PQ+CAS device health: removed_reason=0x00000000 debug_layer=true
+[dx12-blit] HDR10 PQ+CAS validation: debug_layer=1 error_lines=0
+[dx12-blit] HDR10 probe status: HDR: mode=2 ACTIVE | panel peak=465 nits min=0.000 | colourSpace=12 (RGB_FULL_G2084_NONE_P2020 (HDR10/PQ)) | paperWhite=203 nits | fmt=24 hdr=1
+```
+
+What the numbers prove: the five constant SDR sources quantize to 8-bit codes and map to
+`[0, ~0.303, ~0.428, ~0.513, ~0.581]`, i.e. the ST 2084 reference for 203-nit paper white
+(`sdr_to_pq`, ±4/1023); the curve is strictly increasing; a 0.5 SDR grey is **not** ~0.5 (PQ is
+active, no double gamma); the HUD's premultiplied green over PQ black lands on the analytic
+Rec.2020→PQ value; removing the overlay returns the world to PQ black; CAS raises the band-edge
+energy by 83 % in PQ code space while flat band interiors keep their exact code.
+
+**SDR CAS A/B** (`cargo test -p redstone-native --lib cas_sharpening_increases_high_frequency_energy_on_the_sdr_present -- --ignored --nocapture`):
+
+```text
+[dx12-blit] present mode: hdr=0 paperWhite=203 nits cas=0 sharpness=0.00 variant=dx12Blit (SDR copy fast path eligible)
+[dx12-blit] present mode: hdr=0 paperWhite=203 nits cas=1 sharpness=1.00 variant=dx12BlitSharpen (SDR copy fast path bypassed)
+[dx12-blit] pipeline ok rt=R8G8B8A8_UNORM fmt=28 … variant=dx12BlitSharpen pq=0 sharp=1 … ps=1816B
+[dx12-blit] CAS A/B probe: edgeEnergy off=53.29 on=91.30 ratio=1.713 row=360 width=1280
+[dx12-blit] CAS SDR A/B validation: debug_layer=1 error_lines=0
+```
+
+**FSR4 output → HDR10 PQ** (`cargo test -p redstone-native --lib the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain -- --ignored --nocapture`, needs `DX12_FSR4_DLL_DIR`):
+
+```text
+[dx12-fsr] dispatch ok: src=857x482 out=1280x720 quality=Quality(1) reset=1 … provider='4.1.2' (51.92 ms)
+[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=1 reset=1
+[dx12-blit] FSR4 output ring samples: centre=[64, 128, 191] left=[64, 128, 191] … (constant provider output)
+[dx12-blit] HDR back buffer samples: x=638/640/642 [0.37829912, 0.42424244, 0.50635386, …]
+[dx12-blit] FSR4 HDR10 sample: providerSDR=[64, 128, 191] backBufferPQ=[0.37830, 0.42424, 0.50635] expectedPQ=[0.37844, 0.42431, 0.50681]
+[dx12-blit] FSR4 HDR10 validation: debug_layer=1 error_lines=0
+```
+
+The expected value applies the Rec.709→Rec.2020 matrix before PQ (a per-channel `sdr_to_pq` is only
+correct for grey); the back buffer is within one 10-bit code on every channel and is visibly far
+from the SDR values, proving the FSR4 world output is PQ-encoded, not copied.
+
+All three probes: `removed_reason=0x00000000`, debug-layer ERROR/CORRUPTION lines 0. The probes also
+found and fixed a pre-existing W3 validation error (ERROR 654: `CopyDescriptorsSimple` reading a
+shader-visible heap); the blit now writes its SRV directly into a private ring, the oracle's
+`blitBindRawTextureSRV` shape (`JNI-BRIDGE.md` §16.3).
+
 ## 9. Implemented vs deferred, and the exact W2 gaps
 
 ### 9.1 Deferred in this milestone
@@ -1090,8 +1188,10 @@ Deferred in this milestone, with the blocker:
    (level/size/camera jump from Java) and synthetic-MV frames; the motion-metric path is deferred.
 6. **Unused capture API**: `dx12DlssSetExternalCapture`, motion snapshot/reset-pixel exports remain
    ABI-v1 stubs; FSR4 does not need them.
-7. **Upscale params/CAS**: `dx12SetUpscaleParams` records mode/sharpness (clamped) and logs; the CAS
-   pass and FSR4 sharpening are not wired.
+7. **Upscale params/CAS — delivered (W5.8)**: `dx12SetUpscaleParams` records mode/sharpness
+   (clamped) and selects the CAS fullscreen variant on the non-upscaler present
+   (`upscale_mode=1 && sharpness>0`, `psoSharpen`/`psoHdrSharpen`), never over an FSR4 output.
+   FSR4's own sharpening remains off (no JNI field, shipped `enableSharpening=false`).
 8. **FG HUD callback / in-game acceptance**: the live surface, FI swapchain adoption, per-frame
    `PrepareV2`, interpolation callback, resize and fallback are wired and offscreen-proven (§8.2),
    and the present callback now copies the frame and composites the HUD after interpolation on
@@ -1103,8 +1203,11 @@ Deferred in this milestone, with the blocker:
    acceptance run (§12).
 9. **Recreate/resize paths**: context recreate (1920x1080 → 4K) and output-ring resize are
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
-10. **HDR**: the output ring uses the colour-target format and a same-format copy or the scaled blit
-    handles a format mismatch; HDR10 (R10G10B10A2 + PQ) was not measured in this task.
+10. **HDR — delivered for the surface present (W5.8)**: the FSR4 output ring is the world format
+    (RGBA8), so an HDR10 back buffer always takes the sampled blit; `psoHdr`/`psoHdrSharpen`/
+    `psoHdrHud` apply sRGB→Rec.2020 ST 2084 PQ at the pushed paper white, and the
+    `dx12SetHdrConfig`/`dx12GetHdrStatus` ABI is wired (§8.8). **Still deferred:** the HDR10
+    **Frame Generation** path (PQ FI swapchain + PQ HUD in the present callback, §9.2).
 11. **Java-side capture gate**: if the next client run logs `[dx12-capture] begin active=true` but
     never `called`, `DlssFrameCapture.captureWorldDepth()` returned before JNI
     (`frameActive`/`matricesReady`/shared encoder/surface/depth/camera). Fixing that requires a
@@ -1147,9 +1250,13 @@ Remaining here:
 
 * **In-game acceptance**: the lead runs the 140 s factory-client soak (10); this task launched no
   client.
-* **HDR10 FG**: the callback uses the SDR HUD PSO even on an `R10G10B10A2` swapchain; the PQ
-  variant (`psoHdrHud`, PQ transfer + peak nits) is W5.4. The FI swapchain also needs
-  `SetColorSpace1(PQ/P2020)` before the context create.
+* **HDR10 FG — still deferred (W5.8 scope note)**: live FG attach is refused on an HDR10 surface
+  (`framegen_attach`), so FG is off whenever the swapchain is `R10G10B10A2` and the **blit**
+  composites the PQ HUD (`psoHdrHud`, W5.8). Opening the gate needs the FI swapchain
+  `SetColorSpace1(PQ/P2020)` before the context create and a PQ variant of the present-callback HUD
+  (the callback is currently SDR-only and its compose self-test asserts SDR blend values;
+  `ensure_framegen_hud` refuses an HDR10 back buffer with one log line, so a future attach cannot
+  silently draw an SDR HUD over a PQ frame).
 * **`ui` route**: registering the HUD as the swapchain's `uiResource` is not implemented;
   `DX12_FG_HUD=ui` degrades to the blit with one log line.
 * **Counters across a live resize**: they are per FG attach epoch (the pair is destroyed and
@@ -1243,11 +1350,15 @@ Deferred, with the blocker:
 
 ## 10. Next W5 step
 
-1. **In-game 140 s soak (lead; this task launched no client)**: run the factory client with the
-   W5.3c DLL at `render_scale=67`, `hud_native=1`, `amd_fg=1`, `hdr=0` (the HUD callback is
-   verified on the SDR swapchain; HDR10 is W5.4) and verify the gate in the block below.
-2. **HDR10 FG (W5.4)**: PQ FI swapchain (`SetColorSpace1(PQ/P2020)` before the context create) +
-   the `psoHdrHud` PQ variant in the callback; then re-run the soak with `hdr=1`.
+1. **In-game 140 s soak (lead; this task launched no client)**: run the factory client at
+   `render_scale=67`, `hud_native=1`, `amd_fg=1`, `hdr=0` (the FG HUD callback is verified on the
+   SDR swapchain) and verify the gate in the block below. Then run the W5.8 HDR acceptance
+   (`hdr=1` or `hdr=2`, `amd_fg=0`) and check the `[dx12-hdr]`, `[dx12-blit] present mode:` and
+   `[dx12-hud] composite ok … pq=` lines (`FFX.md` §8.8 lists the expected values).
+2. **HDR10 FG (still deferred)**: PQ FI swapchain (`SetColorSpace1(PQ/P2020)` before the context
+   create) + a PQ present-callback HUD. W5.8 delivered the **blit** PQ HUD (`psoHdrHud`
+   equivalent), which is what runs today because `framegen_attach` refuses HDR10; opening the FG
+   gate needs the callback's PQ PSO/self-test and the FI colour space.
 3. **Motion policy + capture placement (W6)**: port `rt_motion_policy` and decide whether to move
    `capture.rs` into `redstone-rt` as the manifest names it.
 4. **`ui` route (optional)**: register the HUD as the swapchain's `uiResource` and A/B it against
@@ -1264,10 +1375,16 @@ Deferred, with the blocker:
    non-image follow-ons are the local-light block (§9.4 item 2) and the shared motion pulse
    (item 3).
 
-**After NRC**: the remaining W5 feature work is **CAS sharpening** (`dx12SetUpscaleParams`, the
-`upscaleParams` CAS slot is recorded but the pass is not wired) and **HDR10** (FG PQ swapchain +
-HUD callback PQ variant, then the in-world `hdr=1` measurement). Both are independent of the NRC
-chain.
+**After W5.8**: CAS sharpening and the HDR10 present (world, FSR4 output and the blit HUD) are
+implemented and offscreen-proven (§8.8); `dx12SetHdrConfig`/`dx12GetHdrStatus` are wired. What
+remains of the presentation story is **HDR10 Frame Generation** (PQ FI swapchain colour space + a
+PQ present-callback HUD, gated at `framegen_attach` today) and the **in-world `hdr=1` visual gate**
+(the queue for that is `bench.ps1` profile + `hdr=1`, `DX12_HDR=1`, a real HDR-enabled panel; this
+task had no client). The next W6 step is the live in-world acceptance: run the factory client with
+`render_scale=67`, `hud_native=1`, `hdr=1` (and a second run with `hdr=2` for the forced path),
+confirm `[dx12-hdr] hdr=auto|force: HDR10 swapchain … colourSpace=12`, the `[dx12-blit] present
+mode: hdr=1 …` line, `[dx12-hud] composite ok … pq=1`, and 0 `error=` in the validation sink; then
+`amd_fg=1` only after the PQ FI swapchain lands.
 
 Exact factory-client soak command (repo root; run it from a checkout with the W5.3c commit and
 `renderer/out/dx12_mc.dll` built). It acquires the client lease, installs the DLL, writes the
@@ -1333,11 +1450,17 @@ From `renderer/` unless noted:
 ```text
 cargo fmt --all -- --check
 cargo test -p redstone-ffx --lib                    # 79 tests (+ 1 compile-fail doctest)
-cargo test -p redstone-native                        # 56 passed, 11 GPU-ignored
+cargo test -p redstone-native                        # 65 passed, 14 GPU-ignored (W5.8 added 3 probes + 2 lib tests)
 cargo test -p redstone-shaders                       # 24 lib + 12 catalog + doctest
 cargo test --workspace                               # all pass (GPU tests ignored; +NRC doctest)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace
+cargo test -p redstone-native --lib the_hdr10_present_writes_the_pq_curve_and_cas_energy -- --ignored --nocapture
+  # forced HDR10 PQ curve + HDR CAS A/B + PQ HUD composite (§8.8); DX12_HDR=2, debug layer + DRED
+cargo test -p redstone-native --lib cas_sharpening_increases_high_frequency_energy_on_the_sdr_present -- --ignored --nocapture
+  # SDR CAS A/B on a synthetic band edge (§8.8)
+cargo test -p redstone-native --lib the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain -- --ignored --nocapture
+  # FSR4 output -> PQ back buffer against the provider's own SDR values (§8.8); needs DX12_FSR4_DLL_DIR
 cargo test -p redstone-ffx --test capture_gpu -- --ignored --nocapture   # GPU lease
 cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU lease + DLL dir
 cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
@@ -1366,8 +1489,8 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The W5.7 build produced a 2,626,560-byte `dx12_mc.dll`,
-`sha256(55d057f16db8c1050e379698a654fafabc143ee44c1ed44ab157e92e267a750e)`; exports are unchanged
+route is the one the probe asserts. The **W5.8 build** produced a 2,650,112-byte `dx12_mc.dll`,
+`sha256(6acb7e00f70af79f225a451415d7b4a6a0e27c47d682d7391c1d726a2e3e53e6)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not

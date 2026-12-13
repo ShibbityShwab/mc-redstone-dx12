@@ -742,13 +742,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFenceValue(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-// One-line HDR status: mode, display colour space, peak luminance, paper white.
+// One-line HDR status: mode, active format, display colour space, peak luminance, paper white.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetHdrStatus(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::hdr_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -911,11 +911,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValues(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHdrConfig(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _mode: jint,
-    _paperWhiteNits: jint,
+    mode: jint,
+    paperWhiteNits: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::set_hdr_config(mode, paperWhiteNits);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Binds an index buffer (indexType 0 = R16_UINT, 1 = R32_UINT).

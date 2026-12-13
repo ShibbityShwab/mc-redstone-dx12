@@ -81,6 +81,11 @@ pub(crate) fn fsr4_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::fsr4_status())?.into_raw())
 }
 
+/// `dx12GetHdrStatus`: the HDR10 mode/display/paper-white line, non-null in every state.
+pub(crate) fn hdr_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::hdr_status_text())?.into_raw())
+}
+
 /// `dx12RtDenoiseStatus`: Ray Regeneration's one-line status, non-null in every state.
 pub(crate) fn rt_denoise_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::rt_denoise_status())?.into_raw())

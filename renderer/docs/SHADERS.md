@@ -135,11 +135,11 @@ silently losing a shader.
 |---|---|---|---|---|
 | `blit_vs` | `dx12_blit_shaders.h` (`kBlitVS`; also compiled as `framegen_vs`) | `vs_5_1` | `main` | W3 `redstone-passes::blit` |
 | `blit_ps` | `dx12_blit_shaders.h` (`kBlitPS`) | `ps_5_1` | `main` | W3 |
-| `blit_sharpen_ps` | `dx12_blit_shaders.h` (`kBlitSharpenPS`) | `ps_5_1` | `main` | W3 |
+| `blit_sharpen_ps` | `dx12_blit_shaders.h` (`kBlitSharpenPS`) | `ps_5_1` | `main` | **implemented W5.8** in `native/src/blit.rs`; catalog extraction W6 |
 | `blit_hud_ps` | `dx12_blit_shaders.h` (`kBlitHudPS`) | `ps_5_1` | `main` | W3 |
-| `blit_hdr_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrBody`) | `ps_5_1` | `main` | W3 |
-| `blit_hdr_sharpen_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrSharpenBody`) | `ps_5_1` | `main` | W3 |
-| `blit_hdr_hud_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrHudBody`) | `ps_5_1` | `main` | W3 |
+| `blit_hdr_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_PS`); catalog extraction W6 |
+| `blit_hdr_sharpen_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrSharpenBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_SHARPEN_PS`); catalog extraction W6 |
+| `blit_hdr_hud_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrHudBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_HUD_PS`); catalog extraction W6 |
 | `framegen_ps` | `dx12_blit_shaders.h` (`kFrameGenPS`) | `ps_5_1` | `main` | W3 |
 | `framegen_hdr_ps` | `dx12_blit_shaders.h` (`kFrameGenHdrPS`) | `ps_5_1` | `main` | W3 |
 | `rt_gbuffer_cs` | `rt_gbuffer.cpp:194` (`kGbufShader`) | `cs_5_1` | `main` | W4.7 `gbuffer` |
@@ -155,6 +155,27 @@ When a shader moves to an authored `.hlsl`, delete its pending row, add a `Shade
 counts pinned by `tests/catalog.rs`. Never paste C++ literal text into Rust as an intermediate step: the
 literal is not a shader file, so it would become a second, unversioned source of truth.
 
+### 3.1 W5.8 present variants (implemented, text pinned, not yet catalogued)
+
+The fullscreen present family is the one place the runtime needs the oracle's exact text at record
+time (it is compiled lazily with `D3DCompile` in `native/src/blit.rs`, like the oracle). W5.8 added
+the three HDR10 bodies and the CAS body, all copied verbatim from `dx12_blit_shaders.h`:
+
+| Body | Rust constant | Oracle symbol | Used by |
+|---|---|---|---|
+| bilinear | `FULLSCREEN_PS` | `kBlitPS` (and `kBlitHudPS`, character-identical) | `pso` / `psoHud` |
+| CAS | `SHARPEN_PS` | `kBlitSharpenPS` | `psoSharpen` |
+| HDR10 | `HDR_PRELUDE` + `HDR_PS` | `kHdrPrelude` + `kBlitHdrBody` | `psoHdr` |
+| HDR10 + CAS | `HDR_PRELUDE` + `HDR_SHARPEN_PS` | `kHdrPrelude` + `kBlitHdrSharpenBody` | `psoHdrSharpen` |
+| HDR10 HUD | `HDR_PRELUDE` + `HDR_HUD_PS` | `kHdrPrelude` + `kBlitHdrHudBody` | `psoHdrHud` |
+
+The two root-constant payloads are bound as **root CBVs** in this port (`b0` sharpen/texel size,
+`b1` paper white/peak/hdrEnabled); the cbuffer declarations and the float order are the oracle's,
+so the shader text is unchanged. `blit::tests` pin each body's transfer shape (exactly one
+`SdrToPq2020` call, the sRGB decode step, the ±0.15 ring clamp) and the six `CreateInfo` identities.
+Moving the text into `renderer/crates/shaders/hlsl/blit*.hlsl` with `ShaderDesc` rows is the W6
+follow-up (§6 step 2); until then the rows above stay in `PENDING_SHADERS`.
+
 ---
 
 ## 4. C++ → Rust mapping (compile paths A–E)
@@ -165,7 +186,7 @@ From `PORTING-MANIFEST-support.md` §4; do not collapse the paths.
 |---|---|---|---|---|
 | A | Vanilla `RenderPipeline` | Java shaderc → SPIR-V → spvc HLSL → `D3DCompile` (`dx12_device.cpp:3923-3939, 4097-4100`) | `vs_5_1`/`ps_5_1` | not catalogued (runtime text); W3 shader bridge hashes the HLSL it receives |
 | B | Shader-pack HLSL | Java injects `b0` header, native `D3DCompile` (`dx12_device.cpp:4924`) | `vs_5_1`/`ps_5_1`/`cs_5_1` | not catalogued (user content); W3 |
-| C | Blit / HUD / HDR10 / custom FG | C++ literals `dx12_blit_shaders.h` → lazy `D3DCompile` | `vs_5_1`/`ps_5_1` | `PENDING_SHADERS` (9) → W3 `redstone-passes` |
+| C | Blit / HUD / HDR10 / custom FG | C++ literals `dx12_blit_shaders.h` → lazy `D3DCompile` | `vs_5_1`/`ps_5_1` | the blit/HDR/CAS/HUD family is **implemented as Rust literals** in `native/src/blit.rs` (W3 + W5.8), still listed in `PENDING_SHADERS` because no `.hlsl` file exists; extraction is the W6 follow-up |
 | D | RT mask / radiance / reflections | `embed-hlsl.ps1` headers → runtime DXC `lib_6_3` | `lib_6_3` | `ALL_SHADERS` (3) → W4 `redstone-rt` |
 | D | NRC GI | `embed-nrc.ps1` header → runtime DXC `cs_6_5 -E` | `cs_6_5` | `ALL_SHADERS` (1) → W5 `redstone-ffx` |
 | E | Fallback DXIL | `rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | `lib_6_3` | `PENDING_SHADERS` (3); no generator committed → drop/replace |
@@ -323,8 +344,10 @@ port work):
 
 1. Move the C++ literal into a real `.hlsl` in the owning crate and add a `ShaderDesc` row; delete the
    `PendingShader` row and keep `tests/catalog.rs` counts in sync.
-2. If the text must stay byte-identical for the A/B with the C++ oracle (blit/HDR trio especially), add a
-   test comparing the Rust HLSL against the C++ literal/header text before switching the runtime over.
+2. If the text must stay byte-identical for the A/B with the C++ oracle (the blit/HDR/CAS/HUD family
+   especially — see §3.1), add a test comparing the Rust HLSL against the C++ literal/header text
+   before switching the runtime over. W5.8's `blit::tests` already pin the transfer/clamp shape and
+   parameter layout; a byte-diff against `dx12_blit_shaders.h` is the remaining half of this step.
 3. Replace `RuntimeD3DCompile` with the build-time path only after the differential capture passes.
 
 **Rule of thumb:** a `ShaderDesc` row means "this exact text is embedded and hashable"; a `PendingShader`
