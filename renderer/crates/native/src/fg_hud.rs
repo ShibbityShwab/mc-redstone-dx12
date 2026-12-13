@@ -44,9 +44,10 @@ use redstone_ffx::api::{
 };
 use redstone_ffx::framegen::PresentCallback;
 use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
+use redstone_gpu::contracts::BufferDescription;
 use redstone_gpu::{
-    Device, Fence, GpuFormat, GraphicsPipeline, ResourceUse, Texture, TextureDescription,
-    TextureUsage,
+    Buffer, BufferUsage, Device, Fence, GpuFormat, GraphicsPipeline, MapAccess, ResourceUse,
+    Texture, TextureDescription, TextureUsage,
 };
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::{
@@ -96,6 +97,9 @@ const SELFTEST_SIZE: u32 = 16;
 const SELFTEST_TOLERANCE: i32 = 3;
 /// Mismatch budget: at most 0.01 % of the self-test pixels.
 const SELFTEST_MAX_MISMATCH_PPM: u32 = 100;
+/// PQ self-test tolerance per 10-bit channel (the HLSL and the CPU reference differ by float
+/// rounding only; the two-bit alpha channel allows one step).
+const SELFTEST_TOLERANCE_PQ: f64 = 6.0 / 1023.0;
 
 /// The callback's counters and route state.
 ///
@@ -108,6 +112,18 @@ pub(crate) struct FgHudState {
     /// The HUD variant of the fullscreen blit PSO (premultiplied `over`) for the back-buffer
     /// format. Retained here so the callback holds its own reference.
     pipeline: Arc<GraphicsPipeline>,
+    /// The back buffer is HDR10: the PSO is [`BlitVariant::HudHdr`], the `b1` HDR block is bound
+    /// from [`Self::hdr_params`], and the arming self-test asserts PQ codes (`psoHdrHud` math,
+    /// `amd_fg.cpp:1171-1199`).
+    pq: bool,
+    /// The paper-white level the PQ variant converts SDR values at (`b1.paperWhiteNits`).
+    paper_white_nits: f32,
+    /// The 16-byte `b1` HDR block (`paperWhiteNits, displayPeakNits, hdrEnabled, pad`).
+    hdr_params: Option<Buffer>,
+    /// Root parameter index of the `b1` CBV (the only CBV the `HudHdr` plan declares).
+    b1_root: Option<u32>,
+    /// Root parameter index of the SRV descriptor table (0 for the SDR plan, 1 for `HudHdr`).
+    srv_root: u32,
     srv_heap: ID3D12DescriptorHeap,
     srv_gpu_base: D3D12_GPU_DESCRIPTOR_HANDLE,
     srv_increment: u32,
@@ -144,7 +160,49 @@ impl FgHudState {
     pub(crate) fn new(
         device: &Device,
         pipeline: Arc<GraphicsPipeline>,
+        pq: bool,
+        paper_white_nits: f32,
     ) -> Result<Box<Self>, String> {
+        // The root plan depends on the variant (b1 is declared only by `HudHdr`). The fullscreen
+        // draws bind CBVs first, then the SRV table, so `b1` is the last CBV.
+        let layout = pipeline
+            .description()
+            .root_signature_plan()
+            .map_err(|error| format!("HUD PSO root layout: {error}"))?
+            .layout();
+        let srv_root = layout.srv_table.unwrap_or(0);
+        let b1_root = if pq {
+            Some(layout.cbv_count.saturating_sub(1))
+        } else {
+            None
+        };
+        let paper_white_nits = if paper_white_nits.is_finite() && paper_white_nits > 0.0 {
+            paper_white_nits
+        } else {
+            203.0
+        };
+        let hdr_params = if pq {
+            let description = BufferDescription::for_buffer(16, 256)
+                .map_err(|error| format!("HUD HDR params description: {error}"))?;
+            let mut buffer = Buffer::create(device, BufferUsage::UPLOAD, description)
+                .map_err(|error| format!("HUD HDR params create: {error}"))?;
+            {
+                let mut range = buffer
+                    .map(MapAccess::Write, 0, 16)
+                    .map_err(|error| format!("HUD HDR params map: {error}"))?;
+                let bytes = range.as_mut_slice();
+                for (index, value) in [paper_white_nits, 0.0, 1.0, 0.0].iter().enumerate() {
+                    bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            evidence(format!(
+                "[dx12-fg] HUD PQ variant: paperWhite={paper_white_nits:.0} nits srvRoot=\
+                 {srv_root} b1Root={b1_root:?}"
+            ));
+            Some(buffer)
+        } else {
+            None
+        };
         let raw_device = device.raw_device().clone();
         let raw_queue = device.queue().raw().clone();
         let self_test_fence = Fence::create(device, 0)
@@ -178,6 +236,11 @@ impl FgHudState {
             self_test_fence,
             self_test_value: 0,
             pipeline,
+            pq,
+            paper_white_nits,
+            hdr_params,
+            b1_root,
+            srv_root,
             srv_heap,
             srv_gpu_base,
             srv_increment,
@@ -361,9 +424,11 @@ impl FgHudState {
                     evidence(format!(
                         "[dx12-fg] HUD present callback ARMED by compose self-test: {SELFTEST_SIZE}x\
                          {SELFTEST_SIZE} copy+HUD draw, mismatch={:.2}% (limit 0.01%) pso=0x{:X}; \
-                         the blit stops drawing the HUD",
+                         pq={} paperWhite={:.0} nits; the blit stops drawing the HUD",
                         ppm as f64 / 10_000.0,
-                        self.pipeline.pso_identity(false) as usize
+                        self.pipeline.pso_identity(false) as usize,
+                        u8::from(self.pq),
+                        self.paper_white_nits
                     ));
                     Ok(())
                 } else {
@@ -384,7 +449,11 @@ impl FgHudState {
 
     /// The real compose self-test: blue world, premultiplied-green HUD, 16x16 output, read back.
     fn self_test(&mut self, device: &Device) -> Result<u32, String> {
-        let gpu_format = GpuFormat::try_new(6).map_err(|error| format!("RGBA8 format: {error}"))?;
+        // PQ runs the same compose against a `R10G10B10A2` target (ordinal 48) with the `HudHdr`
+        // PSO; the HUD source stays an SDR RGBA8 shadow in both variants.
+        let target_ordinal = if self.pq { 48 } else { 6 };
+        let gpu_format = GpuFormat::try_new(target_ordinal)
+            .map_err(|error| format!("self-test target format: {error}"))?;
         let scratch_usage = TextureUsage::from_raw(
             TextureUsage::RENDER_ATTACHMENT
                 | TextureUsage::COPY_SRC
@@ -397,7 +466,11 @@ impl FgHudState {
             .map_err(|error| format!("self-test world texture: {error}"))?;
         let output = Texture::create(device, &scratch)
             .map_err(|error| format!("self-test output texture: {error}"))?;
-        let hud_description = TextureDescription::texture_2d(gpu_format, 1, 1)
+        // The HUD source is always the SDR RGBA8 GUI/shadow format; only the compose target is
+        // HDR10. The `HudHdr` PSO converts the sampled SDR values to PQ.
+        let hud_format =
+            GpuFormat::try_new(6).map_err(|error| format!("HUD RGBA8 format: {error}"))?;
+        let hud_description = TextureDescription::texture_2d(hud_format, 1, 1)
             .and_then(|description| {
                 description.with_usage(TextureUsage::from_raw(
                     TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
@@ -463,11 +536,13 @@ impl FgHudState {
                     D3D12_RESOURCE_STATE_COMMON,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
                 );
-                list.ClearRenderTargetView(
-                    self.rtv_cpu(SELFTEST_WORLD_RTV),
-                    &[0.0, 0.0, 1.0, 1.0],
-                    None,
-                );
+                let world_clear = if self.pq {
+                    let blue = pq_display_codes([0.0, 0.0, 1.0], f64::from(self.paper_white_nits));
+                    [blue[0] as f32, blue[1] as f32, blue[2] as f32, 1.0]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                list.ClearRenderTargetView(self.rtv_cpu(SELFTEST_WORLD_RTV), &world_clear, None);
                 list.ClearRenderTargetView(
                     self.rtv_cpu(SELFTEST_HUD_RTV),
                     &[0.0, 0.5, 0.0, 0.5],
@@ -498,9 +573,13 @@ impl FgHudState {
             }
             self.execute_and_wait(&list)?;
             let readback = create_readback(&self.raw_device, SELFTEST_SIZE)?;
-            self.copy_to_readback_and_wait(&allocator, &list, &output, &readback)?;
+            self.copy_to_readback_and_wait(&allocator, &list, &output, &readback, SELFTEST_SIZE)?;
             let bytes = map_readback(&readback, SELFTEST_SIZE)?;
-            Ok(compare_hud_pixels(&bytes, SELFTEST_SIZE))
+            Ok(if self.pq {
+                compare_hud_pq_pixels(&bytes, SELFTEST_SIZE, f64::from(self.paper_white_nits))
+            } else {
+                compare_hud_pixels(&bytes, SELFTEST_SIZE)
+            })
         })();
         drop(world);
         drop(output);
@@ -546,6 +625,7 @@ impl FgHudState {
         list: &ID3D12GraphicsCommandList,
         output: &Texture,
         readback: &ID3D12Resource,
+        size: u32,
     ) -> Result<(), String> {
         // SAFETY: the allocator/list are not in flight (the previous wait completed).
         unsafe {
@@ -560,7 +640,14 @@ impl FgHudState {
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             );
-            copy_texture_to_buffer(list, output.raw(), readback, SELFTEST_SIZE, SELFTEST_SIZE);
+            copy_texture_to_buffer(
+                list,
+                output.raw(),
+                readback,
+                size,
+                size,
+                output.dxgi_format(),
+            );
             transition(
                 list,
                 output.raw(),
@@ -689,8 +776,13 @@ impl FgHudState {
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
+            // `HudHdr` declares its `b1` HDR block (paper white / peak / enabled) as a root CBV; the
+            // SDR `Hud` plan declares no CBV and keeps the table at root 0, byte-identical to W5.3c.
+            if let (Some(root), Some(params)) = (self.b1_root, self.hdr_params.as_ref()) {
+                list.SetGraphicsRootConstantBufferView(root, params.gpu_virtual_address());
+            }
             list.SetGraphicsRootDescriptorTable(
-                0,
+                self.srv_root,
                 D3D12_GPU_DESCRIPTOR_HANDLE {
                     ptr: self.srv_gpu_base.ptr
                         + (u64::from(srv_slot) * u64::from(self.srv_increment)),
@@ -735,6 +827,7 @@ impl FgHudState {
         device: &Device,
         world: &Texture,
         output: &Texture,
+        count: bool,
     ) -> Result<[u8; 4], String> {
         let size = world.width().min(output.width());
         if size == 0 || world.height() != output.height() {
@@ -761,7 +854,13 @@ impl FgHudState {
                 .map_err(|error| format!("probe compose allocator reset: {error}"))?;
             list.Reset(&allocator, None)
                 .map_err(|error| format!("probe compose reset: {error}"))?;
-            // Blue world, matching the self-test's expected blend.
+            // Blue world, matching the self-test's expected blend (PQ codes for the PQ variant).
+            let world_clear = if self.pq {
+                let blue = pq_display_codes([0.0, 0.0, 1.0], f64::from(self.paper_white_nits));
+                [blue[0] as f32, blue[1] as f32, blue[2] as f32, 1.0]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
             self.raw_device
                 .CreateRenderTargetView(world.raw(), None, self.rtv_cpu(12));
             transition(
@@ -770,7 +869,7 @@ impl FgHudState {
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
             );
-            list.ClearRenderTargetView(self.rtv_cpu(12), &[0.0, 0.0, 1.0, 1.0], None);
+            list.ClearRenderTargetView(self.rtv_cpu(12), &world_clear, None);
             transition(
                 &list,
                 world.raw(),
@@ -785,7 +884,7 @@ impl FgHudState {
         // SAFETY: the probe keeps every object alive through the submission; the helper only
         // records on this list.
         let mut params = unsafe { fake_present_params(world, output, &list) };
-        unsafe { self.compose(&mut params, slot, false) }
+        unsafe { self.compose(&mut params, slot, count) }
             .map_err(|reason| format!("probe compose: {reason}"))?;
         // SAFETY: the list is open and the compose recorded copy+HUD.
         unsafe {
@@ -794,7 +893,7 @@ impl FgHudState {
         }
         self.execute_and_wait(&list)?;
         let readback = create_readback(&self.raw_device, size)?;
-        self.copy_to_readback_and_wait(&allocator, &list, output, &readback)?;
+        self.copy_to_readback_and_wait(&allocator, &list, output, &readback, size)?;
         let bytes = map_readback(&readback, size)?;
         // SAFETY: the readback completed and the queue is idle for the scratch objects.
         let _ = device.wait_idle(Some(Duration::from_secs(5)));
@@ -1009,6 +1108,7 @@ fn copy_texture_to_buffer(
     buffer: &ID3D12Resource,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) {
     let destination = D3D12_TEXTURE_COPY_LOCATION {
         pResource: ManuallyDrop::new(Some(buffer.clone())),
@@ -1017,7 +1117,7 @@ fn copy_texture_to_buffer(
             PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                 Offset: 0,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Format: format,
                     Width: width,
                     Height: height,
                     Depth: 1,
@@ -1078,6 +1178,89 @@ fn compare_hud_pixels(bytes: &[u8], size: u32) -> u32 {
                 .zip(pixel)
                 .any(|(want, got)| (*got as i32 - want).abs() > SELFTEST_TOLERANCE)
             {
+                bad += 1;
+            }
+        }
+    }
+    let total = size * size;
+    if total == 0 {
+        return 1_000_000;
+    }
+    (bad as u64 * 1_000_000 / u64::from(total)) as u32
+}
+
+/// The PQ transfer the `HudHdr` PSO applies (`kHdrPrelude`), as CPU reference math.
+///
+/// Straight SDR → sRGB EOTF → Rec.709→Rec.2020 → × paper white → SMPTE ST 2084. The HLSL works in
+/// `f32`; this reference uses `f64` and the same coefficients, so the tolerance only covers GPU
+/// rounding and the 10-bit quantisation.
+fn pq_srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.0 {
+        0.0
+    } else if value >= 1.0 {
+        1.0
+    } else if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn pq_linear_to_pq(nits: f64) -> f64 {
+    let m1 = 0.159_301_757_812_5_f64;
+    let m2 = 78.843_75_f64;
+    let c1 = 0.835_937_5_f64;
+    let c2 = 18.851_562_5_f64;
+    let c3 = 18.687_5_f64;
+    let y = nits.max(0.0) / 10_000.0;
+    let yp = y.powf(m1);
+    ((c1 + c2 * yp) / (1.0 + c3 * yp)).max(0.0).powf(m2)
+}
+
+/// PQ codes the `HudHdr` PSO writes for one straight SDR colour at `paper_white_nits`.
+pub(crate) fn pq_display_codes(straight: [f32; 3], paper_white_nits: f64) -> [f64; 3] {
+    let linear = straight.map(|channel| pq_srgb_to_linear(f64::from(channel)));
+    let rec2020 = [
+        linear[0] * 0.627_404_0 + linear[1] * 0.329_282_0 + linear[2] * 0.043_313_6,
+        linear[0] * 0.069_097_0 + linear[1] * 0.919_540_0 + linear[2] * 0.011_361_2,
+        linear[0] * 0.016_391_6 + linear[1] * 0.088_013_2 + linear[2] * 0.895_595_0,
+    ];
+    rec2020.map(|channel| pq_linear_to_pq(channel * paper_white_nits))
+}
+
+/// Strictly self-contained PQ variant of [`compare_hud_pixels`].
+///
+/// The self-test composites a premultiplied green SDR HUD (`0, 0.5, 0, 0.5`) over a blue world
+/// with the `(ONE, INV_SRC_ALPHA)` blend. The `HudHdr` PSO converts the de-premultiplied source to
+/// PQ and premultiplies by alpha, so the output is the PQ-space blend
+/// `pq(green) * 0.5 + pq(blue) * 0.5`, alpha 1.
+fn compare_hud_pq_pixels(bytes: &[u8], size: u32, paper_white_nits: f64) -> u32 {
+    let green = pq_display_codes([0.0, 1.0, 0.0], paper_white_nits);
+    let blue = pq_display_codes([0.0, 0.0, 1.0], paper_white_nits);
+    let expected = [
+        0.5 * green[0] + 0.5 * blue[0],
+        0.5 * green[1] + 0.5 * blue[1],
+        0.5 * green[2] + 0.5 * blue[2],
+    ];
+    let pitch = readback_pitch(size) as usize;
+    let mut bad = 0u32;
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            let at = y * pitch + x * 4;
+            let pixel = &bytes[at..at + 4];
+            let word = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+            let codes = [
+                f64::from(word & 0x3ff) / 1023.0,
+                f64::from((word >> 10) & 0x3ff) / 1023.0,
+                f64::from((word >> 20) & 0x3ff) / 1023.0,
+            ];
+            let alpha = f64::from((word >> 30) & 0x3) / 3.0;
+            let rgb_bad = expected
+                .iter()
+                .zip(codes.iter())
+                .any(|(want, got)| (got - want).abs() > SELFTEST_TOLERANCE_PQ);
+            let alpha_bad = (alpha - 1.0).abs() > 1.0 / 3.0;
+            if rgb_bad || alpha_bad {
                 bad += 1;
             }
         }

@@ -180,9 +180,13 @@ fn hidden_window() -> HWND {
     }
 }
 
-#[test]
-#[ignore = "GPU lease required: creates an FFX FrameInterpolation swapchain, an FG context and presents"]
-fn framegen_for_hwnd_swapchain_context_and_prepare() {
+/// Run the ForHwnd FI probe once for `swapchain_format` (28 = SDR RGBA8, 24 = HDR10).
+///
+/// HDR10 asserts the PQ colour space was applied to the FFX-created swapchain
+/// (`SetColorSpace1(12)`) and that the FG context was created with the HDR flags; SDR asserts the
+/// swapchain keeps its default space. Everything else (PrepareV2, interpolation, presents,
+/// `generated > 0`, validation/DRED) is identical, which is exactly the SDR regression check.
+fn run_framegen_probe(swapchain_format: u32) {
     let dll_dir = std::env::var("DX12_FSR4_DLL_DIR")
         .expect("set DX12_FSR4_DLL_DIR to the directory containing the signed FidelityFX 2.4 DLLs");
     evidence(format!(
@@ -241,7 +245,7 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
         hwnd: window.0 as usize,
         width: DISPLAY_W,
         height: DISPLAY_H,
-        format: SWAPCHAIN_FORMAT,
+        format: swapchain_format,
         buffer_count: 4,
         ..SwapChainRequest::default()
     };
@@ -258,9 +262,33 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
         desc.BufferCount, desc.Format.0, desc.SwapEffect.0
     ));
     assert_eq!(
-        desc.Format.0 as u32, SWAPCHAIN_FORMAT,
-        "the FI swapchain must use the requested SDR format"
+        desc.Format.0 as u32, swapchain_format,
+        "the FI swapchain must use the requested format"
     );
+    if swapchain_format == 24 {
+        // HDR10: FFX does not tag the swapchain it created, so the probe must see the PQ/P2020
+        // space the runtime applied straight after creation (`hdrApplyColorSpace`, value 12).
+        assert_eq!(
+            framegen.color_space(),
+            Some(12),
+            "the HDR10 FI swapchain must carry DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020"
+        );
+        assert!(
+            framegen.hdr_active() && !framegen.hdr_rejected(),
+            "HDR10 FI swapchain must report active and not latched off"
+        );
+        evidence(
+            "[dx12-hdr] gpu probe: FI swapchain colourSpace=12 (PQ/P2020; R10G10B10A2) applied \
+             before the FG context",
+        );
+    } else {
+        assert_eq!(
+            framegen.color_space(),
+            None,
+            "the SDR FI swapchain keeps its default sRGB colour space"
+        );
+        assert!(!framegen.hdr_active());
+    }
     assert!(desc.BufferCount >= 2, "flip model needs ≥2 buffers");
     evidence(format!(
         "[dx12-fg] gpu probe FI swapchain desc: buffers={} fmt={} effect={} scaling={} alpha={} \
@@ -280,7 +308,7 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
             device.raw_device(),
             (DISPLAY_W, DISPLAY_H),
             (RENDER_W, RENDER_H),
-            SWAPCHAIN_FORMAT,
+            swapchain_format,
         )
         .expect("FG context");
     evidence(format!(
@@ -620,7 +648,24 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
     }
     evidence(format!(
         "[dx12-fg] gpu probe PASS: ForHwnd FI swapchain {DISPLAY_W}x{DISPLAY_H} \
-         fmt={SWAPCHAIN_FORMAT} + FG context + {FRAMES} PrepareV2 presents provider='{}'",
+         fmt={swapchain_format} + FG context + {FRAMES} PrepareV2 presents provider='{}'",
         provider.name
     ));
+}
+
+/// SDR Frame Generation regression: the shipped RGBA8 FI swapchain path is unchanged.
+#[test]
+#[ignore = "GPU lease required: creates an FFX FrameInterpolation swapchain, an FG context and presents"]
+fn framegen_for_hwnd_swapchain_context_and_prepare() {
+    run_framegen_probe(SWAPCHAIN_FORMAT);
+}
+
+/// HDR10 Frame Generation: PQ/P2020 FI swapchain + HDR FG context + PrepareV2 + interpolated
+/// presents. The colour-space evidence is `[dx12-hdr] gpu probe: FI swapchain colourSpace=12`; the
+/// interpolation counters must match the SDR probe (`generated > 0`, `presented = rendered +
+/// generated`).
+#[test]
+#[ignore = "GPU lease required: HDR10 FI swapchain (PQ) + FG context + presents; needs an HDR-capable swapchain"]
+fn framegen_hdr10_for_hwnd_swapchain_context_and_prepare() {
+    run_framegen_probe(24);
 }

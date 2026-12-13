@@ -53,9 +53,13 @@ use redstone_diag::evidence;
 use windows::Win32::Graphics::Direct3D12::{
     ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R10G10B10A2_UNORM,
+};
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_PRESENT, DXGI_SCALING, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory4, IDXGISwapChain3,
     IDXGISwapChain4,
 };
@@ -300,7 +304,7 @@ fn env_u32(name: &str) -> Option<u32> {
 // ---------------------------------------------------------------------------------------------
 
 /// The DXGI desc the FI swapchain is created with (`amdFgCreateSwapchainForHwnd:1599-1641`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SwapChainRequest {
     /// `HWND` as an integer (the ABI carries it as `jlong`).
     pub hwnd: usize,
@@ -313,6 +317,9 @@ pub struct SwapChainRequest {
     pub scaling: u32,
     /// Extra `DXGI_SWAP_CHAIN_FLAG_*` bits (`DX12_FG_SC_FLAGS`).
     pub flags: u32,
+    /// The PQ peak the FG dispatch converts PQ codes back with (`minMaxLuminance[1]`,
+    /// `amd_fg.cpp:1256-1261`); the oracle uses `max(displayPeak, paperWhite)`.
+    pub hdr_max_nits: f32,
 }
 
 impl Default for SwapChainRequest {
@@ -325,6 +332,7 @@ impl Default for SwapChainRequest {
             buffer_count: 4,
             scaling: DXGI_SCALING_STRETCH.0 as u32,
             flags: 0,
+            hdr_max_nits: 1000.0,
         }
     }
 }
@@ -348,6 +356,48 @@ impl SwapChainRequest {
             Flags: self.flags,
         }
     }
+}
+
+/// Apply `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020` (PQ / Rec.2020, value **12**) to the
+/// swapchain FFX created.
+///
+/// The provider does not set a colour space on an FI swapchain it owns, so a 10-bit back buffer
+/// would be treated as sRGB and present visibly dark (`amdFgCreateSwapchainForHwnd`'s
+/// `hdrApplyColorSpace(sc3, true, …)`, `dx12_hdr.cpp:287-320`). The support check is the oracle's:
+/// a swapchain that cannot present PQ is a hard failure, and the caller latches HDR FG off rather
+/// than presenting a mis-tagged image. SDR never calls this (the default sRGB space stays).
+fn apply_pq_color_space(swapchain: &IDXGISwapChain4) -> Result<u32, FfxError> {
+    let sc3: IDXGISwapChain3 = swapchain.cast().map_err(|error| FfxError::Hresult {
+        call: "FI swapchain QueryInterface(IDXGISwapChain3)",
+        code: error.code().0 as u32,
+    })?;
+    // SAFETY: the swapchain is live; the call only reads colour-space support.
+    let support = unsafe {
+        sc3.CheckColorSpaceSupport(DXGI_COLOR_SPACE_TYPE(
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0,
+        ))
+    }
+    .map_err(|error| FfxError::Hresult {
+        call: "IDXGISwapChain3::CheckColorSpaceSupport(PQ/P2020)",
+        code: error.code().0 as u32,
+    })?;
+    if support & (DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT.0 as u32) == 0 {
+        return Err(FfxError::ContextCreate {
+            code: api::FFX_API_RETURN_ERROR_RUNTIME_ERROR,
+            text: "FI swapchain cannot present PQ/P2020 (CheckColorSpaceSupport lacks PRESENT)",
+        });
+    }
+    // SAFETY: the swapchain is live and the support check passed.
+    unsafe {
+        sc3.SetColorSpace1(DXGI_COLOR_SPACE_TYPE(
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0,
+        ))
+    }
+    .map_err(|error| FfxError::Hresult {
+        call: "IDXGISwapChain3::SetColorSpace1(PQ/P2020)",
+        code: error.code().0 as u32,
+    })?;
+    Ok(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 as u32)
 }
 
 /// The swapchain FFX created for frame interpolation (`s->swapChain` after the ForHwnd path).
@@ -613,6 +663,16 @@ impl CallbackContext {
         self.display_height.store(height, Ordering::Release);
     }
 
+    /// The PQ peak for `minMaxLuminance[1]` (`gHdrMaxNits`, `amd_fg.cpp:1706-1707`).
+    fn set_max_nits(&self, nits: f32) {
+        let nits = if nits.is_finite() && nits > 0.0 {
+            nits
+        } else {
+            1000.0
+        };
+        self.max_nits.store(nits.to_bits(), Ordering::Release);
+    }
+
     fn clear(&self) {
         self.dispatch.store(0, Ordering::Release);
         self.fg_context.store(0, Ordering::Release);
@@ -839,6 +899,12 @@ pub struct FramegenRuntime {
     prepare_fail: u64,
     /// Whether the last `Configure` enabled generation (the callback will run during Present).
     interpolation_enabled: bool,
+    /// The DXGI colour space applied to the FI swapchain (`12` = PQ/P2020 when HDR10);
+    /// `None` for SDR (the swapchain keeps its default sRGB space).
+    color_space: Option<u32>,
+    /// Session latch: the FI swapchain rejected the PQ colour space, so HDR10 FG stays off
+    /// (`amdFgHdrUnsupported`, `amd_fg.cpp:1379`). SDR is unaffected.
+    hdr_rejected: bool,
     /// One-shot evidence that a capture frame could not enable generation (callbacks not ready).
     callback_missing_logged: bool,
     last_status_log: Option<String>,
@@ -890,6 +956,8 @@ impl FramegenRuntime {
             prepare_ok: 0,
             prepare_fail: 0,
             interpolation_enabled: false,
+            color_space: None,
+            hdr_rejected: false,
             callback_missing_logged: false,
             last_status_log: None,
             last_prepare: None,
@@ -914,6 +982,22 @@ impl FramegenRuntime {
 
     pub fn has_swapchain(&self) -> bool {
         self.swapchain.is_some()
+    }
+
+    /// The DXGI colour space applied to the FI swapchain (`Some(12)` = PQ/P2020, HDR10);
+    /// `None` for SDR or before a swapchain exists.
+    pub fn color_space(&self) -> Option<u32> {
+        self.color_space
+    }
+
+    /// Whether the live FI swapchain is the HDR10 (`R10G10B10A2` + PQ) variant.
+    pub fn hdr_active(&self) -> bool {
+        self.color_space == Some(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 as u32)
+    }
+
+    /// Whether this session's FI swapchain rejected PQ (`amdFgHdrUnsupported`).
+    pub fn hdr_rejected(&self) -> bool {
+        self.hdr_rejected
     }
 
     pub fn has_context(&self) -> bool {
@@ -1139,6 +1223,14 @@ impl FramegenRuntime {
                 ),
             });
         }
+        let requests_hdr = request.format == DXGI_FORMAT_R10G10B10A2_UNORM.0 as u32;
+        if requests_hdr && self.hdr_rejected {
+            return Err(FfxError::Disabled {
+                reason: "HDR10 FG unavailable: this session's FI swapchain rejected the PQ \
+                         colour space (hdr latch); SDR FG is unaffected"
+                    .to_owned(),
+            });
+        }
         self.ensure_library(device)?;
         // A swapchain recreate must not leave the old pair alive behind the new one: the FG context
         // holds a reference to the swapchain it was configured for (the oracle's shutdown order is
@@ -1238,6 +1330,43 @@ impl FramegenRuntime {
             height: request.height,
             format: real_format,
         };
+        // FFX does not tag the swapchain it created; PQ must be applied before the FG context and
+        // the first present (`amd_fg.cpp:1708-1728`). A rejection is a hard failure: the context is
+        // destroyed, the latch is set and the caller falls back to the plain HDR10 swapchain.
+        if real_format == DXGI_FORMAT_R10G10B10A2_UNORM.0 as u32 {
+            match apply_pq_color_space(swapchain.raw()) {
+                Ok(space) => {
+                    self.color_space = Some(space);
+                    self.callback.set_max_nits(request.hdr_max_nits);
+                    evidence(format!(
+                        "[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace={space}, \
+                         frame generation HDR ready, peak={:.0} nits)",
+                        request.hdr_max_nits
+                    ));
+                }
+                Err(error) => {
+                    let cause = error.to_string();
+                    if let Some(library) = self.library.as_ref() {
+                        let mut handle = context;
+                        library.destroy_context(&mut handle);
+                    }
+                    self.hdr_rejected = true;
+                    self.color_space = None;
+                    let error = FfxError::ContextCreate {
+                        code: api::FFX_API_RETURN_ERROR_RUNTIME_ERROR,
+                        text: "FI swapchain rejected the PQ/P2020 colour space",
+                    };
+                    self.create_error = Some(error.to_string());
+                    evidence(format!(
+                        "[dx12-fg] FI swapchain PQ colour space FAILED: {error} ({cause}) -> HDR \
+                         FG unavailable (the plain HDR10 swapchain is used)"
+                    ));
+                    return Err(error);
+                }
+            }
+        } else {
+            self.color_space = None;
+        }
         evidence(format!(
             "[dx12-fg] FI swapchain created in {millis:.1} ms: ctx={context:p} \
              buffers={buffer_count} fmt={real_format} effect=FLIP_DISCARD"

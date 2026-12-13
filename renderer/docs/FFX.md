@@ -53,7 +53,7 @@ provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A�
 | FG `Configure` + `PrepareV2` per rendered frame at the blit tail | **done** | `prepare #1 … depth=REAL mv=REAL … -> OK`; `prepareOk == rendered`, `prepareFail=0` |
 | FG interpolation callback / frame uplift | **done (offscreen)** | `interpolation dispatch #1 … -> OK`; `rendered=9 generated=9 presented=18` (2.00×), no fake `generated` |
 | FG clean fallback when FI creation fails | **done** | release → failed attach → `restore_created_swapchain` → normal present (dedicated probe) |
-| FG HUD present-callback + shadow-ring draw | **deferred** | decision layer `framegen::hud` + tests done; the live copy/HUD draw is the remaining step (`§9.2`) — the HUD is currently interpolated |
+| FG HUD present-callback + shadow-ring draw | **done** (SDR + HDR10 PQ) | decision layer `framegen::hud`; callback copy/HUD draw live; `HudHdr` PQ variant + PQ arming self-test (§9.2) |
 | Ray Regeneration provider + descriptor contract (`api`/`loader`/`rayregen`) | **done** | denoiser version line, provider id `0x7456000100402001`, context created in ~37 ms, 16 synthetic dispatches (§8.4) |
 | RR JNI `dx12RtDenoiseConfigure` / `Status` / `SmokeTest` | **done (honest)** | config/status never create a device or claim a context; the smoke test runs the synthetic probe on the session device and releases its context |
 | RR live route (G-buffer guides + prepare/resolve CS) | **deferred (next step)** | needs the shared G-buffer textures and the `rt_gbuffer`/capture ABI accessors; the synthetic probe synthesises the guides and reports the gap (§9.3) |
@@ -642,8 +642,15 @@ lag and compares the 5 s deltas (10), while the native probe dispatches
 counters are **per FG attach epoch** (a live resize destroys/recreates the pair and resets them);
 an in-game soak has no resize, so the equality holds for the session.
 
-HDR10 FG is still SDR-only: the callback uses the same premultiplied SDR HUD PSO as the blit
-(the swapchain format is `R10G10B10A2` but no PQ conversion is applied); the PQ variant is W5.4.
+**HDR10 FG (W5.8d) is implemented.** The ForHwnd FI swapchain is `R10G10B10A2` and gets
+`SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 = 12)` **before** the FG context create
+(`apply_pq_color_space`, the oracle's `hdrApplyColorSpace`; a rejected space is a latched failure and
+the plain HDR10 swapchain is used). The present callback uses the `HudHdr` PSO
+(`psoHdrHud`: de-premultiply → sRGB→linear → Rec.2020 → × paper white → ST 2084 → re-premultiply)
+with `b1` bound from a dedicated 16-byte upload block, so the GUI stays crisp in PQ; the arming
+self-test asserts PQ codes (`pq(green)·0.5 + pq(blue)·0.5`). The SDR `psoHud` path is byte-identical
+to W5.3c. Evidence: §9.2 (probe split: FFX HDR10 FI/context/PrepareV2/presents + native PQ HUD
+compose).
 
 ## 7. SEH shim
 
@@ -1349,21 +1356,69 @@ W5.3c adds the present callback on top of that (details 6.9, evidence 8.3):
 * the blit composites the HUD only while `composites_hud()` is false, so there is no double HUD
   and no HUD-less frame.
 
+**W5.8d — HDR10 FG (implemented, offscreen-proven):**
+
+* the FFX-created ForHwnd FI swapchain gets `SetColorSpace1(12)` (PQ/P2020) right after creation,
+  before the FG context (`framegen.rs::apply_pq_color_space`, mirroring `hdrApplyColorSpace`). The
+  support check is the oracle's; a rejection destroys the swapchain context, latches
+  `hdr_rejected` (`amdFgHdrUnsupported`) and the plain HDR10 swapchain stays;
+* the present callback uses the `HudHdr` pipeline with `b1 = { paperWhiteNits, 0, hdrEnabled=1, 0 }`
+  from its own upload block; the compose path is variant-agnostic, so SDR stays byte-identical;
+* the arming self-test creates `R10G10B10A2` world/output scratch, clears the world with the PQ
+  code of blue, composites the SDR premultiplied-green HUD through the real `HudHdr` PSO and
+  compares 10-bit codes against `pq(green)·0.5 + pq(blue)·0.5` (tolerance 6/1023);
+* `framegen_attach` no longer refuses HDR10; `hdr_max_nits` (the PQ peak for
+  `minMaxLuminance[1]`) is `max(paperWhite, 1000)` because `gpu::Surface` does not expose the
+  probed panel peak (documented risk, §16.4 JNI-BRIDGE).
+
+Probe evidence (RX 9070 XT, `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`):
+
+```text
+[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace=12, frame generation HDR ready, peak=1000 nits)
+[dx12-hdr] gpu probe: FI swapchain colourSpace=12 (PQ/P2020; R10G10B10A2) applied before the FG context
+[dx12-fg] gpu probe stats: rendered=8 generated=8 presented=16 presents=8 prepareOk=8 prepareFail=0 active=1 interpolation=on
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=24 + FG context + 8 PrepareV2 presents provider='4.0.2'
+[dx12-fg] HUD present callback ARMED by compose self-test: 16x16 copy+HUD draw, mismatch=0.00% (limit 0.01%) pso=.. pq=1 paperWhite=203 nits
+[dx12-fg] PQ HUD probe: mismatchPpm=0 copies=3 draws=3 presents=3 shadowCopies=1 armed=1 pixelCode=[132, 41, 70, 221]
+[dx12-blit] PQ HUD validation: debug_layer=1 error_lines=0
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=28 + FG context + 8 PrepareV2 presents provider='4.0.2'
+```
+
 Remaining here:
 
-* **In-game acceptance**: the lead runs the 140 s factory-client soak (10); this task launched no
+* **In-game acceptance**: the lead runs the forced-HDR FG 140 s gate below; this task launched no
   client.
-* **HDR10 FG — still deferred (W5.8 scope note)**: live FG attach is refused on an HDR10 surface
-  (`framegen_attach`), so FG is off whenever the swapchain is `R10G10B10A2` and the **blit**
-  composites the PQ HUD (`psoHdrHud`, W5.8). Opening the gate needs the FI swapchain
-  `SetColorSpace1(PQ/P2020)` before the context create and a PQ variant of the present-callback HUD
-  (the callback is currently SDR-only and its compose self-test asserts SDR blend values;
-  `ensure_framegen_hud` refuses an HDR10 back buffer with one log line, so a future attach cannot
-  silently draw an SDR HUD over a PQ frame).
+* **`hdr_max_nits`**: the panel peak is not exposed by `gpu::Surface`, so the PQ peak is the paper
+  white bounded by the oracle's 1000-nit fallback. A display with a >1000-nit peak would need the
+  probed `HdrOutput.max_luminance` threaded into `SwapChainRequest`.
 * **`ui` route**: registering the HUD as the swapchain's `uiResource` is not implemented;
   `DX12_FG_HUD=ui` degrades to the blit with one log line.
 * **Counters across a live resize**: they are per FG attach epoch (the pair is destroyed and
   recreated); the soak has no resize, so the gate equality holds for the session.
+
+**Forced-HDR FG 140 s gate** (repo root; this task launched no client):
+
+```powershell
+python factory/cli.py lease acquire --kind client --owner lead --ttl 3600 --json
+python factory/cli.py client hold --reason "W5.8d forced-HDR FG 140 s gate" --json
+Copy-Item renderer/out/dx12_mc.dll "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll" -Force
+$cfg = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\config\redstonerender.properties"
+$lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg|hdr|rt_shadows|rt_denoise|rt_hand_denoise|rt_nrc|upscale_mode)=' }
+$lines += 'render_scale=67','hud_native=1','amd_fg=1','hdr=2','rt_shadows=1','rt_denoise=1','rt_hand_denoise=1','rt_nrc=1','upscale_mode=0'
+Set-Content -Path $cfg -Value $lines
+Remove-Item .\dll-diag-validation.log -ErrorAction SilentlyContinue
+python factory/cli.py client launch --instance DX12-26.4-factory --json
+Start-Sleep -Seconds 140
+python factory/cli.py client status --json
+python factory/cli.py client stop --json
+```
+
+Acceptance: `latest.log` shows `Using graphics backend DX12` (a GL fallback invalidates the run);
+`[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace=12 …)`, `[dx12-fg] LIVE FG surface
+attached … fmt=24`; the last two `[dx12-fg] stats:` lines show `uplift=2.00x`, equal
+`hudCbPresents`/`hudCbCopies`/`hudCbDraws` deltas, `hudMismatch=0.00%`, `prepareFail=0`; the
+validation sink has 0 `id=527`/`id=538` (654/820 are the documented W2 debt). The SDR regression is
+the same block with `'amd_fg=1','hdr=0'` (and the existing §10 soak acceptance unchanged).
 
 ### 9.3 W5.4 Ray Regeneration: implemented vs deferred
 
@@ -1592,7 +1647,7 @@ From `renderer/` unless noted:
 ```text
 cargo fmt --all -- --check
 cargo test -p redstone-ffx --lib                    # 79 tests (+ 1 compile-fail doctest)
-cargo test -p redstone-native                        # 66 passed, 16 GPU-ignored (W5.8 + W5.8b probes)
+cargo test -p redstone-native                        # 65 passed, 17 GPU-ignored (W5.8 + W5.8b + W5.8d probes)
 cargo test -p redstone-shaders                       # 24 lib + 12 catalog + doctest
 cargo test --workspace                               # all pass (GPU tests ignored; +NRC doctest)
 cargo clippy --workspace --all-targets -- -D warnings
@@ -1607,6 +1662,12 @@ cargo test -p redstone-native --lib a_world_pass_open_across_the_shared_capture_
   # cross-context world pass/capture/blit state ordering (§8.8b); needs DX12_FSR4_DLL_DIR
 cargo test -p redstone-native --lib the_forced_hdr_null_source_clear_and_present_is_validation_clean -- --ignored --nocapture
   # forced-HDR null-source clear/present state (§8.8b)
+cargo test -p redstone-native --lib the_hdr10_present_callback_hud_arms_and_composes_in_pq -- --ignored --nocapture
+  # HDR10 present-callback HUD: PQ arming self-test + 3 counted composes (§9.2 W5.8d)
+cargo test -p redstone-ffx --test framegen_gpu framegen_hdr10_for_hwnd_swapchain_context_and_prepare -- --ignored --nocapture
+  # PQ/P2020 FI swapchain + HDR FG context + 8 PrepareV2 presents (§9.2 W5.8d)
+cargo test -p redstone-ffx --test framegen_gpu framegen_for_hwnd_swapchain_context_and_prepare -- --ignored --nocapture
+  # SDR FG regression: identical counters on fmt=28
 cargo test -p redstone-ffx --test capture_gpu -- --ignored --nocapture   # GPU lease
 cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU lease + DLL dir
 cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
@@ -1635,8 +1696,8 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The **W5.8c build** (RR readback restore) produced a
-2,653,696-byte `dx12_mc.dll`, `sha256(4195005110ff0754cf23ec6863663c68894976d78f112f3b07fe347b6c89e193)`; exports are unchanged
+route is the one the probe asserts. The **W5.8d build** (HDR10 FG) produced a
+2,667,520-byte `dx12_mc.dll`, `sha256(0b9b6d9a1c3877dc13f2ea31906103d50710a64124c781804a96f7e18dc407e0)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not

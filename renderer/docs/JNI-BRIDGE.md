@@ -2044,6 +2044,38 @@ in the state the tracker holds, not recording the transition in it. The live pro
 before the fix it reported `dx12-tex#12/#13 640x360 fmt=43 usage=0x20` 527s and `validationErrors`
 > 0, after it `validationErrors=0` / `[val-totals] final total=0` with identical radiance numbers.
 
+### 16.3d W5.8d: HDR10 Frame Generation
+
+The FI swapchain is created by FFX (`ForHwnd`) and is **not** tagged with a colour space; a 10-bit
+back buffer without PQ is presentable but visibly dark. `framegen::apply_pq_color_space` now runs
+right after the create and **before** `ensure_context`/the first present:
+`CheckColorSpaceSupport(RGB_FULL_G2084_NONE_P2020)` must report `PRESENT`, then `SetColorSpace1(12)`.
+Failure destroys the swapchain context and latches `hdr_rejected`
+(`amdFgHdrUnsupported`); `framegen_attach` falls back to the surface-owned HDR10 swapchain. SDR never
+sets a colour space, so the SDR path is unchanged.
+
+The present callback now has a PQ variant: `ensure_framegen_hud` builds
+`BlitVariant::HudHdr` (`psoHdrHud` math, premultiplied `(ONE, INV_SRC_ALPHA)` blend) for an HDR10
+back buffer and `FgHudState::new(..., pq=true, paper_white)` binds its own 16-byte `b1` upload block
+as a root CBV (the SDR plan declares no CBV and keeps the SRV table at root 0 byte-identically). The
+arming self-test uses `R10G10B10A2` world/output scratch, clears the world to the PQ code of blue
+and compares `pq(green)·0.5 + pq(blue)·0.5` in 10-bit codes (tolerance 6/1023), so a PQ HUD that
+silently writes SDR values fails the arm (0.01 % budget). Evidence on the RX 9070 XT:
+
+```text
+[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace=12, frame generation HDR ready, peak=1000 nits)
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=24 + FG context + 8 PrepareV2 presents provider='4.0.2'
+[dx12-fg] HUD present callback ARMED by compose self-test: 16x16 copy+HUD draw, mismatch=0.00% pq=1 paperWhite=203 nits
+[dx12-fg] PQ HUD probe: mismatchPpm=0 copies=3 draws=3 presents=3 shadowCopies=1 armed=1
+[dx12-blit] PQ HUD validation: debug_layer=1 error_lines=0
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=28 + FG context + 8 PrepareV2 presents provider='4.0.2'
+```
+
+`hdr_max_nits` (the PQ peak for `minMaxLuminance[1]`) is `max(paperWhite, 1000)`: `gpu::Surface`
+does not expose the probed panel peak (`HdrOutput.max_luminance`), so a >1000-nit display would need
+it threaded into `SwapChainRequest`. This is the one open colour-accuracy risk; the colour space and
+the HUD transfer are proven.
+
 ### 16.4 Evidence
 
 GPU probes (factory GPU lease, RX 9070 XT, `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`); full log lines in
@@ -2065,7 +2097,7 @@ cargo test -p redstone-native --lib the_forced_hdr_null_source_clear_and_present
   forced-HDR null-source clear/present: validation error_lines=0
 ```
 
-`cargo test -p redstone-native --lib`: 66 passed, 16 GPU-ignored (the probes above plus the
+`cargo test -p redstone-native --lib`: 65 passed, 17 GPU-ignored (the probes above plus the
 pre-existing ones). The JNI signatures are unchanged; the release DLL exports **199** `Java_*` names
 (`gen_abi.py --verify-dll`: expected=199 actual=199 missing=0 extra=0).
 

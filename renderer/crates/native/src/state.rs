@@ -571,20 +571,11 @@ fn fsr4_blit_path(
 /// configured the surface-owned swapchain, so any failure below leaves exactly that normal
 /// present path in place (R3 fallback); the returned message is logged once.
 ///
-/// HDR10 is refused on purpose: the FI swapchain would need the PQ colour space applied and the
-/// HUD/dispatch transfer function validated; the SDR gate ships first (manifest §14 risk 12).
 fn framegen_attach(
     session: &Session,
     surface: &mut Surface,
     framegen: &mut FramegenRuntime,
 ) -> Result<(), String> {
-    if surface.is_hdr() {
-        return Err(
-            "[dx12-fg] live attach skipped: HDR10 FI swapchain is not wired in this milestone \
-             (SDR gate first); presenting through the surface-owned swapchain"
-                .to_owned(),
-        );
-    }
     let device = &session.device;
     let width = surface.width();
     let height = surface.height();
@@ -613,6 +604,11 @@ fn framegen_attach(
         height,
         format,
         buffer_count: redstone_gpu::swapchain::SURFACE_BUFFER_COUNT,
+        // The PQ peak the FG dispatch converts PQ codes with (`minMaxLuminance[1]`). The oracle
+        // uses `max(displayPeak, paperWhite)`; `redstone_gpu::Surface` does not expose the probed
+        // panel peak, so the paper white (the content's white) and the oracle's 1000-nit fallback
+        // are the honest bounds this layer can supply.
+        hdr_max_nits: (surface.hdr_config().paper_white_nits.clamp(80, 2000) as f32).max(1000.0),
         ..SwapChainRequest::default()
     };
     if let Err(error) =
@@ -1701,21 +1697,18 @@ impl Session {
     ///
     /// Runs on the render thread under the bridge lock. Returns `true` when the callback route is
     /// healthy; any failure leaves the blit composite in charge (one log per distinct reason).
-    fn ensure_framegen_hud(&mut self, objects: &HandleTable<Object>, target: DXGI_FORMAT) -> bool {
+    fn ensure_framegen_hud(
+        &mut self,
+        objects: &HandleTable<Object>,
+        target: DXGI_FORMAT,
+        paper_white_nits: u32,
+    ) -> bool {
         if !self.fg_hud_callback_route() {
             return false;
         }
-        if target == DXGI_FORMAT_R10G10B10A2_UNORM {
-            // The FG present callback composites an SDR premultiplied HUD and its self-test
-            // asserts SDR blend values; FFX's UI-composition route has no SDR->PQ transfer
-            // either (`amd_fg.cpp:773-798`). Live HDR10 FG attach is refused in `framegen_attach`,
-            // so this route is unreachable today; the guard keeps the HUD correct if that gate
-            // ever opens by letting the blit composite the PQ variant instead.
-            self.log_fg_hud_setup(
-                "HDR10 back buffer: the present-callback HUD is SDR-only in this milestone",
-            );
-            return false;
-        }
+        // HDR10 uses the `psoHdrHud` variant and a PQ arming self-test (`amd_fg.cpp:1171-1199`);
+        // the SDR route stays byte-identical to W5.3c.
+        let hdr = target == DXGI_FORMAT_R10G10B10A2_UNORM;
         let Some(hud) = self.hud.handle() else {
             return false;
         };
@@ -1736,7 +1729,7 @@ impl Session {
                 &mut self.pipeline_cache,
                 &mut self.roots,
                 target,
-                BlitVariant::Hud,
+                BlitVariant::hud(hdr),
             ) {
                 Ok(pipeline) => pipeline,
                 Err(error) => {
@@ -1744,7 +1737,12 @@ impl Session {
                     return false;
                 }
             };
-            match crate::fg_hud::FgHudState::new(&self.device, pipeline) {
+            match crate::fg_hud::FgHudState::new(
+                &self.device,
+                pipeline,
+                hdr,
+                paper_white_nits as f32,
+            ) {
                 Ok(state) => {
                     self.fg_hud = Some(state);
                     self.fg_hud_log = None;
@@ -6520,7 +6518,7 @@ impl Bridge {
                 surface_raw::CLEAR_BLACK[3]
             ));
             let present_callback = if framegen.is_active()
-                && session.ensure_framegen_hud(objects, surface_format.dxgi())
+                && session.ensure_framegen_hud(objects, surface_format.dxgi(), paper_white_nits)
             {
                 session.framegen_hud_copy(&mut encoder.context, objects)
             } else {
@@ -6551,8 +6549,8 @@ impl Bridge {
         // blit's HUD-skip decision is based on the exact callback registration this frame will use.
         // A copy/arming failure leaves `present_callback` `None`: the blit composites the HUD and
         // the tail does not register the callback (no HUD-less frame, no double HUD).
-        let fg_hud_ready =
-            framegen.is_active() && session.ensure_framegen_hud(objects, target_format);
+        let fg_hud_ready = framegen.is_active()
+            && session.ensure_framegen_hud(objects, target_format, paper_white_nits);
         let present_callback = if fg_hud_ready {
             session.framegen_hud_copy(&mut encoder.context, objects)
         } else {
@@ -10987,6 +10985,171 @@ mod tests {
         destroy_probe_window(hwnd);
     }
 
+    /// HDR10 present-callback HUD: the real `HudHdr` pipeline + PQ arming self-test + three counted
+    /// composes on a 10-bit target, with the shadow ring sourced from an SDR premultiplied HUD.
+    ///
+    /// This is the `psoHdrHud` half of W5.8d: `FgHudState::new(..., pq=true)` binds the `b1` HDR
+    /// block (paper white) as a root CBV, `arm` runs the PQ compose self-test against
+    /// `R10G10B10A2`, and the counted compose path proves the callback's
+    /// `copies == draws == presents` invariant. The FFX FI-swapchain/PQ colour-space half is the
+    /// `framegen_hdr10_for_hwnd_swapchain_context_and_prepare` probe in `redstone-ffx`.
+    #[test]
+    #[ignore = "GPU lease + signed DLLs: HDR10 present-callback HUD arming/compose (PQ)"]
+    fn the_hdr10_present_callback_hud_arms_and_composes_in_pq() {
+        let _ = create_device().expect("device");
+        let encoder = create_command_encoder().expect("encoder");
+        // SDR premultiplied-green HUD source (the Java GUI target format) and 10-bit compose targets.
+        let hud = create_texture(4 | 8, 6, 64, 64, 1, 1).expect("hud");
+        fill_color_texture(encoder, hud, [0.0, 0.5, 0.0, 0.5]);
+        let world = create_texture(1 | 8, 48, 64, 64, 1, 1).expect("world");
+        let output = create_texture(1 | 8, 48, 64, 64, 1, 1).expect("output");
+        // Build the HudHdr pipeline for a 10-bit target and arm the state through the real paths.
+        with_bridge(|bridge| {
+            let Bridge {
+                session, objects, ..
+            } = bridge;
+            let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+            let Session {
+                device,
+                blit,
+                pipeline_cache,
+                roots,
+                fg_hud,
+                ..
+            } = session;
+            let pipeline = blit
+                .pipeline_for(
+                    device,
+                    pipeline_cache,
+                    roots,
+                    DXGI_FORMAT_R10G10B10A2_UNORM,
+                    BlitVariant::HudHdr,
+                )
+                .map_err(|error| BridgeError::Argument {
+                    message: format!("HudHdr pipeline: {error}"),
+                })?;
+            let state = crate::fg_hud::FgHudState::new(device, pipeline, true, 203.0)
+                .map_err(|error| BridgeError::Argument { message: error })?;
+            let hud_texture = as_texture(objects.get(hud)?, hud)?;
+            let mut state = state;
+            state
+                .ensure_shadows(device, hud_texture)
+                .map_err(|error| BridgeError::Argument { message: error })?;
+            state
+                .arm(device)
+                .map_err(|error| BridgeError::Argument { message: error })?;
+            assert!(state.stats().armed, "the PQ arming self-test must arm");
+            assert!(
+                state.stats().mismatch_ppm <= 100,
+                "PQ self-test mismatch {} ppm exceeds 0.01%",
+                state.stats().mismatch_ppm
+            );
+            *fg_hud = Some(state);
+            Ok(())
+        })
+        .expect("arm the PQ HUD");
+        // One real shadow copy from the SDR HUD, then three counted composes on 10-bit targets.
+        begin_command_list(encoder, None).expect("begin");
+        with_bridge(|bridge| {
+            let Bridge {
+                session,
+                encoders,
+                objects,
+                ..
+            } = bridge;
+            let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+            let encoder = encoders
+                .get_mut(encoder)
+                .map_err(|error| BridgeError::Argument {
+                    message: format!("probe encoder: {error:?}"),
+                })?;
+            let hud_texture = as_texture(objects.get(hud)?, hud)?;
+            let state = session.fg_hud.as_mut().ok_or(BridgeError::NotInitialized)?;
+            state
+                .record_shadow_copy(&mut encoder.context, hud_texture)
+                .map_err(|error| BridgeError::Argument { message: error })?;
+            Ok(())
+        })
+        .expect("shadow copy");
+        let value = submit(encoder).expect("submit shadow copy");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence"),
+            "shadow copy completed"
+        );
+        let mut pixel = [0u8; 4];
+        for index in 0..3 {
+            begin_command_list(encoder, None).expect("begin compose");
+            pixel = with_bridge(|bridge| {
+                let Bridge {
+                    session, objects, ..
+                } = bridge;
+                let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+                let Session { device, fg_hud, .. } = session;
+                let state = fg_hud.as_mut().ok_or(BridgeError::NotInitialized)?;
+                let world_texture = as_texture(objects.get(world)?, world)?;
+                let output_texture = as_texture(objects.get(output)?, output)?;
+                state
+                    .compose_shadow_for_test(device, world_texture, output_texture, true)
+                    .map_err(|error| BridgeError::Argument { message: error })
+            })
+            .unwrap_or_else(|error| panic!("compose {index}: {error}"));
+        }
+        let stats = with_bridge(|bridge| {
+            Ok(bridge
+                .session
+                .as_ref()
+                .and_then(|session| session.fg_hud.as_ref())
+                .map(|state| state.stats()))
+        })
+        .expect("stats")
+        .expect("HUD state");
+        evidence(format!(
+            "[dx12-fg] PQ HUD probe: mismatchPpm={} copies={} draws={} presents={} \
+             shadowCopies={} armed={} pixelCode={:?}",
+            stats.mismatch_ppm,
+            stats.copies,
+            stats.draws,
+            stats.presents,
+            stats.shadow_copies,
+            u8::from(stats.armed),
+            pixel
+        ));
+        assert_eq!(stats.copies, 3, "one copy per counted compose");
+        assert_eq!(stats.draws, 3, "one HUD draw per counted compose");
+        assert_eq!(stats.presents, 3, "one present counter per counted compose");
+        // The counted pixel is the PQ-space blend pq(green)*0.5 + pq(blue)*0.5.
+        let expected = {
+            let green = crate::fg_hud::pq_display_codes([0.0, 1.0, 0.0], 203.0);
+            let blue = crate::fg_hud::pq_display_codes([0.0, 0.0, 1.0], 203.0);
+            [
+                0.5 * green[0] + 0.5 * blue[0],
+                0.5 * green[1] + 0.5 * blue[1],
+                0.5 * green[2] + 0.5 * blue[2],
+            ]
+        };
+        let word = u32::from_le_bytes(pixel);
+        let codes = [
+            f64::from(word & 0x3ff) / 1023.0,
+            f64::from((word >> 10) & 0x3ff) / 1023.0,
+            f64::from((word >> 20) & 0x3ff) / 1023.0,
+        ];
+        for (want, got) in expected.iter().zip(codes.iter()) {
+            assert!(
+                (got - want).abs() <= 6.0 / 1023.0,
+                "PQ HUD compose code {got:.4} vs expected {want:.4}"
+            );
+        }
+        assert!(
+            ((f64::from((word >> 30) & 0x3) / 3.0) - 1.0).abs() <= 1.0 / 3.0,
+            "PQ HUD alpha must be opaque"
+        );
+        assert_probe_device_clean("PQ HUD");
+        destroy_resource(hud);
+        destroy_resource(world);
+        destroy_resource(output);
+        destroy_command_encoder(encoder);
+    }
+
     /// CAS A/B on the SDR present: `mode=1, sharpness=1` must raise the high-frequency energy of
     /// a synthetic band edge over the bilinear baseline, without moving flat band interiors.
     #[test]
@@ -11718,7 +11881,7 @@ mod tests {
                 }
             };
             state
-                .compose_shadow_for_test(device, world_texture, output_texture)
+                .compose_shadow_for_test(device, world_texture, output_texture, false)
                 .map_err(|reason| BridgeError::Argument {
                     message: format!("probe compose: {reason}"),
                 })
