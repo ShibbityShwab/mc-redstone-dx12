@@ -66,6 +66,15 @@ $benchDir = $BenchDir
 $instRoot = Resolve-Dx12PrismInstances $PrismInstances
 $primaryId = Resolve-Dx12Instance $InstanceId
 New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+# Factory PID-scoped bench runs are offline by default: never sign in to Prism
+# unless the caller explicitly sets DX12_OFFLINE=0 for a diagnostic run.
+if ($PidScoped -and -not $env:DX12_OFFLINE) {
+    $env:DX12_OFFLINE = '1'
+    $offlineTpl = Join-Path $repo 'factory\offline-launch.json'
+    if (-not $env:DX12_OFFLINE_TEMPLATE -and (Test-Path -LiteralPath $offlineTpl)) {
+        $env:DX12_OFFLINE_TEMPLATE = $offlineTpl
+    }
+}
 # Native diagnostics (dll-diag.log, PGM dumps) land in the workspace root; default it to
 # the repo (native/src/dx12_diag_log.h). Inherited by every client this script launches.
 if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }

@@ -136,6 +136,15 @@ bool envFlagOn(const wchar_t* name) {
         || buf[0] == L'y' || buf[0] == L'Y';
 }
 
+// Explicit "off" for a flag whose default is on. Unset/empty keeps the default.
+bool envFlagOff(const wchar_t* name) {
+    wchar_t buf[32] = {};
+    const DWORD n = GetEnvironmentVariableW(name, buf, 32);
+    if (n == 0 || n >= 32) return false;
+    return buf[0] == L'0' || buf[0] == L'f' || buf[0] == L'F'
+        || buf[0] == L'n' || buf[0] == L'N';
+}
+
 float envFloat(const wchar_t* name, float def) {
     wchar_t buf[64] = {};
     const DWORD n = GetEnvironmentVariableW(name, buf, 64);
@@ -1670,7 +1679,11 @@ uint32_t buildCreateFlags() {
         dbgLog("create flags forced by DX12_FG_FLAGS=0x%x", (unsigned)flags);
         return flags;
     }
-    if (envFlagOn(L"DX12_FG_ASYNC")) flags |= FFX_FRAMEGENERATION_ENABLE_ASYNC_WORKLOAD_SUPPORT;
+    // FFX async workloads are ON by default (2026-12-13): interleaved 1080p
+    // Native AA A/B measured +16..48% rendered fps with FG on, ~0.1-0.4% image
+    // mean difference and no device loss. DX12_FG_ASYNC=0 restores the old
+    // serialized behavior for A/B or troubleshooting.
+    if (!envFlagOff(L"DX12_FG_ASYNC")) flags |= FFX_FRAMEGENERATION_ENABLE_ASYNC_WORKLOAD_SUPPORT;
     if (envFlagOn(L"DX12_FG_MV_JITTER_CANCEL")) {
         flags |= FFX_FRAMEGENERATION_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
     }
