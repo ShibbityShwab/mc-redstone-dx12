@@ -38,7 +38,7 @@ The symbol set is unchanged (**199/199** `Java_*` exports; `gen_abi.py --verify-
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
 | Evidence | five temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **43/43**, the W3.3 pipeline harness **47/47**, and the W3.4 render-pass harness **197/197** checks (rendered pixels + clean validation), all with a clean validation session (§5/§6.4) |
-| Remaining for the visible frame | the async renderer, timestamps, the HDR push and the fullscreen blit/FSR path; and the W2 rasterizer-state gap (§7.2 gap 1) now blocks the P31 flipY GUI pipelines, not the pass/draw bridge (§6.3) |
+| Remaining for the visible frame | the async renderer, timestamps, the HDR push and the fullscreen blit/FSR path; the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -149,6 +149,7 @@ scaffolding in the frozen tree (`dx12_surface.cpp:31`, `:1410`).
 | Reflection | `D3DReflect` + `ID3D11ShaderReflection` on both DXBC blobs; SRV/UAV registers the Java binding table does not declare are appended via `GraphicsPipelineDesc::with_extra_registers` (the ERROR 690 pair's first half, `PIPELINE.md` §5). A reflected-only pipeline returns `0` with the oracle's SKIP-POLICY line: this backend has no subpass/input-attachment binding path (§7.2 gap 2) |
 | Build | `PipelineCache::get_or_create(&device, &desc, &mut roots)`: `RootSignaturePlan::graphics` (one shared root signature per plan) + the with-depth/without-depth PSO pair + corrected vertex strides + `CreateInfo` identity. `PIPELINE.md` §2/§3/§4 own those semantics; the bridge only fills the descriptor |
 | Depth variants | the desc's `hasDepth` selects a `DepthState`; W2 creates `withDepth` from the declared format and `withoutDepth` with `DSVFormat=UNKNOWN`/depth off when the pipeline has colour attachments (otherwise it reuses the depth PSO, oracle 4878-4886) |
+| Rasterizer | `cullEnabled` → `CullMode::from_enabled` (`false` → `CULL_MODE_NONE`, `true` → `CULL_MODE_BACK`) and `polygonMode` → `FillMode::from_ordinal` (0 fill, 1 wireframe) are passed to `GraphicsPipelineDesc::with_rasterizer` (§7.2 gap 1, closed). `front_counter_clockwise` is always `true`, the oracle's constant (4572-4573) and the client's Vulkan front face |
 | Handle | the returned `jlong` is the registry handle, not the PSO pointer; two creates of an identical `CreateInfo` return two handles that share one W2 `Arc<GraphicsPipeline>` (same PSO pointers, evidence §5) |
 | Set | `dx12SetPipeline(ctx, pipeline, hasDepth)` resolves the pipeline handle, then the encoder, then `CommandContext::set_pipeline(&pipeline, hasDepth)`: sets the root signature, the selected PSO and `IASetPrimitiveTopology`, and stores the pipeline for `set_vertex_buffer`'s derived stride. W2's fast path compares `(root signature, PSO, topology)`, never the PSO pointer alone |
 | Destroy | evicts the pipeline's `CreateInfo` from `PipelineCache` (so a later create builds a fresh PSO) and drops the handle's `Arc`; while a list is open or the queue fence is behind, the `Arc` is deferred through the session's `RetireQueue<DeferredObject>` and released by the teardown/flush, so a PSO cannot be freed out from under an in-flight list |
@@ -168,15 +169,16 @@ The create line is one evidence row per pipeline (mechanism, §5):
 
 ```text
 [dx12-native] createGraphicsPipeline ok handle=0x… pso=0x… withDepth=0x… withoutDepth=0x…
-              distinct=1 topo=TRIANGLES(4) cull=0 poly=0 rt=[RGBA8_UNORM/maskF] depth=none
+              distinct=1 topo=TRIANGLES(4) raster=solid/none/ccw rt=[RGBA8_UNORM/maskF] depth=none
               inputs=2 bindings=[b0,t1] extra_srv=[] extra_uav=[] vs=624B ps=920B
               name="dx12Graphics key=…:…"
 ```
 
 `pso=` is the variant matching the descriptor's depth state; both variant pointers and the W2
 identity digest are in the same line so a debug-layer message is attributable without the Java
-handle. The descriptor's `cullEnabled`/`polygonMode` are parsed and logged but **not yet applied**
-(§7.2 gap 1) — W2's `CreateInfo` carries no rasterizer state.
+handle. The `raster=` field is the **W2 descriptor's** state (`fill/cull/winding`), not the parsed
+bytes: it is the create line's evidence that the ABI's `cullEnabled`/`polygonMode` reached the
+`D3D12_RASTERIZER_DESC` (§7.2 gap 1, closed).
 
 ## 2. Handle model
 
@@ -617,11 +619,11 @@ pipeline is an `SV_VertexID` fullscreen triangle with D32 `GREATER_EQUAL` depth 
               srv_heap=262144 slots sampler_heap=2048 slots draw_heap=622592 slots
 [dx12-native] createGraphicsPipeline ok handle=0x0000000100000001 pso=0x1BB0FA22280
               withDepth=0x1BB0FA208A0 withoutDepth=0x1BB0FA22280 distinct=1 topo=TRIANGLES(4)
-              cull=0 poly=0 rt=[RGBA8_UNORM/maskF] depth=none inputs=2 bindings=[b0,t1]
+              raster=solid/none/ccw rt=[RGBA8_UNORM/maskF] depth=none inputs=2 bindings=[b0,t1]
               extra_srv=[] extra_uav=[] vs=624B ps=920B name="dx12Graphics key=…:…"
 [dx12-native] createGraphicsPipeline ok handle=0x0000000100000002 pso=0x1BB0FA4A530
               withDepth=0x1BB0FA4A530 withoutDepth=0x1BB0FA4B7F0 distinct=1 topo=TRIANGLES(4)
-              cull=1 poly=0 rt=[RGBA8_UNORM/maskF] depth=D32_FLOAT/write=1/cmp5 inputs=0
+              raster=solid/back/ccw rt=[RGBA8_UNORM/maskF] depth=D32_FLOAT/write=1/cmp5 inputs=0
               bindings=[] extra_srv=[] extra_uav=[] vs=668B ps=488B name="dx12Graphics key=…:…"
 [dx12-native] createGraphicsPipeline ok handle=0x0000000100000003 … (same PSO pointers/digest
               as handle …0001; the full line is in dll-diag.log)
@@ -651,7 +653,7 @@ The two GUI create lines carry the **same** `pso=`/`withDepth=`/`withoutDepth=` 
 (`0x1BB0FA22280` / `0x1BB0FA208A0` / `0x1BB0FA22280`) and the same W2 identity digest, which is the
 `CreateInfo` identity cache doing its job (a second PSO would have a new pointer). The GUI pipeline's
 `pso=` is the without-depth variant (`hasDepth=0`) while its `withDepth` variant is a distinct PSO
-with `DSVFormat=UNKNOWN` — the §7.2 gap 1 comment applies to both. `fastPath=1` on the third bind
+with `DSVFormat=UNKNOWN` — the §7.2 gap 3 comment applies to both. `fastPath=1` on the third bind
 proves W2's `(root signature, PSO, topology)` fast path was hit by the repeated identical bind, and
 the fifth bind re-selected the GUI without-depth PSO after the depth pipeline, i.e. the fast path
 does not suppress a needed root-signature/PSO change. The deferred destroy line shows the
@@ -771,34 +773,19 @@ No draw is recorded: the pipeline is bound and the list is submitted empty. The 
 
 ### 6.3 Game-loop calls still stubbed
 
-The render-pass / clear / draw block is delivered (§4.6/§6.4). What remains on the visible-frame
-path, in priority order:
+The render-pass / clear / draw block (§4.6/§6.4) and the W2 rasterizer state (§7.2 gap 1, closed)
+are delivered. What remains on the visible-frame path, in priority order:
 
-1. **The W2 rasterizer state (§7.2 gap 1) — the one blocker the bridge cannot work around.**
-   `dx12CreateGraphicsPipeline` parses and forwards `cullEnabled`/`polygonMode`, but W2's PSO
-   hard-codes `FillMode = SOLID`, `CullMode = BACK`, `FrontCounterClockwise = TRUE`
-   (`pipeline.rs:2075-2088`). Java's P31 fix forces `cull = false` for every `flipY` GUI pipeline
-   because the shader `gl_Position.y` flip reverses the winding
-   (`Dx12Device.buildNativeDesc:862-872`), and vanilla's GUI pipelines declare `cull: false`
-   themselves. The W3.4 harness measures both halves: (a) the Y-flipped variant of the harness quad
-   is culled while its unflipped twin renders, and (b) the top-left-first GUI quad order is culled
-   while the screen-CCW control quad renders **in the same pass with the same PSO**. So W2's PSO
-   silently drops winding classes the oracle rendered with `CULL_NONE`. **Until
-   `GraphicsPipelineDesc` carries a rasterizer state, the title-screen GUI is at risk of losing its
-   geometry and the offscreen GUI atlas/PIP passes (items, buttons, `pictureInPicture`) certainly
-   lose theirs.** Which of the two GUI quad orders 26.4 emits is what the client run decides; the
-   fix is a W2 change (add `RasterizerState { fill, cull, front_counter_clockwise }` and thread it
-   into `create_graphics_pso`), not a bridge override.
-2. **Indirect draws** (`dx12DrawIndexedIndirect`/`dx12DrawIndirect`): stubbed, one-shot reason line
+1. **Indirect draws** (`dx12DrawIndexedIndirect`/`dx12DrawIndirect`): stubbed, one-shot reason line
    (§7.2 gap 7).
-3. **The fullscreen blit / FSR upscaling and the HUD composite** behind a non-null
+2. **The fullscreen blit / FSR upscaling and the HUD composite** behind a non-null
    `dx12BlitSurface` source whose size or format differs from the back buffer (§7.1 gap 4): still a
    clear + W5 TODO, so `render_scale != 100` presents black. `dx12SetHudOverlay` /
    `dx12SetUpscaleParams` are the same W5 block (`redstone-passes` is still an empty crate), and the
    render-scale + HUD-overlay path is what the shipped profile (`render_scale=67`, `hud_native=1`)
    needs on top of this wave.
-4. **HDR push**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
-5. **Timestamps and the async renderer bundle**: W2 has no query heap, and `Dx12AsyncContext`
+3. **HDR push**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
+4. **Timestamps and the async renderer bundle**: W2 has no query heap, and `Dx12AsyncContext`
    already falls back to serial recording on the `0` handles `dx12InitAsyncRenderer` returns.
 
 ### 6.4 Render-pass / draw harness — delivered (W3.4)
@@ -822,15 +809,20 @@ run. The flows, in order:
    `dx12DrawIndexed(6)` → `(51,51,76,255)`; the identical draw with the CBV at ring offset 256 →
    `(25,102,153,255)`. Two different pixels from two pushes prove the table is bound at the
    **reservation's** GPU offset (the "every frame reads frame 0's descriptors" black-screen class).
-6. The P31 gap measurement: the same quad through the Y-flipped pipeline leaves the frame at the
-   first draw's colour — culled by the hard-coded BACK cull (§6.3 item 1).
-6b. The GUI-winding A/B in one pass: the control quad (screen-CCW) renders, then the
-   **top-left-first GUI quad order** (top-left → top-right → bottom-right → bottom-left, the order
-   GUI quad helpers emit for a y-down icon/panel blit) is **culled** — the frame keeps the control's
-   colour instead of the second tint. So W2 drops one of the two windings vanilla is allowed to use,
-   and vanilla declares `cull: false` on its GUI pipelines precisely so both survive. Which winding
-   the 26.4 title-screen quads use decides whether the GUI draws at all; the client run is what
-   settles that (§6.3 item 1).
+6. The P31 winding check (W3.5): the same quad through the Y-flipped pipeline covers the first draw
+   with its own tint `(5,10,15,255)` — `cullEnabled = false` reaches the PSO as `CULL_MODE_NONE`
+   (§7.2 gap 1, closed). Before W3.5 this readback kept the first draw's colour because the
+   hard-coded BACK cull dropped the flipped winding.
+6b. The GUI-winding A/B in one pass: under the cull-off pipeline the control quad (screen-CCW)
+   renders and the **top-left-first GUI quad order** (top-left → top-right → bottom-right →
+   bottom-left, the order GUI quad helpers emit for a y-down icon/panel blit) renders over it with
+   its own tint `(46,20,31,255)`; under the cull-on pipeline the control survives (front-facing via
+   the oracle's `FrontCounterClockwise = TRUE`) and the top-left-first quad is dropped
+   (back-facing), so the frame keeps the control's colour. Both windings vanilla is allowed to use
+   therefore survive when it declares `cull: false`, and a cull-on pipeline still culls.
+6c. `polygonMode = WIREFRAME` (the second half of gap 1): the same GUI quad through the wireframe
+   PSO paints 189 of 4096 texels against the solid PSO's 4096 — the fill mode reached the PSO
+   instead of being parsed and ignored.
 7. Depth attachment in both modes: LOAD after `dx12ClearColorTexture` + `dx12ClearDepthTexture`
    pre-clears (the reverse-Z contract) and an explicit pass-time clear (`depthClearFlag = 1`,
    value `0.0`) → both draw. A strict `GREATER` pipeline at `z = 0.5` drawn again after
@@ -864,11 +856,11 @@ The harness must be compiled once against `java-mod/build/classes/java/main` +
 `java-mod/build/compile-cp.txt` (`javac -cp … -d renderer\.tmp\jni-harness\classes
 renderer\.tmp\jni-harness\RenderPassHarness.java`).
 
-Final run (DLL 1,148,928 bytes sha256 `8859b6f29852d418`, AMD Radeon RX 9070 XT, 2026-12-13,
-`DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1`; no Minecraft/client):
+W3.5 rasterizer run (DLL 1,149,440 bytes sha256 `ed280f2f5a1c8d9a`, AMD Radeon RX 9070 XT,
+2026-12-13, `DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1`; no Minecraft/client):
 
 ```text
-[renderpass] pid=11912
+[renderpass] pid=7664
 [renderpass] probe=AMD Radeon RX 9070 XT (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (…)
 [renderpass] solid triangle readback centre=(191,64,128,255) corner=(191,64,128,255)
 [renderpass] clear-only pass readback centre=(0,0,0,0)
@@ -876,8 +868,10 @@ Final run (DLL 1,148,928 bytes sha256 `8859b6f29852d418`, AMD Radeon RX 9070 XT,
 [renderpass] clamped scissor readback row55=(191,64,128,255) row10=(0,0,0,0)
 [renderpass] GUI draw (CBV offset 0) readback=(51,51,76,255) expected=(51,51,77,255)
 [renderpass] GUI draw (CBV offset 256) readback=(25,102,153,255) expected=(26,102,153,255)
-[renderpass] [P31 gap] Y-flipped GUI quad readback=(51,51,76,255) (unchanged (51,51,77,255) = culled; unfiltered would be (5,10,15,255))
-[renderpass] [GUI winding] vanilla-order quad (top-left → top-right → bottom-right) readback=(51,51,76,255) -> CULLED (back-facing); a screen-CCW quad (the control draw) rendered in the same pass
+[renderpass] [P31] Y-flipped GUI quad readback=(5,10,15,255) expected=(5,10,15,255) (cullEnabled=false applied; the pre-fix PSO kept (51,51,77,255))
+[renderpass] [GUI winding] vanilla-order quad (top-left → top-right → bottom-right) readback=(46,20,31,255) -> RENDERED (cull off); a screen-CCW quad (the control draw) rendered in the same pass
+[renderpass] [cull on] front-facing control + back-facing quad readback=(51,51,76,255) expected=(51,51,77,255) (back face dropped)
+[renderpass] [wireframe] painted solid=4096 wireframe=189 (edges only)
 [renderpass] depth LOAD (pre-cleared) pass readback=(191,64,128,255)
 [renderpass] depth CLEAR pass readback=(191,64,128,255)
 [renderpass] depth reset (GREATER z=0.5 after a 0.0 depth clear) readback=(191,64,128,255)
@@ -885,21 +879,24 @@ Final run (DLL 1,148,928 bytes sha256 `8859b6f29852d418`, AMD Radeon RX 9070 XT,
 [renderpass] mip 1 readback=(191,64,128,255)
 [renderpass] exception ok: texture handle used as a texture view -> java.lang.IllegalStateException:
              resource handle 0x0000000200000004 is a texture, not a texture view
+[renderpass] diag: [dx12-native] createGraphicsPipeline ok … raster=solid/none/ccw rt=[RGBA8_UNORM/maskF] depth=none …
+[renderpass] diag: [dx12-native] createGraphicsPipeline ok … raster=solid/back/ccw rt=[RGBA8_UNORM/maskF] depth=none …
+[renderpass] diag: [dx12-native] createGraphicsPipeline ok … raster=wireframe/none/ccw rt=[RGBA8_UNORM/maskF] depth=none …
 [renderpass] diag: [dx12-native] beginRenderPass (first) ctx=0x… colors=1 attachment=64x64 viewport=full scissor=0,0 64x64
 [renderpass] diag: [dx12-native] pushDescriptors (first) ctx=0x… bindings=2 cbv=1 srv=1 uav=0
 [renderpass] diag: [dx12-native] drawIndexed (first) ctx=0x… count=6 recorded on the open command list
 [renderpass] validation: layer=on sink=…\dll-diag-validation.log sessionBegin=true corruption=0
              errors=0 warnings=0 clean=true
-[renderpass] checks=197 failures=0
+[renderpass] checks=243 failures=0
 [renderpass] HARNESS OK
 ```
 
-The same DLL then passed the four earlier harnesses as the no-regression pass — `JniHarness` 45/45,
-`AdapterHarness` 261/261, `SurfaceHarness` 43/43 (SDL HWND, blit/present/readback) and
-`PipelineHarness` 47/47 — each with `corruption=0 errors=0 warnings=0`. The process-exit live-object
-inventory is the known §7 #11 gap (no `destroyDevice` export); the per-session validation windows are
-clean. GPU leases `ee64ed6849fa48539da61d6f402d032a`, `64ba8de15ef2497f804da60c0c128c16` and `1cd7548dee524a46a05a3892ff6208e3` were
-released after the runs; no client/game was launched.
+The same DLL then passed `PipelineHarness` 47/47 as the no-regression peer (its GUI create line also
+reads `raster=solid/none/ccw` and its cull-on depth pipeline `raster=solid/back/ccw`), with
+`corruption=0 errors=0 warnings=0`. The process-exit live-object inventory is the known §7 #11 gap
+(no `destroyDevice` export); the per-session validation windows are clean. GPU lease
+`a7f2292b65ed4c2e9d1e1c84bfee7694` (`--owner w2-raster`) was released after the runs; no
+client/game was launched.
 
 ## 7. Deviations from the frozen oracle
 
@@ -983,24 +980,21 @@ that same policy: malformed data throws, environment failures keep the oracle's 
    case) and otherwise mirrors the oracle's index fallback. Fix: expose
    `Surface::wait_present_fences`.
 
-### 7.2 W2 pipeline gaps this wave had to work around
+### 7.2 W2 pipeline gaps this wave had to work around (item 1 closed in W3.5)
 
-1. **`CreateInfo` has no rasterizer state.** `GraphicsPipelineDesc` carries colour/blend, depth,
-   topology, vertex layout and bindings — but no cull mode, fill mode or front-face winding. W2's
-   `build_graphics_pipeline` hard-codes `FillMode = SOLID`, `CullMode = BACK`,
-   `FrontCounterClockwise = TRUE` (`renderer/crates/gpu/src/pipeline.rs:2076-2088`), while the ABI
-   descriptor carries `cullEnabled` and `polygonMode`. The bridge parses, validates and logs both,
-   but the PSO ignores them. **Measured in §6.4, and this is now the top visible-frame blocker:**
-   Java's P31 fix forces `cull = false` for every `flipY` GUI pipeline
-   (`Dx12Device.buildNativeDesc:862-872`), because the shader `gl_Position.y` flip reverses the
-   winding; the harness draws the same quad through a Y-flipped variant and the frame is unchanged
-   (culled), while the unflipped variant renders. Ordinary NDC counter-clockwise geometry (vanilla's
-   GUI/text quads, terrain) is front-facing under `FrontCounterClockwise = TRUE`, so the gap is not
-   universal — it hits exactly the pipelines that rely on `cullEnabled = false`, i.e. the offscreen
-   GUI atlas/PIP passes and any world-space pipeline that declares culling off. Fix: add
-   `RasterizerState { fill, cull, front_counter_clockwise }` (or the oracle's `toD3d12` mappings,
-   `dx12_device.cpp:4570-4581`) to `GraphicsPipelineDesc` and thread it into
-   `create_graphics_pso`. Wireframe (`polygonMode = 1`) is the second half of the same gap.
+1. **Resolved (W3.5): `CreateInfo` had no rasterizer state.** W2's `build_graphics_pipeline`
+   hard-coded `FillMode = SOLID`, `CullMode = BACK`, `FrontCounterClockwise = TRUE`
+   (`renderer/crates/gpu/src/pipeline.rs`), while the ABI descriptor carries `cullEnabled` and
+   `polygonMode`; Java's P31 fix forces `cull = false` for every `flipY` GUI pipeline
+   (`Dx12Device.buildNativeDesc:862-872`), so the hard-coded BACK cull dropped those draws
+   (`§6.4`, measured before the fix). `GraphicsPipelineDesc` now carries
+   `RasterizerState { fill, cull, front_counter_clockwise }` (oracle mappings
+   `dx12_device.cpp:4570-4581`); the bridge maps `cullEnabled`/`polygonMode` through
+   `CullMode::from_enabled`/`FillMode::from_ordinal` and passes it, and the state is part of the
+   `CreateInfo` identity. The default is the previous solid/cull-back/CCW PSO, so existing callers
+   are unchanged. Both halves were measured (§6.4 items 6/6b/6c): cull-off renders both windings,
+   cull-on keeps the CCW front face and drops the back face, and wireframe paints edges only.
+   Still open: nothing on the bridge side — `PIPELINE.md` §3.1 owns the contract.
 2. **No "reflected-only" build policy.** The oracle builds only the `withDepth` PSO for a
    reflected-only pipeline and then returns an invalid handle (`finishGraphicsPipeline`); W2's
    `get_or_create` always builds both variants (unless there are no RTVs). The bridge therefore
@@ -1072,7 +1066,7 @@ From the repo root unless noted. `cargo` commands run in `renderer/`.
 
 ```text
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
-  cargo exit: 0; dx12_mc.dll 1148928 bytes sha256=8859b6f29852d418
+  cargo exit: 0; dx12_mc.dll 1149440 bytes sha256=ed280f2f5a1c8d9a
 python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0
 python renderer/tools/abi/gen_abi.py --check
@@ -1080,7 +1074,7 @@ python renderer/tools/abi/gen_abi.py --check
 cargo fmt --all -- --check                    # no diff
 cargo test --workspace                        # all pass; 5 GPU/lease-gated tests ignored
                                               #   (+3 ignored doc-tests)
-cargo test -p redstone-native                 # 34 passed (11 graphics::tests + 21 state::tests +
+cargo test -p redstone-native                 # 35 passed (12 graphics::tests + 21 state::tests +
                                               #   2 bridge tests; includes the render-pass decoding)
 cargo clippy --workspace --all-targets -- -D warnings   # clean
 cargo check --workspace                       # clean
@@ -1099,7 +1093,7 @@ rect → the full attachment, the D3D12-like scissor clamp (negative origin, ove
 result), the empty clear region as the oracle's no-op, the push-descriptor ordinal table
 (`0/1/3/4/7/2/5/6`, unknown rejected), the positive structure stride, and the negative draw counts.
 
-`graphics::tests::*` (11 tests, no device and no compiler) cover the packed layout round trip
+`graphics::tests::*` (12 tests, no device and no compiler) cover the packed layout round trip
 (colour/blend/depth/topology/cull/polygon/elements/semantics/bindings), the corrected stride from
 the layout (`max(offset + element size)`), the `TEXCOORD0` → `(TEXCOORD, 0)` split, `-1` unused
 colour slots and a missing depth state, the tolerated forward-compat tail, truncation errors that
@@ -1107,43 +1101,43 @@ name the field and its byte offset, negative/zero/oversized lengths, too many co
 unknown topology/polygon/write-mask/blend/compare/MSAA-ish ordinals, unknown colour/vertex/depth
 formats, invalid UTF-8 semantic names, duplicate and out-of-range shader registers, the W2
 descriptor's reflected extra SRV/UAV registers (§5's 690 pair), and the compact evidence-line
-summaries.
+summaries. W3.5 adds the rasterizer test: the parsed `cullEnabled`/`polygonMode` reach the W2
+descriptor as `solid/none/ccw` (the GUI descriptor), `solid/back/ccw` and `wireframe/back/ccw`,
+and a cull-off descriptor has a different identity digest from a cull-on one. `redstone-gpu`'s
+`pipeline::tests` add the D3D12 mapping, the preserved solid/cull-back/CCW default, and the
+rasterizer's presence in `CreateInfo` identity (`PIPELINE.md` §10).
 
-GPU evidence: §6.4's `RenderPassHarness` run — `checks=197 failures=0`, validation
-`corruption=0 errors=0 warnings=0`, DLL 1,148,928 bytes sha256 `8859b6f29852d418`, GPU lease
-`1cd7548dee524a46a05a3892ff6208e3` released after the run. The no-regression pass re-ran the four
-earlier harnesses on the same DLL: `JniHarness` 45/45 (command layer, deferred deletes, handle
-errors), `AdapterHarness` 261/261 (real Java adapter classes), `SurfaceHarness` 43/43 (SDL HWND,
-blit/present/readback) and `PipelineHarness` 47/47 (compile/bind/destroy), all validation-clean. The
+GPU evidence: §6.4's `RenderPassHarness` run — `checks=243 failures=0`, validation
+`corruption=0 errors=0 warnings=0`, DLL 1,149,440 bytes sha256 `ed280f2f5a1c8d9a`, GPU lease
+`a7f2292b65ed4c2e9d1e1c84bfee7694` released after the runs. The no-regression peer
+`PipelineHarness` passed 47/47 (compile/bind/destroy) on the same DLL, with the same clean
+validation window; its create lines read `raster=solid/none/ccw` and `raster=solid/back/ccw`. The
 debug layer's process-exit live-object inventory (all `id=0`) is the known §7 #11 gap (no
 `destroyDevice` export), not a leak: each harness's own validation window (device creation →
-teardown) is clean, and the surface teardown reports `idle=true`.
+teardown) is clean.
 
 ## 10. Next W3 steps
 
-The render-pass / clear / draw block is done (§4.6). Next, in dependency order:
+The render-pass / clear / draw block (§4.6) and the rasterizer state (§7.2 gap 1) are done. Next,
+in dependency order:
 
-1. **Rasterizer state (§7.2 gap 1) — the top visible-frame blocker.** Add
-   `RasterizerState { fill, cull, front_counter_clockwise }` to `GraphicsPipelineDesc`, wire
-   `cullEnabled`/`polygonMode` through it, and delete the "parsed but ignored" note in
-   `graphics.rs`. Without it the P31 `flipY` GUI atlas/PIP passes stay culled (measured in §6.4).
-2. **Fullscreen blit / FSR hook (W5 or the blit owner)**: replace the size-mismatch clear fallback
+1. **Fullscreen blit / FSR hook (W5 or the blit owner)**: replace the size-mismatch clear fallback
    with the shader blit, and hand the acquired back buffer's RTV to the FSR/HUD present hooks.
    This is the one shipped-profile call that still produces a black frame (`render_scale=67`).
-3. **Indirect draws (§7.2 gap 7)**: a `CommandContext` API for `ExecuteIndirect` that keeps the
+2. **Indirect draws (§7.2 gap 7)**: a `CommandContext` API for `ExecuteIndirect` that keeps the
    draw state valid, then wire `dx12DrawIndexedIndirect`/`dx12DrawIndirect`.
-4. **Empty scissor (§7.2 gap 8)**: an `Empty` scissor the bridge can record instead of skipping.
-5. **Raw handle accessors**: add `Device::raw_device_handle`/`Queue::raw_handle` (or re-export the
+3. **Empty scissor (§7.2 gap 8)**: an `Empty` scissor the bridge can record instead of skipping.
+4. **Raw handle accessors**: add `Device::raw_device_handle`/`Queue::raw_handle` (or re-export the
    `Interface` trait) to wire `dx12GetDeviceHandle`/`dx12GetQueueHandle` for W5 FFX.
-6. **Stride path**: a stride-carrying buffer export or a contract record for FFX buffers before W5
+5. **Stride path**: a stride-carrying buffer export or a contract record for FFX buffers before W5
    (`CONTRACTS.md` §1).
-7. **Threading**: the W2 async renderer, if ported, will call exports from a second thread; the
+6. **Threading**: the W2 async renderer, if ported, will call exports from a second thread; the
    bridge mutex already serializes, but `dx12MapBuffer`'s ByteBuffer crosses threads by design and
    must keep the ABI's "valid until unmap" rule.
-8. **Teardown**: ABI v1 has no "destroy device" export, so the process-wide session lives until
+7. **Teardown**: ABI v1 has no "destroy device" export, so the process-wide session lives until
    process exit and its `Device::Drop` (InfoQueue callback unregister + validation-session end)
    never runs. W6 needs either a new export or a JVM shutdown hook to close the validation
    inventory deterministically on debug-layer runs.
-9. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
+8. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
    `dx12CreateSurface` applies Java's `hdr=` mode (today only `DX12_HDR` reaches the surface,
    §7.1 gap 3 and §7 #19).

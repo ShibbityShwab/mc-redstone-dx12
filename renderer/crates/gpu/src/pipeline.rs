@@ -847,6 +847,141 @@ pub struct DepthState {
 // Pipeline description
 // ---------------------------------------------------------------------------
 
+/// Rasterizer fill mode (the client's `PolygonMode.FILL` / `PolygonMode.WIREFRAME`).
+///
+/// The frozen oracle maps `polygonMode == 1` to `D3D12_FILL_MODE_WIREFRAME` and every other
+/// value to `D3D12_FILL_MODE_SOLID` (`dx12_device.cpp:4570`); the ABI only ever sends the two
+/// legal `PolygonMode` ordinals (`Dx12Device.buildNativeDesc`), so this type has exactly two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FillMode {
+    /// `PolygonMode.FILL` (ordinal 0).
+    #[default]
+    Solid,
+    /// `PolygonMode.WIREFRAME` (ordinal 1).
+    Wireframe,
+}
+
+impl FillMode {
+    /// Number of legal client `PolygonMode` ordinals.
+    pub const COUNT: i32 = 2;
+
+    /// Decode the client `PolygonMode` ordinal; `None` outside `0..2`.
+    pub const fn from_ordinal(ordinal: i32) -> Option<Self> {
+        match ordinal {
+            0 => Some(Self::Solid),
+            1 => Some(Self::Wireframe),
+            _ => None,
+        }
+    }
+
+    /// The client ordinal.
+    pub const fn ordinal(self) -> i32 {
+        match self {
+            Self::Solid => 0,
+            Self::Wireframe => 1,
+        }
+    }
+
+    /// `D3D12_RASTERIZER_DESC::FillMode` (oracle 4570).
+    pub const fn d3d12(self) -> D3D12_FILL_MODE {
+        match self {
+            Self::Solid => D3D12_FILL_MODE_SOLID,
+            Self::Wireframe => D3D12_FILL_MODE_WIREFRAME,
+        }
+    }
+}
+
+/// Back-face culling (`RenderPipeline.isCull()` / the ABI's `cullEnabled`).
+///
+/// The oracle maps the flag directly: `cullEnabled = true` → `D3D12_CULL_MODE_BACK`,
+/// `false` → `D3D12_CULL_MODE_NONE` (`dx12_device.cpp:4571`). Front-face culling is not
+/// expressible in the client descriptor and is not offered here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CullMode {
+    /// `cullEnabled = false`: draw both windings.
+    None,
+    /// `cullEnabled = true`: drop back faces.
+    #[default]
+    Back,
+}
+
+impl CullMode {
+    /// The mode a `cullEnabled` flag selects (oracle 4571).
+    pub const fn from_enabled(enabled: bool) -> Self {
+        if enabled { Self::Back } else { Self::None }
+    }
+
+    /// Whether back faces are culled.
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Back)
+    }
+
+    /// `D3D12_RASTERIZER_DESC::CullMode`.
+    pub const fn d3d12(self) -> D3D12_CULL_MODE {
+        match self {
+            Self::None => D3D12_CULL_MODE_NONE,
+            Self::Back => D3D12_CULL_MODE_BACK,
+        }
+    }
+}
+
+/// The rasterizer half of a captured `CreateInfo`.
+///
+/// **Default:** solid fill, back-face culling, counter-clockwise front faces — exactly the
+/// `D3D12_RASTERIZER_DESC` this layer hard-coded before the type existed (and the oracle's for
+/// every `cullEnabled = true` pipeline). A descriptor that never calls
+/// [`GraphicsPipelineDesc::with_rasterizer`] therefore keeps its old PSO. The identity digest
+/// now hashes the field, so its *value* moves, but identity semantics (same content → same
+/// pipeline, a name never splits an entry) are unchanged.
+///
+/// The ABI's `cullEnabled` / `polygonMode` map through [`CullMode::from_enabled`] and
+/// [`FillMode::from_ordinal`]; the JNI-BRIDGE §7.2 gap 1 (parsed-but-ignored rasterizer state)
+/// is closed by this type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RasterizerState {
+    /// Fill mode (`PolygonMode`).
+    pub fill: FillMode,
+    /// Cull mode (`cullEnabled`).
+    pub cull: CullMode,
+    /// `FrontCounterClockwise`.
+    pub front_counter_clockwise: bool,
+}
+
+impl RasterizerState {
+    /// The pre-rasterizer-state W2 PSO: solid, cull back, counter-clockwise front faces.
+    pub const DEFAULT: Self = Self {
+        fill: FillMode::Solid,
+        cull: CullMode::Back,
+        front_counter_clockwise: true,
+    };
+
+    /// The `D3D12_RASTERIZER_DESC` this state produces (oracle 4569-4581).
+    ///
+    /// Every other field is the oracle's constant: depth bias 0, clipping on, multisample and
+    /// antialiased lines off, no forced samples, conservative rasterization off.
+    pub fn to_d3d12(self) -> D3D12_RASTERIZER_DESC {
+        D3D12_RASTERIZER_DESC {
+            FillMode: self.fill.d3d12(),
+            CullMode: self.cull.d3d12(),
+            FrontCounterClockwise: self.front_counter_clockwise.into(),
+            DepthBias: 0,
+            DepthBiasClamp: 0.0,
+            SlopeScaledDepthBias: 0.0,
+            DepthClipEnable: true.into(),
+            MultisampleEnable: false.into(),
+            AntialiasedLineEnable: false.into(),
+            ForcedSampleCount: 0,
+            ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
+        }
+    }
+}
+
+impl Default for RasterizerState {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The captured `CreateInfo` this module builds a pipeline from.
 ///
 /// The descriptor is the cache identity: [`PipelineKey`] is a digest of every field except
@@ -859,6 +994,7 @@ pub struct GraphicsPipelineDesc {
     color_targets: Vec<ColorTargetDescription>,
     depth: Option<DepthState>,
     topology: PrimitiveTopology,
+    rasterizer: RasterizerState,
     vertex_elements: Vec<VertexElement>,
     bindings: Vec<ShaderBinding>,
     extra_srv_registers: Vec<u32>,
@@ -879,6 +1015,7 @@ impl PartialEq for GraphicsPipelineDesc {
             && self.color_targets == other.color_targets
             && self.depth == other.depth
             && self.topology == other.topology
+            && self.rasterizer == other.rasterizer
             && self.vertex_elements == other.vertex_elements
             && self.bindings == other.bindings
             && self.extra_srv_registers == other.extra_srv_registers
@@ -897,6 +1034,7 @@ impl GraphicsPipelineDesc {
             color_targets: Vec::new(),
             depth: None,
             topology: PrimitiveTopology::Triangles,
+            rasterizer: RasterizerState::DEFAULT,
             vertex_elements: Vec::new(),
             bindings: Vec::new(),
             extra_srv_registers: Vec::new(),
@@ -920,6 +1058,15 @@ impl GraphicsPipelineDesc {
     /// Replace the primitive topology.
     pub fn with_topology(mut self, topology: PrimitiveTopology) -> Self {
         self.topology = topology;
+        self
+    }
+
+    /// Replace the rasterizer state.
+    ///
+    /// [`RasterizerState::DEFAULT`] is what a descriptor starts with, so only a pipeline that
+    /// needs `cull = false` or `fill = Wireframe` has to call this.
+    pub fn with_rasterizer(mut self, rasterizer: RasterizerState) -> Self {
+        self.rasterizer = rasterizer;
         self
     }
 
@@ -974,6 +1121,11 @@ impl GraphicsPipelineDesc {
     /// Primitive topology.
     pub const fn topology(&self) -> PrimitiveTopology {
         self.topology
+    }
+
+    /// Rasterizer state (fill mode, cull mode, front-face winding).
+    pub const fn rasterizer(&self) -> RasterizerState {
+        self.rasterizer
     }
 
     /// Vertex input layout.
@@ -1645,6 +1797,23 @@ impl PipelineKey {
             }
         }
         hash_u64(&mut first, &mut second, desc.topology.ordinal() as u64);
+        // Rasterizer state reaches the PSO, so it must separate cache entries: a cull=false
+        // GUI pipeline and a cull=true pipeline cannot share one PSO (JNI-BRIDGE §7.2 gap 1).
+        hash_u64(
+            &mut first,
+            &mut second,
+            desc.rasterizer.fill.ordinal() as u64,
+        );
+        hash_u64(
+            &mut first,
+            &mut second,
+            u64::from(desc.rasterizer.cull.is_enabled()),
+        );
+        hash_u64(
+            &mut first,
+            &mut second,
+            u64::from(desc.rasterizer.front_counter_clockwise),
+        );
         hash_u64(&mut first, &mut second, desc.vertex_elements.len() as u64);
         for element in &desc.vertex_elements {
             hash_u64(&mut first, &mut second, u64::from(element.location));
@@ -2072,20 +2241,10 @@ fn build_graphics_pipeline(
         entry.RenderTargetWriteMask = target.write_mask;
     }
 
-    // 3) Rasterizer state: Minecraft is counter-clockwise front-facing.
-    let rasterizer = D3D12_RASTERIZER_DESC {
-        FillMode: D3D12_FILL_MODE_SOLID,
-        CullMode: D3D12_CULL_MODE_BACK,
-        FrontCounterClockwise: true.into(),
-        DepthBias: 0,
-        DepthBiasClamp: 0.0,
-        SlopeScaledDepthBias: 0.0,
-        DepthClipEnable: true.into(),
-        MultisampleEnable: false.into(),
-        AntialiasedLineEnable: false.into(),
-        ForcedSampleCount: 0,
-        ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
-    };
+    // 3) Rasterizer state: the descriptor's fill/cull/winding. The default is the oracle's
+    //    solid + cull-back + counter-clockwise PSO; the ABI's `cullEnabled`/`polygonMode`
+    //    arrive here through `RasterizerState` (JNI-BRIDGE §7.2 gap 1).
+    let rasterizer = desc.rasterizer.to_d3d12();
 
     let render_target_count = desc.render_target_count();
     let has_depth_variant = desc.depth;
@@ -3045,6 +3204,118 @@ mod tests {
         // The digest is stable across calls.
         assert_eq!(PipelineKey::of(&a), PipelineKey::of(&a));
         assert_eq!(PipelineKey::of(&a).hex().len(), 33);
+    }
+
+    #[test]
+    fn rasterizer_state_defaults_preserve_the_existing_pso_and_map_like_the_oracle() {
+        // Before `RasterizerState` existed the PSO hard-coded solid/back/counter-clockwise.
+        // That is the default, so an untouched descriptor keeps the exact same PSO.
+        let default = RasterizerState::default();
+        assert_eq!(default, RasterizerState::DEFAULT);
+        assert_eq!(default.fill, FillMode::Solid);
+        assert_eq!(default.cull, CullMode::Back);
+        assert!(default.front_counter_clockwise);
+        assert_eq!(desc().rasterizer(), RasterizerState::DEFAULT);
+
+        // Oracle 4569-4581: the constant fields are the oracle's, only fill/cull/winding vary.
+        let raster = default.to_d3d12();
+        assert_eq!(raster.FillMode, D3D12_FILL_MODE_SOLID);
+        assert_eq!(raster.CullMode, D3D12_CULL_MODE_BACK);
+        assert!(raster.FrontCounterClockwise.as_bool());
+        assert_eq!(raster.DepthBias, 0);
+        assert_eq!(raster.DepthBiasClamp, 0.0);
+        assert_eq!(raster.SlopeScaledDepthBias, 0.0);
+        assert!(raster.DepthClipEnable.as_bool());
+        assert!(!raster.MultisampleEnable.as_bool());
+        assert!(!raster.AntialiasedLineEnable.as_bool());
+        assert_eq!(raster.ForcedSampleCount, 0);
+        assert_eq!(
+            raster.ConservativeRaster,
+            D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+        );
+
+        // The two ABI fields this type exists for: cullEnabled=false and polygonMode=WIREFRAME.
+        let gui = RasterizerState {
+            fill: FillMode::Solid,
+            cull: CullMode::None,
+            front_counter_clockwise: true,
+        };
+        assert_eq!(gui.to_d3d12().CullMode, D3D12_CULL_MODE_NONE);
+        assert_eq!(gui.to_d3d12().FillMode, D3D12_FILL_MODE_SOLID);
+        let wireframe = RasterizerState {
+            fill: FillMode::Wireframe,
+            ..default
+        };
+        assert_eq!(wireframe.to_d3d12().FillMode, D3D12_FILL_MODE_WIREFRAME);
+        // A clockwise-front-face pipeline is expressible too (FrontCounterClockwise is a field,
+        // not a constant, so the oracle's CCW default cannot be silently reintroduced).
+        let clockwise = RasterizerState {
+            front_counter_clockwise: false,
+            ..default
+        };
+        assert!(!clockwise.to_d3d12().FrontCounterClockwise.as_bool());
+    }
+
+    #[test]
+    fn fill_mode_and_cull_mode_follow_the_client_ordinals() {
+        for ordinal in 0..FillMode::COUNT {
+            let fill = FillMode::from_ordinal(ordinal).expect("ordinal");
+            assert_eq!(fill.ordinal(), ordinal);
+        }
+        assert_eq!(FillMode::from_ordinal(2), None);
+        assert_eq!(FillMode::from_ordinal(-1), None);
+        assert_eq!(
+            FillMode::from_ordinal(0),
+            Some(FillMode::Solid),
+            "PolygonMode.FILL"
+        );
+        assert_eq!(
+            FillMode::from_ordinal(1),
+            Some(FillMode::Wireframe),
+            "PolygonMode.WIREFRAME"
+        );
+        assert_eq!(CullMode::from_enabled(false), CullMode::None);
+        assert_eq!(CullMode::from_enabled(true), CullMode::Back);
+        assert!(!CullMode::None.is_enabled());
+        assert!(CullMode::Back.is_enabled());
+        assert_eq!(CullMode::None.d3d12(), D3D12_CULL_MODE_NONE);
+        assert_eq!(CullMode::Back.d3d12(), D3D12_CULL_MODE_BACK);
+    }
+
+    #[test]
+    fn rasterizer_state_is_part_of_the_create_info_identity() {
+        let base = desc();
+        let no_cull = base.clone().with_rasterizer(RasterizerState {
+            cull: CullMode::None,
+            ..RasterizerState::DEFAULT
+        });
+        let wireframe = base.clone().with_rasterizer(RasterizerState {
+            fill: FillMode::Wireframe,
+            ..RasterizerState::DEFAULT
+        });
+        let clockwise = base.clone().with_rasterizer(RasterizerState {
+            front_counter_clockwise: false,
+            ..RasterizerState::DEFAULT
+        });
+        assert_ne!(base, no_cull);
+        assert_ne!(base, wireframe);
+        assert_ne!(base, clockwise);
+        assert_ne!(PipelineKey::of(&base), PipelineKey::of(&no_cull));
+        assert_ne!(PipelineKey::of(&base), PipelineKey::of(&wireframe));
+        assert_ne!(PipelineKey::of(&base), PipelineKey::of(&clockwise));
+        // A descriptor that spells out the default is still the same pipeline: the field, not
+        // the builder call, is the identity.
+        assert_eq!(
+            PipelineKey::of(&base),
+            PipelineKey::of(&base.clone().with_rasterizer(RasterizerState::DEFAULT))
+        );
+        // The name stays diagnostic-only with a non-default rasterizer too.
+        assert_eq!(
+            PipelineKey::of(&no_cull),
+            PipelineKey::of(&no_cull.clone().with_name("gui/atlas"))
+        );
+        assert_eq!(no_cull.rasterizer().cull, CullMode::None);
+        assert_eq!(wireframe.rasterizer().fill, FillMode::Wireframe);
     }
 
     #[test]

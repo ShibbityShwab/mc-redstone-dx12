@@ -85,11 +85,11 @@ pub use heap::{
 };
 pub use pipeline::{
     BindingClass, BindingKind, BlendState, ColorTargetDescription, ComputePipeline,
-    ComputePipelineDesc, ComputeRootPlan, DepthConvention, DepthState, DrawBinding, DrawHeap,
-    GraphicsPipeline, GraphicsPipelineDesc, IdentityCache, IdentityCacheStats, PipelineCache,
-    PipelineError, PipelineKey, PrimitiveTopology, RootLayout, RootSignature, RootSignatureCache,
-    RootSignatureKey, RootSignaturePlan, ShaderBinding, StaticSamplerPreset, VertexElement,
-    corrected_vertex_strides,
+    ComputePipelineDesc, ComputeRootPlan, CullMode, DepthConvention, DepthState, DrawBinding,
+    DrawHeap, FillMode, GraphicsPipeline, GraphicsPipelineDesc, IdentityCache, IdentityCacheStats,
+    PipelineCache, PipelineError, PipelineKey, PrimitiveTopology, RasterizerState, RootLayout,
+    RootSignature, RootSignatureCache, RootSignatureKey, RootSignaturePlan, ShaderBinding,
+    StaticSamplerPreset, VertexElement, corrected_vertex_strides,
 };
 pub use resource::{
     Barrier, BarrierKind, BarrierQueue, BarrierStats, Buffer, BufferUsage, ClearHint, GpuFormat,

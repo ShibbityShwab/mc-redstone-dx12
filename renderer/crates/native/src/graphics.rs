@@ -33,8 +33,9 @@
 #![allow(unsafe_code)] // D3DCompile / D3DReflect / ID3DBlob are unsafe FFI calls in `windows`.
 
 use redstone_gpu::{
-    BindingKind, BlendState, ColorTargetDescription, DepthState, GpuFormat, GraphicsPipelineDesc,
-    PipelineError, PipelineKey, PrimitiveTopology, ShaderBinding, VertexElement,
+    BindingKind, BlendState, ColorTargetDescription, CullMode, DepthState, FillMode, GpuFormat,
+    GraphicsPipelineDesc, PipelineError, PipelineKey, PrimitiveTopology, RasterizerState,
+    ShaderBinding, VertexElement,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DReflect};
 use windows::Win32::Graphics::Direct3D::{
@@ -125,12 +126,12 @@ pub(crate) struct ParsedDesc {
     pub(crate) depth: Option<DepthState>,
     /// Primitive topology.
     pub(crate) topology: PrimitiveTopology,
-    /// Whether back-face culling is requested.
+    /// Whether back-face culling is requested (`cullEnabled`).
     ///
-    /// W2 cannot apply this yet (the `CreateInfo` has no rasterizer state; see
-    /// `renderer/docs/JNI-BRIDGE.md` §7.2 gap 1), so it is parsed, validated and logged only.
+    /// Applied as [`RasterizerState::cull`]: `false` → `CULL_MODE_NONE`, `true` →
+    /// `CULL_MODE_BACK` (the oracle's mapping, `dx12_device.cpp:4571`).
     pub(crate) cull_enabled: bool,
-    /// `PolygonMode` ordinal (`0` fill, `1` wireframe); parsed for the same reason as `cull`.
+    /// `PolygonMode` ordinal (`0` fill, `1` wireframe), applied as [`RasterizerState::fill`].
     pub(crate) polygon_mode: i32,
     /// Vertex input elements (the wire `stride` is not stored: W2 derives it from the layout).
     pub(crate) vertex_elements: Vec<VertexElement>,
@@ -848,6 +849,7 @@ pub(crate) fn graphics_pipeline_desc(
     let desc = GraphicsPipelineDesc::new(vs_bytecode, ps_bytecode)
         .with_color_targets(parsed.color_targets.clone())
         .with_topology(parsed.topology)
+        .with_rasterizer(rasterizer_state(parsed))
         .with_vertex_elements(parsed.vertex_elements.clone())
         .with_bindings(parsed.bindings.clone())
         .with_extra_registers(extras.srv.clone(), extras.uav.clone());
@@ -859,6 +861,21 @@ pub(crate) fn graphics_pipeline_desc(
     // message attributable to one pipeline without a pointer.
     let key = PipelineKey::of(&desc);
     desc.with_name(format!("dx12Graphics key={}", key.hex()))
+}
+
+/// The rasterizer state the packed descriptor selects (oracle `dx12_device.cpp:4569-4581`).
+///
+/// `cullEnabled = false` → `CULL_MODE_NONE`, `true` → `CULL_MODE_BACK`; `polygonMode = 1` →
+/// `FILL_MODE_WIREFRAME`, `0` → `FILL_MODE_SOLID`. Front faces are counter-clockwise for every
+/// pipeline, which is the oracle's constant (`FrontCounterClockwise = TRUE`, 4572-4573) and the
+/// client's Vulkan front-face convention. The parser rejects any other `polygonMode`, so the
+/// fallback arm is defensive only.
+pub(crate) fn rasterizer_state(parsed: &ParsedDesc) -> RasterizerState {
+    RasterizerState {
+        fill: FillMode::from_ordinal(parsed.polygon_mode).unwrap_or_default(),
+        cull: CullMode::from_enabled(parsed.cull_enabled),
+        front_counter_clockwise: true,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -912,6 +929,27 @@ pub(crate) fn depth_summary(parsed: &ParsedDesc) -> String {
             depth.compare
         ),
     }
+}
+
+/// Compact rasterizer description for the evidence line (`solid/none/ccw`).
+///
+/// Logging the **W2 descriptor's** state (not the parsed fields) makes the create line
+/// evidence that the bridge applied `cullEnabled`/`polygonMode`, not merely parsed them.
+pub(crate) fn rasterizer_summary(rasterizer: RasterizerState) -> String {
+    let fill = match rasterizer.fill {
+        FillMode::Solid => "solid",
+        FillMode::Wireframe => "wireframe",
+    };
+    let cull = match rasterizer.cull {
+        CullMode::None => "none",
+        CullMode::Back => "back",
+    };
+    let winding = if rasterizer.front_counter_clockwise {
+        "ccw"
+    } else {
+        "cw"
+    };
+    format!("{fill}/{cull}/{winding}")
 }
 
 /// Compact binding-table description for the evidence line (`b0,t1,u0`).
@@ -1421,6 +1459,45 @@ mod tests {
     }
 
     #[test]
+    fn the_w2_descriptor_applies_the_parsed_rasterizer_state() {
+        let extras = ExtraRegisters::default();
+        // Every flipY GUI pipeline is sent with cullEnabled=false (the P31 rule); it must reach
+        // the W2 descriptor as CULL_MODE_NONE instead of being parsed and dropped.
+        let gui_parsed = parse_desc(&Desc::gui().build()).expect("descriptor parses");
+        let gui = graphics_pipeline_desc(&gui_parsed, vec![0xAA], vec![0xBB], &extras);
+        assert_eq!(gui.rasterizer().cull, CullMode::None);
+        assert_eq!(gui.rasterizer().fill, FillMode::Solid);
+        assert!(gui.rasterizer().front_counter_clockwise);
+        assert_eq!(rasterizer_summary(gui.rasterizer()), "solid/none/ccw");
+
+        // cullEnabled=true maps to CULL_MODE_BACK (the oracle's mapping).
+        let depth_parsed = parse_desc(&Desc::depth().build()).expect("descriptor parses");
+        let depth = graphics_pipeline_desc(&depth_parsed, vec![0xAA], vec![0xBB], &extras);
+        assert_eq!(depth.rasterizer().cull, CullMode::Back);
+        assert_eq!(rasterizer_summary(depth.rasterizer()), "solid/back/ccw");
+
+        // polygonMode=WIREFRAME is the second half of the same gap.
+        let mut wire_desc = Desc::gui();
+        wire_desc.cull = 1;
+        wire_desc.polygon = 1;
+        let wire_parsed = parse_desc(&wire_desc.build()).expect("descriptor parses");
+        let wire = graphics_pipeline_desc(&wire_parsed, vec![0xAA], vec![0xBB], &extras);
+        assert_eq!(wire.rasterizer().fill, FillMode::Wireframe);
+        assert_eq!(wire.rasterizer().cull, CullMode::Back);
+        assert_eq!(rasterizer_summary(wire.rasterizer()), "wireframe/back/ccw");
+
+        // The rasterizer is PSO-visible identity: two descriptors that differ only by
+        // cullEnabled must not share a cache entry (or the GUI draw stays culled forever).
+        let mut cull_desc = Desc::gui();
+        cull_desc.cull = 1;
+        let cull_parsed = parse_desc(&cull_desc.build()).expect("descriptor parses");
+        let cull = graphics_pipeline_desc(&cull_parsed, vec![0xAA], vec![0xBB], &extras);
+        assert_ne!(PipelineKey::of(&gui), PipelineKey::of(&cull));
+        assert_eq!(gui.rasterizer().fill, cull.rasterizer().fill);
+        assert_ne!(gui.rasterizer().cull, cull.rasterizer().cull);
+    }
+
+    #[test]
     fn the_evidence_line_summaries_are_compact() {
         let parsed = parse_desc(&Desc::depth().build()).expect("descriptor parses");
         assert_eq!(color_target_summary(&parsed), "[RGBA8_UNORM/maskF]");
@@ -1429,5 +1506,9 @@ mod tests {
         assert_eq!(topology_label(parsed.topology), "TRIANGLES");
         assert_eq!(format_label(45), "RG32_FLOAT");
         assert_eq!(format_label(3), "fmt?");
+        assert_eq!(
+            rasterizer_summary(RasterizerState::DEFAULT),
+            "solid/back/ccw"
+        );
     }
 }

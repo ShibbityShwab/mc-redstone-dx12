@@ -1369,6 +1369,9 @@ impl Bridge {
         }
 
         let desc = graphics::graphics_pipeline_desc(&parsed, vs_bytecode, ps_bytecode, &extras);
+        // Logging the W2 descriptor's rasterizer state (not the parsed fields) is the create
+        // line's evidence that `cullEnabled`/`polygonMode` were applied, not just parsed.
+        let raster = graphics::rasterizer_summary(desc.rasterizer());
         let Bridge {
             session, pipelines, ..
         } = self;
@@ -1391,12 +1394,11 @@ impl Bridge {
                 redstone_diag::log(
                     Level::Error,
                     format!(
-                        "[dx12-native] createGraphicsPipeline FAILED topology={} cull={} \
-                         polygon={} rt={} depth={} inputs={} bindings={} vs={}B ps={}B: {error} \
+                        "[dx12-native] createGraphicsPipeline FAILED topology={} raster={} \
+                         rt={} depth={} inputs={} bindings={} vs={}B ps={}B: {error} \
                          (returns 0; the Java frontend skips this pipeline)",
                         graphics::topology_label(parsed.topology),
-                        u8::from(parsed.cull_enabled),
-                        parsed.polygon_mode,
+                        raster,
                         graphics::color_target_summary(&parsed),
                         graphics::depth_summary(&parsed),
                         parsed.vertex_elements.len(),
@@ -1414,7 +1416,7 @@ impl Bridge {
         });
         evidence(format!(
             "[dx12-native] createGraphicsPipeline ok handle=0x{handle:016X} pso=0x{:X} \
-             withDepth=0x{:X} withoutDepth=0x{:X} distinct={} topo={}({}) cull={} poly={} rt={} \
+             withDepth=0x{:X} withoutDepth=0x{:X} distinct={} topo={}({}) raster={} rt={} \
              depth={} inputs={} bindings={} extra_srv={:?} extra_uav={:?} vs={}B ps={}B name=\"{}\"",
             pipeline.pso_identity(parsed.depth.is_some()) as usize,
             pipeline.pso_identity(true) as usize,
@@ -1422,8 +1424,7 @@ impl Bridge {
             u8::from(pipeline.without_depth_is_distinct()),
             graphics::topology_label(parsed.topology),
             parsed.topology.ordinal(),
-            u8::from(parsed.cull_enabled),
-            parsed.polygon_mode,
+            raster,
             graphics::color_target_summary(&parsed),
             graphics::depth_summary(&parsed),
             parsed.vertex_elements.len(),

@@ -23,6 +23,7 @@ the descriptor heap after a foreign dispatch is our own again before the next dr
 | `dxgi_texel_bytes`, `corrected_vertex_strides` | `pipeline` | `ordinalByteSize` 4414-4480 |
 | `BlendState`, `ColorTargetDescription`, `VertexElement`, `ShaderBinding`, `BindingKind`, `BindingClass`, `StaticSamplerPreset` | `pipeline` | `PipelineDesc` 625-658 |
 | `DepthConvention`, `DepthState` | `pipeline` | creation-time depth hint 1677, compare map 3885 |
+| `FillMode`, `CullMode`, `RasterizerState` (`to_d3d12`) | `pipeline` | rasterizer setup 4569-4581 |
 | `GraphicsPipelineDesc` (+ builder) | `pipeline` | captured `CreateInfo` |
 | `RootSignaturePlan`, `ComputeRootPlan`, `RootLayout` | `pipeline` | 4102-4312, 4926-4973 |
 | `RootSignature::{create_graphics, create_compute}`, `RootSignatureCache` | `pipeline` | `D3D12SerializeRootSignature` + `CreateRootSignature` |
@@ -65,6 +66,34 @@ buffer without a pipeline is a typed error (`CommandError::NoPipeline`).
 
 `VertexElement::semantic_split()` moves a trailing numeric suffix into `SemanticIndex`
 (`"TEXCOORD2"` → `("TEXCOORD", 2)`), because D3D12 requires the number in the index field.
+
+### 3.1 Rasterizer state
+
+`GraphicsPipelineDesc::with_rasterizer(RasterizerState { fill, cull, front_counter_clockwise })`
+is applied to `D3D12_RASTERIZER_DESC` in both PSO variants (oracle `dx12_device.cpp:4569-4581`),
+and every field is part of the identity digest and of the descriptor comparison, so a cull-off
+pipeline can never share a PSO with a cull-on one.
+
+| Field | Client value | D3D12 |
+|---|---|---|
+| `fill` | `PolygonMode.FILL` (0) / `WIREFRAME` (1) | `D3D12_FILL_MODE_SOLID` / `_WIREFRAME` |
+| `cull` | `cullEnabled = false` / `true` | `D3D12_CULL_MODE_NONE` / `_BACK` |
+| `front_counter_clockwise` | Minecraft's Vulkan front face (CCW) | `FrontCounterClockwise` |
+
+The default is `RasterizerState::DEFAULT`: solid fill, `CULL_MODE_BACK`, counter-clockwise front
+faces — exactly the state this layer hard-coded before the type existed, so an existing caller
+that never calls `with_rasterizer` keeps its PSO (the digest's value moves because the field is
+now hashed, but identity semantics — same content → same pipeline, a name never splits an entry —
+are unchanged). The oracle's other rasterizer fields (depth bias 0, depth clipping on,
+multisampling/antialiased lines off, no forced samples, conservative rasterization off) are
+constants in `RasterizerState::to_d3d12()`.
+
+`cull = false` is what the P31 `flipY` GUI pipelines need (the injected shader Y flip reverses
+the winding) and `fill = Wireframe` was the second half of the same ABI gap. The native bridge
+maps the packed descriptor's `cullEnabled`/`polygonMode` to `CullMode::from_enabled` /
+`FillMode::from_ordinal` and passes the result (`JNI-BRIDGE.md` §7.2 gap 1, closed). GPU evidence:
+the same quad drawn in both windings renders both with cull off, and with cull on the
+counter-clockwise front face survives while the back face is dropped (`JNI-BRIDGE.md` §9).
 
 ## 4. Root signatures: one plan, two consumers
 
@@ -203,9 +232,10 @@ formats/texel sizes), semantic splitting, stride correction and slot validation,
 layout (CBV→SRV→UAV table indices), reflected-extra tail pairing with `PushTableLayout`,
 duplicate-register rejection, the 64-DWORD compute budget and the 60-binding cap, descriptor
 validation, render-target-count semantics, **pipeline identity by `CreateInfo`** (name-free,
-every PSO-visible field separates), cache hit/miss/collision/eviction accounting, and root
-signature key equality. `cmd::tests` covers the recording half (ring rotation, fences, deferred
-deletes, copies, viewport/scissor, clear kinds).
+every PSO-visible field separates), **rasterizer state** (oracle mapping, the solid/cull-back/CCW
+default, cull-off and wireframe separation, and its presence in the digest), cache
+hit/miss/collision/eviction accounting, and root signature key equality. `cmd::tests` covers the
+recording half (ring rotation, fences, deferred deletes, copies, viewport/scissor, clear kinds).
 
 The two lease-gated probes (`#[ignore]`) are
 `pipeline::tests::root_signature_creation_requires_a_lease` (creates a graphics and a compute
@@ -222,6 +252,7 @@ was executed in this task — see `COMMAND.md` §8 for the exact lease commands.
 | Two PSO variants | Preserved, including the "no colour attachments → reuse the depth variant" rule (a PSO with neither RTV nor DSV is illegal). `GraphicsPipeline::without_depth_is_distinct()` reports which case applies |
 | "Skip policy" for reflected-only pipelines | Not enforced here. `extra_srv/extra_uav` non-empty is reported; returning an invalid handle is the W3 frontend's decision (the oracle returned null so the client would not draw) |
 | Blend on a non-blendable format | Disabled per target with a warning + counter instead of failing PSO creation (the 26.4 OIT/depth-bounds case) |
+| Rasterizer default | Solid fill, cull back, counter-clockwise front faces: the pre-existing hard-coded PSO, preserved bit-for-bit for descriptors that do not call `with_rasterizer`. The ABI's `cullEnabled`/`polygonMode` now select `cull`/`fill`; `front_counter_clockwise` is explicit so the oracle's CCW constant is not hidden |
 | `setPipeline` fast path | Keyed on `(root signature, PSO, topology)` instead of the PSO pointer alone |
 | `pushDescriptors` binding order | Count/class validated against the captured table; the oracle silently used the draw order as the table order |
 | Draw heap ownership | Per-context and lazily created in W2; shareable through `CommandContext::set_draw_heap`. The process-wide shared ring is the W6 async-thread decision |
