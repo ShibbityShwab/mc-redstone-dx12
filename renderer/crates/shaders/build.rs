@@ -50,6 +50,8 @@ struct Spec {
     output: &'static str,
     /// Define arguments (part of the artifact key).
     defines: &'static [&'static str],
+    /// DXC target profile (`lib_6_3` for RT libraries, `cs_6_0` for compute).
+    target: &'static str,
     /// `Some((samples, angle_ten_thousandths, static_pattern))` for the authored sun-cone set.
     sun_cone: Option<(u32, u32, bool)>,
 }
@@ -72,6 +74,7 @@ fn main() {
             source: manifest.join("hlsl").join("dxr_smoke.hlsl"),
             output: "dxr_smoke.dxil",
             defines: &[],
+            target: TARGET,
             sun_cone: None,
         },
         Spec {
@@ -79,6 +82,7 @@ fn main() {
             source: manifest.join("hlsl").join("sun_mask_probe.hlsl"),
             output: "sun_mask_probe.dxil",
             defines: &[],
+            target: TARGET,
             sun_cone: None,
         },
         Spec {
@@ -93,6 +97,7 @@ fn main() {
                 "-DRT_SUN_ANGLE_DEG=0.2670",
                 "-DRT_SUN_DYNAMIC_PATTERN=1",
             ],
+            target: TARGET,
             sun_cone: Some((4, 2670, false)),
         },
         Spec {
@@ -106,6 +111,7 @@ fn main() {
                 "-DRT_LIGHT_MAX=8",
                 "-DRT_SKY_DEPTH_EPS=3e-4",
             ],
+            target: TARGET,
             sun_cone: Some((4, 2670, false)),
         },
         Spec {
@@ -116,6 +122,31 @@ fn main() {
                 .join("rt_reflections.hlsl"),
             output: "rt_reflections_shipped.dxil",
             defines: &[],
+            target: TARGET,
+            sun_cone: None,
+        },
+        Spec {
+            id: "RtGbuffer",
+            source: manifest.join("hlsl").join("rt_gbuffer.hlsl"),
+            output: "rt_gbuffer.dxil",
+            defines: &[],
+            target: "cs_6_0",
+            sun_cone: None,
+        },
+        Spec {
+            id: "HandDenoiseSpatial",
+            source: manifest.join("hlsl").join("rt_hand_denoise_spatial.hlsl"),
+            output: "rt_hand_denoise_spatial.dxil",
+            defines: &[],
+            target: "cs_6_0",
+            sun_cone: None,
+        },
+        Spec {
+            id: "HandDenoiseTemporal",
+            source: manifest.join("hlsl").join("rt_hand_denoise_temporal.hlsl"),
+            output: "rt_hand_denoise_temporal.dxil",
+            defines: &[],
+            target: "cs_6_0",
             sun_cone: None,
         },
     ];
@@ -145,7 +176,7 @@ fn main() {
     let mut entries = String::new();
     for spec in &specs {
         let output = out_dir.join(spec.output);
-        compile(&dxc, &spec.source, &output, spec.defines);
+        compile(&dxc, &spec.source, &output, spec.defines, spec.target);
         let key = match spec.sun_cone {
             Some((samples, angle, static_pattern)) => format!(
                 "Some(crate::artifacts::SunConeDefines::from_ten_thousandths({samples}, {angle}, \
@@ -174,9 +205,13 @@ fn main() {
 }
 
 /// Compile one source and verify the DXIL container.
-fn compile(dxc: &Path, source: &Path, output: &Path, defines: &[&str]) {
+fn compile(dxc: &Path, source: &Path, output: &Path, defines: &[&str], target: &str) {
     let mut command = Command::new(dxc);
-    command.args(["-T", TARGET, "-O3", "-HV", "2018"]);
+    command.args(["-T", target, "-O3", "-HV", "2018"]);
+    if target.starts_with("cs_") {
+        // Compute artifacts have a single named entry; the PSO uses the blob directly.
+        command.args(["-E", "CSMain"]);
+    }
     command.args(defines);
     command.arg("-Fo").arg(output).arg(source);
     let result = command

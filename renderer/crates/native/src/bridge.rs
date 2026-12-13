@@ -1455,6 +1455,25 @@ pub(crate) fn rt_mask_stats(
     }
 }
 
+/// `dx12RtGlassMask`: read the 4x4 `viewProj` float array and rasterize the glass coverage.
+pub(crate) fn rt_glass_mask(
+    env: &mut Env<'_>,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jint> {
+    if camera.is_null() || width <= 0 || height <= 0 {
+        return Ok(-1);
+    }
+    // SAFETY: `camera` is this export's live local reference for the call.
+    let array = unsafe { JFloatArray::from_raw(env, camera) };
+    let mut matrix = [0.0f32; 16];
+    match array.get_region(env, 0, &mut matrix) {
+        Ok(()) => Ok(state::rt_glass_mask(matrix, width, height)),
+        Err(_) => Ok(-1),
+    }
+}
+
 /// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
 pub(crate) fn rtx_lighting_configure(_env: &mut Env<'_>, mode: jint) -> JniResult<()> {
     if let Err(error) = state::rt_set_lighting_mode(mode != 0) {

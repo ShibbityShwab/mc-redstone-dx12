@@ -257,12 +257,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferStatus(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGlassMask(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(0) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jint> {
+        crate::bridge::rt_glass_mask(env, camera, width, height)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Pushes the hand-denoiser config (enabled, strength 0..100 mapped to 0..1).

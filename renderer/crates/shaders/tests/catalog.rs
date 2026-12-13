@@ -39,7 +39,7 @@ fn header_recorded_sha256(relative: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 6, "authored shader count");
+    assert_eq!(ALL_SHADERS.len(), 9, "authored shader count");
     assert_eq!(PENDING_SHADERS.len(), 19, "pending (C++-only) shader count");
     assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
     assert_eq!(
@@ -53,7 +53,10 @@ fn catalog_sizes_are_pinned() {
             "rt_reflections",
             "nrc_gi",
             "dxr_smoke",
-            "sun_mask_probe"
+            "sun_mask_probe",
+            "rt_gbuffer",
+            "rt_hand_denoise_spatial",
+            "rt_hand_denoise_temporal"
         ]
     );
 }
@@ -219,7 +222,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=6 pending=19 rt_libraries=3"));
+    assert!(first.contains("authored=9 pending=19 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }

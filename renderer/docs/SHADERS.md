@@ -12,10 +12,9 @@ hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**:
 compiled at build time by `dxc.exe` (`-T lib_6_3`, one artifact per define set) when the machine has one,
 and the runtime DXC loader stays as the diagnostic/live-tuning fallback (§5).
 
-Counts: **6 authored** shaders embedded (4 from the frozen C++ tree + 2 renderer-owned RT snapshots),
+Counts: **9 authored** shaders embedded (6 RT + 3 compute guide/denoise) (4 from the frozen C++ tree + 2 renderer-owned RT snapshots),
 **19 pending** shaders catalogued (C++-only, no `.hlsl`), and **3 C++-oracle `lib_6_3` RT libraries**,
-matching the C++ oracle's three `CreateStateObject` calls. Five of the six are baked at build time
-(the three RT libraries + the two snapshots; `nrc_gi` stays runtime-compiled for W5).
+matching the C++ oracle's three `CreateStateObject` calls. Eight of the nine are baked at build time (the three RT libraries + the two snapshots + the three `cs_6_0` compute passes; `nrc_gi` stays runtime-compiled for W5).
 
 ---
 
@@ -207,8 +206,10 @@ value misses the table and compiles in-process with the same `-D` arguments, so 
 The same key covers the **radiance** library, whose artifact additionally bakes `RT_LIGHT_MAX=8` and
 `RT_SKY_DEPTH_EPS=3e-4` (the runtime fallback adds them through
 `artifacts::runtime_defines`); the **reflections** library is define-free and keyed as `None`.
-The five baked artifacts are `rt_sun_cone_shadow_shipped`, `rt_lighting_shipped`,
-`rt_reflections_shipped`, `dxr_smoke` and `sun_mask_probe`.
+The eight baked artifacts are `rt_sun_cone_shadow_shipped`, `rt_lighting_shipped`,
+`rt_reflections_shipped`, `dxr_smoke`, `sun_mask_probe`, `rt_gbuffer`,
+`rt_hand_denoise_spatial` and `rt_hand_denoise_temporal`. The compute artifacts are compiled with
+`-T cs_6_0 -E CSMain`.
 
 **The uniform block is shared, not duplicated.** `redstone_shaders::FrameUniforms` is the 512-byte
 `ShaderPackUniforms` block (Java `Dx12ShaderPackRenderer.UNIFORM_HEADER`): `Viewport@0`, `Time@16`,

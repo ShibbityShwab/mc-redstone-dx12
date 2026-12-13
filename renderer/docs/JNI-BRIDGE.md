@@ -370,7 +370,8 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Async renderer (W6/dead)**: `dx12InitAsyncRenderer`, the `dx12Async*` bundle/executor
   subsystem; `Dx12AsyncContext.init()` falls back to serial recording on `0` handles, which the W3
   session returns.
-* **RT beyond W4.5**: the denoise exports (`dx12RtDenoise*`, `dx12RtHandDenoise*`), the G-buffer
+* **RT beyond W4.6**: `dx12RtGlassMask` is wired (CPU coverage raster; the set is empty until the
+  block-material grid lands, see `RT.md` section 17). The G-buffer and hand-denoise exports (`dx12RtDenoise*`, `dx12RtHandDenoise*`), the G-buffer
   exports, `dx12RtGlassMask`, the material tables (`dx12RtSectionMaterials`,
   `dx12RtMaterialSections`, `dx12RtMaterialAt`, `dx12RtxMaterialAlbedoAt`) and the light tables
   (`dx12RtxLightsConfigure/Set/Count`, `dx12RtxMaterialsSet/Count`) are still ABI v1 stubs

@@ -1,6 +1,6 @@
 # RT.md — W4 ray tracing: DXR smoke (W4.0), scene/accel (W4.1), authored mask (W4.2/W4.3)
 
-Status: **W4.0–W4.5 deliverables.** Implementation:
+Status: **W4.0–W4.8 deliverables (W4.7/W4.8 dispatch deferred - see section 17).** Implementation:
 `renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask,radiance,reflections,stats}/**`,
 `renderer/crates/shaders/**` (the catalog + build-time DXC + `FrameUniforms`),
 `renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support), wired to the ABI by
@@ -738,3 +738,34 @@ and the radiance/reflection HLSL binding contracts) and has six ignored probes:
 `state::tests::the_mask_export_path_builds_the_authored_pipeline` and
 `state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats` (all GPU
 lease). The other ignored tests are the pre-existing W2 GPU probes.
+
+## 17. W4.6 glass and the W4.7/W4.8 contracts
+
+**W4.6 glass (landed).** `rt::glass::GlassSet` collects world-space GLASS triangles (9 floats each)
+and `rasterize(view_proj, w, h)` is the oracle's CPU coverage raster verbatim: column-vector
+`viewProj`, near-plane `w <= 1e-5` skip, bounding box + barycentric pixel-centre test, **no depth
+test**, union coverage counted once, `0` for no glass, `-1` for a bad input (empty size or a
+non-finite matrix). `dx12RtGlassMask` is wired: the export reads the Java `float[16]` and rasterizes
+the session's set. Collection is the one honest gap: the oracle classifies translucent triangles
+through the block-material grid (`rtxCollectGlassTriangles`), and `dx12RtSectionMaterials` /
+`dx12RtxMaterialsSet` are still ABI stubs, so the decoder has nothing to classify with. The set
+therefore stays empty in-game until W4.10; `GlassSet::set_collect_translucent(true)` is the explicit
+diagnostic opt-in, and `replace_section` is the entry point the material-grid classifier will call.
+
+**W4.7 G-buffer / W4.8 hand denoise (contracts + artifacts landed, GPU dispatch deferred).**
+The two compute HLSL sets are authored in the catalog and baked at build time as `cs_6_0` artifacts
+(`rt_gbuffer.dxil`, `rt_hand_denoise_spatial.dxil`, `rt_hand_denoise_temporal.dxil`), and the shared
+compute pipeline plumbing exists in `rt::compute` (root signature: 48-bit-constant block at param 0,
+a **named** SRV table at param 1 and a **named** UAV table at param 2, so no `kUavBase`/`kUavInTable`
+base-offset collision is possible; `CreateComputePipelineState` from the artifact; 3-set descriptor
+ring; 8x8 dispatch).
+The layouts are pinned by CPU tests in `rt::gbuffer` (10 SRVs t0..t9, 6 UAVs u0..u5: normals octa
+RG/roughness/type, sqrt-encoded diffuse+specular albedo, linearDepth `0 = sky` with the oracle's
+1e-6 sky test, motion, hit count; 48-DWORD `GbufConstants`; 3-slot ring) and `rt::hand_denoise`
+(5 SRVs + 2 UAVs = the 7-descriptor table, 48-DWORD `HandConstants` with the invVP/curVP/cameraPos/
+size/filter/temporal split, history parity/reset rules, depth-guide fallback via `Filter.w = 0`).
+What remains is the recording + readback wiring for `dx12RtGbufferConfigure/Frame/Status` and
+`dx12RtHandDenoiseConfigure/Dispatch/Status/Measure`: those exports still return their stubs.
+This is deferred, not claimed: the next task must dispatch the guide set (verify normals/albedo
+non-zero, linearDepth 0 for sky, validation/DRED clean) and then the two-pass denoise (penumbra
+variance reduction, crawl at rest, reset convergence) on the synthetic scene.

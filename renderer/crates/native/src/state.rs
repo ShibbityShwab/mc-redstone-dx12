@@ -745,6 +745,8 @@ pub(crate) struct Session {
     pub(crate) rt_reflections: Option<redstone_rt::rtpso::ReflectionPipeline>,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
+    /// W4.6 glass triangles + the CPU coverage raster (`dx12RtGlassMask`).
+    pub(crate) glass: redstone_rt::glass::GlassSet,
 }
 
 impl Session {
@@ -801,6 +803,7 @@ impl Session {
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
             rt_lighting_mode: false,
+            glass: redstone_rt::glass::GlassSet::new(),
         })
     }
 
@@ -1495,6 +1498,17 @@ impl Bridge {
                 redstone_diag::log(Level::Warn, format!("[dx12-native] {what}: {error}"));
                 Ok(None)
             }
+        }
+    }
+
+    /// `dx12RtGlassMask`: rasterize the collected glass triangles at the camera's viewProj.
+    fn rt_glass_mask(&self, view_proj: &[f32; 16], width: i32, height: i32) -> i32 {
+        if width <= 0 || height <= 0 || !view_proj.iter().all(|value| value.is_finite()) {
+            return -1;
+        }
+        match &self.session {
+            Some(session) => session.glass.rasterize(view_proj, width, height),
+            None => 0,
         }
     }
 
@@ -5066,6 +5080,11 @@ pub(crate) fn rt_mask_stats(
     with_bridge(|bridge| bridge.rt_mask_stats(texture, tag, label))
 }
 
+/// `dx12RtGlassMask`: coverage of the collected glass triangles (`-1` bad input).
+pub(crate) fn rt_glass_mask(view_proj: [f32; 16], width: i32, height: i32) -> i32 {
+    with_bridge(|bridge| Ok(bridge.rt_glass_mask(&view_proj, width, height))).unwrap_or(-1)
+}
+
 /// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
 pub(crate) fn rt_set_lighting_mode(enabled: bool) -> Result<(), BridgeError> {
     with_bridge(|bridge| bridge.rt_set_lighting_mode(enabled))
@@ -6740,5 +6759,22 @@ mod tests {
             assert!(log.contains(needle), "dll-diag.log is missing {needle:?}");
         }
         destroy_command_encoder(encoder);
+    }
+
+    #[test]
+    fn the_glass_export_rejects_bad_input_and_reports_empty_coverage() {
+        let identity: [f32; 16] = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        assert_eq!(rt_glass_mask(identity, 0, 16), -1);
+        assert_eq!(rt_glass_mask(identity, 16, -1), -1);
+        assert_eq!(
+            rt_glass_mask(identity, 8, 8),
+            0,
+            "empty set has no coverage"
+        );
+        let mut broken = identity;
+        broken[0] = f32::NAN;
+        assert_eq!(rt_glass_mask(broken, 8, 8), -1);
     }
 }

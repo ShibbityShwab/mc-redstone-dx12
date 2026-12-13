@@ -58,17 +58,26 @@ pub enum ShaderId {
     /// Synthetic sun-mask probe library (the W4.1 numeric self-test; was
     /// `redstone-rt/src/sun_mask.hlsl`).
     SunMaskProbe,
+    /// Canonical RT G-buffer guide set (`rt_gbuffer.hlsl`, W4.7).
+    RtGbuffer,
+    /// Hand-denoiser spatial cross-bilateral pass (`rt_hand_denoise_spatial.hlsl`, W4.8).
+    HandDenoiseSpatial,
+    /// Hand-denoiser temporal reprojection pass (`rt_hand_denoise_temporal.hlsl`, W4.8).
+    HandDenoiseTemporal,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
         Self::NrcGi,
         Self::DxrSmoke,
         Self::SunMaskProbe,
+        Self::RtGbuffer,
+        Self::HandDenoiseSpatial,
+        Self::HandDenoiseTemporal,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -81,6 +90,9 @@ impl ShaderId {
             Self::NrcGi => "nrc_gi",
             Self::DxrSmoke => "dxr_smoke",
             Self::SunMaskProbe => "sun_mask_probe",
+            Self::RtGbuffer => "rt_gbuffer",
+            Self::HandDenoiseSpatial => "rt_hand_denoise_spatial",
+            Self::HandDenoiseTemporal => "rt_hand_denoise_temporal",
         }
     }
 }
@@ -96,6 +108,8 @@ impl std::fmt::Display for ShaderId {
 pub enum TargetProfile {
     /// DXIL ray-tracing library, DXC `-T lib_6_3`.
     Lib6_3,
+    /// DXIL compute shader, DXC `-T cs_6_0` (the RT guide/denoise passes).
+    Cs6_0,
     /// DXBC vertex shader, `D3DCompile` target `vs_5_1`.
     Vs5_1,
     /// DXBC pixel shader, `D3DCompile` target `ps_5_1`.
@@ -112,6 +126,7 @@ impl TargetProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lib6_3 => "lib_6_3",
+            Self::Cs6_0 => "cs_6_0",
             Self::Vs5_1 => "vs_5_1",
             Self::Ps5_1 => "ps_5_1",
             Self::Cs5_1 => "cs_5_1",
@@ -122,7 +137,7 @@ impl TargetProfile {
     /// `true` for SM 6.x DXIL targets, `false` for SM 5.1 DXBC targets.
     #[must_use]
     pub const fn is_dxil(self) -> bool {
-        matches!(self, Self::Lib6_3 | Self::Cs6_5)
+        matches!(self, Self::Lib6_3 | Self::Cs6_0 | Self::Cs6_5)
     }
 }
 
@@ -300,6 +315,11 @@ const NRC_ENTRY: EntryPoint = EntryPoint {
     ],
 };
 
+const COMPUTE_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::PerEntry,
+    names: &["CSMain"],
+};
+
 const DXIL_LIBRARY_ENTRY: EntryPoint = EntryPoint {
     kind: EntryKind::Library,
     names: &["RayGen", "ClosestHit", "Miss"],
@@ -321,6 +341,9 @@ const NRC_GI_HLSL: &str = include_str!("../../../../native/shaders/nrc_gi.hlsl")
 /// library is catalogued, embedded and compiled by one build path.
 const DXR_SMOKE_HLSL: &str = include_str!("../hlsl/dxr_smoke.hlsl");
 const SUN_MASK_PROBE_HLSL: &str = include_str!("../hlsl/sun_mask_probe.hlsl");
+const RT_GBUFFER_HLSL: &str = include_str!("../hlsl/rt_gbuffer.hlsl");
+const HAND_DENOISE_SPATIAL_HLSL: &str = include_str!("../hlsl/rt_hand_denoise_spatial.hlsl");
+const HAND_DENOISE_TEMPORAL_HLSL: &str = include_str!("../hlsl/rt_hand_denoise_temporal.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -453,6 +476,60 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         owner: "redstone-rt::sun_mask::probe (W4.1 numeric self-test)",
         notes: "The W4.1 probe's kernel, moved here in W4.2. It is a test-only artifact: the \
                 shipped dispatch uses the authored `rt_sun_cone_shadow` library.",
+    },
+    ShaderDesc {
+        id: ShaderId::RtGbuffer,
+        display_name: "RT G-buffer guide set (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rt_gbuffer.hlsl",
+        source: RT_GBUFFER_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::gbuffer (W4.7)",
+        notes: "10 SRVs / 6 UAVs with named slots (the C++ merged-table UAV base 5 is the \
+                clobber hazard this port avoids), 48 DWORD root constants, one slot per frame.",
+    },
+    ShaderDesc {
+        id: ShaderId::HandDenoiseSpatial,
+        display_name: "Hand denoiser spatial cross-bilateral (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rt_hand_denoise_spatial.hlsl",
+        source: HAND_DENOISE_SPATIAL_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::hand_denoise (W4.8)",
+        notes: "Pass A: 5x5 cross-bilateral guided by G-buffer normals or raw depth \
+                (filter.w = 0 fallback).",
+    },
+    ShaderDesc {
+        id: ShaderId::HandDenoiseTemporal,
+        display_name: "Hand denoiser temporal reprojection (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rt_hand_denoise_temporal.hlsl",
+        source: HAND_DENOISE_TEMPORAL_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::hand_denoise (W4.8)",
+        notes: "Pass B: motion reprojection + 3x3 TAA clamp; history parity/reset by \
+                root constants. Both passes share one 7-descriptor table.",
     },
 ];
 
@@ -1010,6 +1087,27 @@ mod tests {
                 &["RayGen", "ClosestHit", "Miss"],
                 CompilePath::BuildTimeDxc,
             ),
+            (
+                ShaderId::RtGbuffer,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
+                ShaderId::HandDenoiseSpatial,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
+                ShaderId::HandDenoiseTemporal,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -1189,7 +1287,7 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=6"));
+        assert!(first.contains("authored=9"));
         assert!(first.contains("pending=19"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {
