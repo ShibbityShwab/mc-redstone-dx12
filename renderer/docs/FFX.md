@@ -384,9 +384,10 @@ The **present** callback is *not* registered yet: the HUD is still composited by
 the prepare dispatch, so GUI pixels are interpolated (the oracle's `off` route). Removing that
 artifact is the remaining HUD step in §9.2.
 
-### 6.6 HUD / present-callback decision scaffolding
+### 6.6 HUD / present-callback decision and live composite (W5.3c)
 
-`framegen::hud` ports the *decision*, not the draw:
+`framegen::hud` owns the route decision and the native `fg_hud` module (§6.9) owns the live
+compose:
 
 * `route_from_env(DX12_FG_HUD)` → `callback` (default), `ui`, or `blit`/`off`;
   `effective_route` forces `callback` under HDR10 because FFX's UI-composition pass has no SDR→PQ
@@ -401,8 +402,10 @@ artifact is the remaining HUD step in §9.2.
   into the next slot, the present callback samples the last completed slot. **Never `GetBuffer` in
   the callback** — that hang was proven with the standalone probe (S4, `amd_fg.cpp:1097-1105`).
 
-The live draw is the one remaining piece (§9.2): the decision layer, arming state and ring rotation
-are implemented and tested, but no pass records the copy/HUD draw into FFX's present command list.
+The live draw is [`crates/native/src/fg_hud.rs`](../crates/native/src/fg_hud.rs) (§6.9). It is
+registered on the FG context only while the callback route is armed; a failed arm or a failed
+callback permanently restores the blit composite, and the blit skips the HUD only while
+`composites_hud()` is true, so there is never a double HUD or a HUD-less frame.
 
 ### 6.7 JNI wiring
 
@@ -450,6 +453,71 @@ Disabling `amd_fg` while a live surface presents only flips the latch
 (`set_config_while_attached`): the next `prepare` configures `frameGenerationEnabled=false`, and
 the swapchain/context pair is torn down on the next surface reconfigure. Destroying it under an
 in-flight Present would leave the surface presenting through a released object.
+
+### 6.9 Present-callback HUD (W5.3c)
+
+`crates/native/src/fg_hud.rs` implements the frozen host's shipped route: the GUI is composited
+**after** interpolation, on every presented frame (real and generated), and the worlds are never
+fed the HUD (`amd_fg.cpp:1043-1240`).
+
+**Frame flow** (`Bridge::blit_surface`):
+
+1. At the start of the world path, `Session::ensure_framegen_hud` (only when `amd_fg` is active and
+   `DX12_FG_HUD` resolves to `callback`) gets the `BlitVariant::Hud` PSO for the back-buffer format,
+   creates `FgHudState` on first use, and arms it with a **16x16 compose self-test**: a blue world is
+   copied + drawn through the real raw-list path into a scratch output, read back, and the
+   premultiplied-HUD pixels must match `(0, 128, 128, 255)` within 3/255. The measured mismatch is
+   recorded (`0.00 %`); a failure is permanent, logs once, and the blit keeps the HUD.
+2. `compose_hud = !(fg_hud_active && fg_hud_composites())` is passed into the FSR4 / scaled / copy
+   paths, so the blit draws the HUD **only before the first successful arm**.
+3. At the blit tail (all four world-path tails), `Session::framegen_hud_copy` creates/reuses a
+   4-slot shadow ring (recreated under `device.wait_idle` on HUD size/format change), copies the
+   pushed GUI texture into the next slot on the game queue (`COPY_SOURCE → shadow COPY_DEST →
+   PIXEL_SHADER_RESOURCE`), and returns the FFX registration
+   (`frameGenerationCallbackUserContext = FgHudState`).
+4. `framegen_prepare_frame` passes `present_callback` in `PrepareInputs`; the runtime writes
+   `ffxConfigureDescFrameGeneration.presentCallback`/`presentCallbackUserContext` each frame.
+
+**Callback** (`present_callback`, FFX's present thread, no bridge lock, no swapchain calls):
+the descriptor's `command_list`, `currentBackBuffer`, `outputSwapChainBuffer` and their FFX states
+are mapped to D3D12 states; `dst → COPY_DEST`, `src → COPY_SOURCE`, `CopyResource`, then
+`src` restored, `dst → RENDER_TARGET`; a per-frame RTV (13-slot ring in a private heap) is created,
+the HUD PSO/root signature (`srv_table=0`, static `LinearClamp` sampler) and its dedicated
+SRV heap are bound with the last completed shadow slot, and one fullscreen triangle
+(`DrawInstanced(3,1,0,0)`) blends premultiplied `ONE/INV_SRC_ALPHA`. `dst` is restored to the state
+the descriptor declared. The helper counts `presents`, `copies` (src != dst), and `draws`.
+Any failure marks the route failed permanently and still returns `FFX_API_RETURN_OK`, so a broken
+HUD draw can never make the provider drop a frame; the next frame's configure omits the callback
+and the blit draws the HUD again.
+
+**Route**: `DX12_FG_HUD=callback` is the default; `off`/`0`/`blit` keeps the old pre-interpolation
+composite (A/B control and permanent fallback). `ui` (the swapchain `uiResource` registration) is
+not implemented in this milestone and degrades to the blit with one log line. The callback route
+needs no swapchain access, so the S4 `GetBuffer`-in-callback hang cannot occur here.
+
+**Counters and evidence**: the combined line is emitted as `[dx12-fg] stats:` at most once every
+5 s from `present_surface` while the live FI surface presents, and is included verbatim in
+`dx12GetAmdFgStatus`:
+
+```text
+stats: rendered=8 generated=8 presented=16 appPresents=8 frameID=8 prepareOk=8 prepareFail=0
+uplift=2.00x hudRouteCfg=callback gatePx=0.0 interpolation=on
+hudRoute=callback hudCbPresents=16 hudCbCopies=16 hudCbDraws=16 hudShadowCopies=8
+hudFailures=0 hudMismatch=0.00% hudArmed=1 hudFailed=0
+```
+
+`hudRoute` is the **effective** route (`callback` only when armed and not failed). `hudCbPresents`
+counts callback invocations, which FFX issues once per presented frame, so at every snapshot
+`hudCbCopies == hudCbDraws == hudCbPresents`, and over any steady-state interval
+`delta(hudCbPresents) == delta(presented)`. The FI swapchain presents on its own thread, so a
+single snapshot can lag the in-flight frames by a few; the in-game soak accepts a bounded absolute
+lag and compares the 5 s deltas (10), while the native probe dispatches
+`FramegenRuntime::drain_presents` (`WaitForPresents`) to make the absolute equality exact. The
+counters are **per FG attach epoch** (a live resize destroys/recreates the pair and resets them);
+an in-game soak has no resize, so the equality holds for the session.
+
+HDR10 FG is still SDR-only: the callback uses the same premultiplied SDR HUD PSO as the blit
+(the swapchain format is `R10G10B10A2` but no PQ conversion is applied); the PQ variant is W5.4.
 
 ## 7. SEH shim
 
@@ -637,6 +705,41 @@ cargo test -p redstone-native --lib the_surface_restores_its_own_swapchain_after
 It releases the surface-owned swapchain exactly as the attach does, restores it through
 `restore_created_swapchain`, and presents a frame through the normal path → **1 passed**.
 
+### 8.3 W5.3c present-callback HUD probe (same hidden-window live path)
+
+Lease: factory GPU lease `cfa01b27e3384eed9d5fa65f75bb157f`, owner `w5-fg-hud`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir.
+The probe is the same hidden-window live path as §8.2 plus a synthetic 1280x720 GUI target cleared
+to 50 % premultiplied green (`dx12SetHudOverlay`), so the composited pixel is deterministic.
+
+```powershell
+cargo test -p redstone-native --lib the_native_framegen_live_path_prepares_and_interpolates -- --ignored --nocapture
+```
+
+→ **1 passed**. Mechanism lines (abridged):
+
+```text
+[dx12-hud] overlay set tex=0x… size=1280x720 (native GUI target)
+[dx12-hud] composite pipeline ok rt=R8G8B8A8_UNORM fmt=28 pso=0x… blend=premult-alpha src=ONE dst=INV_SRC_ALPHA srv_table=0 sampler=LinearClamp draw=3 vertices
+[dx12-fg] HUD present callback ARMED by compose self-test: 16x16 copy+HUD draw, mismatch=0.00% (limit 0.01%) pso=0x…; the blit stops drawing the HUD
+[dx12-fg] HUD shadow ring ready: 1280x720 fmt=28 slots=4 (present-callback source)
+[dx12-fg] native live probe HUD epoch-1: rendered=8 generated=8 presented=16 hudCbPresents=16 hudCbCopies=16 hudCbDraws=16 hudFailures=0 hudShadowCopies=8 hudMismatch=0.00%
+[dx12-fg] native live probe HUD compose pixel: rgba=[0, 128, 127, 255] (expected ~[0,128,128,255])
+[dx12-fg] native live probe stats: rendered=9 generated=9 presented=18 appPresents=9 prepareOk=9 prepareFail=0 hudRoute=callback hudCbPresents=2 hudCbCopies=2 hudCbDraws=2 hudShadowCopies=1 hudMismatch=0.00%
+[dx12-fg] native live probe device health: removed_reason=0x00000000
+```
+
+Assertions: the epoch-1 snapshot (after `drain_presents`, before the resize)
+`hudCbPresents == hudCbCopies == hudCbDraws == presented == 16`, `hudShadowCopies == 8` (one per
+rendered frame), `hudFailures=0`, armed and not failed, self-test mismatch `≤ 0.01 %`; the resize
+then recreates the pair and its epoch is asserted for a consistent copy/draw/present triple too.
+The direct compose check (last shadow copy over a blue world into a 16x16 scratch target, read
+back) asserts the HUD pixels after interpolation. No `GetBuffer`/swapchain call is reachable from
+the callback (the descriptor only carries resources and the command list), so the S4 re-entry
+hang cannot reproduce; the probe completes in < 1 s with no deadlock. Validation:
+`corruption=0 error=0` (warnings are the pre-existing clear-value/perf advisories and the
+process-exit live-object inventory); DRED `removed_reason=0x00000000`.
+
 ## 9. Implemented vs deferred, and the exact W2 gaps
 
 ### 9.1 Deferred in this milestone
@@ -666,10 +769,10 @@ Deferred in this milestone, with the blocker:
 7. **Upscale params/CAS**: `dx12SetUpscaleParams` records mode/sharpness (clamped) and logs; the CAS
    pass and FSR4 sharpening are not wired.
 8. **FG HUD callback / in-game acceptance**: the live surface, FI swapchain adoption, per-frame
-   `PrepareV2`, interpolation callback, resize and fallback are wired and offscreen-proven (§8.2).
-   The **present** callback (copy + HUD after interpolation) is the remaining piece (§9.2): the HUD
-   is still composited by the blit before `PrepareV2`, so GUI pixels are interpolated. HDR10 FG is
-   also deferred (SDR gate first). `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs; RR/NRC are later
+   `PrepareV2`, interpolation callback, resize and fallback are wired and offscreen-proven (§8.2),
+   and the present callback now copies the frame and composites the HUD after interpolation on
+   every presented frame (§6.9/§8.3). What remains is the lead's in-game soak (§10), the HDR10 FG
+   variant, and the `ui` route. `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs; RR/NRC are later
    W5 work.
 9. **Recreate/resize paths**: context recreate (1920x1080 → 4K) and output-ring resize are
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
@@ -686,76 +789,114 @@ added narrow `redstone-gpu` support: `SwapChain::adopt_external`/`is_external`,
 release_swapchain_for_external, release_external_swapchain, restore_created_swapchain,
 is_external_swapchain}`. Nothing else in the GPU layer changed.
 
-### 9.2 The exact remaining HUD present-callback step
+### 9.2 W5.3c HUD callback: implemented, and what remains
 
-Implemented in W5.3b (no surface redesign was needed — the narrow
+The W5.3b surface work needed no redesign (the narrow
 `adopt_external_swapchain`/`restore_created_swapchain` pair on `gpu::Surface` was sufficient):
+`Surface` adopts the FFX `IDXGISwapChain3` with descriptor validation and a rebuilt
+back-buffer/RTV/fence table; `configure_surface` releases/creates/adopts under device idle and
+restores the surface-owned swapchain on every failure; a live resize detaches in the safe order;
+and `blit_surface` runs `framegen_prepare_frame` (capture lookup, `PrepareInputs`, dispatch inside
+`ForeignDispatch`, one prepare per capture frame) at every world-path tail. The
+`FrameGenCallback` dispatches the interpolated frame and the counters stay truthful
+(`presented = rendered + generated`, app presents separate).
 
-1. `Surface` adopts an FFX-created `IDXGISwapChain3`: descriptor validation (flip model, buffer
-   count, surface format), back-buffer/RTV/fence rebuild, `allow_tearing=false`, `ResizeBuffers`
-   refused, tier `AMD-FG-EXTERNAL`.
-2. `Bridge::configure_surface` releases the surface-owned swapchain, creates the ForHwnd FI
-   swapchain + FG context under device idle, adopts it, and restores the surface-owned swapchain on
-   every failure (one typed log; the normal present path stays available).
-3. Live resize detaches in the safe order (idle → drop FI ref → shutdown with `WaitForPresents` →
-   recreate surface swapchain → configure → new FI pair); same-size configure keeps the pair.
-4. `blit_surface` runs `framegen_prepare_frame` at every world-path tail (FSR4, scaled blit, copy,
-   null-source clear): capture lookup, `PrepareInputs` from `CameraCapture`, dispatch inside
-   `ForeignDispatch`, one prepare per capture frame; `frameID` strict +1, time clamp and the reset
-   ring are the runtime's.
-5. `FrameGenCallback` dispatches the interpolated frame; counters are truthful
-   (`presented = rendered + generated`, app presents separate).
+W5.3c adds the present callback on top of that (details 6.9, evidence 8.3):
 
-**Remaining (HUD after interpolation):** the present callback is not registered, so the GUI is
-still composited by the blit before `PrepareV2` and therefore interpolated. The exact next step:
+* `FgHudState` owns the HUD PSO/root signature, a dedicated SRV heap (4 shadow slots + one
+  synthetic self-test slot), an RTV heap, a private fence, and the atomics the callback shares
+  with the present thread;
+* arming is a real 16x16 copy+HUD compose read back and compared to `(0,128,128,255)`; any error
+  leaves the route permanently failed and the blit keeps the HUD;
+* the game queue copies the live GUI texture into a 4-slot shadow ring each prepared frame, and
+  the callback samples the last completed slot (never the Java-owned target);
+* the callback copies `currentBackBuffer -> outputSwapChainBuffer`, draws the premultiplied HUD
+  with the callback's own command list, restores the descriptor states, and never touches the
+  swapchain or the bridge lock;
+* the blit composites the HUD only while `composites_hud()` is false, so there is no double HUD
+  and no HUD-less frame.
 
-* record the HUD shadow copy on the game queue at the blit tail (`amdFgHudShadowCopy`: HUD texture
-  → a 4-slot private shadow ring; the callback samples the shadow, never the live GUI target);
-* register `ffxConfigureDescFrameGeneration.presentCallback` (and its user context) every frame on
-  the callback route: inside it record a `CopyResource(currentBackBuffer → outputSwapChainBuffer)`
-  plus the premultiplied-HUD draw using the callback's command list, then restore the states the
-  descriptor declares;
-* arm the route only after the first successful compose (`framegen::hud::HudArming`), keep the blit
-  composite as the permanent fallback, and **never call `GetBuffer`/the swapchain from the
-  callback** (S4 hang, `amd_fg.cpp:1097-1105`);
-* stop compositing the HUD in the blit only once `composites_hud` is true.
+Remaining here:
 
-HDR10 FG additionally needs: FI swapchain `R10G10B10A2` + `SetColorSpace1(PQ/P2020)` before the
-context create, PQ transfer function + peak nits in the callback (already wired), and the
-`psoHdrHud` variant in the callback's HUD draw.
+* **In-game acceptance**: the lead runs the 140 s factory-client soak (10); this task launched no
+  client.
+* **HDR10 FG**: the callback uses the SDR HUD PSO even on an `R10G10B10A2` swapchain; the PQ
+  variant (`psoHdrHud`, PQ transfer + peak nits) is W5.4. The FI swapchain also needs
+  `SetColorSpace1(PQ/P2020)` before the context create.
+* **`ui` route**: registering the HUD as the swapchain's `uiResource` is not implemented;
+  `DX12_FG_HUD=ui` degrades to the blit with one log line.
+* **Counters across a live resize**: they are per FG attach epoch (the pair is destroyed and
+  recreated); the soak has no resize, so the gate equality holds for the session.
 
 ## 10. Next W5 step
 
-1. **In-game acceptance with FG (lead)**: run the factory client at `render_scale=67`,
-   `hud_native=1`, `amd_fg=1` with this DLL and verify
-`[dx12-fg] LIVE FG surface attached: WxH fmt=28 buffers=4`, `[dx12-fsr] blit-path dispatch ok
-   #1 … inputs=depth=REAL mv=REAL`, `[dx12-fg] prepare #1 … -> OK`, `[dx12-fg] interpolation
-   dispatch #1 … -> OK`, status `active=1 interpolation=on` with `presented = 2 × rendered`,
-   `prepareFail=0`, validation/DRED clean, no freeze/TDR over ≥140 s.
-2. **FG HUD present callback (W5.3c)**: §9.2 remaining items (shadow copy + present callback +
-   arm-after-first-success). Gate: `hudCbPresents == hudCbCopies == hudCbHudDraws == presented`,
-   HUD mismatch 0.00% on generated frames.
+1. **In-game 140 s soak (lead; this task launched no client)**: run the factory client with the
+   W5.3c DLL at `render_scale=67`, `hud_native=1`, `amd_fg=1`, `hdr=0` (the HUD callback is
+   verified on the SDR swapchain; HDR10 is W5.4) and verify the gate in the block below.
+2. **HDR10 FG (W5.4)**: PQ FI swapchain (`SetColorSpace1(PQ/P2020)` before the context create) +
+   the `psoHdrHud` PQ variant in the callback; then re-run the soak with `hdr=1`.
 3. **Motion policy + capture placement (W6)**: port `rt_motion_policy` and decide whether to move
    `capture.rs` into `redstone-rt` as the manifest names it.
-4. **HDR10 FG**: PQ FI swapchain + HUD PQ variant; then RR/NRC.
+4. **`ui` route (optional)**: register the HUD as the swapchain's `uiResource` and A/B it against
+   the callback route; `DX12_FG_HUD=ui` currently degrades to the blit.
+5. **RR/NRC (W5+)**: `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs.
 
-Exact factory-client command for the lead (repo root; this session did **not** launch the client).
-It copies the built DLL, sets the shipped profile plus `amd_fg=1`, and launches:
+Exact factory-client soak command (repo root; run it from a checkout with the W5.3c commit and
+`renderer/out/dx12_mc.dll` built). It acquires the client lease, installs the DLL, writes the
+profile, launches, soaks for **140 s**, stops, and leaves both logs for the greps below.
 
 ```powershell
 python factory/cli.py lease acquire --kind client --owner lead --ttl 3600 --json
-python factory/cli.py client hold --reason "W5.3b FG live surface at render_scale=67" --json
+python factory/cli.py client hold --reason "W5.3c FG HUD 140 s soak" --json
 Copy-Item renderer/out/dx12_mc.dll "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll" -Force
 $cfg = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\config\redstonerender.properties"
-$lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg)=' }
-$lines += 'render_scale=67', 'hud_native=1', 'amd_fg=1'
+$lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg|hdr)=' }
+$lines += 'render_scale=67', 'hud_native=1', 'amd_fg=1', 'hdr=0'
 Set-Content -Path $cfg -Value $lines
 python factory/cli.py client launch --instance DX12-26.4-factory --json
+Start-Sleep -Seconds 140
+python factory/cli.py client status --json          # must report the client alive here
+python factory/cli.py client stop --json
 ```
 
-Acceptance gate: the surface line, one `PrepareV2` + one interpolation dispatch per rendered frame,
-`rendered` counted once per frame, `presented == rendered + generated` at ≈2.00×, no
-`prepareFail`, and validation/DRED clean. `amd_fg=0` still produces the W5.2 path byte-for-byte.
+Acceptance (from the last two `[dx12-fg] stats:` lines, which are emitted every ~5 s while the live
+FI surface presents; `dll-diag.log` is at the repo root because the factory sets
+`DX12_WORKSPACE=<repo>`). The FI swapchain presents on its own thread, so `hudCbPresents` can lag
+`presented` by the frames still in flight; over a 5 s interval the **deltas** must be equal, which
+is the steady-state form of `copies == draws == presents == presented`:
+
+```powershell
+$stats = (Select-String -Path .\dll-diag.log -Pattern '\[dx12-fg\] stats:').Line
+if ($stats.Count -lt 2) { throw 'fewer than two stats lines (client did not run the live FG path)' }
+$last = $stats[-1]; $prev = $stats[-2]
+$last
+function Field($line, $name) { [int][regex]::Match($line, "$name=(\d+)").Groups[1].Value }
+$presented = Field $last 'presented'; $cbs = Field $last 'hudCbPresents'
+$copies = Field $last 'hudCbCopies';   $draws = Field $last 'hudCbDraws'
+$dPresented = $presented - (Field $prev 'presented')
+$dCbs       = $cbs - (Field $prev 'hudCbPresents')
+if ($last -notmatch 'uplift=2\.00x')      { throw 'uplift is not 2.00x' }
+if ($last -notmatch 'prepareFail=0')      { throw 'prepareFail != 0' }
+if ($last -notmatch 'hudRoute=callback')  { throw 'HUD callback route not active' }
+if ($last -notmatch 'hudMismatch=0\.00%') { throw 'HUD mismatch != 0.00%' }
+if ($last -notmatch 'hudFailures=0')      { throw 'HUD callback failures' }
+if ($copies -ne $cbs -or $draws -ne $cbs) { throw 'copies/draws/presents differ' }
+if ($dPresented -ne $dCbs)                { throw "steady-state delta mismatch: +$dPresented presented vs +$dCbs callbacks" }
+if ($presented - $cbs -gt 8)              { throw "callback lag too large: $presented vs $cbs" }
+if ((Select-String -Path .\dll-diag.log -Pattern '\[dx12-fg\] HUD present callback ARMED').Count -lt 1) { throw 'HUD never armed' }
+if ((Select-String -Path .\dll-diag.log -Pattern 'DEVICE_HUNG|DEVICE_REMOVED|887A0006|TDR').Count -gt 0) { throw 'device loss/TDR' }
+$instance = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft"
+if ((Select-String -Path "$instance\logs\latest.log" -Pattern 'DEVICE_HUNG|DEVICE_REMOVED|887A0006|TDR').Count -gt 0) { throw 'device loss in latest.log' }
+```
+
+The stats line also shows `uplift=2.00x` only while the provider is actually interpolating; over
+140 s at `render_scale=67` it should hold on every line after the first few. Freeze check: the
+stats line appears every ~5 s, so the last two lines must be within ~10 s of the stop, and
+`client status --json` must have reported the PID alive at 140 s (a stall > 45 s would also fail
+the factory's `client-watch.ps1 -FreezeSec 45`). The `LIVE FG surface attached` / `ARMED` /
+`hudRoute=callback` lines prove the route ran; `hudMismatch=0.00%` is the compose self-test measured
+at arm time. `amd_fg=0` is unaffected: the blit still composites the HUD and no callback is
+registered (W5.2 path unchanged; covered by the native probes).
 
 ## 11. Verification commands
 
@@ -773,6 +914,9 @@ cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU l
 cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
 cargo test -p redstone-native --lib the_native_framegen_live_path_prepares_and_interpolates -- --ignored --nocapture
 cargo test -p redstone-native --lib the_surface_restores_its_own_swapchain_after_a_released_fi_attach -- --ignored --nocapture
+  # the first probe is the HUD present-callback gate too (§8.3): epoch-1
+  # hudCbPresents == hudCbCopies == hudCbDraws == presented, hudMismatch=0.00%,
+  # hudFailures=0, compose pixel ~[0,128,127,255], validation corruption=0 error=0, DRED 0
 powershell -NoProfile -ExecutionPolicy Bypass -File ..\scripts\build-renderer.ps1
 python tools/abi/gen_abi.py --verify-dll out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0
@@ -781,4 +925,7 @@ python tools/abi/gen_abi.py --check
 ```
 
 The probe test is `#[ignore]` so `cargo test --workspace` never touches the GPU; run it only with
-the GPU lease and `DX12_FSR4_DLL_DIR` set.
+the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
+it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
+route is the one the probe asserts. The built `dx12_mc.dll` is 2,202,112 bytes,
+`sha256(4ef1332bd445e0cf…)` in this run; exports are unchanged at 199, so the JNI ABI is untouched.

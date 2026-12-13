@@ -450,6 +450,7 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
             camera_basis: basis,
             frame_time_ms: Some(16.667),
             reset: frame == 0,
+            present_callback: None,
         };
         let stats = framegen
             .prepare(&inputs)

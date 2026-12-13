@@ -1669,10 +1669,10 @@ outside `Session`: Java pushes `dx12SetAmdFgConfig` from `Dx12Backend`'s constru
 surface exists, and the bridge must not create a device for a config push. `Bridge::configure_surface`
 now attaches the FFX-created ForHwnd FrameInterpolation swapchain to the surface (release the
 surface-owned swapchain first; adopt on success; restore it on any failure), and
-`Bridge::blit_surface` runs `PrepareV2` at every world-path tail. Once attached,
-`dx12AmdFgIsActive` answers `true` and the status line says `interpolation=on`. The FFX runtime
-contract, the adoption/teardown hazards and the exact remaining HUD step are in
-`renderer/docs/FFX.md` §6.8 and §9.2.
+`Bridge::blit_surface` runs `PrepareV2` at every world-path tail and registers the present-callback
+HUD once the route has armed (W5.3c). Once attached, `dx12AmdFgIsActive` answers `true` and the
+status line says `interpolation=on`. The FFX runtime contract, the adoption/teardown hazards and
+the live HUD callback are in `renderer/docs/FFX.md` §6.8, §6.9 and §8.3.
 
 ### 12.1 Wired exports
 
@@ -1682,7 +1682,7 @@ contract, the adoption/teardown hazards and the exact remaining HUD step are in
 | `dx12SetAmdFgInterpGatePx(px)` | `Dx12Backend.pushAmdFgConfig()` | Clamps `0..=512`, ignores negative/NaN, logs on change; `DX12_FG_INTERP_GATE_PX` still overrides at use. |
 | `dx12AmdFgIsActive()` | `Dx12Backend` status getter | `effective_enabled() && swapchain.is_some() && context.is_some()`. A config push, a loaded DLL or a version list alone is never "active". |
 | `dx12AmdFgReset()` | `Dx12Backend` / level reset | Sets the FG reset latch consumed by the next `PrepareV2`. |
-| `dx12GetAmdFgStatus()` | settings status | `status_text() + " \| " + stats_line()` like the oracle's JNI. Non-empty in every state: `not initialised` / `unavailable: <error>` / `provider loaded; no swapchain` / `FI swapchain attached; FG context not created` / `ready provider='4.0.2' (id=0x…) … rendered=… generated=… presented=rendered+generated … interpolation=on|off`. |
+| `dx12GetAmdFgStatus()` | settings status | `status_text() + " \| " + amd_fg_stats_line()` like the oracle's JNI; the line now also carries the present-callback HUD counters (`hudRoute`, `hudCbPresents/Copies/Draws`, `hudShadowCopies`, `hudFailures`, `hudMismatch`, `hudArmed`, `hudFailed`) and `uplift=presented/rendered`. Non-empty in every state: `not initialised` / `unavailable: <error>` / `provider loaded; no swapchain` / `FI swapchain attached; FG context not created` / `ready provider='4.0.2' (id=0x…) … rendered=… generated=… presented=rendered+generated … interpolation=on|off`. |
 | `dx12SetFrameGenParams(mode, weight)` | `Dx12Backend.pushFrameGenConfig()` | Legacy CPU interpolation is explicitly **not** ported (`PORTING-MANIFEST-core.md` C14): the push is recorded, logged once (first change), and has no GPU effect. |
 | `dx12DlssReset()` (extended) | `DlssFrameCapture` level/size reset | Now also resets the FG history, matching the oracle's shared reset role. |
 
@@ -1703,6 +1703,15 @@ contract, the adoption/teardown hazards and the exact remaining HUD step are in
   (`set_config_while_attached`): the next `prepare` configures generation off and the next surface
   reconfigure tears the FI pair down under device idle. Destroying it synchronously under an
   in-flight Present would leave the surface presenting through a released object.
+* The HUD counters are truthful and per FG attach epoch: they reset when a live resize destroys
+  and recreates the FI pair, and `hudRoute` is the **effective** route (`callback` only while the
+  callback is armed and not failed). `hudCbPresents` counts callback invocations; FFX issues one
+  per presented frame (rendered + generated), so a snapshot taken immediately after the last
+  `Present` can be one frame (2 presented frames) short (`FramegenRuntime::drain_presents` makes
+  the probe exact). `hudMismatch` is the compose self-test measurement at arm time, not an
+  estimate. `hudFailures>0` or `hudFailed=1` means the blit resumed the HUD (permanent fallback).
+* No export and no export signature changed in W5.3c: the HUD callback is internal to
+  `redstone-native`; the DLL still exports 199 `Java_*` symbols.
 
 ### 12.3 Verification (recorded 2026-12-13)
 
@@ -1765,7 +1774,31 @@ The two measured hazards are recorded in `FFX.md` §6.8: one flip-model swapchai
 before the FFX create) and FFX's async compute queue needing the `WaitForPresents` drain before
 context destroy.
 
-Remaining for the FG HUD route (deferred, exact steps in `FFX.md` §9.2): register
-`presentCallback`, record the `currentBackBuffer → outputSwapChainBuffer` copy + premultiplied HUD
-draw from the 4-slot shadow ring, arm after the first successful compose, and never call
-`GetBuffer` from the callback.
+### 12.5 W5.3c present-callback HUD (this task)
+
+Factory GPU lease `cfa01b27e3384eed9d5fa65f75bb157f`, owner `w5-fg-hud`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`. The same native live probe now pushes a synthetic 1280x720 GUI
+target (50 % premultiplied green) and asserts the callback gate:
+
+```text
+cargo test -p redstone-native --lib the_native_framegen_live_path_prepares_and_interpolates -- --ignored --nocapture
+[dx12-fg] HUD present callback ARMED by compose self-test: 16x16 copy+HUD draw, mismatch=0.00% (limit 0.01%)
+[dx12-fg] HUD shadow ring ready: 1280x720 fmt=28 slots=4 (present-callback source)
+[dx12-fg] native live probe HUD epoch-1: rendered=8 generated=8 presented=16 hudCbPresents=16 hudCbCopies=16 hudCbDraws=16 hudFailures=0 hudShadowCopies=8 hudMismatch=0.00%
+[dx12-fg] native live probe HUD compose pixel: rgba=[0, 128, 127, 255] (expected ~[0,128,128,255])
+[dx12-fg] native live probe stats: rendered=9 generated=9 presented=18 appPresents=9 prepareOk=9 prepareFail=0 hudRoute=callback hudCbPresents=2 hudCbCopies=2 hudCbDraws=2 hudShadowCopies=1 hudMismatch=0.00%
+[dx12-fg] native live probe device health: removed_reason=0x00000000
+```
+
+`1 passed`; validation `corruption=0 error=0`; DRED `removed_reason=0`. The epoch-1 snapshot is
+taken after `drain_presents`, so the equality is exact before the live resize; the resize's new
+epoch is asserted for a consistent copy/draw/present triple (its counters start at zero by
+design). HUD route A/B: `DX12_FG_HUD=blit|off|0` keeps the pre-interpolation HUD and registers no
+callback; `DX12_FG_HUD=ui` degrades to the blit with one log line (the swapchain `uiResource`
+registration is W5.4). The DLL remains 2,202,112 bytes, sha256 `4ef1332bd445e0cf…`, exports
+`expected=199 actual=199 missing=0 extra=0`; the only new native module is
+`crates/native/src/fg_hud.rs` and the new FFX field is `PrepareInputs::present_callback`.
+
+An in-game 140 s soak is the lead's acceptance gate; the exact factory command, the stats-line
+greps (`uplift=2.00x`, `prepareFail=0`, `hudCbCopies==hudCbDraws==hudCbPresents`, presented within
+2, `hudMismatch=0.00%`, `hudFailures=0`) and the no-freeze/TDR checks are in `FFX.md` §10.

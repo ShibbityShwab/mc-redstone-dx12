@@ -17,6 +17,7 @@
 
 pub(crate) mod blit;
 pub(crate) mod bridge;
+pub(crate) mod fg_hud;
 pub(crate) mod graphics;
 pub(crate) mod query_raw;
 // The generated export surface carries `#[unsafe(no_mangle)]`, which the crate-level

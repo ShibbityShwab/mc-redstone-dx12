@@ -478,6 +478,13 @@ pub struct PrepareInputs<'a> {
     pub frame_time_ms: Option<f32>,
     /// Scene cut / resize / config change pulse.
     pub reset: bool,
+    /// The caller's present callback (the native HUD composite).
+    ///
+    /// `None` leaves `presentCallback` unregistered: FFX copies the presented image itself, and
+    /// the caller keeps compositing the HUD into the back buffer before `PrepareV2`. `Some` means
+    /// the callback owns the final image for every presented frame (copy + HUD after
+    /// interpolation), so the caller must stop compositing the HUD in its blit path.
+    pub present_callback: Option<PresentCallback>,
 }
 
 impl PrepareInputs<'_> {
@@ -487,6 +494,13 @@ impl PrepareInputs<'_> {
             && self.render_size.0 > 0
             && self.render_size.1 > 0
     }
+}
+
+/// The FFX present-callback registration (`ffxConfigureDescFrameGeneration.presentCallback`).
+#[derive(Clone, Copy)]
+pub struct PresentCallback {
+    pub callback: api::PfnPresentCallback,
+    pub user_context: *mut c_void,
 }
 
 /// What one `prepare` call did.
@@ -1563,8 +1577,10 @@ impl FramegenRuntime {
                 next: ptr::null_mut(),
             },
             swapchain: swapchain_ptr,
-            present_callback: None,
-            present_callback_user_context: ptr::null_mut(),
+            present_callback: inputs.present_callback.map(|present| present.callback),
+            present_callback_user_context: inputs
+                .present_callback
+                .map_or(ptr::null_mut(), |present| present.user_context),
             // The HUD/present callback stays deferred (the blit still composites the HUD before
             // interpolation); the generation callback is what makes the FI swapchain interpolate.
             frame_generation_callback: if callbacks_ready {
@@ -1808,9 +1824,14 @@ impl FramegenRuntime {
             return String::new();
         }
         let (rendered, generated, presented) = self.frames();
+        let uplift = if rendered > 0 {
+            presented as f64 / rendered as f64
+        } else {
+            0.0
+        };
         format!(
             "stats: rendered={} generated={} presented={} appPresents={} frameID={} prepareOk={} \
-             prepareFail={} hudRoute={} gatePx={:.1} interpolation={}",
+             prepareFail={} uplift={uplift:.2}x hudRouteCfg={} gatePx={:.1} interpolation={}",
             rendered,
             generated,
             presented,
@@ -1841,7 +1862,7 @@ impl FramegenRuntime {
         // state objects still referenced by GPU work (validation ERROR 921, then an access
         // violation inside ffxDestroyContext). The swapchain's WaitForPresents dispatch is the
         // supported drain point before shutdown.
-        self.wait_for_presents();
+        self.drain_presents();
         self.destroy_context();
         self.destroy_swapchain();
         self.callback.clear();
@@ -1857,12 +1878,17 @@ impl FramegenRuntime {
     ///
     /// Blocks until the FI swapchain's outstanding work is complete. A provider error is logged
     /// and does not prevent the destroy attempt (the caller is already at a shutdown point).
-    fn wait_for_presents(&self) {
+    /// Dispatch the swapchain's `WaitForPresents` and return whether it completed.
+    ///
+    /// Blocks until the FI swapchain's outstanding presents (and the present callbacks they
+    /// trigger) are done. `shutdown` calls it before destroying the contexts; probes call it to
+    /// reach a quiescent counter snapshot. A provider error is logged and reported as `false`.
+    pub fn drain_presents(&self) -> bool {
         let Some(state) = self.swapchain.as_ref() else {
-            return;
+            return false;
         };
         let Some(library) = self.library.as_ref() else {
-            return;
+            return false;
         };
         let descriptor = api::DispatchDescFrameGenerationSwapChainWaitForPresentsDx12 {
             header: FfxApiHeader {
@@ -1883,11 +1909,13 @@ impl FramegenRuntime {
         match outcome {
             Ok(()) => {
                 evidence("[dx12-fg] WaitForPresents dispatch ok (safe teardown point)");
+                true
             }
             Err(error) => {
                 evidence(format!(
                     "[dx12-fg] WaitForPresents dispatch: {error}; destroying the contexts anyway"
                 ));
+                false
             }
         }
     }

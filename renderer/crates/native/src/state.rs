@@ -64,7 +64,9 @@ use windows::Win32::Graphics::Dxgi::IDXGIFactory4;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use redstone_ffx::FfxError;
-use redstone_ffx::framegen::{CameraBasis, FramegenRuntime, PrepareInputs, SwapChainRequest};
+use redstone_ffx::framegen::{
+    CameraBasis, FramegenRuntime, PrepareInputs, PresentCallback, SwapChainRequest,
+};
 use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
 
@@ -633,6 +635,7 @@ fn framegen_prepare_frame(
     session: &mut Session,
     framegen: &mut FramegenRuntime,
     encoder: &mut CommandEncoder,
+    present_callback: Option<PresentCallback>,
 ) -> bool {
     if !framegen.is_active() {
         return false;
@@ -690,6 +693,7 @@ fn framegen_prepare_frame(
         },
         frame_time_ms: None,
         reset: synthetic,
+        present_callback,
     };
     let outcome = framegen.prepare(&inputs);
     drop(guard);
@@ -1406,6 +1410,14 @@ pub(crate) struct Session {
     pub(crate) fg_prepared_frame: Option<u64>,
     /// Last distinct live-FG prepare failure (logged once).
     pub(crate) fg_prepare_log: Option<String>,
+    /// W5.3c present-callback HUD state (shadow ring, HUD PSO, counters), created on the first
+    /// frame that has a pushed GUI overlay while FG is live. Boxed so FFX's callback holds a
+    /// stable pointer to it.
+    pub(crate) fg_hud: Option<Box<crate::fg_hud::FgHudState>>,
+    /// Last distinct FG-HUD setup failure (logged once; the blit composite stays active).
+    pub(crate) fg_hud_log: Option<String>,
+    /// `DX12_FG_HUD` route, resolved once (env is static for the process).
+    pub(crate) fg_hud_route: Option<redstone_ffx::framegen::hud::HudRoute>,
     /// W5.2 display-resolution FSR4 outputs (one per command-list slot).
     pub(crate) fsr4_outputs: Fsr4OutputRing,
     /// Last stored light count that produced a `[dx12-rtx] lights buffer` evidence line.
@@ -1473,6 +1485,9 @@ impl Session {
             capture: redstone_ffx::capture::FrameCapture::default(),
             fg_prepared_frame: None,
             fg_prepare_log: None,
+            fg_hud: None,
+            fg_hud_log: None,
+            fg_hud_route: None,
             fsr4_outputs: Fsr4OutputRing::default(),
             last_light_count: usize::MAX,
         })
@@ -1574,6 +1589,161 @@ impl Session {
             }
         }
     }
+
+    // -- Frame Generation present-callback HUD (W5.3c) ----------------------
+
+    /// The `DX12_FG_HUD` route (`callback` default, `off`/`0`/`blit`, `ui`).
+    fn fg_hud_route(&mut self) -> redstone_ffx::framegen::hud::HudRoute {
+        *self.fg_hud_route.get_or_insert_with(|| {
+            redstone_ffx::framegen::hud::route_from_env(
+                std::env::var("DX12_FG_HUD").ok().as_deref(),
+            )
+        })
+    }
+
+    /// Whether the present callback owns the HUD with the configured route.
+    ///
+    /// `ui` (the swapchain `uiResource` registration) is not implemented in this milestone; it
+    /// degrades to the blit composite with one honest log instead of silently presenting no HUD.
+    pub(crate) fn fg_hud_callback_route(&mut self) -> bool {
+        match self.fg_hud_route() {
+            redstone_ffx::framegen::hud::HudRoute::Callback => true,
+            redstone_ffx::framegen::hud::HudRoute::Blit => false,
+            redstone_ffx::framegen::hud::HudRoute::Ui => {
+                let line =
+                    "[dx12-fg] DX12_FG_HUD=ui is not implemented in this milestone; the blit \
+                            composites the HUD (set DX12_FG_HUD=callback)"
+                        .to_owned();
+                if self.fg_hud_log.as_deref() != Some(&line) {
+                    evidence(&line);
+                    self.fg_hud_log = Some(line);
+                }
+                false
+            }
+        }
+    }
+
+    /// Create (first frame) and arm the FG HUD callback state for the pushed GUI overlay.
+    ///
+    /// Runs on the render thread under the bridge lock. Returns `true` when the callback route is
+    /// healthy; any failure leaves the blit composite in charge (one log per distinct reason).
+    fn ensure_framegen_hud(&mut self, objects: &HandleTable<Object>, target: DXGI_FORMAT) -> bool {
+        if !self.fg_hud_callback_route() {
+            return false;
+        }
+        let Some(hud) = self.hud.handle() else {
+            return false;
+        };
+        let Some(overlay) = objects
+            .get(hud)
+            .ok()
+            .and_then(|object| as_texture(object, hud).ok())
+        else {
+            return false;
+        };
+        if overlay.is_volume() || overlay.usage().cubemap_compatible() {
+            return false;
+        }
+        if self.fg_hud.is_none() {
+            evidence("[dx12-fg] HUD setup: creating present-callback state");
+            let pipeline = match self.blit.pipeline_for(
+                &self.device,
+                &mut self.pipeline_cache,
+                &mut self.roots,
+                target,
+                BlitVariant::Hud,
+            ) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    self.log_fg_hud_setup(&format!("HUD PSO: {error}"));
+                    return false;
+                }
+            };
+            match crate::fg_hud::FgHudState::new(&self.device, pipeline) {
+                Ok(state) => {
+                    self.fg_hud = Some(state);
+                    self.fg_hud_log = None;
+                    evidence("[dx12-fg] HUD setup: present-callback state created");
+                }
+                Err(error) => {
+                    self.log_fg_hud_setup(&format!("callback state: {error}"));
+                    return false;
+                }
+            }
+        }
+        let Some(state) = self.fg_hud.as_mut() else {
+            return false;
+        };
+        if state.composites_hud() {
+            return true;
+        }
+        if let Err(error) = state.arm(&self.device) {
+            self.log_fg_hud_setup(&format!("arm self-test: {error}"));
+            return false;
+        }
+        evidence("[dx12-fg] HUD setup: present-callback route armed");
+        true
+    }
+
+    /// Copy the pushed GUI target into the next shadow slot and return the FFX callback
+    /// registration for this frame's `PrepareV2` configure.
+    ///
+    /// `None` means the callback must not be registered this frame (route not armed/failed, no
+    /// overlay, or the copy failed) — the blit's pre-interpolation HUD is then the only HUD.
+    pub(crate) fn framegen_hud_copy(
+        &mut self,
+        context: &mut CommandContext,
+        objects: &HandleTable<Object>,
+    ) -> Option<PresentCallback> {
+        if !self.fg_hud_callback_route() {
+            return None;
+        }
+        let state = self.fg_hud.as_mut()?;
+        if !state.composites_hud() {
+            return None;
+        }
+        let handle = self.hud.handle()?;
+        let overlay = objects
+            .get(handle)
+            .ok()
+            .and_then(|object| as_texture(object, handle).ok())?;
+        if overlay.is_volume() || overlay.usage().cubemap_compatible() {
+            return None;
+        }
+        if let Err(error) = state.ensure_shadows(&self.device, overlay) {
+            let line = format!("[dx12-fg] HUD shadow ring: {error}; blit composite stays active");
+            if self.fg_hud_log.as_deref() != Some(&line) {
+                evidence(&line);
+                self.fg_hud_log = Some(line);
+            }
+            return None;
+        }
+        match state.record_shadow_copy(context, overlay) {
+            Ok(_) => state.callback_config(),
+            Err(error) => {
+                let line = format!(
+                    "[dx12-fg] HUD shadow copy failed: {error}; blit composite stays active for \
+                     this frame"
+                );
+                if self.fg_hud_log.as_deref() != Some(&line) {
+                    evidence(&line);
+                    self.fg_hud_log = Some(line);
+                }
+                None
+            }
+        }
+    }
+
+    fn log_fg_hud_setup(&mut self, reason: &str) {
+        let line = format!(
+            "[dx12-fg] present-callback HUD unavailable ({reason}); the blit composite keeps the \
+             HUD"
+        );
+        if self.fg_hud_log.as_deref() != Some(&line) {
+            evidence(&line);
+            self.fg_hud_log = Some(line);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1617,6 +1787,8 @@ pub(crate) struct Bridge {
     fg_surface: Option<u64>,
     /// The last distinct live-FG attach failure, so a fallback logs once instead of per frame.
     fg_attach_log: Option<String>,
+    /// Throttle for the `[dx12-fg] stats` evidence line (the oracle logs every ~5 s).
+    fg_stats_last: Option<std::time::Instant>,
     /// W5.2 blit/present path counters and latches.
     fsr4_path: Fsr4PathState,
     /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
@@ -1992,13 +2164,67 @@ impl Bridge {
                 self.framegen.probe(session.device.raw_device());
             }
         }
-        let mut line = self.framegen.status_text();
-        let stats = self.framegen.stats_line();
-        if !stats.is_empty() {
-            line.push_str(" | ");
-            line.push_str(&stats);
+        format!(
+            "{} | {}",
+            self.framegen.status_text(),
+            self.amd_fg_stats_line()
+        )
+    }
+
+    /// The FG counters plus the present-callback HUD counters, one line.
+    fn amd_fg_stats_line(&self) -> String {
+        let fg = self.framegen.stats_line();
+        let hud = match self
+            .session
+            .as_ref()
+            .and_then(|session| session.fg_hud.as_ref())
+        {
+            Some(state) => {
+                let stats = state.stats();
+                let route = if stats.armed && !stats.failed {
+                    "callback"
+                } else {
+                    "blit"
+                };
+                format!(
+                    "hudRoute={route} hudCbPresents={} hudCbCopies={} hudCbDraws={} \
+                     hudShadowCopies={} hudFailures={} hudMismatch={:.2}% hudArmed={} hudFailed={}",
+                    stats.presents,
+                    stats.copies,
+                    stats.draws,
+                    stats.shadow_copies,
+                    stats.failures,
+                    stats.mismatch_ppm as f64 / 10_000.0,
+                    u8::from(stats.armed),
+                    u8::from(stats.failed),
+                )
+            }
+            None => "hudRoute=blit hudCbPresents=0 hudCbCopies=0 hudCbDraws=0 hudShadowCopies=0 \
+                     hudFailures=0 hudMismatch=n/a"
+                .to_owned(),
+        };
+        if fg.is_empty() {
+            format!("stats: {hud}")
+        } else {
+            format!("{fg} {hud}")
         }
-        line
+    }
+
+    /// Log the combined stats line at most once every ~5 s (`amdFgLogStatsIfDue`).
+    fn amd_fg_log_stats_if_due(&mut self) {
+        if !self.framegen.effective_enabled() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let due = self
+            .fg_stats_last
+            .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(5));
+        if !due {
+            return;
+        }
+        self.fg_stats_last = Some(now);
+        let line = self.amd_fg_stats_line();
+        evidence(format!("[dx12-fg] {line}"));
     }
 
     // -- shared frame capture (W5.2 JNI aliases) ---------------------------
@@ -5294,7 +5520,7 @@ impl Bridge {
             fg_attach_log,
             ..
         } = self;
-        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
 
         // An FFX-created FI swapchain has no resize path: detach it (under device idle) before the
@@ -5312,6 +5538,7 @@ impl Bridge {
             surface.release_external_swapchain();
             framegen.shutdown();
             *fg_surface = None;
+            session.fg_hud = None;
             surface
                 .restore_created_swapchain(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
                 .map_err(|source| BridgeError::Surface {
@@ -5445,6 +5672,7 @@ impl Bridge {
         // internally, and `FramegenRuntime::frames()` reports presented = rendered + generated.
         if self.fg_surface == Some(handle) {
             self.framegen.note_presented();
+            self.amd_fg_log_stats_if_due();
         }
         diag!(
             Level::Debug,
@@ -5555,7 +5783,14 @@ impl Bridge {
                 surface_raw::CLEAR_BLACK[2],
                 surface_raw::CLEAR_BLACK[3]
             ));
-            framegen_prepare_frame(session, framegen, encoder);
+            let present_callback = if framegen.is_active()
+                && session.ensure_framegen_hud(objects, surface_format.dxgi())
+            {
+                session.framegen_hud_copy(&mut encoder.context, objects)
+            } else {
+                None
+            };
+            framegen_prepare_frame(session, framegen, encoder, present_callback);
             return Ok(());
         }
 
@@ -5576,6 +5811,18 @@ impl Bridge {
         let source_height = source.height();
         let source_format = source.dxgi_format();
         let target_format = surface_format.dxgi();
+        // W5.3c: copy the completed GUI target into the shadow ring *before* the world path, so the
+        // blit's HUD-skip decision is based on the exact callback registration this frame will use.
+        // A copy/arming failure leaves `present_callback` `None`: the blit composites the HUD and
+        // the tail does not register the callback (no HUD-less frame, no double HUD).
+        let fg_hud_ready =
+            framegen.is_active() && session.ensure_framegen_hud(objects, target_format);
+        let present_callback = if fg_hud_ready {
+            session.framegen_hud_copy(&mut encoder.context, objects)
+        } else {
+            None
+        };
+        let compose_hud = present_callback.is_none();
         // FSR4 owns the world upscale on the blit path (26.4's primary path). It uses the shared
         // capture when this frame has one, else the Java-pushed main-depth hint.
         let depth_hint = if fsr4_present_inputs.depth == 0 {
@@ -5602,10 +5849,10 @@ impl Bridge {
             &back_buffer,
             rtv,
             depth_hint,
-            true,
+            compose_hud,
             false,
         ) {
-            framegen_prepare_frame(session, framegen, encoder);
+            framegen_prepare_frame(session, framegen, encoder, present_callback);
             return Ok(());
         }
         let same_shape = source_width == surface_width
@@ -5687,15 +5934,17 @@ impl Bridge {
                     // Ordering contract: the world image is in the back buffer, now the
                     // `hud_native` overlay composites over it, and only then does Java
                     // submit/present (the oracle's order, `dx12_surface.cpp:1681-1715`).
-                    session.compose_hud_overlay(
-                        objects,
-                        &mut encoder.context,
-                        &back_buffer_view,
-                        target_format,
-                        "scaled",
-                    );
+                    if compose_hud {
+                        session.compose_hud_overlay(
+                            objects,
+                            &mut encoder.context,
+                            &back_buffer_view,
+                            target_format,
+                            "scaled",
+                        );
+                    }
                     counter!("native.surface.blit.ok").inc();
-                    framegen_prepare_frame(session, framegen, encoder);
+                    framegen_prepare_frame(session, framegen, encoder, present_callback);
                     return Ok(());
                 }
             }
@@ -5709,7 +5958,7 @@ impl Bridge {
                 "[dx12-native] blitSurface handle=0x{surface_handle:016X} idx={index} path=clear \
                  (scaled blit unavailable; recorded the oracle black clear)"
             ));
-            framegen_prepare_frame(session, framegen, encoder);
+            framegen_prepare_frame(session, framegen, encoder, present_callback);
             return Ok(());
         }
 
@@ -5741,15 +5990,17 @@ impl Bridge {
             width: surface_width,
             height: surface_height,
         };
-        session.compose_hud_overlay(
-            objects,
-            &mut encoder.context,
-            &back_buffer_view,
-            target_format,
-            "copy",
-        );
+        if compose_hud {
+            session.compose_hud_overlay(
+                objects,
+                &mut encoder.context,
+                &back_buffer_view,
+                target_format,
+                "copy",
+            );
+        }
         counter!("native.surface.blit.ok").inc();
-        framegen_prepare_frame(session, framegen, encoder);
+        framegen_prepare_frame(session, framegen, encoder, present_callback);
         Ok(())
     }
 
@@ -5796,6 +6047,11 @@ impl Bridge {
             evidence("[dx12-fg] live teardown: device idle; destroying the FG pair");
             self.framegen.shutdown();
             self.fg_surface = None;
+            if let Some(session) = self.session.as_mut() {
+                // The callback state holds the HUD PSO/shadow ring; the FG contexts that could
+                // still call it are gone, so drop it before a possible re-attach rebuilds it.
+                session.fg_hud = None;
+            }
             evidence("[dx12-fg] live surface destroyed: FG contexts + FI swapchain released");
         }
         counter!("native.surface.destroyed").inc();
@@ -9292,9 +9548,22 @@ mod tests {
             amd_fg_status()
         ));
 
+        // Synthetic GUI target: display-sized RGBA8, uniformly 50 % premultiplied green. The
+        // callback must composite it after interpolation, so the composed pixel is deterministic
+        // (the probe's direct compose check below asserts it).
+        let hud = create_texture(1 | 4 | 8, 6, 1280, 720, 1, 1).expect("hud texture");
         let color = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("color");
         let depth = create_texture(4 | 8, 44, 857, 482, 1, 1).expect("depth");
         let encoder = create_command_encoder().expect("encoder");
+        begin_command_list(encoder, None).expect("begin hud fill");
+        clear_color_texture(encoder, hud, [0.0, 0.5, 0.0, 0.5]).expect("clear hud");
+        restore_common(encoder, hud);
+        let value = submit(encoder).expect("submit hud fill");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("hud fill fence"),
+            "HUD fill submission completed"
+        );
+        set_hud_overlay(hud, 1280, 720);
         for frame in 0..FRAMES {
             acquire_surface(surface).expect("acquire");
             // Render pass stand-in: fill a render-resolution colour and depth target, then submit
@@ -9332,6 +9601,67 @@ mod tests {
             );
             present_surface(surface).expect("present");
         }
+
+        // The FI swapchain presents (and runs its present callback) on its own thread; drain the
+        // pending presents so the counter snapshot below is quiescent instead of one frame short.
+        let _ =
+            with_bridge(|bridge| Ok(bridge.framegen.drain_presents())).expect("drain FG presents");
+        std::thread::sleep(Duration::from_millis(100));
+
+        // HUD callback gate on the first FG attach epoch (the soak has no resize, so this is the
+        // shipped steady-state contract): every presented frame is copied and HUD-composited, one
+        // shadow copy per rendered frame, no failures, 0.00 % self-test mismatch.
+        let (rendered_before, generated_before, presented_before, hud_before) =
+            with_bridge(|bridge| {
+                let (rendered, generated, presented) = bridge.framegen.frames();
+                let hud = bridge
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.fg_hud.as_ref())
+                    .expect("FG HUD state during the frame loop")
+                    .stats();
+                Ok((rendered, generated, presented, hud))
+            })
+            .expect("pre-resize HUD stats");
+        evidence(format!(
+            "[dx12-fg] native live probe HUD epoch-1: rendered={rendered_before} \
+             generated={generated_before} presented={presented_before} hudCbPresents={} \
+             hudCbCopies={} hudCbDraws={} hudFailures={} hudShadowCopies={} hudMismatch={:.2}%",
+            hud_before.presents,
+            hud_before.copies,
+            hud_before.draws,
+            hud_before.failures,
+            hud_before.shadow_copies,
+            hud_before.mismatch_ppm as f64 / 10_000.0
+        ));
+        assert!(
+            hud_before.armed && !hud_before.failed,
+            "present-callback HUD route did not arm"
+        );
+        assert_eq!(
+            hud_before.presents, presented_before,
+            "one present callback per presented frame (rendered + generated)"
+        );
+        assert_eq!(
+            hud_before.copies, hud_before.presents,
+            "every present callback copies the current frame"
+        );
+        assert_eq!(
+            hud_before.draws, hud_before.presents,
+            "every present callback draws the HUD"
+        );
+        assert_eq!(hud_before.failures, 0, "no present-callback failures");
+        assert!(
+            hud_before.shadow_copies >= FRAMES,
+            "one HUD shadow copy per rendered frame"
+        );
+        assert!(
+            hud_before.mismatch_ppm <= 100,
+            "self-test HUD mismatch {} ppm exceeds 0.01%",
+            hud_before.mismatch_ppm
+        );
+        assert_eq!(rendered_before, FRAMES);
+        assert_eq!(presented_before, rendered_before + generated_before);
 
         // Live resize: the surface must detach the FI swapchain (device idle), destroy the FG pair,
         // rebuild its own swapchain, resize it, and attach a fresh FI pair at the new size.
@@ -9381,14 +9711,77 @@ mod tests {
         present_surface(surface).expect("resize present");
         const TOTAL_FRAMES: u64 = FRAMES + 1;
 
+        // Direct assertion of the callback's composited pixels: run the real callback compose
+        // (last HUD shadow copy + copy of the world) into a scratch pair and read it back. The HUD
+        // is uniform premultiplied green, so the expected result is deterministic:
+        // (0, 0.5*255, 0.5*255, 255) = (0, 128, 128, 255).
+        let world = create_texture(1 | 4 | 8, 6, 16, 16, 1, 1).expect("compose world");
+        let host_output = create_texture(1 | 8, 6, 16, 16, 1, 1).expect("compose output");
+        let pixel = with_bridge(|bridge| {
+            let Bridge {
+                session, objects, ..
+            } = bridge;
+            let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+            let Session { device, fg_hud, .. } = session;
+            let state = fg_hud.as_mut().ok_or_else(|| BridgeError::Argument {
+                message: "probe: no FG HUD state".to_owned(),
+            })?;
+            let world_texture = match objects.get(world)? {
+                Object::Texture(texture) => texture,
+                _ => {
+                    return Err(BridgeError::Argument {
+                        message: "probe: world handle is not a texture".to_owned(),
+                    });
+                }
+            };
+            let output_texture = match objects.get(host_output)? {
+                Object::Texture(texture) => texture,
+                _ => {
+                    return Err(BridgeError::Argument {
+                        message: "probe: output handle is not a texture".to_owned(),
+                    });
+                }
+            };
+            state
+                .compose_shadow_for_test(device, world_texture, output_texture)
+                .map_err(|reason| BridgeError::Argument {
+                    message: format!("probe compose: {reason}"),
+                })
+        })
+        .expect("HUD compose pixel");
+        evidence(format!(
+            "[dx12-fg] native live probe HUD compose pixel: rgba={pixel:?} (expected ~[0,128,128,255])"
+        ));
+        assert!(
+            (pixel[0] as i32).abs() <= 3
+                && (pixel[1] as i32 - 128).abs() <= 3
+                && (pixel[2] as i32 - 128).abs() <= 3
+                && (pixel[3] as i32 - 255).abs() <= 3,
+            "present callback HUD pixels are wrong: {pixel:?}"
+        );
+
         with_bridge(|bridge| {
             let (rendered, generated, presented) = bridge.framegen.frames();
             let (prepare_ok, prepare_fail) = bridge.framegen.prepare_counts();
+            let hud = bridge
+                .session
+                .as_ref()
+                .and_then(|session| session.fg_hud.as_ref())
+                .expect("FG HUD state after the live probe")
+                .stats();
             evidence(format!(
                 "[dx12-fg] native live probe stats: rendered={rendered} generated={generated} \
                  presented={presented} appPresents={} prepareOk={prepare_ok} prepareFail={prepare_fail} \
-                 status='{}'",
+                 hudRoute={} hudCbPresents={} hudCbCopies={} hudCbDraws={} hudFailures={} \
+                 hudShadowCopies={} hudMismatch={:.2}% status='{}'",
                 bridge.framegen.app_presents(),
+                if hud.armed && !hud.failed { "callback" } else { "blit" },
+                hud.presents,
+                hud.copies,
+                hud.draws,
+                hud.failures,
+                hud.shadow_copies,
+                hud.mismatch_ppm as f64 / 10_000.0,
                 bridge.framegen.status_text()
             ));
             assert_eq!(
@@ -9411,6 +9804,26 @@ mod tests {
             );
             assert_eq!(bridge.framegen.app_presents(), TOTAL_FRAMES);
             assert!(bridge.framegen.is_active());
+            assert!(
+                hud.armed && !hud.failed,
+                "the present-callback HUD route did not arm"
+            );
+            // The resize destroyed and recreated the FG pair, so the HUD counters are per attach
+            // epoch: the epoch-1 totals were asserted before the resize. Here the new epoch must
+            // still show a consistent copy/draw/present triple.
+            assert!(hud.presents >= 1, "the new FG epoch presented no frame");
+            assert_eq!(hud.copies, hud.presents, "every callback copied the frame");
+            assert_eq!(hud.draws, hud.presents, "every callback drew the HUD");
+            assert_eq!(hud.failures, 0, "no present-callback failures");
+            assert!(
+                hud.shadow_copies >= 1,
+                "one HUD shadow copy per rendered frame"
+            );
+            assert!(
+                hud.mismatch_ppm <= 100,
+                "self-test HUD mismatch {} ppm exceeds 0.01%",
+                hud.mismatch_ppm
+            );
             Ok(())
         })
         .expect("live FG counters");
