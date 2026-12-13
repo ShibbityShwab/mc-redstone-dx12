@@ -17,11 +17,18 @@
 //! recorded through the public [`ForeignDispatch`] list guard, whose `Drop` invalidates the
 //! W2 draw-state cache, so no foreign state survives into the next draw.
 //!
-//! **Deliberately not here (W5):** FSR 4 / DLSS / XeSS upscalers, CAS sharpening, the
-//! HDR10 SDR→PQ transfer and the `hud_native` premultiplied-alpha overlay. The generated PSO
-//! for the HDR10 back buffer currently writes the sampled normalized values straight into
-//! `R10G10B10A2_UNORM` (no PQ); that is the same "no colour-accurate HDR claim" the W3
-//! readback makes (`JNI-BRIDGE.md` §7 #17) and is the remaining parity step, tracked in
+//! The same machinery also composites the `hud_native` GUI overlay (`dx12SetHudOverlay`): a
+//! second [`BlitVariant`] of the same HLSL — the oracle's `kBlitHudPS` is textually identical to
+//! `kBlitPS`; only the blend state differs — with the oracle's premultiplied-alpha `over` blend
+//! (`ONE`/`INV_SRC_ALPHA`, `dx12_device.cpp:6342-6358`). [`record_hud_composite`] reuses
+//! [`record_scaled_blit`]'s recorder, so the overlay costs one extra blend-enabled PSO per
+//! back-buffer format and one draw, not a second renderer.
+//!
+//! **Deliberately not here (W5):** FSR 4 / DLSS / XeSS upscalers, CAS sharpening and the
+//! HDR10 SDR→PQ transfer. The generated PSOs for the HDR10 back buffer (world **and** overlay)
+//! write the sampled normalized values straight into `R10G10B10A2_UNORM` with no PQ; that is the
+//! same "no colour-accurate HDR claim" the W3 readback makes (`JNI-BRIDGE.md` §7 #17) and is the
+//! documented SDR-only fallback for the overlay (`JNI-BRIDGE.md` §6.7), tracked in
 //! `JNI-BRIDGE.md` §7.1 gap 4 / §10.
 //!
 //! UV orientation: `tc` is `(0,0)` at the top-left of the attachment, matching the D3D
@@ -36,8 +43,8 @@ use std::sync::Arc;
 use redstone_diag::{Level, counter, diag, evidence};
 use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
 use redstone_gpu::{
-    BindingKind, CbvSrvUavHeap, ColorTargetDescription, CullMode, Device, DrawBinding, FillMode,
-    GpuFormat, GraphicsPipeline, GraphicsPipelineDesc, PipelineCache, PrimitiveTopology,
+    BindingKind, BlendState, CbvSrvUavHeap, ColorTargetDescription, CullMode, Device, DrawBinding,
+    FillMode, GpuFormat, GraphicsPipeline, GraphicsPipelineDesc, PipelineCache, PrimitiveTopology,
     RasterizerState, ResourceState, ResourceUse, RootSignatureCache, ShaderBinding, Texture,
 };
 use windows::Win32::Foundation::RECT;
@@ -77,8 +84,10 @@ pub(crate) const FULLSCREEN_VS: &str = concat!(
 /// into the back-buffer format, which is why a format-mismatched source (`R32G32B32A32_FLOAT`
 /// world target -> `R8G8B8A8_UNORM` back buffer) is handled by one draw.
 ///
-/// The oracle's sharpen/CAS, HUD-overlay and HDR10/PQ variants are W5 (`dx12_blit_shaders.h`);
-/// this wave presents the bilinear image only.
+/// The `hud_native` overlay samples through this **same** shader: the oracle's `kBlitHudPS` is
+/// character-for-character `kBlitPS` (`dx12_blit_shaders.h:60-66`), because the GUI target's RGB
+/// is already premultiplied and the blend state does the composite. The sharpen/CAS and HDR10/PQ
+/// variants remain W5 (`dx12_blit_shaders.h`).
 pub(crate) const FULLSCREEN_PS: &str = concat!(
     "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
     "Texture2D<float4> srcTex : register(t0, space0);\n",
@@ -87,6 +96,40 @@ pub(crate) const FULLSCREEN_PS: &str = concat!(
     "    return srcTex.Sample(blitSampler, IN.tc);\n",
     "}\n",
 );
+
+/// The oracle's premultiplied-alpha `over` blend (`CreateBlitPso(…, blend = true, …)`).
+///
+/// `SrcBlend = ONE`, `DestBlend = INV_SRC_ALPHA` for colour **and** alpha, `ADD` for both
+/// (`native/src/dx12_device.cpp:6342-6358`; pinned by the `[dx12-hud] composite ok …
+/// blend=premult-alpha` contract in `AGENTS.md` §5). GUI elements are drawn into the
+/// transparent-cleared native GUI target with `SRC_ALPHA`/`INV_SRC_ALPHA`, so the target's RGB is
+/// already premultiplied; compositing it with `SRC_ALPHA` again would multiply alpha twice and
+/// darken text/icon edges (`dx12_blit_shaders.h:56-59`).
+///
+/// The ordinals are the Java `BlendFactor` ones the bridge uses everywhere (`ONE = 4`,
+/// `INV_SRC_ALPHA = 9`, `ADD = 0`; `renderer/crates/gpu/src/pipeline.rs:322-339`).
+pub(crate) const PREMULTIPLIED_OVER: BlendState = BlendState {
+    src_color: 4, // D3D12_BLEND_ONE
+    dst_color: 9, // D3D12_BLEND_INV_SRC_ALPHA
+    color_op: 0,  // D3D12_BLEND_OP_ADD
+    src_alpha: 4, // D3D12_BLEND_ONE
+    dst_alpha: 9, // D3D12_BLEND_INV_SRC_ALPHA
+    alpha_op: 0,  // D3D12_BLEND_OP_ADD
+};
+
+/// Which fullscreen present variant a PSO is built for.
+///
+/// Both variants share the vertex/pixel bytecode, the `t0` + `s0` root plan and the
+/// `DrawInstanced(3, 1, 0, 0)` geometry; they differ only in the colour target's blend state,
+/// which is part of the `CreateInfo` identity, so the `PipelineCache` keeps one PSO per
+/// (back-buffer format, variant) exactly like the oracle's `pso`/`psoHud` pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BlitVariant {
+    /// The world present (`dx12BlitSurface`): the sampled source replaces the back buffer.
+    Present,
+    /// The `hud_native` overlay: premultiplied-alpha `over` onto the world image.
+    Hud,
+}
 
 /// The `GpuFormat` ordinal of a supported back-buffer DXGI format.
 ///
@@ -145,31 +188,32 @@ pub(crate) struct BlitPipelines {
     vs_bytecode: Option<Vec<u8>>,
     ps_bytecode: Option<Vec<u8>>,
     compile_error: Option<String>,
-    pipelines: HashMap<i32, Arc<GraphicsPipeline>>,
-    failed_formats: HashMap<i32, String>,
+    pipelines: HashMap<(i32, BlitVariant), Arc<GraphicsPipeline>>,
+    failed: HashMap<(i32, BlitVariant), String>,
 }
 
 impl BlitPipelines {
-    /// The pipeline for `target`, compiling and creating it on first use.
+    /// The `variant` pipeline for `target`, compiling and creating it on first use.
     pub(crate) fn pipeline_for(
         &mut self,
         device: &Device,
         pipelines: &mut PipelineCache,
         roots: &mut RootSignatureCache,
         target: DXGI_FORMAT,
+        variant: BlitVariant,
     ) -> Result<Arc<GraphicsPipeline>, BlitError> {
-        let key = target.0;
+        let key = (target.0, variant);
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(Arc::clone(pipeline));
         }
-        if let Some(error) = self.failed_formats.get(&key) {
+        if let Some(error) = self.failed.get(&key) {
             return Err(BlitError::Pipeline(error.clone()));
         }
         if let Some(error) = &self.compile_error {
             return Err(BlitError::Compile(error.clone()));
         }
         let Some(format) = back_buffer_format(target) else {
-            return Err(BlitError::UnsupportedFormat(key));
+            return Err(BlitError::UnsupportedFormat(target.0));
         };
         if self.vs_bytecode.is_none() {
             let vs = graphics::compile_stage("vertex", FULLSCREEN_VS.as_bytes(), "vs_5_1");
@@ -186,8 +230,8 @@ impl BlitPipelines {
                         Level::Error,
                         format!(
                             "[dx12-blit] fullscreen blit shader compile failed: {error} (the \
-                             scaled path stays unavailable for this process; the back buffer is \
-                             cleared instead)"
+                             scaled path and the HUD composite stay unavailable for this process; \
+                             the back buffer is cleared instead)"
                         ),
                     );
                     counter!("native.surface.blit.scaled_compile_failed").inc();
@@ -203,35 +247,68 @@ impl BlitPipelines {
                 "blit shader bytecode is missing".to_owned(),
             ));
         };
-        let desc = fullscreen_pipeline_desc(format, vs_bytecode, ps_bytecode, target);
+        let vs_len = vs_bytecode.len();
+        let ps_len = ps_bytecode.len();
+        let desc = match variant {
+            BlitVariant::Present => {
+                fullscreen_pipeline_desc(format, vs_bytecode, ps_bytecode, target)
+            }
+            BlitVariant::Hud => hud_pipeline_desc(format, vs_bytecode, ps_bytecode, target),
+        };
         match pipelines.get_or_create(device, &desc, roots) {
             Ok(pipeline) => {
-                evidence(format!(
-                    "[dx12-blit] fullscreen blit pipeline ok rt={} fmt={} pso=0x{:X} \
-                     srv_table=0 sampler=LinearClamp topology=TRIANGLES draw=3 vertices vs={}B \
-                     ps={}B (FSR/CAS/HUD are W5)",
-                    format_label(target),
-                    key,
-                    pipeline.pso_identity(false) as usize,
-                    desc.vs_bytecode().len(),
-                    desc.ps_bytecode().len()
-                ));
-                counter!("native.surface.blit.scaled_pipeline").inc();
+                match variant {
+                    BlitVariant::Present => {
+                        evidence(format!(
+                            "[dx12-blit] fullscreen blit pipeline ok rt={} fmt={} pso=0x{:X} \
+                             srv_table=0 sampler=LinearClamp topology=TRIANGLES draw=3 vertices \
+                             vs={vs_len}B ps={ps_len}B (FSR/CAS are W5)",
+                            format_label(target),
+                            target.0,
+                            pipeline.pso_identity(false) as usize,
+                        ));
+                        counter!("native.surface.blit.scaled_pipeline").inc();
+                    }
+                    BlitVariant::Hud => {
+                        evidence(format!(
+                            "[dx12-hud] composite pipeline ok rt={} fmt={} pso=0x{:X} \
+                             blend=premult-alpha src=ONE dst=INV_SRC_ALPHA srv_table=0 \
+                             sampler=LinearClamp draw=3 vertices vs={vs_len}B ps={ps_len}B \
+                             (HDR10: SDR-only fallback, no PQ until W5)",
+                            format_label(target),
+                            target.0,
+                            pipeline.pso_identity(false) as usize,
+                        ));
+                        counter!("native.surface.hud.pipeline").inc();
+                    }
+                }
                 self.pipelines.insert(key, Arc::clone(&pipeline));
                 Ok(pipeline)
             }
             Err(error) => {
                 let text = error.to_string();
-                self.failed_formats.insert(key, text.clone());
+                self.failed.insert(key, text.clone());
+                let what = match variant {
+                    BlitVariant::Present => "fullscreen blit PSO",
+                    BlitVariant::Hud => "HUD composite PSO",
+                };
                 redstone_diag::log(
                     Level::Error,
                     format!(
-                        "[dx12-blit] fullscreen blit PSO for rt={} fmt={key} failed: {error} \
-                         (the back buffer is cleared instead)",
-                        format_label(target)
+                        "[dx12-blit] {what} for rt={} fmt={} failed: {error} (the back buffer is \
+                         cleared instead)",
+                        format_label(target),
+                        target.0,
                     ),
                 );
-                counter!("native.surface.blit.scaled_pso_failed").inc();
+                match variant {
+                    BlitVariant::Present => {
+                        counter!("native.surface.blit.scaled_pso_failed").inc();
+                    }
+                    BlitVariant::Hud => {
+                        counter!("native.surface.hud.pso_failed").inc();
+                    }
+                }
                 Err(BlitError::Pipeline(text))
             }
         }
@@ -250,8 +327,51 @@ fn fullscreen_pipeline_desc(
     ps_bytecode: Vec<u8>,
     target: DXGI_FORMAT,
 ) -> GraphicsPipelineDesc {
+    fullscreen_pipeline_desc_with(
+        format,
+        vs_bytecode,
+        ps_bytecode,
+        None,
+        format!("dx12Blit rt={}", format_label(target)),
+    )
+}
+
+/// The captured `CreateInfo` of the `hud_native` overlay composite pipeline.
+///
+/// The identical root plan and geometry as the present blit, with the colour target's blend
+/// state set to [`PREMULTIPLIED_OVER`] — the oracle's `psoHud` (`createBlitPso(hudBlob, "hud",
+/// /*blend=*/true, DXGI_FORMAT_R8G8B8A8_UNORM, psoHud)` and its `psoHdrHud` sibling on
+/// `R10G10B10A2_UNORM`, `dx12_device.cpp:6402-6411`).
+fn hud_pipeline_desc(
+    format: GpuFormat,
+    vs_bytecode: Vec<u8>,
+    ps_bytecode: Vec<u8>,
+    target: DXGI_FORMAT,
+) -> GraphicsPipelineDesc {
+    fullscreen_pipeline_desc_with(
+        format,
+        vs_bytecode,
+        ps_bytecode,
+        Some(PREMULTIPLIED_OVER),
+        format!("dx12BlitHud rt={}", format_label(target)),
+    )
+}
+
+/// The shared body of the two fullscreen `CreateInfo`s: one opaque-or-blended colour target,
+/// triangle list, no vertex input, `t0` + static `LINEAR`/`CLAMP` `s0`, cull off.
+fn fullscreen_pipeline_desc_with(
+    format: GpuFormat,
+    vs_bytecode: Vec<u8>,
+    ps_bytecode: Vec<u8>,
+    blend: Option<BlendState>,
+    name: String,
+) -> GraphicsPipelineDesc {
+    let color_target = match blend {
+        Some(blend) => ColorTargetDescription::blended(format, blend),
+        None => ColorTargetDescription::opaque(format),
+    };
     GraphicsPipelineDesc::new(vs_bytecode, ps_bytecode)
-        .with_color_targets(vec![ColorTargetDescription::opaque(format)])
+        .with_color_targets(vec![color_target])
         .with_topology(PrimitiveTopology::Triangles)
         .with_bindings(vec![ShaderBinding::new(BindingKind::SampledImage, 0)])
         .with_rasterizer(RasterizerState {
@@ -262,7 +382,7 @@ fn fullscreen_pipeline_desc(
             cull: CullMode::None,
             front_counter_clockwise: false,
         })
-        .with_name(format!("dx12Blit rt={}", format_label(target)))
+        .with_name(name)
 }
 
 /// The swapchain back-buffer side of one scaled present.
@@ -277,7 +397,48 @@ pub(crate) struct ScaledBackBuffer<'a> {
     pub(crate) height: u32,
 }
 
-/// Record one fullscreen scaled present into the acquired back buffer.
+/// The static error/warning labels of one fullscreen sample recording.
+///
+/// [`BridgeError`] carries a `&'static str` kind, so the shared recorder takes its labels as
+/// constants instead of formatted strings; the two callers ([`record_scaled_blit`] and
+/// [`record_hud_composite`]) differ only in these labels, the pipeline's blend state and the
+/// counter they bump.
+struct SampleLabels {
+    /// `no_open_list` op name (the `CommandError::NoOpenList` payload).
+    op: &'static str,
+    /// Source transition into the shader-resource state.
+    transition: &'static str,
+    /// `set_pipeline`.
+    pipeline: &'static str,
+    /// Source SRV creation.
+    srv: &'static str,
+    /// `push_descriptors`.
+    push: &'static str,
+    /// Warning prefix when the end-of-recording `COMMON` restore fails.
+    restore: &'static str,
+}
+
+/// The world present blit's labels.
+const SCALED_BLIT_LABELS: SampleLabels = SampleLabels {
+    op: "blitSurface: scaled blit",
+    transition: "blitSurface: source transition (shader-read)",
+    pipeline: "blitSurface: setPipeline",
+    srv: "blitSurface: source SRV",
+    push: "blitSurface: pushDescriptors (source SRV)",
+    restore: "source COMMON restore failed after the scaled blit",
+};
+
+/// The `hud_native` overlay composite's labels.
+const HUD_COMPOSITE_LABELS: SampleLabels = SampleLabels {
+    op: "hudComposite",
+    transition: "hudComposite: overlay transition (shader-read)",
+    pipeline: "hudComposite: setPipeline",
+    srv: "hudComposite: overlay SRV",
+    push: "hudComposite: pushDescriptors (overlay SRV)",
+    restore: "overlay COMMON restore failed after the composite",
+};
+
+/// Record one fullscreen sample draw of `source` into the acquired back buffer.
 ///
 /// The order mirrors `blitSurfaceReal`'s P22 block (`dx12_surface.cpp:1534-1617,1734-1737`):
 ///
@@ -298,10 +459,11 @@ pub(crate) struct ScaledBackBuffer<'a> {
 /// instead of trusting a fast path. Every fallible call happens **before** the first back-buffer
 /// barrier, so a failure here leaves the back buffer untouched and the caller can still record
 /// the oracle's black clear as a defined fallback frame.
-pub(crate) fn record_scaled_blit(
+fn record_fullscreen_sample(
     context: &mut CommandContext,
     device: &Device,
     srv_heap: &mut CbvSrvUavHeap,
+    labels: &SampleLabels,
     pipeline: &Arc<GraphicsPipeline>,
     source: &Texture,
     back_buffer: &ScaledBackBuffer<'_>,
@@ -310,20 +472,20 @@ pub(crate) fn record_scaled_blit(
     context
         .transition_texture(source, ResourceUse::ShaderRead)
         .map_err(|source| BridgeError::Command {
-            kind: "blitSurface: source transition (shader-read)",
+            kind: labels.transition,
             source,
         })?;
     // 2. PSO + root signature, then the SRV written into the frame's push ring.
     context
         .set_pipeline(pipeline, false)
         .map_err(|source| BridgeError::Command {
-            kind: "blitSurface: setPipeline",
+            kind: labels.pipeline,
             source,
         })?;
     let view = srv_heap
         .create_texture_srv(device, source, 0, 1)
         .map_err(|source| BridgeError::Descriptor {
-            kind: "blitSurface: source SRV",
+            kind: labels.srv,
             source,
         })?;
     let pushed = context.push_descriptors(
@@ -338,11 +500,11 @@ pub(crate) fn record_scaled_blit(
     if let Err(error) = srv_heap.release(&view) {
         diag!(
             Level::Warn,
-            "[dx12-blit] releasing the transient blit SRV slot failed: {error}"
+            "[dx12-blit] releasing a transient fullscreen SRV slot failed: {error}"
         );
     }
     pushed.map_err(|source| BridgeError::Command {
-        kind: "blitSurface: pushDescriptors (source SRV)",
+        kind: labels.push,
         source,
     })?;
 
@@ -350,7 +512,7 @@ pub(crate) fn record_scaled_blit(
     {
         let guard = ForeignDispatch::begin(context);
         let Some(list) = guard.command_list() else {
-            return Err(surface_raw::no_open_list("blitSurface: scaled blit"));
+            return Err(surface_raw::no_open_list(labels.op));
         };
         surface_raw::transition(
             list,
@@ -402,11 +564,72 @@ pub(crate) fn record_scaled_blit(
     if let Err(error) = context.transition_texture(source, ResourceUse::Common) {
         diag!(
             Level::Warn,
-            "[dx12-blit] source COMMON restore failed after the scaled blit: {error} (the \
-             end-of-list restore still covers it)"
+            "[dx12-blit] {}: {error} (the end-of-list restore still covers it)",
+            labels.restore
         );
     }
+    Ok(())
+}
+
+/// Record one fullscreen scaled present into the acquired back buffer.
+///
+/// The pipeline is [`BlitVariant::Present`]: blend disabled, so the sampled source replaces the
+/// back buffer (the `render_scale != 100` world present).
+pub(crate) fn record_scaled_blit(
+    context: &mut CommandContext,
+    device: &Device,
+    srv_heap: &mut CbvSrvUavHeap,
+    pipeline: &Arc<GraphicsPipeline>,
+    source: &Texture,
+    back_buffer: &ScaledBackBuffer<'_>,
+) -> Result<(), BridgeError> {
+    record_fullscreen_sample(
+        context,
+        device,
+        srv_heap,
+        &SCALED_BLIT_LABELS,
+        pipeline,
+        source,
+        back_buffer,
+    )?;
     counter!("native.surface.blit.scaled").inc();
+    Ok(())
+}
+
+/// Record the `hud_native` overlay composite over the frame the world blit just wrote.
+///
+/// This is the oracle's HUD-after-upscale step (`dx12_surface.cpp:1681-1715`): once the
+/// back buffer holds the full-resolution world image (the scaled sampling blit or the exact-size
+/// copy), the native-resolution GUI colour target is drawn over it with the
+/// [`PREMULTIPLIED_OVER`] blend, so the overlay lands at display resolution instead of being
+/// upscaled with the world (`hud_native=1`). The GUI target's texels outside the drawn GUI are
+/// transparent black (`Dx12HudTarget` clears to `0,0,0,0`), so `over` leaves those pixels of the
+/// world untouched.
+///
+/// Mechanics are identical to the world blit — same vertex shader, same `t0` + `LINEAR`/`CLAMP`
+/// sampler, same full-attachment viewport/scissor, no Y flip, source `->` `COMMON` afterwards —
+/// and are recorded by [`record_fullscreen_sample`]. **Ordering contract:** the world blit
+/// writes the back buffer first, this draw follows on the same open list, and only then does
+/// Java submit/present; the composite therefore never reads a half-written frame and the
+/// back buffer is back in `COMMON` before the present.
+pub(crate) fn record_hud_composite(
+    context: &mut CommandContext,
+    device: &Device,
+    srv_heap: &mut CbvSrvUavHeap,
+    pipeline: &Arc<GraphicsPipeline>,
+    overlay: &Texture,
+    back_buffer: &ScaledBackBuffer<'_>,
+) -> Result<(), BridgeError> {
+    record_fullscreen_sample(
+        context,
+        device,
+        srv_heap,
+        &HUD_COMPOSITE_LABELS,
+        pipeline,
+        overlay,
+        back_buffer,
+    )?;
+    counter!("native.surface.hud.composite_recorded").inc();
     Ok(())
 }
 
@@ -522,5 +745,121 @@ mod tests {
         assert!(FULLSCREEN_PS.contains("Sample(blitSampler, IN.tc)"));
         // No Y-flip in the sampling UV (the oracle presents the source upright).
         assert!(!FULLSCREEN_PS.contains("1.0f - IN.tc.y"));
+    }
+
+    #[test]
+    fn the_hud_variant_is_premultiplied_alpha_over_the_world_image() {
+        let desc = hud_pipeline_desc(
+            rgba8(),
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        // One colour target, same back-buffer format, but with the oracle's blend enabled:
+        // ONE / INV_SRC_ALPHA for both colour and alpha, ADD for both (dx12_device.cpp:6342-6358).
+        assert_eq!(desc.color_targets().len(), 1);
+        assert_eq!(
+            desc.color_targets()[0].format.map(GpuFormat::ordinal),
+            Some(6)
+        );
+        assert_eq!(desc.color_targets()[0].write_mask, 0x0F);
+        assert_eq!(desc.color_targets()[0].blend, Some(PREMULTIPLIED_OVER));
+        let blend = desc.color_targets()[0].blend.expect("blend state");
+        // The Java BlendFactor ordinals the W2 PSO maps to D3D12: ONE=4, INV_SRC_ALPHA=9, ADD=0.
+        assert_eq!(
+            blend.src_color, 4,
+            "SrcBlend must be ONE (premultiplied source)"
+        );
+        assert_eq!(blend.dst_color, 9, "DestBlend must be INV_SRC_ALPHA");
+        assert_eq!(blend.color_op, 0, "BlendOp must be ADD");
+        assert_eq!(blend.src_alpha, 4);
+        assert_eq!(blend.dst_alpha, 9);
+        assert_eq!(blend.alpha_op, 0);
+        // The overlay is the same draw as the world blit: same root plan, same geometry, no
+        // depth, cull off.
+        let plan = desc.root_signature_plan().expect("root signature plan");
+        assert_eq!(plan.cbv_count(), 0);
+        assert_eq!(plan.uav_count(), 0);
+        assert_eq!(plan.srv_registers(), &[0]);
+        assert_eq!(
+            plan.static_samplers(),
+            &[(0, redstone_gpu::StaticSamplerPreset::LinearClamp)]
+        );
+        assert!(desc.vertex_elements().is_empty());
+        assert_eq!(desc.topology(), PrimitiveTopology::Triangles);
+        assert_eq!(desc.rasterizer().cull, CullMode::None);
+        assert_eq!(desc.name(), Some("dx12BlitHud rt=R8G8B8A8_UNORM"));
+    }
+
+    #[test]
+    fn the_blend_state_separates_the_present_and_hud_cache_entries() {
+        // Same HLSL, same format: only the blend state differs, so the PSO identity must differ
+        // or `PipelineCache` would hand the world blit the overlay's blended PSO (and vice versa).
+        let present = fullscreen_pipeline_desc(
+            rgba8(),
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        let hud = hud_pipeline_desc(
+            rgba8(),
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        assert_ne!(
+            redstone_gpu::PipelineKey::of(&present),
+            redstone_gpu::PipelineKey::of(&hud),
+            "blend enable/state is part of the CreateInfo identity"
+        );
+        // The HDR10 overlay variant has the 10-bit RTV format and a distinct identity too.
+        let hud_hdr = hud_pipeline_desc(
+            GpuFormat::try_new(48).expect("R10G10B10A2_UNORM ordinal"),
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+            DXGI_FORMAT_R10G10B10A2_UNORM,
+        );
+        assert_eq!(
+            hud_hdr.color_targets()[0].format.map(GpuFormat::ordinal),
+            Some(48)
+        );
+        assert_ne!(
+            redstone_gpu::PipelineKey::of(&hud),
+            redstone_gpu::PipelineKey::of(&hud_hdr)
+        );
+        assert_eq!(hud_hdr.name(), Some("dx12BlitHud rt=R10G10B10A2_UNORM"));
+    }
+
+    #[test]
+    fn the_hud_composite_reuses_the_world_blit_shader_and_sampler() {
+        // The oracle's kBlitHudPS is character-for-character kBlitPS: the GUI target is already
+        // premultiplied, so the blend state (not a second shader) does the composite.
+        let present = fullscreen_pipeline_desc(
+            rgba8(),
+            vec![9, 9, 9],
+            vec![7, 7, 7],
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        let hud = hud_pipeline_desc(
+            rgba8(),
+            vec![9, 9, 9],
+            vec![7, 7, 7],
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        assert_eq!(present.vs_bytecode(), hud.vs_bytecode());
+        assert_eq!(present.ps_bytecode(), hud.ps_bytecode());
+        assert_eq!(
+            present
+                .root_signature_plan()
+                .expect("present plan")
+                .layout(),
+            hud.root_signature_plan().expect("hud plan").layout()
+        );
+        // The overlay samples the same t0 with the same static LINEAR/CLAMP sampler.
+        assert!(FULLSCREEN_PS.contains("Sample(blitSampler, IN.tc)"));
+        // And it is the SDR transfer into either back-buffer format: no PQ/oetf code in the
+        // fallback shader (the HDR10 variant of this wave is documented as SDR-only).
+        assert!(!FULLSCREEN_PS.contains("LinearToPq"));
+        assert!(!FULLSCREEN_PS.contains("Rec709ToRec2020"));
     }
 }

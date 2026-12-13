@@ -121,12 +121,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackTexturePix
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHudOverlay(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _texture: jlong,
-    _width: jint,
-    _height: jint,
+    texture: jlong,
+    width: jint,
+    height: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::set_hud_overlay(texture, width, height);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Pushes the blit upscale mode (0 = bilinear, 1 = CAS) and sharpness.

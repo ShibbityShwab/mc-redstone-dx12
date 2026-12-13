@@ -61,7 +61,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use crate::blit::{self, BlitPipelines};
+use crate::blit::{self, BlitPipelines, BlitVariant};
 use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
 use crate::surface_raw;
@@ -464,6 +464,110 @@ impl QueryPool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// HUD overlay: the native-resolution GUI target Java pushes before every blit
+// ---------------------------------------------------------------------------
+
+/// The `hud_native` GUI overlay pushed by `dx12SetHudOverlay` (the oracle's `gHudTex`).
+///
+/// With `hud_native=1` the Java GUI is not drawn into the render-resolution world target: the
+/// mixin swaps `GuiRenderer`'s target for a window-native `TextureTarget`, and
+/// `Dx12HudTarget.pushOverlay()` hands that colour texture to the native layer immediately
+/// before `dx12BlitSurface` (`java-mod/.../Dx12HudTarget.java:139-173`). The bridge composites it
+/// over the presented world with a premultiplied-alpha blend (`crate::blit`
+/// [`record_hud_composite`](crate::blit::record_hud_composite)), so text and icons stay at
+/// display resolution while the world is upscaled.
+///
+/// The oracle kept a raw `Dx12Object*` (`dx12_surface.cpp:1024-1029,1254-1281`), so a resize that
+/// destroyed the GUI target left a dangling pointer for one frame. This state stores the
+/// generation-checked registry handle instead: an invalid push disables the overlay, and a
+/// destroyed overlay texture clears it, so the frame always presents the world image.
+#[derive(Default)]
+pub(crate) struct HudOverlayState {
+    /// Registry handle of the GUI colour texture; `None` = the overlay is off.
+    handle: Option<u64>,
+    /// The native GUI size Java pushed with the handle.
+    ///
+    /// Evidence only: the composite samples the whole texture, exactly like the oracle's
+    /// `gHudW`/`gHudH` ("仅用于日志/健全性校验，实际采样整幅纹理", `dx12_surface.cpp:1250-1252`).
+    width: u32,
+    height: u32,
+    /// Composites recorded (the oracle's `gHudCompositeOk`).
+    composites: u64,
+    /// Composites skipped after a push (the oracle's `gHudCompositeFail`).
+    skips: u64,
+    /// The last distinct skip reason: one log line per distinct reason (`gHudLastError`).
+    last_skip: Option<String>,
+    /// The last distinct invalid-push reason: one evidence line per distinct reason.
+    last_reject: Option<String>,
+}
+
+impl HudOverlayState {
+    /// The pushed GUI texture handle, or `None` when the overlay is off.
+    pub(crate) const fn handle(&self) -> Option<u64> {
+        self.handle
+    }
+
+    /// The pushed native GUI size (evidence only).
+    pub(crate) const fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Store a push; returns whether anything changed (the oracle logs only on change).
+    fn set(&mut self, handle: u64, width: u32, height: u32) -> bool {
+        let changed = self.handle != Some(handle) || self.width != width || self.height != height;
+        self.handle = Some(handle);
+        self.width = width;
+        self.height = height;
+        changed
+    }
+
+    /// Disable the overlay; `true` when it was on (so the caller logs the transition once).
+    fn clear(&mut self) -> bool {
+        let was_on = self.handle.take().is_some();
+        self.width = 0;
+        self.height = 0;
+        was_on
+    }
+
+    /// Disable the overlay if `handle` is the pushed GUI target (its texture was destroyed).
+    fn clear_if(&mut self, handle: u64) -> bool {
+        if self.handle == Some(handle) {
+            self.clear()
+        } else {
+            false
+        }
+    }
+
+    /// Count one recorded composite and return the running count.
+    fn note_composite(&mut self) -> u64 {
+        self.composites += 1;
+        self.composites
+    }
+
+    /// Count one skipped composite; `true` when `reason` is new (log it once).
+    fn note_skip(&mut self, reason: &str) -> bool {
+        self.skips += 1;
+        if self.last_skip.as_deref() == Some(reason) {
+            return false;
+        }
+        self.last_skip = Some(reason.to_owned());
+        true
+    }
+
+    /// Record one rejected push; `true` when `reason` is new (log it once).
+    ///
+    /// A stale/wrong-kind push repeats every frame while Java is out of sync, so the line is
+    /// once per distinct reason rather than once per push.
+    fn note_reject(&mut self, reason: &str) -> bool {
+        if self.last_reject.as_deref() == Some(reason) {
+            return false;
+        }
+        self.last_reject = Some(reason.to_owned());
+        true
+    }
+}
+
 /// Whether a resource destroyed right now must be deferred.
 ///
 /// Two conditions can keep a destroyed object alive on the GPU: an open list may have recorded
@@ -593,6 +697,11 @@ pub(crate) struct Session {
     /// back buffer (`crate::blit`); the first scaled blit compiles the two shaders and builds the
     /// PSO through the same `PipelineCache`/`RootSignatureCache` the game's pipelines use.
     pub(crate) blit: BlitPipelines,
+    /// The `hud_native` GUI overlay pushed by `dx12SetHudOverlay` (the oracle's `gHudTex`).
+    ///
+    /// Pushed immediately before every `dx12BlitSurface` by `Dx12HudTarget.pushOverlay`; the
+    /// blit composites it over the world with a premultiplied-alpha blend (`crate::blit`).
+    pub(crate) hud: HudOverlayState,
     /// Objects destroyed while the GPU may still reference them.
     ///
     /// This is [`RetireQueue`] over the registry's own [`DeferredObject`] (not `cmd::Retired`)
@@ -644,8 +753,106 @@ impl Session {
             pipeline_cache: PipelineCache::new(),
             sync: CommandSync::new(),
             blit: BlitPipelines::default(),
+            hud: HudOverlayState::default(),
             retire: RetireQueue::new(),
         })
+    }
+
+    /// Composite the pushed `hud_native` overlay over the frame the world blit just recorded.
+    ///
+    /// The caller (`Bridge::blit_surface`) runs this *after* the world present — the scaled
+    /// sampling blit or the exact-size copy — has left the acquired back buffer in `COMMON`, and
+    /// before Java submits/presents. That is the oracle's ordering
+    /// (`dx12_surface.cpp:1681-1715`: the HUD draw runs after the world draw and before
+    /// `RENDER_TARGET -> PRESENT`), so the back buffer is written world-first, overlay-second,
+    /// and presented last.
+    ///
+    /// Every failure is **fail-soft**, exactly like the oracle's `composite skipped` branch: the
+    /// export is `void`, Java pushes again next frame, and a missing overlay must never abort a
+    /// frame or clear the world image. The reason is logged once per distinct cause
+    /// (`gHudLastError`) and counted (`native.surface.hud.skipped`).
+    fn compose_hud_overlay(
+        &mut self,
+        objects: &HandleTable<Object>,
+        context: &mut CommandContext,
+        back_buffer: &blit::ScaledBackBuffer<'_>,
+        target: DXGI_FORMAT,
+        world_path: &'static str,
+    ) {
+        let Some(handle) = self.hud.handle() else {
+            return;
+        };
+        // Generation/kind check at use: the handle may have died since the push (a resize
+        // destroys the GUI target between frames). The oracle's raw pointer would be UB here.
+        let overlay = match objects.get(handle) {
+            Ok(object) => match as_texture(object, handle) {
+                Ok(texture) => texture,
+                Err(error) => {
+                    let reason = error.to_string();
+                    log_hud_skip(&mut self.hud, &reason);
+                    return;
+                }
+            },
+            Err(error) => {
+                let reason = error.to_string();
+                log_hud_skip(&mut self.hud, &reason);
+                return;
+            }
+        };
+        if overlay.is_volume() || overlay.usage().cubemap_compatible() {
+            log_hud_skip(
+                &mut self.hud,
+                "a volume/cubemap overlay cannot be sampled by the 2D composite shader",
+            );
+            return;
+        }
+        let Session {
+            device,
+            srv_heap,
+            pipeline_cache,
+            roots,
+            blit: blit_pipelines,
+            hud,
+            ..
+        } = self;
+        let pipeline = match blit_pipelines.pipeline_for(
+            device,
+            pipeline_cache,
+            roots,
+            target,
+            BlitVariant::Hud,
+        ) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                let reason = error.to_string();
+                log_hud_skip(hud, &reason);
+                return;
+            }
+        };
+        match blit::record_hud_composite(context, device, srv_heap, &pipeline, overlay, back_buffer)
+        {
+            Ok(()) => {
+                let composites = hud.note_composite();
+                let (hud_width, hud_height) = hud.size();
+                // The oracle logs the first three composites, then every 600th: the per-frame
+                // line stays off the hot path while the first frames prove the path end-to-end.
+                // The field order is the porting contract's
+                // (`PORTING-MANIFEST-support.md` §5: `hud=… backbuf=… world=… blend=premult-alpha`);
+                // `world=direct` means no upscaler ran in front of the composite (FSR4/DLSS/XeSS
+                // are W5), and `path=` names the world-present branch that wrote the back buffer.
+                if composites <= 3 || composites % 600 == 0 {
+                    evidence(format!(
+                        "[dx12-hud] composite ok #{composites}: hud={hud_width}x{hud_height} \
+                         backbuf={}x{} world=direct blend=premult-alpha path={world_path}",
+                        back_buffer.width, back_buffer.height,
+                    ));
+                }
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                log_hud_skip(hud, &reason);
+            }
+        }
     }
 }
 
@@ -1189,6 +1396,17 @@ impl Bridge {
         // Java `ByteBuffer` handed out by `dx12MapBuffer` dies with the handle (`ABI.md`).
         if let Object::Buffer(buffer) = &mut object {
             buffer.unmap();
+        }
+        // A destroyed GUI target cannot be composited: drop the pushed overlay now so the frame
+        // presents the world only until Java re-pushes (it does so every frame). The oracle kept
+        // its raw `gHudTex` pointer across a resize, i.e. one frame of dangling state.
+        if let Some(session) = self.session.as_mut() {
+            if session.hud.clear_if(handle) {
+                evidence(format!(
+                    "[dx12-hud] overlay cleared: GUI target 0x{handle:016X} destroyed (Java \
+                     re-pushes the new target before the next blit)"
+                ));
+            }
         }
         let defer = match self.session.as_ref() {
             Some(session) => should_defer_release(
@@ -2728,6 +2946,74 @@ impl Bridge {
         Ok(())
     }
 
+    // -- HUD overlay -------------------------------------------------------
+
+    /// `dx12SetHudOverlay`: store (or clear) the native-resolution GUI colour target.
+    ///
+    /// Java pushes this immediately before every `dx12BlitSurface`
+    /// (`Dx12HudTarget.pushOverlay`) and pushes `0` once when the feature turns off or the GUI
+    /// target fails. Nothing is recorded here: the value is state the next blit composites
+    /// (`Session::compose_hud_overlay`), exactly like the oracle's `gHudTex`/`gHudW`/`gHudH`.
+    ///
+    /// Fail-soft like the oracle, but stricter about lifetime: the push is validated against the
+    /// generation-checked registry now, so a stale/wrong-kind handle disables the overlay instead
+    /// of failing inside the recorded frame (the oracle's raw pointer would be UB). The export is
+    /// `void` and its Java caller does not catch, so this function never reports a failure.
+    fn set_hud_overlay(&mut self, texture: u64, width: i32, height: i32) {
+        let size = (clamp_hud_extent(width), clamp_hud_extent(height));
+        if texture == 0 {
+            if let Some(session) = self.session.as_mut() {
+                if session.hud.clear() {
+                    evidence("[dx12-hud] overlay disabled (tex=0): post-upscale composite off");
+                }
+            }
+            return;
+        }
+        // Validate before storing: `as_texture` performs the kind check, `objects.get` the
+        // generation check. Both borrow the registry only for the call.
+        let invalid = match self.objects.get(texture) {
+            Ok(object) => as_texture(object, texture)
+                .err()
+                .map(|error| error.to_string()),
+            Err(error) => Some(error.to_string()),
+        };
+        let Some(session) = self.session.as_mut() else {
+            // No device yet: the push is dropped rather than creating a session from a
+            // per-frame state call. Java re-pushes every frame, so the next one after
+            // `dx12CreateDevice` lands.
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                diag!(
+                    Level::Debug,
+                    "[dx12-hud] overlay push 0x{texture:016X} ignored: no D3D12 session yet \
+                     (dx12CreateDevice has not run); Java re-pushes before the next blit"
+                );
+            }
+            return;
+        };
+        if let Some(reason) = invalid {
+            session.hud.clear();
+            if session.hud.note_reject(&reason) {
+                evidence(format!(
+                    "[dx12-hud] overlay disabled: {reason} (the frame presents the world image \
+                     only; Java re-pushes the GUI target before the next blit)"
+                ));
+            }
+            counter!("native.surface.hud.invalid_push").inc();
+            return;
+        }
+        let changed = session.hud.set(texture, size.0, size.1);
+        counter!("native.surface.hud.push").inc();
+        if changed {
+            // The oracle logs the push only when the handle or size changed (`gHudTex` push is
+            // per-frame): a line every frame would flood the sink.
+            evidence(format!(
+                "[dx12-hud] overlay set tex=0x{texture:016X} size={}x{} (native GUI target)",
+                size.0, size.1
+            ));
+        }
+    }
+
     // -- surfaces ----------------------------------------------------------
 
     /// `dx12CreateSurface`: create the DXGI flip swapchain for an HWND.
@@ -3044,7 +3330,13 @@ impl Bridge {
             } = session;
             let sampleable = !source.is_volume() && !source.usage().cubemap_compatible();
             let pipeline = if sampleable {
-                match blit_pipelines.pipeline_for(device, pipeline_cache, roots, target_format) {
+                match blit_pipelines.pipeline_for(
+                    device,
+                    pipeline_cache,
+                    roots,
+                    target_format,
+                    BlitVariant::Present,
+                ) {
                     Ok(pipeline) => Some(pipeline),
                     Err(error) => {
                         warn_scaled_blit_fallback_once(&error.to_string());
@@ -3057,13 +3349,13 @@ impl Bridge {
                 );
                 None
             };
+            let back_buffer_view = blit::ScaledBackBuffer {
+                back_buffer: &back_buffer,
+                rtv,
+                width: surface_width,
+                height: surface_height,
+            };
             if let Some(pipeline) = pipeline {
-                let back_buffer_view = blit::ScaledBackBuffer {
-                    back_buffer: &back_buffer,
-                    rtv,
-                    width: surface_width,
-                    height: surface_height,
-                };
                 if let Err(error) = blit::record_scaled_blit(
                     &mut encoder.context,
                     device,
@@ -3092,6 +3384,16 @@ impl Bridge {
                         index,
                         (source_width, source_height, source_format.0),
                         (surface_width, surface_height, target_format.0),
+                    );
+                    // Ordering contract: the world image is in the back buffer, now the
+                    // `hud_native` overlay composites over it, and only then does Java
+                    // submit/present (the oracle's order, `dx12_surface.cpp:1681-1715`).
+                    session.compose_hud_overlay(
+                        objects,
+                        &mut encoder.context,
+                        &back_buffer_view,
+                        target_format,
+                        "scaled",
                     );
                     counter!("native.surface.blit.ok").inc();
                     return Ok(());
@@ -3129,6 +3431,22 @@ impl Bridge {
              path=copy src=0x{texture:016X} {surface_width}x{surface_height} fmt={}",
             surface_format.dxgi().0
         ));
+        // The exact-size copy leaves the same world image in the back buffer as the scaled
+        // blit, so the overlay composites over it here too (`hud_native=1` with
+        // `render_scale=100` takes this path every frame).
+        let back_buffer_view = blit::ScaledBackBuffer {
+            back_buffer: &back_buffer,
+            rtv,
+            width: surface_width,
+            height: surface_height,
+        };
+        session.compose_hud_overlay(
+            objects,
+            &mut encoder.context,
+            &back_buffer_view,
+            target_format,
+            "copy",
+        );
         counter!("native.surface.blit.ok").inc();
         Ok(())
     }
@@ -3934,8 +4252,46 @@ fn warn_scaled_blit_fallback_once(reason: &str) {
     evidence(format!(
         "[dx12-blit] fullscreen scaled blit unavailable ({reason}); the acquired back buffer was \
          cleared instead. Without the sampling blit a render-resolution source cannot be \
-         presented (FSR/CAS sharpening and the HUD composite remain W5)"
+         presented (FSR/CAS sharpening remains W5)"
     ));
+}
+
+/// Count one skipped `hud_native` composite and log a new reason once.
+///
+/// The oracle kept `gHudCompositeFail` plus `gHudLastError` and printed only when the reason
+/// changed (`dx12_surface.cpp:1708-1714`), because the GUI overlay is pushed every frame: an
+/// unconditional line would flood the sink and a silent skip would hide a broken composite.
+fn log_hud_skip(hud: &mut HudOverlayState, reason: &str) {
+    if hud.note_skip(reason) {
+        evidence(format!(
+            "[dx12-hud] composite skipped: {reason} (the frame presents the world image only)"
+        ));
+    }
+    counter!("native.surface.hud.skipped").inc();
+}
+
+/// Clamp one pushed `dx12SetHudOverlay` extent into `u32`.
+///
+/// The ABI's `int` width/height reach only the evidence line (the composite samples the whole
+/// texture), so a negative value is clamped with one warning instead of throwing from a
+/// per-frame `void` export whose Java caller never catches.
+fn clamp_hud_extent(value: i32) -> u32 {
+    match u32::try_from(value) {
+        Ok(value) => value,
+        Err(_) => {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-hud] dx12SetHudOverlay extent {value} is negative; clamped to 0 \
+                         (the size is evidence only, the whole overlay texture is sampled)"
+                    ),
+                );
+            }
+            0
+        }
+    }
 }
 
 /// One evidence line proving the fullscreen scaled present ran (the `render_scale != 100` path).
@@ -3955,7 +4311,7 @@ fn first_scaled_blit_evidence(
     evidence(format!(
         "[dx12-blit] fullscreen scaled blit ok handle=0x{surface:016X} idx={index} \
          src={}x{} fmt={} -> back buffer {}x{} fmt={} sampler=LinearClamp uv=top-left \
-         (FSR/CAS/HUD are W5)",
+         (FSR/CAS are W5; the hud_native overlay composites separately)",
         source.0, source.1, source.2, target.0, target.1, target.2
     ));
 }
@@ -4665,6 +5021,24 @@ pub(crate) fn blit_surface(ctx: u64, surface: u64, texture: u64) -> Result<(), B
     with_bridge(|bridge| bridge.blit_surface(ctx, surface, texture))
 }
 
+/// `dx12SetHudOverlay`: store/clear the `hud_native` GUI target the next blit composites.
+///
+/// No `Result`: the ABI export is `void` and its Java caller (`Dx12HudTarget.pushOverlay`) does
+/// not catch, so every failure is a logged skip with a counter, never an exception.
+pub(crate) fn set_hud_overlay(texture: u64, width: i32, height: i32) {
+    if let Err(error) = with_bridge(|bridge| {
+        bridge.set_hud_overlay(texture, width, height);
+        Ok(())
+    }) {
+        // `with_bridge` only fails if the closure does; this is unreachable but a poisoned
+        // mutex must not take the frame down.
+        redstone_diag::log(
+            Level::Error,
+            format!("[dx12-hud] dx12SetHudOverlay failed: {error}"),
+        );
+    }
+}
+
 /// `dx12GetBackBufferHandle`: the acquired back buffer's raw COM pointer, `0` when none.
 pub(crate) fn surface_back_buffer_handle(handle: u64) -> Result<u64, BridgeError> {
     with_bridge(|bridge| bridge.surface_back_buffer_handle(handle))
@@ -5194,5 +5568,79 @@ mod tests {
             assert!(error.to_string().contains(field), "{error}");
         }
         assert_eq!(non_negative_u32("indexCount", 0).expect("zero is legal"), 0);
+    }
+
+    // -- HUD overlay -------------------------------------------------------
+
+    #[test]
+    fn hud_overlay_state_tracks_set_clear_and_destroy() {
+        let mut hud = HudOverlayState::default();
+        assert_eq!(hud.handle(), None, "no overlay until Java pushes one");
+        assert_eq!(hud.size(), (0, 0));
+
+        // A first push changes the state; repeating it does not (the oracle logs on change only).
+        assert!(hud.set(0x0000_0001_0000_0005, 1280, 720));
+        assert_eq!(hud.handle(), Some(0x0000_0001_0000_0005));
+        assert_eq!(hud.size(), (1280, 720));
+        assert!(!hud.set(0x0000_0001_0000_0005, 1280, 720));
+        // A resize within the same target re-logs (the size is part of the change check).
+        assert!(hud.set(0x0000_0001_0000_0005, 1920, 1080));
+
+        // Destroying a *different* texture must not clear the overlay.
+        assert!(!hud.clear_if(0x0000_0002_0000_0007));
+        assert_eq!(hud.handle(), Some(0x0000_0001_0000_0005));
+        // Destroying the pushed GUI target does, so the frame presents the world only.
+        assert!(hud.clear_if(0x0000_0001_0000_0005));
+        assert_eq!(hud.handle(), None);
+        assert_eq!(hud.size(), (0, 0));
+        assert!(!hud.clear(), "clearing twice reports no transition");
+
+        // A fresh push after the clear re-arms the overlay.
+        assert!(hud.set(0x0000_0003_0000_0009, 640, 480));
+        assert!(hud.clear(), "tex=0 clears an armed overlay");
+        assert_eq!(hud.handle(), None);
+    }
+
+    #[test]
+    fn hud_composite_counters_and_skip_reasons_are_logged_once_each() {
+        let mut hud = HudOverlayState::default();
+        hud.set(0x0000_0001_0000_0005, 1280, 720);
+        // The oracle's gHudCompositeOk: every recorded composite bumps the counter, and the
+        // evidence line is emitted for #1..#3 and then every 600th.
+        assert_eq!(hud.note_composite(), 1);
+        assert_eq!(hud.note_composite(), 2);
+        let mut logged = 0;
+        for _ in 3..=1200 {
+            let count = hud.note_composite();
+            if count <= 3 || count % 600 == 0 {
+                logged += 1;
+            }
+        }
+        assert_eq!(logged, 3, "#3, #600 and #1200 pass the log filter");
+
+        // gHudLastError: the same reason logs once, a changed reason logs again.
+        assert!(hud.note_skip("stale handle"));
+        assert!(!hud.note_skip("stale handle"));
+        assert!(hud.note_skip("pso unavailable"));
+        assert!(!hud.note_skip("pso unavailable"));
+        // A rejected push uses the same per-distinct-reason rule.
+        assert!(hud.note_reject("stale handle"));
+        assert!(!hud.note_reject("stale handle"));
+        assert!(hud.note_reject("resource handle 0x1 is a buffer, not a texture"));
+    }
+
+    #[test]
+    fn a_hud_overlay_push_before_a_device_is_ignored_and_never_creates_a_session() {
+        // `Dx12HudTarget.pushOverlay` runs before `dx12CreateDevice` only if Java is broken, but
+        // the export is a per-frame `void` call: it must not create a device or panic.
+        let mut bridge = Bridge::default();
+        bridge.set_hud_overlay(0x0000_0001_0000_0005, 1280, 720);
+        assert!(bridge.session.is_none(), "a push never creates the session");
+        bridge.set_hud_overlay(0, 0, 0);
+        assert!(bridge.session.is_none());
+        // Negative extents are clamped, not thrown (the ABI's int is advisory evidence only).
+        assert_eq!(clamp_hud_extent(-1), 0);
+        assert_eq!(clamp_hud_extent(0), 0);
+        assert_eq!(clamp_hud_extent(1280), 1280);
     }
 }

@@ -1311,6 +1311,17 @@ pub(crate) fn blit_surface(
     Ok(())
 }
 
+/// `dx12SetHudOverlay`: pushes/clears the native-resolution GUI colour target.
+///
+/// The oracle's `setHudOverlayTexture` (`dx12_surface.cpp:1254-1281`) stored the handle and size
+/// and logged on change; nothing is recorded here (the composite is part of the next
+/// `dx12BlitSurface`). `texture == 0` disables the overlay; an unknown/stale/wrong-kind handle
+/// disables it too, with one evidence line, because the export is `void` and Java's
+/// `Dx12HudTarget.pushOverlay` runs per frame outside any try/catch.
+pub(crate) fn set_hud_overlay(texture: jlong, width: jint, height: jint) {
+    state::set_hud_overlay(state::as_handle(texture), width, height);
+}
+
 /// `dx12PresentSurface`: the vsync decision comes from the configured present mode.
 pub(crate) fn present_surface(_env: &mut Env<'_>, surface: jlong) -> JniResult<()> {
     if let Err(error) = state::present_surface(state::as_handle(surface)) {

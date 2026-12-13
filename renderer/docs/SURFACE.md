@@ -370,6 +370,8 @@ presentSurface: MODE_CHANGED -> suboptimal
 presentSurface: FAILED HRESULT 0x887A0001
 destroySurface: enter surface=0x…
 destroySurface: done surface=0x…
+[dx12-hud] overlay set tex=0x… size=1280x720 (native GUI target)
+[dx12-hud] composite ok #1: hud=1280x720 backbuf=1280x720 world=direct blend=premult-alpha path=scaled
 ```
 
 The oracle's `[dx12] swapchain tier <label> failed hr=… (pass=…)`,
@@ -377,7 +379,9 @@ The oracle's `[dx12] swapchain tier <label> failed hr=… (pass=…)`,
 `[dx12] composition swapchain OK (…x… fmt=… hdr=…)` lines are also emitted. The oracle's raw
 `fprintf(stderr)` step-by-step diagnostics (`[dx12] createSurface: step=…`, `PreSwapInfoQueue`,
 window-class dump, per-30-frame back-buffer format dump) are deliberately not ported; they were
-debug scaffolding, not a log contract.
+debug scaffolding, not a log contract. The two `[dx12-hud]` lines are the present path's
+`hud_native` contract (`JNI-BRIDGE.md` §6.7, `PORTING-MANIFEST-support.md` §5); they are emitted by
+`blit.rs`/`state.rs` after the world blit, not by this layer.
 
 ## 8. Ownership, lifetime and consumers
 
@@ -435,35 +439,40 @@ surface.note_presented(&device)?;                        // surface-fence signal
 only guarantees the destination resource, its size/format and that it stays valid until
 `present`. `dx12GetActiveColorTextureHandle` is a pass-layer accessor and is not surface state.
 
-### 8.2 W3 present path delivered (fullscreen scaled blit)
+### 8.2 W3 present path delivered (fullscreen scaled blit + HUD composite)
 
 The W3 bridge now records the contract step 2's `blitSurface` for a non-null source through
-`renderer/crates/native/src/blit.rs` (`JNI-BRIDGE.md` §6.6). This layer's part is unchanged: the
-bridge fetches `back_buffer(index)`/`rtv_handle(index)` from the acquired `Surface` and records
-into them. The state contract the blit relies on:
+`renderer/crates/native/src/blit.rs` (`JNI-BRIDGE.md` §6.6), and the `hud_native` overlay composite
+that `Dx12HudTarget.pushOverlay` pushes through `dx12SetHudOverlay` (`JNI-BRIDGE.md` §6.7). This
+layer's part is unchanged: the bridge fetches `back_buffer(index)`/`rtv_handle(index)` from the
+acquired `Surface` and records into them. The state contract both rely on:
 
 | Item | Contract |
 |---|---|
 | Destination | `Surface::back_buffer(acquired_index)` + `Surface::rtv_handle(acquired_index)`; both are invalidated by `configure` (§8), so they are fetched per frame, never cached |
 | Back-buffer state | `COMMON -> RENDER_TARGET` before the draw, `RENDER_TARGET -> COMMON` after (`D3D12_RESOURCE_STATE_PRESENT == COMMON == 0`, the same bracket the clear/copy present paths use); `present` then releases the buffer. `COMMON` is not a decaying state, so the explicit restore is mandatory |
 | Source state | a same-size/same-format source is copied (`COPY_SOURCE`); the scaled path samples it (`NON_PIXEL|PIXEL_SHADER_RESOURCE`, the oracle's `blitBindSourceTexture`) and restores `COMMON` so the next frame's GUI/world pass starts from the documented anchor |
+| HUD overlay | the pushed GUI colour texture is sampled the same way (`PIXEL|NON_PIXEL_SHADER_RESOURCE` → `COMMON`) and composited **after** the world blit on the same open list, in its own `COMMON -> RENDER_TARGET -> COMMON` bracket — §8.1's "HUD: composited after upscale into the same back buffer". A null source skips it: the oracle's black-clear branch returns before the HUD block |
 | Format | one blit PSO per swapchain format: SDR `R8G8B8A8_UNORM` and HDR10 `R10G10B10A2_UNORM` (`§4.1`). The PSO's RTV format must equal `surface.format().dxgi()`; a mismatch drops the draw |
 | Present ordering | the blit is recorded before `dx12PresentSurface`; the queue-fence ticket Java waits on covers it, and `note_submitted` still records the per-back-buffer fence |
 
-Measured (`JNI-BRIDGE.md` §6.6, `BlitHarness`, 83/83 in both SDR and HDR10 with a clean validation
-window): a 320x240 four-quadrant source presented into the 640x480 back buffer reads back the four
-quadrant colours at the corners in the correct (top-left) orientation and a bilinear blend at the
-centre; the shipped `render_scale=67` shape (857x482 source reconfigured into a 1280x720 back
-buffer) reads the same corner colours; and the exact-size `CopyTextureRegion` path still matches
-bit-exactly.
+Measured (`JNI-BRIDGE.md` §6.6/§6.7, `BlitHarness` 83/83 and `HudHarness` 139/139 in both SDR and
+HDR10 with a clean validation window): a 320x240 four-quadrant source presented into the 640x480
+back buffer reads back the four quadrant colours at the corners in the correct (top-left)
+orientation and a bilinear blend at the centre; the shipped `render_scale=67` shape (857x482 source
+reconfigured into a 1280x720 back buffer) reads the same corner colours; and the exact-size
+`CopyTextureRegion` path still matches bit-exactly. The overlay composite reads back
+`(160,192,224)` for a premultiplied 50 % white GUI target over a `(64,128,192)` world — the
+`ONE`/`INV_SRC_ALPHA` blend — with opaque/transparent/half-alpha quadrants proving full cover,
+no cover and the destination scaling, and the same values on the 10-bit back buffer.
 
 **Remaining W5 present-path work** (this layer already exposes everything needed):
 FSR4/DLSS/XeSS SR handoff (`[dx12-fsr] blit-path dispatch ok …`), CAS sharpening
-(`dx12SetUpscaleParams`), the HUD-after-upscale premultiplied-alpha composite
-(`dx12SetHudOverlay` → `[dx12-hud] composite ok …`) and the HDR10 SDR→PQ transfer. With
-`hud_native=1` the Java GUI renders into a separate target and pushes it through
-`dx12SetHudOverlay`, which is still an ABI stub: the GUI is therefore **not** composited into the
-presented frame until the HUD bridge lands (the scaled world image itself is present).
+(`dx12SetUpscaleParams`), the HDR10 SDR→PQ transfer (which also buys the oracle's `psoHdrHud`
+overlay variant; today both the world blit and the overlay write SDR values into the 10-bit back
+buffer with no PQ, `JNI-BRIDGE.md` §7 #34) and the AMD-FG HUD routes (`uiResource` /
+present-callback shadow copy). With `hud_native=1` the Java GUI renders into its own native-size
+target and `dx12SetHudOverlay` now composites it over the upscaled world.
 
 ## 9. Verification
 
