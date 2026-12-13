@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 in progress | first Rust-rendered frame (title-screen panorama); fullscreen blit/FSR/HUD parity next; then DXR/RT and FSR4/FG/RR/NRC |
+| W3 / W4 / W5 | W3 in progress | in-world Rust frame at render_scale 67 with scaled blit + HUD; oracle parity, FSR/RT/FFX next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -69,9 +69,9 @@ STATUS; `5d63c25` W2 device; `d6b774d` Redstone Render rebrand; `4819bf4` W2 res
 swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipeline; `47a3b93` W3 JNI
 device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge; `a52e930` W3 graphics
 pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2` query pool;
-`be2f64a` first Rust-rendered frame.
+`be2f64a` first Rust-rendered frame; `8707d67` fullscreen scaled blit; `8d4f983` HUD overlay composite.
 
-Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise CPU suites):
+Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
 - ABI: **197 Java natives / 199 `Java_*` exports**, 2 orphan exports, 50 declared-but-uncalled, 9
   oracle-only non-JNI entry points; the Rust DLL matches **199/199** (`missing=0 extra=0`) and a temp-JVM
@@ -96,11 +96,18 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
   `pushDescriptors` evidence at 1280x720 and a same-size blit+present; no crash. Screenshot:
   [first-rust-frame-2026-12-13.png](evidence/first-rust-frame-2026-12-13.png). This is the title-screen
   world panorama; GUI/HUD placement and the upscaler are not yet parity.
+- W3 present/HUD parity (2026-12-13, factory client at the shipped `render_scale=67`): the world is
+  rendered at **857x482**, bilinearly scaled to **1280x720**, and the native HUD overlay is composited with
+  premultiplied alpha in the same submit. The in-world run lasted **>3 minutes** with the hotbar, crosshair
+  and player hand visible, no crash. Screenshot:
+  [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png). Present-path
+  harnesses: **83/83 blit** and **139/139 HUD** in SDR and HDR10, validation clean; FSR/CAS/HDR transfer and
+  RT/FFX are still W5.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
-- Tests: **~285** Rust tests (diag 36, gpu 200 + 5 lease-gated ignored, rt 10, shaders 25, native/abi/
-  dx12host small), `cargo fmt`
+- Tests: **~320** Rust tests (diag 36, gpu 203 + 5 lease-gated ignored, native 47, rt 10, shaders 25,
+  dx12host/abi small), `cargo fmt`
   clean, `clippy -D warnings` clean per documented crate runs, `cargo check --workspace` clean.
 - DIAG: append-only file sink, levels, counters, validation sink, device-lost/DRED line formats
   ([DIAG.md](../renderer/docs/DIAG.md)).
@@ -121,7 +128,7 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | the first frame renders, but GUI/HUD composition, the fullscreen blit/upscale at `render_scale<100`, FSR, and the RT/FFX stack are not wired; title-screen panorama is the current evidence | [first-rust-frame-2026-12-13.png](evidence/first-rust-frame-2026-12-13.png) |
+| Rust visual parity incomplete | scaled world + HUD now render in-world at `render_scale=67`; FSR/CAS, HDR10 SDR→PQ, RT/FFX and the oracle comparison are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
 
@@ -152,8 +159,8 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 
 ## 6. Where to look next
 
-- **W3 visual parity next**: fullscreen blit/upscale for `render_scale=67`, HUD/GUI composition, then a
-  pose-matched comparison against the frozen C++ oracle and the first Rust baseline re-record. Read
+- **W3 parity comparison next**: pose-matched C++ vs Rust capture at `render_scale=67` with the HUD on,
+  then the factory gfx/core gates and the first Rust baseline re-record. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
