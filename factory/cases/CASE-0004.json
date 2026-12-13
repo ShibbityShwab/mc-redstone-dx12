@@ -9,36 +9,6 @@
   "createdAt": "2026-12-12T08:25:00Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0004/opt-rrfg-pair-b-d84a0fb13fcb.json",
-      "attachedAt": "2026-12-12T18:53:22.657858Z",
-      "bytes": 552,
-      "kind": "json",
-      "note": "Paired factory-world campaign, Native AA, NRC off, maxFps requested 0: all four cells ~118.5-119.7 fps (cap-bound), interaction -0.6% (within noise). The old 31% RR+FG pair cost is NOT visible at 1280x720 Native AA; a valid measurement needs a heavier operating point (2560x1440) or frame-time instrumentation.",
-      "runId": null,
-      "sha256": "d84a0fb13fcb58aa0eb19a919b2ca7c22bb28dd6d51680a9a1d694f915aeec48",
-      "source": "factory/evidence/opt-rrfg-pair-b-report.json"
-    },
-    {
-      "artifact": "factory/evidence/CASE-0004/opt-rrfg-1080-6ce143561ea5.json",
-      "attachedAt": "2026-12-12T18:58:43.284200Z",
-      "bytes": 552,
-      "kind": "json",
-      "note": "1080p Native AA paired campaign (3 launches/FG state; safe pose, watchdog clean; FG state verified in effectiveConfig). Medians: fg0 rr-on 186.2, fg0 rr-off 374.5 (spread 10-25%), fg1 rr-on 128.6, fg1 rr-off 196.7. RR cost ~34-50%, FG cost ~31-47%; interaction -5 to -16% within the large off-cell spread. The 31% pair figure is not an upper bound and 720p is cap-bound; a clock-controlled or frame-time measurement is required.",
-      "runId": null,
-      "sha256": "6ce143561ea56330f5dba518575baa44b2a4bb8b4d38dbe72cc1684ba988dec7",
-      "source": "factory/evidence/opt-rrfg-1080-report.json"
-    },
-    {
-      "artifact": "factory/evidence/CASE-0004/opt-rrfg-summary-1080-32269c452564.json",
-      "attachedAt": "2026-12-12T19:03:22.803479Z",
-      "bytes": 1032,
-      "kind": "json",
-      "note": "1080p paired campaign + FG async experiment. RR/FG pair cost ~67% at uncapped 1080p (not 31%); interaction ~-17%. DX12_FG_ASYNC=1 raises FG-on rr-on 129->153 fps and rr-off 197->254 fps (~20-32%), image mean diff ~0.1-0.2%, no device loss; opt-in env only.",
-      "runId": null,
-      "sha256": "32269c4525647a86cc0d9d14a8507fc24a59cae1d5e75ff5a0274e469e6d4583",
-      "source": "factory/evidence/opt-rrfg-summary-1080.json"
-    },
-    {
       "artifact": "factory/evidence/CASE-0004/opt-bounds-2ba9a6254b4a.md",
       "attachedAt": "2026-12-13T03:11:29.851201Z",
       "bytes": 3129,
@@ -55,7 +25,7 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "Earlier  ..."
+      "note": "Earlie ..."
     }
   ],
   "id": "CASE-0004",

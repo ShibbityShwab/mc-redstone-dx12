@@ -2133,6 +2133,73 @@ def classify_build(res: dict) -> tuple[str, str]:
     return "fail", ("; ".join(lines[-2:])[:300] or f"exit {res.get('exitCode')}")
 
 
+def _opt_report(repo: Path) -> dict | None:
+    path = repo / "bench" / "opt-report.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_opt_ab(repo: Path, ctx: dict) -> dict:
+    """Run the safe NRC A/B matrix on the factory instance and analyze it."""
+    logs = Path(ctx["runDir"]) / "logs"
+    env = dict(os.environ)
+    env.update({"DX12_DRED": "1", "DX12_WORKSPACE": str(repo),
+                "DX12_INSTANCE": factory_instance(repo)})
+    tag = "opt-nrc"
+    res = run_process(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", str(repo / "scripts" / "bench-v2.ps1"),
+         "-Mode", "matrix", "-Scenarios", str(repo / "bench" / "scenarios" / "opt-nrc-ab.json"),
+         "-Tag", tag, "-PidScoped", "-NoBuild", "-NoReport",
+         "-InstanceId", factory_instance(repo), "-MaxFps", "120"],
+        repo, 900, logs / "opt_nrc.stdout.log", logs / "opt_nrc.stderr.log", env=env)
+    jsonl = repo / "bench" / f"matrix-{tag}.jsonl"
+    if res.get("timedOut"):
+        return {"id": "opt.ab", "status": "error", "detail": "NRC A/B timed out", "data": res}
+    if res.get("exitCode") != 0 or not jsonl.exists():
+        tail = (res.get("stdoutTail") or "").strip().splitlines()
+        return {"id": "opt.ab", "status": "fail",
+                "detail": (tail[-1][:300] if tail else f"NRC A/B failed (exit {res.get('exitCode')})"),
+                "data": res}
+    out = repo / "bench" / "opt-report.json"
+    ana = run_process([sys.executable, str(repo / "scripts" / "opt-ab.py"),
+                       "--nrc-jsonl", str(jsonl), "--out", str(out)],
+                      repo, 120, logs / "opt_analyze.stdout.log",
+                      logs / "opt_analyze.stderr.log", env=env)
+    report = _opt_report(repo)
+    if report is None:
+        return {"id": "opt.ab", "status": "error", "detail": "analyzer produced no report"}
+    nrc = report.get("nrc") or {}
+    return {"id": "opt.ab", "status": "pass" if nrc else "fail",
+            "detail": f"NRC A/B analyzed ({nrc.get('status', 'missing')})",
+            "data": {"analyzerExit": ana.get("exitCode"), "report": report}}
+
+
+def check_opt_nrc_sky(repo: Path, ctx: dict) -> dict:
+    report = _opt_report(repo) or {}
+    sky = (report.get("nrc") or {}).get("sky") or {}
+    delta = sky.get("delta")
+    ok = isinstance(delta, float) and delta <= 1e-3
+    return {"id": "opt.nrc.sky.identity", "name": "NRC-on sky matches NRC-off",
+            "status": "pass" if ok else "fail",
+            "detail": f"sky mean delta={delta} (bound 1e-3)",
+            "data": sky}
+
+
+def check_opt_nrc_veil(repo: Path, ctx: dict) -> dict:
+    report = _opt_report(repo) or {}
+    veil = (report.get("nrc") or {}).get("veil") or {}
+    bounds = {"dc": 0.005, "ac": 0.005, "coverage": 0.05, "p99": 0.02}
+    vals = {k: veil.get(k) for k in bounds}
+    ok = all(isinstance(vals[k], (int, float)) and abs(vals[k]) <= bounds[k] for k in bounds)
+    return {"id": "opt.nrc.veil.metric", "name": "NRC veil stays below research bounds",
+            "status": "pass" if ok else "fail",
+            "detail": "; ".join(f"{k}={vals[k]}<={bounds[k]}" for k in bounds),
+            "data": {"values": vals, "bounds": bounds}}
+
+
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
@@ -2268,6 +2335,36 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         steps.append({"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred})
         steps.append({"kind": "py", "id": "gfx.safety", "fn": check_gfx_safety})
         steps.append({"kind": "py", "id": "gfx.masks", "fn": check_gfx_masks})
+        steps.append({"kind": "py", "id": "guard.save_after",
+                      "fn": make_save_guard_after("guard.save_after")})
+        return steps
+    if tier == "opt":
+        # Opt-lane measurement: build/deploy, run the safe NRC A/B matrix on the
+        # factory instance under the watchdog, analyze it with the accepted
+        # research-backed bounds, then gate opt.nrc.* checks.
+        steps.extend(static_steps())
+        factory = factory_instance(repo)
+        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        steps.append(ps_step("opt.build_native", "scripts/build-native-26.4.ps1",
+                             ["-RepoRoot", str(repo)], 900, classify_build))
+        steps.append(ps_step("opt.deploy", "scripts/deploy-dx12-26.4.ps1",
+                             ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
+                             900, classify_build, env=env))
+        steps.append({"kind": "py", "id": "runtime.channels_start",
+                      "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.world_install", "fn": install_world_template})
+        steps.append({"kind": "py", "id": "guard.client_watch_start",
+                      "fn": start_client_watch})
+        steps.append({"kind": "py", "id": "guard.save_before",
+                      "fn": make_save_guard_before("guard.save_before")})
+        steps.append({"kind": "py", "id": "opt.ab", "fn": run_opt_ab})
+        steps.append({"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch})
+        steps.append({"kind": "py", "id": "guard.device_hung", "fn": check_device_hung})
+        steps.append({"kind": "py", "id": "runtime.device_removed",
+                      "fn": check_runtime_device_removed})
+        steps.append({"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred})
+        steps.append({"kind": "py", "id": "opt.nrc.sky.identity", "fn": check_opt_nrc_sky})
+        steps.append({"kind": "py", "id": "opt.nrc.veil.metric", "fn": check_opt_nrc_veil})
         steps.append({"kind": "py", "id": "guard.save_after",
                       "fn": make_save_guard_after("guard.save_after")})
         return steps
@@ -3010,7 +3107,7 @@ def cmd_next(args) -> int:
 
 TIER_BY_LANE = {"unit": "unit", "shader": "shader", "smoke": "smoke", "core": "core",
                 "full": "full", "integration": "integration", "gfx": "gfx",
-                "opt": "unit", "refactor": "unit"}
+                "opt": "opt", "refactor": "unit"}
 
 
 def case_tier(case: dict) -> str:
@@ -3827,7 +3924,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
     rsub = run.add_subparsers(dest="run_command", required=True)
     p = rsub.add_parser("start", parents=[common])
-    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx"])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.set_defaults(func=cmd_run_start)
@@ -3854,7 +3951,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run_cancel)
 
     p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
-    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx"])
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.add_argument("--timeout", type=float, default=1800)

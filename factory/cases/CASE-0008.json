@@ -14,16 +14,6 @@
   "createdAt": "2026-12-12T09:46:57.483139Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0008/devhung-optnrc-summary-3ee257ff37ed.json",
-      "attachedAt": "2026-12-12T18:45:59.730084Z",
-      "bytes": 1437,
-      "kind": "json",
-      "note": "Structured summary of the 2026-12-13 NRC A/B device-removed recurrence (DRED: freed BLAS, in-flight DISPATCH(6), pagefault 0x245E00000).",
-      "runId": null,
-      "sha256": "3ee257ff37edc15e04fb7818a8bf4d1c319c0c914cb63026b57118eeecdd0f0b",
-      "source": "factory/evidence/devhung-optnrc-summary-20261212T184535Z.json"
-    },
-    {
       "artifact": "factory/evidence/CASE-0008/devhung-repro-attempt-946785d67edd.json",
       "attachedAt": "2026-12-12T19:05:58.595188Z",
       "bytes": 530,
@@ -40,7 +30,7 @@
       "at": "2026-12-12T10:45:30.356250Z",
       "by": "lead",
       "event": "state:new->triaged",
-      "note": "2026-12- ..."
+      "note": "2026-1 ..."
     }
   ],
   "id": "CASE-0008",

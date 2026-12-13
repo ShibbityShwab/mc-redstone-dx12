@@ -52,6 +52,12 @@
       "gpu": true,
       "client": true,
       "timeoutSec": 5400
+    },
+    "opt": {
+      "description": "opt-lane measurement: NRC A/B on the factory instance under the client watchdog, analyzed with the research-backed bounds (docs/OPT-BOUNDS-2026-12-13.md)",
+      "gpu": true,
+      "client": true,
+      "timeoutSec": 1800
     }
   },
   "limits": {
@@ -132,7 +138,12 @@
     "dx12host": {
       "tier": "shader",
       "script": "native/tests/build-and-run-dx12host.ps1",
-      "exports": ["dxrSmokeTestStandalone", "fsr4SmokeTestStandalone", "rtDenoiseSmokeTestStandalone", "nrcGiSelfTestStandalone"],
+      "exports": [
+        "dxrSmokeTestStandalone",
+        "fsr4SmokeTestStandalone",
+        "rtDenoiseSmokeTestStandalone",
+        "nrcGiSelfTestStandalone"
+      ],
       "classify": "PASS lines, never the process exit code: teardown can crash after a successful export",
       "artifacts": "factory/runs/<id>/dx12host/"
     },
@@ -155,7 +166,11 @@
       "tier": "gfx",
       "script": "scripts/gfx-suite.py",
       "scenes": "bench/scenes/*.json",
-      "checks": ["gfx.suite", "gfx.safety", "gfx.masks"],
+      "checks": [
+        "gfx.suite",
+        "gfx.safety",
+        "gfx.masks"
+      ],
       "requires": "safe self-contained scenes (platform, spawn, gamerules, no live feature toggles); DRED armed via DX12_DRED=1",
       "artifacts": "bench/gfx-suite/summary.json + contact.png; per-row PNG/masks/fps/health/pose"
     },

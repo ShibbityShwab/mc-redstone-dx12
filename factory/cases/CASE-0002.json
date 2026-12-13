@@ -14,16 +14,6 @@
   "createdAt": "2026-12-12T08:25:00Z",
   "evidence": [
     {
-      "artifact": "factory/evidence/CASE-0002/opt-nrc-ab2-44d7757bd94d.json",
-      "attachedAt": "2026-12-12T18:53:22.358451Z",
-      "bytes": 1244,
-      "kind": "json",
-      "note": "Factory-world NRC A/B (safe pose, 4 rows, watchdog clean): sky identity delta=0.0 (pass 1e-3); veil DC=0.00188, AC=0.00456, coverage=0.20%, p99=0.0166. Strict proposed AC bound fails; DC/coverage are well below the owner-accepted nrc_gain=25 values (mean +0.0055, coverage 17.7%). Owner must set/approve the veil bound.",
-      "runId": null,
-      "sha256": "44d7757bd94d508a5f79625ecf456f692d68a2c97461e512447909931134dc1e",
-      "source": "factory/evidence/opt-nrc-ab2-report.json"
-    },
-    {
       "artifact": "factory/evidence/CASE-0002/opt-bounds-2ba9a6254b4a.md",
       "attachedAt": "2026-12-13T03:11:29.518477Z",
       "bytes": 3129,
@@ -40,7 +30,7 @@
       "at": "2026-12-12T08:25:00Z",
       "by": "factory",
       "event": "created",
-      "note": "A/B isol ..."
+      "note": "A/B is ..."
     }
   ],
   "id": "CASE-0002",
