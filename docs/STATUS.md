@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 baseline / W4 in progress | in-world Rust frame at 67 with scaled blit + HUD; Rust baseline 116.9 fps; real RT scene/accel + mask probe; authored mask and FSR/FFX next |
+| W3 / W4 / W5 | W3 baseline / W4 in progress | in-world Rust frame at 67 with scaled blit + HUD; Rust baseline 116.9 fps; authored sun-cone mask on the real TLAS; radiance/reflections and FSR/FFX next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -71,7 +71,7 @@ device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge
 pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2` query pool;
 `be2f64a` first Rust-rendered frame; `8707d67` fullscreen scaled blit; `8d4f983` HUD overlay composite;
 `536035a` bench `-DllPath` + first Rust baseline; `446d990` W4 real DXR smoke; `bfa80c2` W4 RT scene/accel
-+ W2 AS support + mask probe.
++ W2 AS support + mask probe; `fbe7afe` shader catalog + authored sun mask + 512-byte uniforms.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -121,6 +121,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   dispatch the mask probe over the built TLAS: **lit=2048 / shadowed=2048 / unexpected=0**, validation
   clean, DRED clean. The W2 AS-state resource/SRV/tracker gaps are closed. Authored mask/radiance still
   need the shader catalog and 336-byte uniform contract.
+- W4.2/W4.3 authored mask (2026-12-13, leased GPU): build-time DXC artifact catalog (`lib_6_3`, define-set
+  keys, source SHA-256) plus the shared 512-byte `FrameUniforms` (336-byte mask prefix, every Java offset)
+  and the real 4-parameter root signature. Authored sun-cone dispatch on a synthetic six-face TLAS:
+  **mean=0.920, 7.9% shadowed, 92.0% lit, penumbra 0.1%/5.0% (hard/wide), missProbe=100%**, validation
+  0/0, DRED clean; RTPSO recompiles on spp/angle changes and retires the old state object.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -146,8 +151,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | scaled world + HUD render in-world at 67; RT scene/accel and a mask probe are real, but the authored sun mask, denoise, FSR/CAS, HDR10 SDR→PQ and FFX are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
+| Rust visual parity incomplete | scaled world + HUD render in-world at 67 and the authored sun mask is real; radiance/reflections, denoise, FSR/CAS, HDR10 SDR→PQ and FFX are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
+| Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
 
@@ -178,10 +184,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W4.2/W4.3 shader catalog + authored mask next**: move the RT libraries into `redstone-shaders` with
-  build-time DXC and define-set keys, then wire `dx12RtEnsurePipeline`/`dx12RtDispatch`/`rtMaskStats` to the
-  scene TLAS with the real 336-byte uniform contract. Then radiance/reflections and hand denoise; the first
-  pose-matched C++/Rust comparison follows once RT and FSR are present. Read
+- **W4.4 radiance next**: add `rt_lighting.hlsl` to the artifact catalog (`RT_LIGHT_MAX=8`,
+  `RT_SKY_DEPTH_EPS=3e-4`), build its root signature/SBT and wire `dx12RtDispatchRadiance`/stats over the
+  main TLAS; then reflections from the water TLAS, G-buffer and hand denoise. The first pose-matched
+  C++/Rust comparison follows once RT and FSR are present. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
