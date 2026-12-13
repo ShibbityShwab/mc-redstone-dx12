@@ -30,7 +30,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(targets = "de.keksuccino.konkrete.rendering.RenderUtils")
 public abstract class KonkreteRenderUtilsMixin {
     @Inject(method = "isVulkanActive", at = @At("HEAD"), cancellable = true, require = 0)
-    private static void gl4dx12$reportModernBackend(CallbackInfoReturnable<Boolean> cir) {
+    private static void redstonerender$reportModernBackend(CallbackInfoReturnable<Boolean> cir) {
         cir.setReturnValue(true);
     }
 }

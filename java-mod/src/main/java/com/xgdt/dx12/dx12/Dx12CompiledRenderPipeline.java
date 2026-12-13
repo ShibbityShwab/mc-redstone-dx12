@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline, BackendRenderPipeline {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
     private final RenderPipeline info;
     private long handle;                       // native Dx12Pipeline*; zeroed by close()
     private final Dx12IntermediaryShaderModule vertexShader;  // 用于 buildBindings() 推导

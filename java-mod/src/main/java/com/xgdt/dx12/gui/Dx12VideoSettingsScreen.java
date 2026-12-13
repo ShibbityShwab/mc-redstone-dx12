@@ -33,7 +33,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * gl4dx12 自定义视频设置界面。
+ * Redstone Render 自定义视频设置界面。
  *
  * <p>外观照搬 Reese's Sodium Options：整屏深色面板、顶部搜索栏、左侧分组导航、
  * 右侧"左标签 + 右对齐控件"的选项行，底部 Apply / Done。
@@ -202,7 +202,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private void buildUpscalingOptions() {
         Dx12Config cfg = Dx12Config.getInstance();
         this.renderScaleOption = new OptionInstance<>(
-            "options.gl4dx12.render_scale", OptionInstance.noTooltip(),
+            "options.redstonerender.render_scale", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(value + "%")),
             new OptionInstance.IntRange(50, 100), cfg.getRenderScale(),
@@ -211,7 +211,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 Dx12Backend.pushFsr4Config();
             });
         this.upscaleModeOption = new OptionInstance<>(
-            "options.gl4dx12.upscale_mode", OptionInstance.noTooltip(),
+            "options.redstonerender.upscale_mode", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.upscaleModeLabel(value))),
             new OptionInstance.Enum<>(List.of(0, 1), Codec.INT), cfg.getUpscaleMode(),
@@ -220,7 +220,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 Dx12Backend.pushUpscaleParams();
             });
         this.upscaleSharpnessOption = new OptionInstance<>(
-            "options.gl4dx12.upscale_sharpness", OptionInstance.noTooltip(),
+            "options.redstonerender.upscale_sharpness", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(value + "%")),
             new OptionInstance.IntRange(0, 100), cfg.getUpscaleSharpness(),
@@ -229,7 +229,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 Dx12Backend.pushUpscaleParams();
             });
         this.frameGenOption = new OptionInstance<>(
-            "options.gl4dx12.frame_gen", OptionInstance.noTooltip(),
+            "options.redstonerender.frame_gen", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.frameGenLabel(value))),
             new OptionInstance.Enum<>(List.of(0, 1), Codec.INT), cfg.getFrameGen(),
@@ -238,7 +238,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 Dx12Backend.pushFrameGenParams();
             });
         this.frameGenStrengthOption = new OptionInstance<>(
-            "options.gl4dx12.frame_gen_strength", OptionInstance.noTooltip(),
+            "options.redstonerender.frame_gen_strength", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(value + "%")),
             new OptionInstance.IntRange(0, 100), cfg.getFrameGenStrength(),
@@ -247,20 +247,20 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 Dx12Backend.pushFrameGenParams();
             });
         this.lodEnabledOption = new OptionInstance<>(
-            "options.gl4dx12.lod_enabled", OptionInstance.noTooltip(),
+            "options.redstonerender.lod_enabled", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.lodEnabledLabel(value))),
             new OptionInstance.Enum<>(List.of(0, 1), Codec.INT), cfg.getLodEnabled(),
             value -> cfg.setLodEnabled(value));
         this.lodDistanceOption = new OptionInstance<>(
-            "options.gl4dx12.lod_distance", OptionInstance.noTooltip(),
+            "options.redstonerender.lod_distance", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.lodDistanceLabel(value))),
             new OptionInstance.IntRange(Dx12Config.LOD_DISTANCE_MIN, Dx12Config.LOD_DISTANCE_MAX),
             cfg.getLodDistance(),
             value -> cfg.setLodDistance(value));
         this.lodQualityOption = new OptionInstance<>(
-            "options.gl4dx12.lod_quality", OptionInstance.noTooltip(),
+            "options.redstonerender.lod_quality", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.lodQualityLabel(value))),
             new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), cfg.getLodQuality(),
@@ -277,7 +277,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private void buildHdrOptions() {
         Dx12Config cfg = Dx12Config.getInstance();
         this.hdrOption = new OptionInstance<>(
-            "options.gl4dx12.hdr", OptionInstance.noTooltip(),
+            "options.redstonerender.hdr", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(this.hdrLabel(value))),
             new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), cfg.getHdr(),
@@ -286,7 +286,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 this.hdrStatus = null;
             });
         this.hdrPaperWhiteOption = new OptionInstance<>(
-            "options.gl4dx12.hdr_paper_white", OptionInstance.noTooltip(),
+            "options.redstonerender.hdr_paper_white", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(value + " nits")),
             new OptionInstance.IntRange(80, 1000), cfg.getHdrPaperWhiteNits(),
@@ -484,7 +484,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         this.applyX = this.doneX - 6 - this.applyW;
         this.applyY = this.doneY;
 
-        // 左下角：DirectXmod 渲染器设置入口（原版选项列表界面，见 Dx12SettingsScreen）。
+        // 左下角：Redstone Render 渲染器设置入口（原版选项列表界面，见 Dx12SettingsScreen）。
         this.settingsH = this.doneH;
         this.settingsW = Math.max(80, this.font.width(this.settingsLabel()) + 16);
         this.settingsX = this.navX;
@@ -978,9 +978,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             this.isInside(mouseX, mouseY, this.doneX, this.doneY, this.doneW, this.doneH));
     }
 
-    /** “DirectXmod 设置…”按钮文案（跟随游戏语言）。 */
+    /** “Redstone Render 设置…”按钮文案（跟随游戏语言）。 */
     private String settingsLabel() {
-        return Component.translatable("options.gl4dx12.open").getString();
+        return Component.translatable("options.redstonerender.open").getString();
     }
 
     private void drawButton(GuiGraphicsExtractor graphics, String label, int x, int y, int w,

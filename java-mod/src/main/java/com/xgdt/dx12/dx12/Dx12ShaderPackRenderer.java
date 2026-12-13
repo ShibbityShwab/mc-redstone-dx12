@@ -64,7 +64,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12ShaderPackRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-shaderpack");
 
     /** 每个 pass 的 uniform 槽位字节数（CBV 偏移需 256 对齐）。 */
     static final int UNIFORM_SLOT = 1024;

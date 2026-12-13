@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(CloudRenderer.class)
 public class CloudRendererShaderPackMixin {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-cloud-mixin");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-cloud-mixin");
     private static int calls;
 
     // 26.4: render(CloudStatus, RenderPass)

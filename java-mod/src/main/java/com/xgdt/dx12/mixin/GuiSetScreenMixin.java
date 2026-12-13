@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /**
- * 把原版视频设置界面替换为 gl4dx12 的主题界面。
+ * 把原版视频设置界面替换为 Redstone Render 的主题界面。
  *
  * <p>原版入口是 {@code OptionsScreen.init()} 里的
  * {@code () -> new VideoSettingsScreen(...)}，位于 lambda 内且没有稳定的方法名，
@@ -24,7 +24,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 @Mixin(Gui.class)
 public abstract class GuiSetScreenMixin {
     @ModifyVariable(method = "setScreen", at = @At("HEAD"), argsOnly = true)
-    private Screen gl4dx12$replaceVideoSettings(Screen screen) {
+    private Screen redstonerender$replaceVideoSettings(Screen screen) {
         if (screen != null && screen.getClass() == VideoSettingsScreen.class) {
             Minecraft minecraft = Minecraft.getInstance();
             return new Dx12VideoSettingsScreen(minecraft.gui.screen(), minecraft, minecraft.options);

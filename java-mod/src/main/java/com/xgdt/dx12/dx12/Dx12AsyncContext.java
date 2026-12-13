@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12AsyncContext implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
 
     private static final String PROP_ENABLE = "dx12.async";
     private static final String PROP_WORKERS = "dx12.async.workers";

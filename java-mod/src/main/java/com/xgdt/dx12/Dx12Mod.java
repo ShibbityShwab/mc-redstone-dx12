@@ -25,7 +25,7 @@ import org.slf4j.LoggerFactory;
  * class only needs to exist as the Fabric entry point.
  */
 public class Dx12Mod implements ClientModInitializer {
-    public static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    public static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
 
     /** F10：ITRP 风格离线渲染（冻结时间 + 亚像素抖动 + 时间累积，自动保存截图）。 */
     private static KeyMapping offlineRenderKey;
@@ -39,15 +39,15 @@ public class Dx12Mod implements ClientModInitializer {
         LOGGER.info("DX12 backend is registered via PreferredGraphicsApiMixin; "
             + "creation is driven by the vanilla backend-selection loop");
         // Category.register() 每个 Identifier 只应调用一次，两个按键共用同一个分类。
-        // The namespace stays "gl4dx12": it forms the translation key
-        // key.category.gl4dx12.main, and renaming key prefixes is the later cleanup.
+        // The namespace follows the product identity: it forms the translation key
+        // key.category.redstonerender.main.
         KeyMapping.Category category = KeyMapping.Category.register(
-            Identifier.fromNamespaceAndPath("gl4dx12", "main"));
+            Identifier.fromNamespaceAndPath("redstonerender", "main"));
         offlineRenderKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "key.gl4dx12.offline_render", InputConstants.Type.KEYBOARD, InputConstants.KEY_F10,
+            "key.redstonerender.offline_render", InputConstants.Type.KEYBOARD, InputConstants.KEY_F10,
             category));
         settingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "key.gl4dx12.settings", InputConstants.Type.KEYBOARD, InputConstants.KEY_F9,
+            "key.redstonerender.settings", InputConstants.Type.KEYBOARD, InputConstants.KEY_F9,
             category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (offlineRenderKey.consumeClick()) {

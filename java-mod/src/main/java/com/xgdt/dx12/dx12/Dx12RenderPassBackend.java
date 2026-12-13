@@ -44,7 +44,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean UNIFORM_WITHOUT_PIPELINE =
         new java.util.concurrent.atomic.AtomicBoolean();
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
 
     private static final int USAGE_VERTEX = 0x20;
     private static final int USAGE_INDEX = 0x40;

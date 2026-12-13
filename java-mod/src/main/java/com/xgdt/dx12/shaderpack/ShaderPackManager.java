@@ -3,6 +3,7 @@ package com.xgdt.dx12.shaderpack;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -22,15 +23,20 @@ import org.slf4j.LoggerFactory;
  * 扫描 {@code <game_dir>/shaderpacks/}，管理当前启用的 HLSL 光影包。
  *
  * <p>支持 {@code .zip} 与已解压目录两种形式（与 Iris 一致）。启用状态与
- * {@code option.*} 设置值保存在 {@code config/gl4dx12-shaderpacks.properties}。
+ * {@code option.*} 设置值保存在 {@code config/redstonerender-shaderpacks.properties}。
+ * 改名前的 {@code config/gl4dx12-shaderpacks.properties} 在第一次使用时复制一次
+ * （旧文件保留不动），之后只读写新文件。
  */
 @Environment(EnvType.CLIENT)
 public final class ShaderPackManager {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-shaderpack");
     private static final ShaderPackManager INSTANCE = new ShaderPackManager();
+    /** Pre-rebrand file: copied once by {@link #migrateLegacyConfig()}, never modified. */
+    private static final String LEGACY_CONFIG_FILE = "gl4dx12-shaderpacks.properties";
 
     private final Path directory;
     private final Path configPath;
+    private final Path legacyConfigPath;
 
     private final Properties config = new Properties();
     /** packId -> (optionName -> value)；未指定的选项使用 shaders.properties 中的默认值。 */
@@ -42,9 +48,10 @@ public final class ShaderPackManager {
     private String lastError = "";
 
     private ShaderPackManager() {
-        this.directory = Path.of(System.getProperty("user.dir"), "shaderpacks");
-        this.configPath = Path.of(System.getProperty("user.dir"),
-            "config", "gl4dx12-shaderpacks.properties");
+        Path gameDir = Path.of(System.getProperty("user.dir"));
+        this.directory = gameDir.resolve("shaderpacks");
+        this.configPath = gameDir.resolve("config").resolve("redstonerender-shaderpacks.properties");
+        this.legacyConfigPath = gameDir.resolve("config").resolve(LEGACY_CONFIG_FILE);
         loadConfig();
         if (this.enabled) {
             reload();
@@ -226,14 +233,65 @@ public final class ShaderPackManager {
     // 持久化
     // ------------------------------------------------------------------
 
+    /**
+     * One-time copy of the pre-rebrand configuration. The old file is copied byte-for-byte
+     * (comments, order and unknown keys survive) and left untouched; only
+     * {@code config/redstonerender-shaderpacks.properties} is read and written from then on.
+     * Returns true when a migration happened this session.
+     */
+    private boolean migrateLegacyConfig() {
+        if (Files.exists(this.configPath) || !Files.exists(this.legacyConfigPath)) {
+            return false;
+        }
+        try {
+            Files.createDirectories(this.configPath.getParent());
+            Files.copy(this.legacyConfigPath, this.configPath);
+            return true;
+        } catch (FileAlreadyExistsException alreadyThere) {
+            // Another process created it between the check and the copy: already migrated.
+            return true;
+        } catch (IOException copyFailure) {
+            // Permission/AV failure is unlikely; fall back to a Properties rewrite, which
+            // keeps every key (comments are lost) so no shaderpack setting is dropped.
+            try {
+                Files.deleteIfExists(this.configPath);
+            } catch (IOException ignored) {
+                // A partially written target is overwritten by the fallback below.
+            }
+            try (InputStream in = Files.newInputStream(this.legacyConfigPath)) {
+                Properties legacy = new Properties();
+                legacy.load(in);
+                Files.createDirectories(this.configPath.getParent());
+                try (OutputStream out = Files.newOutputStream(this.configPath)) {
+                    legacy.store(out, "Redstone Render shaderpack configuration (migrated from "
+                        + LEGACY_CONFIG_FILE + ")");
+                }
+                return true;
+            } catch (IOException fallbackFailure) {
+                LOGGER.warn("[shaderpack] 配置迁移失败 ({} -> {}): {}；本次会话只读旧文件",
+                    LEGACY_CONFIG_FILE, this.configPath.getFileName(),
+                    fallbackFailure.getMessage());
+                return false;
+            }
+        }
+    }
+
     private void loadConfig() {
-        if (!Files.isRegularFile(this.configPath)) {
+        boolean migrated = migrateLegacyConfig();
+        Path source = Files.isRegularFile(this.configPath) ? this.configPath
+            : (Files.isRegularFile(this.legacyConfigPath) ? this.legacyConfigPath : null);
+        if (source == null) {
             return;
         }
-        try (InputStream in = Files.newInputStream(this.configPath)) {
+        try (InputStream in = Files.newInputStream(source)) {
             this.config.load(in);
         } catch (IOException e) {
             LOGGER.warn("[shaderpack] 读取配置失败: {}", e.getMessage());
+            return;
+        }
+        if (migrated) {
+            LOGGER.info("[shaderpack] 配置已迁移: {} -> {}（旧文件保留）",
+                this.legacyConfigPath, this.configPath);
         }
         this.enabled = Boolean.parseBoolean(this.config.getProperty("enabled", "false"));
         this.activeId = this.config.getProperty("active", "");
@@ -272,7 +330,7 @@ public final class ShaderPackManager {
         try {
             Files.createDirectories(this.configPath.getParent());
             try (OutputStream out = Files.newOutputStream(this.configPath)) {
-                this.config.store(out, "gl4dx12 HLSL shaderpack configuration");
+                this.config.store(out, "Redstone Render HLSL shaderpack configuration");
             }
         } catch (IOException e) {
             LOGGER.warn("[shaderpack] 保存配置失败: {}", e.getMessage());

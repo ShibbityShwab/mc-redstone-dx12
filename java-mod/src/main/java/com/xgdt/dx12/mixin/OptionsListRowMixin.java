@@ -31,7 +31,7 @@ public abstract class OptionsListRowMixin {
     private List<OptionsList.OptionInstanceWidget> children;
 
     @Inject(method = "extractContent", at = @At("HEAD"), cancellable = true)
-    private void gl4dx12$layoutRow(GuiGraphicsExtractor graphics, boolean hovered, CallbackInfo ci) {
+    private void redstonerender$layoutRow(GuiGraphicsExtractor graphics, boolean hovered, CallbackInfo ci) {
         LayoutElement self = (LayoutElement) (Object) this;
         int rowLeft = self.getX();
         int rowWidth = self.getWidth();

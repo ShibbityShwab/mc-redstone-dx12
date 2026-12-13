@@ -43,7 +43,7 @@ public abstract class OptionsListHeaderMixin {
     private FocusableTextWidget widget;
 
     @Inject(method = "extractContent", at = @At("HEAD"), cancellable = true)
-    private void gl4dx12$layoutHeader(GuiGraphicsExtractor graphics, boolean hovered, CallbackInfo ci) {
+    private void redstonerender$layoutHeader(GuiGraphicsExtractor graphics, boolean hovered, CallbackInfo ci) {
         LayoutElement self = (LayoutElement) (Object) this;
         int contentX = self.getX() + CONTENT_PADDING;
         int contentWidth = Math.max(0, self.getWidth() - CONTENT_PADDING * 2);

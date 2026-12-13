@@ -31,7 +31,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(PreferredGraphicsApi.class)
 public abstract class PreferredGraphicsApiMixin {
     @Inject(method = "getBackendsToTry", at = @At("RETURN"), cancellable = true)
-    private void gl4dx12$injectDx12Backend(CallbackInfoReturnable<GpuBackend[]> cir) {
+    private void redstonerender$injectDx12Backend(CallbackInfoReturnable<GpuBackend[]> cir) {
         GlBackend gl = new GlBackend();
         VulkanBackend vulkan = new VulkanBackend();
         Dx12Backend dx12 = new Dx12Backend();

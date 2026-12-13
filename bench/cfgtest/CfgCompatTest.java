@@ -1,4 +1,5 @@
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.shaderpack.ShaderPackManager;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -10,18 +11,24 @@ import java.util.Arrays;
  * {@code gbuffer} switch.
  *
  * <p>Runs against a COPY of a pre-rebrand {@code config/gl4dx12.properties} (which
- * still contains {@code gbuffer=0} and the shipped profile). Proves four things:
+ * still contains {@code gbuffer=0} and the shipped profile). Proves five things:
  * <ol>
  *   <li>the mod creates {@code config/redstonerender.properties} from it;</li>
  *   <li>the tolerated legacy {@code gbuffer} key is dropped from the NEW file on the
  *       next save (one-release tolerance, then gone);</li>
  *   <li>the legacy file is left byte-identical: the migration is a copy, not a move;</li>
  *   <li>the shipped values load and survive the save round trip.</li>
+ *   <li>the shaderpack configuration migrates the same way: a pre-rebrand
+ *       {@code config/gl4dx12-shaderpacks.properties} is copied to
+ *       {@code config/redstonerender-shaderpacks.properties} with its keys preserved and
+ *       the legacy file left byte-identical, while writes go to the new file only.</li>
  * </ol>
  *
  * <p>Run with the JVM's working directory set to a scratch directory that contains
  * {@code config/gl4dx12.properties} and does NOT contain
- * {@code config/redstonerender.properties} (the gate refuses a dirty scratch dir):
+ * {@code config/redstonerender.properties} (the gate refuses a dirty scratch dir). The
+ * shaderpack part builds its own throw-away directory, so no second fixture is needed;
+ * run it in a fresh JVM because {@link ShaderPackManager} is a singleton.
  * <pre>
  *   java -cp &lt;classes + slf4j&gt; CfgCompatTest
  * </pre>
@@ -106,6 +113,44 @@ public final class CfgCompatTest {
             + " rt_hand_denoise=" + c.getRtHandDenoise());
         check("gbuffer-dropped-from-new-file", !gbufferAfter);
         check("legacy-untouched-after-save", legacyUntouchedAfterSave);
+
+        // ------------------------------------------------------------------
+        // Shaderpack config identity migration (new file added 2026-12-13).
+        // Self-contained: a scratch game dir is created here, so the caller only
+        // has to provide the main config/gl4dx12.properties fixture above.
+        // ------------------------------------------------------------------
+        Path shaderScratch = Files.createTempDirectory("rr-shaderpack-cfg");
+        Path shaderConfigDir = Files.createDirectories(shaderScratch.resolve("config"));
+        Path shaderLegacy = shaderConfigDir.resolve("gl4dx12-shaderpacks.properties");
+        Path shaderMigrated = shaderConfigDir.resolve("redstonerender-shaderpacks.properties");
+        Files.writeString(shaderLegacy,
+            "enabled=false\nactive=\noption.example.ENABLED=1.0\n",
+            StandardCharsets.UTF_8);
+        byte[] shaderLegacyBefore = Files.readAllBytes(shaderLegacy);
+        String previousUserDir = System.getProperty("user.dir");
+        System.setProperty("user.dir", shaderScratch.toAbsolutePath().toString());
+        try {
+            ShaderPackManager shaderPacks = ShaderPackManager.getInstance();
+            boolean shaderNewCreated = Files.exists(shaderMigrated);
+            boolean shaderLegacyUntouchedAfterLoad =
+                Arrays.equals(shaderLegacyBefore, Files.readAllBytes(shaderLegacy));
+            float migratedValue = shaderPacks.getSetting("example", "ENABLED", -1.0f);
+            shaderPacks.setSetting("example", "ENABLED", 2.0f);
+            String shaderMigratedAfter = Files.readString(shaderMigrated, StandardCharsets.UTF_8);
+            boolean shaderLegacyUntouchedAfterSave =
+                Arrays.equals(shaderLegacyBefore, Files.readAllBytes(shaderLegacy));
+            System.out.println("shaderpack  migrated=" + shaderNewCreated
+                + " value=" + migratedValue
+                + " saved=" + shaderMigratedAfter.contains("option.example.ENABLED=2.0"));
+            check("shaderpack-new-file-created", shaderNewCreated);
+            check("shaderpack-legacy-untouched-after-load", shaderLegacyUntouchedAfterLoad);
+            check("shaderpack-keys-preserved", migratedValue == 1.0f);
+            check("shaderpack-writes-new-file",
+                shaderMigratedAfter.contains("option.example.ENABLED=2.0"));
+            check("shaderpack-legacy-untouched-after-save", shaderLegacyUntouchedAfterSave);
+        } finally {
+            System.setProperty("user.dir", previousUserDir);
+        }
 
         boolean pass = failures == 0;
         System.out.println(pass ? "CFG-COMPAT PASS" : "CFG-COMPAT FAIL");

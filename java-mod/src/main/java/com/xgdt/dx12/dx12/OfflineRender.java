@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
 @Environment(EnvType.CLIENT)
 public final class OfflineRender {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-shaderpack");
 
     /** 默认累积帧数：64 帧刚好铺满 8x8 抖动网格。 */
     public static final int DEFAULT_SAMPLES = 64;

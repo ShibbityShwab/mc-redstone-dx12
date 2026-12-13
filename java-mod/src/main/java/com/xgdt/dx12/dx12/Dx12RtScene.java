@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class Dx12RtScene {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-shaderpack");
 
     /**
      * 世界几何捕获开关。由两个驱动之一拥有：

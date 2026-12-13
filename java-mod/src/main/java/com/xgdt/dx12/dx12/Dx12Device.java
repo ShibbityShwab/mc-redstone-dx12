@@ -62,7 +62,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public class Dx12Device implements GpuDeviceBackend {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
 
     /** P15 诊断：标记 DX12 后端是否已成功初始化。 */
     private static volatile boolean initialized = false;

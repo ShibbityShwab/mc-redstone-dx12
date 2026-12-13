@@ -61,7 +61,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12LodRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-lod");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender-lod");
 
     private static final Dx12LodRenderer INSTANCE = new Dx12LodRenderer();
 

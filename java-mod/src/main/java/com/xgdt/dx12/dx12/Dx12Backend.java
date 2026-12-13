@@ -47,7 +47,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public class Dx12Backend implements GpuBackend {
-    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
 
     /** Window created by {@link #createWindow}: 26.3 hands window ownership to the backend. */
     private volatile long window;
