@@ -1,0 +1,20 @@
+//! Build the single C++ SEH shim for `ffxDispatch`.
+//!
+//! Rust cannot express `__try/__except`; the AMD provider can raise an access violation inside
+//! D3D12Core when it is handed an invalid resource. `shim/ffx_guard.cpp` is the only foreign
+//! code in this crate and exists so a bad dispatch disables FSR4 instead of killing the client
+//! (`renderer/docs/PORTING-MANIFEST-ffx.md` §7, §14).
+
+fn main() {
+    println!("cargo:rerun-if-changed=shim/ffx_guard.cpp");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        // The renderer is Windows-only; keep the crate checkable elsewhere without pretending a
+        // SEH guard exists there.
+        return;
+    }
+    cc::Build::new()
+        .cpp(true)
+        .file("shim/ffx_guard.cpp")
+        .warnings(false)
+        .compile("ffx_guard");
+}

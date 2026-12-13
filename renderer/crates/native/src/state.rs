@@ -68,6 +68,30 @@ use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
 use crate::surface_raw;
 
+/// The Java `dx12SetUpscaleParams` state (0 = bilinear, 1 = CAS).
+///
+/// W3 recorded nothing; W5.1 records the push so the state is honest, but the CAS/FSR4
+/// sharpening passes themselves are still deferred (see `renderer/docs/FFX.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct UpscaleParams {
+    pub(crate) mode: i32,
+    pub(crate) sharpness: f32,
+}
+
+/// The last `dx12Fsr4SetPresentInputs` push (present-path depth/MV handles).
+///
+/// The present path itself is deferred until the Rust frame-capture layer and the blit
+/// upscale-source handoff land; recording the push lets the status/evidence lines distinguish
+/// "Java never pushed inputs" from "inputs pushed but present dispatch not wired".
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Fsr4PresentInputs {
+    pub(crate) depth: u64,
+    pub(crate) motion_vectors: u64,
+    pub(crate) render_width: u32,
+    pub(crate) render_height: u32,
+    pub(crate) pushes: u64,
+}
+
 /// The stride a `dx12CreateBuffer` buffer is declared with.
 ///
 /// The frozen ABI's `createBuffer(usage, size)` carries no stride, and the C++ oracle kept the
@@ -944,6 +968,20 @@ pub(crate) struct Bridge {
     /// per-back-buffer fence value (the oracle reads `getActiveSurface()` in
     /// `submitCommandList`, `dx12_device.cpp:2816-2824`).
     active_surface: Option<u64>,
+    /// W5.1 FSR4 runtime: config, ffx library/context, provider/version/status.
+    ///
+    /// It is deliberately independent of [`Session`]: Java may push
+    /// `dx12Fsr4SetConfig` before the device exists, and `dx12Fsr4IsActive` must answer `false`
+    /// without creating a device.
+    fsr4: redstone_ffx::upscale::Fsr4Runtime,
+    /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
+    upscale_params: UpscaleParams,
+    /// The `dx12Fsr4SetPresentInputs` push (recorded; present dispatch still deferred).
+    fsr4_present_inputs: Fsr4PresentInputs,
+    /// One-shot evidence that `dx12Fsr4IsAvailable` was called without a device.
+    fsr4_no_device_logged: bool,
+    /// One-shot evidence that the present path is deferred (never per frame).
+    fsr4_present_deferred_logged: bool,
 }
 
 // SAFETY: every access to a `Bridge` (and therefore to its COM interfaces, the mapped buffer
@@ -1010,6 +1048,128 @@ impl Bridge {
         self.session
             .as_ref()
             .map_or(0, |session| session.device.timestamp_frequency())
+    }
+
+    // -- FSR4 (W5.1) -------------------------------------------------------
+
+    /// `dx12Fsr4IsAvailable`: load the signed runtime and create the capability context.
+    ///
+    /// Semantics follow the oracle (`fsr4IsAvailable:776-808`): a DLL-only check is not enough;
+    /// availability means "the device can create an FSR4 context". The runtime logs one
+    /// `[dx12-fsr] available=…` line per distinct outcome and never throws.
+    fn fsr4_is_available(&mut self) -> bool {
+        let Bridge {
+            session,
+            fsr4,
+            fsr4_no_device_logged,
+            ..
+        } = self;
+        let Some(session) = session.as_ref() else {
+            if !*fsr4_no_device_logged {
+                *fsr4_no_device_logged = true;
+                evidence(
+                    "[dx12-fsr] available=0 active=0 reason=no D3D12 device \
+                     (dx12Fsr4IsAvailable is called after dx12CreateDevice)",
+                );
+            }
+            return false;
+        };
+        fsr4.probe(session.device.raw_device())
+    }
+
+    /// `dx12Fsr4IsActive`: enabled **and** a context exists; no probe side effects.
+    fn fsr4_is_active(&self) -> bool {
+        self.fsr4.is_active()
+    }
+
+    /// `dx12GetFsr4Status`: the one-line settings/evidence string.
+    fn fsr4_status(&self) -> String {
+        self.fsr4.status_text()
+    }
+
+    /// `dx12Fsr4SetConfig`: the runtime clamps quality and logs only on change.
+    fn fsr4_set_config(&mut self, enabled: bool, quality: i32) {
+        self.fsr4.set_config(enabled, quality);
+    }
+
+    /// `dx12Fsr4SetPresentInputs`: record the push once per change.
+    fn fsr4_set_present_inputs(
+        &mut self,
+        depth: u64,
+        motion_vectors: u64,
+        width: i32,
+        height: i32,
+    ) {
+        let changed = depth != self.fsr4_present_inputs.depth
+            || motion_vectors != self.fsr4_present_inputs.motion_vectors
+            || width.max(0) as u32 != self.fsr4_present_inputs.render_width
+            || height.max(0) as u32 != self.fsr4_present_inputs.render_height;
+        let next = Fsr4PresentInputs {
+            depth,
+            motion_vectors,
+            render_width: width.max(0) as u32,
+            render_height: height.max(0) as u32,
+            pushes: self.fsr4_present_inputs.pushes.saturating_add(1),
+        };
+        if changed {
+            evidence(format!(
+                "[dx12-fsr] present inputs pushed: depth=0x{:016X} mv=0x{:016X} render={}x{} \
+                 (recorded; present-path dispatch is deferred until the Rust capture layer lands)",
+                next.depth, next.motion_vectors, next.render_width, next.render_height
+            ));
+        }
+        self.fsr4_present_inputs = next;
+    }
+
+    /// `dx12Fsr4Present`: the present-path upscale is not wired yet; say so once, never crash.
+    ///
+    /// The export is `(ctx, surface, colorTex, depthTex, mvTex, renderW, renderH) -> boolean`.
+    /// Until the Rust frame-capture layer and the blit upscale-source handoff exist, claiming
+    /// success here would be a false "FSR4 is upscaling the frame" signal, so this returns
+    /// `false` (Java keeps the normal present path) and records the exact gap once.
+    #[allow(clippy::too_many_arguments)]
+    fn fsr4_present(
+        &mut self,
+        ctx: u64,
+        surface: u64,
+        color: u64,
+        depth: u64,
+        motion_vectors: u64,
+        render_width: i32,
+        render_height: i32,
+    ) -> bool {
+        if !self.fsr4_present_deferred_logged {
+            self.fsr4_present_deferred_logged = true;
+            let reason = if self.fsr4.is_active() {
+                "Rust blit/present upscale-source handoff not wired (W5.2)"
+            } else {
+                "FSR4 is not active (no context or config disabled)"
+            };
+            evidence(format!(
+                "[dx12-fsr] present path deferred: ctx=0x{ctx:016X} surface=0x{surface:016X} \
+                 color=0x{color:016X} depth=0x{depth:016X} mv=0x{motion_vectors:016X} \
+                 render={}x{} reason={reason}",
+                render_width.max(0),
+                render_height.max(0)
+            ));
+        }
+        false
+    }
+
+    /// `dx12SetUpscaleParams`: record mode/sharpness honestly (the CAS pass itself is deferred).
+    fn set_upscale_params(&mut self, mode: i32, sharpness: f32) {
+        let next = UpscaleParams {
+            mode,
+            sharpness: sharpness.clamp(0.0, 1.0),
+        };
+        if next != self.upscale_params {
+            evidence(format!(
+                "[dx12-blit] upscale params: mode={} sharpness={:.2} (recorded; the bilinear \
+                 scaled blit stays the active path, CAS/FSR4 sharpening not wired)",
+                next.mode, next.sharpness
+            ));
+            self.upscale_params = next;
+        }
     }
 
     // -- RT scene (W4.1) ---------------------------------------------------
@@ -5432,6 +5592,66 @@ pub(crate) fn timestamp_frequency() -> u64 {
     with_bridge(|bridge| Ok(bridge.timestamp_frequency())).unwrap_or_default()
 }
 
+// -- FSR4 (W5.1) --------------------------------------------------------------
+
+/// `dx12Fsr4IsAvailable`: `false` on every failure path (missing DLL/symbol, no device, provider
+/// error); the runtime's `[dx12-fsr] available=…` line carries the reason.
+pub(crate) fn fsr4_is_available() -> bool {
+    with_bridge(|bridge| Ok(bridge.fsr4_is_available())).unwrap_or(false)
+}
+
+/// `dx12Fsr4IsActive`: no context means `false`, whatever the config says.
+pub(crate) fn fsr4_is_active() -> bool {
+    with_bridge(|bridge| Ok(bridge.fsr4_is_active())).unwrap_or(false)
+}
+
+/// `dx12GetFsr4Status`: a non-empty line in every state (never throws).
+pub(crate) fn fsr4_status() -> String {
+    with_bridge(|bridge| Ok(bridge.fsr4_status()))
+        .unwrap_or_else(|_| "FSR4: bridge unavailable".to_owned())
+}
+
+/// `dx12Fsr4SetConfig`: store/clamp the Java config; the runtime logs changes.
+pub(crate) fn fsr4_set_config(enabled: bool, quality: i32) {
+    let _ = with_bridge(|bridge| {
+        bridge.fsr4_set_config(enabled, quality);
+        Ok(())
+    });
+}
+
+/// `dx12Fsr4SetPresentInputs`: record the Java push (no GPU work yet).
+pub(crate) fn fsr4_set_present_inputs(depth: u64, motion_vectors: u64, width: i32, height: i32) {
+    let _ = with_bridge(|bridge| {
+        bridge.fsr4_set_present_inputs(depth, motion_vectors, width, height);
+        Ok(())
+    });
+}
+
+/// `dx12Fsr4Present`: always `false` until the present-path handoff lands; one evidence line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fsr4_present(
+    ctx: u64,
+    surface: u64,
+    color: u64,
+    depth: u64,
+    motion_vectors: u64,
+    width: i32,
+    height: i32,
+) -> bool {
+    with_bridge(|bridge| {
+        Ok(bridge.fsr4_present(ctx, surface, color, depth, motion_vectors, width, height))
+    })
+    .unwrap_or(false)
+}
+
+/// `dx12SetUpscaleParams`: record the blit upscale push (the CAS pass remains deferred).
+pub(crate) fn set_upscale_params(mode: i32, sharpness: f32) {
+    let _ = with_bridge(|bridge| {
+        bridge.set_upscale_params(mode, sharpness);
+        Ok(())
+    });
+}
+
 /// `dx12RunDxrSmokeTest`: the W4 DXR smoke path, rendered as the one line Java logs.
 ///
 /// Never throws and never returns an empty string: every outcome is a `DXR smoke: …` line, so
@@ -7534,5 +7754,70 @@ mod tests {
             assert!(log.contains(needle), "dll-diag.log is missing {needle:?}");
         }
         destroy_command_encoder(encoder);
+    }
+
+    #[test]
+    fn fsr4_without_a_device_is_inactive_and_never_creates_one() {
+        // A fresh Bridge has no Session and no FSR4 context. Every availability/activation answer
+        // must stay false without creating a device or a context.
+        let mut bridge = Bridge::default();
+        assert!(bridge.session.is_none());
+        assert!(!bridge.fsr4_is_active());
+        assert!(!bridge.fsr4_is_available());
+        assert!(
+            bridge.session.is_none(),
+            "dx12Fsr4IsAvailable must not create a D3D12 device"
+        );
+        let status = bridge.fsr4_status();
+        assert!(
+            status.contains("not initialised") || status.contains("unavailable"),
+            "{status}"
+        );
+        assert!(!status.contains("active=1"), "{status}");
+
+        // The present path is deferred, not falsely successful.
+        assert!(!bridge.fsr4_present(1, 2, 3, 4, 5, 857, 482));
+    }
+
+    #[test]
+    fn the_upscale_param_push_is_recorded_and_clamped_without_claiming_a_cas_pass() {
+        let mut bridge = Bridge::default();
+        bridge.set_upscale_params(1, 1.5);
+        assert_eq!(
+            bridge.upscale_params,
+            UpscaleParams {
+                mode: 1,
+                sharpness: 1.0
+            }
+        );
+        bridge.set_upscale_params(0, -0.25);
+        assert_eq!(
+            bridge.upscale_params,
+            UpscaleParams {
+                mode: 0,
+                sharpness: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn fsr4_present_inputs_record_every_push_and_log_only_when_the_inputs_change() {
+        let mut bridge = Bridge::default();
+        bridge.fsr4_set_present_inputs(0x11, 0, 857, 482);
+        assert_eq!(
+            bridge.fsr4_present_inputs,
+            Fsr4PresentInputs {
+                depth: 0x11,
+                motion_vectors: 0,
+                render_width: 857,
+                render_height: 482,
+                pushes: 1
+            }
+        );
+        bridge.fsr4_set_present_inputs(0x11, 0, 857, 482);
+        assert_eq!(
+            bridge.fsr4_present_inputs.pushes, 2,
+            "identical pushes are still counted"
+        );
     }
 }

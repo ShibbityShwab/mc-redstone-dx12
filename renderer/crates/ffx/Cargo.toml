@@ -6,4 +6,23 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+redstone-diag = { path = "../diag" }
 thiserror.workspace = true
+# The FFX API is a C ABI behind signed AMD DLLs. `windows` supplies the dynamic-loader and
+# D3D12/DXGI types the loader and `ffxApiGetResourceDX12` port need; there is no import library.
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+] }
+
+[build-dependencies]
+# One C++ translation unit for the MSVC-only SEH guard around `ffxDispatch` (manifest §7/§14).
+cc = "1"
+
+[dev-dependencies]
+# GPU probe only: the synthetic FSR4 dispatch test creates its device/queue through the same
+# session layer the in-game path uses (debug layer + DRED included).
+redstone-gpu = { path = "../gpu" }

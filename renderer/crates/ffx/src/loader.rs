@@ -1,0 +1,821 @@
+//! Data-driven loader for the five signed Redstone DLLs (`PORTING-MANIFEST-ffx.md` §8).
+//!
+//! Search order, per DLL:
+//!
+//! 1. that effect's environment directory (`DX12_FSR4_DLL_DIR`, `DX12_NRC_DLL_DIR`,
+//!    `DX12_FG_DLL_DIR`);
+//! 2. the directory containing `dx12_mc.dll` (the module this code lives in);
+//! 3. the bare file name on the system search path.
+//!
+//! Every candidate that has a directory is loaded by **absolute path** so a same-named DLL on
+//! `PATH` cannot win. The loader also pre-loads the provider module from the same directory
+//! before the loader DLL is asked for a context; the FFX loader resolves providers from
+//! already-loaded modules first, which pins the provider to the signed binary we verified.
+//!
+//! HMODULEs are deliberately leaked (never `FreeLibrary`): the AMD backends keep worker threads
+//! and unloading them during shutdown has crashed the host (`fsr4_upscale.cpp:1276-1277`).
+
+#![allow(unsafe_code)] // LoadLibraryW / GetProcAddress are process-wide Win32 calls.
+
+use std::ffi::{CStr, c_char};
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use redstone_diag::evidence;
+use windows::Win32::Foundation::{HMODULE, MAX_PATH};
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+use windows::Win32::System::Environment::GetEnvironmentVariableW;
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
+};
+use windows::core::{Interface, PCWSTR};
+
+use crate::FfxError;
+use crate::api::{
+    self, CreateBackendDx12Desc, CreateContextDescUpscale, CreateContextDescUpscaleVersion,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION,
+    FFX_API_QUERY_DESC_TYPE_GET_VERSIONS, FFX_API_RETURN_OK, FFX_UPSCALER_VERSION, FfxApiHeader,
+    FfxContext, PfnFfxConfigure, PfnFfxCreateContext, PfnFfxDestroyContext, PfnFfxDispatch,
+    PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
+};
+
+// ---------------------------------------------------------------------------------------------
+// DLL specifications
+// ---------------------------------------------------------------------------------------------
+
+/// One signed Redstone binary and where the C++ hosts looked for it.
+#[derive(Debug)]
+pub struct DllSpec {
+    /// Stable key used in logs/tests (`loader`, `upscaler`, …).
+    pub key: &'static str,
+    /// Environment variables consulted, in order (one per host that consumes the module).
+    pub env_vars: &'static [&'static str],
+    /// File names tried, in order. Only the loader has two (SDK 2.x name and the 1.x alias).
+    pub file_names: &'static [&'static str],
+    /// Exports resolved after load. Provider modules are preloaded, not entry-point hosts.
+    pub required_exports: &'static [&'static str],
+}
+
+pub const LOADER_DLL: DllSpec = DllSpec {
+    key: "loader",
+    env_vars: &["DX12_FSR4_DLL_DIR", "DX12_NRC_DLL_DIR", "DX12_FG_DLL_DIR"],
+    file_names: &["amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll"],
+    required_exports: &[
+        "ffxCreateContext",
+        "ffxDestroyContext",
+        "ffxQuery",
+        "ffxDispatch",
+    ],
+};
+
+pub const UPSCALER_DLL: DllSpec = DllSpec {
+    key: "upscaler",
+    env_vars: &["DX12_FSR4_DLL_DIR"],
+    file_names: &["amd_fidelityfx_upscaler_dx12.dll"],
+    required_exports: &[],
+};
+
+pub const FRAMEGEN_DLL: DllSpec = DllSpec {
+    key: "framegen",
+    // The FG host's own variable first; the FSR4 deployment directory is the shared fallback
+    // because `deploy-dx12-26.4.ps1` copies all five signed DLLs beside `dx12_mc.dll`.
+    env_vars: &["DX12_FG_DLL_DIR", "DX12_FSR4_DLL_DIR"],
+    file_names: &["amd_fidelityfx_framegeneration_dx12.dll"],
+    required_exports: &[],
+};
+
+pub const DENOISER_DLL: DllSpec = DllSpec {
+    key: "denoiser",
+    env_vars: &["DX12_FSR4_DLL_DIR"],
+    file_names: &["amd_fidelityfx_denoiser_dx12.dll"],
+    required_exports: &[],
+};
+
+pub const RADIANCECACHE_DLL: DllSpec = DllSpec {
+    key: "radiancecache",
+    env_vars: &["DX12_NRC_DLL_DIR", "DX12_FSR4_DLL_DIR"],
+    file_names: &["amd_fidelityfx_radiancecache_dx12.dll"],
+    required_exports: &[],
+};
+
+/// All five Redstone binaries, in dependency order. The loader is data-driven for all of them
+/// even though W5.1 only wires the upscaler.
+pub const REDSTONE_DLLS: [&DllSpec; 5] = [
+    &LOADER_DLL,
+    &UPSCALER_DLL,
+    &FRAMEGEN_DLL,
+    &DENOISER_DLL,
+    &RADIANCECACHE_DLL,
+];
+
+/// Where one load candidate came from (kept for the error text and the tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateKind {
+    Env(&'static str),
+    ModuleDir,
+    SystemPath,
+}
+
+/// One `LoadLibraryW` attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub file_name: &'static str,
+    pub path: String,
+    pub kind: CandidateKind,
+    pub absolute: bool,
+}
+
+/// Build the search list for `spec`, in the C++ order, without touching the filesystem.
+///
+/// `env` is injected so the ordering is unit-testable; production passes
+/// [`environment_value`]. Duplicate paths are removed (the C++ code only deduplicated the module
+/// directory against the first environment directory, but a duplicate load is harmless and the
+/// strict order is what the contract pins).
+pub fn candidates(
+    spec: &DllSpec,
+    env: &dyn Fn(&str) -> Option<String>,
+    module_dir: Option<&Path>,
+) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    let mut push = |candidate: Candidate| {
+        let key = candidate.path.to_ascii_lowercase();
+        if seen.iter().any(|existing| existing == &key) {
+            return;
+        }
+        seen.push(key);
+        out.push(candidate);
+    };
+
+    for file_name in spec.file_names {
+        for var in spec.env_vars {
+            let Some(dir) = env(var) else { continue };
+            let dir = dir.trim_end_matches(['\\', '/']);
+            if dir.is_empty() {
+                continue;
+            }
+            push(Candidate {
+                file_name,
+                path: format!("{dir}\\{file_name}"),
+                kind: CandidateKind::Env(var),
+                absolute: true,
+            });
+        }
+        if let Some(dir) = module_dir {
+            push(Candidate {
+                file_name,
+                path: dir.join(file_name).to_string_lossy().into_owned(),
+                kind: CandidateKind::ModuleDir,
+                absolute: true,
+            });
+        }
+        push(Candidate {
+            file_name,
+            path: (*file_name).to_owned(),
+            kind: CandidateKind::SystemPath,
+            absolute: false,
+        });
+    }
+    out
+}
+
+/// A loaded module. The HMODULE is never freed (see module docs).
+pub struct Module {
+    pub spec_key: &'static str,
+    pub file_name: &'static str,
+    pub path: String,
+    handle: HMODULE,
+}
+
+impl Module {
+    /// Resolve and load one DLL through the fixed search order.
+    pub fn load(spec: &'static DllSpec) -> Result<Self, FfxError> {
+        let module_dir = module_directory();
+        let candidates = candidates(spec, &environment_value, module_dir.as_deref());
+        let mut searched = Vec::new();
+        for candidate in &candidates {
+            match load_library(&candidate.path) {
+                Ok(handle) => {
+                    let via = match candidate.kind {
+                        CandidateKind::SystemPath => "from the system search path".to_owned(),
+                        CandidateKind::Env(var) => format!("via {var}"),
+                        CandidateKind::ModuleDir => "beside dx12_mc.dll".to_owned(),
+                    };
+                    evidence(format!("[dx12-fsr] loaded {} ({via})", candidate.path));
+                    return Ok(Self {
+                        spec_key: spec.key,
+                        file_name: candidate.file_name,
+                        path: candidate.path.clone(),
+                        handle,
+                    });
+                }
+                Err(error) => searched.push(format!("{} [{error}]", candidate.path)),
+            }
+        }
+        Err(FfxError::DllNotFound {
+            dll: spec.file_names[0],
+            searched: searched.join(", "),
+            env_hint: spec.env_vars.join("/"),
+        })
+    }
+
+    /// `GetProcAddress` for one export (used by [`FfxLibrary`] and the version probe).
+    fn export<T: Copy>(&self, name: &'static str) -> Result<T, FfxError> {
+        let proc = resolve_export(self.handle, name).ok_or(FfxError::MissingExport {
+            dll: self.file_name,
+            export: name,
+        })?;
+        debug_assert_eq!(
+            std::mem::size_of::<T>(),
+            std::mem::size_of_val(&proc),
+            "every FFX entry point is a plain function pointer"
+        );
+        // SAFETY: `T` is always one of the `PfnFfx*` aliases above, all `unsafe extern "system"`
+        // function pointers; GetProcAddress returned a function address or None.
+        Ok(unsafe { std::mem::transmute_copy(&proc) })
+    }
+}
+
+/// Probe every Redstone DLL through the production search order.
+///
+/// This is the W5.1 "loader finds all five DLLs" gate. It is only called by the GPU probe /
+/// offline harness: the in-game path loads the loader and upscaler lazily, because preloading
+/// 37 MB of providers for a disabled feature is exactly what the oracle avoided.
+pub fn probe_redstone_dlls() -> Vec<(&'static str, Result<String, FfxError>)> {
+    REDSTONE_DLLS
+        .iter()
+        .map(|spec| (spec.key, Module::load(spec).map(|module| module.path)))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// ffx-api loader + entry points
+// ---------------------------------------------------------------------------------------------
+
+/// The resolved ffx-api loader and its preloaded upscaler module.
+pub struct FfxLibrary {
+    pub loader: Module,
+    pub upscaler: Option<Module>,
+    pub configure: Option<PfnFfxConfigure>,
+    create_context: PfnFfxCreateContext,
+    destroy_context: PfnFfxDestroyContext,
+    query: PfnFfxQuery,
+    dispatch: PfnFfxDispatch,
+}
+
+impl FfxLibrary {
+    /// Load the loader DLL, resolve the four required entry points, then preload the upscaler.
+    ///
+    /// A missing upscaler is not a load failure: `ffxCreateContext` reports
+    /// `FFX_API_RETURN_NO_PROVIDER` and the runtime records an honest unavailable state.
+    pub fn load() -> Result<Self, FfxError> {
+        let loader = Module::load(&LOADER_DLL)?;
+        let create_context: PfnFfxCreateContext = loader.export("ffxCreateContext")?;
+        let destroy_context: PfnFfxDestroyContext = loader.export("ffxDestroyContext")?;
+        let query: PfnFfxQuery = loader.export("ffxQuery")?;
+        let dispatch: PfnFfxDispatch = loader.export("ffxDispatch")?;
+        let configure: Option<PfnFfxConfigure> = loader.export("ffxConfigure").ok();
+
+        let upscaler = match Module::load(&UPSCALER_DLL) {
+            Ok(module) => Some(module),
+            Err(error) => {
+                evidence(format!(
+                    "[dx12-fsr] upscaler module not preloaded: {error}; ffxCreateContext will \
+                     search the loader's own directory"
+                ));
+                None
+            }
+        };
+
+        evidence(format!(
+            "[dx12-fsr] ffx-api resolved: loader='{}' upscaler='{}' exports=createContext/\
+             destroyContext/query/dispatch{}",
+            loader.path,
+            upscaler
+                .as_ref()
+                .map_or("(not preloaded)", |module| module.path.as_str()),
+            if configure.is_some() {
+                "/configure"
+            } else {
+                ""
+            }
+        ));
+        Ok(Self {
+            loader,
+            upscaler,
+            configure,
+            create_context,
+            destroy_context,
+            query,
+            dispatch,
+        })
+    }
+
+    /// `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)`.
+    ///
+    /// The count call fills `outputCount`; the second call receives arrays whose names are
+    /// pointers into provider memory, so every name is copied before returning.
+    pub fn query_versions(&self, device: &ID3D12Device) -> Result<Vec<VersionInfo>, FfxError> {
+        let mut count = 0u64;
+        let mut descriptor = QueryDescGetVersions {
+            header: FfxApiHeader {
+                r#type: FFX_API_QUERY_DESC_TYPE_GET_VERSIONS,
+                next: ptr::null_mut(),
+            },
+            create_desc_type: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
+            // `ID3D12Device` is a transparent wrapper; the provider needs the raw COM pointer,
+            // not the address of the Rust wrapper (that mistake is an immediate AV).
+            device: Interface::as_raw(device),
+            output_count: &mut count,
+            version_ids: ptr::null_mut(),
+            version_names: ptr::null_mut(),
+        };
+        let mut code = unsafe { (self.query)(ptr::null_mut(), &mut descriptor.header) };
+        if code != FFX_API_RETURN_OK {
+            return Err(FfxError::Api {
+                call: "ffxQuery(GetVersions count)",
+                code,
+                text: api::return_code_text(code),
+            });
+        }
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut ids = vec![0u64; count as usize];
+        let mut names: Vec<*const c_char> = vec![ptr::null(); count as usize];
+        descriptor.output_count = &mut count;
+        descriptor.version_ids = ids.as_mut_ptr();
+        descriptor.version_names = names.as_mut_ptr();
+        code = unsafe { (self.query)(ptr::null_mut(), &mut descriptor.header) };
+        if code != FFX_API_RETURN_OK {
+            return Err(FfxError::Api {
+                call: "ffxQuery(GetVersions ids/names)",
+                code,
+                text: api::return_code_text(code),
+            });
+        }
+        Ok(ids
+            .into_iter()
+            .zip(names)
+            .map(|(id, name)| VersionInfo {
+                id,
+                name: copy_c_string(name),
+            })
+            .collect())
+    }
+
+    /// `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION)` for a live context.
+    pub fn provider_version(&self, context: FfxContext) -> Result<ProviderVersion, FfxError> {
+        let mut descriptor = QueryGetProviderVersion {
+            header: FfxApiHeader {
+                r#type: FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION,
+                next: ptr::null_mut(),
+            },
+            version_id: 0,
+            version_name: ptr::null(),
+        };
+        let mut context = context;
+        let code = unsafe { (self.query)(&mut context, &mut descriptor.header) };
+        if code != FFX_API_RETURN_OK || descriptor.version_name.is_null() {
+            return Err(FfxError::Api {
+                call: "ffxQuery(GetProviderVersion)",
+                code,
+                text: api::return_code_text(code),
+            });
+        }
+        Ok(ProviderVersion {
+            id: descriptor.version_id,
+            name: copy_c_string(descriptor.version_name),
+        })
+    }
+
+    /// `ffxCreateContext` for the FSR4 upscaler.
+    ///
+    /// The descriptor chain is heap-allocated and returned with the context: the SDK contract
+    /// says the pointers passed to `ffxCreateContext` must remain live until
+    /// `ffxDestroyContext`. (The C++ oracle used stack descriptors; keeping them alive is a
+    /// deliberate hardening, not a behavioural change.)
+    pub fn create_upscale_context(
+        &self,
+        device: &ID3D12Device,
+        max_render: (u32, u32),
+        max_upscale: (u32, u32),
+        flags: u32,
+    ) -> Result<UpscaleContext, FfxError> {
+        if max_render.0 == 0 || max_render.1 == 0 || max_upscale.0 == 0 || max_upscale.1 == 0 {
+            return Err(FfxError::Argument {
+                message: "ffxCreateContext: render/upscale size must be non-zero".to_owned(),
+            });
+        }
+        let mut descs = Box::new(UpscaleContextDescs {
+            upscale: CreateContextDescUpscale {
+                header: FfxApiHeader {
+                    r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
+                    next: ptr::null_mut(),
+                },
+                flags,
+                max_render_size: api::FfxApiDimensions2D {
+                    width: max_render.0,
+                    height: max_render.1,
+                },
+                max_upscale_size: api::FfxApiDimensions2D {
+                    width: max_upscale.0,
+                    height: max_upscale.1,
+                },
+                fp_message: Some(message_callback),
+            },
+            version: CreateContextDescUpscaleVersion {
+                header: FfxApiHeader {
+                    r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
+                    next: ptr::null_mut(),
+                },
+                version: FFX_UPSCALER_VERSION,
+            },
+            backend: CreateBackendDx12Desc {
+                header: FfxApiHeader {
+                    r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12,
+                    next: ptr::null_mut(),
+                },
+                device: Interface::as_raw(device),
+            },
+        });
+        // Compute the child pointers after the Box allocation: the descs never move again.
+        let version =
+            &mut descs.version as *mut CreateContextDescUpscaleVersion as *mut FfxApiHeader;
+        let backend = &mut descs.backend as *mut CreateBackendDx12Desc as *mut FfxApiHeader;
+        descs.upscale.header.next = version;
+        descs.version.header.next = backend;
+
+        let mut raw: FfxContext = ptr::null_mut();
+        let code =
+            unsafe { (self.create_context)(&mut raw, &mut descs.upscale.header, ptr::null()) };
+        if code != FFX_API_RETURN_OK || raw.is_null() {
+            return Err(FfxError::ContextCreate {
+                code,
+                text: api::return_code_text(code),
+            });
+        }
+        let provider = self.provider_version(raw).ok();
+        Ok(UpscaleContext {
+            raw,
+            _descs: descs,
+            max_render,
+            max_upscale,
+            flags,
+            provider,
+        })
+    }
+
+    /// `ffxDestroyContext`. The caller must have waited for the GPU to idle first.
+    pub fn destroy_context(&self, context: &mut FfxContext) {
+        if context.is_null() {
+            return;
+        }
+        let code = unsafe { (self.destroy_context)(context, ptr::null()) };
+        if code != FFX_API_RETURN_OK {
+            evidence(format!(
+                "[dx12-fsr] ffxDestroyContext returned {} ({code})",
+                api::return_code_text(code)
+            ));
+        }
+        *context = ptr::null_mut();
+    }
+
+    /// Destroy a typed upscaler context (drops the retained descriptor chain afterwards).
+    pub fn destroy_upscale_context(&self, context: &mut UpscaleContext) {
+        self.destroy_context(&mut context.raw);
+    }
+
+    /// The raw `ffxDispatch` pointer, for [`crate::guarded::dispatch_guarded`].
+    pub(crate) fn dispatch_pointer(&self) -> PfnFfxDispatch {
+        self.dispatch
+    }
+}
+
+/// One context created by [`FfxLibrary::create_upscale_context`].
+pub struct UpscaleContext {
+    raw: FfxContext,
+    /// Kept alive for the entire context lifetime (SDK header contract).
+    _descs: Box<UpscaleContextDescs>,
+    pub max_render: (u32, u32),
+    pub max_upscale: (u32, u32),
+    pub flags: u32,
+    pub provider: Option<ProviderVersion>,
+}
+
+impl UpscaleContext {
+    pub fn raw(&self) -> FfxContext {
+        self.raw
+    }
+
+    pub fn covers(&self, render: (u32, u32), upscale: (u32, u32)) -> bool {
+        self.max_render.0 >= render.0
+            && self.max_render.1 >= render.1
+            && self.max_upscale.0 >= upscale.0
+            && self.max_upscale.1 >= upscale.1
+    }
+}
+
+// The descs are only read by the provider through the context; they are never dereferenced from
+// Rust after creation.
+struct UpscaleContextDescs {
+    upscale: CreateContextDescUpscale,
+    version: CreateContextDescUpscaleVersion,
+    backend: CreateBackendDx12Desc,
+}
+
+/// One version reported by `ffxQuery(GetVersions)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionInfo {
+    pub id: u64,
+    pub name: String,
+}
+
+/// The provider that actually served a context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderVersion {
+    pub id: u64,
+    pub name: String,
+}
+
+/// Format a provider id the way the C++ log lines did.
+pub fn provider_id_text(id: u64) -> String {
+    format!("0x{id:016x}")
+}
+
+/// One-line list of the versions a device reports.
+pub fn versions_text(versions: &[VersionInfo]) -> String {
+    versions
+        .iter()
+        .map(|version| format!("{}[id={}]", version.name, provider_id_text(version.id)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Win32 helpers
+// ---------------------------------------------------------------------------------------------
+
+extern "system" fn message_callback(kind: u32, message: *const u16) {
+    if message.is_null() {
+        return;
+    }
+    let mut len = 0usize;
+    // SAFETY: the provider passes a null-terminated wide string; cap the scan so a malformed
+    // pointer cannot turn logging into an infinite loop.
+    while len < 4096 && unsafe { *message.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: the first `len` UTF-16 units were just read from the provider's buffer.
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(message, len) });
+    if kind == api::FFX_API_MESSAGE_TYPE_ERROR {
+        evidence(format!("[dx12-fsr] ffx error: {text}"));
+    } else {
+        evidence(format!("[dx12-fsr] ffx warning: {text}"));
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn load_library(path: &str) -> Result<HMODULE, u32> {
+    let name = wide(path);
+    // SAFETY: `name` is a null-terminated UTF-16 buffer that outlives the call.
+    match unsafe { LoadLibraryW(PCWSTR::from_raw(name.as_ptr())) } {
+        Ok(handle) => Ok(handle),
+        // SAFETY: GetLastError has no preconditions; it reads the calling thread's last error.
+        Err(_) => Err(unsafe { windows::Win32::Foundation::GetLastError().0 }),
+    }
+}
+
+fn resolve_export(module: HMODULE, name: &'static str) -> windows::Win32::Foundation::FARPROC {
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `module` is a live HMODULE; `name` is a null-terminated ASCII export name.
+    unsafe {
+        GetProcAddress(
+            module,
+            windows::core::PCSTR::from_raw(name.as_ptr() as *const u8),
+        )
+    }
+}
+
+/// `DX12_*_DLL_DIR` as a UTF-16 string. Returns `None` for unset, empty or unreadable names.
+fn environment_value(name: &str) -> Option<String> {
+    let name = wide(name);
+    let mut buffer = vec![0u16; MAX_PATH as usize];
+    loop {
+        // SAFETY: both buffers are valid for the lengths passed.
+        let len = unsafe {
+            GetEnvironmentVariableW(PCWSTR::from_raw(name.as_ptr()), Some(buffer.as_mut_slice()))
+        };
+        if len == 0 {
+            return None;
+        }
+        if (len as usize) < buffer.len() {
+            buffer.truncate(len as usize);
+            return Some(String::from_utf16_lossy(&buffer));
+        }
+        buffer.resize(len as usize + 1, 0);
+    }
+}
+
+/// Directory of the module containing this code (`dx12_mc.dll`), or `None`.
+///
+/// The address of [`module_directory`] itself is the "module handle from address" input, exactly
+/// like `fsr4_upscale.cpp:119-133`. `UNCHANGED_REFCOUNT` keeps this from pinning the module.
+fn module_directory() -> Option<PathBuf> {
+    let mut module = HMODULE::default();
+    let address = module_directory as *const () as *const u16;
+    // SAFETY: the address is inside this loaded image; `module` is a valid out pointer.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR::from_raw(address),
+            &mut module,
+        )
+    }
+    .ok()?;
+    let mut buffer = vec![0u16; MAX_PATH as usize];
+    // SAFETY: `module` is live; the buffer is valid for its length.
+    let len = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    path.parent().map(Path::to_path_buf)
+}
+
+fn copy_c_string(value: *const c_char) -> String {
+    if value.is_null() {
+        return "(null)".to_owned();
+    }
+    // SAFETY: FFX version names are null-terminated C strings owned by the provider.
+    unsafe { CStr::from_ptr(value) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_map(pairs: &[(&'static str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<&'static str, String> = pairs
+            .iter()
+            .map(|(key, value)| (*key, (*value).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn the_search_order_is_env_then_module_dir_then_system_path() {
+        let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\sdk\\bin\\")]);
+        let module_dir = Path::new("C:\\game\\dx12mod");
+        let list = candidates(&UPSCALER_DLL, &env, Some(module_dir));
+        assert_eq!(
+            list,
+            vec![
+                Candidate {
+                    file_name: "amd_fidelityfx_upscaler_dx12.dll",
+                    path: "C:\\sdk\\bin\\amd_fidelityfx_upscaler_dx12.dll".to_owned(),
+                    kind: CandidateKind::Env("DX12_FSR4_DLL_DIR"),
+                    absolute: true,
+                },
+                Candidate {
+                    file_name: "amd_fidelityfx_upscaler_dx12.dll",
+                    path: "C:\\game\\dx12mod\\amd_fidelityfx_upscaler_dx12.dll".to_owned(),
+                    kind: CandidateKind::ModuleDir,
+                    absolute: true,
+                },
+                Candidate {
+                    file_name: "amd_fidelityfx_upscaler_dx12.dll",
+                    path: "amd_fidelityfx_upscaler_dx12.dll".to_owned(),
+                    kind: CandidateKind::SystemPath,
+                    absolute: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_env_and_module_directory_is_loaded_once() {
+        let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\game\\dx12mod")]);
+        let list = candidates(&UPSCALER_DLL, &env, Some(Path::new("C:\\game\\dx12mod")));
+        assert_eq!(list.len(), 2, "module dir == env dir must not appear twice");
+        assert_eq!(list[0].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
+        assert_eq!(list[1].kind, CandidateKind::SystemPath);
+    }
+
+    #[test]
+    fn the_loader_tries_both_sdk_file_names_before_giving_up() {
+        let env = env_map(&[]);
+        let list = candidates(&LOADER_DLL, &env, None);
+        let names: Vec<_> = list.iter().map(|candidate| candidate.file_name).collect();
+        assert_eq!(
+            names,
+            vec!["amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",],
+            "the alias order matches fsr4_upscale.cpp:298-299"
+        );
+        assert_eq!(list.len(), 2, "one system candidate per file name");
+    }
+
+    #[test]
+    fn all_five_redstone_specs_are_data_driven_and_distinct() {
+        let keys: Vec<_> = REDSTONE_DLLS.iter().map(|spec| spec.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "loader",
+                "upscaler",
+                "framegen",
+                "denoiser",
+                "radiancecache"
+            ]
+        );
+        let names: Vec<_> = REDSTONE_DLLS
+            .iter()
+            .map(|spec| spec.file_names[0])
+            .collect();
+        assert!(names.contains(&"amd_fidelityfx_upscaler_dx12.dll"));
+        assert!(names.contains(&"amd_fidelityfx_framegeneration_dx12.dll"));
+        assert!(names.contains(&"amd_fidelityfx_denoiser_dx12.dll"));
+        assert!(names.contains(&"amd_fidelityfx_radiancecache_dx12.dll"));
+        assert_eq!(LOADER_DLL.required_exports.len(), 4);
+        assert!(LOADER_DLL.required_exports.contains(&"ffxCreateContext"));
+    }
+
+    #[test]
+    fn provider_ids_and_version_lists_are_log_ready() {
+        assert_eq!(provider_id_text(0x0100_1002), "0x0000000001001002");
+        let versions = vec![
+            VersionInfo {
+                id: 0x0100_1002,
+                name: "FSR Upscaling 4.1.2".to_owned(),
+            },
+            VersionInfo {
+                id: 7,
+                name: "FSR Upscaling 3.1.4".to_owned(),
+            },
+        ];
+        assert_eq!(
+            versions_text(&versions),
+            "FSR Upscaling 4.1.2[id=0x0000000001001002], FSR Upscaling 3.1.4[id=0x0000000000000007]"
+        );
+        assert_eq!(versions_text(&[]), "");
+    }
+
+    #[test]
+    fn the_error_text_names_the_missing_dll_candidates_and_the_required_export() {
+        let missing = FfxError::DllNotFound {
+            dll: "amd_fidelityfx_dx12.dll",
+            searched: "C:\\sdk\\amd_fidelityfx_dx12.dll [126], \
+                       amd_fidelityfx_loader_dx12.dll [126]"
+                .to_owned(),
+            env_hint: "DX12_FSR4_DLL_DIR/DX12_NRC_DLL_DIR".to_owned(),
+        };
+        let text = missing.to_string();
+        assert!(text.contains("amd_fidelityfx_dx12.dll not found"), "{text}");
+        assert!(text.contains("C:\\sdk\\amd_fidelityfx_dx12.dll"), "{text}");
+        assert!(
+            text.contains("DX12_FSR4_DLL_DIR/DX12_NRC_DLL_DIR"),
+            "{text}"
+        );
+
+        let export = FfxError::MissingExport {
+            dll: "amd_fidelityfx_dx12.dll",
+            export: "ffxCreateContext",
+        };
+        assert_eq!(
+            export.to_string(),
+            "amd_fidelityfx_dx12.dll is missing required export ffxCreateContext"
+        );
+
+        let provider = FfxError::ContextCreate {
+            code: crate::api::FFX_API_RETURN_NO_PROVIDER,
+            text: "no provider",
+        };
+        assert_eq!(
+            provider.to_string(),
+            "ffxCreateContext failed: no provider (4)"
+        );
+
+        let crash = FfxError::DispatchCrashed;
+        assert!(crash.to_string().contains("native exception (SEH)"));
+    }
+
+    #[test]
+    fn a_missing_library_is_a_clean_win32_error_not_a_panic() {
+        let missing =
+            std::env::temp_dir().join(format!("redstone-ffx-missing-{}.dll", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        assert!(
+            load_library(&missing.to_string_lossy()).is_err(),
+            "LoadLibraryW on a missing path must return Err"
+        );
+    }
+}

@@ -137,9 +137,12 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHudOverlay(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetUpscaleParams(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _mode: jint,
-    _sharpness: jfloat,
+    mode: jint,
+    sharpness: jfloat,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::set_upscale_params(mode, sharpness);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }

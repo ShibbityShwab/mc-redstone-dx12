@@ -12,6 +12,9 @@ crate-type = ["cdylib"]
 jni.workspace = true
 redstone-diag = { path = "../diag" }
 redstone-gpu = { path = "../gpu" }
+# W5.1: the FSR4 runtime (loader, context, dispatch descriptor) lives in `redstone-ffx`; this
+# crate only marshals the JNI status/config surface and owns the session device it probes.
+redstone-ffx = { path = "../ffx" }
 # W4.0: `dx12RunDxrSmokeTest` runs `redstone-rt`'s real DXR path (runtime DXC compile +
 # BLAS/TLAS/RTPSO/SBT/dispatch/readback). The RT crate owns the DXR objects; this crate keeps the
 # JNI marshalling and the session device.

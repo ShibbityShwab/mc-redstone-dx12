@@ -70,8 +70,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsActive(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::fsr4_is_active() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // True when the AMD FSR4 DLL is loaded and the device can create a context.
@@ -80,8 +86,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsAvailable(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::fsr4_is_available() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Upscales the render-resolution colour into the acquired back buffer before present; false leaves normal present in charge.
@@ -89,16 +101,32 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsAvailable(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4Present(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _surface: jlong,
-    _colorTex: jlong,
-    _depthTex: jlong,
-    _mvTex: jlong,
-    _renderW: jint,
-    _renderH: jint,
+    ctx: jlong,
+    surface: jlong,
+    colorTex: jlong,
+    depthTex: jlong,
+    mvTex: jlong,
+    renderW: jint,
+    renderH: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(
+            if crate::state::fsr4_present(
+                ctx as u64,
+                surface as u64,
+                colorTex as u64,
+                depthTex as u64,
+                mvTex as u64,
+                renderW,
+                renderH,
+            ) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            },
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Pushes FSR4 enabled + quality preset (0 NativeAA .. 4 UltraPerformance).
@@ -106,11 +134,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4Present(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetConfig(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
-    _quality: jint,
+    enabled: jboolean,
+    quality: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::fsr4_set_config(enabled, quality);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Pushes the present-path depth/motion-vector handles and render resolution.
@@ -118,13 +149,16 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetConfig(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetPresentInputs(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _depthTex: jlong,
-    _mvTex: jlong,
-    _renderW: jint,
-    _renderH: jint,
+    depthTex: jlong,
+    mvTex: jlong,
+    renderW: jint,
+    renderH: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::fsr4_set_present_inputs(depthTex as u64, mvTex as u64, renderW, renderH);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // One-line AMD FG status plus rendered/presented frame counters.
@@ -144,7 +178,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFsr4Status(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::fsr4_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

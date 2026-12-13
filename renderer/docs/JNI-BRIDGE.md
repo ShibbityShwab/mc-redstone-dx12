@@ -378,7 +378,9 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
   `dx12RtDenoiseRadianceStats`, `dx12RtDenoiseStatus`, `dx12RtDenoiseSmokeTest`, W5) and the
   offline `dx12RtHandDenoiseMeasure` (the W4.8 GPU probe is the measurement); the mask, radiance,
   reflection and guide compute pipelines all run, and radiance uploads the real `lights=N` list.
-* **FFX (W5)** and the AMD-only NGX/XeSS stubs: untouched.
+* **FFX (W5)**: the FSR4 runtime/availability/status/config surface is wired (§11);
+  `dx12Fsr4Present` is an honest `false` until the Rust capture + blit handoff lands, and the
+  FG/RR/NRC entry points remain ABI v1 stubs. The AMD-only NGX/XeSS stubs are untouched.
 
 ### 4.4 Wired surface layer
 
@@ -1423,10 +1425,10 @@ that same policy: malformed data throws, environment failures keep the oracle's 
 `renderer/tools/abi/gen_abi.py` regenerates `exports/w2.rs` … `exports/w6.rs` from
 `abi_manifest.json`; running it without flags **replaces the W3-wired bodies with stubs**. The
 wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`/`blit.rs`/
-`query_raw.rs`; after a regeneration, re-point the **60** export bodies in
-§4.1/§4.2/§4.4/§4.5/§4.6/§4.7
+`query_raw.rs`; after a regeneration, re-point the **67** export bodies in
+§4.1/§4.2/§4.4/§4.5/§4.6/§4.7/§11
 (11 device/resource + 14 command + 9 surface + 2 blit/readback + 3 pipeline + 14 render-pass/draw +
-6 timestamp/query + 1 HUD overlay) at
+6 timestamp/query + 1 HUD overlay + 7 FSR4/upscale (§11)) at
 `crate::bridge::*` (the only changed lines are the function bodies/parameter names). `--check` and
 `--verify-dll` are unaffected — they validate the symbol contract, which this wave does not change.
 
@@ -1550,3 +1552,76 @@ in dependency order:
    `resolve_query_data` replaces `query_raw.rs`'s raw D3D12 + `ForeignDispatch`, stops timestamp
    writes from invalidating the draw-state cache, and lets `dx12GetTimestampNow` return a real tick
    without a temporary heap per call.
+
+## 11. W5.1 FSR4 runtime wiring (this task)
+
+`redstone-native` now depends on `redstone-ffx` (path dependency, same workspace). The bridge owns
+one `redstone_ffx::upscale::Fsr4Runtime` **outside** `Session`, so config/status work before
+`dx12CreateDevice` and `dx12Fsr4IsActive` can never create a device. The full runtime contract,
+loader search order and GPU evidence are in `renderer/docs/FFX.md`; this section is the JNI
+surface record.
+
+### 11.1 Wired exports
+
+| Export | Java caller | Behaviour |
+|---|---|---|
+| `dx12Fsr4IsAvailable` | `DlssFrameCapture` (`srRequested` probe), settings status | Loads the ffx-api loader + preloads the upscaler, queries `GetVersions`, and creates the 1920x1080 capability context; returns `true` only when a context exists. Every failure is `false` + one `[dx12-fsr] available=0 reason=…` line; never throws. Without a device it returns `false` and logs `reason=no D3D12 device` once without creating a session. |
+| `dx12Fsr4IsActive` | `Dx12GpuSurface` (decides whether FSR owns the blit source) | `config.enabled && context.is_some()`; no probe, no device creation. A pushed config, a loaded DLL or a version list alone is never "active". |
+| `dx12Fsr4SetConfig(enabled, quality)` | `Dx12Backend.pushFsr4Config()` at init/render-scale change | Java is authoritative in both directions; quality is clamped `0..=4` (`NativeAA..UltraPerformance`) and logged only on change. Sharpening stays off (no JNI field). |
+| `dx12GetFsr4Status` | settings page (0 direct call sites today) | One-line status; non-null in every state: `not initialised` / `unavailable: <error>` / `ready provider='…' (id=0x…) … enabled=… active=… frames=…`. |
+| `dx12Fsr4SetPresentInputs(depth, mv, width, height)` | `Dx12GpuSurface` when the capture handles change | Records the push in `Bridge::fsr4_present_inputs` (depth/MV handles, render size, push count); logs once when the inputs change. No GPU work: the present dispatch is deferred. |
+| `dx12Fsr4Present(ctx, surface, color, depth, mv, renderW, renderH)` | `Dx12GpuSurface.present()` | Returns **`false`** until the Rust frame capture and blit upscale-source handoff exist; Java therefore keeps the normal present path. One `[dx12-fsr] present path deferred: … reason=…` line, never per frame, never a false success. |
+| `dx12SetUpscaleParams(mode, sharpness)` | `Dx12Backend.pushUpscaleParams()` | Records the mode and clamps sharpness to `0..=1`, logs once on change. The bilinear scaled blit stays active; CAS/FSR4 sharpening is not claimed. |
+
+All seven bodies live in `crates/native/src/exports/w5.rs` (six) and `w3.rs` (`dx12SetUpscaleParams`)
+and call `crate::state::*` / `crate::bridge::fsr4_status`. They are hand-wired after generation; see
+§8 for the regeneration hazard.
+
+### 11.2 State honesty rules
+
+* `active=1` requires a live FFX context; `available=1` requires the context too (the oracle's
+  "device can create a context" semantics).
+* `dx12Fsr4SetConfig` does not create a device and does not reset the context; it sets the reset
+  latch so the next dispatch carries `reset=true`.
+* The present path is a stub with a reason, not a silent no-op: a frame can never be reported as
+  FSR-upscaled while the normal blit still presented it.
+* `dx12SetUpscaleParams` records the push but does not pretend the CAS pass ran.
+* `Bridge::default()` has no session; the unit test
+  `state::tests::fsr4_without_a_device_is_inactive_and_never_creates_one` pins that all three
+  availability/active answers stay false and no device is created.
+
+### 11.3 Verification (recorded 2026-12-13)
+
+```text
+cargo test -p redstone-ffx --lib        # 19 passed
+cargo test -p redstone-native           # 51 passed, 5 GPU-lease tests ignored
+cargo test --workspace                  # all pass (FSR4 GPU probe ignored)
+cargo clippy --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all -- --check              # clean
+python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
+  expected=199 actual=199 missing=0 extra=0
+python renderer/tools/abi/gen_abi.py --check
+  OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
+```
+
+GPU probe (factory GPU lease `66b94a2a62dd46fda958e4cb96bdde83`, owner `w5-fsr4`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir):
+
+```text
+cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture   # 1 passed
+[dx12-fsr] available upscaler versions (3): 4.1.2[id=0xf5a5ca1e01001002], 3.1.6[id=0xf5a5ca1e00c01006], 2.3.4[id=0xf5a5ca1e00803004]
+[dx12-fsr] provider='4.1.2' id=0xf5a5ca1e01001002
+[dx12-fsr] context created maxRender=1920x1080 maxUpscale=1920x1080 in 76.0 ms
+[dx12-fsr] dispatch ok: src=857x482 out=1280x720 quality=Quality(1) reset=1 camera(near=0.050 far=1024.0 fov=70.00deg) provider='4.1.2' (50.66 ms, frames=1)
+[dx12-fsr] synthetic readback: coverage=100.0% center=[64, 128, 191, 64] corner=[64, 128, 191, 64] far=[64, 128, 191, 64] expected=[64, 128, 191] dSum=0 distinct=1 provider='4.1.2'
+[dx12-fsr] device health: removed_reason=0x00000000 debug_layer=true dred=true
+[dx12-fsr] validation: debug_layer=1 error_lines=0
+[dx12-fsr] gpu probe PASS: 857x482->1280x720 provider='4.1.2'
+```
+
+Release DLL: `renderer/out/dx12_mc.dll`, 2,009,088 bytes, sha256 `978cd41525740595`.
+
+Not yet delivered (the W5.2 handoff): the frame capture (`depth=REAL mv=REAL`), the
+`gFsrBlitPathSuccesses` latch, the output ring, `FfxDispatchGuard`/`rebindOwnDrawState`, the HUD
+after upscale, the context-recreate-under-idle path, and every FG/RR/NRC provider call. No
+Minecraft client was launched and no in-game FSR4 dispatch is claimed.

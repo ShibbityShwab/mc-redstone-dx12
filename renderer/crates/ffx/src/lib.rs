@@ -1,11 +1,76 @@
 //! AMD FidelityFX SDK 2.4 integration (W5): FSR4 upscaling, Frame Generation, Ray Regeneration,
 //! Radiance Caching. The SDK is loaded at runtime from app-local signed DLLs; never vendor binaries.
+//!
+//! W5.1 (this milestone) implements the `ffx-sys`-style foundation plus FSR4:
+//!
+//! * [`api`] — the hand-written C ABI (`repr(C)` structs, version/flags/return codes,
+//!   `ffxApiGetResourceDX12`), layout-tested against the SDK headers;
+//! * [`loader`] — data-driven loading of all five signed Redstone DLLs through the C++ search
+//!   order, leaked HMODULEs, `ffxQuery(GetVersions)` / provider-version probes;
+//! * [`upscale`] — the FSR4 config/context/output-ring state machine and the dispatch descriptor
+//!   port (`fsr4_upscale.cpp:614-996`), with FSR4 activation gated on a live context;
+//! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
+//!
+//! The Rust frame-capture layer (depth + camera motion vectors) is W2 work that has not landed,
+//! so the in-game blit/present handoff is deferred; [`upscale::Fsr4Runtime::dispatch`] is usable
+//! with caller-owned resources and is exercised by the synthetic GPU probe
+//! (`tests/fsr4_gpu.rs`). See `renderer/docs/FFX.md`.
 
-#![allow(dead_code)]
+#![deny(unsafe_code)]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+pub mod api;
+pub mod guarded;
+pub mod loader;
+pub mod upscale;
 
 /// Reported when the AMD signed runtime DLLs are missing or unusable.
 #[derive(Debug, thiserror::Error)]
 pub enum FfxError {
     #[error("FidelityFX runtime not loaded")]
     NotLoaded,
+    /// No candidate path for a required DLL could be loaded.
+    #[error(
+        "{dll} not found (searched: {searched}); set {env_hint} to the directory containing the \
+         signed FidelityFX DLLs"
+    )]
+    DllNotFound {
+        dll: &'static str,
+        searched: String,
+        env_hint: String,
+    },
+    /// The loader DLL loaded but lacks an entry point this port needs.
+    #[error("{dll} is missing required export {export}")]
+    MissingExport {
+        dll: &'static str,
+        export: &'static str,
+    },
+    /// A non-dispatch FFX call returned a non-OK code.
+    #[error("{call} failed: {text} ({code})")]
+    Api {
+        call: &'static str,
+        code: u32,
+        text: &'static str,
+    },
+    /// `ffxCreateContext` failed. `no provider` means the upscaler DLL was not found/usable.
+    #[error("ffxCreateContext failed: {text} ({code})")]
+    ContextCreate { code: u32, text: &'static str },
+    /// `ffxDispatch` returned a non-OK code (not a native exception).
+    #[error("ffxDispatch failed: {text} ({code})")]
+    Dispatch { code: u32, text: &'static str },
+    /// `ffxDispatch` raised a native exception and the SEH shim caught it.
+    #[error("ffxDispatch raised a native exception (SEH); FSR4 disabled for this process")]
+    DispatchCrashed,
+    /// The SEH shim call unwound (a bug in this wrapper, never expected).
+    #[error("the SEH dispatch guard panicked; FSR4 disabled for this process")]
+    SehGuardPanic,
+    /// A caller supplied an impossible size or resource combination.
+    #[error("invalid FSR4 argument: {message}")]
+    Argument { message: String },
+    /// A larger context is required; the caller must wait for the GPU to idle and recreate it.
+    #[error("FSR4 context recreate required: {reason}")]
+    ContextRecreateRequired { reason: String },
+    /// The runtime latched off after a failed create/dispatch.
+    #[error("FSR4 is disabled: {reason}")]
+    Disabled { reason: String },
 }

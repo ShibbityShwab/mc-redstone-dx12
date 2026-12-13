@@ -76,6 +76,11 @@ pub(crate) fn timestamp_frequency() -> jlong {
     state::timestamp_frequency() as jlong
 }
 
+/// `dx12GetFsr4Status`: the runtime's one-line status, non-null in every state.
+pub(crate) fn fsr4_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::fsr4_status())?.into_raw())
+}
+
 /// `dx12GetTimestampNow`: the documented W3 tombstone value (`0`), never an exception.
 ///
 /// The oracle ran a temporary query heap + one-shot submission here. That is a debug-path GPU
