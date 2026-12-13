@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 baseline / W4 in progress | in-world Rust frame at 67 with scaled blit + HUD; baseline 116.9 fps; authored mask/radiance/reflections + G-buffer/denoise; material-grid/lights and FSR/FFX next |
+| W3 / W4 / W5 | W3 baseline / W4 in-game RT | in-world Rust frame at 67 with scaled blit + HUD; 116.9 fps present baseline; RT shadows + hand denoise active in-game (1.48M tris); FSR/FG/RR/NRC next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -73,7 +73,8 @@ pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2
 `536035a` bench `-DllPath` + first Rust baseline; `446d990` W4 real DXR smoke; `bfa80c2` W4 RT scene/accel
 + W2 AS support + mask probe; `fbe7afe` shader catalog + authored sun mask + 512-byte uniforms;
 `c071858` radiance + reflection RTPSOs; `972fcfc` glass + G-buffer/denoise contracts; `b4caf1d` G-buffer
-+ hand-denoiser dispatch.
++ hand-denoiser dispatch; `050830c` LabPBR/glass/lights; `216c035` RGBA16F ordinal fix + in-game RT
+evidence.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -140,11 +141,19 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - W4.7/W4.8 G-buffer + hand denoise (2026-12-13, leased GPU): 3-slot guide rings with 10 named SRVs/6 UAVs;
   **linearDepth exactly 0 on all 512 sky texels (12.5%)**, normals face the sun 85.9%, albedo band 0.341,
   motion present; hand denoise **penumbra std 0.202 -> 0.079 (2.6x)** with shadow/lit 0/1 and a bit-exact
-  reset. Validation/DRED clean. LabPBR slots are 1x1 dummies and motion is camera-derived until W4.10.
+  reset. Validation/DRED clean. The later W4.10 pass makes the LabPBR slots real; motion stays
+  camera-derived because ABI v1 has no MV handle.
+- W4.10 + in-game RT (2026-12-13, factory client with the Rust DLL at `render_scale=67`): real LabPBR
+  table/grids, 8 glass triangles, 4-light grid; `rt-shadow BLAS/TLAS built sections=775 built=1386
+  tris=1482806 tlas=yes`, **2,954 mask dispatches and 2,954 hand-denoise passes** over ~40 s, image mean
+  **0.3509 -> 0.2800**. Screenshot:
+  [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png). This also caught a real
+  format bug: the mask target is Java `RGBA16_FLOAT` ordinal **43**, not 42; the fix plus a pinning test is
+  committed. The bench's mask columns stay empty because `dx12ReadbackTexturePixels` is still a stub.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
-- Tests: **~320** Rust tests (diag 36, gpu 203 + 5 lease-gated ignored, native 47, rt 10, shaders 25,
+- Tests: **~430** Rust tests (diag 36, gpu 208 + lease-gated ignored, native 48, rt 103, shaders 24+9,
   dx12host/abi small), `cargo fmt`
   clean, `clippy -D warnings` clean per documented crate runs, `cargo check --workspace` clean.
 - DIAG: append-only file sink, levels, counters, validation sink, device-lost/DRED line formats
@@ -166,7 +175,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | scaled world + HUD at 67, authored mask/radiance/reflections, G-buffer and hand denoise are real; material-grid/lights, motion vectors, FSR/CAS, HDR10 SDR→PQ and FFX are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
+| Rust visual parity incomplete | in-game RT shadows + hand denoise run (1.48M tris); motion is camera-derived (no MV handle), FSR4/CAS, frame generation, Ray Regeneration/NRC and HDR10 SDR→PQ are still open; the bench mask readback export is a stub | [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -199,14 +208,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W4.10 material grid + lights next**: upload the section material/LabPBR grids, classify glass, fill the
-  G-buffer material slots, store the 256-light cell grid and wire `dx12RtxLights*` + `PassParams.w`; then
-  W4.11 ABI wrappers and the client RT measurement. The first pose-matched C++/Rust comparison follows once
-  RT and FSR are present. Read
+- **W5 FidelityFX next**: FSR4 upscaling first (replace the bilinear present blit), then Frame Generation,
+  Ray Regeneration and Radiance Caching; each needs provider load, dispatch, state rebind and a factory
+  A/B. Then a pose-matched C++/Rust comparison and the first Rust all-on baseline. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
-- **Then W5 FFX** in wave order: DXR/RT -> FidelityFX (upscale, FG, RR, NRC); each wave has a row in
+- **Then W6/W7** in wave order: integrate/parity/fix, then cutover and delete the C++ reference; each wave has a row in
   [PORTING-MANIFEST.md](../renderer/docs/PORTING-MANIFEST.md) and an acceptance test.
 - **Gates, not adjectives**: unit tier is the inner loop (~10 s); GPU/client tiers are serialized through
   the factory lease; serious gates are a differential C++/Rust capture, the 10-minute soak and the ABI
