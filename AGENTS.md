@@ -340,7 +340,7 @@ not a second build system.
 - Client tiers also reset the factory world first (`guard.world_install`): a hash-verified
   template beside the Prism instance is copied over the save every run, so benchmark runs
   cannot mutate the world the committed baseline depends on (manifest in `bench/worlds/`).
-- **Offline lane:** client template captures a sanitized javaw template; factory client tiers now replay it by default with dummy credentials through a restricted-handle CreateProcess (no sign-in/account changes), falling back to Prism only when the template is absent. The hash-verified benchmark world is installed before every client run either way.
+- **Offline lane (always):** factory client tiers replay a machine-local javaw template with dummy credentials through a restricted-handle `CreateProcess` (no sign-in/account changes). A missing template is a refusal, not a Prism fallback; clean checkouts set `DX12_OFFLINE_TEMPLATE`. The hash-verified benchmark world is installed before every client run, and startup UI is skipped (`onboardAccessibility:false`, `tutorialStep:none`, `narrator:0`, `skipMultiplayerWarning:true`).
 - Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
   tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
   more prose until the loop is high-trust.
