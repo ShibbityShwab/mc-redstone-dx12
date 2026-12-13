@@ -9,11 +9,11 @@ use super::*;
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BlitSurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _surface: jlong,
-    _texture: jlong,
+    ctx: jlong,
+    surface: jlong,
+    texture: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::blit_surface(env, ctx, surface, texture) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -97,10 +97,12 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpTextureToFile(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfacePixels(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) -> jintArray {
-    env.with_env(|_env| -> JniResult<jintArray> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jintArray> {
+        crate::bridge::readback_surface_pixels(env, surface)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Waits idle and reads a 3x3 RGBA sample from a texture (int[36]).

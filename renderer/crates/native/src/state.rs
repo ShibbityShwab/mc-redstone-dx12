@@ -20,8 +20,11 @@
 //! [`CommandSync`] and deferred-delete queue the command layer shares. Command encoders are a
 //! second generation-checked registry of [`CommandEncoder`] entries, each a W2
 //! [`CommandContext`] (three allocator/list ring slots, one recording list open at a time).
-//! The RTV/DSV/draw heaps belong to the W2 pipeline layer (`renderer/docs/RESOURCES.md` §6)
-//! and are still not created here.
+//! A third registry holds the W2 [`Surface`]s (`dx12CreateSurface` … `dx12DestroySurface`): the
+//! HWND-bound swapchain, its persistent back-buffer RTVs and the acquire/present state machine.
+//! The back buffer is a bare `ID3D12Resource`, so the blit/readback recording lives in
+//! [`crate::surface_raw`]. The RTV/DSV/draw heaps for textures belong to the W2 pipeline layer
+//! (`renderer/docs/RESOURCES.md` §6) and are still not created here.
 //!
 //! Deviations from the oracle are documented in `renderer/docs/JNI-BRIDGE.md`: the JNI
 //! `createBuffer` carries no stride, so the bridge declares stride 1 (`BRIDGE_BUFFER_STRIDE`),
@@ -40,10 +43,21 @@ use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, RetireQueue};
 use redstone_gpu::contracts::{BufferDescription, ContractError};
 use redstone_gpu::device::feature_level_text;
 use redstone_gpu::{
-    Buffer, BufferUsage, CbvSrvUavHeap, DescriptorError, Device, DeviceConfig, GpuError, MapAccess,
-    RING_SLOTS, ResourceError, Sampler, SamplerDescription, SamplerHeap, Texture,
-    TextureDescription, TextureView,
+    Buffer, BufferUsage, CbvSrvUavHeap, DEFAULT_WAIT_TIMEOUT, DescriptorError, Device,
+    DeviceConfig, GpuError, MapAccess, RING_SLOTS, ResourceError, Sampler, SamplerDescription,
+    SamplerHeap, Texture, TextureDescription, TextureView,
 };
+use redstone_gpu::{
+    ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceUse, Surface, SurfaceConfig,
+    SurfaceError,
+};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+use crate::surface_raw;
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
 ///
@@ -120,6 +134,13 @@ pub(crate) enum BridgeError {
         kind: &'static str,
         #[source]
         source: ContractError,
+    },
+    /// A surface lifecycle operation failed.
+    #[error("{kind}: {source}")]
+    Surface {
+        kind: &'static str,
+        #[source]
+        source: SurfaceError,
     },
     /// The device was lost; `report` is the `[dx12-device] DEVICE LOST …` line.
     #[error("device lost: {report}")]
@@ -420,6 +441,14 @@ pub(crate) struct Bridge {
     session: Option<Session>,
     objects: HandleTable<Object>,
     encoders: HandleTable<CommandEncoder>,
+    /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
+    surfaces: HandleTable<Surface>,
+    /// The oracle's `gActiveSurface`: set by a successful `configure`, cleared by `destroy`.
+    ///
+    /// It is what `dx12GetActiveSurfaceHandle` returns and where a submit records its
+    /// per-back-buffer fence value (the oracle reads `getActiveSurface()` in
+    /// `submitCommandList`, `dx12_device.cpp:2816-2824`).
+    active_surface: Option<u64>,
 }
 
 // SAFETY: every access to a `Bridge` (and therefore to its COM interfaces, the mapped buffer
@@ -1001,6 +1030,10 @@ impl Bridge {
                 })?;
                 ticket.value()
             };
+        // The oracle records this submit's queue-fence value on the active surface's current
+        // back buffer (`submitCommandList`, `dx12_device.cpp:2816-2824`), which is what makes
+        // `acquire` wait only when the buffer it is about to reuse is still in flight.
+        self.note_surface_submit(value);
         let flushed = self.flush_deletes();
         let queue_fence = self
             .session
@@ -1013,6 +1046,30 @@ impl Bridge {
         );
         counter!("native.command_encoder.submits").inc();
         Ok(value)
+    }
+
+    /// Record `value` as the acquire fence of the active surface's acquired back buffer.
+    ///
+    /// A submit that is not a surface frame (the resource/command self-tests, a compute-only
+    /// pass) simply has no acquired buffer to record against; that is a debug line, not a
+    /// failure, exactly like the oracle's `if (s)` guard.
+    fn note_surface_submit(&mut self, value: u64) {
+        let Some(handle) = self.active_surface else {
+            return;
+        };
+        let Ok(surface) = self.surfaces.get_mut(handle) else {
+            return;
+        };
+        match surface.note_submitted(value) {
+            Ok(()) => diag!(
+                Level::Debug,
+                "[dx12-native] submit: recorded back-buffer fence value={value} surface=0x{handle:016X}"
+            ),
+            Err(error) => diag!(
+                Level::Debug,
+                "[dx12-native] submit: no acquired back buffer for fence value={value}: {error}"
+            ),
+        }
     }
 
     fn is_list_open(&self, handle: u64) -> Result<bool, BridgeError> {
@@ -1330,6 +1387,486 @@ impl Bridge {
             })
     }
 
+    // -- surfaces ----------------------------------------------------------
+
+    /// `dx12CreateSurface`: create the DXGI flip swapchain for an HWND.
+    ///
+    /// The oracle creates it at the window's client size (1x1 when the client rect is empty) and
+    /// does **not** fetch the back buffers here (`dx12_surface.cpp:432-441`, `:506-508`); the
+    /// first `configure` does that, so a render thread cannot acquire before they exist.
+    fn create_surface(&mut self, hwnd: u64) -> Result<u64, BridgeError> {
+        if hwnd == 0 {
+            return Err(BridgeError::Argument {
+                message: "dx12CreateSurface: hwnd must not be 0 (no window to present to)"
+                    .to_owned(),
+            });
+        }
+        self.ensure_session()?;
+        let raw_hwnd = hwnd;
+        let hwnd = HWND(hwnd as usize as *mut core::ffi::c_void);
+        let (width, height) = client_size(hwnd);
+        // `dx12SetHdrConfig` is still an ABI v1 stub (W2 integration item, JNI-BRIDGE.md §10),
+        // so Java's hdr mode never reaches this layer yet. The environment override
+        // (`DX12_HDR`/`DX12_HDR_PAPER_WHITE`) still resolves here and the decision is logged by
+        // the W2 layer; the default is the shipped SDR swapchain.
+        let config = SurfaceConfig {
+            hdr: HdrConfig::from_env(0, 203),
+            ..SurfaceConfig::new(hwnd, width, height)
+        };
+        let Bridge {
+            session, surfaces, ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let surface =
+            Surface::create(&session.device, config).map_err(|source| BridgeError::Surface {
+                kind: "create surface",
+                source,
+            })?;
+        let tier = surface.tier().unwrap_or("?");
+        let format = surface.format().dxgi().0;
+        let hdr = u8::from(surface.is_hdr());
+        let buffers = surface.buffer_count();
+        let handle = surfaces.insert(surface);
+        evidence(format!(
+            "[dx12-native] createSurface ok handle=0x{handle:016X} hwnd=0x{raw_hwnd:016X} \
+             initial={width}x{height} tier={tier} fmt={format} hdr={hdr} buffers={buffers}"
+        ));
+        counter!("native.surface.created").inc();
+        Ok(handle)
+    }
+
+    /// `dx12ConfigureSurface`: apply a `WM_SIZE`/initial configuration.
+    ///
+    /// Every `Ok` outcome returns `true` to Java (the oracle's `configureSurface` returns `true`
+    /// for the unchanged and skipped guards too, `dx12_surface.cpp:527-563`); only a real failure
+    /// is `false`, which Java turns into its own `SurfaceException`.
+    fn configure_surface(
+        &mut self,
+        handle: u64,
+        width: i32,
+        height: i32,
+        present_mode: i32,
+    ) -> Result<(), BridgeError> {
+        let width = non_negative_u32("width", width)?;
+        let height = non_negative_u32("height", height)?;
+        let mode = PresentMode::from_ordinal(present_mode).ok_or(BridgeError::Argument {
+            message: format!(
+                "dx12ConfigureSurface: present mode ordinal {present_mode} is not a \
+                 GpuSurface.PresentMode"
+            ),
+        })?;
+        let Bridge {
+            session,
+            surfaces,
+            objects,
+            encoders,
+            active_surface,
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
+        let outcome = surface
+            .configure(&session.device, width, height, mode)
+            .map_err(|source| BridgeError::Surface {
+                kind: "configure surface",
+                source,
+            })?;
+        if matches!(outcome, ConfigureOutcome::Configured { .. }) {
+            *active_surface = Some(handle);
+        }
+        if let ConfigureOutcome::Configured {
+            width,
+            height,
+            buffer_count,
+            resized,
+            recreated,
+            format_changed,
+        } = outcome
+        {
+            evidence(format!(
+                "[dx12-native] configureSurface ok handle=0x{handle:016X} {width}x{height} \
+                 mode={} buffers={buffer_count} resized={} recreated={} formatChanged={}",
+                mode.ordinal(),
+                u8::from(resized),
+                u8::from(recreated),
+                u8::from(format_changed)
+            ));
+        } else {
+            diag!(
+                Level::Debug,
+                "[dx12-native] configureSurface ok handle=0x{handle:016X} outcome={outcome:?}"
+            );
+        }
+        counter!("native.surface.configured").inc();
+        Ok(())
+    }
+
+    /// `dx12AcquireSurface`: acquire the next back buffer (the guard is dropped immediately).
+    fn acquire_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            surfaces,
+            objects,
+            encoders,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
+        let acquired = surface
+            .acquire(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
+            .map_err(|source| BridgeError::Surface {
+                kind: "acquire surface",
+                source,
+            })?;
+        let index = acquired.index();
+        // The borrow ends here; the acquire/present state machine keeps the surface `Acquired`
+        // until Java presents.
+        diag!(
+            Level::Debug,
+            "[dx12-native] acquireSurface ok handle=0x{handle:016X} idx={index} \
+             backBuffer=0x{:016X}",
+            surface.back_buffer_handle()
+        );
+        counter!("native.surface.acquired").inc();
+        Ok(())
+    }
+
+    /// `dx12PresentSurface`: present the acquired back buffer.
+    ///
+    /// The W2 layer classifies the DXGI status (occluded/mode-changed/failure) and records the
+    /// surface present fence; a non-device-lost failure is reported, not fatal (the oracle logged
+    /// and continued, `dx12_surface.cpp:1786-1824`).
+    fn present_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let (status, sync_interval, flags) = {
+            let Bridge {
+                session,
+                surfaces,
+                objects,
+                encoders,
+                ..
+            } = self;
+            let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
+            let vsync = surface.vsync();
+            let outcome =
+                surface
+                    .present(&session.device, vsync)
+                    .map_err(|source| BridgeError::Surface {
+                        kind: "present surface",
+                        source,
+                    })?;
+            (outcome.status, outcome.sync_interval, outcome.flags)
+        };
+        diag!(
+            Level::Debug,
+            "[dx12-native] presentSurface ok handle=0x{handle:016X} status={status:?} \
+             sync={sync_interval} flags={flags}"
+        );
+        if !matches!(status, PresentStatus::Presented) {
+            evidence(format!(
+                "[dx12-native] presentSurface handle=0x{handle:016X} status={status:?} -> suboptimal"
+            ));
+        }
+        counter!("native.surface.presented").inc();
+        // The oracle flushes deferred deletes after the present fence (`dx12_device.cpp:7252`);
+        // this is the same call site for the synchronous path.
+        let flushed = self.flush_deletes();
+        diag!(
+            Level::Debug,
+            "[dx12-native] presentSurface: flushed={flushed} deferred delete(s)"
+        );
+        Ok(())
+    }
+
+    /// `dx12BlitSurface`: record a clear (null source) or a same-size copy into the acquired
+    /// back buffer on the encoder's open list.
+    fn blit_surface(
+        &mut self,
+        ctx: u64,
+        surface_handle: u64,
+        texture: u64,
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            surfaces,
+            ..
+        } = self;
+        let _ = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let (index, surface_width, surface_height, surface_format, back_buffer, rtv) = {
+            let surface = require_surface_mut(surfaces, objects, encoders, surface_handle)?;
+            let index = surface
+                .acquired_index()
+                .ok_or_else(|| BridgeError::Argument {
+                    message:
+                        "dx12BlitSurface: no acquired back buffer (call dx12AcquireSurface first)"
+                            .to_owned(),
+                })?;
+            let back_buffer = surface
+                .back_buffer(index)
+                .ok_or(BridgeError::Argument {
+                    message: format!(
+                        "dx12BlitSurface: surface 0x{surface_handle:016X} has no back buffer {index}"
+                    ),
+                })?
+                .clone();
+            let rtv = surface.rtv_handle(index).ok_or(BridgeError::Argument {
+                message: format!(
+                    "dx12BlitSurface: surface 0x{surface_handle:016X} has no RTV for back buffer {index}"
+                ),
+            })?;
+            (
+                index,
+                surface.width(),
+                surface.height(),
+                surface.format(),
+                back_buffer,
+                rtv,
+            )
+        };
+        let encoder = encoders.get_mut(ctx).map_err(|error| {
+            match kind_of_handle(objects, surfaces, ctx) {
+                Some(actual) => BridgeError::WrongKind {
+                    handle: ctx,
+                    expected: "command encoder",
+                    actual,
+                },
+                None => error,
+            }
+        })?;
+        if !encoder.context.is_open() {
+            return Err(BridgeError::Command {
+                kind: "blitSurface",
+                source: CommandError::NoOpenList { op: "blitSurface" },
+            });
+        }
+
+        if texture == 0 {
+            surface_raw::clear_back_buffer(
+                &mut encoder.context,
+                &back_buffer,
+                rtv,
+                surface_raw::CLEAR_BLACK,
+            )?;
+            evidence(format!(
+                "[dx12-native] blitSurface ok handle=0x{surface_handle:016X} idx={index} \
+                 path=clear rgba=({}, {}, {}, {}) (oracle null-source branch)",
+                surface_raw::CLEAR_BLACK[0],
+                surface_raw::CLEAR_BLACK[1],
+                surface_raw::CLEAR_BLACK[2],
+                surface_raw::CLEAR_BLACK[3]
+            ));
+            return Ok(());
+        }
+
+        let source = match objects.get(texture) {
+            Ok(object) => as_texture(object, texture)?,
+            Err(error) => {
+                return Err(match kind_of_handle(objects, surfaces, texture) {
+                    Some(actual) => BridgeError::WrongKind {
+                        handle: texture,
+                        expected: "texture",
+                        actual,
+                    },
+                    None => error,
+                });
+            }
+        };
+        let same_shape = source.width() == surface_width
+            && source.height() == surface_height
+            && source.dxgi_format().0 == surface_format.dxgi().0;
+        if !same_shape {
+            // `CopyTextureRegion` cannot scale, so the oracle's fullscreen blit/upscale
+            // (`blitSurfaceReal`'s drawIndexed path) is the only correct implementation for a
+            // render-resolution source. That path is W5 (FSR/shaders); until then the honest
+            // behaviour is a defined frame plus one evidence line, never a claim of upscaling.
+            surface_raw::clear_back_buffer(
+                &mut encoder.context,
+                &back_buffer,
+                rtv,
+                surface_raw::CLEAR_BLACK,
+            )?;
+            warn_fullscreen_blit_once(&format!(
+                "source {}x{} fmt={} -> back buffer {}x{} fmt={}",
+                source.width(),
+                source.height(),
+                source.dxgi_format().0,
+                surface_width,
+                surface_height,
+                surface_format.dxgi().0
+            ));
+            evidence(format!(
+                "[dx12-native] blitSurface handle=0x{surface_handle:016X} idx={index} path=clear \
+                 (size/format mismatch; fullscreen blit/FSR is W5)"
+            ));
+            return Ok(());
+        }
+
+        encoder
+            .context
+            .transition_texture(source, ResourceUse::CopySource)
+            .map_err(|source| BridgeError::Command {
+                kind: "blitSurface: source transition",
+                source,
+            })?;
+        surface_raw::copy_to_back_buffer(
+            &mut encoder.context,
+            &back_buffer,
+            source,
+            surface_width,
+            surface_height,
+        )?;
+        evidence(format!(
+            "[dx12-native] blitSurface ok handle=0x{surface_handle:016X} idx={index} \
+             path=copy src=0x{texture:016X} {surface_width}x{surface_height} fmt={}",
+            surface_format.dxgi().0
+        ));
+        counter!("native.surface.blit.ok").inc();
+        Ok(())
+    }
+
+    /// `dx12DestroySurface`: drain the queue, release the back buffers, destroy the swapchain.
+    fn destroy_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let mut surface = self.surfaces.take(handle)?;
+        let result = match self.session.as_ref() {
+            Some(session) => surface
+                .teardown(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
+                .map_err(|source| BridgeError::Surface {
+                    kind: "destroy surface",
+                    source,
+                }),
+            None => Err(BridgeError::NotInitialized),
+        };
+        if self.active_surface == Some(handle) {
+            self.active_surface = None;
+        }
+        // `teardown` drained the queue (signal + wait of the surface fence), so every deferred
+        // delete the GPU may have referenced is releasable from a *whole-queue* idle state only:
+        // an open list on another encoder would still make `drain_all` unsafe.
+        let idle = self.session.as_ref().is_some_and(|session| {
+            session.sync.open_lists() == 0
+                && session.device.fence().get_completed() >= session.sync.queue_fence_value()
+        });
+        let flushed = if idle {
+            self.drain_deletes()
+        } else {
+            self.flush_deletes()
+        };
+        evidence(format!(
+            "[dx12-native] destroySurface done handle=0x{handle:016X} flushed={flushed} \
+             idle={idle}"
+        ));
+        counter!("native.surface.destroyed").inc();
+        drop(surface);
+        result
+    }
+
+    /// `dx12GetBackBufferHandle`: the raw COM pointer of the acquired back buffer, or 0.
+    fn surface_back_buffer_handle(&self, handle: u64) -> Result<u64, BridgeError> {
+        let surface = self.surfaces.get(handle)?;
+        Ok(surface.back_buffer_handle() as u64)
+    }
+
+    /// `dx12IsSurfaceSuboptimal`.
+    fn surface_is_suboptimal(&self, handle: u64) -> Result<bool, BridgeError> {
+        Ok(self.surfaces.get(handle)?.is_suboptimal())
+    }
+
+    /// `dx12GetActiveSurfaceHandle`: the oracle's `gActiveSurface`, as the registry handle.
+    fn active_surface_handle(&self) -> u64 {
+        self.active_surface.unwrap_or(0)
+    }
+
+    /// `dx12ReadbackSurfacePixels`: a serializing 3x3 RGBA sample of the current back buffer.
+    ///
+    /// Mirrors the oracle's diagnostic (`dx12_surface.cpp:1886-2029`): wait idle, copy the whole
+    /// back buffer into a READBACK buffer with a one-shot list, wait the fence, sample
+    /// `(0, 0)`, `(w/2, h/2)`, `(w-1, h-1)`. The buffer index falls back the way the oracle
+    /// does (acquired -> last blit -> swapchain current) so the sample is the frame the renderer
+    /// just wrote, not the next unused buffer.
+    fn readback_surface_pixels(&mut self, handle: u64) -> Result<Vec<i32>, BridgeError> {
+        let Bridge {
+            session, surfaces, ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let device = &session.device;
+        let surface = surfaces.get_mut(handle)?;
+        device
+            .wait_idle(Some(DEFAULT_WAIT_TIMEOUT))
+            .map_err(|source| BridgeError::Device { source })?;
+        let index = surface
+            .acquired_index()
+            .or_else(|| surface.last_blit_index())
+            .or_else(|| {
+                surface
+                    .swap_chain()
+                    // SAFETY: the swapchain outlives the borrow; the call takes no pointers and
+                    // returns the flip-model back-buffer index.
+                    .map(|swap_chain| unsafe { swap_chain.GetCurrentBackBufferIndex() })
+            })
+            .ok_or(BridgeError::Argument {
+                message: "dx12ReadbackSurfacePixels: surface has no back buffer".to_owned(),
+            })?;
+        let back_buffer = surface
+            .back_buffer(index)
+            .ok_or(BridgeError::Argument {
+                message: format!(
+                    "dx12ReadbackSurfacePixels: surface 0x{handle:016X} has no back buffer {index}"
+                ),
+            })?
+            .clone();
+        let width = surface.width();
+        let height = surface.height();
+        let format = surface.format().dxgi();
+        let row_pitch = aligned_pitch(width, 4)?;
+        let total = u64::from(row_pitch) * u64::from(height);
+        let description =
+            BufferDescription::for_buffer(BRIDGE_BUFFER_STRIDE, total).map_err(|source| {
+                BridgeError::Contract {
+                    kind: "readback surface",
+                    source,
+                }
+            })?;
+        let mut staging =
+            Buffer::create(device, BufferUsage::READBACK, description).map_err(|source| {
+                BridgeError::Resource {
+                    kind: "readback surface staging",
+                    source,
+                }
+            })?;
+        let value = surface_raw::read_back_buffer(
+            device,
+            &back_buffer,
+            format,
+            width,
+            height,
+            row_pitch,
+            staging.raw(),
+        )?;
+        // The readback signalled the device fence itself; Java's fence token is
+        // `dx12GetFenceValue() + 1`, so the shared counter must not lag the hardware fence or a
+        // later token could complete before the frame's submit (`state.rs` section 1.1).
+        let queue_fence = session.sync.update_queue_fence(value);
+        let pixels = {
+            let range =
+                staging
+                    .map(MapAccess::Read, 0, total)
+                    .map_err(|source| BridgeError::Resource {
+                        kind: "readback surface map",
+                        source,
+                    })?;
+            sample_back_buffer(range.as_slice(), row_pitch, width, height, format)
+        };
+        staging.unmap();
+        evidence(format!(
+            "[dx12-native] readbackSurfacePixels ok handle=0x{handle:016X} idx={index} \
+             {width}x{height} fmt={} fence={queue_fence} centre=({}, {}, {}, {})",
+            format.0, pixels[16], pixels[17], pixels[18], pixels[19]
+        ));
+        counter!("native.surface.readback").inc();
+        Ok(pixels.to_vec())
+    }
+
     // -- the oracle's resource self-test ----------------------------------
 
     /// `runResourceSelfTest` (`native/src/dx12_device.cpp:2001-2044`), using the same JNI paths.
@@ -1572,6 +2109,151 @@ fn buffer_and_texture_mut(
         as_buffer_mut(buffer_object, buffer)?,
         as_texture(texture_object, texture)?,
     ))
+}
+
+/// The human-readable kind a `jlong` currently names, across both registries.
+///
+/// The surface exports take encoder and resource handles next to a surface handle, so a caller
+/// that swaps two of them should see "a texture, not a command encoder" (or "a surface, not a
+/// command encoder") instead of the less useful "not registered".
+fn kind_of_handle(
+    objects: &HandleTable<Object>,
+    surfaces: &HandleTable<Surface>,
+    handle: u64,
+) -> Option<&'static str> {
+    if let Ok(object) = objects.get(handle) {
+        return Some(object.kind());
+    }
+    if surfaces.get(handle).is_ok() {
+        return Some("surface");
+    }
+    None
+}
+
+/// Resolve a live surface handle, naming the actual kind when it is something else.
+fn require_surface_mut<'a>(
+    surfaces: &'a mut HandleTable<Surface>,
+    objects: &HandleTable<Object>,
+    encoders: &HandleTable<CommandEncoder>,
+    handle: u64,
+) -> Result<&'a mut Surface, BridgeError> {
+    // Resolve the failure before taking the mutable borrow: a wrong-kind diagnosis needs the
+    // shared tables, and a failed `get_mut` leaves the registry untouched.
+    if let Err(error) = surfaces.get(handle) {
+        if let Some(actual) = kind_of_handle(objects, surfaces, handle) {
+            return Err(BridgeError::WrongKind {
+                handle,
+                expected: "surface",
+                actual,
+            });
+        }
+        if encoders.get(handle).is_ok() {
+            return Err(BridgeError::WrongKind {
+                handle,
+                expected: "surface",
+                actual: "command encoder",
+            });
+        }
+        return Err(error);
+    }
+    surfaces.get_mut(handle)
+}
+
+/// The oracle's initial swapchain size: the window client rect, else 1x1
+/// (`dx12_surface.cpp:432-441`). A minimized/zero-size client rect is not usable for
+/// `CreateSwapChainForHwnd`, and the first `configure` resizes anyway.
+fn client_size(hwnd: HWND) -> (u32, u32) {
+    let mut rect = RECT::default();
+    // SAFETY: `hwnd` was checked non-zero by `create_surface`; GetClientRect only writes `rect`
+    // and does not retain it.
+    if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width > 0 && height > 0 {
+            return (width as u32, height as u32);
+        }
+    }
+    (1, 1)
+}
+
+/// A row pitch D3D12 accepts for a placed-footprint copy (`D3D12_TEXTURE_DATA_PITCH_ALIGNMENT`
+/// is 256 bytes).
+fn aligned_pitch(width: u32, bytes_per_texel: u32) -> Result<u32, BridgeError> {
+    let row_bytes = u64::from(width)
+        .checked_mul(u64::from(bytes_per_texel))
+        .ok_or(BridgeError::Argument {
+            message: format!("surface row width {width} overflows"),
+        })?;
+    let pitch = (row_bytes + 255) & !255;
+    u32::try_from(pitch).map_err(|_| BridgeError::Argument {
+        message: format!("surface row pitch {pitch} does not fit a u32"),
+    })
+}
+
+/// A 3x3 RGBA sample at the corners/centre, in the order the Java diagnostic expects.
+///
+/// The layout is `[r,g,b,a]` per texel, row-major, 36 ints. HDR10 texels are scaled from their
+/// 10-bit channels; the PQ transfer function is **not** decoded here (the oracle's
+/// `hdrDecodeTexelToSdr8` is the W5/W6 HDR presentation work), so an HDR sample is comparable
+/// "black vs not black", not a colour-accurate SDR value.
+fn sample_back_buffer(
+    bytes: &[u8],
+    pitch: u32,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> [i32; 36] {
+    let xs = [0, width / 2, width.saturating_sub(1)];
+    let ys = [0, height / 2, height.saturating_sub(1)];
+    let mut out = [0i32; 36];
+    for (row, y) in ys.into_iter().enumerate() {
+        for (column, x) in xs.into_iter().enumerate() {
+            let offset = y as usize * pitch as usize + x as usize * 4;
+            let Some(texel) = bytes.get(offset..offset + 4) else {
+                continue;
+            };
+            let rgba = decode_texel(texel, format);
+            let base = (row * 3 + column) * 4;
+            out[base..base + 4].copy_from_slice(&rgba);
+        }
+    }
+    out
+}
+
+/// Decode one 4-byte swapchain texel to 8-bit RGBA.
+fn decode_texel(texel: &[u8], format: DXGI_FORMAT) -> [i32; 4] {
+    if format == DXGI_FORMAT_R8G8B8A8_UNORM {
+        return [
+            i32::from(texel[0]),
+            i32::from(texel[1]),
+            i32::from(texel[2]),
+            i32::from(texel[3]),
+        ];
+    }
+    if format == DXGI_FORMAT_R10G10B10A2_UNORM {
+        let value = u32::from_le_bytes([texel[0], texel[1], texel[2], texel[3]]);
+        let channel = |bits: u32| -> i32 { ((bits * 255 + 511) / 1023) as i32 };
+        return [
+            channel(value & 0x3ff),
+            channel((value >> 10) & 0x3ff),
+            channel((value >> 20) & 0x3ff),
+            (((value >> 30) & 0x3) * 255 / 3) as i32,
+        ];
+    }
+    [0, 0, 0, 0]
+}
+
+/// One evidence line for the not-yet-wired fullscreen blit/upscale path.
+fn warn_fullscreen_blit_once(shape: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-blit] fullscreen blit/upscale not wired in W3 ({shape}); the acquired back buffer \
+         was cleared instead. The scaled shader blit + FSR dispatches are W5 \
+         (redstone-passes/W3 pre-upgrade path is not ported)"
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -1948,6 +2630,87 @@ pub(crate) fn destroy_resource(handle: u64) {
     }
 }
 
+// -- surfaces ----------------------------------------------------------------
+
+/// `dx12CreateSurface`: returns `0` with a logged error instead of throwing.
+///
+/// `Dx12GpuSurface`'s constructor turns a zero handle into its own `IllegalStateException`
+/// exactly like the frozen DLL; the oracle also only printed the error here
+/// (`jni_bridge_p5.cpp:47-58`).
+pub(crate) fn create_surface(hwnd: u64) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.create_surface(hwnd))
+}
+
+/// `dx12SurfacePresentModes`: the oracle's `{IMMEDIATE, FIFO, FIFO_RELAXED}` ordinals.
+pub(crate) const fn surface_present_modes() -> [i32; 3] {
+    PresentMode::supported_ordinals()
+}
+
+/// `dx12ConfigureSurface`: `Ok` is Java's `true` (every oracle success path, including the
+/// zero-size/invalid-height guards and the unchanged-size no-op).
+pub(crate) fn configure_surface(
+    handle: u64,
+    width: i32,
+    height: i32,
+    present_mode: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.configure_surface(handle, width, height, present_mode))
+}
+
+/// `dx12AcquireSurface`.
+pub(crate) fn acquire_surface(handle: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.acquire_surface(handle))
+}
+
+/// `dx12PresentSurface`.
+pub(crate) fn present_surface(handle: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.present_surface(handle))
+}
+
+/// `dx12BlitSurface`.
+pub(crate) fn blit_surface(ctx: u64, surface: u64, texture: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.blit_surface(ctx, surface, texture))
+}
+
+/// `dx12GetBackBufferHandle`: the acquired back buffer's raw COM pointer, `0` when none.
+pub(crate) fn surface_back_buffer_handle(handle: u64) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.surface_back_buffer_handle(handle))
+}
+
+/// `dx12IsSurfaceSuboptimal`.
+pub(crate) fn surface_is_suboptimal(handle: u64) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.surface_is_suboptimal(handle))
+}
+
+/// `dx12GetActiveSurfaceHandle`: `0` before the first successful configure / after destroy.
+pub(crate) fn active_surface_handle() -> u64 {
+    with_bridge(|bridge| Ok(bridge.active_surface_handle())).unwrap_or(0)
+}
+
+/// `dx12ReadbackSurfacePixels`: `int[36]` of 3x3 RGBA samples.
+pub(crate) fn readback_surface_pixels(handle: u64) -> Result<Vec<i32>, BridgeError> {
+    with_bridge(|bridge| bridge.readback_surface_pixels(handle))
+}
+
+/// `dx12DestroySurface`. Best-effort like `dx12DestroyResource`: a stale/unknown handle is a
+/// warning and a failed teardown wait is logged, never thrown (`ABI.md` §4).
+pub(crate) fn destroy_surface(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    match with_bridge(|bridge| bridge.destroy_surface(handle)) {
+        Ok(()) => {}
+        Err(error) if error.is_handle_noise() => redstone_diag::log(
+            Level::Warn,
+            format!("[dx12-native] dx12DestroySurface ignored: {error}"),
+        ),
+        Err(error) => redstone_diag::log(
+            Level::Error,
+            format!("[dx12-native] dx12DestroySurface failed: {error}"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2109,5 +2872,93 @@ mod tests {
             error.to_string().contains("dstOffset must not be negative"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn surface_present_modes_are_the_oracle_ordinals() {
+        // Java ordinals {IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}; DXGI flip has no
+        // mailbox equivalent, so the advertised list is {0, 2, 3}.
+        assert_eq!(surface_present_modes(), [0, 2, 3]);
+        for ordinal in surface_present_modes() {
+            assert!(
+                PresentMode::from_ordinal(ordinal).is_some(),
+                "ordinal {ordinal} must parse"
+            );
+        }
+        assert!(PresentMode::from_ordinal(4).is_none());
+    }
+
+    #[test]
+    fn readback_row_pitch_is_two_hundred_and_fifty_six_aligned() {
+        assert_eq!(aligned_pitch(1, 4).expect("1x4"), 256);
+        assert_eq!(aligned_pitch(64, 4).expect("64x4"), 256);
+        assert_eq!(aligned_pitch(640, 4).expect("640 R8G8B8A8"), 2560);
+        assert_eq!(aligned_pitch(65, 4).expect("65x4"), 512);
+    }
+
+    #[test]
+    fn sdr_back_buffer_samples_are_row_major_3x3_rgba() {
+        // 4x4 RGBA8, row pitch 256: every texel is (x*10, y*10, 1, 255).
+        let width = 4u32;
+        let height = 4u32;
+        let pitch = 256usize;
+        let mut bytes = vec![0u8; pitch * height as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let offset = y * pitch + x * 4;
+                bytes[offset] = (x * 10) as u8;
+                bytes[offset + 1] = (y * 10) as u8;
+                bytes[offset + 2] = 1;
+                bytes[offset + 3] = 255;
+            }
+        }
+        let samples = sample_back_buffer(
+            &bytes,
+            pitch as u32,
+            width,
+            height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        );
+        assert_eq!(samples.len(), 36);
+        // (0,0)
+        assert_eq!(&samples[0..4], &[0, 0, 1, 255]);
+        // (2,2) centre, row 1 column 1 of the 3x3 grid
+        assert_eq!(&samples[16..20], &[20, 20, 1, 255]);
+        // (3,3) bottom-right, row 2 column 2
+        assert_eq!(&samples[32..36], &[30, 30, 1, 255]);
+    }
+
+    #[test]
+    fn hdr10_texels_scale_channels_without_a_pq_decode() {
+        // R10G10B10A2 little-endian white: R=G=B=1023, A=3.
+        let white = 1023u32 | (1023 << 10) | (1023 << 20) | (3 << 30);
+        assert_eq!(
+            decode_texel(&white.to_le_bytes(), DXGI_FORMAT_R10G10B10A2_UNORM),
+            [255, 255, 255, 255]
+        );
+        // Black keeps its zero alpha (the "is the frame black?" diagnostic).
+        assert_eq!(
+            decode_texel(&0u32.to_le_bytes(), DXGI_FORMAT_R10G10B10A2_UNORM),
+            [0, 0, 0, 0]
+        );
+        // A single full red channel.
+        assert_eq!(
+            decode_texel(&1023u32.to_le_bytes(), DXGI_FORMAT_R10G10B10A2_UNORM),
+            [255, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn surface_handles_that_are_not_surfaces_name_the_actual_kind() {
+        let mut surfaces = HandleTable::<Surface>::default();
+        let objects = HandleTable::<Object>::default();
+        let encoders = HandleTable::<CommandEncoder>::default();
+        // `0` is never registered: the fallback error is "unknown", not a wrong kind.
+        let error = match require_surface_mut(&mut surfaces, &objects, &encoders, 0) {
+            Ok(_) => panic!("zero is not a registered surface"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, BridgeError::UnknownHandle { handle: 0 }));
+        assert_eq!(surfaces.live(), 0);
     }
 }

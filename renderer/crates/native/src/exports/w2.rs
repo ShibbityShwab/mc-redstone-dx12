@@ -9,9 +9,9 @@ use super::*;
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AcquireSurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
+    env.with_env(|env| -> JniResult<jboolean> { crate::bridge::acquire_surface(env, surface) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -204,13 +204,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTextureR
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ConfigureSurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
-    _width: jint,
-    _height: jint,
-    _presentMode: jint,
+    surface: jlong,
+    width: jint,
+    height: jint,
+    presentMode: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::configure_surface(env, surface, width, height, presentMode)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records CopyBufferRegion.
@@ -405,9 +407,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSampler(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _hwnd: jlong,
+    hwnd: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::create_surface(env, hwnd) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -521,10 +523,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyResource(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroySurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_surface(surface);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records DrawInstanced on the open pass.
@@ -636,7 +641,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveSurfaceHa
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> { Ok(crate::bridge::active_surface_handle()) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -645,9 +650,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveSurfaceHa
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetBackBufferHandle(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::back_buffer_handle(env, surface) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -751,10 +756,12 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsListOpen(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsSurfaceSuboptimal(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::is_surface_suboptimal(env, surface)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Maps a buffer region and returns a direct ByteBuffer over the mapped memory.
@@ -780,9 +787,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12MapBuffer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12PresentSurface(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
+    surface: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::present_surface(env, surface) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -918,7 +925,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SurfacePresentMode
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jintArray {
-    env.with_env(|_env| -> JniResult<jintArray> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jintArray> { crate::bridge::surface_present_modes(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

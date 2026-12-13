@@ -22,3 +22,4 @@ pub(crate) mod bridge;
 #[allow(unsafe_code)]
 pub mod exports;
 pub(crate) mod state;
+pub(crate) mod surface_raw;

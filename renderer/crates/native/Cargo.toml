@@ -13,3 +13,12 @@ jni.workspace = true
 redstone-diag = { path = "../diag" }
 redstone-gpu = { path = "../gpu" }
 thiserror.workspace = true
+# The swapchain back buffer is an `ID3D12Resource` owned by `redstone-gpu::Surface`, not a
+# `Texture`, so the surface exports record their clear/copy/readback commands on the raw
+# command list (`surface_raw.rs`; W2 has no back-buffer-shaped clear/copy API yet).
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",              # HWND, RECT
+    "Win32_Graphics_Direct3D12",     # barriers, copies, clear, command lists
+    "Win32_Graphics_Dxgi_Common",    # DXGI_FORMAT for the copy footprint
+    "Win32_UI_WindowsAndMessaging",  # GetClientRect for the oracle's initial size
+] }

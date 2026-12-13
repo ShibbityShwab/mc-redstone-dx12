@@ -11,8 +11,9 @@
 
 use jni::Env;
 use jni::errors::Result as JniResult;
+use jni::objects::JIntArray;
 use jni::strings::JNIString;
-use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong, jobject, jstring};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jintArray, jlong, jobject, jstring};
 
 use crate::state::{self, BridgeError};
 
@@ -33,6 +34,20 @@ pub(crate) fn fail(env: &mut Env<'_>, error: BridgeError) -> JniResult<()> {
     );
     let _ = env.throw_new(JNIString::new(EXCEPTION_CLASS), JNIString::new(message));
     Ok(())
+}
+
+/// Log a failure without throwing.
+///
+/// The surface exports are the ABI's fail-soft half: `dx12CreateSurface` returns 0,
+/// `dx12ConfigureSurface`/`dx12AcquireSurface` return false, `dx12BlitSurface`/
+/// `dx12PresentSurface` return nothing. Java's `Dx12GpuSurface` treats each of those as "the
+/// surface is invalid this frame" (the oracle's `jni_bridge_p5.cpp:47-105` only logged too), and
+/// throwing here would skip that recovery path and turn a resize into a crash.
+fn report(error: BridgeError) {
+    redstone_diag::log(
+        redstone_diag::Level::Error,
+        format!("[dx12-native] {error}"),
+    );
 }
 
 /// `dx12CreateDevice`: adapter + feature level + resource self-test.
@@ -474,6 +489,130 @@ pub(crate) const DXR_SMOKE_TEST_W4_NOTICE: &str = "DXR smoke test: not wired in 
 /// `dx12RunDxrSmokeTest` string form.
 pub(crate) fn dxr_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(DXR_SMOKE_TEST_W4_NOTICE)?.into_raw())
+}
+
+// -- surfaces ----------------------------------------------------------------
+
+/// `dx12CreateSurface`: a real handle, or `0` with the typed failure logged.
+pub(crate) fn create_surface(_env: &mut Env<'_>, hwnd: jlong) -> JniResult<jlong> {
+    let hwnd = u64::try_from(hwnd).unwrap_or(0);
+    match state::create_surface(hwnd) {
+        Ok(handle) => Ok(handle as jlong),
+        Err(error) => {
+            report(error);
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12SurfacePresentModes`: `int[]` of the Java ordinals the surface advertises.
+pub(crate) fn surface_present_modes(env: &mut Env<'_>) -> JniResult<jintArray> {
+    let values = state::surface_present_modes();
+    let array = JIntArray::new(env, values.len())?;
+    array.set_region(env, 0, &values)?;
+    Ok(array.into_raw())
+}
+
+/// `dx12ConfigureSurface`: every oracle success path is Java's `true`.
+pub(crate) fn configure_surface(
+    _env: &mut Env<'_>,
+    surface: jlong,
+    width: jint,
+    height: jint,
+    present_mode: jint,
+) -> JniResult<jboolean> {
+    match state::configure_surface(state::as_handle(surface), width, height, present_mode) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12AcquireSurface`.
+pub(crate) fn acquire_surface(_env: &mut Env<'_>, surface: jlong) -> JniResult<jboolean> {
+    match state::acquire_surface(state::as_handle(surface)) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12BlitSurface`: records into the encoder's open list; a failure is logged, never thrown
+/// (the oracle's `blitSurface` returned `void` and only printed the error).
+pub(crate) fn blit_surface(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    surface: jlong,
+    texture: jlong,
+) -> JniResult<()> {
+    if let Err(error) = state::blit_surface(
+        state::as_handle(ctx),
+        state::as_handle(surface),
+        state::as_handle(texture),
+    ) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12PresentSurface`: the vsync decision comes from the configured present mode.
+pub(crate) fn present_surface(_env: &mut Env<'_>, surface: jlong) -> JniResult<()> {
+    if let Err(error) = state::present_surface(state::as_handle(surface)) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12DestroySurface`: best-effort, never throws (Java `close()` path).
+pub(crate) fn destroy_surface(surface: jlong) {
+    state::destroy_surface(state::as_handle(surface));
+}
+
+/// `dx12GetBackBufferHandle`: the acquired back buffer's raw COM pointer, `0` when none.
+pub(crate) fn back_buffer_handle(_env: &mut Env<'_>, surface: jlong) -> JniResult<jlong> {
+    match state::surface_back_buffer_handle(state::as_handle(surface)) {
+        Ok(raw) => Ok(raw as jlong),
+        Err(error) => {
+            report(error);
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12IsSurfaceSuboptimal`.
+pub(crate) fn is_surface_suboptimal(_env: &mut Env<'_>, surface: jlong) -> JniResult<jboolean> {
+    match state::surface_is_suboptimal(state::as_handle(surface)) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12GetActiveSurfaceHandle`: `0` before a successful configure or after destroy.
+pub(crate) fn active_surface_handle() -> jlong {
+    state::active_surface_handle() as jlong
+}
+
+/// `dx12ReadbackSurfacePixels`: `int[36]`, or `null` with the failure logged (the oracle's
+/// `jni_bridge_p5.cpp:554-693` returned `nullptr` for every failure path).
+pub(crate) fn readback_surface_pixels(env: &mut Env<'_>, surface: jlong) -> JniResult<jintArray> {
+    let pixels = match state::readback_surface_pixels(state::as_handle(surface)) {
+        Ok(pixels) => pixels,
+        Err(error) => {
+            report(error);
+            return Ok(std::ptr::null_mut());
+        }
+    };
+    let array = JIntArray::new(env, pixels.len())?;
+    array.set_region(env, 0, &pixels)?;
+    Ok(array.into_raw())
 }
 
 #[cfg(test)]

@@ -143,6 +143,7 @@ dependencies = [
  "redstone-diag",
  "redstone-gpu",
  "thiserror",
+ "windows",
 ]
 
 [[package]]
