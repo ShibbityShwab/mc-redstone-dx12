@@ -11,11 +11,14 @@
 
 use jni::Env;
 use jni::errors::Result as JniResult;
-use jni::objects::{JByteBuffer, JIntArray};
+use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray};
 use jni::strings::JNIString;
-use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jintArray, jlong, jobject, jstring};
+use jni::sys::{
+    JNI_FALSE, JNI_TRUE, jboolean, jbyte, jbyteArray, jdouble, jfloat, jfloatArray, jint,
+    jintArray, jlong, jlongArray, jobject, jstring,
+};
 
-use crate::state::{self, BridgeError};
+use crate::state::{self, BridgeError, ColorPassRequest, DepthPassRequest, PushBindingRequest};
 
 /// The exception class the frozen JNI bridge used (`native/src/jni_bridge.cpp:27`).
 pub(crate) const EXCEPTION_CLASS: &str = "java/lang/IllegalStateException";
@@ -522,6 +525,550 @@ pub(crate) fn copy_texture_to_texture(
             Ok(())
         }
     }
+}
+
+// -- render passes and draws -------------------------------------------------
+
+/// Read a `jlongArray` into owned values; a `null` array reads as empty.
+///
+/// The ABI's optional parallel arrays (`clearColors`, `colorMips`, …) may be absent — Java passes
+/// `null` for `clearColors` on the RT-shadow composite pass — so `null`/empty means "defaults".
+fn read_longs(env: &Env<'_>, raw: jlongArray, what: &str) -> Result<Vec<i64>, String> {
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: `raw` is this export's array argument, a live local reference for the duration of
+    // the call; no other wrapper owns it.
+    let array = unsafe { JLongArray::from_raw(env, raw) };
+    let len = array
+        .len(env)
+        .map_err(|error| format!("{what}: array length is unreadable ({error})"))?;
+    let mut values = vec![0i64; len];
+    array
+        .get_region(env, 0, &mut values)
+        .map_err(|error| format!("{what}: array read failed ({error})"))?;
+    Ok(values)
+}
+
+/// Read a `jintArray` into owned values; a `null` array reads as empty.
+fn read_ints(env: &Env<'_>, raw: jintArray, what: &str) -> Result<Vec<i32>, String> {
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: as in `read_longs`.
+    let array = unsafe { JIntArray::from_raw(env, raw) };
+    let len = array
+        .len(env)
+        .map_err(|error| format!("{what}: array length is unreadable ({error})"))?;
+    let mut values = vec![0i32; len];
+    array
+        .get_region(env, 0, &mut values)
+        .map_err(|error| format!("{what}: array read failed ({error})"))?;
+    Ok(values)
+}
+
+/// Read a `jbyteArray` into owned values; a `null` array reads as empty.
+fn read_bytes(env: &Env<'_>, raw: jbyteArray, what: &str) -> Result<Vec<i8>, String> {
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: as in `read_longs`.
+    let array = unsafe { JByteArray::from_raw(env, raw) };
+    let len = array
+        .len(env)
+        .map_err(|error| format!("{what}: array length is unreadable ({error})"))?;
+    let mut values = vec![0i8; len];
+    array
+        .get_region(env, 0, &mut values)
+        .map_err(|error| format!("{what}: array read failed ({error})"))?;
+    Ok(values)
+}
+
+/// Read a `jfloatArray` into owned values; a `null` array reads as empty.
+fn read_floats(env: &Env<'_>, raw: jfloatArray, what: &str) -> Result<Vec<f32>, String> {
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: as in `read_longs`.
+    let array = unsafe { JFloatArray::from_raw(env, raw) };
+    let len = array
+        .len(env)
+        .map_err(|error| format!("{what}: array length is unreadable ({error})"))?;
+    let mut values = vec![0f32; len];
+    array
+        .get_region(env, 0, &mut values)
+        .map_err(|error| format!("{what}: array read failed ({error})"))?;
+    Ok(values)
+}
+
+/// Pick `values[index]` from an optional parallel array, or `default` when the array is absent.
+fn optional_at<T: Copy>(values: &[T], index: usize, default: T, what: &str) -> Result<T, String> {
+    match values.get(index) {
+        Some(value) => Ok(*value),
+        None if values.is_empty() => Ok(default),
+        None => Err(format!(
+            "{what}: the parallel array has {} entry/entries but index {index} is requested",
+            values.len()
+        )),
+    }
+}
+
+/// The three values a `dx12BeginRenderPass` call decodes into.
+type BeginRenderPassRequest = (Vec<ColorPassRequest>, Option<DepthPassRequest>, [i32; 4]);
+
+/// Flatten `dx12BeginRenderPass`'s parallel arrays into the state layer's requests.
+#[allow(clippy::too_many_arguments)]
+fn build_begin_render_pass(
+    env: &Env<'_>,
+    color_textures: jlongArray,
+    color_mips: jintArray,
+    color_clear_flags: jbyteArray,
+    clear_colors: jfloatArray,
+    depth_texture: jlong,
+    depth_mip: jint,
+    depth_clear_flag: jbyte,
+    depth_clear_value: jdouble,
+    area: [i32; 4],
+) -> Result<BeginRenderPassRequest, String> {
+    const EXPORT: &str = "dx12BeginRenderPass";
+    let textures = read_longs(env, color_textures, EXPORT)?;
+    let mips = read_ints(env, color_mips, EXPORT)?;
+    let flags = read_bytes(env, color_clear_flags, EXPORT)?;
+    let colors = read_floats(env, clear_colors, EXPORT)?;
+
+    let mut requests = Vec::with_capacity(textures.len());
+    for (index, raw) in textures.iter().enumerate() {
+        let mip = optional_at(&mips, index, 0, "dx12BeginRenderPass colorMips")?;
+        if mip < 0 {
+            return Err(format!(
+                "dx12BeginRenderPass: colorMips[{index}] must not be negative (got {mip})"
+            ));
+        }
+        let flag = optional_at(&flags, index, 0, "dx12BeginRenderPass colorClearFlags")?;
+        // The oracle dereferenced `clearColors` only when the flag was set and the array existed,
+        // so a missing colour array means LOAD rather than a panic.
+        let clear = if flag != 0 && !colors.is_empty() {
+            let base = index * 4;
+            if base + 3 >= colors.len() {
+                return Err(format!(
+                    "dx12BeginRenderPass: colorClearFlags[{index}] asks for a clear but \
+                     clearColors has only {} float(s) (needs 4 at offset {base})",
+                    colors.len()
+                ));
+            }
+            Some([
+                colors[base],
+                colors[base + 1],
+                colors[base + 2],
+                colors[base + 3],
+            ])
+        } else {
+            None
+        };
+        requests.push(ColorPassRequest {
+            texture: state::as_handle(*raw),
+            mip: mip as u32,
+            clear,
+        });
+    }
+    let depth = if depth_texture == 0 {
+        None
+    } else {
+        if depth_mip < 0 {
+            return Err(format!(
+                "dx12BeginRenderPass: depthMip must not be negative (got {depth_mip})"
+            ));
+        }
+        Some(DepthPassRequest {
+            texture: state::as_handle(depth_texture),
+            mip: depth_mip as u32,
+            clear: if depth_clear_flag != 0 {
+                Some(depth_clear_value as f32)
+            } else {
+                None
+            },
+        })
+    };
+    Ok((requests, depth, area))
+}
+
+/// `dx12BeginRenderPass`: a `void` export, so a failure is logged instead of thrown.
+///
+/// Java records the draws of a pass it *thinks* opened; a throw here would abort the frame before
+/// the pass's own recovery path runs. The first draw of a failed pass then returns `false` and
+/// `Dx12RenderPassBackend` throws exactly like the frozen DLL's `false` did.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn begin_render_pass(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    color_textures: jlongArray,
+    color_mips: jintArray,
+    color_clear_flags: jbyteArray,
+    clear_colors: jfloatArray,
+    depth_texture: jlong,
+    depth_mip: jint,
+    depth_clear_flag: jbyte,
+    depth_clear_value: jdouble,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
+) -> JniResult<()> {
+    let built = build_begin_render_pass(
+        env,
+        color_textures,
+        color_mips,
+        color_clear_flags,
+        clear_colors,
+        depth_texture,
+        depth_mip,
+        depth_clear_flag,
+        depth_clear_value,
+        [x, y, w, h],
+    );
+    let (colors, depth, area) = match built {
+        Ok(parts) => parts,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    if let Err(error) = state::begin_render_pass(state::as_handle(ctx), &colors, depth, area) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12EndRenderPass`: idempotent, a failure is logged (the export returns nothing).
+pub(crate) fn end_render_pass(_env: &mut Env<'_>, ctx: jlong) -> JniResult<()> {
+    if let Err(error) = state::end_render_pass(state::as_handle(ctx)) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12ClearColorTexture`.
+pub(crate) fn clear_color_texture(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    texture: jlong,
+    color: [f32; 4],
+) -> JniResult<()> {
+    if let Err(error) =
+        state::clear_color_texture(state::as_handle(ctx), state::as_handle(texture), color)
+    {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12ClearColorTextureRegion` (the GuiItemAtlas stale-slot clear).
+pub(crate) fn clear_color_texture_region(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    texture: jlong,
+    color: [f32; 4],
+    rect: [i32; 4],
+) -> JniResult<()> {
+    if let Err(error) = state::clear_color_texture_region(
+        state::as_handle(ctx),
+        state::as_handle(texture),
+        color,
+        rect,
+    ) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12ClearDepthTexture`.
+pub(crate) fn clear_depth_texture(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    texture: jlong,
+    depth: f64,
+) -> JniResult<()> {
+    if let Err(error) =
+        state::clear_depth_texture(state::as_handle(ctx), state::as_handle(texture), depth)
+    {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12ClearDepthTextureRegion`.
+pub(crate) fn clear_depth_texture_region(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    texture: jlong,
+    depth: f64,
+    rect: [i32; 4],
+) -> JniResult<()> {
+    if let Err(error) = state::clear_depth_texture_region(
+        state::as_handle(ctx),
+        state::as_handle(texture),
+        depth,
+        rect,
+    ) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12SetScissor`: `false` on a rejection (Java logs it and keeps the previous scissor).
+pub(crate) fn set_scissor(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    match state::set_scissor(state::as_handle(ctx), [x, y, width, height]) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12SetVertexBuffer`.
+pub(crate) fn set_vertex_buffer(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    slot: jint,
+    buffer: jlong,
+    offset: jlong,
+    stride: jint,
+) -> JniResult<jboolean> {
+    match state::set_vertex_buffer(
+        state::as_handle(ctx),
+        slot,
+        state::as_handle(buffer),
+        offset,
+        stride,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12SetIndexBuffer`.
+pub(crate) fn set_index_buffer(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    buffer: jlong,
+    index_type: jint,
+) -> JniResult<jboolean> {
+    match state::set_index_buffer(state::as_handle(ctx), state::as_handle(buffer), index_type) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// Flatten `dx12PushDescriptors`' parallel arrays into the state layer's requests.
+///
+/// `count` is authoritative: Java reuses oversized scratch arrays, so the array lengths are only
+/// checked against `count` (the oracle's rule) and are never used to infer the table size.
+#[allow(clippy::too_many_arguments)]
+fn build_push_requests(
+    env: &Env<'_>,
+    count: jint,
+    types: jintArray,
+    buffers: jlongArray,
+    offsets: jlongArray,
+    lengths: jlongArray,
+    texel_formats: jintArray,
+    views: jlongArray,
+) -> Result<Vec<PushBindingRequest>, String> {
+    const EXPORT: &str = "dx12PushDescriptors";
+    if count < 0 {
+        return Err(format!(
+            "dx12PushDescriptors: count must not be negative (got {count})"
+        ));
+    }
+    let count = count as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let types = read_ints(env, types, EXPORT)?;
+    let buffers = read_longs(env, buffers, EXPORT)?;
+    let offsets = read_longs(env, offsets, EXPORT)?;
+    let lengths = read_longs(env, lengths, EXPORT)?;
+    let texel_formats = read_ints(env, texel_formats, EXPORT)?;
+    let views = read_longs(env, views, EXPORT)?;
+    for (name, len) in [
+        ("types", types.len()),
+        ("buffers", buffers.len()),
+        ("offsets", offsets.len()),
+        ("lengths", lengths.len()),
+        ("texelFormats", texel_formats.len()),
+        ("views", views.len()),
+    ] {
+        if len < count {
+            return Err(format!(
+                "dx12PushDescriptors: parallel array {name} has {len} entry/entries but count is \
+                 {count}"
+            ));
+        }
+    }
+    let mut requests = Vec::with_capacity(count);
+    for index in 0..count {
+        let ordinal = types[index];
+        let kind = state::push_binding_kind(ordinal).ok_or_else(|| {
+            format!(
+                "dx12PushDescriptors: binding {index} has type {ordinal}, expected 0 (CBV), \
+                 1/3/4/7 (texture SRV), 2 (texel SRV), 5 (structured UAV) or 6 (structured SRV)"
+            )
+        })?;
+        let offset = u64::try_from(offsets[index]).map_err(|_| {
+            format!(
+                "dx12PushDescriptors: binding {index} offset must not be negative (got {})",
+                offsets[index]
+            )
+        })?;
+        let length = u64::try_from(lengths[index]).map_err(|_| {
+            format!(
+                "dx12PushDescriptors: binding {index} length must not be negative (got {})",
+                lengths[index]
+            )
+        })?;
+        let buffer = state::as_handle(buffers[index]);
+        let view = state::as_handle(views[index]);
+        let needs_buffer = matches!(
+            kind,
+            state::PushBindingKind::ConstantBuffer
+                | state::PushBindingKind::TexelBuffer
+                | state::PushBindingKind::StructuredBuffer
+                | state::PushBindingKind::StorageBuffer
+        );
+        if needs_buffer && buffer == 0 {
+            return Err(format!(
+                "dx12PushDescriptors: binding {index} (type {ordinal}) has a null buffer handle"
+            ));
+        }
+        if kind == state::PushBindingKind::Texture && view == 0 {
+            return Err(format!(
+                "dx12PushDescriptors: binding {index} (type {ordinal}) has a null texture view \
+                 handle"
+            ));
+        }
+        requests.push(PushBindingRequest {
+            kind,
+            buffer,
+            offset,
+            length,
+            texel_format: texel_formats[index],
+            view,
+        });
+    }
+    Ok(requests)
+}
+
+/// `dx12PushDescriptors`: the typed reason is thrown back (the oracle's Issue #10 fix), and the
+/// export still returns `false` so both `Dx12RenderPassBackend` and `Dx12ShaderPackRenderer`
+/// observe a failed push on the path they already handle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_descriptors(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    count: jint,
+    types: jintArray,
+    buffers: jlongArray,
+    offsets: jlongArray,
+    lengths: jlongArray,
+    texel_formats: jintArray,
+    views: jlongArray,
+) -> JniResult<jboolean> {
+    let requests = match build_push_requests(
+        env,
+        count,
+        types,
+        buffers,
+        offsets,
+        lengths,
+        texel_formats,
+        views,
+    ) {
+        Ok(requests) => requests,
+        Err(message) => {
+            fail(env, BridgeError::Argument { message })?;
+            return Ok(JNI_FALSE);
+        }
+    };
+    match state::push_descriptors(state::as_handle(ctx), &requests) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12Draw`.
+pub(crate) fn draw(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    vertex_count: jint,
+    instance_count: jint,
+    first_vertex: jint,
+    first_instance: jint,
+) -> JniResult<jboolean> {
+    match state::draw(
+        state::as_handle(ctx),
+        vertex_count,
+        instance_count,
+        first_vertex,
+        first_instance,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12DrawIndexed`.
+pub(crate) fn draw_indexed(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    index_count: jint,
+    instance_count: jint,
+    first_index: jint,
+    base_vertex: jint,
+    first_instance: jint,
+) -> JniResult<jboolean> {
+    match state::draw_indexed(
+        state::as_handle(ctx),
+        index_count,
+        instance_count,
+        first_index,
+        base_vertex,
+        first_instance,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12DrawIndexedIndirect` / `dx12DrawIndirect`: stubbed, with a one-shot reason line.
+pub(crate) fn indirect_draw_not_wired(
+    _env: &mut Env<'_>,
+    name: &'static str,
+) -> JniResult<jboolean> {
+    state::indirect_draw_not_wired(name);
+    Ok(JNI_FALSE)
 }
 
 /// `dx12MapBuffer`: a direct `ByteBuffer` over the buffer's persistent mapping.

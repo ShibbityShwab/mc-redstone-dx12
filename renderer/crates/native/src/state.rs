@@ -34,19 +34,20 @@
 
 #![allow(unsafe_code)] // the Send marker for the COM session and the self-test's mapped writes
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use redstone_diag::{Level, counter, diag, evidence};
 use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, RetireQueue};
-use redstone_gpu::contracts::{BufferDescription, ContractError};
+use redstone_gpu::contracts::{BufferDescription, ContractError, ScissorRect, StrideBytes};
 use redstone_gpu::device::feature_level_text;
 use redstone_gpu::{
-    Buffer, BufferUsage, CbvSrvUavHeap, DEFAULT_WAIT_TIMEOUT, DescriptorError, Device,
-    DeviceConfig, DrawHeap, GpuError, GraphicsPipeline, MapAccess, PipelineCache, PipelineError,
-    RING_SLOTS, ResourceError, RootSignatureCache, Sampler, SamplerDescription, SamplerHeap,
-    Texture, TextureDescription, TextureView,
+    Buffer, BufferUsage, CbvSrvUavHeap, ClearHint, ColorAttachment, DEFAULT_WAIT_TIMEOUT,
+    DepthAttachment, DescriptorError, Device, DeviceConfig, DrawBinding, DrawHeap, GpuError,
+    GpuFormat, GraphicsPipeline, MapAccess, PipelineCache, PipelineError, RING_SLOTS,
+    ResourceError, RootSignatureCache, Sampler, SamplerDescription, SamplerHeap, Texture,
+    TextureDescription, TextureView,
 };
 use redstone_gpu::{
     ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceUse, Surface, SurfaceConfig,
@@ -350,7 +351,18 @@ pub(crate) enum Object {
     Texture(Texture),
     Buffer(Buffer),
     Sampler(Sampler),
-    TextureView(TextureView),
+    /// A persistent SRV plus the texture handle it was created from.
+    ///
+    /// W2's [`TextureView`] carries only a `ResourceId`, but the draw path needs both halves:
+    /// `CommandContext::push_descriptors` transitions the sampled *texture* into
+    /// `SHADER_RESOURCE` and copies the view's descriptor. Recording the creating handle keeps
+    /// that an O(1) registry lookup instead of a scan per pushed descriptor.
+    TextureView {
+        /// The persistent shader-visible SRV.
+        view: TextureView,
+        /// Handle of the texture the view was created from.
+        texture: u64,
+    },
 }
 
 impl Object {
@@ -359,7 +371,7 @@ impl Object {
             Self::Texture(_) => "texture",
             Self::Buffer(_) => "buffer",
             Self::Sampler(_) => "sampler",
-            Self::TextureView(_) => "texture view",
+            Self::TextureView { .. } => "texture view",
         }
     }
 }
@@ -402,6 +414,85 @@ pub(crate) enum DeferredObject {
         handle: u64,
         pipeline: Arc<GraphicsPipeline>,
     },
+}
+
+// ---------------------------------------------------------------------------
+// Render-pass / draw requests (the ABI's parallel arrays, flattened)
+// ---------------------------------------------------------------------------
+
+/// One colour attachment requested by `dx12BeginRenderPass`.
+///
+/// The JNI export carries four parallel arrays; the bridge flattens them into this so the state
+/// layer validates handles and mips exactly once per pass, before anything is recorded.
+pub(crate) struct ColorPassRequest {
+    /// Texture handle; `0` is the `withUnusedColorAttachment` placeholder and is skipped, exactly
+    /// like the oracle's `if (!tex) continue` (`dx12_device.cpp:3607-3608`).
+    pub(crate) texture: u64,
+    /// RTV mip slice (`colorMips[i]`): the texture-atlas level this pass writes.
+    pub(crate) mip: u32,
+    /// Clear colour when `colorClearFlags[i]` is set; `None` is LOAD.
+    pub(crate) clear: Option<[f32; 4]>,
+}
+
+/// The depth attachment requested by `dx12BeginRenderPass`.
+pub(crate) struct DepthPassRequest {
+    /// Depth texture handle (`0` = no depth attachment).
+    pub(crate) texture: u64,
+    /// DSV mip slice (`depthMip`).
+    pub(crate) mip: u32,
+    /// Explicit clear value (`depthClearFlag`); `None` is LOAD and keeps the reverse-Z pre-clear.
+    pub(crate) clear: Option<f32>,
+}
+
+/// The descriptor class one `dx12PushDescriptors` entry fills.
+///
+/// The ordinals are the ABI's parallel-array `types[i]` (`Dx12Native.dx12PushDescriptors`), which
+/// the oracle mapped to a root CBV, a copied texture SRV, a texel/structured buffer SRV or a
+/// structured UAV (`dx12_device.cpp:5250-5560`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PushBindingKind {
+    /// `0`: root constant-buffer view (`DrawBinding::ConstantBuffer`).
+    ConstantBuffer,
+    /// `1`, `3`, `4`, `7`: texture SRV copied from a persistent `TextureView`.
+    Texture,
+    /// `2`: typed (texel) buffer SRV.
+    TexelBuffer,
+    /// `6`: structured-buffer SRV.
+    StructuredBuffer,
+    /// `5`: structured-buffer UAV.
+    StorageBuffer,
+}
+
+/// Decode one `dx12PushDescriptors` type ordinal.
+///
+/// The oracle's switch accepted 0, 1, 2, 3, 5, 6 and 7 (types 3/7 are texture SRVs with a
+/// different static sampler, which the root signature already carries) and rejected everything
+/// else. Type 4 (voxel LOD) is texture-shaped too, so it maps to [`PushBindingKind::Texture`].
+pub(crate) const fn push_binding_kind(ordinal: i32) -> Option<PushBindingKind> {
+    match ordinal {
+        0 => Some(PushBindingKind::ConstantBuffer),
+        1 | 3 | 4 | 7 => Some(PushBindingKind::Texture),
+        2 => Some(PushBindingKind::TexelBuffer),
+        6 => Some(PushBindingKind::StructuredBuffer),
+        5 => Some(PushBindingKind::StorageBuffer),
+        _ => None,
+    }
+}
+
+/// One flattened `dx12PushDescriptors` entry.
+pub(crate) struct PushBindingRequest {
+    /// Which descriptor class the entry fills.
+    pub(crate) kind: PushBindingKind,
+    /// The CBV/texel/structured buffer handle (`0` for a texture entry).
+    pub(crate) buffer: u64,
+    /// Byte offset of the view, already checked non-negative.
+    pub(crate) offset: u64,
+    /// View length in bytes (texel/structured entries; ignored for a CBV, as in the oracle).
+    pub(crate) length: u64,
+    /// `GpuFormat` ordinal (texel buffer) or structure byte stride (structured/UAV entry).
+    pub(crate) texel_format: i32,
+    /// The `Dx12GpuTextureView` handle (texture entry only).
+    pub(crate) view: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -706,25 +797,25 @@ impl Bridge {
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let object = objects.get(texture)?;
         let kind = object.kind();
-        let Object::Texture(texture) = object else {
+        let Object::Texture(source) = object else {
             return Err(BridgeError::WrongKind {
                 handle: texture,
                 expected: "texture",
                 actual: kind,
             });
         };
-        let (base, levels) = clamp_view_mips(texture.description(), base_mip, mip_levels);
+        let (base, levels) = clamp_view_mips(source.description(), base_mip, mip_levels);
         let Session {
             device, srv_heap, ..
         } = session;
         let view = srv_heap
-            .create_texture_srv(device, texture, base, levels)
+            .create_texture_srv(device, source, base, levels)
             .map_err(|source| BridgeError::Descriptor {
                 kind: "create texture view",
                 source,
             })?;
         let slot = view.slot().index();
-        let handle = objects.insert(Object::TextureView(view));
+        let handle = objects.insert(Object::TextureView { view, texture });
         diag!(
             Level::Debug,
             "[dx12-native] createTextureView ok handle=0x{handle:016X} srv={slot} base_mip={base} \
@@ -884,7 +975,7 @@ impl Bridge {
                 );
                 counter!("native.sampler.destroyed").inc();
             }
-            Object::TextureView(view) => {
+            Object::TextureView { view, .. } => {
                 let session = self.session.as_mut().ok_or(BridgeError::NotInitialized)?;
                 session
                     .srv_heap
@@ -1680,6 +1771,621 @@ impl Bridge {
             })
     }
 
+    // -- render passes -----------------------------------------------------
+
+    /// `dx12BeginRenderPass`: resolve attachments, bind them, clear, set the viewport/scissor.
+    ///
+    /// The ABI carries one rect for both the viewport and the scissor, but 26.4's render-pass
+    /// contract (and W2's [`redstone_gpu::cmd::PassViewport`]) is **viewport = the full
+    /// attachment, scissor = the render area**. `Java` therefore hands the full attachment here
+    /// and re-applies a sub-rectangle through `dx12SetScissor`
+    /// (`Dx12CommandEncoderBackend.createRenderPass`); [`render_area_for`] reproduces that, so a
+    /// pass never gets a smaller viewport than the attachment (the GuiItemAtlas 48 px icon bug).
+    #[allow(clippy::too_many_arguments)]
+    fn begin_render_pass(
+        &mut self,
+        handle: u64,
+        colors: &[ColorPassRequest],
+        depth: Option<DepthPassRequest>,
+        area: [i32; 4],
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+
+        let mut attachments: Vec<ColorAttachment<'_>> = Vec::with_capacity(colors.len());
+        for request in colors {
+            if request.texture == 0 {
+                continue;
+            }
+            let texture = as_texture(objects.get(request.texture)?, request.texture)?;
+            let mut attachment = ColorAttachment::new(texture).with_mip(request.mip);
+            if let Some(clear) = request.clear {
+                attachment = attachment.with_clear(clear);
+            }
+            attachments.push(attachment);
+        }
+        let depth_attachment = match depth {
+            Some(request) if request.texture != 0 => {
+                let texture = as_texture(objects.get(request.texture)?, request.texture)?;
+                let mut attachment = DepthAttachment::new(texture).with_mip(request.mip);
+                if let Some(value) = request.clear {
+                    // LOAD (`None`) keeps the reverse-Z pre-clear: vanilla clears depth to 0.0
+                    // *before* the main pass, and a pass-time clear to 1.0 discarded every
+                    // GREATER_EQUAL fragment (the black-screen incident, `dx12_device.cpp:3651`).
+                    attachment = attachment.with_clear(ClearHint::Depth {
+                        depth: value,
+                        stencil: 0,
+                    });
+                }
+                Some(attachment)
+            }
+            _ => None,
+        };
+        let attachment_size = attachments
+            .first()
+            .map(|attachment| (attachment.texture.width(), attachment.texture.height()))
+            .or_else(|| {
+                depth_attachment
+                    .as_ref()
+                    .map(|attachment| (attachment.texture.width(), attachment.texture.height()))
+            })
+            .ok_or_else(|| BridgeError::Argument {
+                message: "dx12BeginRenderPass: no usable attachment (every colour handle is 0 and \
+                          depthTexture is 0)"
+                    .to_owned(),
+            })?;
+        let has_depth = depth_attachment.is_some();
+        let render_area = render_area_for(area, attachment_size);
+        let viewport = encoder
+            .context
+            .begin_render_pass(&session.device, &attachments, depth_attachment, render_area)
+            .map_err(|source| BridgeError::Command {
+                kind: "beginRenderPass",
+                source,
+            })?;
+        let scissor = viewport.scissor();
+        diag!(
+            Level::Debug,
+            "[dx12-native] beginRenderPass ok ctx=0x{handle:016X} colors={} depth={} \
+             attachment={}x{} viewport=0,0 {}x{} scissor={},{} {}x{} (viewport is always the full \
+             attachment)",
+            attachments.len(),
+            if has_depth { "yes" } else { "none" },
+            attachment_size.0,
+            attachment_size.1,
+            attachment_size.0,
+            attachment_size.1,
+            scissor.x(),
+            scissor.y(),
+            scissor.width(),
+            scissor.height()
+        );
+        counter!("native.render_pass.begun").inc();
+        first_render_pass_evidence(handle, attachments.len(), attachment_size, scissor);
+        Ok(())
+    }
+
+    /// `dx12EndRenderPass`: restore every attachment to `COMMON` (idempotent, like the oracle).
+    fn end_render_pass(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        encoder
+            .context
+            .end_render_pass()
+            .map_err(|source| BridgeError::Command {
+                kind: "endRenderPass",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] endRenderPass ok ctx=0x{handle:016X}"
+        );
+        counter!("native.render_pass.ended").inc();
+        Ok(())
+    }
+
+    // -- clears ------------------------------------------------------------
+
+    /// `dx12ClearColorTexture`: a full-attachment colour clear.
+    fn clear_color_texture(
+        &mut self,
+        handle: u64,
+        texture: u64,
+        color: [f32; 4],
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let texture_handle = texture;
+        let texture = as_texture(objects.get(texture_handle)?, texture_handle)?;
+        encoder
+            .context
+            .clear_color(&session.device, texture, color)
+            .map_err(|source| BridgeError::Command {
+                kind: "clearColorTexture",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] clearColorTexture ok ctx=0x{handle:016X} texture=0x{texture_handle:016X} \
+             rgba=({}, {}, {}, {})",
+            color[0],
+            color[1],
+            color[2],
+            color[3]
+        );
+        counter!("native.clear.color").inc();
+        Ok(())
+    }
+
+    /// `dx12ClearColorTextureRegion`: the GuiItemAtlas stale-slot path (one rectangle only).
+    #[allow(clippy::too_many_arguments)]
+    fn clear_color_texture_region(
+        &mut self,
+        handle: u64,
+        texture: u64,
+        color: [f32; 4],
+        rect: [i32; 4],
+    ) -> Result<(), BridgeError> {
+        let Some(rect) = clear_region(rect, "dx12ClearColorTextureRegion")? else {
+            // The oracle returned `true` without recording anything for an empty region.
+            return Ok(());
+        };
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let texture_handle = texture;
+        let texture = as_texture(objects.get(texture_handle)?, texture_handle)?;
+        encoder
+            .context
+            .clear_color_region(&session.device, texture, color, rect)
+            .map_err(|source| BridgeError::Command {
+                kind: "clearColorTextureRegion",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] clearColorTextureRegion ok ctx=0x{handle:016X} \
+             texture=0x{texture_handle:016X} \
+             rect={},{} {}x{} rgba=({}, {}, {}, {})",
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            color[0],
+            color[1],
+            color[2],
+            color[3]
+        );
+        counter!("native.clear.color_region").inc();
+        Ok(())
+    }
+
+    /// `dx12ClearDepthTexture`: a full-attachment depth clear.
+    fn clear_depth_texture(
+        &mut self,
+        handle: u64,
+        texture: u64,
+        depth: f64,
+    ) -> Result<(), BridgeError> {
+        let hint = ClearHint::Depth {
+            depth: depth as f32,
+            stencil: 0,
+        };
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let texture_handle = texture;
+        let texture = as_texture(objects.get(texture_handle)?, texture_handle)?;
+        encoder
+            .context
+            .clear_depth(&session.device, texture, hint)
+            .map_err(|source| BridgeError::Command {
+                kind: "clearDepthTexture",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] clearDepthTexture ok ctx=0x{handle:016X} texture=0x{texture_handle:016X} \
+             depth={:.6}",
+            depth as f32
+        );
+        counter!("native.clear.depth").inc();
+        Ok(())
+    }
+
+    /// `dx12ClearDepthTextureRegion`: one rectangle of a depth texture.
+    fn clear_depth_texture_region(
+        &mut self,
+        handle: u64,
+        texture: u64,
+        depth: f64,
+        rect: [i32; 4],
+    ) -> Result<(), BridgeError> {
+        let Some(rect) = clear_region(rect, "dx12ClearDepthTextureRegion")? else {
+            return Ok(());
+        };
+        let hint = ClearHint::Depth {
+            depth: depth as f32,
+            stencil: 0,
+        };
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let texture_handle = texture;
+        let texture = as_texture(objects.get(texture_handle)?, texture_handle)?;
+        encoder
+            .context
+            .clear_depth_region(&session.device, texture, hint, rect)
+            .map_err(|source| BridgeError::Command {
+                kind: "clearDepthTextureRegion",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] clearDepthTextureRegion ok ctx=0x{handle:016X} \
+             texture=0x{texture_handle:016X} rect={},{} {}x{} depth={:.6}",
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            depth as f32
+        );
+        counter!("native.clear.depth_region").inc();
+        Ok(())
+    }
+
+    // -- draw state --------------------------------------------------------
+
+    /// `dx12SetScissor`: replace the pass scissor without touching the viewport.
+    fn set_scissor(&mut self, handle: u64, area: [i32; 4]) -> Result<(), BridgeError> {
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        match scissor_from_java(area) {
+            Some(rect) => {
+                encoder
+                    .context
+                    .set_scissor(rect)
+                    .map_err(|source| BridgeError::Command {
+                        kind: "setScissor",
+                        source,
+                    })?;
+                diag!(
+                    Level::Debug,
+                    "[dx12-native] setScissor ok ctx=0x{handle:016X} rect={},{} {}x{}",
+                    rect.x(),
+                    rect.y(),
+                    rect.width(),
+                    rect.height()
+                );
+                counter!("native.scissor.set").inc();
+                Ok(())
+            }
+            None => {
+                // A degenerate rect clips everything in D3D12; W2's `ScissorRect` cannot express
+                // an empty rectangle, so the call is skipped (the previous scissor stays). This
+                // is a documented W2 gap (`JNI-BRIDGE.md` §7.2 gap 7) and cannot happen for a
+                // GUI region with a positive size.
+                note_empty_scissor(area);
+                Ok(())
+            }
+        }
+    }
+
+    /// `dx12SetVertexBuffer`: bind a vertex-buffer view.
+    ///
+    /// The ABI carries a `stride` (Java's `getVertexSize()`), but W2 deliberately ignores it and
+    /// derives the stride from the bound pipeline's input layout — that override *is* the P25 fix
+    /// (`PIPELINE.md` §3). The argument is only logged and checked for consistency.
+    fn set_vertex_buffer(
+        &mut self,
+        handle: u64,
+        slot: i32,
+        buffer: u64,
+        offset: i64,
+        stride: i32,
+    ) -> Result<(), BridgeError> {
+        if slot < 0 || slot as u32 >= graphics::MAX_VERTEX_SLOTS {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "dx12SetVertexBuffer: slot {slot} is outside 0..{}",
+                    graphics::MAX_VERTEX_SLOTS - 1
+                ),
+            });
+        }
+        let offset = non_negative_u64("offset", offset)?;
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let buffer_handle = buffer;
+        let buffer = as_buffer(objects.get(buffer_handle)?, buffer_handle)?;
+        encoder
+            .context
+            .set_vertex_buffer(slot as u32, buffer, offset)
+            .map_err(|source| BridgeError::Command {
+                kind: "setVertexBuffer",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] setVertexBuffer ok ctx=0x{handle:016X} slot={slot} \
+             buffer=0x{buffer_handle:016X} offset={offset} javaStride={stride} \
+             (W2 binds the pipeline-derived stride)"
+        );
+        counter!("native.vertex_buffer.set").inc();
+        Ok(())
+    }
+
+    /// `dx12SetIndexBuffer`: `indexType` 0 = `R16_UINT`, 1 = `R32_UINT`.
+    fn set_index_buffer(
+        &mut self,
+        handle: u64,
+        buffer: u64,
+        index_type: i32,
+    ) -> Result<(), BridgeError> {
+        let index32 = match index_type {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(BridgeError::Argument {
+                    message: format!(
+                        "dx12SetIndexBuffer: indexType {other} is neither 0 (R16_UINT) nor \
+                         1 (R32_UINT)"
+                    ),
+                });
+            }
+        };
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let buffer_handle = buffer;
+        let buffer = as_buffer(objects.get(buffer_handle)?, buffer_handle)?;
+        encoder
+            .context
+            .set_index_buffer(buffer, index32)
+            .map_err(|source| BridgeError::Command {
+                kind: "setIndexBuffer",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] setIndexBuffer ok ctx=0x{handle:016X} buffer=0x{buffer_handle:016X} \
+             format={}",
+            if index32 { "R32_UINT" } else { "R16_UINT" }
+        );
+        counter!("native.index_buffer.set").inc();
+        Ok(())
+    }
+
+    /// `dx12PushDescriptors`: write this draw's descriptors into the session ring and bind tables.
+    ///
+    /// The binding list must be the pipeline's declared table in the same order; W2 enforces that
+    /// (count and class per index) and writes the reflected NULL tail in lockstep with the root
+    /// signature ranges (`PIPELINE.md` §5). The oracle silently bound the wrong slot, which is
+    /// the class of bug this wave must not reproduce.
+    fn push_descriptors(
+        &mut self,
+        handle: u64,
+        requests: &[PushBindingRequest],
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let mut bindings: Vec<DrawBinding<'_>> = Vec::with_capacity(requests.len());
+        for request in requests {
+            match request.kind {
+                PushBindingKind::ConstantBuffer => {
+                    let buffer = as_buffer(objects.get(request.buffer)?, request.buffer)?;
+                    // A CBV is a root descriptor: the GPU address is baked into the list and the
+                    // recorded length is not part of the D3D12 view (the oracle did the same).
+                    bindings.push(DrawBinding::ConstantBuffer {
+                        buffer,
+                        offset: request.offset,
+                    });
+                }
+                PushBindingKind::Texture => {
+                    let (view, texture) = match objects.get(request.view)? {
+                        Object::TextureView { view, texture } => (view, *texture),
+                        other => {
+                            return Err(BridgeError::WrongKind {
+                                handle: request.view,
+                                expected: "texture view",
+                                actual: other.kind(),
+                            });
+                        }
+                    };
+                    let texture = as_texture(objects.get(texture)?, texture)?;
+                    bindings.push(DrawBinding::Texture { texture, view });
+                }
+                PushBindingKind::TexelBuffer => {
+                    let buffer = as_buffer(objects.get(request.buffer)?, request.buffer)?;
+                    let format = GpuFormat::from_java(request.texel_format).map_err(|source| {
+                        BridgeError::Resource {
+                            kind: "pushDescriptors texel-buffer format",
+                            source,
+                        }
+                    })?;
+                    bindings.push(DrawBinding::TexelBuffer {
+                        buffer,
+                        offset: request.offset,
+                        length: request.length,
+                        format,
+                    });
+                }
+                PushBindingKind::StructuredBuffer => {
+                    let buffer = as_buffer(objects.get(request.buffer)?, request.buffer)?;
+                    bindings.push(DrawBinding::StructuredBuffer {
+                        buffer,
+                        offset: request.offset,
+                        length: request.length,
+                        stride: push_stride(request.texel_format)?,
+                    });
+                }
+                PushBindingKind::StorageBuffer => {
+                    let buffer = as_buffer(objects.get(request.buffer)?, request.buffer)?;
+                    bindings.push(DrawBinding::StorageBuffer {
+                        buffer,
+                        offset: request.offset,
+                        length: request.length,
+                        stride: push_stride(request.texel_format)?,
+                    });
+                }
+            }
+        }
+        encoder
+            .context
+            .push_descriptors(&session.device, &bindings)
+            .map_err(|source| BridgeError::Command {
+                kind: "pushDescriptors",
+                source,
+            })?;
+        let stats = encoder.context.stats();
+        diag!(
+            Level::Debug,
+            "[dx12-native] pushDescriptors ok ctx=0x{handle:016X} bindings={} cbv={} srv={} \
+             uav={} descriptors_written={}",
+            bindings.len(),
+            requests
+                .iter()
+                .filter(|request| request.kind == PushBindingKind::ConstantBuffer)
+                .count(),
+            requests
+                .iter()
+                .filter(|request| {
+                    matches!(
+                        request.kind,
+                        PushBindingKind::Texture
+                            | PushBindingKind::TexelBuffer
+                            | PushBindingKind::StructuredBuffer
+                    )
+                })
+                .count(),
+            requests
+                .iter()
+                .filter(|request| request.kind == PushBindingKind::StorageBuffer)
+                .count(),
+            stats.descriptors_written
+        );
+        counter!("native.push_descriptors").inc();
+        first_push_evidence(handle, bindings.len(), requests);
+        Ok(())
+    }
+
+    // -- draws -------------------------------------------------------------
+
+    /// `dx12Draw`: `DrawInstanced` on the open render pass.
+    fn draw(
+        &mut self,
+        handle: u64,
+        vertex_count: i32,
+        instance_count: i32,
+        first_vertex: i32,
+        first_instance: i32,
+    ) -> Result<(), BridgeError> {
+        let vertex_count = non_negative_u32("vertexCount", vertex_count)?;
+        let instance_count = non_negative_u32("instanceCount", instance_count)?;
+        let first_vertex = non_negative_u32("firstVertex", first_vertex)?;
+        let first_instance = non_negative_u32("firstInstance", first_instance)?;
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        encoder
+            .context
+            .draw_instanced(vertex_count, instance_count, first_vertex, first_instance)
+            .map_err(|source| BridgeError::Command {
+                kind: "draw",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] draw ok ctx=0x{handle:016X} vertices={vertex_count} \
+             instances={instance_count} first={first_vertex} firstInstance={first_instance}"
+        );
+        counter!("native.draw").inc();
+        first_draw_evidence(handle, "draw", vertex_count as u64);
+        Ok(())
+    }
+
+    /// `dx12DrawIndexed`: `DrawIndexedInstanced` on the open render pass.
+    fn draw_indexed(
+        &mut self,
+        handle: u64,
+        index_count: i32,
+        instance_count: i32,
+        first_index: i32,
+        base_vertex: i32,
+        first_instance: i32,
+    ) -> Result<(), BridgeError> {
+        let index_count = non_negative_u32("indexCount", index_count)?;
+        let instance_count = non_negative_u32("instanceCount", instance_count)?;
+        let first_index = non_negative_u32("firstIndex", first_index)?;
+        let first_instance = non_negative_u32("firstInstance", first_instance)?;
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        encoder
+            .context
+            .draw_indexed_instanced(
+                index_count,
+                instance_count,
+                first_index,
+                base_vertex,
+                first_instance,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "drawIndexed",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] drawIndexed ok ctx=0x{handle:016X} indices={index_count} \
+             instances={instance_count} first={first_index} baseVertex={base_vertex} \
+             firstInstance={first_instance}"
+        );
+        counter!("native.draw_indexed").inc();
+        first_draw_evidence(handle, "drawIndexed", index_count as u64);
+        Ok(())
+    }
+
     // -- surfaces ----------------------------------------------------------
 
     /// `dx12CreateSurface`: create the DXGI flip swapchain for an HWND.
@@ -2247,7 +2953,7 @@ impl Bridge {
             }
         };
         let view_slot = match self.objects.get(view)? {
-            Object::TextureView(view) => view.slot().index(),
+            Object::TextureView { view, .. } => view.slot().index(),
             other => {
                 return Err(BridgeError::WrongKind {
                     handle: view,
@@ -2318,6 +3024,210 @@ fn non_negative_u32(field: &'static str, value: i32) -> Result<u32, BridgeError>
     u32::try_from(value).map_err(|_| BridgeError::Argument {
         message: format!("{field} must not be negative (got {value})"),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Render-pass / draw argument decoding
+// ---------------------------------------------------------------------------
+
+/// Translate `dx12BeginRenderPass`'s single `(x, y, w, h)` rect into W2's optional render area.
+///
+/// 26.4's contract is viewport = full attachment, scissor = render area, but the ABI carries only
+/// one rect (the oracle applied it to both). `Dx12CommandEncoderBackend.createRenderPass` therefore
+/// always passes the **full attachment** and re-applies a sub-rectangle through `dx12SetScissor`,
+/// so that exact shape becomes `None` (full-attachment scissor). A genuinely smaller rect becomes
+/// the pass scissor. A rect that is not inside the attachment is clamped to the full attachment
+/// with one debug line instead of failing the pass: the oracle would have set an oversized
+/// viewport/scissor and let D3D12 clip it, and Java has no way to observe a `void` export failing.
+fn render_area_for(area: [i32; 4], attachment: (u32, u32)) -> Option<ScissorRect> {
+    let [x, y, width, height] = area;
+    let (attachment_width, attachment_height) = attachment;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let Ok(x) = u32::try_from(x) else {
+        return None;
+    };
+    let Ok(y) = u32::try_from(y) else {
+        return None;
+    };
+    let (width, height) = (width as u32, height as u32);
+    if x == 0 && y == 0 && width >= attachment_width && height >= attachment_height {
+        return None;
+    }
+    let inside = x
+        .checked_add(width)
+        .is_some_and(|right| right <= attachment_width)
+        && y.checked_add(height)
+            .is_some_and(|bottom| bottom <= attachment_height);
+    if !inside {
+        diag!(
+            Level::Debug,
+            "[dx12-native] beginRenderPass render area {x},{y} {width}x{height} is not inside the \
+             {attachment_width}x{attachment_height} attachment; the pass uses the full attachment \
+             as its scissor (a caller re-applies the clip through dx12SetScissor)"
+        );
+        return None;
+    }
+    ScissorRect::new(x, y, width, height).ok()
+}
+
+/// Translate `dx12SetScissor`'s GL-style rect into a D3D12 scissor, clamped like the runtime.
+///
+/// D3D12 clamps a scissor rectangle to the render target, so `max(0, x)` / `max(0, y)` with a
+/// recomputed extent reproduces the oracle's `D3D12_RECT{x, y, x + w, y + h}` for negative or
+/// oversized coordinates. `None` means the rect is empty (clips everything in D3D12) — W2's
+/// `ScissorRect` cannot express that, so the caller skips the call.
+fn scissor_from_java(area: [i32; 4]) -> Option<ScissorRect> {
+    let [x, y, width, height] = area;
+    let left = i64::from(x).max(0);
+    let top = i64::from(y).max(0);
+    let right = (i64::from(x) + i64::from(width)).max(0);
+    let bottom = (i64::from(y) + i64::from(height)).max(0);
+    let (width, height) = (right - left, bottom - top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let (left, top) = (u32::try_from(left).ok()?, u32::try_from(top).ok()?);
+    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    ScissorRect::new(left, top, width, height).ok()
+}
+
+/// Decode a `dx12Clear*TextureRegion` rect; `None` is the oracle's empty-region no-op.
+fn clear_region(area: [i32; 4], export: &'static str) -> Result<Option<ScissorRect>, BridgeError> {
+    let [x, y, width, height] = area;
+    if width <= 0 || height <= 0 {
+        return Ok(None);
+    }
+    let x = non_negative_u32("x", x)?;
+    let y = non_negative_u32("y", y)?;
+    let width = non_negative_u32("w", width)?;
+    let height = non_negative_u32("h", height)?;
+    ScissorRect::new(x, y, width, height)
+        .map(Some)
+        .map_err(|source| BridgeError::Contract {
+            kind: export,
+            source,
+        })
+}
+
+/// The structure stride a `dx12PushDescriptors` type-5/6 entry carries in `texelFormats[i]`.
+///
+/// The oracle used `max(1, texelFormat)` as `StructureByteStride`; a zero or negative stride would
+/// make D3D12 read a zero-stride buffer, so the ABI boundary rejects it instead of inventing 1.
+fn push_stride(value: i32) -> Result<StrideBytes, BridgeError> {
+    let bytes = u32::try_from(value)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(|| BridgeError::Argument {
+            message: format!(
+                "dx12PushDescriptors: structure stride must be a positive byte count (got {value})"
+            ),
+        })?;
+    StrideBytes::new(bytes).map_err(|source| BridgeError::Contract {
+        kind: "pushDescriptors structure stride",
+        source,
+    })
+}
+
+/// One-time evidence that a render pass really opened through this bridge.
+///
+/// Per-pass lines stay at DEBUG (in-world there are hundreds of passes per frame); this single
+/// line is what a non-verbose client run can grep for.
+fn first_render_pass_evidence(
+    handle: u64,
+    colors: usize,
+    attachment: (u32, u32),
+    scissor: ScissorRect,
+) {
+    static FIRST: AtomicBool = AtomicBool::new(false);
+    if FIRST.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-native] beginRenderPass (first) ctx=0x{handle:016X} colors={colors} \
+         attachment={}x{} viewport=full scissor={},{} {}x{}",
+        attachment.0,
+        attachment.1,
+        scissor.x(),
+        scissor.y(),
+        scissor.width(),
+        scissor.height()
+    ));
+}
+
+/// One-time evidence that a descriptor table was pushed and bound.
+fn first_push_evidence(handle: u64, bindings: usize, requests: &[PushBindingRequest]) {
+    static FIRST: AtomicBool = AtomicBool::new(false);
+    if FIRST.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let cbv = requests
+        .iter()
+        .filter(|request| request.kind == PushBindingKind::ConstantBuffer)
+        .count();
+    let srv = requests
+        .iter()
+        .filter(|request| {
+            matches!(
+                request.kind,
+                PushBindingKind::Texture
+                    | PushBindingKind::TexelBuffer
+                    | PushBindingKind::StructuredBuffer
+            )
+        })
+        .count();
+    let uav = requests
+        .iter()
+        .filter(|request| request.kind == PushBindingKind::StorageBuffer)
+        .count();
+    evidence(format!(
+        "[dx12-native] pushDescriptors (first) ctx=0x{handle:016X} bindings={bindings} \
+         cbv={cbv} srv={srv} uav={uav}"
+    ));
+}
+
+/// One-time evidence that the first draw of each shape reached the GPU list.
+///
+/// One flag per export: a shared flag would report only whichever non-indexed/indexed draw came
+/// first, which is exactly the ambiguity this line exists to remove.
+fn first_draw_evidence(handle: u64, what: &'static str, count: u64) {
+    static FIRST_DRAW: AtomicBool = AtomicBool::new(false);
+    static FIRST_DRAW_INDEXED: AtomicBool = AtomicBool::new(false);
+    let first = if what == "draw" {
+        !FIRST_DRAW.swap(true, Ordering::Relaxed)
+    } else {
+        !FIRST_DRAW_INDEXED.swap(true, Ordering::Relaxed)
+    };
+    if !first {
+        return;
+    }
+    evidence(format!(
+        "[dx12-native] {what} (first) ctx=0x{handle:016X} count={count} recorded on the open \
+         command list"
+    ));
+}
+
+/// Count (and warn once) a degenerate scissor that D3D12 would clip everything with.
+fn note_empty_scissor(area: [i32; 4]) {
+    static EMPTY: AtomicU64 = AtomicU64::new(0);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let count = EMPTY.fetch_add(1, Ordering::Relaxed) + 1;
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        diag!(
+            Level::Warn,
+            "[dx12-native] dx12SetScissor got a degenerate rect {:?} (empty after clamping): \
+             D3D12 would clip every fragment, but W2's ScissorRect cannot express an empty \
+             rectangle, so the previous scissor stays. Later occurrences are counted in \
+             native.scissor.empty only",
+            area
+        );
+    }
+    counter!("native.scissor.empty").inc();
+    diag!(
+        Level::Debug,
+        "[dx12-native] dx12SetScissor skipped empty rect {area:?} (total {count})"
+    );
 }
 
 /// Turn a failed command-encoder lookup into the most specific error available.
@@ -2921,6 +3831,152 @@ pub(crate) fn copy_texture_to_texture(
     })
 }
 
+// -- render passes and draws --------------------------------------------------
+
+/// `dx12BeginRenderPass`: resolve the flattened attachment lists, then bind + clear the pass.
+pub(crate) fn begin_render_pass(
+    handle: u64,
+    colors: &[ColorPassRequest],
+    depth: Option<DepthPassRequest>,
+    area: [i32; 4],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.begin_render_pass(handle, colors, depth, area))
+}
+
+/// `dx12EndRenderPass`: idempotent, like the oracle (`if (!inRenderPass) return true`).
+pub(crate) fn end_render_pass(handle: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.end_render_pass(handle))
+}
+
+/// `dx12ClearColorTexture`.
+pub(crate) fn clear_color_texture(
+    handle: u64,
+    texture: u64,
+    color: [f32; 4],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.clear_color_texture(handle, texture, color))
+}
+
+/// `dx12ClearColorTextureRegion`.
+pub(crate) fn clear_color_texture_region(
+    handle: u64,
+    texture: u64,
+    color: [f32; 4],
+    rect: [i32; 4],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.clear_color_texture_region(handle, texture, color, rect))
+}
+
+/// `dx12ClearDepthTexture`.
+pub(crate) fn clear_depth_texture(
+    handle: u64,
+    texture: u64,
+    depth: f64,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.clear_depth_texture(handle, texture, depth))
+}
+
+/// `dx12ClearDepthTextureRegion`.
+pub(crate) fn clear_depth_texture_region(
+    handle: u64,
+    texture: u64,
+    depth: f64,
+    rect: [i32; 4],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.clear_depth_texture_region(handle, texture, depth, rect))
+}
+
+/// `dx12SetScissor`.
+pub(crate) fn set_scissor(handle: u64, area: [i32; 4]) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.set_scissor(handle, area))
+}
+
+/// `dx12SetVertexBuffer`.
+pub(crate) fn set_vertex_buffer(
+    handle: u64,
+    slot: i32,
+    buffer: u64,
+    offset: i64,
+    stride: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.set_vertex_buffer(handle, slot, buffer, offset, stride))
+}
+
+/// `dx12SetIndexBuffer`.
+pub(crate) fn set_index_buffer(
+    handle: u64,
+    buffer: u64,
+    index_type: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.set_index_buffer(handle, buffer, index_type))
+}
+
+/// `dx12PushDescriptors`.
+pub(crate) fn push_descriptors(
+    handle: u64,
+    requests: &[PushBindingRequest],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.push_descriptors(handle, requests))
+}
+
+/// `dx12Draw`.
+pub(crate) fn draw(
+    handle: u64,
+    vertex_count: i32,
+    instance_count: i32,
+    first_vertex: i32,
+    first_instance: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.draw(
+            handle,
+            vertex_count,
+            instance_count,
+            first_vertex,
+            first_instance,
+        )
+    })
+}
+
+/// `dx12DrawIndexed`.
+pub(crate) fn draw_indexed(
+    handle: u64,
+    index_count: i32,
+    instance_count: i32,
+    first_index: i32,
+    base_vertex: i32,
+    first_instance: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.draw_indexed(
+            handle,
+            index_count,
+            instance_count,
+            first_index,
+            base_vertex,
+            first_instance,
+        )
+    })
+}
+
+/// `dx12DrawIndexedIndirect` / `dx12DrawIndirect`: still stubbed.
+///
+/// W2 has no `ExecuteIndirect` recording API (only `draw_instanced`/`draw_indexed_instanced`), and
+/// a raw `ExecuteIndirect` would have to leave the draw-state cache valid without a rebind, which
+/// W2 has no public path for. Both exports return `false` (Java logs/throws at the call site) and
+/// this one-shot line says why, so a `Dx12LodRenderer` failure is attributable instead of silent.
+pub(crate) fn indirect_draw_not_wired(name: &'static str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    counter!("native.draw_indirect.stubbed").inc();
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-native] {name} is not wired in W3: W2 has no ExecuteIndirect recording API, so \
+         GPU-driven draws stay stubbed (the LOD/indirect path is the only caller). Returning false."
+    ));
+}
+
 /// `dx12MapBuffer`: map the range and hand back the mapped pointer plus its length.
 ///
 /// The mapping belongs to the registered `Buffer` and persists until `dx12UnmapBuffer` (or the
@@ -3388,5 +4444,132 @@ mod tests {
             error.to_string(),
             "dx12CreateGraphicsPipeline: descriptor at byte 12: vsLen is -7"
         );
+    }
+
+    // -- render pass / draw decoding ---------------------------------------
+
+    #[test]
+    fn the_full_attachment_rect_becomes_no_render_area_and_a_sub_rect_the_scissor() {
+        // The exact shape `Dx12CommandEncoderBackend.createRenderPass` passes: viewport only,
+        // scissor comes from dx12SetScissor afterwards.
+        assert_eq!(render_area_for([0, 0, 854, 480], (854, 480)), None);
+        // A rect larger than the attachment is the same "full attachment" case.
+        assert_eq!(render_area_for([0, 0, 1024, 512], (854, 480)), None);
+        // A genuine sub-rectangle becomes the pass scissor.
+        let rect = render_area_for([0, 0, 32, 32], (64, 64)).expect("sub-rect scissor");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (0, 0, 32, 32)
+        );
+        let rect = render_area_for([8, 16, 32, 16], (64, 64)).expect("offset scissor");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (8, 16, 32, 16)
+        );
+        // Not inside the attachment: clamped to the full attachment, never a failed pass.
+        assert_eq!(render_area_for([60, 60, 16, 16], (64, 64)), None);
+        // Degenerate/negative rects fall back to the full attachment too.
+        assert_eq!(render_area_for([0, 0, 0, 0], (64, 64)), None);
+        assert_eq!(render_area_for([-4, 0, 16, 16], (64, 64)), None);
+    }
+
+    #[test]
+    fn the_scissor_is_clamped_like_the_d3d12_runtime() {
+        let rect = scissor_from_java([10, 20, 30, 40]).expect("plain rect");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (10, 20, 30, 40)
+        );
+        // A negative origin is clamped to the target edge (D3D12 clamps the scissor itself).
+        let rect = scissor_from_java([-4, 10, 20, 20]).expect("clamped rect");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (0, 10, 16, 20)
+        );
+        let rect = scissor_from_java([10, -5, 20, 20]).expect("clamped top");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (10, 0, 20, 15)
+        );
+        // A rect that clamps to nothing is an empty scissor: D3D12 would clip every fragment.
+        assert_eq!(scissor_from_java([-40, 0, 20, 20]), None);
+        assert_eq!(scissor_from_java([0, 0, 0, 5]), None);
+        assert_eq!(scissor_from_java([0, 0, 5, -5]), None);
+    }
+
+    #[test]
+    fn an_empty_clear_region_is_the_oracles_no_op() {
+        // The oracle returned `true` without recording anything for w <= 0 || h <= 0.
+        assert!(
+            clear_region([0, 0, 0, 16], "clear")
+                .expect("no-op")
+                .is_none()
+        );
+        assert!(
+            clear_region([8, 8, 16, -1], "clear")
+                .expect("no-op")
+                .is_none()
+        );
+        let rect = clear_region([8, 8, 16, 16], "clear")
+            .expect("region")
+            .expect("some rect");
+        assert_eq!(
+            (rect.x(), rect.y(), rect.width(), rect.height()),
+            (8, 8, 16, 16)
+        );
+        // A negative origin is a caller bug: fail with the field name instead of wrapping.
+        let error = clear_region([-8, 0, 16, 16], "clear").expect_err("negative x");
+        assert!(
+            error.to_string().contains("x must not be negative"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn push_binding_ordinals_match_the_oracle_switch() {
+        assert_eq!(push_binding_kind(0), Some(PushBindingKind::ConstantBuffer));
+        for ordinal in [1, 3, 4, 7] {
+            assert_eq!(
+                push_binding_kind(ordinal),
+                Some(PushBindingKind::Texture),
+                "type {ordinal} is a texture SRV in the oracle switch"
+            );
+        }
+        assert_eq!(push_binding_kind(2), Some(PushBindingKind::TexelBuffer));
+        assert_eq!(push_binding_kind(5), Some(PushBindingKind::StorageBuffer));
+        assert_eq!(
+            push_binding_kind(6),
+            Some(PushBindingKind::StructuredBuffer)
+        );
+        // 8+ and negatives were "unknown binding type" in the oracle's default branch.
+        assert_eq!(push_binding_kind(-1), None);
+        assert_eq!(push_binding_kind(8), None);
+        assert_eq!(push_binding_kind(99), None);
+    }
+
+    #[test]
+    fn a_structured_binding_needs_a_positive_stride() {
+        assert_eq!(push_stride(16).expect("stride").get(), 16);
+        assert_eq!(push_stride(1).expect("stride").get(), 1);
+        let error = push_stride(0).expect_err("zero stride");
+        assert!(error.to_string().contains("must be a positive byte count"));
+        assert!(push_stride(-4).is_err());
+        assert!(push_stride(i32::MIN).is_err());
+    }
+
+    #[test]
+    fn negative_draw_counts_are_named_in_the_error() {
+        // The oracle cast every count to UINT; a negative one wrapped to ~4 billion and hung the
+        // GPU. The boundary names the field instead (a documented deviation).
+        for (field, value) in [
+            ("vertexCount", -1),
+            ("indexCount", -1),
+            ("instanceCount", -1),
+            ("firstVertex", -1),
+        ] {
+            let error = non_negative_u32(field, value).expect_err("negative count");
+            assert!(error.to_string().contains(field), "{error}");
+        }
+        assert_eq!(non_negative_u32("indexCount", 0).expect("zero is legal"), 0);
     }
 }

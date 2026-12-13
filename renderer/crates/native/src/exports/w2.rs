@@ -105,22 +105,39 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandListWi
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginRenderPass(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _colorTextures: jlongArray,
-    _colorMips: jintArray,
-    _colorClearFlags: jbyteArray,
-    _clearColors: jfloatArray,
-    _depthTexture: jlong,
-    _depthMip: jint,
-    _depthClearFlag: jbyte,
-    _depthClearValue: jdouble,
-    _x: jint,
-    _y: jint,
-    _w: jint,
-    _h: jint,
+    ctx: jlong,
+    colorTextures: jlongArray,
+    colorMips: jintArray,
+    colorClearFlags: jbyteArray,
+    clearColors: jfloatArray,
+    depthTexture: jlong,
+    depthMip: jint,
+    depthClearFlag: jbyte,
+    depthClearValue: jdouble,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::begin_render_pass(
+            env,
+            ctx,
+            colorTextures,
+            colorMips,
+            colorClearFlags,
+            clearColors,
+            depthTexture,
+            depthMip,
+            depthClearFlag,
+            depthClearValue,
+            x,
+            y,
+            w,
+            h,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Clears the global async render context handle (Java-side timeout recovery).
@@ -138,15 +155,17 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearAsyncRenderCt
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _texture: jlong,
-    _r: jfloat,
-    _g: jfloat,
-    _b: jfloat,
-    _a: jfloat,
+    ctx: jlong,
+    texture: jlong,
+    r: jfloat,
+    g: jfloat,
+    b: jfloat,
+    a: jfloat,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::clear_color_texture(env, ctx, texture, [r, g, b, a])
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records a rectangular colour clear (GUI item-atlas stale-slot path).
@@ -154,19 +173,21 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTexture(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTextureRegion(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _texture: jlong,
-    _r: jfloat,
-    _g: jfloat,
-    _b: jfloat,
-    _a: jfloat,
-    _x: jint,
-    _y: jint,
-    _w: jint,
-    _h: jint,
+    ctx: jlong,
+    texture: jlong,
+    r: jfloat,
+    g: jfloat,
+    b: jfloat,
+    a: jfloat,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::clear_color_texture_region(env, ctx, texture, [r, g, b, a], [x, y, w, h])
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records a full-texture depth clear.
@@ -174,12 +195,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTextureR
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _texture: jlong,
-    _depth: jdouble,
+    ctx: jlong,
+    texture: jlong,
+    depth: jdouble,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::clear_depth_texture(env, ctx, texture, depth)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records a rectangular depth clear.
@@ -187,16 +210,18 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTexture(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTextureRegion(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _texture: jlong,
-    _depth: jdouble,
-    _x: jint,
-    _y: jint,
-    _w: jint,
-    _h: jint,
+    ctx: jlong,
+    texture: jlong,
+    depth: jdouble,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::clear_depth_texture_region(env, ctx, texture, depth, [x, y, w, h])
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // ResizeBuffers to width x height with the given present mode.
@@ -540,14 +565,23 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroySurface(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Draw(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _vertexCount: jint,
-    _instanceCount: jint,
-    _firstVertex: jint,
-    _firstInstance: jint,
+    ctx: jlong,
+    vertexCount: jint,
+    instanceCount: jint,
+    firstVertex: jint,
+    firstInstance: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::draw(
+            env,
+            ctx,
+            vertexCount,
+            instanceCount,
+            firstVertex,
+            firstInstance,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records DrawIndexedInstanced on the open pass.
@@ -555,15 +589,25 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Draw(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _indexCount: jint,
-    _instanceCount: jint,
-    _firstIndex: jint,
-    _baseVertex: jint,
-    _firstInstance: jint,
+    ctx: jlong,
+    indexCount: jint,
+    instanceCount: jint,
+    firstIndex: jint,
+    baseVertex: jint,
+    firstInstance: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::draw_indexed(
+            env,
+            ctx,
+            indexCount,
+            instanceCount,
+            firstIndex,
+            baseVertex,
+            firstInstance,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records ExecuteIndirect(DrawIndexedInstanced).
@@ -576,8 +620,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirec
     _offset: jlong,
     _drawCount: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::indirect_draw_not_wired(env, "dx12DrawIndexedIndirect")
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records ExecuteIndirect(DrawInstanced).
@@ -590,8 +636,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndirect(
     _offset: jlong,
     _drawCount: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::indirect_draw_not_wired(env, "dx12DrawIndirect")
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Closes the open command list.
@@ -610,9 +658,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndCommandList(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndRenderPass(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::end_render_pass(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -802,17 +850,29 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12PresentSurface(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12PushDescriptors(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _count: jint,
-    _types: jintArray,
-    _buffers: jlongArray,
-    _offsets: jlongArray,
-    _lengths: jlongArray,
-    _texelFormats: jintArray,
-    _views: jlongArray,
+    ctx: jlong,
+    count: jint,
+    types: jintArray,
+    buffers: jlongArray,
+    offsets: jlongArray,
+    lengths: jlongArray,
+    texelFormats: jintArray,
+    views: jlongArray,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::push_descriptors(
+            env,
+            ctx,
+            count,
+            types,
+            buffers,
+            offsets,
+            lengths,
+            texelFormats,
+            views,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Reads one timestamp value (blocking).
@@ -858,12 +918,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHdrConfig(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetIndexBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _buffer: jlong,
-    _indexType: jint,
+    ctx: jlong,
+    buffer: jlong,
+    indexType: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::set_index_buffer(env, ctx, buffer, indexType)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Binds a graphics pipeline, selecting the with-depth or without-depth PSO variant.
@@ -887,14 +949,16 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetPipeline(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetScissor(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _x: jint,
-    _y: jint,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::set_scissor(env, ctx, x, y, width, height)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Binds a vertex buffer view to a slot with an explicit per-vertex stride.
@@ -902,14 +966,16 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetScissor(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetVertexBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _slot: jint,
-    _buffer: jlong,
-    _offset: jlong,
-    _stride: jint,
+    ctx: jlong,
+    slot: jint,
+    buffer: jlong,
+    offset: jlong,
+    stride: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::set_vertex_buffer(env, ctx, slot, buffer, offset, stride)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Executes the recorded list, signals the queue fence and returns the new fence value.
