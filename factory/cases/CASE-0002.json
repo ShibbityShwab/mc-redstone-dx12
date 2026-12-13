@@ -31,6 +31,12 @@
       "by": "factory",
       "event": "created",
       "note": "A/B is ..."
+    },
+    {
+      "at": "2026-12-13T03:12:45.791878Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0002-nrc-composite-translucent-camera-paralla tier=opt"
     }
   ],
   "id": "CASE-0002",
@@ -49,7 +55,7 @@
     "kind": "manual",
     "note": "docs/ARTIFACTS-2026-12-10.md A/B matrix; owner-observed"
   },
-  "status": "triaged",
+  "status": "working",
   "title": "NRC composite: translucent camera-parallaxed veil and sky darkening",
-  "updatedAt": "2026-12-13T03:11:29.518477Z"
+  "updatedAt": "2026-12-13T03:12:45.791878Z"
 }
