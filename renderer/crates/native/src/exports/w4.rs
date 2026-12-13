@@ -47,15 +47,17 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseConfigure
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseDispatch(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _visibility: jlong,
-    _outDenoised: jlong,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    visibility: jlong,
+    outDenoised: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_denoise_dispatch(env, ctx, visibility, outDenoised, camera, width, height)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Runs the denoiser in radiance mode (shadowed radiance + unshadowed reference) and writes resolved visibility.
@@ -63,17 +65,29 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseDispatch(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceDispatch(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _visibility: jlong,
-    _radiance: jlong,
-    _reference: jlong,
-    _outDenoised: jlong,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    visibility: jlong,
+    radiance: jlong,
+    reference: jlong,
+    outDenoised: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_denoise_radiance_dispatch(
+            env,
+            ctx,
+            visibility,
+            radiance,
+            reference,
+            outDenoised,
+            camera,
+            width,
+            height,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Reads back the radiance ring means and the per-pixel transfer ratio (blocking one-shot).
@@ -82,7 +96,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceS
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_denoise_radiance_stats(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

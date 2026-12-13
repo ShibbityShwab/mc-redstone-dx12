@@ -100,6 +100,84 @@ pub(crate) fn rt_denoise_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(line)?.into_raw())
 }
 
+/// `dx12RtDenoiseDispatch`: read the 86-float camera block and run one live frame.
+pub(crate) fn rt_denoise_dispatch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    visibility: jlong,
+    output: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    let values = match read_floats(env, camera, "dx12RtDenoiseDispatch camera") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    Ok(
+        if state::rt_denoise_dispatch(
+            state::as_handle(ctx),
+            state::as_handle(visibility),
+            state::as_handle(output),
+            &values,
+            width,
+            height,
+        ) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        },
+    )
+}
+
+/// `dx12RtDenoiseRadianceDispatch`: the radiance-mode (RTGI pair) live frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_denoise_radiance_dispatch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    visibility: jlong,
+    radiance: jlong,
+    reference: jlong,
+    output: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    let values = match read_floats(env, camera, "dx12RtDenoiseRadianceDispatch camera") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    Ok(
+        if state::rt_denoise_radiance_dispatch(
+            state::as_handle(ctx),
+            state::as_handle(visibility),
+            state::as_handle(radiance),
+            state::as_handle(reference),
+            state::as_handle(output),
+            &values,
+            width,
+            height,
+        ) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        },
+    )
+}
+
+/// `dx12RtDenoiseRadianceStats`: blocking radiance-ring readback summary.
+pub(crate) fn rt_denoise_radiance_stats(env: &mut Env<'_>) -> JniResult<jstring> {
+    let line = state::rt_denoise_radiance_stats();
+    redstone_diag::evidence(&line);
+    Ok(env.new_string(line)?.into_raw())
+}
+
 /// `dx12GetAmdFgStatus`: the one-line FG status (never throws, never empty).
 pub(crate) fn amd_fg_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::amd_fg_status())?.into_raw())

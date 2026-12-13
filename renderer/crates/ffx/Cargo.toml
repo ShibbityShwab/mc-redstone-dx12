@@ -10,6 +10,9 @@ redstone-diag = { path = "../diag" }
 # W5.2 frame capture uses the W2 device/command/resource layer (Texture wrappers and the
 # `ForeignDispatch` rebind guard); the FFX runtime itself only needs raw D3D12 pointers.
 redstone-gpu = { path = "../gpu" }
+# W5.6 live Ray Regeneration: the three prepare/resolve compute passes are build-time DXIL
+# artifacts in the shader catalog (same `cs_6_0 -E CSMain` path as the RT guide passes).
+redstone-shaders = { path = "../shaders" }
 thiserror.workspace = true
 # The FFX API is a C ABI behind signed AMD DLLs. `windows` supplies the dynamic-loader and
 # D3D12/DXGI types the loader and `ffxApiGetResourceDX12` port need; there is no import library.

@@ -900,6 +900,106 @@ lines, `provider/context/contract ready` status, then a clean destroy.
 denoiser did the same); the name/id above therefore come from `ffxQuery(GetVersions)` and the line
 says so.
 
+### 8.6 W5.6 live Ray Regeneration: prepare/resolve + direct-diffuse on the shared G-buffer
+
+Lease: factory GPU lease `6b258bf8c41946fc8088740de652bb32`, owner `w5-rr-live`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir.
+
+The three compute passes were extracted **verbatim** from the frozen C++ literals (the only change
+is the entry rename `void main` → `void CSMain` for the build-time `-E CSMain` path); the catalog
+test re-extracts the literals and compares byte-for-byte:
+
+| Shader | Source | Bytes | Lines | SHA-256 | DXIL |
+|---|---|---|---|---|---|
+| `rr_prepare` (legacy) | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` | 6,624 | 137 | `8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8` | 8,604 B |
+| `rr_gbuffer_prepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` | 2,446 | 65 | `44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26` | 4,792 B |
+| `rr_gbuffer_resolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` | 3,732 | 83 | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 5,248 B |
+
+`build.rs` compiles them with `-T cs_6_0 -O3 -HV 2018 -E CSMain`; the legacy `PENDING_SHADERS`
+rows are gone. The runtime records **one dispatch per frame** in this order (all on the game's open
+list, with the W2 state tracker):
+
+1. `rr_gbuffer_prepare` (SRV t0..t7 = normals, diffuse albedo, visibility, placeholders, linear
+   depth, radiance/reference; UAV u0 = `signalRad`) or `rr_prepare` (SRV t0..t2 = capture depth,
+   capture MVs, mask; UAV u0..u5 = the six legacy guides);
+2. explicit texture UAV barrier + SRV transitions for the written guides;
+3. the denoiser through the SEH shim (`DIRECT_DIFFUSE` for the G-buffer route with
+   sqrt-encoded albedo; the configured standalone signal for the legacy route), wrapped in
+   `ForeignDispatch` so the provider's root signature/heap are rebound on drop;
+4. `rr_gbuffer_resolve` (SRV t0/t1/t2/t4/t5/t7, UAV u1 = the caller's R16F output) and the final
+   UAV barrier + `PIXEL|NON_PIXEL_SHADER_RESOURCE` transition. The resolve forces visibility 1 on
+   the G-buffer linear-depth 0 sky sentinel.
+
+The per-frame guide ring is 3 slots (one per command-list slot), each pass owns its own descriptor
+heap, and every size/route gets its own set of textures (old sets are kept alive rather than freed
+mid-flight).
+
+Evidence — `cargo test -p redstone-ffx --test rayregen_live_gpu -- --ignored --nocapture` → **1
+passed**:
+
+```text
+[rt-denoise] creating context version=1.2.1 maxRender=640x360 signal=direct-diffuse(0x2) flags=0x0
+[rt-denoise] context created in 71.8 ms (signal=direct-diffuse maxRender=640x360)
+[rt-denoise] live pipeline ready: shader=rr_gbuffer_prepare ... DXIL=4792 B rootSig=b0/t0..t7/u0..u1 constants=16D
+[rt-denoise] live pipeline ready: shader=rr_gbuffer_resolve ... DXIL=5248 B rootSig=b0/t0..t7/u0..u1 constants=16D
+[rt-denoise] dispatch ok: 640x360 route=direct-diffuse signal=RGBA16F(radiance) frame=0 reset=1 slot=0 provider='FSR Ray Regeneration - 1.2.1'
+[rt-denoise] live probe: PASS adapter='AMD Radeon RX 9070 XT' route=direct-diffuse size=640x360 frames=12 rawMean=0.7665 resolvedMean=0.7645 resolved/raw=0.997 skyMean=1.0000 nonFinite=0 coverage=76.7% radianceRatio=0.998 deviceRemoved=0x00000000 debugLayer=1 validationErrors=0
+[rt-denoise] live probe radiance: rt-radiance slot=2 640x360 meanRaw=0.3835 meanDen=0.3827 maxRaw=0.500 maxDen=0.500 | ratio(means)=0.998 mean(den/raw)=0.789 within5%=26.1% coverage=76.7% -> denoiser preserves radiance scale
+```
+
+The synthetic scene is a 1-spp noisy visibility target over a smooth gradient with a sky band at
+the 0 depth sentinel and a depth slope. The chain preserves the mean (`resolved/raw = 0.997`), the
+sky sentinel resolves to exactly 1.0, all 230,400 output texels are finite, radiance coverage is
+76.7 %, and `ratio(means) = 0.998` (the denoiser preserves the radiance scale). Validation recorded
+0 errors/corruptions; DRED reports no removal. **This is not the in-game gate**: the game's
+content produces `resolved/raw = 0.93 ±0.03`; accept it with the client command below.
+
+The JNI path was exercised separately on the same GPU
+(`cargo test -p redstone-native --lib ray_regen_live_bridge -- --ignored --nocapture` → **1
+passed**): three `dx12RtDenoiseDispatch` frames plus one `dx12RtDenoiseRadianceDispatch` frame on
+a cleared G-buffer/mask reported `RayRegen: ready | signal=direct-diffuse ... dispatches=4` and,
+after the radiance-mode frame,
+`rt-radiance slot=0 64x64 meanRaw=1.5000 meanDen=1.5000 ... coverage=100.0%` (the direct-diffuse
+ring measured `meanRaw=3.0000`, `coverage=100.0%`).
+
+#### In-game acceptance command (lead; no client was launched by this task)
+
+From the repo root, with `renderer/out/dx12_mc.dll` built (below):
+
+```powershell
+python factory/cli.py lease acquire --kind client --owner lead --ttl 3600 --json
+python factory/cli.py client hold --reason "W5.6 RR live acceptance (rt_denoise=1)" --json
+Copy-Item renderer/out/dx12_mc.dll "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll" -Force
+$cfg = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\config\redstonerender.properties"
+$lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg|hdr|rt_denoise|rt_nrc|rt_shadows)=' }
+$lines += 'render_scale=67', 'hud_native=1', 'amd_fg=0', 'hdr=0', 'rt_shadows=1', 'rt_denoise=1', 'rt_nrc=0'
+Set-Content -Path $cfg -Value $lines
+python factory/cli.py client launch --instance DX12-26.4-factory --json
+Start-Sleep -Seconds 60
+python factory/cli.py client stop --json
+```
+
+Acceptance greps in `dll-diag.log` (workspace = repo root under the factory):
+
+```powershell
+$den = (Select-String -Path .\dll-diag.log -Pattern '\[rt-denoise\] dispatch ok:').Line
+if ($den.Count -lt 2) { throw 'RR never dispatched (check [rt-denoise] live dispatch failed lines)' }
+$den[-1]
+if ($den[-1] -notmatch 'route=direct-diffuse') { throw 'RR fell back to the legacy route' }
+$rad = (Select-String -Path .\dll-diag.log -Pattern 'rt-radiance slot=').Line
+$rad[-2..-1]
+# The mask series (Java `MASK SAMPLE` / `MASK RADIANCE`) gives the means; the gate is
+# resolved/raw = 0.644/0.689 = 0.93 +/-0.03, coverage >= 50%, ratio(means) ~= 1.00.
+if ((Select-String -Path .\dll-diag.log -Pattern 'DEVICE_HUNG|DEVICE_REMOVED|887A0006|TDR').Count -gt 0) { throw 'device loss/TDR' }
+```
+
+The mask-stage means are the Java `MASK SAMPLE`/`MASK RADIANCE` lines (the first 120 composites are
+the denoiser warm-up and are intentionally not sampled). Do not accept a `ratio(means)` far from
+1.00 or a resolved mean far from the raw mask mean: that is a resolve/denoiser scale bug, not
+image quality. If the mask ratio sits outside `0.90..0.96`, the first A/B is
+`rt_hand_denoise=0`: with the hand stage on, the ML input is the hand-denoised signal, so the
+raw-vs-den comparison is no longer the frozen host's measured pair.
+
 ## 9. Implemented vs deferred, and the exact W2 gaps
 
 ### 9.1 Deferred in this milestone
@@ -999,25 +1099,24 @@ frame-index/reset contract, the depth-guide rejection, the honest JNI
 
 Deferred, with the blocker:
 
-1. **Live dispatch**: `dx12RtDenoiseDispatch`/`RadianceDispatch` are stubs. The `rayregen` runtime
-   can dispatch with caller-supplied guides today, but the JNI bridge has no shared G-buffer or
-   per-slot capture accessor to build them from. The 98-float capture contract exists in
-   `redstone-ffx::capture`; what is missing is the bridge-side guide handles and the
-   `redstone-rt` G-buffer textures.
-2. **Prepare/resolve shaders**: `rr_prepare_cs`, `rr_gbuffer_prepare_cs` and
-   `rr_gbuffer_resolve_cs` are still `PENDING_SHADERS` entries (C++ `D3DCompile cs_5_1` literals).
-   They must become authored `.hlsl` files and build-time DXIL artifacts
-   (`PORTING-MANIFEST-ffx.md` §10) before the live route; the probe's CPU-constant guides stand in
-   for them only.
-3. **Direct-diffuse route**: `ffxDispatchDescDenoiserDirectDiffuse` is bound in `api.rs`, but the
-   automatic selection, sqrt-encoded albedo, and the radiance→visibility resolve are part of the
-   same G-buffer step. Until then the legacy dominant-light signal is the only dispatchable one.
+1. **Live dispatch (W5.6, done)**: `dx12RtDenoiseDispatch`/`RadianceDispatch` are wired on the
+   game's open list, using the shared G-buffer guides when the pass is ready and the FSR4 capture
+   depth/MV for the legacy fallback. `dx12RtDenoiseRadianceStats` reads the radiance ring back.
+   The exact route selection and the record order are in §8.6; the only remaining live risk is the
+   in-game acceptance run.
+2. **Prepare/resolve shaders (W5.6, done)**: `rr_prepare`, `rr_gbuffer_prepare` and
+   `rr_gbuffer_resolve` are authored `.hlsl` files in `renderer/crates/shaders/hlsl/`, extracted
+   verbatim from the C++ literals (entry renamed `main` → `CSMain`) and compiled to build-time
+   `cs_6_0` DXIL artifacts (`SHADERS.md` §5). The `PENDING_SHADERS` rows are gone.
+3. **Direct-diffuse route (W5.6, done)**: the G-buffer prepare writes `signalRad`, the denoiser runs
+   `DIRECT_DIFFUSE`, and the resolve divides by the expected lit radiance and applies the sky
+   sentinel. The radiance mode (`rt_lighting=1`) uses the RTGI pair for `dot(albedo, reference)`.
 4. **NRC**: the source resync landed in W5.4; W5.5 landed the provider/context, the 44/12/4
    `BufferContract` and a synthetic inference dispatch (§9.4). The A–D stages, the live composite
    and the diag readback remain deferred.
 5. **RR acceptance gate**: the manifest's `resolved/raw = 0.93 ±0.03` / radiance-coverage gate is a
-   *live* measurement; it cannot be claimed from the synthetic probe. The synthetic output pair
-   (1.0 exposed / 0.0 occluded) validates wiring, not image quality.
+   *live* measurement; the synthetic chain now preserves the mean (`0.997` at 640x360) but that is
+   not the in-game gate. The client command below is the acceptance run.
 
 ### 9.4 W5.5 Radiance Caching: implemented vs deferred
 
@@ -1084,10 +1183,10 @@ Deferred, with the blocker:
    `capture.rs` into `redstone-rt` as the manifest names it.
 4. **`ui` route (optional)**: register the HUD as the swapchain's `uiResource` and A/B it against
    the callback route; `DX12_FG_HUD=ui` currently degrades to the blit.
-5. **RR live path (next W5 step)**: port the prepare/resolve compute shaders (legacy `kPrepareShader`
-   and the G-buffer pair) to `redstone-shaders` DXIL, wire the shared G-buffer guides, and then
-   implement `dx12RtDenoiseDispatch`/`RadianceDispatch`/`RadianceStats` on the existing
-   `rayregen` runtime. The RR gate (§11 of the porting manifest) is not measurable until then.
+5. **RR live path (W5.6, done offscreen)**: the three shaders are build-time artifacts, the
+   G-buffer/capture routes are wired, and the three JNI dispatch exports are live. What remains is
+   the **in-game acceptance run** (the command below with `rt_denoise=1`) and the legacy-route GPU
+   validation if a client ever runs without a ready G-buffer.
 6. **NRC stages A–D (the immediate W5.5 follow-on)**: add the seven per-entry `cs_6_5` DXIL
    artifacts for `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (a per-entry artifact table, since the
    catalog is one-artifact-per-source), port the frozen record order (clear counters → emit grid →
@@ -1159,19 +1258,22 @@ From `renderer/` unless noted:
 
 ```text
 cargo fmt --all -- --check
-cargo test -p redstone-ffx --lib                    # 71 tests (+ 1 compile-fail doctest)
-cargo test -p redstone-native                        # 56 passed, 10 GPU-ignored
-cargo test -p redstone-shaders                       # 24 lib + 10 catalog + doctest
+cargo test -p redstone-ffx --lib                    # 74 tests (+ 1 compile-fail doctest)
+cargo test -p redstone-native                        # 56 passed, 11 GPU-ignored
+cargo test -p redstone-shaders                       # 24 lib + 11 catalog + doctest
 cargo test --workspace                               # all pass (GPU tests ignored; +NRC doctest)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace
 cargo test -p redstone-ffx --test capture_gpu -- --ignored --nocapture   # GPU lease
 cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU lease + DLL dir
 cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
+cargo test -p redstone-ffx --test rayregen_live_gpu -- --ignored --nocapture  # GPU lease + DLL dir (section 8.6)
 cargo test -p redstone-ffx --test rayregen_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.4)
 cargo test -p redstone-ffx --test radiance_cache_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.5)
 cargo test -p redstone-native --lib ray_regen_smoke_test_runs -- --ignored --nocapture
   # the JNI-path smoke test on a real session device; must leave rayregen.is_active() == false
+cargo test -p redstone-native --lib ray_regen_live_bridge -- --ignored --nocapture
+  # the JNI-path live direct-diffuse chain on a synthetic G-buffer; dispatches=3, radiance coverage=100%
 cargo test -p redstone-native --lib nrc_prewarm_ensure_bind_contract_and_shutdown -- --ignored --nocapture
   # the JNI-path radiance-cache wiring on a real session device (§8.5); destroys its context
 cargo test -p redstone-native --lib the_native_framegen_live_path_prepares_and_interpolates -- --ignored --nocapture
@@ -1189,8 +1291,8 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The W5.5 build produced a 2,395,648-byte `dx12_mc.dll`,
-`sha256(08f8e98b7e6006d6f3de4032760794d8637721c0823ff120254f4a65766ac0bb)`; exports are unchanged
+route is the one the probe asserts. The W5.6 build produced a 2,499,072-byte `dx12_mc.dll`,
+`sha256(eef2b7d0f6dd0b5bae71f8eae7a1c9da321d6180cdb6931c3d55332b1b5c4407)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not

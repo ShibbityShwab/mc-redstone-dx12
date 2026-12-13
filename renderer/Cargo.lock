@@ -142,6 +142,7 @@ dependencies = [
  "cc",
  "redstone-diag",
  "redstone-gpu",
+ "redstone-shaders",
  "thiserror",
  "windows",
 ]

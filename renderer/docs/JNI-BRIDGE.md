@@ -373,18 +373,18 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **RT beyond W4.10**: `dx12RtGlassMask` is wired and now non-empty when the scene has glass-classified
   translucency (the material store classifies it on either upload order, `RT.md` §18).
   `dx12RtGbufferConfigure/Frame/Status`, `dx12RtHandDenoiseConfigure/Dispatch/Status` and the
-  material/light exports are wired. The Ray Regeneration family is partially wired (W5.4):
-  `dx12RtDenoiseConfigure` records the clamped config, `dx12RtDenoiseStatus` reports honestly,
-  and `dx12RtDenoiseSmokeTest` runs the synthetic denoiser probe on the session device and
-  releases its context (§13). `dx12RtDenoiseDispatch`, `dx12RtDenoiseRadianceDispatch` and
-  `dx12RtDenoiseRadianceStats` remain stubs until the shared G-buffer guides and the
-  prepare/resolve shaders land (`FFX.md` §9.3); the offline `dx12RtHandDenoiseMeasure` is also a
-  stub (the W4.8 GPU probe is the measurement). The mask, radiance, reflection and guide compute
-  pipelines all run, and radiance uploads the real `lights=N` list.
+  material/light exports are wired. The Ray Regeneration family is fully wired: W5.4 landed
+  `dx12RtDenoiseConfigure`/`Status`/`SmokeTest` (§13), and W5.6 landed the live
+  `dx12RtDenoiseDispatch`, `dx12RtDenoiseRadianceDispatch` and `dx12RtDenoiseRadianceStats`
+  (§15) on the shared G-buffer guides / FSR4 capture fallback. The offline
+  `dx12RtHandDenoiseMeasure` is still a stub (the W4.8 GPU probe is the measurement). The mask,
+  radiance, reflection and guide compute pipelines all run, and radiance uploads the real
+  `lights=N` list.
 * **FFX (W5)**: the FSR4 runtime/availability/status/config surface is wired (§11);
   the capture + blit handoff and the present fallback landed in W5.2, Frame Generation's
   provider/swapchain/context/`PrepareV2`/present-callback HUD landed in W5.3 (§12), and Ray
-  Regeneration's provider/config/status/smoke-test landed in W5.4 (§13). Radiance Caching's
+  Regeneration's provider/config/status/smoke-test landed in W5.4 (§13) and its live
+  prepare/resolve/denoiser dispatch landed in W5.6 (§15). Radiance Caching's
   provider/context/worker-prewarm/44-12-4-contract landed in W5.5 (§14): `dx12NrcConfigure`,
   `dx12NrcPrewarm`, `dx12NrcEnsure`, `dx12NrcStatus` and `dx12NrcShutdown` are wired honestly;
   `dx12NrcFrame` is deferred and returns `false`, and `dx12NrcDiag`/`dx12NrcIndirectGain` stay
@@ -1877,3 +1877,43 @@ Evidence (GPU lease `bc79ad83f05d4e898a26d76e7a8c42d6`, owner `w5-nrc`, RX 9070 
 Not exercised: the five wired exports through a real JVM (no client was launched in this task); the
 state-layer functions they call are unit-tested and the provider/contract path they use is
 GPU-verified.
+
+## 15. W5.6 live Ray Regeneration JNI wiring (this task)
+
+`Bridge::rt_denoise_dispatch` and `rt_denoise_radiance_dispatch` read the 86-float camera block,
+resolve the caller's visibility/output (and the radiance/reference pair) through the handle table,
+and call `redstone_ffx::rayregen::RayRegenRuntime::dispatch_live` on the encoder's open list. The
+route is automatic:
+
+| Condition | Route | Prepare / denoiser / resolve |
+|---|---|---|
+| `session.gbuffer.ready()` and every guide texture is at the render size | `direct-diffuse` | `rr_gbuffer_prepare` → `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE` → `rr_gbuffer_resolve` |
+| same, plus both RTGI radiance/reference handles | `radiance` | same with `dot(albedo, reference)` in the resolve |
+| no ready G-buffer, but the FSR4 capture has depth+MV for this frame | `legacy` | `rr_prepare` → the configured standalone signal → the denoiser writes the caller's R16F output directly |
+| neither | `false` | raw composite stays in use; one throttled `[rt-denoise] live dispatch failed #N` line |
+
+The bridge records exactly one dispatch per Java call (the driver calls one of the two per frame).
+It uses the encoder's `CommandContext` state tracker for every transition, records the three passes
+on the open list, and wraps only the FFX call in `ForeignDispatch` so the provider's root
+signature/descriptor heap are rebound on drop. A `ContextRecreateRequired` (a route switch changed
+the denoiser's signal set) waits for the GPU, destroys the context, and returns `false` for that one
+frame; the next frame creates the context for the new signal set. `dx12RtDenoiseRadianceStats` maps
+to a blocking readback of the last direct-diffuse radiance ring and returns the C++
+`rt-radiance slot=… meanRaw=… ratio(means)=… coverage=…` line.
+
+Evidence (GPU lease `6b258bf8c41946fc8088740de652bb32`, RX 9070 XT, debug layer + DRED):
+
+```text
+cargo test -p redstone-native --lib ray_regen_live_bridge -- --ignored --nocapture
+rr status: RayRegen: ready | signal=direct-diffuse maxRender=64x64 provider='FSR Ray Regeneration - 1.2.1' enabled=1 active=1 dispatches=4
+rr radiance: rt-radiance slot=0 64x64 meanRaw=1.5000 meanDen=1.5000 maxRaw=1.500 maxDen=1.500 | ratio(means)=1.000 mean(den/raw)=1.000 within5%=100.0% coverage=100.0% -> denoiser preserves radiance scale
+1 passed
+```
+
+The four-frame test clears a synthetic G-buffer/mask, aims the sun straight down (so the all-sky
+guide normal `(0,1,0)` has N.L = 1), records three direct-diffuse frames and one radiance-mode frame
+through the other JNI entry point, and asserts the dispatches record and the radiance readback
+reports coverage. The offscreen shader-level probe is `renderer/docs/FFX.md` §8.6. The JNI
+signatures are unchanged and the DLL still exports 199 `Java_*` names. Not exercised: the exports
+through a real JVM and the in-game `resolved/raw` gate; the lead's factory client command is in
+`FFX.md` §8.6.

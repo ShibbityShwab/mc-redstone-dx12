@@ -53,6 +53,12 @@ pub enum ShaderId {
     RtReflections,
     /// Neural radiance cache GI compute library (`nrc_gi.hlsl`), owned by W5.
     NrcGi,
+    /// Ray Regeneration legacy prepare (`rr_prepare.hlsl`, W5.6).
+    RrPrepare,
+    /// Ray Regeneration direct-diffuse prepare from the shared G-buffer (`rr_gbuffer_prepare.hlsl`).
+    RrGbufferPrepare,
+    /// Ray Regeneration direct-diffuse radiance → visibility resolve (`rr_gbuffer_resolve.hlsl`).
+    RrGbufferResolve,
     /// DXR smoke-test library (the W4.0 self-test; was `redstone-rt/src/dxr/smoke.hlsl`).
     DxrSmoke,
     /// Synthetic sun-mask probe library (the W4.1 numeric self-test; was
@@ -68,11 +74,14 @@ pub enum ShaderId {
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
         Self::NrcGi,
+        Self::RrPrepare,
+        Self::RrGbufferPrepare,
+        Self::RrGbufferResolve,
         Self::DxrSmoke,
         Self::SunMaskProbe,
         Self::RtGbuffer,
@@ -88,6 +97,9 @@ impl ShaderId {
             Self::RtLighting => "rt_lighting",
             Self::RtReflections => "rt_reflections",
             Self::NrcGi => "nrc_gi",
+            Self::RrPrepare => "rr_prepare",
+            Self::RrGbufferPrepare => "rr_gbuffer_prepare",
+            Self::RrGbufferResolve => "rr_gbuffer_resolve",
             Self::DxrSmoke => "dxr_smoke",
             Self::SunMaskProbe => "sun_mask_probe",
             Self::RtGbuffer => "rt_gbuffer",
@@ -351,6 +363,12 @@ const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_re
 // generated C++ header cannot become the Rust source of truth. `tests/catalog.rs` pins all
 // three hashes: the copy, the header's recorded hash and whatever the header actually embeds.
 const NRC_GI_HLSL: &str = include_str!("../hlsl/nrc_gi.hlsl");
+/// W5.6: the three Ray Regeneration compute passes extracted from
+/// `native/src/fsr_ray_regeneration.cpp` (entry renamed `main` → `CSMain` for the build-time
+/// compute path; every other byte is the frozen literal).
+const RR_PREPARE_HLSL: &str = include_str!("../hlsl/rr_prepare.hlsl");
+const RR_GBUFFER_PREPARE_HLSL: &str = include_str!("../hlsl/rr_gbuffer_prepare.hlsl");
+const RR_GBUFFER_RESOLVE_HLSL: &str = include_str!("../hlsl/rr_gbuffer_resolve.hlsl");
 /// The RT snapshots that used to live inside `redstone-rt`; W4.2 moved them here so every RT
 /// library is catalogued, embedded and compiled by one build path.
 const DXR_SMOKE_HLSL: &str = include_str!("../hlsl/dxr_smoke.hlsl");
@@ -463,6 +481,73 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
                 W5 hand-off is not what this tree contains. SourceOnly: no Rust artifact yet; \
                 the oracle compiles each entry separately with `-T cs_6_5 -E <entry>` \
                 (nrc_gi.cpp:268-311).",
+    },
+    ShaderDesc {
+        id: ShaderId::RrPrepare,
+        display_name: "Ray Regeneration legacy prepare (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rr_prepare.hlsl",
+        source: RR_PREPARE_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W5",
+        owner: "redstone-ffx::rayregen (W5.6 live path)",
+        notes: "Extracted verbatim from kPrepareShader (fsr_ray_regeneration.cpp:728-866); the \
+                only change is `void main` -> `void CSMain` so the build-time cs_6_0 artifact \
+                matches `-E CSMain`. Inputs: raw R32F depth + R16G16F MVs + RGBA16F visibility; \
+                outputs linear depth, octa normals/roughness/material, UV+depth MVs, the noisy \
+                signal (visibility or hit distance), and synthesised albedo. 60 root-constant \
+                DWORDs, 3 SRV / 6 UAV.",
+    },
+    ShaderDesc {
+        id: ShaderId::RrGbufferPrepare,
+        display_name: "Ray Regeneration G-buffer prepare (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl",
+        source: RR_GBUFFER_PREPARE_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W5",
+        owner: "redstone-ffx::rayregen (W5.6 live path)",
+        notes: "Extracted verbatim from kGbPrepareShader (fsr_ray_regeneration.cpp:902-968). \
+                Reads the shared G-buffer normals/albedo/visibility (or the RTGI radiance pair in \
+                radiance mode) and writes direct-diffuse radiance RGBA16F. 16 root-constant \
+                DWORDs; 8 SRV / 2 UAV. The UAV range starts at its own table, not the C++ \
+                `kGbUavBase=8` offset that clobbered SRVs before the P2 fix.",
+    },
+    ShaderDesc {
+        id: ShaderId::RrGbufferResolve,
+        display_name: "Ray Regeneration radiance -> visibility resolve (compute)",
+        source_path: "renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl",
+        source: RR_GBUFFER_RESOLVE_HLSL,
+        entry: COMPUTE_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E CSMain"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W5",
+        owner: "redstone-ffx::rayregen (W5.6 live path)",
+        notes: "Extracted verbatim from kGbResolveShader (fsr_ray_regeneration.cpp:970-1054). \
+                Divides the denoised radiance by the expected lit radiance rebuilt from the same \
+                guides (`albedo*N.L*sun`, or dot(albedo,reference) in radiance mode), falls back \
+                to the raw mask where the model is not invertible, and forces visibility 1 on the \
+                G-buffer linear-depth 0 sky sentinel. Same 8/2 descriptor layout as the prepare.",
     },
     ShaderDesc {
         id: ShaderId::DxrSmoke,
@@ -699,39 +784,6 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         compile_path: CompilePath::RuntimeD3DCompile,
         todo: "W4.8 redstone-rt::hand_denoise: extract to .hlsl; history drop is a \
                shader flag, not a UAV clear.",
-    },
-    PendingShader {
-        slug: "rr_prepare_cs",
-        display_name: "Ray Regeneration legacy prepare compute shader",
-        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
-        definition: "kPrepareShader (fsr_ray_regeneration.cpp:728), D3DCompile at :1268",
-        entry: MAIN_ENTRY,
-        target: TargetProfile::Cs5_1,
-        compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W5 redstone-ffx::rayregen: the dominant-light-visibility (legacy) \
-               path; the shipped direct-diffuse path uses the G-buffer pair.",
-    },
-    PendingShader {
-        slug: "rr_gbuffer_prepare_cs",
-        display_name: "Ray Regeneration G-buffer prepare compute shader",
-        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
-        definition: "kGbPrepareShader (fsr_ray_regeneration.cpp:902), D3DCompile at :1161",
-        entry: MAIN_ENTRY,
-        target: TargetProfile::Cs5_1,
-        compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W5 redstone-ffx::rayregen: direct-diffuse prepare (RGBA16F \
-               radiance); owns its own descriptor range (the P2 bug class).",
-    },
-    PendingShader {
-        slug: "rr_gbuffer_resolve_cs",
-        display_name: "Ray Regeneration G-buffer resolve compute shader",
-        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
-        definition: "kGbResolveShader (fsr_ray_regeneration.cpp:970), D3DCompile at :1161",
-        entry: MAIN_ENTRY,
-        target: TargetProfile::Cs5_1,
-        compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W5 redstone-ffx::rayregen: radiance -> visibility multiplier resolve \
-               (resolved/raw gate 0.93 ±0.03).",
     },
     PendingShader {
         slug: "mv_cs",
@@ -1114,6 +1166,27 @@ mod tests {
                 CompilePath::BuildTimeDxc,
             ),
             (
+                ShaderId::RrPrepare,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
+                ShaderId::RrGbufferPrepare,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
+                ShaderId::RrGbufferResolve,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["CSMain"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
                 ShaderId::SunMaskProbe,
                 TargetProfile::Lib6_3,
                 EntryKind::Library,
@@ -1198,8 +1271,8 @@ mod tests {
     fn pending_entries_are_complete() {
         assert_eq!(
             PENDING_SHADERS.len(),
-            9 + 7 + 3,
-            "expected 9 blit/framegen, 7 inline compute, 3 embedded DXIL entries"
+            9 + 4 + 3,
+            "expected 9 blit/framegen, 4 inline compute, 3 embedded DXIL entries"
         );
         for shader in PENDING_SHADERS {
             assert!(!shader.slug.is_empty());
@@ -1330,8 +1403,8 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=9"));
-        assert!(first.contains("pending=19"));
+        assert!(first.contains("authored=12"));
+        assert!(first.contains("pending=16"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {
             assert!(

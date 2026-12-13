@@ -1819,6 +1819,10 @@ pub(crate) struct Bridge {
     fsr4_present_inputs: Fsr4PresentInputs,
     /// One-shot evidence that `dx12Fsr4IsAvailable` was called without a device.
     fsr4_no_device_logged: bool,
+    /// Ray Regeneration live failures (first + every 600th, like the frozen host).
+    rayregen_failures: u64,
+    /// Last distinct Ray Regeneration live failure, so a persistent gap logs once.
+    rayregen_last_failure: Option<String>,
     /// First successful capture line.
     capture_logged: bool,
     /// First `dx12DlssCaptureFrame` call line (entry diagnostics).
@@ -1997,6 +2001,252 @@ impl Bridge {
                 format!("RayRegen smoke: {}", summary.summary_line())
             }
             Err(error) => format!("RayRegen smoke: FAIL {error}"),
+        }
+    }
+
+    /// `dx12RtDenoiseDispatch`: one live frame on the caller's visibility/output textures.
+    fn rt_denoise_dispatch(
+        &mut self,
+        ctx: u64,
+        visibility: u64,
+        output: u64,
+        camera: &[f32],
+        width: i32,
+        height: i32,
+    ) -> bool {
+        self.rt_denoise_dispatch_common(ctx, visibility, None, None, output, camera, width, height)
+    }
+
+    /// `dx12RtDenoiseRadianceDispatch`: same chain, but the signal is the RTGI radiance pair.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_denoise_radiance_dispatch(
+        &mut self,
+        ctx: u64,
+        visibility: u64,
+        radiance: u64,
+        reference: u64,
+        output: u64,
+        camera: &[f32],
+        width: i32,
+        height: i32,
+    ) -> bool {
+        self.rt_denoise_dispatch_common(
+            ctx,
+            visibility,
+            Some(radiance),
+            Some(reference),
+            output,
+            camera,
+            width,
+            height,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rt_denoise_dispatch_common(
+        &mut self,
+        ctx: u64,
+        visibility: u64,
+        radiance: Option<u64>,
+        reference: Option<u64>,
+        output: u64,
+        camera: &[f32],
+        width: i32,
+        height: i32,
+    ) -> bool {
+        if width <= 0 || height <= 0 {
+            note_rayregen_failure(
+                &mut self.rayregen_failures,
+                &mut self.rayregen_last_failure,
+                "zero render size",
+            );
+            return false;
+        }
+        let (width, height) = (width as u32, height as u32);
+        let block = match redstone_rt::gbuffer::CameraBlock::parse(camera) {
+            Ok(block) => block,
+            Err(error) => {
+                note_rayregen_failure(
+                    &mut self.rayregen_failures,
+                    &mut self.rayregen_last_failure,
+                    &error.to_string(),
+                );
+                return false;
+            }
+        };
+        let camera = redstone_ffx::rayregen::RtDenoiseCamera::new(
+            block.view,
+            block.projection,
+            block.position,
+            block.light_direction,
+        )
+        .with_history(block.view_proj, block.inv_view_proj, block.prev_view_proj);
+        let Bridge {
+            session,
+            objects,
+            encoders,
+            rayregen,
+            rayregen_failures,
+            rayregen_last_failure,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            note_rayregen_failure(
+                rayregen_failures,
+                rayregen_last_failure,
+                "no D3D12 device session",
+            );
+            return false;
+        };
+        let Ok(encoder) = encoders.get_mut(ctx) else {
+            note_rayregen_failure(
+                rayregen_failures,
+                rayregen_last_failure,
+                "unknown command encoder",
+            );
+            return false;
+        };
+        if !encoder.context.is_open() {
+            note_rayregen_failure(
+                rayregen_failures,
+                rayregen_last_failure,
+                "command list is not open",
+            );
+            return false;
+        }
+        let resolve_texture = |handle: u64, what: &'static str| {
+            texture_from_view_or_texture(objects, handle)
+                .and_then(|handle| texture_object(objects, handle, what))
+        };
+        let visibility = match resolve_texture(visibility, "dx12RtDenoiseDispatch visibility") {
+            Ok(texture) => texture,
+            Err(error) => {
+                note_rayregen_failure(rayregen_failures, rayregen_last_failure, &error.to_string());
+                return false;
+            }
+        };
+        let output = match resolve_texture(output, "dx12RtDenoiseDispatch output") {
+            Ok(texture) => texture,
+            Err(error) => {
+                note_rayregen_failure(rayregen_failures, rayregen_last_failure, &error.to_string());
+                return false;
+            }
+        };
+        let radiance = match radiance {
+            Some(handle) => match resolve_texture(handle, "dx12RtDenoiseRadianceDispatch radiance")
+            {
+                Ok(texture) => Some(texture),
+                Err(error) => {
+                    note_rayregen_failure(
+                        rayregen_failures,
+                        rayregen_last_failure,
+                        &error.to_string(),
+                    );
+                    return false;
+                }
+            },
+            None => None,
+        };
+        let reference = match reference {
+            Some(handle) => {
+                match resolve_texture(handle, "dx12RtDenoiseRadianceDispatch reference") {
+                    Ok(texture) => Some(texture),
+                    Err(error) => {
+                        note_rayregen_failure(
+                            rayregen_failures,
+                            rayregen_last_failure,
+                            &error.to_string(),
+                        );
+                        return false;
+                    }
+                }
+            }
+            None => None,
+        };
+        // The shared G-buffer is used only when it is READY (it built a frame) and its guides
+        // match the render size; the frozen host's stale-guide rule.
+        let gbuffer_guides = session
+            .gbuffer
+            .ready()
+            .then(|| session.gbuffer.guide_slot())
+            .flatten()
+            .filter(|slot| {
+                slot.normals.width() == width
+                    && slot.normals.height() == height
+                    && slot.linear_depth.width() == width
+                    && slot.motion.width() == width
+            })
+            .map(|slot| redstone_ffx::rayregen::GbufferGuides {
+                normals: &slot.normals,
+                diffuse_albedo: &slot.diffuse_albedo,
+                specular_albedo: &slot.specular_albedo,
+                linear_depth: &slot.linear_depth,
+                motion: &slot.motion,
+            });
+        let capture = session.capture.captured_any(session.capture.frame_id());
+        let (raw_depth, raw_motion) = capture
+            .as_ref()
+            .map_or((None, None), |view| (Some(view.depth), Some(view.mv)));
+        let frame_phase = session.gbuffer.frames() as u32;
+        let mut inputs = redstone_ffx::rayregen::LiveDispatchInputs {
+            context: &mut encoder.context,
+            visibility,
+            raw_depth,
+            raw_motion,
+            gbuffer: gbuffer_guides,
+            radiance,
+            reference,
+            output,
+            render_size: (width, height),
+            camera,
+            frame_phase,
+            reset: false,
+        };
+        match rayregen.dispatch_live(&session.device, &mut inputs) {
+            Ok(_) => {
+                *rayregen_last_failure = None;
+                true
+            }
+            Err(redstone_ffx::FfxError::ContextRecreateRequired { .. }) => {
+                // A route switch changed the denoiser's signal set. The frozen host waits for
+                // the GPU, destroys and recreates its context under that wait and retries inside
+                // the same frame; the JNI path falls back to the raw composite for this one
+                // frame and the next frame creates the right context.
+                if let Err(error) = session.device.wait_idle(Some(DEFAULT_WAIT_TIMEOUT)) {
+                    note_rayregen_failure(
+                        rayregen_failures,
+                        rayregen_last_failure,
+                        &format!("device idle before RR context recreate: {error}"),
+                    );
+                    return false;
+                }
+                rayregen.shutdown();
+                note_rayregen_failure(
+                    rayregen_failures,
+                    rayregen_last_failure,
+                    "route switch: waiting for the next frame to create the new signal set",
+                );
+                false
+            }
+            Err(error) => {
+                note_rayregen_failure(rayregen_failures, rayregen_last_failure, &error.to_string());
+                false
+            }
+        }
+    }
+
+    /// `dx12RtDenoiseRadianceStats`: blocking readback of the last direct-diffuse radiance ring.
+    fn rt_denoise_radiance_stats(&mut self) -> String {
+        let Some(session) = self.session.as_ref() else {
+            return "rt-radiance: no device session".to_owned();
+        };
+        match self.rayregen.readback_radiance_stats(&session.device) {
+            Ok(stats) => {
+                let line = stats.summary_line();
+                evidence(format!("[rt-denoise] radiance stats: {line}"));
+                line
+            }
+            Err(error) => format!("rt-radiance: {error}"),
         }
     }
 
@@ -2572,6 +2822,10 @@ impl Bridge {
         // The oracle's dx12DlssReset also resets the FG history (`jni_bridge_p5.cpp`), because a
         // scene cut invalidates both temporal filters.
         self.framegen.reset();
+        // ... and the Ray Regeneration denoiser history (`rtDenoiseReset`,
+        // `fsr_ray_regeneration.cpp:2454-2472`): a scene/size cut otherwise reprojects the old
+        // mask into the new one for several frames.
+        self.rayregen.reset();
     }
 
     // -- RT scene (W4.1) ---------------------------------------------------
@@ -7178,6 +7432,47 @@ pub(crate) fn rt_denoise_smoke_test() -> String {
         .unwrap_or_else(|_| "RayRegen smoke: bridge unavailable".to_owned())
 }
 
+/// `dx12RtDenoiseDispatch`: record one live Ray Regeneration frame.
+pub(crate) fn rt_denoise_dispatch(
+    ctx: u64,
+    visibility: u64,
+    output: u64,
+    camera: &[f32],
+    width: i32,
+    height: i32,
+) -> bool {
+    with_bridge(|bridge| {
+        Ok(bridge.rt_denoise_dispatch(ctx, visibility, output, camera, width, height))
+    })
+    .unwrap_or(false)
+}
+
+/// `dx12RtDenoiseRadianceDispatch`: the radiance-mode variant of the live frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_denoise_radiance_dispatch(
+    ctx: u64,
+    visibility: u64,
+    radiance: u64,
+    reference: u64,
+    output: u64,
+    camera: &[f32],
+    width: i32,
+    height: i32,
+) -> bool {
+    with_bridge(|bridge| {
+        Ok(bridge.rt_denoise_radiance_dispatch(
+            ctx, visibility, radiance, reference, output, camera, width, height,
+        ))
+    })
+    .unwrap_or(false)
+}
+
+/// `dx12RtDenoiseRadianceStats`: blocking radiance-ring readback summary.
+pub(crate) fn rt_denoise_radiance_stats() -> String {
+    with_bridge(|bridge| Ok(bridge.rt_denoise_radiance_stats()))
+        .unwrap_or_else(|_| "rt-radiance: bridge unavailable".to_owned())
+}
+
 // -- Radiance Caching (W5) ----------------------------------------------------
 
 /// `dx12NrcConfigure`: store/clamp the Java push; no device, no context, no GPU work.
@@ -8320,6 +8615,19 @@ fn optional_texture<'a>(
     }
     let handle = texture_from_view_or_texture(objects, handle)?;
     Ok(Some(texture_object(objects, handle, what)?))
+}
+
+/// Throttled Ray Regeneration live-failure log (first, every 600th, or a changed message).
+fn note_rayregen_failure(failures: &mut u64, last: &mut Option<String>, error: &str) {
+    *failures = failures.saturating_add(1);
+    let changed = last.as_deref() != Some(error);
+    *last = Some(error.to_owned());
+    if *failures == 1 || *failures % 600 == 0 || changed {
+        redstone_diag::log(
+            Level::Warn,
+            format!("[rt-denoise] live dispatch failed #{}: {error}", *failures),
+        );
+    }
 }
 
 /// Resolve a handle that must be a texture, logging the actual kind on error.
@@ -10312,5 +10620,106 @@ mod tests {
         destroy_surface(surface);
         destroy_command_encoder(encoder);
         destroy_probe_window(hwnd);
+    }
+
+    #[test]
+    #[ignore = "GPU lease: live Ray Regeneration bridge path (G-buffer -> denoiser -> resolve)"]
+    fn ray_regen_live_bridge_dispatches_and_reads_back_the_radiance_ring() {
+        let _ = create_device().expect("device session");
+        let mut camera = [0.0f32; redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS];
+        let view_proj: [f32; 16] = [
+            1.0 / 16.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / 16.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / 100.0,
+            0.0,
+            0.0,
+            0.0,
+            0.5,
+            1.0,
+        ];
+        let inv_view_proj: [f32; 16] = [
+            16.0, 0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, -50.0, 1.0,
+        ];
+        camera[0..16].copy_from_slice(&view_proj);
+        camera[16..32].copy_from_slice(&inv_view_proj);
+        camera[32..48].copy_from_slice(&view_proj);
+        // Light -> target = (0,-1,0): the sun is straight above, so the G-buffer's all-sky
+        // normal (0,1,0) has N.L = 1 and the direct-diffuse signal is a constant 1.
+        camera[83] = 0.0;
+        camera[84] = -1.0;
+        camera[85] = 0.0;
+
+        rt_gbuffer_configure(true).expect("gbuffer configure");
+        rt_denoise_configure(true, 2, 25);
+        // RGBA16F colour/visibility/water with UAV usage so the clears can write them.
+        // TEXTURE_BINDING | RENDER_ATTACHMENT | UAV (44): cleared as an RTV, read as an SRV.
+        let colour = create_texture(44, 42, 64, 64, 1, 1).expect("colour");
+        let visibility = create_texture(44, 42, 64, 64, 1, 1).expect("visibility");
+        let water = create_texture(44, 44, 64, 64, 1, 1).expect("water");
+        let denoised = create_texture(36, 40, 64, 64, 1, 1).expect("denoised");
+        let radiance = create_texture(44, 42, 64, 64, 1, 1).expect("radiance");
+        let reference = create_texture(44, 42, 64, 64, 1, 1).expect("reference");
+        let encoder = create_command_encoder().expect("command encoder");
+        for frame in 0..3 {
+            begin_command_list(encoder, None).expect("begin");
+            clear_color_texture(encoder, colour, [0.5, 0.5, 0.5, 1.0]).expect("clear colour");
+            clear_color_texture(encoder, visibility, [1.0, 1.0, 1.0, 1.0])
+                .expect("clear visibility");
+            clear_color_texture(encoder, water, [0.0, 0.0, 0.0, 0.0]).expect("clear water");
+            assert!(
+                rt_gbuffer_frame(encoder, colour, visibility, water, &camera, 64, 64)
+                    .expect("gbuffer frame"),
+                "the guide dispatch must record"
+            );
+            assert!(
+                rt_denoise_dispatch(encoder, visibility, denoised, &camera, 64, 64),
+                "frame {frame}: the live Ray Regeneration dispatch must record"
+            );
+            let value = submit(encoder).expect("submit");
+            assert!(
+                wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+                "frame {frame}: the RR submission must complete"
+            );
+        }
+        // One radiance-mode frame through the other JNI entry point: same guides, but the signal
+        // is the RTGI radiance pair and the resolve divides by dot(albedo, reference).
+        begin_command_list(encoder, None).expect("begin radiance");
+        clear_color_texture(encoder, radiance, [0.5, 0.5, 0.5, 1.0]).expect("clear radiance");
+        clear_color_texture(encoder, reference, [0.5, 0.5, 0.5, 1.0]).expect("clear reference");
+        assert!(
+            rt_denoise_radiance_dispatch(
+                encoder, visibility, radiance, reference, denoised, &camera, 64, 64
+            ),
+            "the radiance-mode dispatch must record"
+        );
+        let value = submit(encoder).expect("submit radiance");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("radiance fence wait"),
+            "the radiance-mode submission must complete"
+        );
+        let status = rt_denoise_status();
+        println!("rr status: {status}");
+        assert!(status.contains("dispatches=4"), "{status}");
+        assert!(!status.contains("not initialized"), "{status}");
+        let radiance = rt_denoise_radiance_stats();
+        println!("rr radiance: {radiance}");
+        assert!(radiance.contains("rt-radiance slot="), "{radiance}");
+        assert!(
+            !radiance.contains("no direct-diffuse dispatch yet"),
+            "{radiance}"
+        );
+        assert!(
+            radiance.contains("coverage="),
+            "radiance stats have no coverage: {radiance}"
+        );
+        destroy_command_encoder(encoder);
     }
 }

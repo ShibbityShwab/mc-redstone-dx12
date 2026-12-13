@@ -9,9 +9,13 @@
 //! * `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE` (the shipped G-buffer route): input/output are RGBA16F
 //!   radiance, resolved back to a visibility multiplier by a second compute pass.
 //!
-//! This milestone ports the **provider, context and descriptor contract** plus a synthetic
-//! prepare/dispatch/readback probe; the live route (G-buffer guides + the prepare/resolve compute
-//! shaders) is the next step and is documented in `renderer/docs/FFX.md` §9.
+//! W5.6 lands the **live route**: the three prepare/resolve compute passes are build-time DXIL
+//! artifacts in `redstone-shaders`, the runtime records prepare → SEH-guarded denoiser → resolve
+//! on the game's open command list (legacy visibility when only the FSR4 capture exists, the
+//! direct-diffuse/radiance contract when the shared G-buffer is ready), and the blocking radiance
+//! readback feeds `dx12RtDenoiseRadianceStats`. The synthetic probes in this module and
+//! `tests/rayregen*_gpu.rs` are the offscreen evidence; the in-game gate is the client command in
+//! `renderer/docs/FFX.md` §8.6.
 //!
 //! # Honesty rules
 //!
@@ -31,39 +35,57 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use redstone_diag::evidence;
-use redstone_gpu::{Device, GpuFormat, Texture, TextureDescription, TextureUsage};
+use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
+use redstone_gpu::{
+    CommandSync, Device, GpuFormat, ResourceUse, Texture, TextureDescription, TextureUsage,
+};
+use redstone_shaders::ShaderId;
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_DESC,
+    D3D_ROOT_SIGNATURE_VERSION_1_0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_CPU_DESCRIPTOR_HANDLE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DESCRIPTOR_HEAP_DESC,
     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
     D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_READBACK, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE, D3D12_RESOURCE_DESC,
-    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON,
-    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
-    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_RANGE, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
+    D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+    D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE,
+    D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D12_SHADER_VISIBILITY_ALL, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV,
     D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12CommandAllocator, ID3D12CommandList,
-    ID3D12DescriptorHeap, ID3D12Device, ID3D12GraphicsCommandList, ID3D12PipelineState,
-    ID3D12Resource,
+    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_UAV_DIMENSION_TEXTURE2D,
+    D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0,
+    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap,
+    ID3D12Device, ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
+    ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::core::Interface;
 
 use crate::api::{
     self, DispatchDescDenoiser, DispatchDescDenoiserAmbientOcclusion,
-    DispatchDescDenoiserDominantLight, DispatchDescDenoiserSpecularOcclusion,
-    FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER, FFX_API_DISPATCH_DESC_TYPE_DENOISER,
-    FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
+    DispatchDescDenoiserDirectDiffuse, DispatchDescDenoiserDominantLight,
+    DispatchDescDenoiserSpecularOcclusion, FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER, FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE,
     FFX_API_DISPATCH_DESC_TYPE_DENOISER_DOMINANT_LIGHT,
     FFX_API_DISPATCH_DESC_TYPE_DENOISER_SPECULAR_OCCLUSION, FFX_API_EFFECT_ID_DENOISER,
     FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
     FFX_API_RESOURCE_TYPE_TEXTURE2D, FFX_API_SURFACE_FORMAT_UNKNOWN,
     FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO, FFX_DENOISER_DISPATCH_RESET,
     FFX_DENOISER_ENABLE_DEBUGGING, FFX_DENOISER_ENABLE_VALIDATION,
-    FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION, FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY,
-    FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION, FFX_DENOISER_VERSION, FfxApiDenoiserSignal,
-    FfxApiDimensions2D, FfxApiFloatBounds, FfxApiFloatCoords2D, FfxApiFloatCoords3D, FfxApiHeader,
-    FfxApiMatrix4x4, FfxApiResource, denoiser_version_text,
+    FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION, FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE,
+    FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION,
+    FFX_DENOISER_VERSION, FfxApiDenoiserSignal, FfxApiDimensions2D, FfxApiFloatBounds,
+    FfxApiFloatCoords2D, FfxApiFloatCoords3D, FfxApiHeader, FfxApiMatrix4x4, FfxApiResource,
+    denoiser_version_text,
 };
 use crate::barrier::{record_transition, record_uav_barrier};
 use crate::loader::{
@@ -166,6 +188,10 @@ pub struct RtDenoiseConfig {
     pub angular_radius: f32,
     /// Stochastic disk radius applied to the binary mask by the prepare pass (render pixels).
     pub penumbra_pixels: f32,
+    /// Direct-diffuse `resolve` gain (diagnostics only): `visibility = gain * denoisedRad /
+    /// expectedLit`. The shipped value is exactly `1.0`; `DX12_RT_GBUF_RESOLVE_GAIN` can measure
+    /// a residual scale bias without rebuilding (`fsr_ray_regeneration.h:83-88`).
+    pub gbuf_resolve_gain: f32,
     pub diffuse_albedo: f32,
     pub specular_albedo: f32,
 }
@@ -177,6 +203,7 @@ impl Default for RtDenoiseConfig {
             signal: RtDenoiseSignal::DominantLight,
             angular_radius: DEFAULT_ANGULAR_RADIUS,
             penumbra_pixels: DEFAULT_PENUMBRA_PIXELS,
+            gbuf_resolve_gain: 1.0,
             diffuse_albedo: DEFAULT_DIFFUSE_ALBEDO,
             specular_albedo: DEFAULT_SPECULAR_ALBEDO,
         }
@@ -207,6 +234,13 @@ impl RtDenoiseConfig {
                 }
             }
         }
+        if let Ok(value) = std::env::var("DX12_RT_GBUF_RESOLVE_GAIN") {
+            if let Ok(gain) = value.trim().parse::<f32>() {
+                if gain.is_finite() && gain > 0.0 {
+                    config.gbuf_resolve_gain = gain;
+                }
+            }
+        }
         config
     }
 
@@ -226,6 +260,12 @@ impl RtDenoiseConfig {
                 self.penumbra_pixels
             } else {
                 DEFAULT_PENUMBRA_PIXELS
+            },
+            gbuf_resolve_gain: if self.gbuf_resolve_gain.is_finite() && self.gbuf_resolve_gain > 0.0
+            {
+                self.gbuf_resolve_gain
+            } else {
+                1.0
             },
             diffuse_albedo: if self.diffuse_albedo.is_finite() && self.diffuse_albedo > 0.0 {
                 self.diffuse_albedo
@@ -269,6 +309,14 @@ pub struct RtDenoiseCamera {
     pub view: FfxApiMatrix4x4,
     /// View → clip (unjittered), row-major.
     pub projection: FfxApiMatrix4x4,
+    /// World → clip for the current frame; the legacy prepare pass rebuilds world positions from
+    /// the reversed-Z depth with it. Stored as the raw 16 floats (JOML column-major order), which
+    /// is exactly the byte copy the frozen host makes into its `row_major` cbuffer.
+    pub view_proj: FfxApiMatrix4x4,
+    /// Clip → world for the current frame (raw 16-float order, see [`Self::view_proj`]).
+    pub inv_view_proj: FfxApiMatrix4x4,
+    /// World → clip for the previous frame (raw 16-float order, see [`Self::view_proj`]).
+    pub prev_view_proj: FfxApiMatrix4x4,
     /// World-space camera position.
     pub position: [f32; 3],
     /// Direction from the light source to the target (`-sunDir`); drives the penumbra cone.
@@ -280,6 +328,9 @@ impl Default for RtDenoiseCamera {
         Self {
             view: FfxApiMatrix4x4::identity(),
             projection: FfxApiMatrix4x4::identity(),
+            view_proj: FfxApiMatrix4x4::identity(),
+            inv_view_proj: FfxApiMatrix4x4::identity(),
+            prev_view_proj: FfxApiMatrix4x4::identity(),
             position: [0.0; 3],
             light_direction: [0.0, -1.0, 0.0],
         }
@@ -319,9 +370,34 @@ impl RtDenoiseCamera {
             } else {
                 FfxApiMatrix4x4::identity()
             },
+            view_proj: FfxApiMatrix4x4::identity(),
+            inv_view_proj: FfxApiMatrix4x4::identity(),
+            prev_view_proj: FfxApiMatrix4x4::identity(),
             position,
             light_direction: light,
         }
+    }
+
+    /// Attach the three camera-history matrices the legacy prepare pass needs. Non-finite input
+    /// falls back to identity (the prepare pass then produces a flat guide rather than NaNs).
+    #[must_use]
+    pub fn with_history(
+        mut self,
+        view_proj: [f32; 16],
+        inv_view_proj: [f32; 16],
+        prev_view_proj: [f32; 16],
+    ) -> Self {
+        let finite = |values: &[f32; 16]| values.iter().all(|value| value.is_finite());
+        if finite(&view_proj) {
+            self.view_proj = FfxApiMatrix4x4::from_row_major(&view_proj);
+        }
+        if finite(&inv_view_proj) {
+            self.inv_view_proj = FfxApiMatrix4x4::from_row_major(&inv_view_proj);
+        }
+        if finite(&prev_view_proj) {
+            self.prev_view_proj = FfxApiMatrix4x4::from_row_major(&prev_view_proj);
+        }
+        self
     }
 }
 
@@ -387,6 +463,14 @@ pub struct RayRegenRuntime {
     last_dispatch_log: Option<String>,
     last_synthetic: Option<String>,
     previous_position: Option<[f32; 3]>,
+    /// Live prepare/resolve resources, one entry per (route, size) ever used. Old entries stay
+    /// alive so a resize never frees a texture a command list in flight may still reference.
+    live: Vec<LiveState>,
+    /// The last live dispatch's resources, for the blocking radiance readback.
+    last_live: Option<LastLiveDispatch>,
+    /// Last live `(width, height)`/route, so a resize or mode change resets the temporal history.
+    last_live_size: Option<(u32, u32)>,
+    last_live_route: Option<LiveRoute>,
 }
 
 impl Default for RayRegenRuntime {
@@ -423,6 +507,10 @@ impl RayRegenRuntime {
             last_dispatch_log: None,
             last_synthetic: None,
             previous_position: None,
+            live: Vec::new(),
+            last_live: None,
+            last_live_size: None,
+            last_live_route: None,
         }
     }
 
@@ -596,12 +684,24 @@ impl RayRegenRuntime {
         device: &ID3D12Device,
         max_render: (u32, u32),
     ) -> Result<bool, FfxError> {
+        let signal_flags = self.config.signal.signal_flags();
+        self.ensure_context_flags(device, max_render, signal_flags)
+    }
+
+    /// [`Self::ensure_context`] for an explicit signal set: the live route picks
+    /// `DIRECT_DIFFUSE` when the shared G-buffer is available and the configured standalone
+    /// signal otherwise. A different set on the live context is `ContextRecreateRequired`.
+    pub(crate) fn ensure_context_flags(
+        &mut self,
+        device: &ID3D12Device,
+        max_render: (u32, u32),
+        signal_flags: u32,
+    ) -> Result<bool, FfxError> {
         if max_render.0 == 0 || max_render.1 == 0 {
             return Err(FfxError::Argument {
                 message: "RayRegen: render size must be non-zero".to_owned(),
             });
         }
-        let signal_flags = self.config.signal.signal_flags();
         if let Some(context) = &self.context {
             if context.covers(max_render) && context.signal_flags == signal_flags {
                 return Ok(false);
@@ -633,7 +733,7 @@ impl RayRegenRuntime {
             denoiser_version_text(FFX_DENOISER_VERSION),
             max_render.0,
             max_render.1,
-            self.config.signal.name(),
+            denoise_signal_name(signal_flags, self.config.signal),
             signal_flags,
             flags
         ));
@@ -686,7 +786,7 @@ impl RayRegenRuntime {
         };
         evidence(format!(
             "[rt-denoise] context created in {millis:.1} ms (signal={} maxRender={}x{})",
-            self.config.signal.name(),
+            denoise_signal_name(context.signal_flags, self.config.signal),
             context.max_render.0,
             context.max_render.1
         ));
@@ -965,7 +1065,7 @@ impl RayRegenRuntime {
             format!(
                 "RayRegen: ready | signal={} maxRender={}x{} provider='{}' enabled={} active={} \
                  dispatches={}",
-                self.config.signal.name(),
+                denoise_signal_name(context.signal_flags, self.config.signal),
                 context.max_render.0,
                 context.max_render.1,
                 self.provider
@@ -1024,6 +1124,8 @@ impl RayRegenRuntime {
         self.frame_index = 0;
         self.dispatches = 0;
         self.previous_position = None;
+        self.last_live_size = None;
+        self.last_live_route = None;
         evidence("[rt-denoise] context destroyed (runtime DLL intentionally stays loaded)");
     }
 }
@@ -1848,6 +1950,2307 @@ pub fn half_to_f32(bits: u16) -> f32 {
     if sign == 1 { -value } else { value }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Live Ray Regeneration (W5.6): prepare/resolve compute passes on caller-owned textures
+// ---------------------------------------------------------------------------------------------
+
+/// Ring depth of the RR guide textures (the frozen host's `kSlots = 3`).
+pub const LIVE_SLOTS: usize = 3;
+/// The synthesised roughness the legacy prepare pass writes (`kSynthRoughness`).
+pub const SYNTH_ROUGHNESS: f32 = 0.7;
+/// `epsilon` the G-buffer resolve uses for the expected-radiance inverse
+/// (`fsr_ray_regeneration.cpp:1713, 2205`).
+pub const GBUF_RESOLVE_EPSILON: f32 = 1e-4;
+
+const LEGACY_PREPARE_SRV: u32 = 3;
+const LEGACY_PREPARE_UAV: u32 = 6;
+const LEGACY_PREPARE_CONSTANTS: u32 = 60;
+const GBUF_SRV: u32 = 8;
+const GBUF_UAV: u32 = 2;
+const GBUF_CONSTANTS: u32 = 16;
+
+/// Which prepare/resolve contract a live frame uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRoute {
+    /// No shared G-buffer: the frozen `kPrepareShader` derives the guides from the FSR4 capture
+    /// depth/MVs and the configured standalone visibility signal (dominant light by default).
+    Legacy,
+    /// Shared G-buffer present: `kGbPrepareShader` builds direct-diffuse radiance from the guides,
+    /// the denoiser runs `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE`, and `kGbResolveShader` turns the
+    /// denoised radiance back into the visibility multiplier the Java composite reads.
+    DirectDiffuse,
+    /// Same G-buffer contract, but the signal is the RTGI pass's shadowed radiance and the resolve
+    /// divides by `dot(albedo, reference)` (`rt_lighting=1` + `rt_denoise=1`).
+    Radiance,
+}
+
+impl LiveRoute {
+    #[must_use]
+    pub const fn is_gbuffer(self) -> bool {
+        matches!(self, Self::DirectDiffuse | Self::Radiance)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy-visibility",
+            Self::DirectDiffuse => "direct-diffuse",
+            Self::Radiance => "radiance",
+        }
+    }
+
+    fn signal_flags(self, config: &RtDenoiseConfig) -> u32 {
+        if self.is_gbuffer() {
+            FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
+        } else {
+            config.signal.signal_flags()
+        }
+    }
+}
+
+/// The shared G-buffer guide textures the direct-diffuse route consumes
+/// (`redstone-rt::gbuffer::GuideSlot`).
+pub struct GbufferGuides<'a> {
+    pub normals: &'a Texture,
+    pub diffuse_albedo: &'a Texture,
+    pub specular_albedo: &'a Texture,
+    pub linear_depth: &'a Texture,
+    pub motion: &'a Texture,
+}
+
+/// Everything one live `dx12RtDenoiseDispatch` needs.
+pub struct LiveDispatchInputs<'a> {
+    /// The game's open command list, owned by the W2 command context (the runtime records the
+    /// prepare/resolve passes into the same list and uses the context's state tracker).
+    pub context: &'a mut CommandContext,
+    /// The RT visibility mask the Java composite would read (RGBA16F raw mask, or the R16F
+    /// hand-denoised signal when `rt_hand_denoise=1`).
+    pub visibility: &'a Texture,
+    /// FSR4 capture depth (R32_FLOAT) for the legacy prepare. `None` without a capture.
+    pub raw_depth: Option<&'a Texture>,
+    /// FSR4 capture camera MVs (R16G16_FLOAT) for the legacy prepare.
+    pub raw_motion: Option<&'a Texture>,
+    /// Shared G-buffer guides; `Some` selects the direct-diffuse/radiance route.
+    pub gbuffer: Option<GbufferGuides<'a>>,
+    /// RTGI shadowed radiance (radiance mode only).
+    pub radiance: Option<&'a Texture>,
+    /// RTGI unshadowed reference (radiance mode only).
+    pub reference: Option<&'a Texture>,
+    /// R16_FLOAT resolved-visibility output (`denoised` in Java).
+    pub output: &'a Texture,
+    pub render_size: (u32, u32),
+    pub camera: RtDenoiseCamera,
+    pub frame_phase: u32,
+    pub reset: bool,
+}
+
+/// One live dispatch's route/shape, for logs and the radiance readback.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveDispatchStats {
+    pub route: LiveRoute,
+    pub frame_index: u32,
+    pub reset: bool,
+    pub slot: usize,
+    pub millis: f64,
+    pub dispatches: u64,
+}
+
+fn denoise_signal_name(flags: u32, fallback: RtDenoiseSignal) -> &'static str {
+    if flags & FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE != 0 {
+        "direct-diffuse"
+    } else {
+        fallback.name()
+    }
+}
+
+fn live_route(inputs: &LiveDispatchInputs<'_>) -> Result<LiveRoute, FfxError> {
+    if let Some(guides) = inputs.gbuffer.as_ref() {
+        let size_ok = |texture: &Texture| {
+            texture.width() == inputs.render_size.0 && texture.height() == inputs.render_size.1
+        };
+        if [
+            guides.normals,
+            guides.diffuse_albedo,
+            guides.specular_albedo,
+            guides.linear_depth,
+            guides.motion,
+        ]
+        .iter()
+        .all(|texture| size_ok(texture))
+        {
+            return choose_route(
+                true,
+                inputs.radiance.is_some() && inputs.reference.is_some(),
+                false,
+            );
+        }
+    }
+    choose_route(
+        false,
+        false,
+        inputs.raw_depth.is_some() && inputs.raw_motion.is_some(),
+    )
+}
+
+/// Pure route rule (CPU-testable): G-buffer → direct-diffuse (radiance mode with the RTGI pair),
+/// otherwise the capture depth+MV → legacy, otherwise the raw composite.
+fn choose_route(
+    has_gbuffer: bool,
+    has_radiance_pair: bool,
+    has_capture: bool,
+) -> Result<LiveRoute, FfxError> {
+    if has_gbuffer {
+        return Ok(if has_radiance_pair {
+            LiveRoute::Radiance
+        } else {
+            LiveRoute::DirectDiffuse
+        });
+    }
+    if has_capture {
+        return Ok(LiveRoute::Legacy);
+    }
+    Err(FfxError::Argument {
+        message: "RayRegen: no usable guide set (need a ready shared G-buffer or the FSR4 \
+                  capture depth+MV)"
+            .to_owned(),
+    })
+}
+
+fn transition_to(
+    context: &mut CommandContext,
+    texture: &Texture,
+    target: ResourceUse,
+) -> Result<(), FfxError> {
+    context
+        .transition_texture(texture, target)
+        .map_err(|error| FfxError::Argument {
+            message: format!("RayRegen: transition '{}': {error}", texture.debug_name()),
+        })
+}
+
+/// Open the context's current list without keeping a mutable borrow (the clone owns a COM
+/// reference; `ForeignDispatch`'s drop invalidates the cached draw state exactly like the
+/// oracle's `rebindOwnDrawState`).
+fn open_list(context: &mut CommandContext) -> Result<ID3D12GraphicsCommandList, FfxError> {
+    let guard = ForeignDispatch::begin(context);
+    guard
+        .command_list()
+        .cloned()
+        .ok_or_else(|| FfxError::Argument {
+            message: "RayRegen: no open command list".to_owned(),
+        })
+}
+
+fn live_texture(
+    device: &Device,
+    ordinal: u32,
+    width: u32,
+    height: u32,
+    label: &'static str,
+) -> Result<Texture, FfxError> {
+    let format = GpuFormat::try_new(ordinal).map_err(|error| FfxError::Argument {
+        message: format!("RayRegen: GPU format {ordinal} for {label}: {error}"),
+    })?;
+    let description = TextureDescription::texture_2d(format, width, height)
+        .map_err(|error| FfxError::Argument {
+            message: format!("RayRegen: {label} description: {error}"),
+        })?
+        .with_usage(TextureUsage::NONE.with(TextureUsage::UAV))
+        .map_err(|error| FfxError::Argument {
+            message: format!("RayRegen: {label} UAV usage: {error}"),
+        })?;
+    Texture::create(device, &description).map_err(|error| FfxError::Argument {
+        message: format!("RayRegen: create {label}: {error}"),
+    })
+}
+
+fn create_counted_heap(device: &Device, count: u32) -> Result<ID3D12DescriptorHeap, FfxError> {
+    let description = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        NumDescriptors: count,
+        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        NodeMask: 0,
+    };
+    // SAFETY: POD descriptor heap; the returned object owns its reference.
+    unsafe {
+        device
+            .raw_device()
+            .CreateDescriptorHeap(&description)
+            .map_err(|error| FfxError::Hresult {
+                call: "RayRegen CreateDescriptorHeap",
+                code: error.code().0 as u32,
+            })
+    }
+}
+
+fn create_compute_root_signature(
+    device: &Device,
+    srv_count: u32,
+    uav_count: u32,
+    constants: u32,
+) -> Result<ID3D12RootSignature, FfxError> {
+    let ranges = [
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: srv_count,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: uav_count,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+    ];
+    let parameters = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: windows::Win32::Graphics::Direct3D12::D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: constants,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &ranges[0],
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &ranges[1],
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+    ];
+    let description = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: parameters.len() as u32,
+        pParameters: parameters.as_ptr(),
+        NumStaticSamplers: 0,
+        pStaticSamplers: ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    let mut blob: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: the description and the ranges it points at outlive the call.
+    unsafe {
+        D3D12SerializeRootSignature(
+            &description,
+            D3D_ROOT_SIGNATURE_VERSION_1_0,
+            &mut blob,
+            Some(&mut errors),
+        )
+    }
+    .map_err(|error| FfxError::Hresult {
+        call: "RayRegen D3D12SerializeRootSignature",
+        code: error.code().0 as u32,
+    })?;
+    let blob = blob.ok_or_else(|| FfxError::Argument {
+        message: "RayRegen: root-signature serialiser returned no blob".to_owned(),
+    })?;
+    // SAFETY: the blob owns a valid serialized signature until it drops after the create.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+    };
+    // SAFETY: `bytes` is a valid serialized root signature and the device is live.
+    unsafe { device.raw_device().CreateRootSignature(0, bytes) }.map_err(|error| {
+        FfxError::Hresult {
+            call: "RayRegen CreateRootSignature",
+            code: error.code().0 as u32,
+        }
+    })
+}
+
+/// One compute PSO plus its descriptor heap (one ring slot per LIVE_SLOTS).
+struct LivePass {
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    increment: u32,
+    srv_count: u32,
+    uav_count: u32,
+    constants: u32,
+    label: &'static str,
+}
+
+impl LivePass {
+    fn create(
+        device: &Device,
+        shader: ShaderId,
+        srv_count: u32,
+        uav_count: u32,
+        constants: u32,
+        label: &'static str,
+    ) -> Result<Self, FfxError> {
+        let artifact =
+            redstone_shaders::find_artifact(shader, None).ok_or_else(|| FfxError::Argument {
+                message: format!(
+                    "RayRegen: {} artifact unavailable (build without dxc.exe?); the live route \
+                     falls back to the raw composite",
+                    shader.slug()
+                ),
+            })?;
+        let root = create_compute_root_signature(device, srv_count, uav_count, constants)?;
+        // SAFETY: the DXIL bytes and root signature are alive for the call; `CS` describes them.
+        let state = unsafe {
+            device
+                .raw_device()
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: ManuallyDrop::new(Some(root.clone())),
+                    CS: D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: artifact.bytes.as_ptr().cast(),
+                        BytecodeLength: artifact.bytes.len(),
+                    },
+                    ..Default::default()
+                })
+        }
+        .map_err(|error| FfxError::Hresult {
+            call: "RayRegen CreateComputePipelineState",
+            code: error.code().0 as u32,
+        })?;
+        let heap = create_counted_heap(device, (srv_count + uav_count) * LIVE_SLOTS as u32)?;
+        // SAFETY: a live device only reads the descriptor increment.
+        let increment = unsafe {
+            device
+                .raw_device()
+                .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
+        evidence(format!(
+            "[rt-denoise] live pipeline ready: shader={} entry=CSMain DXIL={} B rootSig=\
+             b0/t0..t{}/u0..u{} constants={}D slots={} sha256:{}",
+            shader.slug(),
+            artifact.bytes.len(),
+            srv_count.saturating_sub(1),
+            uav_count.saturating_sub(1),
+            constants,
+            LIVE_SLOTS,
+            &redstone_shaders::source_sha256(shader)[..16]
+        ));
+        Ok(Self {
+            root,
+            state,
+            heap,
+            increment,
+            srv_count,
+            uav_count,
+            constants,
+            label,
+        })
+    }
+
+    fn base(&self, slot: usize) -> u32 {
+        slot as u32 * (self.srv_count + self.uav_count)
+    }
+
+    fn cpu_handle(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the heap is live; the getter only reads a handle value.
+        let start = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
+        D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: start.ptr + (index * self.increment) as usize,
+        }
+    }
+
+    fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the heap is live; the getter only reads a handle value.
+        let start = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
+        D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: start.ptr + u64::from(index * self.increment),
+        }
+    }
+
+    fn write_srv(&self, device: &Device, index: u32, texture: &Texture) {
+        let description = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: texture.dxgi_format(),
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: 1,
+                    PlaneSlice: 0,
+                    ResourceMinLODClamp: 0.0,
+                },
+            },
+        };
+        // SAFETY: the heap/descriptor are live and `texture` is a 2D SRV-capable resource.
+        unsafe {
+            device.raw_device().CreateShaderResourceView(
+                texture.raw(),
+                Some(&description),
+                self.cpu_handle(index),
+            );
+        }
+    }
+
+    fn write_uav(&self, device: &Device, index: u32, texture: &Texture) {
+        let description = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: texture.dxgi_format(),
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_UAV {
+                    MipSlice: 0,
+                    PlaneSlice: 0,
+                },
+            },
+        };
+        // SAFETY: the heap/descriptor are live and `texture` was created with UAV usage.
+        unsafe {
+            device.raw_device().CreateUnorderedAccessView(
+                texture.raw(),
+                None,
+                Some(&description),
+                self.cpu_handle(index),
+            );
+        }
+    }
+
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        slot: usize,
+        constants: &[f32],
+        width: u32,
+        height: u32,
+    ) {
+        debug_assert_eq!(constants.len(), self.constants as usize, "{}", self.label);
+        let base = self.base(slot);
+        let srv = self.gpu_handle(base);
+        let uav = self.gpu_handle(base + self.srv_count);
+        let heaps = [Some(self.heap.clone())];
+        // SAFETY: every object is live; the heap/root signature/PSO match; the constant slice is
+        // `len * 4` bytes and the runtime copies it before returning.
+        unsafe {
+            list.SetDescriptorHeaps(&heaps);
+            list.SetComputeRootSignature(&self.root);
+            list.SetComputeRoot32BitConstants(
+                0,
+                constants.len() as u32,
+                constants.as_ptr().cast(),
+                0,
+            );
+            list.SetComputeRootDescriptorTable(1, srv);
+            list.SetComputeRootDescriptorTable(2, uav);
+            list.SetPipelineState(&self.state);
+            list.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+}
+
+struct LegacySlot {
+    linear_depth: Texture,
+    normals: Texture,
+    motion: Texture,
+    signal: Texture,
+    diffuse_albedo: Texture,
+    specular_albedo: Texture,
+}
+
+impl LegacySlot {
+    fn create(device: &Device, width: u32, height: u32) -> Result<Self, FfxError> {
+        Ok(Self {
+            linear_depth: live_texture(device, 44, width, height, "rr linearDepth")?,
+            normals: live_texture(device, 43, width, height, "rr normals")?,
+            motion: live_texture(device, 43, width, height, "rr motion")?,
+            signal: live_texture(device, 40, width, height, "rr signal")?,
+            diffuse_albedo: live_texture(device, 43, width, height, "rr diffuseAlbedo")?,
+            specular_albedo: live_texture(device, 43, width, height, "rr specularAlbedo")?,
+        })
+    }
+}
+
+struct LegacyLive {
+    pass: LivePass,
+    slots: Vec<LegacySlot>,
+}
+
+struct GbufSlot {
+    signal_rad: Texture,
+    denoised_rad: Texture,
+}
+
+impl GbufSlot {
+    fn create(device: &Device, width: u32, height: u32) -> Result<Self, FfxError> {
+        Ok(Self {
+            signal_rad: live_texture(device, 43, width, height, "rr signalRad")?,
+            denoised_rad: live_texture(device, 43, width, height, "rr denoisedRad")?,
+        })
+    }
+}
+
+struct GbufLive {
+    prepare: LivePass,
+    resolve: LivePass,
+    slots: Vec<GbufSlot>,
+}
+
+struct LiveState {
+    route: LiveRoute,
+    width: u32,
+    height: u32,
+    legacy: Option<LegacyLive>,
+    gbuf: Option<GbufLive>,
+}
+
+impl LiveState {
+    fn create(
+        device: &Device,
+        route: LiveRoute,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, FfxError> {
+        if route.is_gbuffer() {
+            let prepare = LivePass::create(
+                device,
+                ShaderId::RrGbufferPrepare,
+                GBUF_SRV,
+                GBUF_UAV,
+                GBUF_CONSTANTS,
+                "rr_gbuffer_prepare",
+            )?;
+            let resolve = LivePass::create(
+                device,
+                ShaderId::RrGbufferResolve,
+                GBUF_SRV,
+                GBUF_UAV,
+                GBUF_CONSTANTS,
+                "rr_gbuffer_resolve",
+            )?;
+            let mut slots = Vec::with_capacity(LIVE_SLOTS);
+            for _ in 0..LIVE_SLOTS {
+                slots.push(GbufSlot::create(device, width, height)?);
+            }
+            // Prepare owns u0 = signalRad, u1 = denoisedRad; both are fixed per slot.
+            for (slot_index, slot) in slots.iter().enumerate() {
+                let base = prepare.base(slot_index);
+                prepare.write_uav(device, base + GBUF_SRV, &slot.signal_rad);
+                prepare.write_uav(device, base + GBUF_SRV + 1, &slot.denoised_rad);
+                let base = resolve.base(slot_index);
+                resolve.write_uav(device, base + GBUF_SRV, &slot.signal_rad);
+                resolve.write_uav(device, base + GBUF_SRV + 1, &slot.denoised_rad);
+            }
+            Ok(Self {
+                route,
+                width,
+                height,
+                legacy: None,
+                gbuf: Some(GbufLive {
+                    prepare,
+                    resolve,
+                    slots,
+                }),
+            })
+        } else {
+            let pass = LivePass::create(
+                device,
+                ShaderId::RrPrepare,
+                LEGACY_PREPARE_SRV,
+                LEGACY_PREPARE_UAV,
+                LEGACY_PREPARE_CONSTANTS,
+                "rr_prepare",
+            )?;
+            let mut slots = Vec::with_capacity(LIVE_SLOTS);
+            for _ in 0..LIVE_SLOTS {
+                slots.push(LegacySlot::create(device, width, height)?);
+            }
+            for (slot_index, slot) in slots.iter().enumerate() {
+                let base = pass.base(slot_index);
+                const UAVS: [&str; 6] = [
+                    "linearDepth",
+                    "normals",
+                    "motion",
+                    "signal",
+                    "diffuseAlbedo",
+                    "specularAlbedo",
+                ];
+                let _ = UAVS;
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV, &slot.linear_depth);
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV + 1, &slot.normals);
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV + 2, &slot.motion);
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV + 3, &slot.signal);
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV + 4, &slot.diffuse_albedo);
+                pass.write_uav(device, base + LEGACY_PREPARE_SRV + 5, &slot.specular_albedo);
+            }
+            Ok(Self {
+                route,
+                width,
+                height,
+                legacy: Some(LegacyLive { pass, slots }),
+                gbuf: None,
+            })
+        }
+    }
+}
+
+/// The last live dispatch, used by the blocking radiance readback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LastLiveDispatch {
+    state: usize,
+    slot: usize,
+    route: LiveRoute,
+}
+
+impl RayRegenRuntime {
+    /// Find or create the live resources for `(route family, size)`.
+    ///
+    /// Old states are kept in `self.live` (never freed eagerly): a resize or a route switch
+    /// allocates a new set, so a command list still in flight can never reference a freed
+    /// texture. The cost is bounded by the number of distinct sizes/routes in a session.
+    fn ensure_live_state(
+        &mut self,
+        device: &Device,
+        route: LiveRoute,
+        size: (u32, u32),
+    ) -> Result<usize, FfxError> {
+        if let Some(index) = self.live.iter().position(|state| {
+            state.width == size.0
+                && state.height == size.1
+                && state.route.is_gbuffer() == route.is_gbuffer()
+        }) {
+            return Ok(index);
+        }
+        let state = LiveState::create(device, route, size.0, size.1)?;
+        self.live.push(state);
+        Ok(self.live.len() - 1)
+    }
+
+    /// One live Ray Regeneration frame: prepare → denoiser → (resolve).
+    ///
+    /// The route is selected automatically: a ready shared G-buffer (and matching render size)
+    /// selects the direct-diffuse/radiance contract; otherwise the FSR4 capture depth+MV select
+    /// the frozen legacy visibility contract. Both record into `inputs.context`'s open list and
+    /// leave the resolved visibility in `inputs.output` (`PIXEL|NON_PIXEL_SHADER_RESOURCE`).
+    ///
+    /// `Err(ContextRecreateRequired)` means the caller must wait for the GPU to idle, call
+    /// [`Self::shutdown`], and retry — a route switch changes the denoiser's signal set, and the
+    /// frozen host destroys/recreates its context for that under `deviceWaitIdle`.
+    pub fn dispatch_live(
+        &mut self,
+        device: &Device,
+        inputs: &mut LiveDispatchInputs<'_>,
+    ) -> Result<LiveDispatchStats, FfxError> {
+        if !self.config.enabled {
+            return Err(FfxError::Disabled {
+                reason: "rt_denoise is not enabled".to_owned(),
+            });
+        }
+        let (width, height) = inputs.render_size;
+        if width == 0 || height == 0 {
+            return Err(FfxError::Argument {
+                message: "RayRegen: zero render size".to_owned(),
+            });
+        }
+        let route = live_route(inputs)?;
+        self.ensure_context_flags(
+            device.raw_device(),
+            (width, height),
+            route.signal_flags(&self.config),
+        )?;
+        let state_index = self.ensure_live_state(device, route, (width, height))?;
+        let slot = inputs.context.current_slot() % LIVE_SLOTS;
+
+        // A resize or a route/mode change invalidates the denoiser history exactly like the
+        // frozen host's guide-resource reset; without it the first frame reprojects the old mask.
+        let graph_changed =
+            self.last_live_size != Some((width, height)) || self.last_live_route != Some(route);
+        self.last_live_size = Some((width, height));
+        self.last_live_route = Some(route);
+        let reset = inputs.reset || self.needs_reset || graph_changed;
+        if reset {
+            self.frame_index = 0;
+            self.previous_position = None;
+        } else {
+            self.frame_index = self.frame_index.saturating_add(1);
+        }
+        let frame_index = self.frame_index;
+        let previous = self.previous_position.unwrap_or(inputs.camera.position);
+        self.previous_position = Some(inputs.camera.position);
+        let camera_position_delta = if reset {
+            [0.0; 3]
+        } else {
+            [
+                previous[0] - inputs.camera.position[0],
+                previous[1] - inputs.camera.position[1],
+                previous[2] - inputs.camera.position[2],
+            ]
+        };
+        let config = self.config;
+        let started = Instant::now();
+
+        let RayRegenRuntime {
+            live,
+            library,
+            context,
+            needs_reset,
+            dispatches,
+            last_dispatch_log,
+            disabled,
+            provider,
+            last_live,
+            ..
+        } = self;
+        let denoiser = context.as_ref().ok_or(FfxError::NotLoaded)?;
+        let library = library.as_ref().ok_or(FfxError::NotLoaded)?;
+        let state = &mut live[state_index];
+        let list = open_list(inputs.context)?;
+        let outcome = match route {
+            LiveRoute::Legacy => record_legacy_frame(
+                device,
+                config,
+                state,
+                inputs,
+                &list,
+                slot,
+                frame_index,
+                reset,
+                camera_position_delta,
+                library,
+                denoiser,
+                (width, height),
+            ),
+            LiveRoute::DirectDiffuse | LiveRoute::Radiance => record_gbuffer_frame(
+                device,
+                config,
+                state,
+                inputs,
+                &list,
+                slot,
+                frame_index,
+                reset,
+                camera_position_delta,
+                library,
+                denoiser,
+                (width, height),
+            ),
+        };
+        let millis = started.elapsed().as_secs_f64() * 1000.0;
+        match outcome {
+            Ok(()) => {
+                *needs_reset = false;
+                *dispatches = dispatches.saturating_add(1);
+                *last_live = Some(LastLiveDispatch {
+                    state: state_index,
+                    slot,
+                    route,
+                });
+                let signal = match route {
+                    LiveRoute::Legacy => match self.config.signal {
+                        RtDenoiseSignal::DominantLight => "R16_FLOAT(hitDistance)",
+                        _ => "R16_FLOAT(visibility)",
+                    },
+                    _ => "RGBA16F(radiance)",
+                };
+                let line = format!(
+                    "[rt-denoise] dispatch ok: {width}x{height} route={} signal={} frame={} \
+                     reset={} slot={} provider='{}' ({millis:.2} ms, dispatches={})",
+                    route.name(),
+                    signal,
+                    frame_index,
+                    u8::from(reset),
+                    slot,
+                    provider
+                        .as_ref()
+                        .map_or("(unknown)", |provider| provider.name.as_str()),
+                    *dispatches
+                );
+                if (*dispatches == 1 || *dispatches % 600 == 0)
+                    && last_dispatch_log.as_deref() != Some(&line)
+                {
+                    evidence(&line);
+                    *last_dispatch_log = Some(line);
+                }
+                Ok(LiveDispatchStats {
+                    route,
+                    frame_index,
+                    reset,
+                    slot,
+                    millis,
+                    dispatches: *dispatches,
+                })
+            }
+            Err(FfxError::DispatchCrashed) => {
+                let reason = "ffxDispatch raised a native exception (SEH)".to_owned();
+                *disabled = Some(reason.clone());
+                *needs_reset = true;
+                evidence(format!(
+                    "[rt-denoise] {reason}; render={width}x{height} route={} -> Ray Regeneration \
+                     disabled for this process (raw composite stays in use)",
+                    route.name()
+                ));
+                Err(FfxError::DispatchCrashed)
+            }
+            Err(error) => {
+                *needs_reset = true;
+                let line = format!(
+                    "[rt-denoise] live dispatch failed (route={}): {error}",
+                    route.name()
+                );
+                if last_dispatch_log.as_deref() != Some(&line) {
+                    evidence(&line);
+                    *last_dispatch_log = Some(line);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+fn live_guide(
+    role: &'static str,
+    texture: &Texture,
+    state: u32,
+) -> Result<FfxApiResource, FfxError> {
+    // SAFETY: the texture is live for this call; `guide_resource` only reads GetDesc and rejects
+    // depth-aspect formats before the provider can see them.
+    unsafe { guide_resource(role, texture.raw(), state) }
+}
+
+fn live_common_desc(
+    list: &ID3D12GraphicsCommandList,
+    guides: &[FfxApiResource; 5],
+    camera: &RtDenoiseCamera,
+    render_size: (u32, u32),
+    frame_index: u32,
+    reset: bool,
+    camera_position_delta: [f32; 3],
+) -> DispatchDescDenoiser {
+    DispatchDescDenoiser {
+        header: FfxApiHeader {
+            r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER,
+            next: ptr::null_mut(),
+        },
+        command_list: Interface::as_raw(list),
+        linear_depth: guides[0],
+        motion_vectors: guides[1],
+        normals: guides[2],
+        specular_albedo: guides[3],
+        diffuse_albedo: guides[4],
+        motion_vector_scale: FfxApiFloatCoords3D {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
+        jitter_offsets: FfxApiFloatCoords2D { x: 0.0, y: 0.0 },
+        camera_position_delta: FfxApiFloatCoords3D {
+            x: camera_position_delta[0],
+            y: camera_position_delta[1],
+            z: camera_position_delta[2],
+        },
+        view: camera.view,
+        projection: camera.projection,
+        linear_depth_bounds: LINEAR_DEPTH_BOUNDS,
+        render_size: FfxApiDimensions2D {
+            width: render_size.0,
+            height: render_size.1,
+        },
+        frame_index,
+        flags: if reset {
+            FFX_DENOISER_DISPATCH_RESET
+        } else {
+            0
+        },
+    }
+}
+
+fn run_guarded(
+    context: &mut CommandContext,
+    library: &FfxLibrary,
+    denoiser: &DenoiserContext,
+    desc: &mut DispatchDescDenoiser,
+) -> Result<(), FfxError> {
+    // The guard snapshots the list and invalidates the cached draw state on drop, i.e. the
+    // manifest's `rebindOwnDrawState` discipline, even when the provider faults.
+    let guard = ForeignDispatch::begin(context);
+    // SAFETY: `library` owns the resolved `ffxDispatch`, `denoiser` is the live context created by
+    // that library, and `desc` (with its chained signal descriptor) is a fully initialised
+    // `repr(C)` chain that outlives the call. The SEH shim catches native faults.
+    let outcome = unsafe { guarded::dispatch_guarded(library, denoiser.raw(), &desc.header) };
+    drop(guard);
+    outcome
+}
+
+fn sun_towards(light_direction: [f32; 3]) -> [f32; 3] {
+    let mut direction = [
+        -light_direction[0],
+        -light_direction[1],
+        -light_direction[2],
+    ];
+    let length =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
+    if length < 1e-6 {
+        [0.0, 1.0, 0.0]
+    } else {
+        direction[0] /= length;
+        direction[1] /= length;
+        direction[2] /= length;
+        direction
+    }
+}
+
+fn transition_guides(
+    context: &mut CommandContext,
+    textures: &[&Texture],
+    target: ResourceUse,
+) -> Result<(), FfxError> {
+    for texture in textures {
+        transition_to(context, texture, target)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_legacy_frame(
+    device: &Device,
+    config: RtDenoiseConfig,
+    state: &mut LiveState,
+    inputs: &mut LiveDispatchInputs<'_>,
+    list: &ID3D12GraphicsCommandList,
+    slot: usize,
+    frame_index: u32,
+    reset: bool,
+    camera_position_delta: [f32; 3],
+    library: &FfxLibrary,
+    denoiser: &DenoiserContext,
+    render_size: (u32, u32),
+) -> Result<(), FfxError> {
+    let legacy = state.legacy.as_mut().ok_or_else(|| FfxError::Argument {
+        message: "RayRegen: legacy live state missing".to_owned(),
+    })?;
+    let (Some(raw_depth), Some(raw_motion)) = (inputs.raw_depth, inputs.raw_motion) else {
+        return Err(FfxError::Argument {
+            message: "RayRegen: legacy route needs the FSR4 capture depth and MVs".to_owned(),
+        });
+    };
+    let guides = &legacy.slots[slot];
+    let uav_guides: [&Texture; 6] = [
+        &guides.linear_depth,
+        &guides.normals,
+        &guides.motion,
+        &guides.signal,
+        &guides.diffuse_albedo,
+        &guides.specular_albedo,
+    ];
+    {
+        let context = &mut *inputs.context;
+        transition_to(context, inputs.visibility, ResourceUse::ShaderRead)?;
+        transition_to(context, raw_depth, ResourceUse::ShaderRead)?;
+        transition_to(context, raw_motion, ResourceUse::ShaderRead)?;
+        transition_guides(context, &uav_guides, ResourceUse::UnorderedAccess)?;
+        transition_to(context, inputs.output, ResourceUse::UnorderedAccess)?;
+    }
+    let base = legacy.pass.base(slot);
+    legacy.pass.write_srv(device, base, raw_depth);
+    legacy.pass.write_srv(device, base + 1, raw_motion);
+    legacy.pass.write_srv(device, base + 2, inputs.visibility);
+
+    let mut constants = [0.0f32; LEGACY_PREPARE_CONSTANTS as usize];
+    constants[0..16].copy_from_slice(&inputs.camera.view_proj.to_row_major());
+    constants[16..32].copy_from_slice(&inputs.camera.inv_view_proj.to_row_major());
+    constants[32..48].copy_from_slice(&inputs.camera.prev_view_proj.to_row_major());
+    constants[48..51].copy_from_slice(&inputs.camera.position);
+    constants[51] = 1.0;
+    constants[52] = render_size.0 as f32;
+    constants[53] = render_size.1 as f32;
+    constants[54] = SYNTH_ROUGHNESS;
+    constants[55] = if config.signal == RtDenoiseSignal::DominantLight {
+        1.0
+    } else {
+        0.0
+    };
+    constants[56] = config.diffuse_albedo;
+    constants[57] = config.specular_albedo;
+    constants[58] = config.penumbra_pixels;
+    constants[59] = inputs.frame_phase as f32;
+    legacy
+        .pass
+        .record(list, slot, &constants, render_size.0, render_size.1);
+    for texture in uav_guides {
+        record_uav_barrier(list, texture.raw());
+    }
+    {
+        let context = &mut *inputs.context;
+        transition_guides(context, &uav_guides, ResourceUse::ShaderRead)?;
+    }
+
+    let signal_in = live_guide(
+        "signal",
+        &guides.signal,
+        FFX_API_RESOURCE_STATE_COMPUTE_READ,
+    )?;
+    let output = live_guide(
+        "output",
+        inputs.output,
+        FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
+    )?;
+    let desc_guides = [
+        live_guide(
+            "linearDepth",
+            &guides.linear_depth,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "motionVectors",
+            &guides.motion,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "normals",
+            &guides.normals,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "specularAlbedo",
+            &guides.specular_albedo,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "diffuseAlbedo",
+            &guides.diffuse_albedo,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+    ];
+    let mut desc = live_common_desc(
+        list,
+        &desc_guides,
+        &inputs.camera,
+        render_size,
+        frame_index,
+        reset,
+        camera_position_delta,
+    );
+    let signal = FfxApiDenoiserSignal {
+        input: signal_in,
+        output,
+        checkerboard_origin: 0,
+    };
+    let mut dominant = DispatchDescDenoiserDominantLight {
+        header: FfxApiHeader {
+            r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_DOMINANT_LIGHT,
+            next: ptr::null_mut(),
+        },
+        signal,
+        direction: FfxApiFloatCoords3D {
+            x: inputs.camera.light_direction[0],
+            y: inputs.camera.light_direction[1],
+            z: inputs.camera.light_direction[2],
+        },
+        emission: FfxApiFloatCoords3D {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
+        angular_radius: config.angular_radius,
+    };
+    let mut ambient = DispatchDescDenoiserAmbientOcclusion {
+        header: FfxApiHeader {
+            r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
+            next: ptr::null_mut(),
+        },
+        signal,
+    };
+    let mut specular = DispatchDescDenoiserSpecularOcclusion {
+        header: FfxApiHeader {
+            r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_SPECULAR_OCCLUSION,
+            next: ptr::null_mut(),
+        },
+        signal,
+    };
+    match config.signal {
+        RtDenoiseSignal::DominantLight => {
+            // The synthesised albedo is raw, so the descriptor explicitly disables the default
+            // sqrt encoding (`fsr_ray_regeneration.cpp:2041-2045`).
+            desc.flags |= FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO;
+            desc.header.next = &mut dominant.header;
+        }
+        RtDenoiseSignal::AmbientOcclusion => {
+            desc.specular_albedo = FfxApiResource::default();
+            desc.diffuse_albedo = FfxApiResource::default();
+            desc.header.next = &mut ambient.header;
+        }
+        RtDenoiseSignal::SpecularOcclusion => {
+            desc.specular_albedo = FfxApiResource::default();
+            desc.diffuse_albedo = FfxApiResource::default();
+            desc.header.next = &mut specular.header;
+        }
+    }
+    let context = &mut *inputs.context;
+    run_guarded(context, library, denoiser, &mut desc)?;
+    transition_to(context, inputs.output, ResourceUse::ShaderRead)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_gbuffer_frame(
+    device: &Device,
+    config: RtDenoiseConfig,
+    state: &mut LiveState,
+    inputs: &mut LiveDispatchInputs<'_>,
+    list: &ID3D12GraphicsCommandList,
+    slot: usize,
+    frame_index: u32,
+    reset: bool,
+    camera_position_delta: [f32; 3],
+    library: &FfxLibrary,
+    denoiser: &DenoiserContext,
+    render_size: (u32, u32),
+) -> Result<(), FfxError> {
+    let gbuf = state.gbuf.as_mut().ok_or_else(|| FfxError::Argument {
+        message: "RayRegen: G-buffer live state missing".to_owned(),
+    })?;
+    let Some(shared) = inputs.gbuffer.as_ref() else {
+        return Err(FfxError::Argument {
+            message: "RayRegen: G-buffer route needs the shared guide textures".to_owned(),
+        });
+    };
+    let radiance_mode = inputs.radiance.is_some() && inputs.reference.is_some();
+    let guides = &gbuf.slots[slot];
+    let shared_textures = [
+        shared.normals,
+        shared.diffuse_albedo,
+        shared.specular_albedo,
+        shared.linear_depth,
+        shared.motion,
+        inputs.visibility,
+    ];
+    {
+        let context = &mut *inputs.context;
+        transition_guides(context, &shared_textures, ResourceUse::ShaderRead)?;
+        if let (Some(radiance), Some(reference)) = (inputs.radiance, inputs.reference) {
+            transition_to(context, radiance, ResourceUse::ShaderRead)?;
+            transition_to(context, reference, ResourceUse::ShaderRead)?;
+        }
+        transition_to(context, &guides.signal_rad, ResourceUse::UnorderedAccess)?;
+        transition_to(context, &guides.denoised_rad, ResourceUse::UnorderedAccess)?;
+        transition_to(context, inputs.output, ResourceUse::UnorderedAccess)?;
+    }
+    let sun = sun_towards(inputs.camera.light_direction);
+    let (width, height) = render_size;
+    let inv_w = 1.0 / width as f32;
+    let inv_h = 1.0 / height as f32;
+    let radiance_mode_value = f32::from(u8::from(radiance_mode));
+
+    // ---- 1) direct-diffuse radiance prepare ----
+    let base = gbuf.prepare.base(slot);
+    gbuf.prepare.write_srv(device, base, shared.normals);
+    gbuf.prepare
+        .write_srv(device, base + 1, shared.diffuse_albedo);
+    gbuf.prepare.write_srv(device, base + 2, inputs.visibility);
+    gbuf.prepare.write_srv(device, base + 3, shared.normals);
+    gbuf.prepare
+        .write_srv(device, base + 4, shared.diffuse_albedo);
+    gbuf.prepare
+        .write_srv(device, base + 5, shared.linear_depth);
+    gbuf.prepare.write_srv(
+        device,
+        base + 6,
+        inputs.radiance.unwrap_or(shared.diffuse_albedo),
+    );
+    gbuf.prepare.write_srv(
+        device,
+        base + 7,
+        inputs.reference.unwrap_or(shared.specular_albedo),
+    );
+    let prepare_constants = [
+        width as f32,
+        height as f32,
+        inv_w,
+        inv_h,
+        sun[0],
+        sun[1],
+        sun[2],
+        1.0,
+        0.0,
+        GBUF_RESOLVE_EPSILON,
+        config.gbuf_resolve_gain,
+        radiance_mode_value,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    gbuf.prepare
+        .record(list, slot, &prepare_constants, width, height);
+    record_uav_barrier(list, guides.signal_rad.raw());
+    {
+        let context = &mut *inputs.context;
+        transition_to(context, &guides.signal_rad, ResourceUse::ShaderRead)?;
+    }
+
+    // ---- 2) AMD denoiser, DIRECT_DIFFUSE radiance contract ----
+    let desc_guides = [
+        live_guide(
+            "linearDepth",
+            shared.linear_depth,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "motionVectors",
+            shared.motion,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "normals",
+            shared.normals,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "specularAlbedo",
+            shared.specular_albedo,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+        live_guide(
+            "diffuseAlbedo",
+            shared.diffuse_albedo,
+            FFX_API_RESOURCE_STATE_COMPUTE_READ,
+        )?,
+    ];
+    let mut desc = live_common_desc(
+        list,
+        &desc_guides,
+        &inputs.camera,
+        render_size,
+        frame_index,
+        reset,
+        camera_position_delta,
+    );
+    let mut direct = DispatchDescDenoiserDirectDiffuse {
+        header: FfxApiHeader {
+            r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE,
+            next: ptr::null_mut(),
+        },
+        signal: FfxApiDenoiserSignal {
+            input: live_guide(
+                "signal",
+                &guides.signal_rad,
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )?,
+            output: live_guide(
+                "output",
+                &guides.denoised_rad,
+                FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
+            )?,
+            checkerboard_origin: 0,
+        },
+    };
+    desc.header.next = &mut direct.header;
+    {
+        let context = &mut *inputs.context;
+        run_guarded(context, library, denoiser, &mut desc)?;
+    }
+
+    // ---- 3) radiance -> visibility resolve into the caller's output ----
+    {
+        let context = &mut *inputs.context;
+        transition_to(context, &guides.denoised_rad, ResourceUse::ShaderRead)?;
+        transition_to(context, inputs.output, ResourceUse::UnorderedAccess)?;
+    }
+    let base = gbuf.resolve.base(slot);
+    gbuf.resolve.write_srv(device, base, shared.normals);
+    gbuf.resolve
+        .write_srv(device, base + 1, shared.diffuse_albedo);
+    gbuf.resolve.write_srv(device, base + 2, inputs.visibility);
+    gbuf.resolve.write_srv(device, base + 3, &guides.signal_rad);
+    gbuf.resolve
+        .write_srv(device, base + 4, &guides.denoised_rad);
+    gbuf.resolve
+        .write_srv(device, base + 5, shared.linear_depth);
+    gbuf.resolve.write_srv(device, base + 6, &guides.signal_rad);
+    gbuf.resolve.write_srv(
+        device,
+        base + 7,
+        inputs.reference.unwrap_or(shared.diffuse_albedo),
+    );
+    gbuf.resolve
+        .write_uav(device, base + GBUF_SRV + 1, inputs.output);
+    let resolve_constants = [
+        width as f32,
+        height as f32,
+        inv_w,
+        inv_h,
+        sun[0],
+        sun[1],
+        sun[2],
+        1.0,
+        1.0,
+        GBUF_RESOLVE_EPSILON,
+        config.gbuf_resolve_gain,
+        radiance_mode_value,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    gbuf.resolve
+        .record(list, slot, &resolve_constants, width, height);
+    record_uav_barrier(list, inputs.output.raw());
+    let context = &mut *inputs.context;
+    transition_to(context, inputs.output, ResourceUse::ShaderRead)?;
+    Ok(())
+}
+
+/// Blocking summary of the direct-diffuse radiance ring (`dx12RtDenoiseRadianceStats`).
+///
+/// The frozen host reads the current slot's `signalRad`/`denoisedRad` RGBA16F textures back and
+/// reports the mean radiance, the per-pixel transfer ratio and the covered population
+/// (`fsr_ray_regeneration.cpp:2558-2729`). The Java mask series calls this from the diagnostics
+/// path only; it waits for the GPU, so it must never run inside a sampled window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadianceStats {
+    pub slot: usize,
+    pub width: u32,
+    pub height: u32,
+    pub mean_raw: f64,
+    pub mean_denoised: f64,
+    pub max_raw: f64,
+    pub max_denoised: f64,
+    /// `mean(denoised) / mean(raw)` — the denoiser's scale preservation.
+    pub ratio_means: f64,
+    /// Mean of the per-pixel `denoised/raw` ratio over lit pixels.
+    pub mean_ratio: f64,
+    pub within_5_percent: f64,
+    pub coverage_percent: f64,
+    pub preserves_scale: bool,
+}
+
+impl RadianceStats {
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        format!(
+            "rt-radiance slot={} {}x{} meanRaw={:.4} meanDen={:.4} maxRaw={:.3} maxDen={:.3} | \
+             ratio(means)={:.3} mean(den/raw)={:.3} within5%={:.1}% coverage={:.1}% -> {}",
+            self.slot,
+            self.width,
+            self.height,
+            self.mean_raw,
+            self.mean_denoised,
+            self.max_raw,
+            self.max_denoised,
+            self.ratio_means,
+            self.mean_ratio,
+            self.within_5_percent,
+            self.coverage_percent,
+            if self.preserves_scale {
+                "denoiser preserves radiance scale"
+            } else {
+                "SCALE MISMATCH/ warm-up"
+            }
+        )
+    }
+}
+
+impl RayRegenRuntime {
+    /// Read the last direct-diffuse radiance ring back (blocking; diagnostics only).
+    pub fn readback_radiance_stats(&self, device: &Device) -> Result<RadianceStats, FfxError> {
+        let last = self.last_live.ok_or_else(|| FfxError::Argument {
+            message: "no direct-diffuse dispatch yet (legacy visibility path)".to_owned(),
+        })?;
+        if !last.route.is_gbuffer() {
+            return Err(FfxError::Argument {
+                message: "no direct-diffuse dispatch yet (legacy visibility path)".to_owned(),
+            });
+        }
+        let state = self
+            .live
+            .get(last.state)
+            .ok_or_else(|| FfxError::Argument {
+                message: "radiance ring state missing".to_owned(),
+            })?;
+        let gbuf = state.gbuf.as_ref().ok_or_else(|| FfxError::Argument {
+            message: "radiance ring not allocated".to_owned(),
+        })?;
+        let slot = gbuf
+            .slots
+            .get(last.slot)
+            .ok_or_else(|| FfxError::Argument {
+                message: "radiance ring slot missing".to_owned(),
+            })?;
+        let width = slot.signal_rad.width();
+        let height = slot.signal_rad.height();
+        let (raw, denoised) = read_rgba16_pair(device, &slot.signal_rad, &slot.denoised_rad)?;
+        let pixels = f64::from(width) * f64::from(height);
+        let mut sum_raw = 0.0f64;
+        let mut sum_denoised = 0.0f64;
+        let mut max_raw = 0.0f64;
+        let mut max_denoised = 0.0f64;
+        let mut covered = 0u64;
+        let mut ratio_count = 0u64;
+        let mut close_count = 0u64;
+        let mut ratio_sum = 0.0f64;
+        const COVERED_EPSILON: f64 = 1.0 / 512.0;
+        for (raw, denoised) in raw.iter().zip(denoised.iter()) {
+            let raw = f64::from(*raw);
+            let denoised = f64::from(*denoised);
+            sum_raw += raw;
+            sum_denoised += denoised;
+            max_raw = max_raw.max(raw);
+            max_denoised = max_denoised.max(denoised);
+            if raw > COVERED_EPSILON {
+                covered += 1;
+                let ratio = denoised / raw;
+                ratio_sum += ratio;
+                ratio_count += 1;
+                if (0.95..1.05).contains(&ratio) {
+                    close_count += 1;
+                }
+            }
+        }
+        let mean_raw = sum_raw / pixels;
+        let mean_denoised = sum_denoised / pixels;
+        let ratio_means = if mean_raw > 1e-6 {
+            mean_denoised / mean_raw
+        } else {
+            0.0
+        };
+        Ok(RadianceStats {
+            slot: last.slot,
+            width,
+            height,
+            mean_raw,
+            mean_denoised,
+            max_raw,
+            max_denoised,
+            ratio_means,
+            mean_ratio: if ratio_count > 0 {
+                ratio_sum / ratio_count as f64
+            } else {
+                0.0
+            },
+            within_5_percent: if covered > 0 {
+                100.0 * close_count as f64 / covered as f64
+            } else {
+                0.0
+            },
+            coverage_percent: if pixels > 0.0 {
+                100.0 * covered as f64 / pixels
+            } else {
+                0.0
+            },
+            preserves_scale: (0.9..1.1).contains(&ratio_means),
+        })
+    }
+}
+
+/// Copy two RGBA16F textures into readback memory and return the per-pixel RGB sums.
+fn read_rgba16_pair(
+    device: &Device,
+    first: &Texture,
+    second: &Texture,
+) -> Result<(Vec<f32>, Vec<f32>), FfxError> {
+    let width = first.width();
+    let height = first.height();
+    if second.width() != width || second.height() != height {
+        return Err(FfxError::Argument {
+            message: "RayRegen: radiance ring size mismatch".to_owned(),
+        });
+    }
+    device
+        .wait_idle(Some(Duration::from_secs(60)))
+        .map_err(|error| FfxError::Argument {
+            message: format!("RayRegen: radiance readback wait_idle: {error}"),
+        })?;
+    // SAFETY: POD command objects; the allocator/list outlive the submission below.
+    let allocator: ID3D12CommandAllocator = unsafe {
+        device
+            .raw_device()
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            .map_err(|error| FfxError::Hresult {
+                call: "RayRegen radiance allocator",
+                code: error.code().0 as u32,
+            })?
+    };
+    let list: ID3D12GraphicsCommandList = unsafe {
+        device
+            .raw_device()
+            .CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &allocator,
+                None::<&ID3D12PipelineState>,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "RayRegen radiance list",
+                code: error.code().0 as u32,
+            })?
+    };
+    let mut staging = Vec::with_capacity(2);
+    for texture in [first, second] {
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut rows = 0u32;
+        let mut row_bytes = 0u64;
+        let mut total_bytes = 0u64;
+        let desc = unsafe { texture.raw().GetDesc() };
+        // SAFETY: the out pointers are valid for the call.
+        unsafe {
+            device.raw_device().GetCopyableFootprints(
+                &desc,
+                0,
+                1,
+                0,
+                Some(&mut footprint),
+                Some(&mut rows),
+                Some(&mut row_bytes),
+                Some(&mut total_bytes),
+            );
+        }
+        let _ = rows;
+        let _ = row_bytes;
+        if total_bytes == 0 {
+            return Err(FfxError::Argument {
+                message: "RayRegen: radiance footprint is zero".to_owned(),
+            });
+        }
+        let staging_resource = readback_buffer(device, total_bytes)?;
+        record_transition(
+            &list,
+            texture.raw(),
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        );
+        let dst = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(staging_resource.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: footprint,
+            },
+        };
+        let src = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(texture.raw().clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+        // SAFETY: both locations name live resources in the states just recorded.
+        unsafe { list.CopyTextureRegion(&dst, 0, 0, 0, &src, None) };
+        // SAFETY: the two location structs are no longer used; each owns one reference.
+        unsafe {
+            drop(ManuallyDrop::into_inner(ptr::read(&dst.pResource)));
+            drop(ManuallyDrop::into_inner(ptr::read(&src.pResource)));
+        }
+        // Leave the texture in the state the live path's tracker believes it is in, so a later
+        // frame's transition does not desync.
+        record_transition(
+            &list,
+            texture.raw(),
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+        staging.push((staging_resource, footprint, total_bytes));
+    }
+    submit_and_wait(device, &allocator, &list, "radiance readback")?;
+    let mut outputs = Vec::with_capacity(2);
+    for (resource, footprint, total_bytes) in staging {
+        let mut mapped: *mut std::ffi::c_void = ptr::null_mut();
+        let range = D3D12_RANGE {
+            Begin: 0,
+            End: total_bytes as usize,
+        };
+        // SAFETY: the readback resource is complete (fence waited) and mapped once.
+        unsafe {
+            resource
+                .Map(
+                    0,
+                    Some(&range as *const D3D12_RANGE),
+                    Some(&mut mapped as *mut _),
+                )
+                .map_err(|error| FfxError::Hresult {
+                    call: "RayRegen radiance Map",
+                    code: error.code().0 as u32,
+                })?;
+        }
+        let pitch = footprint.Footprint.RowPitch as usize;
+        let offset = footprint.Offset as usize;
+        let span = offset
+            .saturating_add(pitch.saturating_mul(height as usize))
+            .min(total_bytes as usize);
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (mapped as *const u8).add(offset),
+                span.saturating_sub(offset),
+            )
+        };
+        let mut sums = vec![0.0f32; (width * height) as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let index = y * pitch + x * 8;
+                if index + 8 > bytes.len() {
+                    continue;
+                }
+                let mut sum = 0.0f32;
+                for channel in 0..3 {
+                    let bits = u16::from_le_bytes([
+                        bytes[index + channel * 2],
+                        bytes[index + channel * 2 + 1],
+                    ]);
+                    sum += half_to_f32(bits);
+                }
+                sums[y * width as usize + x] = if sum >= 0.0 { sum } else { 0.0 };
+            }
+        }
+        // SAFETY: the mapping is no longer read after this call.
+        unsafe {
+            let no_write = D3D12_RANGE { Begin: 0, End: 0 };
+            resource.Unmap(0, Some(&no_write as *const D3D12_RANGE));
+        }
+        outputs.push(sums);
+    }
+    let second_output = outputs.pop().unwrap_or_default();
+    let first_output = outputs.pop().unwrap_or_default();
+    Ok((first_output, second_output))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Synthetic live G-buffer probe
+// ---------------------------------------------------------------------------------------------
+
+const LIVE_PROBE_WIDTH: u32 = 640;
+const LIVE_PROBE_HEIGHT: u32 = 360;
+const LIVE_PROBE_FRAMES: u32 = 12;
+
+/// The synthetic G-buffer/mask the live probe uploads.
+struct SyntheticScene {
+    normals: Vec<u16>,
+    diffuse_albedo: Vec<u16>,
+    specular_albedo: Vec<u16>,
+    linear_depth: Vec<f32>,
+    motion: Vec<u16>,
+    visibility: Vec<u16>,
+    /// Mean of the raw visibility values (0/1 per pixel, sky = 1).
+    raw_mean: f64,
+    /// First row of the sky region (0 = sky).
+    sky_rows: u32,
+}
+
+fn hash_unit(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2545_F491);
+    h ^= h >> 13;
+    (h & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+fn f32_to_half_bits(value: f32) -> u16 {
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= 1.0 {
+        return 0x3c00;
+    }
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let mut mantissa = ((bits >> 13) & 0x3ff) as u16;
+    if exponent <= 0 {
+        return sign;
+    }
+    if exponent >= 31 {
+        return sign | 0x7c00;
+    }
+    mantissa &= 0x3ff;
+    sign | ((exponent as u16) << 10) | mantissa
+}
+
+fn normal_to_octa(normal: [f32; 3]) -> [f32; 2] {
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    let mut normal = [
+        normal[0] / length.max(1e-6),
+        normal[1] / length.max(1e-6),
+        normal[2] / length.max(1e-6),
+    ];
+    let divisor = normal[0].abs() + normal[1].abs() + normal[2].abs();
+    normal[0] /= divisor;
+    normal[1] /= divisor;
+    let sign_x = if normal[0] >= 0.0 { 1.0 } else { -1.0 };
+    let sign_y = if normal[1] >= 0.0 { 1.0 } else { -1.0 };
+    if normal[2] < 0.0 {
+        let x = normal[0];
+        let y = normal[1];
+        normal[0] = (1.0 - y.abs()) * sign_x;
+        normal[1] = (1.0 - x.abs()) * sign_y;
+    }
+    [normal[0] * 0.5 + 0.5, normal[1] * 0.5 + 0.5]
+}
+
+fn build_synthetic_scene(width: u32, height: u32) -> SyntheticScene {
+    let sky_rows = height / 5;
+    let normal = [0.15f32, 0.55, 1.0];
+    let octa = normal_to_octa(normal);
+    let mut normals = Vec::with_capacity((width * height * 4) as usize);
+    let mut diffuse_albedo = Vec::with_capacity((width * height * 4) as usize);
+    let mut specular_albedo = Vec::with_capacity((width * height * 4) as usize);
+    let mut motion = Vec::with_capacity((width * height * 4) as usize);
+    let mut visibility = Vec::with_capacity((width * height * 4) as usize);
+    let mut linear_depth = Vec::with_capacity((width * height) as usize);
+    let mut raw_sum = 0.0f64;
+    let sqrt_diffuse = 0.35f32.sqrt();
+    let sqrt_specular = 0.04f32.sqrt();
+    for y in 0..height {
+        for x in 0..width {
+            let sky = y < sky_rows;
+            normals.extend_from_slice(&[
+                f32_to_half_bits(octa[0]),
+                f32_to_half_bits(octa[1]),
+                f32_to_half_bits(1.0),
+                f32_to_half_bits(SYNTH_ROUGHNESS),
+            ]);
+            diffuse_albedo.extend_from_slice(&[
+                f32_to_half_bits(sqrt_diffuse),
+                f32_to_half_bits(sqrt_diffuse),
+                f32_to_half_bits(sqrt_diffuse),
+                f32_to_half_bits(1.0),
+            ]);
+            specular_albedo.extend_from_slice(&[
+                f32_to_half_bits(sqrt_specular),
+                f32_to_half_bits(sqrt_specular),
+                f32_to_half_bits(sqrt_specular),
+                f32_to_half_bits(1.0),
+            ]);
+            motion.extend_from_slice(&[0, 0, 0, 0]);
+            linear_depth.push(if sky {
+                0.0
+            } else {
+                8.0 + 0.5 * (x as f32 / width as f32)
+            });
+            let value = if sky {
+                1.0f32
+            } else {
+                let target = 0.55 + 0.25 * (std::f32::consts::PI * x as f32 / width as f32).sin();
+                if hash_unit(x, y) < target { 1.0 } else { 0.0 }
+            };
+            raw_sum += f64::from(value);
+            visibility.extend_from_slice(&[
+                f32_to_half_bits(value),
+                f32_to_half_bits(value),
+                f32_to_half_bits(value),
+                f32_to_half_bits(1.0),
+            ]);
+        }
+    }
+    SyntheticScene {
+        normals,
+        diffuse_albedo,
+        specular_albedo,
+        linear_depth,
+        motion,
+        visibility,
+        raw_mean: raw_sum / f64::from(width * height),
+        sky_rows,
+    }
+}
+
+fn create_upload_buffer(device: &Device, size: u64) -> Result<ID3D12Resource, FfxError> {
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_UPLOAD,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+    let mut resource: Option<ID3D12Resource> = None;
+    // SAFETY: heap/desc are POD; UPLOAD heaps require GENERIC_READ at creation.
+    unsafe {
+        device
+            .raw_device()
+            .CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                None,
+                &mut resource,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "probe CreateCommittedResource(upload)",
+                code: error.code().0 as u32,
+            })?;
+    }
+    resource.ok_or_else(|| FfxError::Argument {
+        message: "probe: upload buffer was not created".to_owned(),
+    })
+}
+
+fn upload_texture(
+    device: &Device,
+    texture: &Texture,
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    bytes_per_pixel: u32,
+) -> Result<(), FfxError> {
+    let desc = unsafe { texture.raw().GetDesc() };
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut rows = 0u32;
+    let mut row_bytes = 0u64;
+    let mut total_bytes = 0u64;
+    // SAFETY: the out pointers are valid for the call.
+    unsafe {
+        device.raw_device().GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            Some(&mut rows),
+            Some(&mut row_bytes),
+            Some(&mut total_bytes),
+        );
+    }
+    let _ = rows;
+    if total_bytes == 0 || row_bytes == 0 {
+        return Err(FfxError::Argument {
+            message: "probe: upload footprint is zero".to_owned(),
+        });
+    }
+    let source_row = (width * bytes_per_pixel) as usize;
+    if bytes.len() < source_row * height as usize {
+        return Err(FfxError::Argument {
+            message: "probe: upload payload is short".to_owned(),
+        });
+    }
+    let staging = create_upload_buffer(device, total_bytes)?;
+    let mut mapped: *mut std::ffi::c_void = ptr::null_mut();
+    // SAFETY: the upload resource is mappable for its whole size; the pointer is used below.
+    unsafe {
+        staging
+            .Map(0, None, Some(&mut mapped as *mut _))
+            .map_err(|error| FfxError::Hresult {
+                call: "probe Map(upload)",
+                code: error.code().0 as u32,
+            })?;
+    }
+    let pitch = footprint.Footprint.RowPitch as usize;
+    for y in 0..height as usize {
+        let destination = unsafe { (mapped as *mut u8).add(footprint.Offset as usize + y * pitch) };
+        // SAFETY: `destination` points into the mapped upload range for one row; the source row
+        // is inside `bytes` (checked above).
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr().add(y * source_row), destination, source_row);
+        }
+    }
+    // SAFETY: the mapping is no longer used after the copies.
+    unsafe { staging.Unmap(0, None) };
+
+    let allocator: ID3D12CommandAllocator = unsafe {
+        device
+            .raw_device()
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            .map_err(|error| FfxError::Hresult {
+                call: "probe upload allocator",
+                code: error.code().0 as u32,
+            })?
+    };
+    let list: ID3D12GraphicsCommandList = unsafe {
+        device
+            .raw_device()
+            .CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &allocator,
+                None::<&ID3D12PipelineState>,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "probe upload list",
+                code: error.code().0 as u32,
+            })?
+    };
+    record_transition(
+        &list,
+        texture.raw(),
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+    );
+    let destination = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: ManuallyDrop::new(Some(texture.raw().clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    let source = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: ManuallyDrop::new(Some(staging.clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: footprint,
+        },
+    };
+    // SAFETY: both locations name live resources in the states just recorded.
+    unsafe { list.CopyTextureRegion(&destination, 0, 0, 0, &source, None) };
+    // SAFETY: the locations are no longer used and each owns one reference.
+    unsafe {
+        drop(ManuallyDrop::into_inner(ptr::read(&destination.pResource)));
+        drop(ManuallyDrop::into_inner(ptr::read(&source.pResource)));
+    }
+    record_transition(
+        &list,
+        texture.raw(),
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_COMMON,
+    );
+    submit_and_wait(device, &allocator, &list, "probe upload")
+}
+
+fn read_r16(device: &Device, texture: &Texture) -> Result<(Vec<f32>, u64), FfxError> {
+    let width = texture.width();
+    let height = texture.height();
+    let desc = unsafe { texture.raw().GetDesc() };
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut rows = 0u32;
+    let mut row_bytes = 0u64;
+    let mut total_bytes = 0u64;
+    // SAFETY: the out pointers are valid for the call.
+    unsafe {
+        device.raw_device().GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            Some(&mut rows),
+            Some(&mut row_bytes),
+            Some(&mut total_bytes),
+        );
+    }
+    let _ = rows;
+    let _ = row_bytes;
+    let staging = readback_buffer(device, total_bytes)?;
+    let allocator: ID3D12CommandAllocator = unsafe {
+        device
+            .raw_device()
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            .map_err(|error| FfxError::Hresult {
+                call: "probe readback allocator",
+                code: error.code().0 as u32,
+            })?
+    };
+    let list: ID3D12GraphicsCommandList = unsafe {
+        device
+            .raw_device()
+            .CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &allocator,
+                None::<&ID3D12PipelineState>,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "probe readback list",
+                code: error.code().0 as u32,
+            })?
+    };
+    record_transition(
+        &list,
+        texture.raw(),
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COPY_SOURCE,
+    );
+    let dst = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: ManuallyDrop::new(Some(staging.clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: footprint,
+        },
+    };
+    let src = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: ManuallyDrop::new(Some(texture.raw().clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    // SAFETY: both locations name live resources in the states just recorded.
+    unsafe { list.CopyTextureRegion(&dst, 0, 0, 0, &src, None) };
+    // SAFETY: the locations are no longer used and each owns one reference.
+    unsafe {
+        drop(ManuallyDrop::into_inner(ptr::read(&dst.pResource)));
+        drop(ManuallyDrop::into_inner(ptr::read(&src.pResource)));
+    }
+    record_transition(
+        &list,
+        texture.raw(),
+        D3D12_RESOURCE_STATE_COPY_SOURCE,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    );
+    submit_and_wait(device, &allocator, &list, "probe R16 readback")?;
+    let mut mapped: *mut std::ffi::c_void = ptr::null_mut();
+    let range = D3D12_RANGE {
+        Begin: 0,
+        End: total_bytes as usize,
+    };
+    // SAFETY: the readback resource is complete and mapped once.
+    unsafe {
+        staging
+            .Map(
+                0,
+                Some(&range as *const D3D12_RANGE),
+                Some(&mut mapped as *mut _),
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "probe Map(R16)",
+                code: error.code().0 as u32,
+            })?;
+    }
+    let pitch = footprint.Footprint.RowPitch as usize;
+    let offset = footprint.Offset as usize;
+    let span = offset
+        .saturating_add(pitch.saturating_mul(height as usize))
+        .min(total_bytes as usize);
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            (mapped as *const u8).add(offset),
+            span.saturating_sub(offset),
+        )
+    };
+    let mut values = vec![0.0f32; (width * height) as usize];
+    let mut non_finite = 0u64;
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let index = y * pitch + x * 2;
+            if index + 2 > bytes.len() {
+                non_finite += 1;
+                continue;
+            }
+            let bits = u16::from_le_bytes([bytes[index], bytes[index + 1]]);
+            let value = half_to_f32(bits);
+            if !value.is_finite() {
+                non_finite += 1;
+                continue;
+            }
+            values[y * width as usize + x] = value;
+        }
+    }
+    // SAFETY: the mapping is no longer read after this call.
+    unsafe {
+        let no_write = D3D12_RANGE { Begin: 0, End: 0 };
+        staging.Unmap(0, Some(&no_write as *const D3D12_RANGE));
+    }
+    Ok((values, non_finite))
+}
+
+/// Result of [`run_live_gbuffer_probe`].
+#[derive(Debug, Clone)]
+pub struct LiveProbeSummary {
+    pub adapter: String,
+    pub route: LiveRoute,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub raw_mean: f64,
+    pub resolved_mean: f64,
+    pub resolved_over_raw: f64,
+    pub sky_resolved_mean: f64,
+    pub non_finite: u64,
+    pub radiance: RadianceStats,
+    pub device_removed: u32,
+    pub debug_layer: bool,
+    pub validation_errors: usize,
+    pub millis: f64,
+}
+
+impl LiveProbeSummary {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.non_finite == 0
+            && self.device_removed == 0
+            && self.sky_resolved_mean >= 0.98
+            && (0.85..=1.08).contains(&self.resolved_over_raw)
+            && self.radiance.coverage_percent >= 50.0
+            && self.radiance.preserves_scale
+            && (self.validation_errors == 0 || !self.debug_layer)
+    }
+
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{} adapter='{}' route={} size={}x{} frames={} rawMean={:.4} resolvedMean={:.4} \
+             resolved/raw={:.3} skyMean={:.4} nonFinite={} coverage={:.1}% radianceRatio={:.3} \
+             deviceRemoved=0x{:08X} debugLayer={} validationErrors={} ({:.1} ms)",
+            if self.passed() { "PASS" } else { "WEAK" },
+            self.adapter,
+            self.route.name(),
+            self.width,
+            self.height,
+            self.frames,
+            self.raw_mean,
+            self.resolved_mean,
+            self.resolved_over_raw,
+            self.sky_resolved_mean,
+            self.non_finite,
+            self.radiance.coverage_percent,
+            self.radiance.ratio_means,
+            self.device_removed,
+            u8::from(self.debug_layer),
+            self.validation_errors,
+            self.millis
+        )
+    }
+}
+
+/// Run the live direct-diffuse chain on a synthetic shared G-buffer and mask.
+///
+/// This is the offscreen acceptance probe for the live route: real prepare/resolve compute
+/// pipelines, a real denoiser context and dispatch, and a real readback of the resolved
+/// visibility, the sky sentinel and the radiance-ring statistics. The G-buffer contents are
+/// synthesised (a noisy 1-spp mask over a smooth target, a depth slope and a sky region); the
+/// in-game `resolved/raw = 0.93 ± 0.03` gate still requires the client run.
+pub fn run_live_gbuffer_probe(device: &Device) -> Result<LiveProbeSummary, FfxError> {
+    let started = Instant::now();
+    let adapter = device.adapter_info().name.clone();
+    let width = LIVE_PROBE_WIDTH;
+    let height = LIVE_PROBE_HEIGHT;
+    let scene = build_synthetic_scene(width, height);
+    evidence(format!(
+        "[rt-denoise] live probe begin: adapter='{adapter}' route=direct-diffuse \
+         target={width}x{height} frames={LIVE_PROBE_FRAMES} rawMean={:.4} debug_layer={} dred={}",
+        scene.raw_mean,
+        device.debug_layer_enabled(),
+        device.dred_armed()
+    ));
+    let normals = live_texture(device, 43, width, height, "probe gbuffer normals")?;
+    let diffuse = live_texture(device, 43, width, height, "probe gbuffer diffuse")?;
+    let specular = live_texture(device, 43, width, height, "probe gbuffer specular")?;
+    let linear_depth = live_texture(device, 44, width, height, "probe gbuffer depth")?;
+    let motion = live_texture(device, 43, width, height, "probe gbuffer motion")?;
+    let visibility = live_texture(device, 43, width, height, "probe visibility")?;
+    let output = live_texture(device, 40, width, height, "probe output")?;
+    let uploads: [(&Texture, &[u8], u32); 6] = [
+        (&normals, bytemuck_cast(&scene.normals), 8),
+        (&diffuse, bytemuck_cast(&scene.diffuse_albedo), 8),
+        (&specular, bytemuck_cast(&scene.specular_albedo), 8),
+        (&linear_depth, bytemuck_cast(&scene.linear_depth), 4),
+        (&motion, bytemuck_cast(&scene.motion), 8),
+        (&visibility, bytemuck_cast(&scene.visibility), 8),
+    ];
+    for (texture, bytes, bytes_per_pixel) in uploads {
+        upload_texture(device, texture, width, height, bytes, bytes_per_pixel)?;
+    }
+
+    let camera = RtDenoiseCamera::default();
+    let mut runtime = RayRegenRuntime::new();
+    runtime.set_config(true, RtDenoiseSignal::DominantLight.ordinal(), 25);
+    let mut context = CommandContext::new(device, CommandSync::default()).map_err(|error| {
+        FfxError::Argument {
+            message: format!("live probe: command context: {error}"),
+        }
+    })?;
+    let mut resolved_route = LiveRoute::DirectDiffuse;
+    for frame in 0..LIVE_PROBE_FRAMES {
+        context.begin(device).map_err(|error| FfxError::Argument {
+            message: format!("live probe: begin: {error}"),
+        })?;
+        let mut inputs = LiveDispatchInputs {
+            context: &mut context,
+            visibility: &visibility,
+            raw_depth: None,
+            raw_motion: None,
+            gbuffer: Some(GbufferGuides {
+                normals: &normals,
+                diffuse_albedo: &diffuse,
+                specular_albedo: &specular,
+                linear_depth: &linear_depth,
+                motion: &motion,
+            }),
+            radiance: None,
+            reference: None,
+            output: &output,
+            render_size: (width, height),
+            camera,
+            frame_phase: frame,
+            reset: frame == 0,
+        };
+        let stats = runtime.dispatch_live(device, &mut inputs)?;
+        resolved_route = stats.route;
+        context.submit(device).map_err(|error| FfxError::Argument {
+            message: format!("live probe: submit: {error}"),
+        })?;
+        // Submit-and-wait each frame so the per-slot descriptors are never rewritten while an
+        // earlier dispatch that reads them is still in flight.
+        device
+            .wait_idle(Some(Duration::from_secs(60)))
+            .map_err(|error| FfxError::Argument {
+                message: format!("live probe: wait_idle: {error}"),
+            })?;
+    }
+    let (values, non_finite) = read_r16(device, &output)?;
+    let pixels = f64::from(width) * f64::from(height);
+    let resolved_mean = values.iter().map(|value| f64::from(*value)).sum::<f64>() / pixels;
+    let sky_pixels = f64::from(scene.sky_rows) * f64::from(width);
+    let sky_mean = values
+        .iter()
+        .take((scene.sky_rows * width) as usize)
+        .map(|value| f64::from(*value))
+        .sum::<f64>()
+        / sky_pixels.max(1.0);
+    let radiance = runtime.readback_radiance_stats(device)?;
+    let removed = device.removed_reason();
+    let (debug_layer, validation_errors) = probe_validation_state(device);
+    let summary = LiveProbeSummary {
+        adapter,
+        route: resolved_route,
+        width,
+        height,
+        frames: LIVE_PROBE_FRAMES,
+        raw_mean: scene.raw_mean,
+        resolved_mean,
+        resolved_over_raw: if scene.raw_mean > 1e-9 {
+            resolved_mean / scene.raw_mean
+        } else {
+            0.0
+        },
+        sky_resolved_mean: sky_mean,
+        non_finite,
+        radiance,
+        device_removed: removed,
+        debug_layer,
+        validation_errors,
+        millis: started.elapsed().as_secs_f64() * 1000.0,
+    };
+    evidence(format!(
+        "[rt-denoise] live probe: {}",
+        summary.summary_line()
+    ));
+    evidence(format!(
+        "[rt-denoise] live probe radiance: {}",
+        summary.radiance.summary_line()
+    ));
+    Ok(summary)
+}
+
+/// Transparent `&[u16]`/`&[f32]` → bytes for the probe uploads.
+fn bytemuck_cast<T>(values: &[T]) -> &[u8] {
+    // SAFETY: the caller only passes plain-old-data slices (u16/f32); the byte view has the same
+    // lifetime and element alignment is not required by the row-copy callers.
+    unsafe {
+        std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2001,5 +4404,66 @@ mod tests {
         let mut removed = base;
         removed.device_removed = 1;
         assert!(!removed.passed());
+    }
+
+    #[test]
+    fn live_route_selection_matches_the_frozen_host() {
+        assert_eq!(
+            choose_route(true, false, false).expect("gbuffer route"),
+            LiveRoute::DirectDiffuse
+        );
+        assert_eq!(
+            choose_route(true, true, false).expect("radiance route"),
+            LiveRoute::Radiance
+        );
+        assert_eq!(
+            choose_route(false, false, true).expect("capture fallback"),
+            LiveRoute::Legacy
+        );
+        assert!(choose_route(false, false, false).is_err());
+        let config = RtDenoiseConfig::default();
+        for gbuffer in [LiveRoute::DirectDiffuse, LiveRoute::Radiance] {
+            assert!(gbuffer.is_gbuffer());
+            assert_eq!(
+                gbuffer.signal_flags(&config),
+                FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
+            );
+        }
+        assert!(!LiveRoute::Legacy.is_gbuffer());
+        assert_eq!(
+            LiveRoute::Legacy.signal_flags(&config),
+            FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY
+        );
+    }
+
+    #[test]
+    fn sun_towards_negates_and_normalises_like_the_frozen_host() {
+        assert_eq!(sun_towards([0.0, -1.0, 0.0]), [0.0, 1.0, 0.0]);
+        let sun = sun_towards([3.0, 0.0, 4.0]);
+        assert!((sun[0] + 0.6).abs() < 1e-6, "{sun:?}");
+        assert!((sun[2] + 0.8).abs() < 1e-6, "{sun:?}");
+        assert_eq!(sun_towards([0.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn radiance_stats_summary_names_the_scale_verdict() {
+        let stats = RadianceStats {
+            slot: 2,
+            width: 64,
+            height: 64,
+            mean_raw: 0.7,
+            mean_denoised: 0.65,
+            max_raw: 1.0,
+            max_denoised: 1.0,
+            ratio_means: 0.929,
+            mean_ratio: 0.9,
+            within_5_percent: 50.0,
+            coverage_percent: 51.0,
+            preserves_scale: true,
+        };
+        let line = stats.summary_line();
+        assert!(line.contains("rt-radiance slot=2 64x64"), "{line}");
+        assert!(line.contains("ratio(means)=0.929"), "{line}");
+        assert!(line.contains("denoiser preserves radiance scale"), "{line}");
     }
 }

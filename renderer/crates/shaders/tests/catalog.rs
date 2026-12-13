@@ -40,8 +40,8 @@ fn header_recorded_sha256(relative: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 9, "authored shader count");
-    assert_eq!(PENDING_SHADERS.len(), 19, "pending (C++-only) shader count");
+    assert_eq!(ALL_SHADERS.len(), 12, "authored shader count");
+    assert_eq!(PENDING_SHADERS.len(), 16, "pending (C++-only) shader count");
     assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
     assert_eq!(
         ALL_SHADERS
@@ -53,6 +53,9 @@ fn catalog_sizes_are_pinned() {
             "rt_lighting",
             "rt_reflections",
             "nrc_gi",
+            "rr_prepare",
+            "rr_gbuffer_prepare",
+            "rr_gbuffer_resolve",
             "dxr_smoke",
             "sun_mask_probe",
             "rt_gbuffer",
@@ -180,6 +183,80 @@ fn generated_header_body(relative: &str) -> String {
         }
     }
     body.trim_end_matches('\n').to_owned()
+}
+
+/// One `const char* <symbol> = R"(...)"` literal from the frozen C++ host, minus the leading
+/// newline the literal opener carries and with newlines normalised.
+fn cpp_raw_literal(relative: &str, symbol: &str) -> String {
+    let raw = read(relative);
+    let text = normalize_newlines(&raw).into_owned();
+    let marker = format!("const char* {symbol} = R\"(");
+    let start = text
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{relative} has no {symbol} literal"))
+        + marker.len();
+    let end = text[start..]
+        .find(")\";")
+        .map(|offset| start + offset)
+        .unwrap_or_else(|| panic!("{relative}: {symbol} literal is unterminated"));
+    let body = &text[start..end];
+    body.strip_prefix('\n').unwrap_or(body).to_owned()
+}
+
+#[test]
+fn rr_compute_shaders_are_verbatim_literals_with_pinned_hashes() {
+    // W5.6 deliverable 1: the three RR passes are extracted from the frozen C++ literals, not
+    // rewritten. The only permitted difference is the compute entry rename `main` → `CSMain`
+    // (the build-time cs_6_0 artifacts use `-E CSMain`). A hash change means the HLSL moved.
+    let cases = [
+        (
+            "kPrepareShader",
+            "rr_prepare",
+            "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
+            ShaderId::RrPrepare,
+        ),
+        (
+            "kGbPrepareShader",
+            "rr_gbuffer_prepare",
+            "44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26",
+            ShaderId::RrGbufferPrepare,
+        ),
+        (
+            "kGbResolveShader",
+            "rr_gbuffer_resolve",
+            "3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d",
+            ShaderId::RrGbufferResolve,
+        ),
+    ];
+    for (symbol, slug, pinned_sha, id) in cases {
+        let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
+        let expected = literal.replace("void main(", "void CSMain(");
+        let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
+        let authored = normalize_newlines(&raw).into_owned();
+        assert_eq!(
+            authored, expected,
+            "{slug}: the authored HLSL drifted from the frozen C++ literal"
+        );
+        assert_eq!(
+            source_sha256(id),
+            pinned_sha,
+            "{slug}: update the pin deliberately"
+        );
+        assert_eq!(compile_path(id).as_str(), "build-time-dxc");
+        assert_eq!(target(id).as_str(), "cs_6_0");
+        assert_eq!(entry(id).names, &["CSMain"]);
+    }
+    // The three rows are no longer "pending" (the C++ literals now have a Rust source of truth).
+    for slug in [
+        "rr_prepare_cs",
+        "rr_gbuffer_prepare_cs",
+        "rr_gbuffer_resolve_cs",
+    ] {
+        assert!(
+            !PENDING_SHADERS.iter().any(|shader| shader.slug == slug),
+            "{slug} still has a PENDING_SHADERS row"
+        );
+    }
 }
 
 #[test]
@@ -327,7 +404,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=9 pending=19 rt_libraries=3"));
+    assert!(first.contains("authored=12 pending=16 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }
