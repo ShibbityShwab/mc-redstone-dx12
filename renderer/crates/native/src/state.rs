@@ -60,9 +60,11 @@ use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Re
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
+use windows::Win32::Graphics::Dxgi::IDXGIFactory4;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use redstone_ffx::FfxError;
+use redstone_ffx::framegen::{CameraBasis, FramegenRuntime, PrepareInputs, SwapChainRequest};
 use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
 
@@ -503,6 +505,206 @@ fn fsr4_blit_path(
         ));
     }
     true
+}
+
+/// Try to attach AMD Frame Generation to a freshly configured surface.
+///
+/// This is the live half of `docs/FFX.md` §9.2: FFX **creates** the ForHwnd FI swapchain and the
+/// FG context, then the surface adopts that swapchain for acquire/present. The caller has just
+/// configured the surface-owned swapchain, so any failure below leaves exactly that normal
+/// present path in place (R3 fallback); the returned message is logged once.
+///
+/// HDR10 is refused on purpose: the FI swapchain would need the PQ colour space applied and the
+/// HUD/dispatch transfer function validated; the SDR gate ships first (manifest §14 risk 12).
+fn framegen_attach(
+    session: &Session,
+    surface: &mut Surface,
+    framegen: &mut FramegenRuntime,
+) -> Result<(), String> {
+    if surface.is_hdr() {
+        return Err(
+            "[dx12-fg] live attach skipped: HDR10 FI swapchain is not wired in this milestone \
+             (SDR gate first); presenting through the surface-owned swapchain"
+                .to_owned(),
+        );
+    }
+    let device = &session.device;
+    let width = surface.width();
+    let height = surface.height();
+    let format = surface.format().dxgi().0 as u32;
+    let hwnd = surface.hwnd().0 as usize;
+    // The FI swapchain + FG context compile driver shaders and allocate display-sized resources;
+    // never create them while a frame is in flight (the oracle creates both in configureSurface,
+    // before frame 1, `amd_fg.cpp:1734-1934`).
+    device
+        .wait_idle(Some(DEFAULT_WAIT_TIMEOUT))
+        .map_err(|error| format!("[dx12-fg] live attach: device idle failed: {error}"))?;
+    // SAFETY: the adapter is live; GetParent returns an owned IDXGIFactory4.
+    let factory: IDXGIFactory4 = unsafe { device.raw_adapter().GetParent() }
+        .map_err(|error| format!("[dx12-fg] live attach: adapter factory: {error}"))?;
+    // One flip-model swapchain per HWND: FFX's ForHwnd create returns a runtime error while the
+    // surface-owned swapchain is alive (measured on this driver). Release it first; a failed
+    // attach rebuilds it below, so the fallback is still the normal present path.
+    surface
+        .release_swapchain_for_external(device, Some(DEFAULT_WAIT_TIMEOUT))
+        .map_err(|error| {
+            format!("[dx12-fg] live attach: releasing the surface swapchain failed: {error}")
+        })?;
+    let request = SwapChainRequest {
+        hwnd,
+        width,
+        height,
+        format,
+        buffer_count: redstone_gpu::swapchain::SURFACE_BUFFER_COUNT,
+        ..SwapChainRequest::default()
+    };
+    if let Err(error) =
+        framegen.create_swapchain(device.raw_device(), &factory, device.queue().raw(), request)
+    {
+        restore_after_failed_attach(surface, device);
+        return Err(format!(
+            "[dx12-fg] live attach: FI swapchain create failed: {error}; fallback=surface-owned \
+             swapchain"
+        ));
+    }
+    if let Err(error) = framegen.ensure_context(
+        device.raw_device(),
+        (width, height),
+        (width, height),
+        format,
+    ) {
+        framegen.shutdown();
+        restore_after_failed_attach(surface, device);
+        return Err(format!(
+            "[dx12-fg] live attach: FG context create failed: {error}; fallback=surface-owned \
+             swapchain"
+        ));
+    }
+    let Some(swapchain3) = framegen
+        .swapchain_handle()
+        .and_then(|swapchain| swapchain.as_swapchain3())
+    else {
+        framegen.shutdown();
+        restore_after_failed_attach(surface, device);
+        return Err(
+            "[dx12-fg] live attach: FFX swapchain does not expose IDXGISwapChain3; fallback=\
+             surface-owned swapchain"
+                .to_owned(),
+        );
+    };
+    if let Err(error) = surface.adopt_external_swapchain(device, swapchain3) {
+        framegen.shutdown();
+        restore_after_failed_attach(surface, device);
+        return Err(format!(
+            "[dx12-fg] live attach: surface adoption failed: {error}; fallback=surface-owned \
+             swapchain"
+        ));
+    }
+    evidence(format!(
+        "[dx12-fg] LIVE FG surface attached: {}x{} fmt={} buffers={} hwnd=0x{hwnd:x} \
+         (ForHwnd FI swapchain adopted; PrepareV2 runs at the blit tail)",
+        surface.width(),
+        surface.height(),
+        surface.format().dxgi().0,
+        surface.buffer_count()
+    ));
+    Ok(())
+}
+
+/// Rebuild the surface-owned swapchain after a failed FI attach (the attach released it first).
+fn restore_after_failed_attach(surface: &mut Surface, device: &Device) {
+    if let Err(error) = surface.restore_created_swapchain(device, Some(DEFAULT_WAIT_TIMEOUT)) {
+        evidence(format!(
+            "[dx12-fg] live attach fallback: restoring the surface swapchain failed: {error}"
+        ));
+    }
+}
+
+/// Run AMD Frame Generation's per-frame `Configure` + `PrepareV2` at the blit tail.
+///
+/// Called once per rendered frame, after the world path (and HUD fallback) wrote the back buffer
+/// and before Java submits/presents. The FG `frameID` advances by exactly one per rendered frame;
+/// a duplicate call in the same capture frame is skipped so a second blit cannot break the rule.
+///
+/// The provider leaves its root signature/descriptor heap/PSO bound on our command list, so the
+/// dispatch runs inside [`redstone_gpu::cmd::ForeignDispatch`] and the guard's `Drop` invalidates
+/// the cached draw state (the oracle's `rebindOwnDrawState`, `amd_fg.cpp:2343`).
+fn framegen_prepare_frame(
+    session: &mut Session,
+    framegen: &mut FramegenRuntime,
+    encoder: &mut CommandEncoder,
+) -> bool {
+    if !framegen.is_active() {
+        return false;
+    }
+    let frame_id = session.capture.frame_id();
+    if frame_id == 0 || session.fg_prepared_frame == Some(frame_id) {
+        return false;
+    }
+    // Snapshot the capture (raw pointers + Copy camera data): the capture textures are stable for
+    // the whole frame (they are recreated only after a device wait, before this call).
+    let captured = session.capture.captured_any(frame_id).map(|view| {
+        (
+            view.depth.raw() as *const ID3D12Resource,
+            view.mv.raw() as *const ID3D12Resource,
+            view.frame.render,
+            view.frame.camera,
+            view.frame.synthetic_mv,
+        )
+    });
+    let (depth_raw, motion_raw, render, camera, synthetic) = captured.unwrap_or((
+        std::ptr::null(),
+        std::ptr::null(),
+        (0, 0),
+        redstone_ffx::capture::CameraCapture::depth_only(16.0 / 9.0),
+        true,
+    ));
+    // SAFETY: the pointers came from capture textures owned by this session for the whole frame;
+    // no owner is dropped while the borrows below are live.
+    let (depth, motion_vectors) = unsafe {
+        (
+            (!depth_raw.is_null()).then(|| &*depth_raw),
+            (!motion_raw.is_null()).then(|| &*motion_raw),
+        )
+    };
+    let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+    let Some(list) = guard.command_list() else {
+        return false;
+    };
+    let inputs = PrepareInputs {
+        command_list: list,
+        depth,
+        motion_vectors,
+        render_size: render,
+        jitter: camera.jitter,
+        camera: CameraParams {
+            near: camera.near,
+            far: camera.far,
+            fov_y: camera.fov_y,
+        },
+        camera_basis: CameraBasis {
+            position: camera.camera_pos,
+            up: camera.camera_up,
+            right: camera.camera_right,
+            forward: camera.camera_fwd,
+        },
+        frame_time_ms: None,
+        reset: synthetic,
+    };
+    let outcome = framegen.prepare(&inputs);
+    drop(guard);
+    session.fg_prepared_frame = Some(frame_id);
+    match outcome {
+        Ok(_stats) => true,
+        Err(error) => {
+            let line = format!("[dx12-fg] live prepare skipped: {error}");
+            if session.fg_prepare_log.as_deref() != Some(&line) {
+                evidence(&line);
+                session.fg_prepare_log = Some(line);
+            }
+            false
+        }
+    }
 }
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
@@ -1197,6 +1399,13 @@ pub(crate) struct Session {
     pub(crate) lights: redstone_rt::lights::LightStore,
     /// W5.2 shared frame capture (98-float camera block → R32F depth + R16G16F camera MVs).
     pub(crate) capture: redstone_ffx::capture::FrameCapture,
+    /// Capture frame id already prepared for AMD Frame Generation this frame.
+    ///
+    /// `PrepareV2` must run once per rendered frame; a second blit in the same frame (or a retry)
+    /// must not advance the FG `frameID` again.
+    pub(crate) fg_prepared_frame: Option<u64>,
+    /// Last distinct live-FG prepare failure (logged once).
+    pub(crate) fg_prepare_log: Option<String>,
     /// W5.2 display-resolution FSR4 outputs (one per command-list slot).
     pub(crate) fsr4_outputs: Fsr4OutputRing,
     /// Last stored light count that produced a `[dx12-rtx] lights buffer` evidence line.
@@ -1262,6 +1471,8 @@ impl Session {
             rt_depth: None,
             lights: redstone_rt::lights::LightStore::new(),
             capture: redstone_ffx::capture::FrameCapture::default(),
+            fg_prepared_frame: None,
+            fg_prepare_log: None,
             fsr4_outputs: Fsr4OutputRing::default(),
             last_light_count: usize::MAX,
         })
@@ -1396,9 +1607,16 @@ pub(crate) struct Bridge {
     /// W5.3 Frame Generation runtime: config/gate latch, provider probe, status.
     ///
     /// Like [`Self::fsr4`] it lives outside [`Session`] so `dx12SetAmdFgConfig` works before the
-    /// device exists. No live FI swapchain is attached in this milestone, so `is_active()` stays
-    /// `false` until the surface integration lands (docs/FFX.md §9.2).
+    /// device exists. Once a surface adopts the FFX-created FI swapchain, `is_active()` is true
+    /// and every blit prepares the next interpolated frame (`docs/FFX.md` §6.5).
     framegen: redstone_ffx::framegen::FramegenRuntime,
+    /// The surface currently presenting through the FFX-created FI swapchain.
+    ///
+    /// Only one surface can own the (single) FG swapchain/context pair. Cleared when the surface is
+    /// destroyed or reconfigured back to its own swapchain.
+    fg_surface: Option<u64>,
+    /// The last distinct live-FG attach failure, so a fallback logs once instead of per frame.
+    fg_attach_log: Option<String>,
     /// W5.2 blit/present path counters and latches.
     fsr4_path: Fsr4PathState,
     /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
@@ -1717,6 +1935,16 @@ impl Bridge {
     /// already exists; otherwise the probe happens on the first status query after
     /// `dx12CreateDevice`. No FG context is created: the oracle creates the swapchain first.
     fn amd_fg_set_config(&mut self, enabled: bool) {
+        if !enabled && self.fg_surface.is_some() {
+            // The live surface is presenting through the FI swapchain; its lifetime belongs to the
+            // surface. Disable generation now, tear the pair down on the next reconfigure.
+            self.framegen.set_config_while_attached(false);
+            evidence(
+                "[dx12-fg] amd_fg=0 with a live FI swapchain: generation disabled; the swapchain \
+                 is released on the next surface configure (restart-level toggle)",
+            );
+            return;
+        }
         self.framegen.set_config(enabled);
         if self.framegen.effective_enabled() {
             match self.session.as_ref() {
@@ -5061,17 +5289,48 @@ impl Bridge {
             objects,
             encoders,
             active_surface,
+            framegen,
+            fg_surface,
+            fg_attach_log,
             ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
+
+        // An FFX-created FI swapchain has no resize path: detach it (under device idle) before the
+        // surface reconfigure, and destroy the FG contexts it belongs to. A following attach below
+        // recreates the pair for the new size; if that fails the surface-owned swapchain remains.
+        // A same-size configure is the oracle's `Unchanged` no-op; detaching and recreating the FG
+        // pair there would pay the driver-shader compile again for no reason. Only a real
+        // size/format change needs the detach.
+        let size_changed = width != surface.width() || height != surface.height();
+        if size_changed && surface.is_external_swapchain() {
+            session
+                .device
+                .wait_idle(Some(DEFAULT_WAIT_TIMEOUT))
+                .map_err(|source| BridgeError::Device { source })?;
+            surface.release_external_swapchain();
+            framegen.shutdown();
+            *fg_surface = None;
+            surface
+                .restore_created_swapchain(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
+                .map_err(|source| BridgeError::Surface {
+                    kind: "configure surface: detach FI swapchain",
+                    source,
+                })?;
+            evidence(
+                "[dx12-fg] live surface detached for reconfigure: surface-owned swapchain restored",
+            );
+        }
+
         let outcome = surface
             .configure(&session.device, width, height, mode)
             .map_err(|source| BridgeError::Surface {
                 kind: "configure surface",
                 source,
             })?;
-        if matches!(outcome, ConfigureOutcome::Configured { .. }) {
+        let configured = matches!(outcome, ConfigureOutcome::Configured { .. });
+        if configured {
             *active_surface = Some(handle);
         }
         if let ConfigureOutcome::Configured {
@@ -5096,6 +5355,31 @@ impl Bridge {
                 Level::Debug,
                 "[dx12-native] configureSurface ok handle=0x{handle:016X} outcome={outcome:?}"
             );
+        }
+        if configured && framegen.effective_enabled() {
+            if let Some(owner) = *fg_surface {
+                if owner != handle {
+                    let line = format!(
+                        "[dx12-fg] live attach skipped: surface 0x{owner:016X} already owns the FI \
+                         swapchain; this surface keeps the surface-owned path"
+                    );
+                    if fg_attach_log.as_deref() != Some(&line) {
+                        evidence(&line);
+                        *fg_attach_log = Some(line);
+                    }
+                }
+            } else {
+                match framegen_attach(session, surface, framegen) {
+                    Ok(()) => *fg_surface = Some(handle),
+                    Err(line) => {
+                        framegen.shutdown();
+                        if fg_attach_log.as_deref() != Some(&line) {
+                            evidence(&line);
+                            *fg_attach_log = Some(line);
+                        }
+                    }
+                }
+            }
         }
         counter!("native.surface.configured").inc();
         Ok(())
@@ -5157,6 +5441,11 @@ impl Bridge {
                     })?;
             (outcome.status, outcome.sync_interval, outcome.flags)
         };
+        // One app-level Present per rendered frame; the FI swapchain presents generated frames
+        // internally, and `FramegenRuntime::frames()` reports presented = rendered + generated.
+        if self.fg_surface == Some(handle) {
+            self.framegen.note_presented();
+        }
         diag!(
             Level::Debug,
             "[dx12-native] presentSurface ok handle=0x{handle:016X} status={status:?} \
@@ -5197,6 +5486,7 @@ impl Bridge {
             objects,
             surfaces,
             fsr4,
+            framegen,
             fsr4_path,
             fsr4_present_inputs,
             ..
@@ -5265,6 +5555,7 @@ impl Bridge {
                 surface_raw::CLEAR_BLACK[2],
                 surface_raw::CLEAR_BLACK[3]
             ));
+            framegen_prepare_frame(session, framegen, encoder);
             return Ok(());
         }
 
@@ -5314,6 +5605,7 @@ impl Bridge {
             true,
             false,
         ) {
+            framegen_prepare_frame(session, framegen, encoder);
             return Ok(());
         }
         let same_shape = source_width == surface_width
@@ -5403,6 +5695,7 @@ impl Bridge {
                         "scaled",
                     );
                     counter!("native.surface.blit.ok").inc();
+                    framegen_prepare_frame(session, framegen, encoder);
                     return Ok(());
                 }
             }
@@ -5416,6 +5709,7 @@ impl Bridge {
                 "[dx12-native] blitSurface handle=0x{surface_handle:016X} idx={index} path=clear \
                  (scaled blit unavailable; recorded the oracle black clear)"
             ));
+            framegen_prepare_frame(session, framegen, encoder);
             return Ok(());
         }
 
@@ -5455,11 +5749,13 @@ impl Bridge {
             "copy",
         );
         counter!("native.surface.blit.ok").inc();
+        framegen_prepare_frame(session, framegen, encoder);
         Ok(())
     }
 
     /// `dx12DestroySurface`: drain the queue, release the back buffers, destroy the swapchain.
     fn destroy_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let was_fg = self.fg_surface == Some(handle);
         let mut surface = self.surfaces.take(handle)?;
         let result = match self.session.as_ref() {
             Some(session) => surface
@@ -5489,6 +5785,19 @@ impl Bridge {
             "[dx12-native] destroySurface done handle=0x{handle:016X} flushed={flushed} \
              idle={idle}"
         ));
+        if was_fg {
+            // `teardown` already drained; destroy the FG contexts before the surface drops the last
+            // FI swapchain reference (the oracle's `amdFgShutdown` is device-idle first).
+            evidence("[dx12-fg] live teardown: waiting device idle before destroying the FG pair");
+            surface.release_external_swapchain();
+            if let Some(session) = self.session.as_ref() {
+                let _ = session.device.wait_idle(Some(DEFAULT_WAIT_TIMEOUT));
+            }
+            evidence("[dx12-fg] live teardown: device idle; destroying the FG pair");
+            self.framegen.shutdown();
+            self.fg_surface = None;
+            evidence("[dx12-fg] live surface destroyed: FG contexts + FI swapchain released");
+        }
         counter!("native.surface.destroyed").inc();
         drop(surface);
         result
@@ -8709,6 +9018,24 @@ mod tests {
     }
 
     #[test]
+    fn disabling_amd_fg_with_a_live_swapchain_keeps_it_for_the_surface() {
+        // A live FI swapchain belongs to the surface: turning the config off must disable
+        // generation without destroying the swapchain under an in-flight Present. The real
+        // shutdown happens on the next surface reconfigure.
+        let mut bridge = Bridge::default();
+        bridge.amd_fg_set_config(true);
+        bridge.fg_surface = Some(0xABCD);
+        bridge.amd_fg_set_config(false);
+        assert!(!bridge.framegen.effective_enabled());
+        assert!(!bridge.amd_fg_is_active());
+        assert_eq!(
+            bridge.fg_surface,
+            Some(0xABCD),
+            "the live swapchain owner must survive an amd_fg=0 push"
+        );
+    }
+
+    #[test]
     fn the_upscale_param_push_is_recorded_and_clamped_without_claiming_a_cas_pass() {
         let mut bridge = Bridge::default();
         bridge.set_upscale_params(1, 1.5);
@@ -8923,6 +9250,274 @@ mod tests {
             "FSR4 native blit left the centre black: {center:?}"
         );
         present_surface(surface).expect("present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// The W5.3b live gate: the surface adopts the FFX-created ForHwnd FI swapchain, every frame
+    /// runs capture → FSR4 → `PrepareV2` → the frame-generation callback → `Present`, and the
+    /// counters report `presented = rendered + generated`.
+    #[test]
+    #[ignore = "GPU lease required: live AMD FG swapchain adoption + PrepareV2 + interpolation"]
+    fn the_native_framegen_live_path_prepares_and_interpolates() {
+        const FRAMES: u64 = 8;
+        let _ = create_device().expect("device");
+        amd_fg_set_config(true);
+        assert!(fsr4_is_available(), "FSR4 context");
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        // Configure must have created + adopted the FFX FI swapchain. Failure to attach is a
+        // fallback (by design), so the live gate asserts the attach actually happened.
+        with_bridge(|bridge| {
+            assert!(
+                bridge.framegen.is_active(),
+                "live FG not active after configure: {}",
+                bridge.framegen.status_text()
+            );
+            assert_eq!(bridge.fg_surface, Some(surface));
+            let surface_state = bridge.surfaces.get(surface).expect("surface");
+            assert!(
+                surface_state.is_external_swapchain(),
+                "surface did not adopt the FFX FI swapchain"
+            );
+            assert_eq!(surface_state.buffer_count(), 4);
+            Ok(())
+        })
+        .expect("live FG attach assertions");
+        evidence(format!(
+            "[dx12-fg] native live probe begin: surface=0x{surface:016X} frames={FRAMES} \
+             status='{}'",
+            amd_fg_status()
+        ));
+
+        let color = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("color");
+        let depth = create_texture(4 | 8, 44, 857, 482, 1, 1).expect("depth");
+        let encoder = create_command_encoder().expect("encoder");
+        for frame in 0..FRAMES {
+            acquire_surface(surface).expect("acquire");
+            // Render pass stand-in: fill a render-resolution colour and depth target, then submit
+            // (the game's renderLevel TAIL precedes the capture, which reopens the list).
+            begin_command_list(encoder, None).expect("begin");
+            // Match the texture's optimized clear value (black) so the validation layer records no
+            // WARNING 820; the FSR/FG path does not depend on the synthetic colour content.
+            clear_color_texture(encoder, color, [0.0, 0.0, 0.0, 1.0]).expect("clear color");
+            clear_color_texture(encoder, depth, [0.5, 0.0, 0.0, 0.0]).expect("clear depth");
+            restore_common(encoder, color);
+            restore_common(encoder, depth);
+            let value = submit(encoder).expect("submit clears");
+            assert!(
+                wait_for_fence(encoder, value, 5_000_000_000).expect("clear fence"),
+                "clear submission completed"
+            );
+            dlss_begin_frame(true, false);
+            assert!(
+                dlss_capture_frame(encoder, surface, depth, &probe_camera_block()),
+                "frame {frame}: capture"
+            );
+            let value = submit(encoder).expect("submit capture");
+            assert!(
+                wait_for_fence(encoder, value, 5_000_000_000).expect("capture fence"),
+                "capture submission completed"
+            );
+            // The blit path runs FSR4 and then the FG prepare on the same open list; Java submits
+            // it and presents through the adopted FI swapchain.
+            begin_command_list(encoder, None).expect("begin blit");
+            blit_surface(encoder, surface, color).expect("blit");
+            let value = submit(encoder).expect("submit blit");
+            assert!(
+                wait_for_fence(encoder, value, 5_000_000_000).expect("blit fence"),
+                "blit submission completed"
+            );
+            present_surface(surface).expect("present");
+        }
+
+        // Live resize: the surface must detach the FI swapchain (device idle), destroy the FG pair,
+        // rebuild its own swapchain, resize it, and attach a fresh FI pair at the new size.
+        configure_surface(surface, 1024, 576, 0).expect("resize with live FG");
+        with_bridge(|bridge| {
+            assert_eq!(
+                bridge.fg_surface,
+                Some(surface),
+                "resize must re-attach the FI swapchain"
+            );
+            let surface_state = bridge.surfaces.get(surface).expect("surface");
+            assert!(surface_state.is_external_swapchain());
+            assert_eq!((surface_state.width(), surface_state.height()), (1024, 576));
+            assert_eq!(surface_state.buffer_count(), 4);
+            assert!(bridge.framegen.is_active());
+            Ok(())
+        })
+        .expect("live FG resize assertions");
+        acquire_surface(surface).expect("acquire after resize");
+        begin_command_list(encoder, None).expect("begin resize frame");
+        clear_color_texture(encoder, color, [0.0, 0.0, 0.0, 1.0]).expect("clear color");
+        clear_color_texture(encoder, depth, [0.5, 0.0, 0.0, 0.0]).expect("clear depth");
+        restore_common(encoder, color);
+        restore_common(encoder, depth);
+        let value = submit(encoder).expect("submit resize clears");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("resize clear fence"),
+            "resize clear submission completed"
+        );
+        dlss_begin_frame(true, false);
+        assert!(
+            dlss_capture_frame(encoder, surface, depth, &probe_camera_block()),
+            "resize capture"
+        );
+        let value = submit(encoder).expect("submit resize capture");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("resize capture fence"),
+            "resize capture submission completed"
+        );
+        begin_command_list(encoder, None).expect("begin resize blit");
+        blit_surface(encoder, surface, color).expect("resize blit");
+        let value = submit(encoder).expect("submit resize blit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("resize blit fence"),
+            "resize blit submission completed"
+        );
+        present_surface(surface).expect("resize present");
+        const TOTAL_FRAMES: u64 = FRAMES + 1;
+
+        with_bridge(|bridge| {
+            let (rendered, generated, presented) = bridge.framegen.frames();
+            let (prepare_ok, prepare_fail) = bridge.framegen.prepare_counts();
+            evidence(format!(
+                "[dx12-fg] native live probe stats: rendered={rendered} generated={generated} \
+                 presented={presented} appPresents={} prepareOk={prepare_ok} prepareFail={prepare_fail} \
+                 status='{}'",
+                bridge.framegen.app_presents(),
+                bridge.framegen.status_text()
+            ));
+            assert_eq!(
+                rendered, TOTAL_FRAMES,
+                "every blit configured one FG frame"
+            );
+            assert_eq!(
+                prepare_ok, TOTAL_FRAMES,
+                "one PrepareV2 per rendered frame"
+            );
+            assert_eq!(prepare_fail, 0);
+            assert!(
+                generated > 0,
+                "the frame-generation callback produced no interpolated frame"
+            );
+            assert_eq!(
+                presented,
+                rendered + generated,
+                "presented must be rendered + generated"
+            );
+            assert_eq!(bridge.framegen.app_presents(), TOTAL_FRAMES);
+            assert!(bridge.framegen.is_active());
+            Ok(())
+        })
+        .expect("live FG counters");
+
+        let removed = with_bridge(|bridge| {
+            Ok(bridge
+                .session
+                .as_ref()
+                .map_or(0, |session| session.device.removed_reason()))
+        })
+        .expect("device health");
+        evidence(format!(
+            "[dx12-fg] native live probe device health: removed_reason=0x{removed:08X}"
+        ));
+        assert_eq!(removed, 0, "DEVICE REMOVED during the live FG probe");
+
+        destroy_surface(surface);
+        assert!(!amd_fg_is_active(), "destroy must clear the live latch");
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+        amd_fg_set_config(false);
+    }
+
+    /// The clean-fallback half of the live attach: the surface releases its own swapchain before
+    /// the FFX ForHwnd create, and on failure `restore_created_swapchain` rebuilds it. This probe
+    /// drives exactly those two surface calls (no FG provider needed) and then presents through
+    /// the restored surface-owned swapchain.
+    #[test]
+    #[ignore = "GPU lease required: release/restore of the surface-owned swapchain"]
+    fn the_surface_restores_its_own_swapchain_after_a_released_fi_attach() {
+        let _ = create_device().expect("device");
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        // No amd_fg push: the surface owns a normal swapchain and the fallback path is the normal
+        // present path.
+        with_bridge(|bridge| {
+            assert!(
+                !bridge
+                    .surfaces
+                    .get(surface)
+                    .expect("surface")
+                    .is_external_swapchain()
+            );
+            Ok(())
+        })
+        .expect("normal swapchain");
+
+        // 1. Release the surface-owned swapchain, as `framegen_attach` does before the FFX create.
+        with_bridge(|bridge| {
+            let session = bridge.session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let surface_state = bridge.surfaces.get_mut(surface)?;
+            surface_state
+                .release_swapchain_for_external(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
+                .map_err(|source| BridgeError::Surface {
+                    kind: "probe release swapchain",
+                    source,
+                })?;
+            assert!(
+                surface_state.swap_chain().is_none(),
+                "release must drop the swapchain"
+            );
+            Ok(())
+        })
+        .expect("release");
+
+        // 2. The failed attach's cleanup restores the surface-owned swapchain (exactly the path
+        //    `restore_after_failed_attach` takes).
+        with_bridge(|bridge| {
+            let session = bridge.session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let surface_state = bridge.surfaces.get_mut(surface)?;
+            surface_state
+                .restore_created_swapchain(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
+                .map_err(|source| BridgeError::Surface {
+                    kind: "probe restore swapchain",
+                    source,
+                })?;
+            assert!(!surface_state.is_external_swapchain());
+            assert_eq!(surface_state.buffer_count(), 4);
+            Ok(())
+        })
+        .expect("restore");
+
+        // 3. The normal acquire/blit/present path still works after the restore.
+        acquire_surface(surface).expect("acquire");
+        let color = create_texture(4 | 8, 6, 1280, 720, 1, 1).expect("color");
+        let encoder = create_command_encoder().expect("encoder");
+        begin_command_list(encoder, None).expect("begin");
+        clear_color_texture(encoder, color, [0.0, 0.0, 0.0, 1.0]).expect("clear");
+        restore_common(encoder, color);
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence"),
+            "submission completed"
+        );
+        begin_command_list(encoder, None).expect("begin blit");
+        blit_surface(encoder, surface, color).expect("blit");
+        let value = submit(encoder).expect("submit blit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("blit fence"),
+            "blit submission completed"
+        );
+        present_surface(surface).expect("present");
+        evidence(
+            "[dx12-fg] fallback probe PASS: released + restored the surface-owned swapchain and \
+             presented through it",
+        );
         destroy_surface(surface);
         destroy_command_encoder(encoder);
         destroy_probe_window(hwnd);

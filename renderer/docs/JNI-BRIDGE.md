@@ -1657,8 +1657,8 @@ Delivered and offscreen-verified: shared capture, the 3-slot output ring, exactl
 latch, `ForeignDispatch` rebind, back-buffer copy, and the validation-clean native blit path. Pending
 the lead's in-game acceptance run: the same sequence inside Minecraft (in-world HUD/overlay, HDR,
 resize/recreate). Still deferred: RR/NRC provider calls, CAS/FSR4 sharpening, motion policy, the
-present fallback's dedicated encoder and HUD composite, HDR10 measurement, and the FG live-surface
-handoff (the FG provider/swapchain/context/`PrepareV2` wiring landed in W5.3, §12). No Minecraft
+present fallback's dedicated encoder and HUD composite, HDR10 measurement, and the FG HUD present
+callback (the live FG surface, interpolation and `PrepareV2` landed in W5.3b, §12.4). No Minecraft
 client was launched in this task; no in-game `[dx12-fsr] blit-path dispatch ok` line is claimed until
 the lead runs the factory client.
 
@@ -1666,11 +1666,13 @@ the lead runs the factory client.
 
 `redstone-native` owns one `redstone_ffx::framegen::FramegenRuntime` next to the FSR4 runtime,
 outside `Session`: Java pushes `dx12SetAmdFgConfig` from `Dx12Backend`'s constructor **before** any
-surface exists, and the bridge must not create a device for a config push. No FFX-created
-FrameInterpolation swapchain is attached to a `Surface` yet, so `dx12AmdFgIsActive` answers `false`
-in game by design and the status line says `interpolation=off`. The FFX runtime contract, the
-ForHwnd swapchain probe and the exact live-surface change list are in `renderer/docs/FFX.md` §6 and
-§9.2.
+surface exists, and the bridge must not create a device for a config push. `Bridge::configure_surface`
+now attaches the FFX-created ForHwnd FrameInterpolation swapchain to the surface (release the
+surface-owned swapchain first; adopt on success; restore it on any failure), and
+`Bridge::blit_surface` runs `PrepareV2` at every world-path tail. Once attached,
+`dx12AmdFgIsActive` answers `true` and the status line says `interpolation=on`. The FFX runtime
+contract, the adoption/teardown hazards and the exact remaining HUD step are in
+`renderer/docs/FFX.md` §6.8 and §9.2.
 
 ### 12.1 Wired exports
 
@@ -1680,7 +1682,7 @@ ForHwnd swapchain probe and the exact live-surface change list are in `renderer/
 | `dx12SetAmdFgInterpGatePx(px)` | `Dx12Backend.pushAmdFgConfig()` | Clamps `0..=512`, ignores negative/NaN, logs on change; `DX12_FG_INTERP_GATE_PX` still overrides at use. |
 | `dx12AmdFgIsActive()` | `Dx12Backend` status getter | `effective_enabled() && swapchain.is_some() && context.is_some()`. A config push, a loaded DLL or a version list alone is never "active". |
 | `dx12AmdFgReset()` | `Dx12Backend` / level reset | Sets the FG reset latch consumed by the next `PrepareV2`. |
-| `dx12GetAmdFgStatus()` | settings status | `status_text() + " \| " + stats_line()` like the oracle's JNI. Non-empty in every state: `not initialised` / `unavailable: <error>` / `provider loaded; no swapchain` / `FI swapchain attached; FG context not created` / `ready provider='4.0.2' (id=0x…) … rendered=… generated=0 … interpolation=off`. |
+| `dx12GetAmdFgStatus()` | settings status | `status_text() + " \| " + stats_line()` like the oracle's JNI. Non-empty in every state: `not initialised` / `unavailable: <error>` / `provider loaded; no swapchain` / `FI swapchain attached; FG context not created` / `ready provider='4.0.2' (id=0x…) … rendered=… generated=… presented=rendered+generated … interpolation=on|off`. |
 | `dx12SetFrameGenParams(mode, weight)` | `Dx12Backend.pushFrameGenConfig()` | Legacy CPU interpolation is explicitly **not** ported (`PORTING-MANIFEST-core.md` C14): the push is recorded, logged once (first change), and has no GPU effect. |
 | `dx12DlssReset()` (extended) | `DlssFrameCapture` level/size reset | Now also resets the FG history, matching the oracle's shared reset role. |
 
@@ -1691,16 +1693,22 @@ ForHwnd swapchain probe and the exact live-surface change list are in `renderer/
   `…_gate_and_legacy_params_are_recorded_honestly` pin both.
 * `dx12GetAmdFgStatus` may load the provider (once, with a device) but never creates a device,
   swapchain or context.
-* `generated` stays `0` and the status line says `interpolation=off` until the present callback and
-  `ffxDispatchDescFrameGeneration` callback are wired; no uplift is claimed.
+* `generated` counts successful interpolation dispatches from FFX's present thread and
+  `presented = rendered + generated`; app-level `Present` calls are a separate `appPresents`
+  counter and are never reported as presented frames. With no capture `generated` stays 0 and the
+  status says `interpolation=off` for that frame.
 * `DX12_AMD_FG` and `DX12_FG_INTERP_GATE_PX` keep the oracle's override order; the config latch is
   Java's `amd_fg`.
+* `dx12SetAmdFgConfig(false)` while a live surface presents only flips the latch
+  (`set_config_while_attached`): the next `prepare` configures generation off and the next surface
+  reconfigure tears the FI pair down under device idle. Destroying it synchronously under an
+  in-flight Present would leave the surface presenting through a released object.
 
 ### 12.3 Verification (recorded 2026-12-13)
 
 ```text
-cargo test -p redstone-ffx --lib        # 38 passed (14 new: FG ABI layout, config/gate, HUD decision, FG search order)
-cargo test -p redstone-native           # 53 passed, 6 GPU-lease tests ignored (2 new FG tests)
+cargo test -p redstone-ffx --lib        # 41 passed (17 new: FG ABI layout, config/gate, HUD decision, reset ring, counters, callback pointers)
+cargo test -p redstone-native           # 54 passed, 8 GPU-lease tests ignored (3 new FG tests)
 cargo test --workspace                  # all pass (GPU probes ignored)
 cargo clippy --workspace --all-targets -- -D warnings   # clean
 cargo fmt --all -- --check              # clean
@@ -1718,8 +1726,46 @@ cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture   # 1 pa
 [dx12-fg] FI swapchain created in 39.7 ms: ctx=0x… buffers=4 fmt=28 effect=FLIP_DISCARD
 [dx12-fg] context created in 320.9 ms: ctx=0x… display=1280x720 maxRender=857x482 flags=0x9
 [dx12-fg] prepare #1 frameID=1 render=857x482 depth=REAL mv=REAL … reset=1 dt=16.7ms -> OK
-[dx12-fg] gpu probe stats: rendered=8 generated=0 presented=8 presents=8 prepareOk=8 prepareFail=0 active=1 interpolation=off
+[dx12-fg] interpolation dispatch #1 frameID=1 reset=1 -> OK
+[dx12-fg] gpu probe stats: rendered=8 generated=8 presented=16 presents=8 prepareOk=8 prepareFail=0 active=1 interpolation=on
 [dx12-fg] gpu probe device health: removed_reason=0x00000000 debug_layer=true dred=true
 [dx12-fg] gpu probe validation: debug_layer=1 error_lines=0
 [dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=28 + FG context + 8 PrepareV2 presents provider='4.0.2'
 ```
+
+### 12.4 W5.3b live-surface probe (this task)
+
+The native live gate (`state::tests::the_native_framegen_live_path_prepares_and_interpolates`,
+factory GPU lease `14c91b777ff84b8bb8d8aa3c9a593448`, RX 9070 XT, debug layer + DRED) creates a
+hidden window/device/surface, adopts the FFX FI swapchain at configure, runs eight
+capture → FSR4 → `PrepareV2` → callback → `Present` frames, then a live resize to 1024x576 and one
+more frame:
+
+```text
+[dx12-fg] surface released its created swapchain before the FFX ForHwnd create (one flip-model swapchain per HWND)
+[dx12-fg] FI swapchain created in 39.6 ms: ctx=0x… buffers=4 fmt=28 effect=FLIP_DISCARD
+[dx12-fg] surface adopted external FI swapchain: 1280x720 fmt=28 buffers=4 tier=AMD-FG-EXTERNAL
+[dx12-fg] LIVE FG surface attached: 1280x720 fmt=28 buffers=4 hwnd=0x…
+[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=1 reset=1
+[dx12-fg] prepare #1 frameID=1 render=857x482 depth=REAL mv=REAL … -> OK
+[dx12-fg] interpolation dispatch #1 frameID=1 reset=1 -> OK
+[dx12-fg] native live probe stats: rendered=9 generated=9 presented=18 appPresents=9 prepareOk=9 prepareFail=0 status='AMD FG: ready … display=1024x576 … interpolation=on'
+[dx12-fg] live surface detached for reconfigure: surface-owned swapchain restored
+[dx12-fg] FI swapchain created in 39.8 ms: ctx=0x… buffers=4 fmt=28 effect=FLIP_DISCARD
+[dx12-fg] LIVE FG surface attached: 1024x576 fmt=28 buffers=4 hwnd=0x…
+[dx12-fg] WaitForPresents dispatch ok (safe teardown point)
+[dx12-fg] DestroyContext(FG) done
+[dx12-fg] DestroyContext(swapchain) done; FI swapchain released
+```
+
+`1 passed`; validation `corruption=0 error=0`, `removed_reason=0`. The fallback half
+(`the_surface_restores_its_own_swapchain_after_a_released_fi_attach`) releases the surface-owned
+swapchain exactly as the attach does, restores it, and presents through the normal path → `1 passed`.
+The two measured hazards are recorded in `FFX.md` §6.8: one flip-model swapchain per HWND (release
+before the FFX create) and FFX's async compute queue needing the `WaitForPresents` drain before
+context destroy.
+
+Remaining for the FG HUD route (deferred, exact steps in `FFX.md` §9.2): register
+`presentCallback`, record the `currentBackBuffer → outputSwapChainBuffer` copy + premultiplied HUD
+draw from the 4-slot shadow ring, arm after the first successful compose, and never call
+`GetBuffer` from the callback.

@@ -207,6 +207,10 @@ pub struct PresentParams {
 /// guidance is the flip-model minimum, not this renderer's contract.
 pub const SURFACE_BUFFER_COUNT: u32 = 4;
 
+/// Tier label for a swapchain created by an external owner (AMD Frame Generation's ForHwnd FI
+/// swapchain). The surface logs it and refuses to resize/recreate it.
+pub const EXTERNAL_FG_TIER: &str = "AMD-FG-EXTERNAL";
+
 /// Flip model minimum (`DXGI_SWAP_CHAIN_DESC1::BufferCount` must be 2..=16).
 pub const MIN_FLIP_BUFFER_COUNT: u32 = 2;
 
@@ -305,6 +309,25 @@ impl SwapChainFormat {
     /// Whether this is the 10-bit HDR10 pair.
     pub const fn is_hdr(self) -> bool {
         matches!(self, Self::Hdr10)
+    }
+
+    /// Map a DXGI format ordinal to the pair this layer can present.
+    ///
+    /// Used when adopting an externally created swapchain (AMD Frame Generation creates its FI
+    /// swapchain itself, so the format is read from `GetDesc1` rather than chosen here).
+    pub const fn from_dxgi_ordinal(ordinal: u32) -> Option<Self> {
+        match ordinal {
+            // DXGI_FORMAT_R8G8B8A8_UNORM
+            28 => Some(Self::Sdr),
+            // DXGI_FORMAT_R10G10B10A2_UNORM
+            24 => Some(Self::Hdr10),
+            _ => None,
+        }
+    }
+
+    /// `DXGI_FORMAT` → format pair; `None` for anything this layer cannot present.
+    pub fn from_dxgi(format: DXGI_FORMAT) -> Option<Self> {
+        Self::from_dxgi_ordinal(format.0 as u32)
     }
 
     /// Bytes per texel (both formats are 32-bit; the oracle's readback relies on it).
@@ -759,6 +782,15 @@ pub enum SwapChainError {
         hr: Hr,
     },
 
+    /// The swapchain is owned by AMD Frame Generation and must not be resized or recreated here.
+    #[error(
+        "swapchain is owned by AMD Frame Generation; {operation} must go through the FG runtime"
+    )]
+    External {
+        /// The rejected operation.
+        operation: &'static str,
+    },
+
     /// The configured back-buffer count is outside the flip-model range.
     #[error("swapchain buffer count {count} is outside the flip-model range {min}..={max}")]
     BufferCount {
@@ -804,6 +836,7 @@ impl SwapChainError {
             | Self::NotSwapChain3
             | Self::Composition { .. }
             | Self::ColorSpaceNotPresentable { .. }
+            | Self::External { .. }
             | Self::BufferCount { .. }
             | Self::NoOutput => None,
         }
@@ -916,6 +949,9 @@ pub struct SwapChain {
     composition: Option<Composition>,
     raw: IDXGISwapChain3,
     allow_tearing: bool,
+    /// True when FFX created the swapchain (AMD Frame Generation's ForHwnd FI swapchain); the
+    /// surface layer may present/acquire it but never resize or recreate it.
+    external: bool,
     format: SwapChainFormat,
     tier: &'static str,
     buffer_count: u32,
@@ -984,10 +1020,42 @@ impl SwapChain {
             composition,
             raw: swap_chain3,
             allow_tearing,
+            external: false,
             format,
             tier,
             buffer_count: config.buffer_count,
         })
+    }
+
+    /// Adopt a swapchain created outside this layer.
+    ///
+    /// AMD Frame Generation creates its FrameInterpolation swapchain itself
+    /// (`ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`) and hands the caller one owned
+    /// `IDXGISwapChain4` reference. The surface presents and acquires through it but cannot resize
+    /// it: the FFX context owns its lifetime, so `ResizeBuffers` is refused and a size/format
+    /// change must destroy and recreate the FI swapchain through the FG runtime.
+    ///
+    /// `allow_tearing` is false because the FI swapchain is created without the tearing flag;
+    /// passing `DXGI_PRESENT_ALLOW_TEARING` to it is `DXGI_ERROR_INVALID_CALL`.
+    pub fn adopt_external(
+        raw: IDXGISwapChain3,
+        format: SwapChainFormat,
+        buffer_count: u32,
+    ) -> Self {
+        Self {
+            composition: None,
+            raw,
+            allow_tearing: false,
+            external: true,
+            format,
+            tier: EXTERNAL_FG_TIER,
+            buffer_count,
+        }
+    }
+
+    /// Whether this swapchain is the FFX-created FrameInterpolation swapchain.
+    pub const fn is_external(&self) -> bool {
+        self.external
     }
 
     /// HWND tiers (3 retry passes), then `CreateSwapChainForComposition` + DComp.
@@ -1174,6 +1242,11 @@ impl SwapChain {
 
     /// `ResizeBuffers` with the actual format and the flags the swapchain was created with.
     pub fn resize_buffers(&self, width: u32, height: u32) -> Result<(), SwapChainError> {
+        if self.external {
+            return Err(SwapChainError::External {
+                operation: "ResizeBuffers",
+            });
+        }
         let flags = if self.is_composition() {
             0
         } else if self.allow_tearing {
@@ -1627,6 +1700,7 @@ mod tests {
         assert_eq!(SURFACE_BUFFER_COUNT, 4);
         assert_eq!(MIN_FLIP_BUFFER_COUNT, 2);
         assert_eq!(MAX_FLIP_BUFFER_COUNT, 16);
+        assert_eq!(EXTERNAL_FG_TIER, "AMD-FG-EXTERNAL");
         assert!(!is_valid_buffer_count(0));
         assert!(!is_valid_buffer_count(1));
         assert!(is_valid_buffer_count(2));
@@ -1664,6 +1738,42 @@ mod tests {
         assert_eq!(SwapChainFormat::Hdr10.bytes_per_pixel(), 4);
         assert_eq!(SwapChainFormat::Sdr.color_space_name(), "sRGB SDR");
         assert_eq!(SwapChainFormat::Hdr10.color_space_name(), "PQ/P2020 HDR10");
+    }
+
+    #[test]
+    fn an_adopted_external_swapchain_maps_its_format_from_dxgi() {
+        // AMD Frame Generation creates its FI swapchain itself; the surface reads the real format
+        // from GetDesc1 instead of choosing one here.
+        assert_eq!(
+            SwapChainFormat::from_dxgi_ordinal(28),
+            Some(SwapChainFormat::Sdr),
+            "DXGI_FORMAT_R8G8B8A8_UNORM"
+        );
+        assert_eq!(
+            SwapChainFormat::from_dxgi_ordinal(24),
+            Some(SwapChainFormat::Hdr10),
+            "DXGI_FORMAT_R10G10B10A2_UNORM"
+        );
+        assert_eq!(SwapChainFormat::from_dxgi_ordinal(10), None);
+        assert_eq!(
+            SwapChainFormat::from_dxgi(DXGI_FORMAT_R8G8B8A8_UNORM),
+            Some(SwapChainFormat::Sdr)
+        );
+        assert_eq!(
+            SwapChainError::External {
+                operation: "ResizeBuffers"
+            }
+            .to_string(),
+            "swapchain is owned by AMD Frame Generation; ResizeBuffers must go through the FG \
+             runtime"
+        );
+        assert!(
+            SwapChainError::External {
+                operation: "ResizeBuffers"
+            }
+            .hr()
+            .is_none()
+        );
     }
 
     #[test]

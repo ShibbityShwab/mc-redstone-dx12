@@ -22,16 +22,20 @@
 //! * [`FramegenRuntime::prepare`] — `amdFgPrepare:2048-2417`: strict `frameID + 1`, frame time
 //!   clamped to 0.5..250 ms, `ffxConfigureDescFrameGeneration`, `PrepareV2` through the SEH shim,
 //!   honest counters;
+//! * the frame-generation callback — `frameGenCallback:1248-1333`: one interpolated frame per
+//!   rendered frame, dispatched on FFX's present thread into the swapchain's interpolation
+//!   texture, with the per-frame reset decision shared through an atomic ring (the callback can
+//!   never lock the process bridge without deadlocking the presenting thread);
 //! * [`hud`] — the present-callback/HUD **decision** scaffolding (route selection, arm-after-first-
 //!   success, shadow-ring rotation). The live UI draw is not wired in this milestone; see
-//!   `renderer/docs/FFX.md` §10.2 for the exact surface changes it needs.
+//!   `renderer/docs/FFX.md` §9.2 for the exact remaining callback step.
 //!
 //! **Honesty rules.** `is_active()` means "a FrameInterpolation swapchain *and* an FG context
 //! exist and the config enables the feature". A loaded DLL, a queried provider version or a
-//! pushed config never claims activity on its own. The per-frame configure currently keeps
-//! `frameGenerationEnabled = false` because the interpolation callback (which dispatches
-//! `ffxDispatchDescFrameGeneration`) is not wired yet; the probe therefore proves swapchain +
-//! context + `PrepareV2`, not frame uplift.
+//! pushed config never claims activity on its own. `rendered` counts configured frames,
+//! `generated` counts successful interpolation dispatches from the callback, and
+//! `presented = rendered + generated` (the oracle's `gRendered + gGenerated`); app-level
+//! `Present` calls are counted separately and are never reported as presented frames.
 //!
 //! **HUD hazard (hard rule).** Never call `GetBuffer` or any other swapchain method from inside
 //! the FFX present callback. The frozen host proved it hangs the present thread on generated
@@ -42,6 +46,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use redstone_diag::evidence;
@@ -491,9 +496,265 @@ pub struct PrepareStats {
     pub reset: bool,
     /// `true` when the depth/MV inputs existed and `PrepareV2` was dispatched.
     pub dispatched: bool,
+    /// Whether this frame's `Configure` enabled frame generation (the interpolation callback will
+    /// run during `Present`).
+    pub interpolating: bool,
     pub millis: f64,
     pub rendered: u64,
     pub presented: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frame-generation callback
+// ---------------------------------------------------------------------------------------------
+
+/// Depth of the per-frame reset ring (`kResetRingCount`, `amd_fg.cpp:644`).
+const RESET_RING: usize = 8;
+
+/// The callback's cross-thread state.
+///
+/// `ffxConfigureDescFrameGeneration`'s frame-generation callback runs on **FFX's present thread**,
+/// while `prepare` runs on the render thread; a per-frame decision therefore cannot be read from
+/// the runtime directly (the bridge mutex is held by the presenting thread and taking it from the
+/// callback would deadlock). The oracle solved this with an atomic ring keyed by `frameID`
+/// (`amd_fg.cpp:644-657`); this is the same mechanism plus the counters and the pointers the
+/// callback needs to dispatch.
+///
+/// The box is owned by [`FramegenRuntime`] and its address is stable across moves, so the provider
+/// may hold it for the whole context lifetime. It is cleared **after** the contexts are destroyed,
+/// which is the point after which the provider can no longer call back.
+struct CallbackContext {
+    /// Packed `frameID << 1 | reset`, one slot per frame in flight.
+    reset: [AtomicU64; RESET_RING],
+    generated: AtomicU64,
+    callback_calls: AtomicU64,
+    dispatch_failures: AtomicU64,
+    failure_logged: AtomicBool,
+    /// `PfnFfxDispatch` as an integer (the callback thread cannot borrow the library).
+    dispatch: AtomicUsize,
+    fg_context: AtomicUsize,
+    /// `PfnFfxQuery` as an integer, for the interpolation-texture query.
+    query: AtomicUsize,
+    swapchain_context: AtomicUsize,
+    hdr: AtomicBool,
+    /// HDR peak in nits (f32 bits), used for `minMaxLuminance[1]`.
+    max_nits: AtomicU32,
+    display_width: AtomicU32,
+    display_height: AtomicU32,
+}
+
+impl Default for CallbackContext {
+    fn default() -> Self {
+        Self {
+            reset: std::array::from_fn(|_| AtomicU64::new(0)),
+            generated: AtomicU64::new(0),
+            callback_calls: AtomicU64::new(0),
+            dispatch_failures: AtomicU64::new(0),
+            failure_logged: AtomicBool::new(false),
+            dispatch: AtomicUsize::new(0),
+            fg_context: AtomicUsize::new(0),
+            query: AtomicUsize::new(0),
+            swapchain_context: AtomicUsize::new(0),
+            hdr: AtomicBool::new(false),
+            max_nits: AtomicU32::new(1000.0f32.to_bits()),
+            display_width: AtomicU32::new(0),
+            display_height: AtomicU32::new(0),
+        }
+    }
+}
+
+impl CallbackContext {
+    fn store_reset(&self, frame_id: u64, reset: bool) {
+        let slot = (frame_id as usize) % RESET_RING;
+        self.reset[slot].store((frame_id << 1) | u64::from(reset), Ordering::Release);
+    }
+
+    fn lookup_reset(&self, frame_id: u64) -> Option<bool> {
+        let slot = (frame_id as usize) % RESET_RING;
+        let packed = self.reset[slot].load(Ordering::Acquire);
+        if (packed >> 1) != frame_id {
+            return None;
+        }
+        Some(packed & 1 != 0)
+    }
+
+    fn set_swapchain(&self, query: api::PfnFfxQuery, context: api::FfxContext, format_dxgi: u32) {
+        self.query.store(query as usize, Ordering::Release);
+        self.swapchain_context
+            .store(context as usize, Ordering::Release);
+        self.hdr.store(
+            api::surface_format_from_dxgi(format_dxgi)
+                == api::FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM,
+            Ordering::Release,
+        );
+    }
+
+    fn set_fg_context(&self, dispatch: api::PfnFfxDispatch, context: api::FfxContext) {
+        self.dispatch.store(dispatch as usize, Ordering::Release);
+        self.fg_context.store(context as usize, Ordering::Release);
+    }
+
+    fn update_display(&self, width: u32, height: u32) {
+        self.display_width.store(width, Ordering::Release);
+        self.display_height.store(height, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.dispatch.store(0, Ordering::Release);
+        self.fg_context.store(0, Ordering::Release);
+        self.query.store(0, Ordering::Release);
+        self.swapchain_context.store(0, Ordering::Release);
+    }
+
+    fn is_ready(&self) -> bool {
+        self.dispatch.load(Ordering::Acquire) != 0
+            && self.fg_context.load(Ordering::Acquire) != 0
+            && self.query.load(Ordering::Acquire) != 0
+            && self.swapchain_context.load(Ordering::Acquire) != 0
+    }
+
+    fn generated(&self) -> u64 {
+        self.generated.load(Ordering::Acquire)
+    }
+}
+
+/// `frameGenCallback` (`amd_fg.cpp:1248-1333`): generate one interpolated frame into the swapchain's
+/// interpolation texture.
+///
+/// Runs on FFX's present thread. It must never touch the swapchain (the S4 `GetBuffer` hang) and
+/// never lock the process bridge (the presenting thread already holds it); everything it needs is
+/// in [`CallbackContext`] and the descriptor FFX hands it.
+unsafe extern "system" fn frame_generation_callback(
+    params: *mut api::DispatchDescFrameGeneration,
+    user_context: *mut c_void,
+) -> u32 {
+    if params.is_null() || user_context.is_null() {
+        return api::FFX_API_RETURN_ERROR_PARAMETER;
+    }
+    // SAFETY: the provider passes the pointer registered with this context in
+    // `ffxConfigureDescFrameGeneration`; it is the stable `Box<CallbackContext>` owned by the
+    // runtime, which outlives the context.
+    let ctx: &CallbackContext = unsafe { &*(user_context as *const CallbackContext) };
+    // SAFETY: the provider owns the descriptor for the duration of the callback.
+    let params: &mut api::DispatchDescFrameGeneration = unsafe { &mut *params };
+    let call = ctx.callback_calls.fetch_add(1, Ordering::Relaxed) + 1;
+
+    params.num_generated_frames = 1;
+    if ctx.hdr.load(Ordering::Acquire) {
+        params.backbuffer_transfer_function = api::FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ;
+        params.min_max_luminance[0] = 0.0;
+        params.min_max_luminance[1] = f32::from_bits(ctx.max_nits.load(Ordering::Acquire));
+    } else {
+        params.backbuffer_transfer_function = api::FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+        params.min_max_luminance = [0.0, 1.0];
+    }
+    if params.generation_rect.width == 0 || params.generation_rect.height == 0 {
+        params.generation_rect.left = 0;
+        params.generation_rect.top = 0;
+        params.generation_rect.width = ctx.display_width.load(Ordering::Acquire) as i32;
+        params.generation_rect.height = ctx.display_height.load(Ordering::Acquire) as i32;
+    }
+    // The same per-frame decision `prepare` stored for this frameID; a missing entry (first frame,
+    // or a frame prepared before the ring was written) falls back to "no reset", the oracle's
+    // expression minus the pending latch.
+    params.reset = u8::from(ctx.lookup_reset(params.frame_id).unwrap_or(false));
+    if call == 1 {
+        evidence(format!(
+            "[dx12-fg] frameGenCallback first call: frameID={} reset={} transfer={}",
+            params.frame_id, params.reset, params.backbuffer_transfer_function
+        ));
+    }
+
+    let dispatch_bits = ctx.dispatch.load(Ordering::Acquire);
+    let fg_bits = ctx.fg_context.load(Ordering::Acquire);
+    if dispatch_bits == 0 || fg_bits == 0 {
+        ctx.dispatch_failures.fetch_add(1, Ordering::Relaxed);
+        if !ctx.failure_logged.swap(true, Ordering::Relaxed) {
+            evidence(
+                "[dx12-fg] frameGenCallback: FG context/dispatch not attached yet; \
+                 returning without generating",
+            );
+        }
+        return api::FFX_API_RETURN_ERROR_PARAMETER;
+    }
+
+    // The swapchain usually prefills the interpolation texture; query it on the **swapchain**
+    // context only when it did not (`amd_fg.cpp:1292-1307`).
+    if params.outputs[0].resource.is_null() {
+        let query_bits = ctx.query.load(Ordering::Acquire);
+        let sc_bits = ctx.swapchain_context.load(Ordering::Acquire);
+        if query_bits == 0 || sc_bits == 0 {
+            return fail_callback(
+                ctx,
+                api::FFX_API_RETURN_ERROR_PARAMETER,
+                "no interpolation query",
+            );
+        }
+        // SAFETY: the integer came from a `PfnFfxQuery` stored by `set_swapchain`; the context is
+        // the live swapchain context for this runtime.
+        let query: api::PfnFfxQuery =
+            unsafe { std::mem::transmute::<usize, api::PfnFfxQuery>(query_bits) };
+        let mut sc_context = sc_bits as api::FfxContext;
+        let mut texture = api::FfxApiResource::default();
+        let mut descriptor = api::QueryDescFrameGenerationSwapChainInterpolationTextureDx12 {
+            header: api::FfxApiHeader {
+                r#type:
+                    api::FFX_API_QUERY_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_INTERPOLATIONTEXTURE_DX12,
+                next: ptr::null_mut(),
+            },
+            output_texture: &mut texture,
+        };
+        // SAFETY: live context + live descriptor; the provider writes the resource.
+        let code = unsafe { query(&mut sc_context, &mut descriptor.header) };
+        if code != api::FFX_API_RETURN_OK || texture.resource.is_null() {
+            return fail_callback(ctx, code, "interpolation texture query returned nothing");
+        }
+        params.outputs[0] = texture;
+    }
+
+    // SAFETY: the integer came from a `PfnFfxDispatch` stored by `set_fg_context`; the context is
+    // the live FG context. The SEH shim catches a provider fault.
+    let dispatch: api::PfnFfxDispatch =
+        unsafe { std::mem::transmute::<usize, api::PfnFfxDispatch>(dispatch_bits) };
+    let outcome = unsafe {
+        crate::guarded::dispatch_guarded_raw(dispatch, fg_bits as api::FfxContext, &params.header)
+    };
+    let code = match outcome {
+        Ok(()) => api::FFX_API_RETURN_OK,
+        Err(crate::FfxError::Dispatch { code, .. }) => code,
+        Err(crate::FfxError::DispatchCrashed) => api::FFX_API_RETURN_ERROR_RUNTIME_ERROR,
+        Err(_) => api::FFX_API_RETURN_ERROR_RUNTIME_ERROR,
+    };
+    if code == api::FFX_API_RETURN_OK {
+        let generated = ctx.generated.fetch_add(1, Ordering::Relaxed) + 1;
+        if generated <= 3 || generated % 600 == 0 {
+            evidence(format!(
+                "[dx12-fg] interpolation dispatch #{generated} frameID={} reset={} -> OK",
+                params.frame_id, params.reset
+            ));
+        }
+        code
+    } else {
+        fail_callback(ctx, code, "interpolation dispatch failed")
+    }
+}
+
+/// Count and (once, plus every 600th) log a callback failure; returns the provider code.
+fn fail_callback(ctx: &CallbackContext, code: u32, reason: &str) -> u32 {
+    let failures = ctx.dispatch_failures.fetch_add(1, Ordering::Relaxed) + 1;
+    let first = !ctx.failure_logged.swap(true, Ordering::Relaxed);
+    if first || failures % 600 == 0 {
+        evidence(format!(
+            "[dx12-fg] frameGenCallback #{failures} {reason}: {} ({code})",
+            api::return_code_text(code)
+        ));
+    }
+    if code == api::FFX_API_RETURN_OK {
+        // A failure path must never report OK (the provider would present an empty frame).
+        api::FFX_API_RETURN_ERROR
+    } else {
+        code
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -514,7 +775,10 @@ struct ContextState {
     context: api::FfxContext,
     display: (u32, u32),
     max_render: (u32, u32),
+    /// FFX `FfxApiSurfaceFormat` of the back buffer (10 SDR / 17 HDR10).
     back_buffer_format: u32,
+    /// The DXGI ordinal the caller supplied (28 SDR / 24 HDR10).
+    dxgi_format: u32,
     flags: u32,
     _descs: Box<FgContextDescs>,
 }
@@ -535,6 +799,9 @@ pub struct FramegenRuntime {
     config: FramegenConfig,
     config_explicit: bool,
     env: EnvInputs,
+    /// Cross-thread state for [`frame_generation_callback`]. Boxed so the pointer registered with
+    /// the provider is stable even if this runtime moves inside the bridge.
+    callback: Box<CallbackContext>,
     library: Option<FfxLibrary>,
     load_error: Option<String>,
     swapchain: Option<SwapChainState>,
@@ -551,10 +818,15 @@ pub struct FramegenRuntime {
     frame_id: u64,
     last_configured_id: u64,
     rendered: u64,
-    generated: u64,
-    presented: u64,
+    /// App-level `Present` calls (one per rendered frame; the FI swapchain presents the generated
+    /// frames internally and does not call back into this counter).
+    app_presents: u64,
     prepare_ok: u64,
     prepare_fail: u64,
+    /// Whether the last `Configure` enabled generation (the callback will run during Present).
+    interpolation_enabled: bool,
+    /// One-shot evidence that a capture frame could not enable generation (callbacks not ready).
+    callback_missing_logged: bool,
     last_status_log: Option<String>,
     last_prepare: Option<Instant>,
     last_legacy_params: Option<(i32, f32)>,
@@ -585,6 +857,7 @@ impl FramegenRuntime {
             config: FramegenConfig::default(),
             config_explicit: false,
             env,
+            callback: Box::<CallbackContext>::default(),
             library: None,
             load_error: None,
             swapchain: None,
@@ -599,10 +872,11 @@ impl FramegenRuntime {
             frame_id: 0,
             last_configured_id: 0,
             rendered: 0,
-            generated: 0,
-            presented: 0,
+            app_presents: 0,
             prepare_ok: 0,
             prepare_fail: 0,
+            interpolation_enabled: false,
+            callback_missing_logged: false,
             last_status_log: None,
             last_prepare: None,
             last_legacy_params: None,
@@ -644,8 +918,32 @@ impl FramegenRuntime {
         &self.swapchain_versions
     }
 
+    /// `(rendered, generated, presented)`.
+    ///
+    /// `presented` is `rendered + generated` — the FI swapchain's generated frames are presented
+    /// internally, so they are not app-level `Present` calls.
     pub fn frames(&self) -> (u64, u64, u64) {
-        (self.rendered, self.generated, self.presented)
+        let generated = self.callback.generated();
+        (
+            self.rendered,
+            generated,
+            self.rendered.saturating_add(generated),
+        )
+    }
+
+    /// App-level `Present` calls (one per rendered frame).
+    pub fn app_presents(&self) -> u64 {
+        self.app_presents
+    }
+
+    /// Successful interpolation dispatches from the frame-generation callback.
+    pub fn generated(&self) -> u64 {
+        self.callback.generated()
+    }
+
+    /// Whether the last `Configure` enabled generation.
+    pub fn interpolation_enabled(&self) -> bool {
+        self.interpolation_enabled
     }
 
     pub fn prepare_counts(&self) -> (u64, u64) {
@@ -669,6 +967,20 @@ impl FramegenRuntime {
     /// live, the caller must be GPU-idle first (the oracle's `deviceWaitIdle` inside
     /// `amdFgShutdown`).
     pub fn set_config(&mut self, enabled: bool) -> bool {
+        self.apply_config(enabled, true)
+    }
+
+    /// `amdFgSetConfig` while a live surface presents through the FI swapchain.
+    ///
+    /// Only the latch changes: the contexts/swapchain stay alive because their lifetime belongs to
+    /// the surface (destroying them here would leave it presenting through a released object). The
+    /// next [`Self::prepare`] sees the disabled latch and configures `frameGenerationEnabled=false`;
+    /// the actual shutdown happens on the next surface reconfigure (device idle).
+    pub fn set_config_while_attached(&mut self, enabled: bool) -> bool {
+        self.apply_config(enabled, false)
+    }
+
+    fn apply_config(&mut self, enabled: bool, destroy_on_off: bool) -> bool {
         let on = enabled || self.env.enabled;
         let changed = !self.config_explicit || on != self.effective_enabled();
         self.config.enabled = enabled;
@@ -680,7 +992,7 @@ impl FramegenRuntime {
                 u8::from(self.env.enabled)
             ));
         }
-        if !on {
+        if !on && destroy_on_off {
             self.shutdown();
         }
         changed
@@ -900,8 +1212,6 @@ impl FramegenRuntime {
         }
         // SAFETY: FFX created the swapchain and transferred exactly one reference to us; it is
         // released only after the swapchain context is destroyed.
-        // SAFETY: FFX created the swapchain and transferred exactly one reference to us; it is
-        // released only after the swapchain context is destroyed.
         let swapchain = unsafe { IDXGISwapChain4::from_raw(created.cast()) };
         // SAFETY: the swapchain is live; GetDesc1 returns a POD descriptor.
         let (real_format, buffer_count) = match unsafe { swapchain.GetDesc1() } {
@@ -924,6 +1234,13 @@ impl FramegenRuntime {
             _descs: descs,
             requested: request,
         });
+        // The callback queries the interpolation texture on the swapchain context; attach the raw
+        // pointers now (the FG context attaches in `ensure_context`).
+        if let Some(library) = self.library.as_ref() {
+            self.callback
+                .set_swapchain(library.query_pointer(), context, request.format);
+        }
+        self.callback.update_display(request.width, request.height);
         self.create_error = None;
         self.needs_reset = true;
         self.frame_id = 0;
@@ -985,7 +1302,11 @@ impl FramegenRuntime {
     }
 
     /// `amdFgEnsureContext` (`amd_fg.cpp:1812-1934`): create the FG context for a display size,
-    /// max render size and back-buffer format; reuse it while it covers the request.
+    /// max render size and back-buffer **DXGI** format; reuse it while it covers the request.
+    ///
+    /// The create descriptor wants an FFX `FfxApiSurfaceFormat`, not a DXGI ordinal; the oracle
+    /// converted through `ffxApiGetSurfaceFormatDX12` (`amdFgEnsureContextForSurface:1734-1741`).
+    /// Taking DXGI here makes the wrong-unit mistake unrepresentable at the call site.
     ///
     /// Returns `Ok(true)` when a context was created. A size/format change destroys and recreates
     /// the context: the caller must have waited for the GPU to idle (the oracle's
@@ -996,7 +1317,7 @@ impl FramegenRuntime {
         device: &ID3D12Device,
         display: (u32, u32),
         max_render: (u32, u32),
-        back_buffer_format: u32,
+        dxgi_format: u32,
     ) -> Result<bool, FfxError> {
         if !self.effective_enabled() {
             return Err(FfxError::Disabled {
@@ -1006,6 +1327,15 @@ impl FramegenRuntime {
         if display.0 == 0 || display.1 == 0 {
             return Err(FfxError::Argument {
                 message: "FG context: zero display size".to_owned(),
+            });
+        }
+        let back_buffer_format = api::surface_format_from_dxgi(dxgi_format);
+        if back_buffer_format == api::FFX_API_SURFACE_FORMAT_UNKNOWN {
+            return Err(FfxError::Argument {
+                message: format!(
+                    "FG context: DXGI format {dxgi_format} is not an FFX surface format \
+                     (expected R8G8B8A8_UNORM=28 or R10G10B10A2_UNORM=24)"
+                ),
             });
         }
         let max_render = (
@@ -1091,9 +1421,9 @@ impl FramegenRuntime {
         descs.version.header.next = &mut descs.backend.header;
 
         evidence(format!(
-            "[dx12-fg] context create begin: display={}x{} maxRender={}x{} fmt={back_buffer_format} \
-             flags=0x{flags:x} ({}) version=0x{:08x} (first create may compile driver shaders; \
-             this must stay off the first rendered frame)",
+            "[dx12-fg] context create begin: display={}x{} maxRender={}x{} dxgi={dxgi_format} \
+             fmt={back_buffer_format} flags=0x{flags:x} ({}) version=0x{:08x} (first create may \
+             compile driver shaders; this must stay off the first rendered frame)",
             display.0,
             display.1,
             max_render.0,
@@ -1142,11 +1472,16 @@ impl FramegenRuntime {
             display.0, display.1, max_render.0, max_render.1
         ));
         self.provider = provider;
+        // The frame-generation callback dispatches on this context from FFX's present thread; the
+        // raw pointers go into the atomics (it cannot borrow the library there).
+        self.callback
+            .set_fg_context(library.dispatch_pointer(), context);
         self.context = Some(ContextState {
             context,
             display,
             max_render,
             back_buffer_format,
+            dxgi_format,
             flags,
             _descs: descs,
         });
@@ -1207,9 +1542,21 @@ impl FramegenRuntime {
         };
 
         // ---- configure (callbacks / interp rect / frameID) -------------------------------
-        // `frameGenerationEnabled` stays false until the interpolation dispatch callback is
-        // wired (W5.3 live-surface step). This keeps the per-frame path proven without asking
-        // the provider to generate frames nobody dispatches.
+        // Generation is enabled only when this frame has real depth/MV inputs and the callback
+        // pointers are attached; the callback then dispatches the interpolated frame during
+        // Present. Without capture the swapchain still presents the real frames
+        // (`frameGenerationEnabled=false`, the oracle's no-input path).
+        let callbacks_ready = self.callback.is_ready();
+        let enable_interpolation = have_capture && callbacks_ready;
+        if have_capture && !callbacks_ready && !self.callback_missing_logged {
+            self.callback_missing_logged = true;
+            evidence(
+                "[dx12-fg] prepare: the interpolation callback is not attached yet; the FI \
+                 swapchain presents real frames only",
+            );
+        }
+        // Store the per-frame reset decision the callback will read by this exact frameID.
+        self.callback.store_reset(frame_id, reset);
         let configure = ConfigureDescFrameGeneration {
             header: FfxApiHeader {
                 r#type: FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION,
@@ -1218,9 +1565,19 @@ impl FramegenRuntime {
             swapchain: swapchain_ptr,
             present_callback: None,
             present_callback_user_context: ptr::null_mut(),
-            frame_generation_callback: None,
-            frame_generation_callback_user_context: ptr::null_mut(),
-            frame_generation_enabled: 0,
+            // The HUD/present callback stays deferred (the blit still composites the HUD before
+            // interpolation); the generation callback is what makes the FI swapchain interpolate.
+            frame_generation_callback: if callbacks_ready {
+                Some(frame_generation_callback)
+            } else {
+                None
+            },
+            frame_generation_callback_user_context: if callbacks_ready {
+                self.callback_ptr()
+            } else {
+                ptr::null_mut()
+            },
+            frame_generation_enabled: u8::from(enable_interpolation),
             allow_async_workloads: u8::from(allow_async),
             hud_less_color: FfxApiResource::default(),
             flags: 0,
@@ -1251,14 +1608,16 @@ impl FramegenRuntime {
         }
         self.last_configured_id = frame_id;
         self.rendered = self.rendered.saturating_add(1);
+        self.interpolation_enabled = enable_interpolation;
         if !have_capture {
             return Ok(PrepareStats {
                 frame_id,
                 reset,
                 dispatched: false,
+                interpolating: false,
                 millis: started.elapsed().as_secs_f64() * 1000.0,
                 rendered: self.rendered,
-                presented: self.presented,
+                presented: self.rendered.saturating_add(self.callback.generated()),
             });
         }
 
@@ -1347,9 +1706,10 @@ impl FramegenRuntime {
                     frame_id,
                     reset,
                     dispatched: true,
+                    interpolating: enable_interpolation,
                     millis,
                     rendered: self.rendered,
-                    presented: self.presented,
+                    presented: self.rendered.saturating_add(self.callback.generated()),
                 })
             }
             Err(error) => {
@@ -1369,13 +1729,19 @@ impl FramegenRuntime {
         }
     }
 
-    /// Count one presented frame (rendered or generated) after a successful `Present`.
+    /// Count one app-level `Present` call.
     ///
-    /// Kept explicit so the caller reports what actually reached the display controller instead
-    /// of counting submits.
+    /// This is **not** the presented-frame count: with frame generation the FI swapchain presents
+    /// `rendered + generated` frames internally, and only the app frames reach this counter.
+    /// [`Self::frames`] is the honest source for status/stats.
     pub fn note_presented(&mut self) -> u64 {
-        self.presented = self.presented.saturating_add(1);
-        self.presented
+        self.app_presents = self.app_presents.saturating_add(1);
+        self.app_presents
+    }
+
+    /// The stable pointer the provider stores in `frameGenerationCallbackUserContext`.
+    fn callback_ptr(&self) -> *mut c_void {
+        self.callback.as_ref() as *const CallbackContext as *mut c_void
     }
 
     /// One-line status for `dx12GetAmdFgStatus`. Never claims a context that does not exist.
@@ -1389,25 +1755,30 @@ impl FramegenRuntime {
                 .provider
                 .as_ref()
                 .map_or_else(|| "0x0".to_owned(), |value| provider_id_text(value.id));
+            let (rendered, generated, presented) = self.frames();
             return format!(
                 "AMD FG: ready provider='{provider}' (id={id}) display={}x{} maxRender={}x{} \
-                 fmt={} flags=0x{:x} frameID={} rendered={} generated={} presented={} \
-                 prepareOk={} prepareFail={} enabled={} active={} interpolation=off (live-surface \
-                 handoff pending)",
+                 fmt={}(dxgi={}) flags=0x{:x} frameID={} rendered={rendered} generated={generated} \
+                 presented={presented} appPresents={} prepareOk={} prepareFail={} enabled={} \
+                 active={} interpolation={}",
                 context.display.0,
                 context.display.1,
                 context.max_render.0,
                 context.max_render.1,
                 context.back_buffer_format,
+                context.dxgi_format,
                 context.flags,
                 self.frame_id,
-                self.rendered,
-                self.generated,
-                self.presented,
+                self.app_presents,
                 self.prepare_ok,
                 self.prepare_fail,
                 u8::from(self.effective_enabled()),
                 u8::from(self.is_active()),
+                if self.interpolation_enabled {
+                    "on"
+                } else {
+                    "off"
+                },
             );
         }
         if let Some(state) = &self.swapchain {
@@ -1436,19 +1807,26 @@ impl FramegenRuntime {
         if !self.effective_enabled() {
             return String::new();
         }
+        let (rendered, generated, presented) = self.frames();
         format!(
-            "stats: rendered={} generated={} presented={} frameID={} prepareOk={} prepareFail={} \
-             hudRoute={} gatePx={:.1} interpolation=off",
-            self.rendered,
-            self.generated,
-            self.presented,
+            "stats: rendered={} generated={} presented={} appPresents={} frameID={} prepareOk={} \
+             prepareFail={} hudRoute={} gatePx={:.1} interpolation={}",
+            rendered,
+            generated,
+            presented,
+            self.app_presents,
             self.frame_id,
             self.prepare_ok,
             self.prepare_fail,
             hud::route_name(hud::route_from_env(
                 std::env::var("DX12_FG_HUD").ok().as_deref()
             )),
-            self.interp_gate_px()
+            self.interp_gate_px(),
+            if self.interpolation_enabled {
+                "on"
+            } else {
+                "off"
+            }
         )
     }
 
@@ -1458,19 +1836,67 @@ impl FramegenRuntime {
     /// (`amd_fg.cpp:1749-1772`). A live caller must be at a GPU-idle point (the oracle's
     /// `deviceWaitIdle` in `amdFgShutdown:1941-1943`); this crate owns no device and cannot wait.
     pub fn shutdown(&mut self) {
+        // With async workloads enabled FFX runs prepare/interpolation on its own compute queue;
+        // destroying the contexts while that queue is in flight final-releases `FFX_MLFI_PASS_*`
+        // state objects still referenced by GPU work (validation ERROR 921, then an access
+        // violation inside ffxDestroyContext). The swapchain's WaitForPresents dispatch is the
+        // supported drain point before shutdown.
+        self.wait_for_presents();
         self.destroy_context();
         self.destroy_swapchain();
+        self.callback.clear();
         self.provider = None;
         self.frame_id = 0;
         self.last_configured_id = 0;
         self.last_prepare = None;
         self.needs_reset = true;
+        self.interpolation_enabled = false;
+    }
+
+    /// `ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12` on the swapchain context.
+    ///
+    /// Blocks until the FI swapchain's outstanding work is complete. A provider error is logged
+    /// and does not prevent the destroy attempt (the caller is already at a shutdown point).
+    fn wait_for_presents(&self) {
+        let Some(state) = self.swapchain.as_ref() else {
+            return;
+        };
+        let Some(library) = self.library.as_ref() else {
+            return;
+        };
+        let descriptor = api::DispatchDescFrameGenerationSwapChainWaitForPresentsDx12 {
+            header: FfxApiHeader {
+                r#type:
+                    api::FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12,
+                next: ptr::null_mut(),
+            },
+        };
+        // SAFETY: the swapchain context is live and the descriptor is a fully initialised POD;
+        // the shim catches a provider fault.
+        let outcome = unsafe {
+            crate::guarded::dispatch_guarded_raw(
+                library.dispatch_pointer(),
+                state.context,
+                &descriptor.header,
+            )
+        };
+        match outcome {
+            Ok(()) => {
+                evidence("[dx12-fg] WaitForPresents dispatch ok (safe teardown point)");
+            }
+            Err(error) => {
+                evidence(format!(
+                    "[dx12-fg] WaitForPresents dispatch: {error}; destroying the contexts anyway"
+                ));
+            }
+        }
     }
 
     fn destroy_context(&mut self) {
         let Some(state) = self.context.take() else {
             return;
         };
+        evidence("[dx12-fg] DestroyContext(FG) begin");
         if let Some(library) = &self.library {
             let mut handle = state.context;
             library.destroy_context(&mut handle);
@@ -1482,6 +1908,7 @@ impl FramegenRuntime {
         let Some(state) = self.swapchain.take() else {
             return;
         };
+        evidence("[dx12-fg] DestroyContext(swapchain) begin");
         if let Some(library) = &self.library {
             let mut handle = state.context;
             library.destroy_context(&mut handle);
@@ -1866,6 +2293,73 @@ mod tests {
         assert_eq!(jitter_sign_from_env(None), -1.0);
         assert_eq!(jitter_sign_from_env(Some("0")), -1.0);
         assert_eq!(jitter_sign_from_env(Some("1")), 1.0);
+    }
+
+    #[test]
+    fn the_reset_ring_is_keyed_by_frame_id_like_the_oracle() {
+        let context = CallbackContext::default();
+        assert_eq!(context.lookup_reset(1), None, "no decision stored yet");
+        context.store_reset(1, true);
+        context.store_reset(2, false);
+        assert_eq!(context.lookup_reset(1), Some(true));
+        assert_eq!(context.lookup_reset(2), Some(false));
+        // The slot for frame 1 is reused by frame 1 + RESET_RING; the old entry must be
+        // recognised as stale instead of returning the previous decision.
+        let wrapped = 1 + RESET_RING as u64;
+        context.store_reset(wrapped, false);
+        assert_eq!(context.lookup_reset(1), None, "stale slot is invalidated");
+        assert_eq!(context.lookup_reset(wrapped), Some(false));
+        // Ring neighbours are untouched.
+        assert_eq!(context.lookup_reset(2), Some(false));
+    }
+
+    #[test]
+    fn the_callback_context_tracks_attachment_and_clears() {
+        unsafe extern "system" fn dummy_query(
+            _context: *mut api::FfxContext,
+            _desc: *mut FfxApiHeader,
+        ) -> u32 {
+            api::FFX_API_RETURN_OK
+        }
+        unsafe extern "system" fn dummy_dispatch(
+            _context: *mut api::FfxContext,
+            _desc: *const FfxApiHeader,
+        ) -> u32 {
+            api::FFX_API_RETURN_OK
+        }
+        let context = CallbackContext::default();
+        assert!(!context.is_ready(), "no pointers attached");
+        let fake_context = std::ptr::NonNull::<c_void>::dangling().as_ptr();
+        context.set_swapchain(dummy_query, fake_context, 28);
+        context.set_fg_context(dummy_dispatch, fake_context);
+        assert!(context.is_ready());
+        assert!(!context.hdr.load(Ordering::Acquire), "RGBA8 is SDR");
+        context.set_swapchain(dummy_query, fake_context, 24);
+        assert!(context.hdr.load(Ordering::Acquire), "R10G10B10A2 is HDR10");
+        context.clear();
+        assert!(!context.is_ready(), "shutdown detaches every pointer");
+    }
+
+    #[test]
+    fn presented_is_rendered_plus_generated_and_app_presents_are_separate() {
+        let mut runtime = FramegenRuntime::new();
+        runtime.rendered = 5;
+        runtime.callback.generated.store(3, Ordering::Release);
+        assert_eq!(runtime.frames(), (5, 3, 8));
+        runtime.note_presented();
+        runtime.note_presented();
+        assert_eq!(runtime.app_presents(), 2);
+        assert_eq!(
+            runtime.frames().2,
+            8,
+            "app presents must not inflate the presented-frame count"
+        );
+        assert!(!runtime.interpolation_enabled());
+        assert!(
+            !runtime.callback.is_ready(),
+            "no swapchain/context attached"
+        );
+        assert!(!runtime.callback_ptr().is_null(), "boxed context is stable");
     }
 
     #[test]

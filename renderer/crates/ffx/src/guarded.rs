@@ -50,15 +50,35 @@ pub unsafe fn dispatch_guarded(
     context: FfxContext,
     desc: *const FfxApiHeader,
 ) -> Result<(), FfxError> {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { dispatch_guarded_raw(library.dispatch_pointer(), context, desc) }
+}
+
+/// Run a raw `ffxDispatch` pointer under the SEH shim.
+///
+/// The frame-generation callback runs on FFX's present thread, where borrowing the runtime (and
+/// therefore the [`FfxLibrary`]) is not possible; it holds the resolved dispatch pointer in its
+/// atomic callback context instead. This variant is not public API: only the callback module and
+/// [`dispatch_guarded`] call it.
+///
+/// # Safety
+///
+/// `dispatch` must be the live `ffxDispatch` resolved from the loaded loader DLL, `context` must be
+/// the live FFX context created by that library, and `desc` must point at a `repr(C)` dispatch
+/// descriptor that stays valid until the call returns.
+pub unsafe fn dispatch_guarded_raw(
+    dispatch: PfnFfxDispatch,
+    context: FfxContext,
+    desc: *const FfxApiHeader,
+) -> Result<(), FfxError> {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (library, context, desc);
+        let _ = (dispatch, context, desc);
         return Err(FfxError::NotLoaded);
     }
 
     #[cfg(target_os = "windows")]
     {
-        let dispatch = library.dispatch_pointer();
         let mut context = context;
         // `catch_unwind` cannot catch an SEH exception; it is here for the wrapper itself (a
         // panic in a future descriptor builder must not cross the ffx call boundary). The shim

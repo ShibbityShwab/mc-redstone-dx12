@@ -21,8 +21,8 @@
 //!   and reports a provider version;
 //! * `ffxConfigureDescFrameGeneration` + `ffxDispatchDescFrameGenerationPrepareV2` run every frame
 //!   through the SEH shim with real depth/MV textures, and `Present` on the FFX swapchain succeeds;
-//! * it does **not** prove frame uplift: the interpolation callback is not wired yet, so the
-//!   configure keeps `frameGenerationEnabled = false` (no generated frames can be presented).
+//! * the frame-generation callback generates the interpolated frame during `Present`, so
+//!   `generated > 0` and `presented = rendered + generated` are asserted deliverables.
 
 #![allow(unsafe_code)] // a raw D3D12 command list records the clear/barriers around FFX
 
@@ -458,6 +458,10 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
             stats.dispatched,
             "frame {frame} had depth/MV but did not dispatch"
         );
+        assert!(
+            stats.interpolating,
+            "frame {frame} had depth/MV and attached callbacks, so generation must be enabled"
+        );
         assert_eq!(
             stats.frame_id,
             u64::from(frame) + 1,
@@ -504,9 +508,8 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
         framegen.note_presented();
 
         if frame == 0 {
-            // The swapchain context owns the interpolation texture; it appears after the first
-            // configure. Useful evidence for the next milestone (interpolation dispatch), not a
-            // gate for this one.
+            // The swapchain context owns the interpolation texture; the callback queries it when
+            // FFX does not prefill it, so a post-present query is the first live evidence.
             match framegen.query_interpolation_texture() {
                 Ok(texture) => {
                     evidence(format!(
@@ -530,15 +533,29 @@ fn framegen_for_hwnd_swapchain_context_and_prepare() {
     evidence(format!(
         "[dx12-fg] gpu probe stats: rendered={rendered} generated={generated} \
          presented={presented} presents={presents} prepareOk={prepare_ok} prepareFail={prepare_fail} \
-         active={} interpolation=off",
-        u8::from(framegen.is_active())
+         active={} interpolation={}",
+        u8::from(framegen.is_active()),
+        if framegen.interpolation_enabled() {
+            "on"
+        } else {
+            "off"
+        }
     ));
     assert_eq!(rendered, u64::from(FRAMES));
-    assert_eq!(presented, u64::from(FRAMES));
+    assert!(
+        generated > 0,
+        "the frame-generation callback produced no generated frame"
+    );
+    assert_eq!(
+        presented,
+        rendered + generated,
+        "presented must be rendered + generated (the FI swapchain presents internally)"
+    );
     assert_eq!(presents, FRAMES);
     assert_eq!(
-        generated, 0,
-        "interpolation is not wired: no generated frames"
+        framegen.app_presents(),
+        u64::from(FRAMES),
+        "one app-level Present per frame"
     );
     assert_eq!(prepare_ok, u64::from(FRAMES));
     assert_eq!(prepare_fail, 0);

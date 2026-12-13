@@ -542,6 +542,17 @@ pub struct QueryDescFrameGenerationSwapChainInterpolationTextureDx12 {
     pub output_texture: *mut FfxApiResource,
 }
 
+/// `ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12`
+/// (`dx12/ffx_api_framegeneration_dx12.h:85-89`).
+///
+/// The dispatch blocks until the swapchain's outstanding presents/queues are drained; it is the
+/// supported way to reach a safe teardown point with async workloads enabled.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescFrameGenerationSwapChainWaitForPresentsDx12 {
+    pub header: FfxApiHeader,
+}
+
 /// Packed SDK version → `major.minor.patch` (shared by every effect).
 pub fn version_text(version: u32) -> String {
     format!(

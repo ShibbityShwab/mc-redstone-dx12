@@ -455,6 +455,12 @@ impl FfxLibrary {
         self.create_context
     }
 
+    /// The raw `ffxQuery` pointer, for the frame-generation callback (which must not borrow the
+    /// runtime from FFX's present thread).
+    pub(crate) fn query_pointer(&self) -> PfnFfxQuery {
+        self.query
+    }
+
     /// `ffxConfigure` on a context (or on the global state when `context` is null).
     pub(crate) fn configure(
         &self,

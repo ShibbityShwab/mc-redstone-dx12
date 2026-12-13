@@ -64,7 +64,9 @@ use thiserror::Error;
 use redstone_diag::{Level, diag, evidence};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
-use windows::Win32::Graphics::Dxgi::{IDXGIFactory4, IDXGISwapChain3};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, IDXGIFactory4, IDXGISwapChain3,
+};
 use windows::core::Interface;
 
 use crate::device::{Device, Queue};
@@ -74,9 +76,10 @@ use crate::heap::{
     DescriptorHeap, DescriptorHeapType, HeapError, HeapSlot, PERSISTENT_RTV_HEAP_SLOTS,
 };
 use crate::swapchain::{
-    HdrClock, HdrConfig, HdrDecision, HdrFormatCache, PRESENT_ALLOW_TEARING, PresentHr,
-    PresentMode, PresentParams, SURFACE_BUFFER_COUNT, SwapChain, SwapChainConfig, SwapChainError,
-    SwapChainFormat, choose_format, classify_present, detect_output, hr_text, resize_should_retry,
+    HdrClock, HdrConfig, HdrDecision, HdrFormatCache, MAX_FLIP_BUFFER_COUNT, MIN_FLIP_BUFFER_COUNT,
+    PRESENT_ALLOW_TEARING, PresentHr, PresentMode, PresentParams, SURFACE_BUFFER_COUNT, SwapChain,
+    SwapChainConfig, SwapChainError, SwapChainFormat, choose_format, classify_present,
+    detect_output, hr_text, resize_should_retry,
 };
 
 // ---------------------------------------------------------------------------
@@ -167,6 +170,20 @@ pub enum SurfaceError {
         /// What made the surface unusable.
         reason: String,
     },
+
+    /// The swapchain is owned by AMD Frame Generation and this operation would resize/recreate it.
+    ///
+    /// The surface must be restored to its own swapchain first
+    /// ([`Surface::restore_created_swapchain`]) — the FI swapchain's lifetime belongs to the FFX
+    /// context and it must be destroyed under device idle.
+    #[error(
+        "surface swapchain is owned by AMD Frame Generation; {operation} must go through the FG \
+         runtime"
+    )]
+    ExternalSwapChain {
+        /// The rejected operation.
+        operation: &'static str,
+    },
 }
 
 impl SurfaceError {
@@ -184,6 +201,7 @@ impl SurfaceError {
             | Self::WrongState { .. }
             | Self::BackBufferIndex { .. }
             | Self::InvalidResize { .. }
+            | Self::ExternalSwapChain { .. }
             | Self::Lost { .. } => false,
         }
     }
@@ -866,6 +884,15 @@ impl Surface {
             return Ok(ConfigureOutcome::Unchanged);
         }
 
+        // An FFX-created FrameInterpolation swapchain has no resize contract: its lifetime belongs
+        // to the FG context, so a size/format change must destroy and recreate it through the FG
+        // runtime. Refuse instead of issuing a ResizeBuffers that cannot succeed.
+        if self.is_external_swapchain() {
+            return Err(SurfaceError::ExternalSwapChain {
+                operation: "configure a different size/format",
+            });
+        }
+
         let released = self.state.begin_resize()?;
         if let Some(index) = released {
             evidence(format!(
@@ -1096,6 +1123,302 @@ impl Surface {
             u8::from(composition),
             self.format.dxgi().0,
             u8::from(self.format.is_hdr())
+        ));
+        Ok(())
+    }
+
+    /// Adopt a swapchain created outside this layer: AMD Frame Generation's ForHwnd FI swapchain.
+    ///
+    /// The FI swapchain replaces the surface-created one. FFX handed the caller one owned
+    /// `IDXGISwapChain4` reference; the caller passes a `IDXGISwapChain3` cast of that same object
+    /// and keeps the FG runtime's own reference alive. This method:
+    ///
+    /// * validates the real desc (flip model, 2..=16 buffers, a format this surface can present);
+    /// * drains the queue/present fences, releases the surface-created swapchain and its back
+    ///   buffers, and adopts the FI swapchain with `allow_tearing = false`;
+    /// * rebuilds the back-buffer/RTV/fence tables from the FI swapchain's real buffer count.
+    ///
+    /// The surface then acquires/presents through the FI swapchain, and `configure` refuses a
+    /// size/format change until [`Self::restore_created_swapchain`] runs. The caller must be at a
+    /// GPU-idle point and no back buffer may be acquired.
+    pub fn adopt_external_swapchain(
+        &mut self,
+        device: &Device,
+        swapchain: IDXGISwapChain3,
+    ) -> Result<(), SurfaceError> {
+        if matches!(self.state, SurfaceState::Closed | SurfaceState::Lost) {
+            return Err(self.state.wrong_state("adopt_external_swapchain"));
+        }
+        if self.state.acquired_index().is_some() {
+            return Err(self.state.wrong_state("adopt_external_swapchain"));
+        }
+        if self.is_external_swapchain() {
+            return Err(SurfaceError::ExternalSwapChain {
+                operation: "adopt a second external swapchain",
+            });
+        }
+        // SAFETY: the caller guarantees a live FI swapchain; GetDesc1 returns a POD descriptor.
+        let desc = unsafe { swapchain.GetDesc1() }.map_err(|error| {
+            SurfaceError::SwapChain(SwapChainError::from_windows(
+                "IDXGISwapChain3::GetDesc1",
+                &error,
+            ))
+        })?;
+        let format =
+            SwapChainFormat::from_dxgi(desc.Format).ok_or(SurfaceError::ExternalSwapChain {
+                operation: "unsupported external swapchain format",
+            })?;
+        if format != self.format {
+            return Err(SurfaceError::ExternalSwapChain {
+                operation: "external swapchain format differs from the surface",
+            });
+        }
+        if !(MIN_FLIP_BUFFER_COUNT..=MAX_FLIP_BUFFER_COUNT).contains(&desc.BufferCount) {
+            return Err(SurfaceError::SwapChain(SwapChainError::BufferCount {
+                count: desc.BufferCount,
+                min: MIN_FLIP_BUFFER_COUNT,
+                max: MAX_FLIP_BUFFER_COUNT,
+            }));
+        }
+        if desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD
+            && desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+        {
+            return Err(SurfaceError::ExternalSwapChain {
+                operation: "external swapchain is not flip model",
+            });
+        }
+
+        let released = self.state.begin_resize()?;
+        debug_assert!(
+            released.is_none(),
+            "an acquired back buffer is rejected above"
+        );
+        let drained = match self.drain_gpu(device, Some(DEFAULT_WAIT_TIMEOUT)) {
+            Ok(drained) => drained,
+            Err(error) => {
+                self.state.mark_lost();
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.wait_present_fences(device, Some(DEFAULT_WAIT_TIMEOUT)) {
+            self.state.mark_lost();
+            return Err(error);
+        }
+        if let Some(old) = &self.swap_chain {
+            old.unbind_composition();
+        }
+        self.swap_chain = None;
+        release_back_buffers(&drained, &mut self.back_buffers, &mut self.fences);
+        let tier = crate::swapchain::EXTERNAL_FG_TIER;
+        self.swap_chain = Some(SwapChain::adopt_external(
+            swapchain,
+            format,
+            desc.BufferCount,
+        ));
+        self.format = format;
+        self.buffer_count = desc.BufferCount;
+        self.width = desc.Width.max(1);
+        self.height = desc.Height.max(1);
+        let buffer_count = match self.refresh_back_buffers(device) {
+            Ok(count) => count,
+            Err(error) => {
+                self.state.mark_lost();
+                return Err(error);
+            }
+        };
+        self.state.finish_resize()?;
+        self.generation = self.generation.wrapping_add(1);
+        evidence(format!(
+            "[dx12-fg] surface adopted external FI swapchain: {}x{} fmt={} buffers={buffer_count} \
+             tier={tier}",
+            self.width,
+            self.height,
+            self.format.dxgi().0
+        ));
+        Ok(())
+    }
+
+    /// Release the surface-created swapchain ahead of an external (FFX) FI swapchain create.
+    ///
+    /// DXGI allows only one flip-model swapchain to drive a window's presentation at a time, and
+    /// FFX's `ffxCreateContextDescFrameGenerationSwapChainForHwndDX12` returns a runtime error
+    /// while a competing flip-model swapchain is alive on the same HWND (measured: the offscreen
+    /// FG probe, which has no surface swapchain, succeeds; the live surface failed until this
+    /// release was added). The oracle's ForHwnd path replaces `s->swapChain`, so releasing first is
+    /// the same end state.
+    ///
+    /// The surface is left without a swapchain but keeps its size/format/state; on a failed attach
+    /// [`Self::restore_created_swapchain`] rebuilds the surface-owned one. The caller must be at a
+    /// GPU-idle point and no back buffer may be acquired.
+    pub fn release_swapchain_for_external(
+        &mut self,
+        device: &Device,
+        timeout: Option<Duration>,
+    ) -> Result<(), SurfaceError> {
+        if self.is_external_swapchain() {
+            return Err(SurfaceError::ExternalSwapChain {
+                operation: "release a swapchain owned by AMD Frame Generation",
+            });
+        }
+        if matches!(self.state, SurfaceState::Closed | SurfaceState::Lost) {
+            return Err(self.state.wrong_state("release_swapchain_for_external"));
+        }
+        if self.state.acquired_index().is_some() {
+            return Err(self.state.wrong_state("release_swapchain_for_external"));
+        }
+        let drained = match self.drain_gpu(device, timeout) {
+            Ok(drained) => drained,
+            Err(error) => {
+                self.state.mark_lost();
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.wait_present_fences(device, timeout) {
+            self.state.mark_lost();
+            return Err(error);
+        }
+        if let Some(old) = &self.swap_chain {
+            old.unbind_composition();
+        }
+        self.swap_chain = None;
+        release_back_buffers(&drained, &mut self.back_buffers, &mut self.fences);
+        evidence(
+            "[dx12-fg] surface released its created swapchain before the FFX ForHwnd create \
+             (one flip-model swapchain per HWND)",
+        );
+        Ok(())
+    }
+
+    /// Whether the current swapchain was created outside this layer (AMD Frame Generation).
+    pub fn is_external_swapchain(&self) -> bool {
+        self.swap_chain.as_ref().is_some_and(SwapChain::is_external)
+    }
+
+    /// Drop the adopted external swapchain reference without creating a replacement.
+    ///
+    /// The caller must already be GPU-idle and hold no acquired back buffer (configure detach
+    /// drains first; teardown releases the buffers). The FI swapchain object stays alive as long as
+    /// the FG runtime holds its own reference; the runtime destroys the contexts — and therefore
+    /// its reference — next. Only after that may a surface-owned swapchain be created on the same
+    /// HWND (one flip-model swapchain per window).
+    pub fn release_external_swapchain(&mut self) -> bool {
+        if !self.is_external_swapchain() {
+            return false;
+        }
+        self.swap_chain = None;
+        evidence(
+            "[dx12-fg] surface dropped its adopted FI swapchain reference (FG contexts destroy next)",
+        );
+        true
+    }
+
+    /// Release an adopted FI swapchain and rebuild a surface-owned swapchain at the current
+    /// size/format.
+    ///
+    /// This is the detach half of [`Self::adopt_external_swapchain`] and must run **before** the FG
+    /// contexts are destroyed (their lifetime owns the FI swapchain). The queue and present fences
+    /// are drained first, then the surface-owned swapchain is recreated and its back buffers
+    /// fetched, so a following `configure` of the same size can take its `Unchanged` path safely.
+    pub fn restore_created_swapchain(
+        &mut self,
+        device: &Device,
+        timeout: Option<Duration>,
+    ) -> Result<(), SurfaceError> {
+        if !self.is_external_swapchain() {
+            // A failed external attach may have released the surface swapchain already; rebuild it
+            // so the caller's fallback is the surface-owned present path, not a swapchain-less
+            // surface.
+            if self.swap_chain.is_some() {
+                return Ok(());
+            }
+            if matches!(self.state, SurfaceState::Closed | SurfaceState::Lost) {
+                return Err(self.state.wrong_state("restore_created_swapchain"));
+            }
+            let drained = match self.drain_gpu(device, timeout) {
+                Ok(drained) => drained,
+                Err(error) => {
+                    self.state.mark_lost();
+                    return Err(error);
+                }
+            };
+            let width = self.width;
+            let height = self.height;
+            let format = self.format;
+            if let Err(error) = self.recreate(device, width, height, format, &drained) {
+                self.state.mark_lost();
+                return Err(error);
+            }
+            let buffer_count = match self.refresh_back_buffers(device) {
+                Ok(count) => count,
+                Err(error) => {
+                    self.state.mark_lost();
+                    return Err(error);
+                }
+            };
+            self.generation = self.generation.wrapping_add(1);
+            evidence(format!(
+                "[dx12-fg] surface recreated its swapchain after a failed FI attach: {}x{} fmt={} \
+                 buffers={buffer_count}",
+                self.width,
+                self.height,
+                self.format.dxgi().0
+            ));
+            return Ok(());
+        }
+        if matches!(self.state, SurfaceState::Closed | SurfaceState::Lost) {
+            return Err(self.state.wrong_state("restore_created_swapchain"));
+        }
+        let released = self.state.begin_resize()?;
+        if let Some(index) = released {
+            evidence(format!(
+                "configureSurface: releasing acquired backbuffer idx={index} before FG detach"
+            ));
+            let hr = self.swap_chain_ref()?.present(PresentParams {
+                sync_interval: 0,
+                flags: 0,
+            });
+            if hr != 0 {
+                diag!(
+                    Level::Debug,
+                    "configureSurface: FG detach release present returned {}",
+                    hr_text(hr)
+                );
+            }
+        }
+        let drained = match self.drain_gpu(device, timeout) {
+            Ok(drained) => drained,
+            Err(error) => {
+                self.state.mark_lost();
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.wait_present_fences(device, timeout) {
+            self.state.mark_lost();
+            return Err(error);
+        }
+        self.swap_chain = None;
+        release_back_buffers(&drained, &mut self.back_buffers, &mut self.fences);
+        let width = self.width;
+        let height = self.height;
+        let format = self.format;
+        if let Err(error) = self.recreate(device, width, height, format, &drained) {
+            self.state.mark_lost();
+            return Err(error);
+        }
+        let buffer_count = match self.refresh_back_buffers(device) {
+            Ok(count) => count,
+            Err(error) => {
+                self.state.mark_lost();
+                return Err(error);
+            }
+        };
+        self.state.finish_resize()?;
+        self.generation = self.generation.wrapping_add(1);
+        evidence(format!(
+            "[dx12-fg] surface restored created swapchain: {}x{} fmt={} buffers={buffer_count}",
+            self.width,
+            self.height,
+            self.format.dxgi().0
         ));
         Ok(())
     }
