@@ -1612,6 +1612,16 @@ def run_gfx_suite(repo: Path, ctx: dict) -> dict:
     env = dict(os.environ)
     env.update({"DX12_DRED": "1", "DX12_WORKSPACE": str(repo),
                 "DX12_INSTANCE": factory_instance(repo)})
+    template = repo / "factory" / "offline-launch.json"
+    if template.exists():
+        env["DX12_OFFLINE"] = "1"
+        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+
+    template = repo / "factory" / "offline-launch.json"
+    if template.exists():
+        env["DX12_OFFLINE"] = "1"
+        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+
     res = run_process(
         [sys.executable, str(repo / "scripts" / "gfx-suite.py"), "--no-build"],
         repo, 1500,
@@ -2200,6 +2210,17 @@ def check_opt_nrc_veil(repo: Path, ctx: dict) -> dict:
             "data": {"values": vals, "bounds": bounds}}
 
 
+def offline_client_env(repo: Path, factory: str) -> dict:
+    """Factory client environment: prefer the offline replay lane when a captured
+    template exists (no Microsoft/Prism login), otherwise fall back to Prism."""
+    env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+    template = repo / "factory" / "offline-launch.json"
+    if template.exists():
+        env["DX12_OFFLINE"] = "1"
+        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+    return env
+
+
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
@@ -2234,7 +2255,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         # DRED must be armed before device creation (native/src/dx12_device.cpp reads
         # DX12_DRED at CreateDevice), otherwise a removal leaves no breadcrumbs and
         # CASE-0003's runtime.dred.breadcrumbs gate can never be satisfied.
-        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        env = offline_client_env(repo, factory)
         steps = [
             {"kind": "py", "id": "runtime.channels_start",
              "fn": record_runtime_channels_start},
@@ -2314,7 +2335,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         # safety/mask checks and the run-wide device-removal/DRED checks.
         steps.extend(static_steps())
         factory = factory_instance(repo)
-        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        env = offline_client_env(repo, factory)
         steps.append(ps_step("gfx.build_native", "scripts/build-native-26.4.ps1",
                              ["-RepoRoot", str(repo)], 900, classify_build))
         steps.append(ps_step("gfx.deploy", "scripts/deploy-dx12-26.4.ps1",
@@ -2344,7 +2365,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         # research-backed bounds, then gate opt.nrc.* checks.
         steps.extend(static_steps())
         factory = factory_instance(repo)
-        env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+        env = offline_client_env(repo, factory)
         steps.append(ps_step("opt.build_native", "scripts/build-native-26.4.ps1",
                              ["-RepoRoot", str(repo)], 900, classify_build))
         steps.append(ps_step("opt.deploy", "scripts/deploy-dx12-26.4.ps1",
