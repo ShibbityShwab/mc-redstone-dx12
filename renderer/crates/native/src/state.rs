@@ -1707,15 +1707,18 @@ impl Bridge {
 
     /// `dx12DlssBeginFrame`: bump the capture frame id and clear this frame's validity.
     fn dlss_begin_frame(&mut self, active: bool, not_rendering_game_frames: bool) {
+        // Log outside the session check: this is the only way to distinguish "Java never
+        // called the JNI" from "the session was not created yet" in an in-game trace.
+        if self.capture_begin_logged != Some(active) {
+            self.capture_begin_logged = Some(active);
+            evidence(format!(
+                "[dx12-capture] JNI begin active={active} session={} \
+                 notRendering={not_rendering_game_frames}",
+                self.session.is_some()
+            ));
+        }
         if let Some(session) = self.session.as_mut() {
             session.capture.begin_frame(active);
-            if self.capture_begin_logged != Some(active) {
-                self.capture_begin_logged = Some(active);
-                evidence(format!(
-                    "[dx12-capture] begin active={active} frame={} notRendering={not_rendering_game_frames}",
-                    session.capture.frame_id()
-                ));
-            }
         }
         if !active {
             self.fsr4.reset();
