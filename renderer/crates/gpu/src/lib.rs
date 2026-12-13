@@ -17,6 +17,13 @@
 //! dependency of this crate only for those modules; `contracts` and `footprint` remain pure
 //! CPU. The ownership, adapter-policy, validation and device-lost contracts are
 //! `renderer/docs/DEVICE.md`.
+//!
+//! The W2 resource layer is [`resource`], [`heap`] and [`descriptor`]: typed texture/buffer/sampler
+//! creation with derived clear values and the `Height == 1` stride contract, descriptor heap budgets
+//! and the per-frame push ring, per-context transient RTV/DSV heaps, and the resource-state/barrier
+//! contract. It creates objects and writes descriptors but submits no GPU work. The incident map is
+//! `renderer/docs/RESOURCES.md`; the descriptor-range and stride contracts it reuses are in
+//! `renderer/docs/CONTRACTS.md`.
 
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -24,12 +31,20 @@
 
 pub mod adapter;
 pub mod contracts;
+pub mod descriptor;
 pub mod device;
 pub mod error;
 pub mod fence;
 pub mod footprint;
+pub mod heap;
+pub mod resource;
 
 pub use adapter::{AdapterEntry, AdapterInfo, AdapterList, AdapterLuid, AdapterSelection};
+pub use descriptor::{
+    CbvSrvUavHeap, DescriptorError, DescriptorWriter, FrameViewAllocator, FrameViewKey,
+    FrameViewPlan, FrameViewStats, Sampler, SamplerHeap, TextureView, ViewKind,
+    heap_slot_to_table_slot, resource_layer_probe,
+};
 /// Alias matching the porting manifest's module name (`redstone-gpu::format`).
 pub use device::formats as format;
 pub use device::{
@@ -38,6 +53,17 @@ pub use device::{
 };
 pub use error::GpuError;
 pub use fence::{DEFAULT_WAIT_TIMEOUT, Fence, FenceValues};
+pub use heap::{
+    DescriptorHeap, DescriptorHeapType, FrameSlotSpace, HeapBudget, HeapError, HeapSlot,
+    PushAllocation, PushRing, PushRingConfig, PushTableLayout, PushWrite, SlotAllocator,
+};
+pub use resource::{
+    Barrier, BarrierKind, BarrierQueue, BarrierStats, Buffer, BufferUsage, ClearHint, GpuFormat,
+    HeapKind, MapAccess, MappedRange, MappedUpload, ResourceError, ResourceId, ResourceShape,
+    ResourceState, ResourceStateTracker, ResourceUse, SamplerDescription, Texture,
+    TextureDescription, TextureDimension, TextureUsage, TransitionError, TransitionOutcome,
+    TransitionRequest, UploadRows,
+};
 
 /// Human-readable name of the backend implemented by this crate.
 pub fn backend_name() -> &'static str {
