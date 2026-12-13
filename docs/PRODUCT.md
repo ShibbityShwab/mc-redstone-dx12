@@ -67,7 +67,7 @@ That is the differentiator.
    NVIDIA/Intel controls, no Chinese warning text, no missing menu classes.
 2. **All AMD Redstone features available**: FSR 4 upscaling, Frame Generation, Ray Regeneration,
    Radiance Caching. Default preset must not ship known artifacts (today's clean profile is RR/NRC off;
-   "all-on" still has the NRC veil and RR pop-in — see `docs/ARTIFACTS-2026-12-10.md`).
+   "all-on" still has the NRC veil and RR pop-in — see `docs/archive/ARTIFACTS-2026-12-10.md`).
 3. **Natural Minecraft look.** RT shadows, reflections, GI, physical sky and LabPBR materials used to
    deepen the vanilla art direction — not a photoreal conversion, not a texture-pack look. Adopt the
    LabPBR standard so existing PBR packs work; do not invent a material format.
@@ -195,10 +195,10 @@ still be built/deployed for A/B evidence until cutover. Do not promise a date be
 
 ## 8. Naming and standardization (the "one bench" rule)
 
-1. **One bench**: `scripts/bench.ps1` (rename of `bench-v2.ps1`). Delete `scripts/bench-inproc.ps1`
-   and the v1 spec `docs/HARNESS-26.4.md` (archive it). One spec: `docs/HARNESS.md`. One committed
-   baseline: `bench/baseline.jsonl`. Update all 59 tracked files that mention `bench-v2`, including
-   `factory/cli.py`, its tests, scenarios and the s5 scripts.
+1. **One bench**: `scripts/bench.ps1` — one harness, one spec (`docs/HARNESS.md`), one committed
+   baseline. The deprecated single-pass wrapper was deleted and its v1 spec archived as
+   `docs/archive/HARNESS-26.4.md`; the sweep covered `factory/cli.py`, its tests, scenarios, the s5
+   scripts and every live doc (done 2026-12-13).
 2. **Tools are unversioned**: `build-native.ps1`, `deploy.ps1` (Minecraft/Fabric versions come from
    `java-mod/gradle.properties`, not filenames). No `v1/v2/v3` suffixes except third-party SDK
    versions; history lives in git.
@@ -260,8 +260,10 @@ Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency 
 * Architecture/current state: `README.md`, `AGENTS.md`, `docs/STATUS-26.4-d3d12.md`
 * Product constraints: `docs/STRATEGY-REALMS-AMD-REMIX-LOOK.md`, `docs/RTX-REMIX-FEASIBILITY-2026-12-10.md`
 * Remix gap: `docs/REMIX-ARCHITECTURE-PORT.md`
-* Bench: `docs/HARNESS-V2.md`, `docs/BENCHMARKING-2026-12-12.md` (to be renamed/consolidated)
-* Shipped profile/cost: `docs/ALL-REDSTONE-ON-2026-12-09.md`; artifacts: `docs/ARTIFACTS-2026-12-10.md`
+* Rust porting contracts: `renderer/README.md`, `renderer/docs/PORTING-MANIFEST.md`,
+  `renderer/docs/ABI.md`, `renderer/docs/CONTRACTS.md`
+* Bench: `docs/HARNESS.md`, `docs/BENCHMARKING-2026-12-12.md` (the gfx eval spec)
+* Shipped profile/cost: `docs/ALL-REDSTONE-ON-2026-12-09.md`; artifacts: `docs/archive/ARTIFACTS-2026-12-10.md`
 * Factory: `factory/README.md`; current ledger: 14 cases (13 done, 1 cancelled), recent runs pass.
 * External evidence (2026-12-13): RenderPearl is Mojang's abstraction (OpenGL/Vulkan backends);
   FSR SDK 2.4 signed-bin manifest has `denoiser_dx12`/`radiancecache_dx12` only; Horizon has no

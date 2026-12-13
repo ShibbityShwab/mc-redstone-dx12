@@ -1,7 +1,7 @@
 # s5-ogl-instance.ps1 - the non-DX12 (OpenGL) comparison client for task-5 leg 2.
 #
 # Creates a full Prism instance copy `DX12-26.4-ogl` from the primary instance,
-# following bench-v2's New-InstanceCopy pattern (own game dir, own copy of the
+# following the bench's New-InstanceCopy pattern (own game dir, own copy of the
 # FrozenAB2 harness save, own config), then removes the DirectX mod jar from THAT
 # COPY ONLY so the client falls back to vanilla OpenGL. The primary DX12-26.4
 # instance and payload are never modified.

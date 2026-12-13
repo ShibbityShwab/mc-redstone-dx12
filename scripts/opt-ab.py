@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-lane A/B analyzer (non-shipping).
 
-Consumes harness-v2 matrix JSONLs and their capture PNGs and reports the two
+Consumes bench matrix JSONLs and their capture PNGs and reports the two
 owner-queue measurements:
 
   --nrc-jsonl <file>       NRC A/B: rows nrc-on-{a,b} / nrc-off-{a,b}

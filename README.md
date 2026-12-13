@@ -7,6 +7,11 @@ hardware ray-traced sun shadows.
 It is distributed as a Fabric mod **plus** a native `dx12_mc.dll` — because Minecraft Java is a Java game
 whose renderer is swappable. See [Architecture](#architecture) for why that is not a shortcut.
 
+> **Rewrite in progress (2026-12-13):** the native renderer is being rewritten in Rust under `renderer/`.
+> The C++ tree in `native/` is frozen at tag `cpp-reference-2026-12-13`; this README describes that
+> baseline until the Rust renderer reaches parity. The authoritative product definition is
+> `docs/PRODUCT.md`.
+
 > **Status: experimental.** It runs, renders and is usable, but several defects are open (see
 > [Known issues](#known-issues)). Not affiliated with Mojang, Microsoft, NVIDIA or AMD.
 
@@ -54,7 +59,7 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 | Native-resolution HUD after upscale | ✅ | `[dx12-hud] composite ok hud=1280x720` |
 | In-game settings screen | ✅ | F9 or Video Settings → "DirectXmod Settings…", 27 wired controls |
 | Water mask | ✅ | real `R32_FLOAT` mask from `LevelTargetBundle.waterMask` |
-| In-process benchmark harness | ✅ | `scripts/bench-v2.ps1` (scenario matrix, steady-state series, committed baseline) |
+| In-process benchmark harness | ✅ | `scripts/bench.ps1` (scenario matrix, steady-state series, committed baseline) |
 | FSR Frame Generation (4.0.2) | ✅ enabled (all-on profile) | 2.00× present rate in-world, no freeze; the old cold-start freeze was our own diagnostic re-entering the FI swapchain from inside its present callback (`docs/FRAMEGEN-26.4-COLDSTART-FIX.md`); known latency/UI-at-render-rate/shadow-shimmer caveats |
 | FSR Radiance Caching (0.9.0) | ✅ enabled (all-on profile) | trains in-engine; composite lifts blacks (up to +14% image mean at low sun) rather than adding light — accepted in the all-on decision (`docs/ALL-REDSTONE-ON-2026-12-09.md`) |
 | G-buffer + direct-diffuse denoise | ✅ internal (Ray Regeneration) | P2 UAV-descriptor fix made the radiance ring real (mean 0.70, coverage 51%, resolved 0.644 vs raw 0.689); the dead `gbuffer` switch is gone — the path is automatic inside `rt_denoise=1`, now enabled |
@@ -135,11 +140,11 @@ On a machine whose PowerShell execution policy is Restricted, run a script as
 ## Benchmarking
 
 ```powershell
-# canonical: harness-v2 scenario matrix (one launch, N scenarios, fps + mask + image)
-.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag
-.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag -UpdateBaseline
-.\scripts\bench-v2.ps1 -Mode matrix -Determinism -Tag det
-.\scripts\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
+# canonical: scenario-matrix harness (one launch, N scenarios, fps + mask + image)
+.\scripts\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag
+.\scripts\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-times.json -Tag mytag -UpdateBaseline
+.\scripts\bench.ps1 -Mode matrix -Determinism -Tag det
+.\scripts\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 ```
 
 The harness runs entirely in-process: it opens a **copy** of a test world, freezes time and weather, waits
@@ -147,17 +152,18 @@ for the BLAS/TLAS to settle, samples a steady-state series, reads back the RT ma
 one JSONL row per scenario plus a PNG, and compares against the committed baseline
 (`bench/baseline-matrix.jsonl`) with per-metric tolerances. No mouse, no keystrokes, no focus
 requirements — which matters, because automation cannot reliably drive Minecraft's raw-input SDL window.
-See `docs/HARNESS-V2.md`.
+See `docs/HARNESS.md`.
 
-The legacy single-pass v1 harness (`scripts/bench-inproc.ps1`) is **broken and deprecated**: do not use it
-and do not "fix" it — v2 is canonical and ~13× faster per scenario.
+The deprecated single-pass harness was removed on 2026-12-13; its spec is archived at
+`docs/archive/HARNESS-26.4.md`. `scripts/bench.ps1` is the only benchmark entrypoint and is ~13× faster
+per scenario.
 
 ## Repository layout
 
 ```
 java-mod/     Fabric mod: renderpearl backend, mixins, settings UI, bench entrypoint
 native/       D3D12 renderer: src/, shaders/ (.hlsl), third_party/ (vendored FSR/NGX/XeSS headers), tests/
-bench/        harness-v2 scenarios (scenarios/) and artifacts (matrix-*.jsonl, baseline-matrix.jsonl)
+bench/        bench scenarios (scenarios/) and artifacts (matrix-*.jsonl, baseline-matrix.jsonl)
 docs/         status, audits, harness, porting notes, Remix gap analysis, NRC research
 scripts/      build / deploy / benchmark helpers (paths are parameters/env, see Build)
 ```
@@ -170,7 +176,7 @@ or doing work here.
 
 ## Credits
 
-* [DirectXmod](https://github.com/quantumaidasan/DirectXmod) — the original Java mod this is ported from.
+* [DirectXmod](https://github.com/366862732/DirectXmod) — the original Java mod this is ported from.
 * AMD GPUOpen — FidelityFX SDK 2.4.0 (FSR Upscaling 4.1.2, Ray Regeneration 1.2.1, Frame Generation 4.0.2,
   Radiance Caching 0.9.0).
 * Fabric / Loom, and the Minecraft modding ecosystem that makes the backend seam usable.

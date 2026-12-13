@@ -1,5 +1,5 @@
 {
-  "_comment": "Graphics debug matrix: one fixed pose, per-row feature toggles, mask readbacks and PNG captures. Purpose: visually diff the debug views (RT/RR/NRC/FG/HUD) and look for anomalies and run-to-run instability without long soaks. Generated for the CASE-0003/CASE-0001 visual triage; run with bench-v2 -Mode matrix -NoBuild.",
+  "_comment": "Graphics debug matrix: one fixed pose, per-row feature toggles, mask readbacks and PNG captures. Purpose: visually diff the debug views (RT/RR/NRC/FG/HUD) and look for anomalies and run-to-run instability without long soaks. Generated for the CASE-0003/CASE-0001 visual triage; run with bench.ps1 -Mode matrix -NoBuild.",
   "pose": [20.17, 68.62, -381.82, 45.0],
   "profile": {},
   "scenarios": [

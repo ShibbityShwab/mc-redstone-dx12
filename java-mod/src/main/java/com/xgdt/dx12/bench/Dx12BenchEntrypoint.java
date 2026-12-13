@@ -39,7 +39,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.permissions.PermissionSet;
 
 /**
- * Unattended test entrypoint: harness-v2 scenario matrix + parallel instances.
+ * Unattended test entrypoint: canonical scenario matrix + parallel instances.
  *
  * <p>Why this exists: a single in-process pass used to cost ~40-55 s, of which
  * ~85 % was JVM start, world load and chunk settle. Relaunching per scenario is
@@ -68,8 +68,8 @@ import net.minecraft.server.permissions.PermissionSet;
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12BenchEntrypoint implements ClientModInitializer {
-    private static final String TAG = "[bench-v2]";
-    private static final String SCHEMA = "harness-v2/1";
+    private static final String TAG = "[bench]";
+    private static final String SCHEMA = "harness/1";
     private static final String DEFAULT_OUT =
         "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\bench";
 

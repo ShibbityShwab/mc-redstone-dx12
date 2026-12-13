@@ -2395,7 +2395,7 @@ public final class Dx12RtShadowDriver {
     /**
      * One-shot readback of the guides the G-buffer pass actually WROTE.
      *
-     * <p>Why this is separate from {@link #maybeDumpMaskStats()}: the harness-v2
+     * <p>Why this is separate from {@link #maybeDumpMaskStats()}: the canonical bench
      * scenario runner never arms the mask-evidence series, so a probe that only
      * ran there would be invisible in every matrix row. This is called every
      * frame while the G-buffer is active; the native side performs the blocking
@@ -2799,7 +2799,7 @@ public final class Dx12RtShadowDriver {
     }
 
     // ------------------------------------------------------------------
-    // harness-v2 scenario-matrix façade (inert unless bench_matrix=1)
+    // bench scenario-matrix façade (inert unless bench_matrix=1)
     //
     // The scenario runner lives in com.xgdt.dx12.bench.Dx12BenchEntrypoint and
     // sequences many scenarios in one session. To sample the same steady-state

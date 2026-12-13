@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 DRAW_RE = re.compile(r'\[(\d\d):(\d\d):(\d\d)\].*\[STDERR\]: \[dx12-diag\] draws=(\d+)')
-SESSION_RE = re.compile(r'\[(\d\d):(\d\d):(\d\d)\].*\[bench-v2\] session start:')
+SESSION_RE = re.compile(r'\[(\d\d):(\d\d):(\d\d)\].*\[bench(?:-v2)?\] session start:')
 
 
 def clk_s(h, m, s):

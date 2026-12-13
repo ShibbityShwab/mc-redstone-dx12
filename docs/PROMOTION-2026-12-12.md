@@ -30,7 +30,7 @@ the second step a normal (or trivial) merge rather than a rebase. Nothing was me
   (`sha256 AC5BA369…`); CASE-0006 accepted. Controller acceptance `RUN-20261212-165352-b58806` —
   11/11; CASE-0007 accepted.
 - CASE-0008 triage: 6/6 clean client sessions after an idle gap vs 4/4 hangs earlier; write-up in
-  `docs/TRIAGE-2026-12-12-DEVICE-HUNG.md`. Cases 0003/0008 stay open by design.
+  `docs/archive/TRIAGE-2026-12-12-DEVICE-HUNG.md`. Cases 0003/0008 stay open by design.
 - Owner queue remains CASE-0002 and CASE-0004 (shipped defaults / visual quality) — not changed here.
 
 **Docs branch (tip below)**

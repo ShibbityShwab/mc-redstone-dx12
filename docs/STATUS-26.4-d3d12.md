@@ -6,7 +6,7 @@ what was actually broken in the backend. Two of the three turned out to be measu
 the **title screen**; the evidence is recorded below so nobody has to re-derive it.
 
 > **2026-12-09 evening — repo self-sufficiency + baseline triage** (see
-> `docs/TRIAGE-2026-12-09-EVENING.md`): the repo now builds and runs from its own layout; the triage
+> `docs/archive/TRIAGE-2026-12-09-EVENING.md`): the repo now builds and runs from its own layout; the triage
 > matrix reproduces the post-TLAS-fix baseline (raw mask 0.696 at t-09000, fps 119.2–119.9, all mask
 > deltas ≤0.6%). Sections below describe the state before that pass where they differ.
 
@@ -324,12 +324,12 @@ rt_denoise=0 rt_hand_denoise=1 amd_fg=0 rt_nrc=0 dx12_bench=0.
 ### 8.1 Repo self-sufficiency
 Every script now derives its paths from this checkout (`scripts/common.ps1`: parameter > env >
 repo-relative default > legacy layout > error); `build-native-26.4.ps1`, `deploy-dx12-26.4.ps1`,
-`bench-v2.ps1` and the new `check.ps1` work from the repo layout alone. Native diagnostics resolve
+`bench.ps1` and the new `check.ps1` work from the repo layout alone. Native diagnostics resolve
 `$DX12_WORKSPACE` (scripts set it to the repo root) so `dll-diag.log`/`dll-diag-validation.log` land
 beside the code, not in a hardcoded author path. `scripts/check.ps1` = build + matrix vs committed
 baseline + no-regression log grep, non-zero on any failure: **PASS** on the merged build.
 
-### 8.2 Validation violations (S1, `docs/S1-VALIDATION-2026-12-09.md`)
+### 8.2 Validation violations (S1, `docs/archive/S1-VALIDATION-2026-12-09.md`)
 Debug-layer inventory at the same profile/duration: unique messages **7 -> 4**, ERROR **9 -> 3**,
 WARNING **8050 -> 3432**, CORRUPTION **0**.
 
@@ -358,7 +358,7 @@ Verified already fixed (no re-fix): 2.1 pushDescriptors scratch arrays, 2.3 copy
 frame; the real path is the blit-path FSR dispatch, unchanged). Still open (reported, not fixed): 2.9
 async-timeout latch, 2.10 dead parallel-bundle subsystem + 8 threads, 2.17 P38 lightmap handle.
 
-### 8.4 G-buffer / Ray Regeneration contract (S3, `docs/G-BUFFER-2026-12-09.md`)
+### 8.4 G-buffer / Ray Regeneration contract (S3, `docs/archive/G-BUFFER-2026-12-09.md`)
 The all-zero radiance was a real descriptor bug: the P2 prepare/resolve wrote UAV views at descriptor-table
 offsets 0/1 while the UAV range starts at `kGbUavBase=5`, clobbering the t0/t1 SRVs and leaving u0/u1
 uninitialised. Two-line fix -> radiance ring **meanRaw 0.699/0.716, meanDen 0.667/0.679, coverage
@@ -394,7 +394,7 @@ remains the shipped default.**
   evidence is the 10-entry `terrain_translucent_improved_fog` uniform table containing `WaterMaskSampler`,
   zero `setUniform ... out of range`, zero required-sampler substitutions, on a water-visible shore pose
   (`bench/scenarios/water-pose.json`).
-### 8.7 Measurement stream (S5, `docs/MEASURE-S5-2026-12-09.md`)
+### 8.7 Measurement stream (S5, `docs/archive/MEASURE-S5-2026-12-09.md`)
 Pinned payload: native DLL 4b8b7b94 (the merged build), jar content id ec59f951.
 * **Soak PASS (with stated shortfall):** 80 rows, in-world 419.8 s (7.0 min - window-bounded, not the
   10 min target), 4 poses ~300 blocks apart. fps mean 119.50 (min 118.83, max 119.99, stdev 0.267;
@@ -407,7 +407,7 @@ Pinned payload: native DLL 4b8b7b94 (the merged build), jar content id ec59f951.
   back 8 while the client logs "Changing view distance to 16, from 10"); all four launch legs produced
   identical draws/frame and RT census. The four equal fps rows are not a curve. Settlement: in-process
   harness override or an in-game readback of `options.renderDistance`, then re-run.
-* **Exposure A/B vs non-DX12 = attempted, partial (honest).** With the mod removed the 26.4 client selects **Vulkan** (`Using graphics backend Vulkan ... 26.11.2`), not OpenGL; one Vulkan in-world frame was captured (docs/evidence/exposure-vulkan-presented.png) but a pose-matched second capture was blocked by Prism/26.4 quick-play leaving the client on the title screen. Scene-invariant metrics (identical yaw/pitch/time, fixed 1280x720 HUD): HUD composite identical (hotbar 1.001, all-HUD 0.988) and DX12 sky clipped higher (1.000 vs 0.981 Vulkan) -> no evidence that DX12 is systematically darker; full-frame ratio not claimed (pose translation, correlation 0.27). Evidence: docs/evidence/exposure-*.png + s5-exposure-invariants.json, docs/MEASURE-S5 section 3.
+* **Exposure A/B vs non-DX12 = attempted, partial (honest).** With the mod removed the 26.4 client selects **Vulkan** (`Using graphics backend Vulkan ... 26.11.2`), not OpenGL; one Vulkan in-world frame was captured (docs/evidence/exposure-vulkan-presented.png) but a pose-matched second capture was blocked by Prism/26.4 quick-play leaving the client on the title screen. Scene-invariant metrics (identical yaw/pitch/time, fixed 1280x720 HUD): HUD composite identical (hotbar 1.001, all-HUD 0.988) and DX12 sky clipped higher (1.000 vs 0.981 Vulkan) -> no evidence that DX12 is systematically darker; full-frame ratio not claimed (pose translation, correlation 0.27). Evidence: docs/evidence/exposure-*.png + s5-exposure-invariants.json, docs/archive/MEASURE-S5-2026-12-09.md section 3.
   method + FSR-67%-vs-OpenGL-100% caveat are documented for one ~6 min window.
 * Environment facts for future automation: vanilla 26.4 AFK throttle (`inactivityFpsLimit:"afk"` is 30 fps
   after >1 min idle, tooltip-confirmed in the 26.4 jar - long legs must set "minimized"), and Prism writes
@@ -441,7 +441,7 @@ Full write-up and per-feature evidence: `docs/ALL-REDSTONE-ON-2026-12-09.md`.
 * **Gate:** `scripts/check.ps1` now also asserts RR/FG/NRC liveness lines and passes against the
   re-recorded all-on baseline; its fps tolerance is 10% for this profile because the FG present path
   widens run-to-run fps spread to ~9% (masks stay at 10%).
-* **Harness:** `scripts/bench-v2.ps1` forces `inactivityFpsLimit:"minimized"` during runs and restores
+* **Harness:** `scripts/bench.ps1` forces `inactivityFpsLimit:"minimized"` during runs and restores
   the player's value - vanilla 26.4's AFK throttle otherwise caps long runs at 30 rendered / 60 presented
   once Frame Generation doubles the present rate.
 * **Environment:** the live instance keeps `inactivityFpsLimit:"minimized"` for the demo (original value

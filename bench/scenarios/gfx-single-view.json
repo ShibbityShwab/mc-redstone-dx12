@@ -1,5 +1,5 @@
 {
- "_comment": "Single-row graphics debug view. Feature differences are applied at launch via bench-v2 -Profile rawmask|noshadow|shipped, never live-switched, so a capture cannot freeze on a mid-run feature toggle.",
+ "_comment": "Single-row graphics debug view. Feature differences are applied at launch via bench.ps1 -Profile rawmask|noshadow|shipped, never live-switched, so a capture cannot freeze on a mid-run feature toggle.",
  "pose": [
   20.17,
   68.62,

@@ -85,7 +85,7 @@
   "severity": "P1",
   "source": {
     "kind": "manual",
-    "note": "docs/ARTIFACTS-2026-12-10.md A/B matrix; owner-observed"
+    "note": "docs/archive/ARTIFACTS-2026-12-10.md A/B matrix; owner-observed"
   },
   "status": "done",
   "title": "NRC composite: translucent camera-parallaxed veil and sky darkening",

@@ -23,7 +23,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$bench = Join-Path $repo 'scripts\bench-v2.ps1'
+$bench = Join-Path $repo 'scripts\bench.ps1'
 New-Item -ItemType Directory -Force -Path $CaptureDir | Out-Null
 $captureDirFull = (Resolve-Path -LiteralPath $CaptureDir).Path
 $captureTemplate = Join-Path $captureDirFull ("{0}-frame" -f $Tag)

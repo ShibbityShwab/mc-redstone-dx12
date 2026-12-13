@@ -8,7 +8,7 @@
 #     camera and sky with no keyboard/mouse automation.
 #
 # This script reads the original pose from the last bench session's log line
-#   [bench-v2] original pose X,Y,Z yaw=Y pitch=P
+#   [bench] original pose X,Y,Z yaw=Y pitch=P
 # and writes bench/scenarios/s5-exposure-generated.json plus the options snapshot.
 #
 # Usage:
@@ -35,14 +35,14 @@ $pose = $null
 $poseSource = 'fallback'
 $text = Get-S5FileText $latest
 if ($text) {
-    $m = [regex]::Matches($text, 'bench-v2\] original pose (-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+) yaw=(-?[0-9.]+) pitch=(-?[0-9.]+)')
+    $m = [regex]::Matches($text, 'bench(?:-v2)?\] original pose (-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+) yaw=(-?[0-9.]+) pitch=(-?[0-9.]+)')
     if ($m.Count -gt 0) {
         $last = $m[$m.Count - 1]
         $pose = @(
             [double]$last.Groups[1].Value, [double]$last.Groups[2].Value, [double]$last.Groups[3].Value,
             [double]$last.Groups[4].Value, [double]$last.Groups[5].Value
         )
-        $poseSource = 'latest.log [bench-v2] original pose line'
+        $poseSource = 'latest.log original pose line'
     }
 }
 if ($null -eq $pose) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench-matrix-report.py - turn harness-v2 JSONL rows into a markdown report.
+"""bench-matrix-report.py - turn bench JSONL rows into a markdown report.
 
 Why this exists: the scenario matrix writes one JSONL row per scenario, and the
 comparison rules are the part that must not be left to memory:
@@ -212,7 +212,7 @@ def main():
     mode = "parallel" if parallel else "matrix"
 
     lines = []
-    lines.append("### harness-v2 report - `%s` (%s mode)" % (args.current, mode))
+    lines.append("### bench report - `%s` (%s mode)" % (args.current, mode))
     lines.append("")
     b0 = build_of(cur[0])
     cfg0 = config_of(cur[0])

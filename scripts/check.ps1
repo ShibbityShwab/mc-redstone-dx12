@@ -70,7 +70,7 @@ if (-not $Scenarios) { $Scenarios = Join-Path $benchDir 'scenarios\sun-times.jso
 if (-not (Test-Path $Scenarios)) { throw "scenario file not found: $Scenarios" }
 if (-not (Test-Path $baselinePath)) {
     throw ("no committed baseline at " + $baselinePath +
-        "`n       Record one with: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench-v2.ps1 " +
+        "`n       Record one with: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 " +
         "-Mode matrix -Scenarios .\bench\scenarios\sun-times.json -Tag baseline -UpdateBaseline")
 }
 
@@ -98,8 +98,8 @@ if ($InstanceId) { $benchArgs += @('-InstanceId', $InstanceId) }
 if ($PidScoped) { $benchArgs += @('-PidScoped') }
 if ($ClientStateFile) { $benchArgs += @('-ClientStateFile', $ClientStateFile) }
 if ($KeepClient) { $benchArgs += '-KeepClient' }
-$bench = Invoke-Step 'bench matrix' (Join-Path $PSScriptRoot 'bench-v2.ps1') $benchArgs
-if ($bench.Exit -ne 0) { $failures.Add('bench-v2 failed') | Out-Null }
+$bench = Invoke-Step 'bench matrix' (Join-Path $PSScriptRoot 'bench.ps1') $benchArgs
+if ($bench.Exit -ne 0) { $failures.Add('bench failed') | Out-Null }
 
 $jsonl = Join-Path $benchDir ("matrix-$Tag.jsonl")
 if (-not (Test-Path $jsonl)) {

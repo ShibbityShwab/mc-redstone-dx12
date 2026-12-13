@@ -1,20 +1,22 @@
-# bench-v2.ps1 - harness-v2 for DX12-26.4: scenario matrix + parallel instances.
+# bench.ps1 - the benchmark harness for DX12-26.4: scenario matrix + parallel instances.
 #
-# Replaces the one-launch-one-scenario pattern of bench-inproc.ps1 for sweeps:
-# with -Mode matrix one client launch runs N scenarios in-process (config
-# overrides, pose, sun, TLAS settle, 5-point steady-state series, fps, capture,
-# one JSONL row each). -Mode parallel runs up to 3 instances with their own game
-# directory / save copy / config file for build-variant image comparison only:
-# it refuses to report fps or timing because GPU contention makes them
-# meaningless.
+# The one benchmark entrypoint. With -Mode matrix a single client launch runs N
+# scenarios in-process (config overrides, pose, sun, TLAS settle, steady-state
+# series, fps, capture, one JSONL row each); -Mode parallel runs up to 3
+# instances with their own game directory / save copy / config file for
+# build-variant image comparison only: it refuses to report fps or timing
+# because GPU contention makes them meaningless.
 #
-#   .\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
-#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
-#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
-#   .\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
-#   .\bench-v2.ps1 -Mode matrix -Scenarios ... -DryRun
+# The deprecated single-pass wrapper was removed on 2026-12-13; its spec is
+# archived at docs/archive/HARNESS-26.4.md.
 #
-# Rules baked in (see docs/HARNESS-V2.md):
+#   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
+#   .\bench.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
+#   .\bench.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
+#   .\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
+#   .\bench.ps1 -Mode matrix -Scenarios ... -DryRun
+#
+# Rules baked in (see docs/HARNESS.md):
 #   * matrix mode may compare fps and images; parallel mode may compare images
 #     only and says so out loud.
 #   * every row carries the effective config read back from the file after the
@@ -469,7 +471,7 @@ function Invoke-DeployRun([bool]$build) {
 $slots = @()
 for ($i = 1; $i -le $Instances; $i++) { $slots += (Get-Slot $i) }
 
-Log ("=== bench-v2 mode={0} profile={1} tag={2} scenarios={3} {4} ===" -f `
+Log ("=== bench mode={0} profile={1} tag={2} scenarios={3} {4} ===" -f `
         $Mode, $Profile, $Tag, (Split-Path $Scenarios -Leaf), (Get-Date -Format s))
 Log ("profile   : " + (($runProfile.Keys | ForEach-Object { "$_=$($runProfile[$_])" }) -join ' '))
 if ($Mode -eq 'parallel') {
@@ -607,5 +609,5 @@ if (-not $KeepClient) {
     Log "client(s) left running; shipped profile restored (rt_sun_cone_live applies next launch)"
 }
 
-if (-not $allOk) { Log "BENCH-V2 RESULT: CHECK -> at least one instance did not finish cleanly"; exit 1 }
-Log "BENCH-V2 RESULT: PASS (artifacts written under $benchDir)"
+if (-not $allOk) { Log "BENCH RESULT: CHECK -> at least one instance did not finish cleanly"; exit 1 }
+Log "BENCH RESULT: PASS (artifacts written under $benchDir)"

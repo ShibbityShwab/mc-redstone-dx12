@@ -65,7 +65,7 @@ ALLOWED_PROFILE_KEYS = {
 }
 REQUIRED_SCRIPTS = [
     "scripts/check.ps1",
-    "scripts/bench-v2.ps1",
+    "scripts/bench.ps1",
     "scripts/common.ps1",
     "scripts/deploy-dx12-26.4.ps1",
     "scripts/build-native-26.4.ps1",
@@ -1404,7 +1404,7 @@ def check_client_kill_scope(repo: Path) -> dict:
             rows.append({"file": rel(repo, script), "forbidden": forbidden, "found": found})
             if found:
                 errors.append(f"{rel(repo, script)}: forbidden unowned-kill token {forbidden!r}")
-    for name in ("scripts/deploy-dx12-26.4.ps1", "scripts/bench-v2.ps1", "scripts/check.ps1"):
+    for name in ("scripts/deploy-dx12-26.4.ps1", "scripts/bench.ps1", "scripts/check.ps1"):
         p = repo / name
         text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
         has = "PidScoped" in text
@@ -2077,15 +2077,15 @@ def classify_check(res: dict) -> tuple[str, str]:
 
 
 def classify_bench(res: dict) -> tuple[str, str]:
-    """Classify a direct `bench-v2.ps1` soak run (not wrapped by check.ps1)."""
+    """Classify a direct `bench.ps1` soak run (not wrapped by check.ps1)."""
     if res.get("timedOut"):
         return "error", "timeout"
     out = res.get("stdoutTail", "")
-    if "BENCH-V2 RESULT: PASS" in out and res.get("exitCode") == 0:
-        return "pass", "BENCH-V2 RESULT: PASS"
+    if "BENCH RESULT: PASS" in out and res.get("exitCode") == 0:
+        return "pass", "BENCH RESULT: PASS"
     fails = [line.strip() for line in out.splitlines()
-             if "BENCH-V2 RESULT: FAIL" in line or line.strip().startswith("FAIL:")]
-    return "fail", "; ".join(fails[:4]) or f"bench-v2 exit {res.get('exitCode')}"
+             if "BENCH RESULT: FAIL" in line or line.strip().startswith("FAIL:")]
+    return "fail", "; ".join(fails[:4]) or f"bench exit {res.get('exitCode')}"
 
 
 # The dx12host self-tests print PASS and then can crash during process teardown
@@ -2160,7 +2160,7 @@ def run_opt_ab(repo: Path, ctx: dict) -> dict:
     tag = "opt-nrc"
     res = run_process(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-         "-File", str(repo / "scripts" / "bench-v2.ps1"),
+         "-File", str(repo / "scripts" / "bench.ps1"),
          "-Mode", "matrix", "-Scenarios", str(repo / "bench" / "scenarios" / "opt-nrc-ab.json"),
          "-Tag", tag, "-PidScoped", "-NoBuild", "-NoReport",
          "-InstanceId", factory_instance(repo), "-MaxFps", "120"],
@@ -2279,7 +2279,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                          "-InstanceId", factory, "-PidScoped",
                          "-ClientStateFile", "factory/runs/{RUN}/client-state-soak.json",
                          "-TimeoutSec", "2400"]
-            soak_step = ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
+            soak_step = ps_step(f"{tier_name}.soak", "scripts/bench.ps1", soak_args,
                                 2700, classify_bench, env=env)
             soak_step["skipIfPriorFail"] = [f"{tier_name}.check"]
             steps.append(soak_step)

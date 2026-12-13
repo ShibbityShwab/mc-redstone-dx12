@@ -54,7 +54,7 @@ so promoting this branch carries both the factory lane and the reference layer.
 ## Open / owner queue
 
 - **CASE-0008** `DEVICE_HUNG` (0x887A0006): report-only recurrence capture remains armed; not closed on
-  a single clean run. Triage in `docs/TRIAGE-2026-12-12-DEVICE-HUNG.md`.
+  a single clean run. Triage in `docs/archive/TRIAGE-2026-12-12-DEVICE-HUNG.md`.
 - Owner queue: **CASE-0002** (NRC composite visual artifacts — owner visual gate) and **CASE-0004**
   (RR+FG pair performance — owner performance gate).
 - Nice-to-have follow-ups: make the offline lane the default after another clean-checkout core run;

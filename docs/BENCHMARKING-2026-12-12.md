@@ -20,7 +20,7 @@ There is **no official/Mojang benchmark** for Minecraft: Java Edition. What exis
 Verdict: the "certified benchmark" has to be **our own versioned harness spec** built on the
 official capture primitives (F3+L/JFR, client game tests) plus an external frametime capture
 (PresentMon/CapFrameX), with fixed scenes and deterministic gates. That is what the factory's
-`bench-v2` + new scene suite now is.
+`bench.ps1` + new scene suite now is.
 
 Sources:
 - Minecraft Wiki, Performance metrics (F3+L): https://minecraft.wiki/w/Performance_metrics
@@ -32,7 +32,7 @@ Sources:
 
 ## What this repo now uses
 
-`scripts/gfx-suite.py` runs **`bench/scenes/*.json`** through `bench-v2` and produces
+`scripts/gfx-suite.py` runs **`bench/scenes/*.json`** through `bench.ps1` and produces
 `bench/gfx-suite/summary.json` + a contact sheet. A scene is self-contained and must be safe:
 
 - fixed pose + time, frozen daylight/weather, peaceful, mob spawning off, keep-inventory,

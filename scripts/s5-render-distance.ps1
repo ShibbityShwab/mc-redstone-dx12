@@ -2,8 +2,8 @@
 #
 # For each render distance this script:
 #   1. restores the pristine options.txt snapshot, then sets renderDistance=<rd>
-#      (bench-v2 does not expose renderDistance, so it is an options.txt edit),
-#   2. runs ONE `bench-v2.ps1 -Mode matrix` launch with bench/scenarios/s5-rd.json
+#      (the bench does not expose renderDistance, so it is an options.txt edit),
+#   2. runs ONE `bench.ps1 -Mode matrix` launch with bench/scenarios/s5-rd.json
 #      (fixed GPU-bound water pose, time 9000, shipped profile, 5 identical rows),
 #   3. while the client runs, samples the WDDM counters for the javaw PID
 #      (per-engine 3D utilisation + per-process GPU memory) and the process CPU time,
@@ -14,7 +14,7 @@
 # artifacts under <repo>\bench. The user's "New World" save is never opened; the
 # harness world is FrozenAB2.
 #
-# fps is measured by bench-v2 from its own frame counter over 75 frames per row.
+# fps is measured by the bench from its own frame counter over 75 frames per row.
 # maxFps stays at the shipped options value (120) on purpose: the shipped build is
 # fps-limiter-bound at the committed pose, which is why the water pose is used.
 #
@@ -86,10 +86,10 @@ foreach ($rd in $rdList) {
     if (Test-Path -LiteralPath $diagLog) { $diagOffsetBefore = (Get-Item -LiteralPath $diagLog).Length }
 
     $benchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $repo 'scripts\bench-v2.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
+        (Join-Path $repo 'scripts\bench.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
         '-Tag', $tag, '-NoBuild', '-NoReport', '-TimeoutSec', "$TimeoutSec", '-Python', $Python)
     $legLog = Join-Path $benchDir ("s5-rd-{0}-bench.log" -f $rd)
-    Write-Host ('launching bench-v2 (tag {0}) ...' -f $tag)
+    Write-Host ('launching bench (tag {0}) ...' -f $tag)
     $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $benchArgs -WorkingDirectory $repo `
         -PassThru -RedirectStandardOutput $legLog -RedirectStandardError ($legLog + '.err')
 
@@ -115,7 +115,7 @@ foreach ($rd in $rdList) {
         if ($javaw -le 0) { $javaw = Get-S5JavawPid $instance; if ($javaw -gt 0) { $knownPid = $javaw } }
         if ($javaw -gt 0) {
             $logText = Get-S5FileText $latestLog
-            if (-not $sessionSeen -and $logText -match 'bench-v2\] session start:') {
+            if (-not $sessionSeen -and $logText -match 'bench(?:-v2)?\] session start:') {
                 $sessionSeen = $true
                 $sessionSeenAtUtc = (Get-Date).ToUniversalTime()
                 $sessionWall0 = Get-Date
@@ -139,7 +139,7 @@ foreach ($rd in $rdList) {
     # Let the .done/.jsonl flush land before reading.
     Start-Sleep -Seconds 2
 
-    # CPU is measured while the client is still alive (bench-v2 stops it at the end
+    # CPU is measured while the client is still alive (the bench stops it at the end
     # of the leg, so sampling it after the child exits would always be null).
     $cpuDelta = $null; $wallMeas = $null
     if ($sessionSeen -and $null -ne $cpu0 -and $null -ne $cpuLast) {
@@ -250,7 +250,7 @@ foreach ($rd in $rdList) {
         break
     }
 
-    # restore options before the next launch (bench-v2 itself restores the DX12 profile)
+    # restore options before the next launch (the bench itself restores the DX12 profile)
     Restore-S5Options $optionsPath $optionsBackup | Out-Null
 }
 

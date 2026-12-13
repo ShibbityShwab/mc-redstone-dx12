@@ -1,7 +1,7 @@
 # s5-exposure-dx12.ps1 - task-5 leg 2, phase B: run the DX12 harness capture leg
 # and LEAVE THE CLIENT IN-WORLD so the presented frame can be desktop-captured.
 #
-# This is one bench-v2 launch with two rows at the save's original pose, time=9000:
+# This is one bench.ps1 launch with two rows at the save's original pose, time=9000:
 # the harness writes bench/matrix-<tag>-s5exp-capture.png (857x482: the render target
 # BEFORE the FSR upscale) and then -KeepClient keeps the client alive. After the
 # entrypoint finishes it has restored the player to the original pose and saved with
@@ -42,14 +42,14 @@ Remove-Item -LiteralPath $jsonl, $done -Force -ErrorAction SilentlyContinue
 $benchLog = Join-Path $benchDir ("s5-exposure-{0}-bench.log" -f $Tag)
 
 $benchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-    (Join-Path $repo 'scripts\bench-v2.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
+    (Join-Path $repo 'scripts\bench.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
     '-Tag', $Tag, '-NoBuild', '-NoReport', '-KeepClient', '-TimeoutSec', "$TimeoutSec", '-Python', $Python)
-Write-Host ('launching bench-v2 (tag {0}, KeepClient) ...' -f $Tag)
+Write-Host ('launching bench (tag {0}, KeepClient) ...' -f $Tag)
 $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $benchArgs -WorkingDirectory $repo `
     -PassThru -RedirectStandardOutput $benchLog -RedirectStandardError ($benchLog + '.err')
 $proc.WaitForExit()
 $exit = $proc.ExitCode
-Write-Host ('bench-v2 exit: {0}' -f $exit)
+Write-Host ('bench exit: {0}' -f $exit)
 
 $doneObj = $null
 if (Test-Path -LiteralPath $done) {

@@ -4,7 +4,7 @@ This is the local control plane for **mc-redstone-dx12**. It is deliberately sma
 
 - **No agent-composed shell.** Agents call `python factory/cli.py ... --json`; the CLI runs
   argument-list commands with `shell=False`. PowerShell is only used to invoke existing
-  repository scripts (`check.ps1`, `bench-v2.ps1`, the native harness launchers).
+  repository scripts (`check.ps1`, `bench.ps1`, the native harness launchers).
 - **Long work is detached.** `run start` returns a run id immediately. The runner writes
   `factory/runs/<id>/run.json`, logs, and a fat `report.json`/`report.md`. DSH restarts do
   not lose the run.

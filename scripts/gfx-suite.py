@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run every safe graphics scene through bench-v2 and build one contact sheet + summary.
+"""Run every safe graphics scene through the bench harness and build one contact sheet + summary.
 
 This is the "move me through the scenes" driver:
   * each scene file is a self-contained bench scenario (platform, gamerules, spawn,
@@ -53,7 +53,7 @@ def run_scene(name: str, scene: Path, env: dict, build: bool) -> dict:
     tag = f"gfx-{name}"
     cmd = [
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", str(ROOT / "scripts" / "bench-v2.ps1"),
+        "-File", str(ROOT / "scripts" / "bench.ps1"),
         "-Mode", "matrix", "-Scenarios", str(scene), "-Tag", tag,
         "-InstanceId", INSTANCE, "-PidScoped",
         "-ClientStateFile", f"factory/tmp/{tag}-state.json", "-TimeoutSec", "240",
@@ -69,7 +69,7 @@ def run_scene(name: str, scene: Path, env: dict, build: bool) -> dict:
             if line.strip():
                 rows.append(json.loads(line))
     tail = [line for line in proc.stdout.splitlines()
-            if "rows=" in line or "BENCH-V2 RESULT" in line or "REFUSED" in line]
+            if "rows=" in line or "BENCH RESULT" in line or "REFUSED" in line]
     out = []
     for row in rows:
         capture = row.get("capture") or {}

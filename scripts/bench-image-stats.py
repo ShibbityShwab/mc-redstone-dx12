@@ -4,7 +4,7 @@
 Usage: python bench-image-stats.py <png> [--flip] [--tag NAME]
 
 Prints `mean=... median=... p10=... p90=...` over a fixed central crop of the
-world area (the HUD is excluded), which is the number bench-inproc.ps1 compares
+world area (the HUD is excluded), which is the image-mean number the bench reports
 between passes.
 
 The in-process screenshot is taken from the render target, which this DX12

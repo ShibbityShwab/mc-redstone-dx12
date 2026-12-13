@@ -21,7 +21,7 @@ The four AMD features and their enabling keys:
 | FSR Frame Generation (4.0.2) | `amd_fg=1` — FI swapchain created at startup | **on** |
 | FSR Radiance Caching (0.9.0) | `rt_nrc=1` — NRC GI training + composite | **on** |
 
-Shipped via `scripts/bench-v2.ps1` (`$profileKeys`), the live instance `gl4dx12.properties`, and the
+Shipped via `scripts/bench.ps1` (`$profileKeys`), the live instance `gl4dx12.properties`, and the
 committed baseline. Scenario files inherit the profile (their top-level `rt_denoise` pin was removed).
 
 ## 2. Activation evidence (mechanism, per feature, from `dll-diag.log`)
@@ -49,7 +49,7 @@ earlier ~75 s run. FG presents rendered+generated frames with `copies == hudDraw
 
 ## 3. Measured cost (one 9-row matrix each, same pose/scenario, AFK throttle controlled)
 
-`scripts/bench-v2.ps1` now forces `inactivityFpsLimit:"minimized"` for the duration of a run (26.4's
+`scripts/bench.ps1` now forces `inactivityFpsLimit:"minimized"` for the duration of a run (26.4's
 vanilla AFK throttle otherwise caps long runs at 30 rendered / 60 presented and corrupts the numbers),
 restoring the player's value afterwards.
 
@@ -119,7 +119,7 @@ baseline: t-09000 +4.3%, t-12000 +14.0%, t-09000-after-ab +5.0%, denoise-on +7.9
 A/B).
 ## 5. Harness / repo changes
 
-* `scripts/bench-v2.ps1`: shipped profile is all-on; AFK throttle forced to `minimized` during runs and
+* `scripts/bench.ps1`: shipped profile is all-on; AFK throttle forced to `minimized` during runs and
   restored afterwards.
 * `bench/scenarios/sun-times.json`, `sun-sweep.json`, `smoke.json`, `water-pose.json`: top-level
   `rt_denoise=0` pins removed so scenarios inherit the shipped profile; the sun sweep gained an explicit
@@ -212,5 +212,4 @@ Measured values that constrain the open items:
 | NRC sky fix (far epsilon 3e-4) | deep-sky NRC-on **0.7630** == NRC-off **0.7630** (was 0.710, -7%); full image NRC-on 0.479 vs off 0.458 (geometry black-lift unchanged) |
 | NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels above it) -> 3e-4 chosen from measurement |
 | NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels are above it) -> 3e-4 chosen from measurement, trade-off for surfaces beyond ~167 blocks documented |
-
 

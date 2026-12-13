@@ -587,7 +587,7 @@ $waitState = 'unknown'
 $waitDiag = @()
 if ($offlineGamePid -gt 0) {
     # Offline lane: there is no Prism launch handshake to verify here. The
-    # benchmark entrypoint owns world-open detection and bench-v2 waits for its
+    # benchmark entrypoint owns world-open detection and the bench waits for its
     # done file, so returning as soon as the game pid exists avoids piling a
     # duplicate readiness detector on top of the harness one.
     $waitState = 'DX12 RUNNING'

@@ -109,7 +109,7 @@ class FactoryCliTest(unittest.TestCase):
 
     def _make_static_fixture(self) -> None:
         for script in [
-            "scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/common.ps1",
+            "scripts/check.ps1", "scripts/bench.ps1", "scripts/common.ps1",
             "scripts/deploy-dx12-26.4.ps1", "scripts/build-native-26.4.ps1",
             "scripts/factory-client.ps1",
             "native/tests/build-and-run.ps1",
@@ -143,7 +143,7 @@ class FactoryCliTest(unittest.TestCase):
               "# fixture CreateProcessW PROC_THREAD_ATTRIBUTE_HANDLE_LIST offline-stdin.txt\n")
         write(self.repo / "scripts" / "world-template.ps1",
               "# fixture snapshot install status treeSha256 bench-template players\n")
-        for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):
+        for name in ("scripts/check.ps1", "scripts/bench.ps1", "scripts/deploy-dx12-26.4.ps1"):
             write(self.repo / name, "# fixture PidScoped factory-client.ps1\n")
         # Hermetic install root: the static factory-instance check must not read the host.
         instances = self.repo / "test-instances"
@@ -308,7 +308,7 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(check["env"].get("DX12_DRED"), "1")
         self.assertEqual(check.get("retries"), 1)
         soak = next(step for step in steps if step["id"] == "core.soak")
-        self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
+        self.assertEqual(soak["script"], "scripts/bench.ps1")
         self.assertIn("case-0003-soak.json", " ".join(soak["args"]))
         self.assertEqual(soak.get("skipIfPriorFail"), ["core.check"])
 

@@ -1,19 +1,19 @@
 # s5-lib.ps1 - shared helpers for the S5 measurement stream (soak / exposure / render-distance).
 #
 # MEASUREMENT ONLY. Nothing here changes the renderer, the mod or the save; the legs it
-# supports read counters, launch the existing bench-v2 harness and restore options.txt.
+# supports read counters, launch the existing bench harness and restore options.txt.
 #
 # Dot-source from a script in this directory:
 #     . (Join-Path $PSScriptRoot 's5-lib.ps1')
 #
 # Evidence channels (see AGENTS.md section 2 item 4):
 #   * dll-diag.log   - native C++ diag (rt-shadow scene census, rt-shadow/rt-hand ok lines)
-#   * latest.log     - Java System.err ([dx12-diag] draws=, bench-v2 rows, configureSurface)
+#   * latest.log     - Java System.err ([dx12-diag] draws=, bench rows, configureSurface)
 #   * WDDM perf counters - per-process GPU memory + per-engine 3D utilisation for the javaw PID
 #   * DXGI QueryVideoMemoryInfo - adapter budget/available. NOTE: this query is process-scoped
 #     (it reports the CALLING process's usage), so it is used for the adapter budget only;
 #     the client's per-process VRAM comes from the GPU Process Memory counters, which is the
-#     same WDDM accounting Task Manager displays. See docs/MEASURE-S5-2026-12-09.md.
+#     same WDDM accounting Task Manager displays. See docs/archive/MEASURE-S5-2026-12-09.md.
 
 function Get-S5JavawPid([string]$InstanceId, [datetime]$SinceUtc = [datetime]::MinValue) {
     # Identify the client by the game directory embedded in javaw's command line.

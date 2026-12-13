@@ -1,8 +1,9 @@
-# HARNESS-V2 — scenario matrix and parallel instances (DX12-26.4)
+# HARNESS — scenario matrix and parallel instances (DX12-26.4)
 
-Status: implemented, offline-verified, awaiting the in-world evidence run. Windows x64.
-Supersedes the "one launch, one scenario" workflow of `HARNESS-26.4.md`; that
-single-pass path still exists and is untouched.
+Status: implemented and measured in-world (§10). Windows x64.
+Supersedes the deprecated "one launch, one scenario" workflow; its spec is
+archived at `docs/archive/HARNESS-26.4.md` and the single-pass wrapper was
+removed on 2026-12-13. `scripts/bench.ps1` is the only benchmark entrypoint.
 
 ---
 
@@ -13,7 +14,7 @@ JVM start, resource load, world open and chunk/TLAS settle. A scenario is only t
 last ~4 s of that. Comparing six sun angles therefore used to cost six launches
 ≈ 5 minutes, and each launch re-paid for the same world.
 
-harness-v2 opens the world **once** and runs N scenarios in that session:
+The harness opens the world **once** and runs N scenarios in that session:
 
 | | legacy pass | matrix scenario |
 |---|---|---|
@@ -30,7 +31,7 @@ with hard rules, because two clients on one GPU cannot produce a timing result.
 
 | File | Role |
 |---|---|
-| `bench-v2.ps1` | entry point: `-Mode matrix\|parallel`, VRAM guard, instance setup, launch, report |
+| `bench.ps1` | entry point: `-Mode matrix\|parallel`, VRAM guard, instance setup, launch, report |
 | `bench-matrix-report.py` | JSONL → markdown table, deltas vs baseline, determinism gate |
 | `Dx12BenchEntrypoint.java` | the scenario runner itself (in-process, tick+framecallback driven) |
 | `bench/scenarios/*.json` | scenario files |
@@ -38,8 +39,10 @@ with hard rules, because two clients on one GPU cannot produce a timing result.
 | `bench/matrix-<tag>.done` | completion/error marker per instance |
 | `bench/matrix-<tag>-<id>.png` | per-scenario capture |
 
-`bench-inproc.ps1` is **not** modified: other agents run it live and an in-place
-edit races with a running pass.
+`bench.ps1` is the single benchmark entrypoint: the legacy single-pass wrapper
+was removed on 2026-12-13 and its spec is archived at
+`docs/archive/HARNESS-26.4.md`. The in-process mod entrypoint is shared;
+`bench_matrix=1` is what drives this matrix path.
 
 ---
 
@@ -93,7 +96,7 @@ leftover value from a previous probe from changing what the gate measures (it
 did exactly that once on 2026-12-10).
 
 `gbuffer` was removed from the allowed keys on 2026-12-09 together with its dead switch: the shared
-G-buffer/direct-diffuse path is automatic inside `rt_denoise=1` (see `docs/G-BUFFER-2026-12-09.md`). A
+G-buffer/direct-diffuse path is automatic inside `rt_denoise=1` (see `docs/archive/G-BUFFER-2026-12-09.md`). A
 stale scenario file that still carries `"gbuffer"` runs unchanged (the key is an inert no-op).
 
 `sun` vs `time` vs `rt_sun_angle`: `time` sets world time exactly (a sky state);
@@ -115,7 +118,7 @@ warning on the row.
 
 ## 4. Mode `matrix` — the measurement mode
 
-`.\bench-v2.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1`
+`.\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1`
 
 Per scenario the runner: applies the profile overrides through `Dx12Config`
 (so the file and the in-memory config agree) → pushes the sun cone only if it
@@ -147,7 +150,7 @@ brightness and content, fps.
 
 ## 5. Mode `parallel` — image comparison only
 
-`.\bench-v2.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json`
+`.\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json`
 
 Two (max three) clients run at once. Each gets:
 
@@ -282,8 +285,9 @@ so existing readers still work. Mask readbacks also write
   instances; putting a different jar/DLL in each is a manual (documented) step.
 * **No save modification.** The user's `New World` is never touched; every
   instance uses its own copy of `FrozenAB2`.
-* **No removal of the legacy path.** `bench-inproc.ps1` and `dx12_bench=1` still
-  work exactly as before.
+* **One entrypoint.** The legacy single-pass wrapper was removed on 2026-12-13;
+  its specification is archived at `docs/archive/HARNESS-26.4.md`. There is no
+  second benchmark script to keep in sync.
 
 ---
 
@@ -351,4 +355,3 @@ read back from the properties file after the setters ran.
 **Sun-angle vs time.** `sky.sunAngle` is not linear in world ticks (0.0096 deg/tick
 near noon, ~0.016 deg/tick in the afternoon), so the `sun` field is approximate and
 every row it produces says so. The committed matrix drives the sky by exact `time`.
-

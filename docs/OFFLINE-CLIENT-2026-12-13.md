@@ -42,7 +42,7 @@ The capture drops account/token material and records only the dummy account. Re-
 
 ## Startup UI skipped (faster launches)
 
-`scripts/bench-v2.ps1` pins these in the factory instance's `options.txt` for every
+`scripts/bench.ps1` pins these in the factory instance's `options.txt` for every
 bench/client run:
 
 ```

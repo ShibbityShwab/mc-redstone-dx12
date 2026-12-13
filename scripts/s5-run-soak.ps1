@@ -1,6 +1,6 @@
 # s5-run-soak.ps1 - task-5 leg 1: >=10 min in-world soak with continuous sampling.
 #
-# One bench-v2 launch runs bench/scenarios/s5-soak.json: ~170 cheap scenarios that keep
+# One bench.ps1 launch runs bench/scenarios/s5-soak.json: ~170 cheap scenarios that keep
 # the client in-world and teleport it between four poses ~300 blocks apart, so chunk
 # geometry and the BLAS cache load/unload and the TLAS rebuilds repeatedly. While the
 # client runs, this script samples every 15 s:
@@ -85,14 +85,14 @@ Write-Host ('adapter: {0}  budget={1:N2} GiB  interval={2}s  timeout={3}s' -f `
 Write-Host ('diag offset at start: {0} bytes' -f $diagOffsetBefore)
 
 $benchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-    (Join-Path $repo 'scripts\bench-v2.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
+    (Join-Path $repo 'scripts\bench.ps1'), '-Mode', 'matrix', '-Scenarios', $Scenarios,
     '-Tag', $Tag, '-NoBuild', '-NoReport', '-TimeoutSec', "$TimeoutSec", '-Python', $Python)
 if ($KeepClient) { $benchArgs += '-KeepClient' }
 $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $benchArgs -WorkingDirectory $repo `
     -PassThru -RedirectStandardOutput $benchLog -RedirectStandardError ($benchLog + '.err')
 $startUtc = (Get-Date).ToUniversalTime()
 $startLocal = Get-Date
-Write-Host ('bench-v2 child started, pid {0}' -f $proc.Id)
+Write-Host ('bench child started, pid {0}' -f $proc.Id)
 
 $header = 'ts_iso,elapsed_s,phase,client_pid,ws_mb,priv_mb,cpu_s,threads,gpu_ded_mb,gpu_local_mb,gpu_shared_mb,gpu3d_util_pct,adapter_ded_mb,adapter_ded_sum_mb,dxgi_budget_mb,dxgi_avail_mb,dxgi_caller_usage_mb,scene_sections,scene_built,scene_tris,scene_tlasfail,shadows_ok,hand_ok,tlas_rebuild_failed,device_removed,device_hung,draws,jsonl_rows,note'
 [IO.File]::WriteAllText($csvPath, $header + "`r`n", (New-Object Text.UTF8Encoding($false)))
@@ -163,7 +163,7 @@ while ($true) {
     if (Test-Path -LiteralPath $latestLog) {
         $logFresh = ((Get-Item -LiteralPath $latestLog).LastWriteTimeUtc -ge $startUtc)
     }
-    if (-not $sessionSeen -and $logFresh -and $latestText -match 'bench-v2\] session start:') {
+    if (-not $sessionSeen -and $logFresh -and $latestText -match 'bench(?:-v2)?\] session start:') {
         $sessionSeen = $true
         $inWorldStartElapsed = ((Get-Date) - $startLocal).TotalSeconds
     }
@@ -187,7 +187,7 @@ while ($true) {
 }
 
 if (-not $proc.HasExited) {
-    Write-Host 'waiting for bench-v2 child to exit ...'
+    Write-Host 'waiting for bench child to exit ...'
     try { $proc.WaitForExit() } catch { }
 }
 $proc.Refresh()

@@ -1,3 +1,10 @@
+# Status: HISTORICAL - SUPERSEDED (archived 2026-12-13).
+
+This is the v1 single-pass harness spec for the removed `scripts/bench-inproc.ps1` workflow.
+It is kept unchanged as evidence. The current harness is `scripts/bench.ps1` (spec: `docs/HARNESS.md`).
+
+---
+
 # Unattended test harness — DX12-26.4
 
 One command per pass. The client runs **unfocused in the background** and the

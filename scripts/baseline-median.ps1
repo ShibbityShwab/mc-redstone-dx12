@@ -11,7 +11,7 @@ param([int]$Runs = 3, [string]$RepoRoot = '')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $here }
-$bench = Join-Path $here 'bench-v2.ps1'
+$bench = Join-Path $here 'bench.ps1'
 $scen  = Join-Path $RepoRoot 'bench\scenarios\sun-times.json'
 $out   = Join-Path $RepoRoot 'bench\baseline-matrix.jsonl'
 $jsonls = @()

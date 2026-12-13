@@ -104,7 +104,7 @@
   "severity": "P2",
   "source": {
     "kind": "manual",
-    "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/ARTIFACTS-2026-12-10.md maxFps caveat"
+    "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/archive/ARTIFACTS-2026-12-10.md maxFps caveat"
   },
   "status": "done",
   "title": "RR+FG pair costs about 31% (open performance item)",

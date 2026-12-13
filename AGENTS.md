@@ -7,14 +7,18 @@ that cost this project the most time. Read it fully before editing anything.
 
 ## 1. What this project is (30 seconds)
 
-A **D3D12 renderer for Minecraft Java 26.4**, delivered as a Fabric mod (`java-mod/`) that implements
-Minecraft's GPU-abstraction API, plus a native C++ DLL (`native/` → `dx12_mc.dll`) that does the actual
-rendering and hosts AMD's FSR "Redstone" features.
+**Redstone Render**: an AMD RDNA4-native D3D12 renderer for Minecraft Java 26.4, delivered as a Fabric
+mod (`java-mod/`) plus a native renderer behind `dx12_mc.dll`. The mod is the **adapter**; the native
+renderer is the product. Game logic stays vanilla Java.
 
-The mod is the **adapter**. The renderer is native. Game logic stays vanilla Java.
+**Rewrite in progress (owner decision 2026-12-13).** The native renderer is being rewritten from scratch
+in Rust under `renderer/` (big-bang; the C++ tree `native/` is frozen reference at tag
+`cpp-reference-2026-12-13`, no new C++ features). The Rust DLL exports the same JNI ABI: **197 Java
+natives / 199 DLL exports** (2 orphan exports; `renderer/docs/ABI.md` is authoritative). Product,
+platform and non-goals live in `docs/PRODUCT.md`; per-subsystem porting contracts live in
+`renderer/docs/PORTING-MANIFEST*.md`.
 
-**Do not** try to "port the client to Rust/C++": the game is Java. A Rust rewrite is only sensible for the
-**DLL** (same JNI ABI, 173 exports) and is a separate, large project.
+Do not port the Minecraft client itself: the game is Java. "All Rust" means the native layer.
 
 ---
 
@@ -35,7 +39,7 @@ The mod is the **adapter**. The renderer is native. Game logic stays vanilla Jav
    (`DX12_DEBUG_LAYER=1`) writes `dll-diag-validation.log` to the same workspace.
 5. **Never modify the user's save.** Copy it (`FrozenAB2` is the harness copy). Verify the original's
    `level.dat` hash is unchanged when you finish.
-6. **Verify with the harness, not with adjectives.** `scripts/bench-v2.ps1` opens the world itself,
+6. **Verify with the harness, not with adjectives.** `scripts/bench.ps1` opens the world itself,
    freezes time/weather, waits for BLAS/TLAS settle, samples a steady-state series, and writes JSONL.
    Numbers or it didn't happen.
 7. **Measure at steady state.** Sampling inside a denoiser's warm-up produced a wrong conclusion that
@@ -54,6 +58,7 @@ Use this to pick **disjoint** file sets when running several agents at once.
 | Area | Files | Notes |
 |---|---|---|
 | Java backend core | `java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12RenderPassBackend.java`, `Dx12CommandEncoderBackend.java`, `Dx12GpuSurface.java`, `Dx12GpuTexture.java`, `Dx12GpuBuffer.java`, `Dx12Device.java` | one owner at a time |
+| Rust renderer | `renderer/crates/**`, `renderer/docs/**`, `scripts/build-renderer.ps1` | new native layer; C++ `native/` is frozen |
 | RT / denoise driver (Java) | `dx12/Dx12RtShadowDriver.java`, `Dx12RtScene.java`, `Dx12HudTarget.java`, `DlssFrameCapture.java` | one owner |
 | Config / UI | `config/Dx12Config.java`, `gui/Dx12SettingsScreen.java`, `gui/Dx12VideoSettingsScreen.java`, `Dx12Mod.java`, `lang/*.json` | UI work groups here |
 | Mixins | `mixin/*.java` + `resources/gl4dx12.mixins.json` | 33 mixins; every target must be `javap`-verified |
@@ -61,7 +66,7 @@ Use this to pick **disjoint** file sets when running several agents at once.
 | Native passes | `dx12_surface.cpp`, `dx12_renderpass.cpp` (if present), `dx12_rt_scene.cpp`, `rt_gbuffer.*`, `rt_hand_denoise.*` | one owner per pass family |
 | AMD integrations | `fsr4_upscale.*`, `fsr_ray_regeneration.*`, `amd_fg.*`, `fsr_radiance_cache.*`, `nrc_gi.*`, `nrc_contract.*` | one owner per integration |
 | Shaders | `native/shaders/*.hlsl` + generated `*_hlsl.h` (via `shaders/embed-hlsl.ps1`) | regenerate the header, never hand-edit it |
-| JNI | `native/src/jni_bridge*.cpp` + `Dx12Native.java` | signatures must match both sides |
+| JNI | `native/src/jni_bridge*.cpp` + `Dx12Native.java` | 197 natives / 199 exports; signatures must match both sides (`renderer/docs/ABI.md`) |
 
 Nothing under `docs/` is executable; feel free to correct it.
 
@@ -86,6 +91,9 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 #   CMake/Ninja/MSVC: -CmakeExe/-NinjaExe/-VcVars or DX12_CMAKE/DX12_NINJA/DX12_VCVARS
 #   `-Configure` forces a fresh CMake configure, `-Clean` runs `ninja -t clean`.
 
+# Rust renderer (the rewrite target; output renderer/out/dx12_mc.dll)
+.\scripts\build-renderer.ps1
+
 # Deploy (packages jar + DLL into a Prism instance and relaunches)
 .\scripts\deploy-dx12-26.4.ps1 -SkipBuild
 #   -InstanceId / DX12_INSTANCE (default DX12-26.4), -PrismInstances / PRISM_INSTANCES,
@@ -94,10 +102,10 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 #   It kills BOTH javaw and prismlauncher before launching (otherwise an already-running
 #   Prism handles --launch without this session's environment). -NoLaunch packages only.
 
-# Benchmark (in-process, no computer-use). USE v2 — v1 is DEPRECATED.
-.\scripts\bench-v2.ps1 -Mode matrix -Scenarios bench/scenarios/sun-times.json -Tag mytag
-.\scripts\bench-v2.ps1 -Mode matrix -Determinism -Tag det
-.\scripts\bench-v2.ps1 -Mode parallel -Instances 2 -Tag ab
+# Benchmark (in-process, no computer-use). One entrypoint: scripts/bench.ps1.
+.\scripts\bench.ps1 -Mode matrix -Scenarios bench/scenarios/sun-times.json -Tag mytag
+.\scripts\bench.ps1 -Mode matrix -Determinism -Tag det
+.\scripts\bench.ps1 -Mode parallel -Instances 2 -Tag ab
 #   -RepoRoot / -BenchDir / -InstanceId / -Python override the repo-relative defaults;
 #   artifacts go to bench/ (baseline: bench/baseline-matrix.jsonl, committed).
 
@@ -105,10 +113,15 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\<script>.ps1
 ```
 
-# v1 (`bench-inproc.ps1`) is broken since the v2 entrypoint landed: it fatals with
-# "bench_scenarios is not set". Do not use it, and do not "fix" it by editing the
-# entrypoint — v2 is canonical, and its scenario matrix is ~13x faster
-# (3.3 s/scenario vs 40-55 s) with a 1e-3 determinism bound across launches.
+The deprecated single-pass wrapper was removed on 2026-12-13 (its spec is archived at
+`docs/archive/HARNESS-26.4.md`). `scripts/bench.ps1` is the only benchmark entrypoint: its
+scenario matrix is ~13× faster (3.3 s/scenario vs 40-55 s) with a 1e-3 determinism bound
+across launches.
+
+> **Status conflict (open, 2026-12-13).** The block below records the 2026-12-09 all-on owner decision; the
+> owner-observed playable profile in `docs/archive/ARTIFACTS-2026-12-10.md` is `render_scale=100` + FG with
+> RR/NRC off. Do not treat either as settled for the Rust rewrite; `docs/PRODUCT.md` §4/§9 tracks the
+> resolution and a single canonical `docs/STATUS` is a W0/W1 deliverable.
 
 **Shipped profile** (restore this when you finish; the harness expects it):
 
@@ -193,7 +206,7 @@ Read these before touching the corresponding area — they are all real, and sev
 Each item lists the file group it will touch so parallel agents stay disjoint. Status as of 2026-12-09 evening.
 
 1. **TLAS built from garbage vertices** — `native/src/dx12_rt_scene.cpp` (owner: rt-visibility).
-   ✅ **DONE and proven** (2026-12-09 evening, `docs/TRIAGE-2026-12-09-EVENING.md`): the 26.4 packed vertex
+   ✅ **DONE and proven** (2026-12-09 evening, `docs/archive/TRIAGE-2026-12-09-EVENING.md`): the 26.4 packed vertex
    format is decoded; the repo build reproduces raw mask **0.696 mean at t-09000** (was 0.306 garbage /
    0.211 pre-decode) with real penumbra (`penumbra=0.2%`, `edge(>0.25)=10.3%`), `tris=1,481,544`,
    `tlasFail=0`, fps 119.2–119.9. Everything downstream of the RT mask can be re-opened (item 3).
@@ -213,11 +226,11 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    **26.4 sky depth is not always 0:** part of the no-material sky keeps a far-plane reversed-Z
    depth (~1.44e-4), so any sky test must use a far epsilon, not `d > 1e-6`. NRC uses 3e-4 (`IsSkyDepth`, measured: NRC-on sky is now identical to NRC-off, 0.7630; a 1.7e-4 threshold regressed to 0.689).
 4. **SBT 64-byte alignment** — `dx12_rt_scene.cpp` (same owner as item 1). ✅ **DONE**: ERROR 1161 fell
-   from 5,658/session to 1 (startup-only) in `docs/DX12-DEBUG-LAYER-TRIAGE.md` §9.
+   from 5,658/session to 1 (startup-only) in `docs/archive/DX12-DEBUG-LAYER-TRIAGE.md` §9.
 5. **Spec fixes from the native audit** — `dx12_device.cpp` (illegal UPLOAD/READBACK barriers, BC pitch,
    footprint alignment), `dx12_rt_scene.cpp` (TLAS failure propagation). *Accept:* suppressed-barrier
    counter > 0 in `dll-diag.log`, `tlasFail=0`, atlas/font unchanged. ✅ **ACCEPTED (S1, 2026-12-09
-   evening; `docs/S1-VALIDATION-2026-12-09.md`):** `[S3 guard] … suppressed_total=1`, `tlasFail=0`,
+   evening; `docs/archive/S1-VALIDATION-2026-12-09.md`):** `[S3 guard] … suppressed_total=1`, `tlasFail=0`,
    atlas/font/HUD unchanged in the no-regression run. Also closes the two remaining validation
    violations: **ERROR 690 → 0** (DXBC reflection extends the root signature's SRV/UAV ranges AND
    `pushDescriptors` writes the matching NULL descriptors at the table tail in lockstep) and
@@ -251,7 +264,7 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    breakdown (RR-only/FG-only free, RR+FG pair ~31% slower, NRC +~10%) is in
    `docs/ALL-REDSTONE-ON-2026-12-09.md`.
    Cost is gated by the FSR4 upscaling stage: all-on at `render_scale=100` runs at 119 fps, at 85 %,
-   **2026-12-10 - presentation artifacts (owner-observed, A/B isolated): NRC = translucent camera-parallaxed mask/glare; RR = pop-in. Playable clean profile is render_scale=100 (Native AA) + amd_fg=1 + rt_denoise=0 + rt_nrc=0. See `docs/ARTIFACTS-2026-12-10.md`.**
+   **2026-12-10 - presentation artifacts (owner-observed, A/B isolated): NRC = translucent camera-parallaxed mask/glare; RR = pop-in. Playable clean profile is render_scale=100 (Native AA) + amd_fg=1 + rt_denoise=0 + rt_nrc=0. See `docs/archive/ARTIFACTS-2026-12-10.md`.**
    53.7 fps and at the shipped 67 %, 74-80 fps (non-monotonic) - see the all-on doc.
 8. **G-buffer direct-diffuse** — `rt_gbuffer.*`, `fsr_ray_regeneration.*`. ✅ **CLOSED (S3, 2026-12-09
    evening): made real, dead switch deleted.** Root cause of the all-zero radiance was a descriptor bug:
@@ -261,9 +274,9 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    Under the shipped profile `gbuffer=1` vs `0` was within noise, so the user switch was removed and the
    path is automatic inside `rt_denoise=1` (now enabled in the shipped profile). A falling-edge stale-guide leak
    (`rt_denoise` 1→0 left the guide pass enabled) was fixed in the same stream. Evidence:
-   `docs/G-BUFFER-2026-12-09.md`; scenario `bench/scenarios/s3-p2.json`.
+   `docs/archive/G-BUFFER-2026-12-09.md`; scenario `bench/scenarios/s3-p2.json`.
 9. **Soak / exposure / render-distance** — measurement only; no code ownership. **DONE (S5, 2026-12-09
-   evening; `docs/MEASURE-S5-2026-12-09.md`, scripts `scripts/s5-*.ps1|py`, scenarios
+   evening; `docs/archive/MEASURE-S5-2026-12-09.md`, scripts `scripts/s5-*.ps1|py`, scenarios
    `bench/scenarios/s5-*.json`).** Soak PASS with a stated duration shortfall: 80 rows / 419.8 s (7.0 min,
    not 10) at 119.50 fps mean (stdev 0.267); VRAM plateau (tail-120 s delta −77.9 MB, late slope
    +1.23 MB/min; working set +4.69 MB/min, no upward trend), TLAS census grows while four 300-block-apart
@@ -272,7 +285,7 @@ Each item lists the file group it will touch so parallel agents stay disjoint. S
    renderDistance` (probe: file 8, client logs "Changing view distance to 16"; all legs identical draws
    and RT census), so the four equal fps rows are NOT a curve — needs an in-process harness override or an
    in-game readback before re-running `scripts/s5-render-distance.ps1`. Exposure A/B was **attempted**
-   (lead follow-up, `docs/MEASURE-S5` section 3): the 26.4 non-DX12 client selects Vulkan, not OpenGL;
+   (lead follow-up, `docs/archive/MEASURE-S5-2026-12-09.md` section 3): the 26.4 non-DX12 client selects Vulkan, not OpenGL;
    HUD composite identical (hotbar 1.001, all-HUD 0.988) and DX12 sky clipped higher (1.000 vs 0.981)
    -> no evidence of DX12 darkening; a full-frame pose-matched A/B remains blocked by the Vulkan
    client quick-play (title screen on relaunch). Environment facts worth propagating: vanilla 26.4 AFK

@@ -1,5 +1,5 @@
 {
-  "_comment": "harness-v2 evidence matrix: 6-point sun sweep at one fixed pose + a Ray Regeneration A/B + an in-session determinism repeat (duplicate id 'sun-325'). See docs/HARNESS-V2.md. As of 2026-12-09 late the shipped profile is all-Redstone-on (rt_denoise=1, amd_fg=1, rt_nrc=1); the 'denoise-on' row repeats the inherited value and 'denoise-off' is the explicit Ray-Regeneration-off control.",
+  "_comment": "bench evidence matrix: 6-point sun sweep at one fixed pose + a Ray Regeneration A/B + an in-session determinism repeat (duplicate id 'sun-325'). See docs/HARNESS.md. As of 2026-12-09 late the shipped profile is all-Redstone-on (rt_denoise=1, amd_fg=1, rt_nrc=1); the 'denoise-on' row repeats the inherited value and 'denoise-off' is the explicit Ray-Regeneration-off control.",
   "pose": [20.17, 68.62, -381.82, 45.0],
   "profile": { "rt_hand_denoise": 1 },
   "scenarios": [
