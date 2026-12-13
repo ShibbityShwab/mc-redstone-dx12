@@ -2,7 +2,8 @@
 
 Status: W1 deliverable for the big-bang Rust rewrite (`docs/PRODUCT.md` §7, §9.7). The
 implementation is `renderer/crates/gpu/src/contracts.rs`; the crate is
-`#![forbid(unsafe_code)]` and dependency-free (std only). This file is the mapping the
+`#![deny(unsafe_code)]` (W2 device/adapter/fence modules carry localized documented exceptions) and
+the contracts module itself is dependency-free (std only). This file is the mapping the
 acceptance review reads: **contract → the incident that produced it → the test that keeps it
 closed**.
 

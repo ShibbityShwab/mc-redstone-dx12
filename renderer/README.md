@@ -12,8 +12,11 @@ This directory is the **new native renderer**. The C++ tree in `../native/` is f
   DLSS-G/Reflex, no Intel XeSS, no non-RDNA fallback renderer.
 * Every JNI export body is wrapped in `catch_unwind`: a Rust panic escaping an `extern "system"`
   function aborts the process (Rust 1.81+).
-* `unsafe` is allowed only in `redstone-native` (JNI boundary) and the `ffx-sys` layer. Everything else
-  is `#![forbid(unsafe_code)]` wherever practical; the porting manifest records exceptions.
+* `unsafe` is allowed in `redstone-native` (JNI boundary), the `ffx-sys` layer, and the D3D12
+  device/adapter/fence modules where Win32/COM calls require it. Every such module is
+  `#![deny(unsafe_code)]` with a small documented `#[allow(unsafe_code)]` surface and safety comments;
+  all other crates prefer `#![forbid(unsafe_code)]`. `PORTING-MANIFEST.md` and the crate docs record
+  the exceptions.
 * D3D12 contracts that historically bit this project are types, not comments: stride/format contracts,
   SBT alignment, reversed-Z sky sentinels, descriptor-range builders and must-call rebind wrappers.
 
@@ -49,4 +52,3 @@ the C++ build), uses a repo-local TMP, and copies the cdylib to `dx12_mc.dll`.
    finished modules.
 4. Keep the C++ oracle runnable: the old DLL can still be deployed for A/B evidence until W7.
 5. No NVIDIA/Intel code paths, no new SDKs, no `todo!()` in shipped paths.
-

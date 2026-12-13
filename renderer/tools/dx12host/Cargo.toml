@@ -11,4 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 redstone-diag = { path = "../../crates/diag" }
-
+redstone-gpu = { path = "../../crates/gpu" }

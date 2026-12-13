@@ -4,3 +4,20 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dependencies]
+redstone-diag = { path = "../diag" }
+thiserror = { workspace = true }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    # D3D12CreateDevice takes D3D_FEATURE_LEVEL from Win32::Graphics::Direct3D; the
+    # Win32_Graphics_Direct3D12 feature does not imply it (see DEVICE.md §11).
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    # CreateEventW's declaration is gated on Win32_Security in windows 0.101 (fence waits).
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }

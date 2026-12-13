@@ -1,0 +1,292 @@
+# DEVICE.md — W2 D3D12 device foundation
+
+Status: **W2 deliverable** (device/adapter/fence). Implementation:
+`renderer/crates/gpu/src/{adapter,device,error,fence}.rs`; host:
+`renderer/tools/dx12host`. Contract sources: `renderer/docs/PORTING-MANIFEST-core.md`
+C2/C3/C12, `renderer/docs/CONTRACTS.md`, `renderer/docs/DIAG.md`, and the frozen oracle
+`native/src/dx12_device.cpp` (tag `cpp-reference-2026-12-13`).
+
+This layer creates D3D12 objects. It submits **no GPU work** and loads no shaders. The first
+`ExecuteCommandLists` belongs to `redstone-gpu::{cmd, copy, ...}` (W2 command/resource work).
+
+## 1. API map
+
+| Item | Module | Oracle |
+|---|---|---|
+| `AdapterLuid`, `AdapterInfo`, `AdapterList`, `AdapterSelection`, `preferred_adapter_index`, `select_index` | `adapter` | C12 `enumerateAdaptersJson` 6132–6181; `queryAdapterName` 629–645 |
+| `DeviceConfig`, `ValidationPlan`, `resolve_validation_plan` | `device` | `ensureDevice` env gate 1136–1188, DRED gate 663–665 |
+| `Device` | `device` | `ensureDevice` 1122–1398, `destroyDevice` 1403–1442 |
+| `DeviceCaps`, `feature_level_text` | `device` | capability probe 1259–1296, `deviceCapabilities` 1448–1460 |
+| `format`/`formats::{dxgi_format, vertex_dxgi_format, has_depth_aspect}` | `device` | C3 maps 1514–1595 |
+| `Queue` | `device` | direct queue 1334–1342 |
+| `Fence`, `FenceValues`, `reached` | `fence` | queue fence 1344–1348, `waitForFenceValue` 2836–2926 |
+| `GpuError` | `error` | `hrText` 383–387 + failure returns; no panics |
+| `device_smoke_test` | `device` | probe only; equivalent to `ensureDevice` + handle checks, no self-test resources |
+
+`Device` owns the `ID3D12Device`/optional `ID3D12Device5`, the DXGI adapter bound by LUID, the
+direct `Queue`, the queue `Fence`, the optional `ID3D12InfoQueue`(+`InfoQueue1`) and the
+validation/DRED state. `Device::raw_*` accessors are the handoff to W2 resources/commands; they
+are deliberately raw COM interfaces so the next modules do not re-wrap types.
+
+## 2. Device creation sequence
+
+`Device::create(config)` performs, in order:
+
+1. `CreateDXGIFactory1` + `EnumAdapters1` ([`AdapterList::enumerate`]), then selection
+   ([`AdapterSelection::Auto`] = policy below, or `Index(n)`).
+2. Log the selected adapter and, when the vendor is not `0x1002`, log a WARNING and increment
+   `gpu.adapter.non_amd`. **This layer does not hard-fail on a non-AMD device**: the product
+   gate belongs to the layer that owns the shipped renderer profile.
+3. Resolve `DX12_DEBUG_LAYER`, `DX12_DEBUG_GPU_VALIDATION` and `DX12_DRED` into a
+   [`ValidationPlan`]. GPU validation is ignored without the debug layer, exactly like the
+   oracle.
+4. Enable `ID3D12Debug3`/`ID3D12Debug1` and (optionally) GPU validation.
+5. Arm `ID3D12DeviceRemovedExtendedDataSettings` **before** `D3D12CreateDevice`; the runtime
+   consumes the settings at creation.
+6. `D3D12CreateDevice(adapter, 12_2)`, then `12_1`. FL 12_0 and below are deliberately not
+   accepted (product floor; see §9).
+7. If creation failed with the debug layer on, log the failure and retry without the layer,
+   disabling the validation session for this device (oracle 1209–1224).
+8. Re-read the bound adapter by `ID3D12Device::GetAdapterLuid` + `EnumAdapterByLuid` (so the
+   W2 swapchain uses the adapter that actually created the device).
+9. Query `OPTIONS5` (DXR tier), `OPTIONS7` (mesh shader + sampler feedback) and `OPTIONS6`
+   (VRS), log the oracle's `device: FL …` line, and expose `deviceCapabilities()`.
+10. With the layer on: `ID3D12InfoQueue`, register the `ID3D12InfoQueue1` callback, start
+    `redstone_diag::validation::begin`, drain creation-time messages once and clear them.
+11. Create the direct queue and queue fence (initial value 0), log the timestamp frequency.
+
+Failure of any step returns a typed `GpuError`; the partially built state is dropped and the
+validation session is ended. Failures after device creation (queue/fence) also drain the
+InfoQueue into the validation sink before returning, so the debug layer's last message is not
+lost. A `D3D12CreateDevice` failure happens before an InfoQueue exists; its HRESULT is logged
+and the debug-layer retry is attempted. There is no `unwrap`/`expect`/`panic!` on a fallible
+path.
+
+## 3. Adapter policy
+
+The target is an AMD RDNA4 GPU. DXGI exposes no architecture id, so selection is scored:
+
+1. hardware adapters before software adapters (`DXGI_ADAPTER_DESC1::Flags & 2`),
+2. vendor `0x1002` (AMD) before other vendors,
+3. advisory RDNA4 name match (`RX 9…`, `RDNA4`, `RDNA 4`, `R9700`),
+4. highest `DedicatedVideoMemory`, then lowest enumeration index.
+
+The policy is pure CPU (`preferred_adapter_index`, `select_index`) and unit-tested without
+DXGI. `AdapterInfo` reports name, vendor/device id, dedicated/shared memory, LUID in the
+oracle's `%08X%08X` form, the RDNA4/software flags, and a one-line summary.
+
+`--list-adapters` deliberately does **not** create a device per adapter. The oracle's C12
+filtered the list with `D3D12CreateDevice(... 12_0)`, but device creation is the GPU-lease
+boundary; the list therefore includes every DXGI adapter and `--probe-device` proves D3D12
+support for the selected one. This is the only intentional behaviour difference from C12.
+
+## 4. Debug layer and validation sink
+
+| Env | Effect |
+|---|---|
+| `DX12_DEBUG_LAYER=1` | enable `ID3D12Debug`; open `dll-diag-validation.log`; register the InfoQueue1 callback |
+| `DX12_DEBUG_GPU_VALIDATION=1` | also enable GPU-based validation; ignored (with one line) without the debug layer |
+| `DX12_DEBUG_LAYER_INFO=1` | handled by `redstone-diag`: record INFO/MESSAGE severities too |
+| `DX12_DRED=1` | arm DRED without the debug layer |
+
+Wiring:
+
+* `ID3D12InfoQueue1::RegisterMessageCallback` → `redstone_diag::validation::record_raw`. The
+  callback copies the description and never retains the D3D12 pointer; it cannot panic.
+* `Device::drain_info_queue()` is the polling fallback / per-frame drain. With the callback
+  registered it only clears; without it, it records through the same sink. W2 command code
+  must call this once per frame (the oracle drains to stop multi-MB growth).
+* `Device`'s `Drop` unregisters the callback, ends the validation session and writes
+  `[dx12-val] session end (inventory written)`; the sink itself lives in `redstone-diag`.
+* If the debug layer is requested but `D3D12GetDebugInterface` fails, the device continues
+  without validation (one `[dx12-val]` line) — validation is never allowed to fail the device.
+
+## 5. Device lost / DRED contract
+
+`Device::report_device_lost(site, hr)`:
+
+1. increments `gpu.device.lost`,
+2. queries `GetDeviceRemovedReason` (0 when the device is alive),
+3. when DRED is available, walks `GetAutoBreadcrumbsOutput` (12 nodes printed, total counted)
+   and `GetPageFaultAllocationOutput` (6 existing + 6 freed allocation nodes), mapping command
+   list/queue debug names and breadcrumb op names,
+4. copies the last 24 stored InfoQueue messages,
+5. calls `redstone_diag::dred::DeviceLostReport::report()`, which writes the line
+   **immediately** (cap-exempt) and returns the same string.
+
+The returned string must be appended to any error crossing JNI (`DIAG.md` §8). `GpuError::
+DeviceLost` carries it. `device_failure` applies this automatically to `CreateCommandQueue` and
+`CreateFence` failures when the HRESULT is one of DEVICE_REMOVED/HUNG/RESET.
+
+`Queue::signal` and `Fence::wait` do not hold a `Device`, so on a device-lost HRESULT they
+return a plain `GpuError::Hresult`; the W2 command layer must call
+`Device::report_device_lost` at its own submit/wait site (that is where the oracle calls
+`deviceStatusText`). Do not swallow the HRESULT.
+
+DRED arming uses `D3D12GetDebugInterface` (Microsoft's documented accessor). The oracle's
+`DXGIGetDebugInterface1` fallback for older runtimes is not ported; on a runtime without the
+DRED settings interface the DRED line is logged and the device continues without breadcrumbs.
+
+## 6. Fence contract
+
+* `FenceValues` is an atomic monotonic counter starting at the fence's initial value; values
+  are never reused. A process lifetime cannot reach the 2^64 wrap.
+* `Fence::signal_next(&queue)` advances the counter and calls `ID3D12CommandQueue::Signal`,
+  returning the value the caller must wait for. Call it immediately after
+  `ExecuteCommandLists`, like the oracle's `++gCtx.queueFenceValue` + `Signal`.
+* `Fence::wait(value, timeout)` first checks `GetCompletedValue` (inclusive `reached`), then
+  uses `SetEventOnCompletion` + `WaitForSingleObject` with one event per call (the oracle
+  creates a per-call event too). `None` = `INFINITE`; a finite timeout returns
+  `GpuError::FenceTimeout { value, completed, timeout_ms }` instead of hanging or panicking.
+* `Fence::wait_idle(timeout)` waits for the latest handed-out value; it is the `deviceWaitIdle`
+  / shutdown primitive. `DEFAULT_WAIT_TIMEOUT` is 1 s, matching the oracle's shutdown grace.
+* `Device::wait_idle` delegates to the queue fence. `Device::create_fence` creates additional
+  fences with an explicit initial value.
+
+With no GPU work submitted, the fence created by `Device::create` is already at value 0 and
+`wait_idle` returns immediately.
+
+## 7. Format maps
+
+`formats::dxgi_format` reproduces the oracle's ordinal → `DXGI_FORMAT` table 0–54; ordinal 55
+(`S8_UINT`) has no standalone DXGI format and returns `None`. The three-channel RGB/RGB16/
+RGB32 *texture* formats are widened to the same-bit-width RGBA format (DXGI has no RGB
+texture format). `formats::vertex_dxgi_format` keeps `RGB32_*` as exact 12-byte three-
+component formats — the P25 fix; widening it to RGBA made POSITION overlap TEXCOORD and
+dropped every triangle.
+
+`Device::format_support(format)` returns the raw `FORMAT_SUPPORT1/2` bits plus
+`render_target/depth_stencil/texture2d/shader_sample` predicates for W2 resources.
+
+## 8. Consumers
+
+| Future module | Consumes |
+|---|---|
+| W2 resources (`gpu::resource`, `gpu::barrier`) | `Device::raw_device`, `formats::*`, `Device::format_support`, `DeviceCaps`; `BufferDescription` remains the only buffer creation path |
+| W2 swapchain (`gpu::swapchain`) | `Device::raw_adapter` (bound by LUID), `Queue::raw`/`timestamp_frequency`, `DeviceCaps`, `Device::create_fence` |
+| W2 command (`gpu::cmd`, `gpu::copy`) | `Queue::raw`, `Fence::{signal_next, wait, wait_idle}`, `Device::drain_info_queue` (per frame) |
+| W4 DXR | `Device::device5` when `caps.raytracing_tier >= 10`, `caps.summary()` diagnostics |
+| W5 FFX | `Device::raw_device` + `Queue::raw`; any device-lost HRESULT goes through `Device::report_device_lost` |
+| `redstone-native` | one `Device` per process (the manifest's `OnceCell<Device>`); every partial-init path returns `Err` |
+
+Ownership rules:
+
+* COM reference counts own the objects; `Device` does not need to outlive `Queue`/`Fence`
+  values, but W2 keeps the device alive for the process.
+* `Device` currently starts/ends the process-wide validation session. Exactly one `Device` per
+  process is intended (manifest C2 singleton); creating two would make the second `Drop` end
+  the first's session.
+* `Drop` never waits for the GPU: this layer submits nothing. W2 command teardown owns
+  `wait_idle` + deferred deletes.
+
+## 9. `dx12host` and the deferred GPU run
+
+Commands:
+
+```powershell
+cd renderer
+cargo run -p dx12host -- --list-adapters   # DXGI only, no D3D12 device
+cargo run -p dx12host -- --diag-selftest   # CPU only, writes one evidence line
+cargo run -p dx12host -- --help
+```
+
+`--probe-device` creates a device and therefore needs the factory GPU lease. It was **not run**
+in this task. The exact deferred command, from the repo root:
+
+```powershell
+python factory/cli.py lease acquire --kind gpu --owner w2-device --ttl 600 --json
+$env:DX12_WORKSPACE = (Get-Location).Path
+.\renderer\target\release\dx12host.exe --probe-device
+python factory/cli.py lease release --kind gpu --id <leaseId from the acquire output>
+```
+
+Optional validation run (debug layer; no GPU work is submitted):
+
+```powershell
+$env:DX12_DEBUG_LAYER = "1"
+$env:DX12_WORKSPACE = (Get-Location).Path
+.\renderer\target\release\dx12host.exe --probe-device
+```
+
+Expected evidence in `dll-diag.log`:
+
+```text
+[dx12-device] adapter selected: adapter[n] name="AMD Radeon RX 9070 XT" vendor=AMD vid=0x1002 ...
+[dx12-device] D3D12CreateDevice ok FL=12_2
+[dx12-device] device: FL 12_2, DXR tier 1.0 (device5=1), mesh shader tier 1, VRS tier 1, ...
+[dx12-device] queue: type=DIRECT timestamp_frequency=...
+[dx12-device] fence: initial_value=0
+[dx12-device] device ready: adapter="..." FL=12_2 queue=direct fence=0 validation=0 dred=0
+[dx12-device] smoke probe ok: ... gpu_work=0
+```
+
+## 10. Verification (this task)
+
+All commands from `renderer/` with the MSVC environment resolved the same way as
+`scripts/build-renderer.ps1` (`vcvars64.bat` from the Build Tools):
+
+```text
+cargo fmt -p redstone-gpu -p dx12host -- --check          # no diff
+cargo test -p dx12host                                    # 2 passed
+cargo test --workspace                                    # all pass; 1 ignored (GPU)
+cargo clippy --workspace --all-targets -- -D warnings     # clean
+cargo check --workspace                                   # clean
+cargo build -p dx12host --release                         # clean
+```
+
+GPU test counts: `redstone-gpu` 76 passed, **1 ignored**
+(`device::tests::device_creation_and_fence_probe_require_a_lease`). The ignored test calls
+`device_smoke_test()` and asserts FL >= 12_1, fence 0/0 and an immediate idle wait; run it only
+under a lease:
+
+```powershell
+cargo test -p redstone-gpu -- --ignored device_creation_and_fence_probe_require_a_lease
+```
+
+CPU-only evidence gathered in this task (no device created):
+
+```text
+$ .\target\release\dx12host.exe --list-adapters
+adapter[0] name="AMD Radeon RX 9070 XT" vendor=AMD vid=0x1002 did=0x7550 vram=16191MiB \
+  luid=0001456600000000 rdna4=yes software=no preferred=yes
+adapter[1] name="Microsoft Basic Render Driver" vendor=Microsoft vid=0x1414 did=0x008C ...
+
+$ $env:DX12_WORKSPACE=...; .\target\release\dx12host.exe --diag-selftest
+workspace: ...\renderer\target\dx12host-manual
+counters:  [diag-counters] (none)
+wrote:     [dx12-host] diag selftest ok pid=<pid> counters=0
+```
+
+## 11. Dependencies, unsafe and deviations
+
+Dependencies added to `redstone-gpu`: `windows = "0.101.0"`, `thiserror` (workspace). `dx12host`
+depends on `redstone-gpu` in addition to `redstone-diag`. `renderer/Cargo.lock` was regenerated
+by the workspace (13 `windows*` packages at 0.101.0).
+
+Feature list: `Win32_Foundation`, `Win32_Graphics_Direct3D12`, `Win32_Graphics_Dxgi`,
+`Win32_Graphics_Dxgi_Common`, `Win32_System_LibraryLoader`, `Win32_System_Threading`, plus two
+that the requested list does not imply:
+
+* `Win32_Graphics_Direct3D` — `D3D12CreateDevice` takes `D3D_FEATURE_LEVEL` and the
+  `D3D_FEATURE_LEVEL_12_2/12_1` constants from `Win32::Graphics::Direct3D`.
+* `Win32_Security` — `CreateEventW` is declared under
+  `#[cfg(all(feature = "Win32_Foundation", feature = "Win32_Security"))]` in `windows` 0.101,
+  and the fence wait needs it.
+
+The crate is `#![deny(unsafe_code)]`; `adapter.rs`, `device.rs` and `fence.rs` carry a documented
+`#![allow(unsafe_code)]` for the D3D12/COM calls, and every `unsafe` block has a `SAFETY:`
+comment. `error.rs` has no `unsafe`. The crate also denies `unsafe_op_in_unsafe_fn`.
+
+Deviations/ambiguities:
+
+| Item | Decision |
+|---|---|
+| Feature levels | Only 12_2 and 12_1 are accepted. The oracle fell back to 12_0/11_1/11_0; the product floor is 12_1, and a lower device is returned as `GpuError::DeviceCreation` |
+| Preferred-adapter failure | Automatic selection is attempted once. If the preferred adapter cannot create a 12_1 device the call returns `GpuError::DeviceCreation`; a higher layer may retry with `AdapterSelection::Index(n)`. There is no silent fallback to a non-AMD adapter |
+| Adapter list vs C12 | No per-adapter `D3D12CreateDevice` probe in `--list-adapters`; D3D12 support is proven by `--probe-device` |
+| DRED fallback | `DXGIGetDebugInterface1` fallback for older runtimes is not ported; `D3D12GetDebugInterface` is the documented accessor on the target |
+| `Device` singleton | The CLI creates one; the process-wide `OnceCell` is W2-native integration work. The validation session is process-global, so two live `Device`s are unsupported |
+| Debug-layer retry | The layer cannot be disabled after `EnableDebugLayer`; like the oracle, the retry logs and disables the validation session/info-queue wiring, but the runtime may still have the layer attached |
+| `DX12_DRED` | New env switch owned by this layer (`DIAG.md` only documented the oracle's `DX12_DRED` as W2 wiring) |
+
+No C++/Java/other-crate file was modified.
