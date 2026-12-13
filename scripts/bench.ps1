@@ -13,6 +13,7 @@
 #   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
+#   .\bench.ps1 -Mode matrix -Scenarios ... -NoBuild -DllPath renderer\out\dx12_mc.dll -PidScoped -InstanceId DX12-26.4-factory
 #   .\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 #   .\bench.ps1 -Mode matrix -Scenarios ... -DryRun
 #
@@ -44,6 +45,7 @@ param(
     [switch]$UpdateBaseline,
     [switch]$Determinism,
     [switch]$NoBuild,
+    [string]$DllPath = '',
     [switch]$DryRun,
     [switch]$NoReport,
     # Factory lane: deploy/launch/stop through scripts\factory-client.ps1 so no
@@ -455,6 +457,9 @@ function Clear-Artifacts([string]$t) {
 function Invoke-DeployRun([bool]$build) {
     $deployArgs = @('-SkipBuild')
     if ($build) { $deployArgs = @() }
+    if ($DllPath) {
+        $deployArgs += @('-DllPath', (Resolve-Path -LiteralPath $DllPath).Path)
+    }
     $deployArgs += @('-RepoRoot', $repo, '-InstanceId', $primaryId, '-PrismInstances', $instRoot)
     if ($PidScoped) {
         $deployArgs += @('-PidScoped')

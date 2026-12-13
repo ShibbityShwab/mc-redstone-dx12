@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 in progress | in-world Rust frame at render_scale 67 with scaled blit + HUD; oracle parity, FSR/RT/FFX next |
+| W3 / W4 / W5 | W3 baseline / W4 next | in-world Rust frame at 67 with scaled blit + HUD; first Rust baseline 116.9 fps; DXR/RT and FSR/FFX next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -103,6 +103,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png). Present-path
   harnesses: **83/83 blit** and **139/139 HUD** in SDR and HDR10, validation clean; FSR/CAS/HDR transfer and
   RT/FFX are still W5.
+- First Rust benchmark (2026-12-13, factory lane, PID-scoped, shipped `render_scale=67`): one
+  `gfx-single-view` row at the fixed pose rendered **863 frames in 7.51 s = 116.9 fps** on the RX 9070 XT,
+  DLL sha `82018972…`, capture `857x482`. RT masks are empty and TLAS never settled because W4 is not
+  wired, so this is a **present-path baseline only**, not comparable to the C++ all-on baseline.
+  Evidence: [rust-baseline-view-09000-2026-12-13.png](evidence/rust-baseline-view-09000-2026-12-13.png).
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -129,6 +134,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
 | Rust visual parity incomplete | scaled world + HUD now render in-world at `render_scale=67`; FSR/CAS, HDR10 SDR→PQ, RT/FFX and the oracle comparison are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
+| User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
 
@@ -159,8 +165,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W3 parity comparison next**: pose-matched C++ vs Rust capture at `render_scale=67` with the HUD on,
-  then the factory gfx/core gates and the first Rust baseline re-record. Read
+- **W4 DXR/RT next**: port the acceleration-structure build (packed 26.4 vertices), RTPSO/ray dispatch,
+  shadow mask and denoise path; first prove a BLAS/TLAS + DispatchRays smoke test, then the game scene.
+  The first pose-matched C++/Rust comparison follows once RT and FSR are present. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
