@@ -1985,6 +1985,36 @@ validation-clean. The world and HUD draws **must not share** a ring slot: sharin
 descriptor overwrite the world draw's before the list executed (caught by the HDR10 HUD probe, which
 then read the GUI texture as the world).
 
+### 16.3b W5.8b: the forced-HDR 538/527 gate
+
+The isolated forced-HDR run that reported 538/527 (23:02) **failed DX12 backend creation**
+(`buffer copy readback mismatch at 1` in the command-layer self-test, the known compact-readback S5
+residual) and `latest.log` says `Using graphics backend OpenGL`. That run never rendered a DX12
+frame; its validation sink (pid 15976) contains commands from the partially initialised native
+session, not the PQ present.
+
+The **valid** forced-HDR DX12 run (23:01, pid 5176) has **538 = 0**. Its 527s are on **named** world
+targets (`dx12-tex#14` 857x482 fmt=51 depth, `dx12-tex#15` 857x482 fmt=6 colour) and are the
+cross-context capture/blit state bug fixed here: the FSR4 capture (`capture.rs`) hard-coded
+`COMMON -> NON_PIXEL` on the game depth and `fsr4_blit_path` the same on the game colour, while the
+frontend world pass can still be open (the Java capture hook runs at `renderLevel` TAIL) and the
+attachments are `DEPTH_WRITE`/`RENDER_TARGET`. The pass's own restore then saw `COMMON` — the
+symmetric 527 pair.
+
+`Bridge` now tracks the open pass (`ActivePass`: encoder handle + colour/depth registry handles).
+`dx12BeginRenderPass` records it, `dx12EndRenderPass` clears it, and a submit of the pass's own
+encoder clears it too (the W2 end-of-list restore returns every attachment to `COMMON`).
+`pass_attachment_state(handle, reader)` returns `RENDER_TARGET`/`DEPTH_WRITE` only when `reader` is
+the pass's encoder (the only execution path that records after the begin barrier); every other
+encoder sees `COMMON` (its list runs before the pass list, or after the pass list's submit restored
+it). `capture()`/`capture_depth_only()` take the depth state as a parameter and transition
+`actual -> NON_PIXEL -> actual`; `fsr4_blit_path` does the same for the world colour.
+
+Probe: `state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean`
+records both orders — same-encoder (begin + capture + blit + end on one list) and cross-encoder
+(begin list on one encoder, capture/blit on the shared encoder, then end + submit) — with the real
+game depth (fmt=51) and colour (fmt=6) and reports `error_lines=0`.
+
 ### 16.4 Evidence
 
 GPU probes (factory GPU lease, RX 9070 XT, `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`); full log lines in
@@ -2000,8 +2030,26 @@ cargo test -p redstone-native --lib cas_sharpening_increases_high_frequency_ener
 cargo test -p redstone-native --lib the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain -- --ignored
   provider SDR [64,128,191] -> PQ [0.37830, 0.42424, 0.50635] (expected [0.37844, 0.42431, 0.50681]);
   validation error/corruption 0; removed_reason=0
+cargo test -p redstone-native --lib a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean -- --ignored
+  cross-encoder world pass/capture/blit (both submission orders): validation error_lines=0
+cargo test -p redstone-native --lib the_forced_hdr_null_source_clear_and_present_is_validation_clean -- --ignored
+  forced-HDR null-source clear/present: validation error_lines=0
 ```
 
-`cargo test -p redstone-native --lib`: 65 passed, 14 GPU-ignored (the three probes above plus the
+`cargo test -p redstone-native --lib`: 66 passed, 16 GPU-ignored (the probes above plus the
 pre-existing ones). The JNI signatures are unchanged; the release DLL exports **199** `Java_*` names
 (`gen_abi.py --verify-dll`: expected=199 actual=199 missing=0 extra=0).
+
+### 16.5 Validation debt that is not present-path (unchanged by W5.8/W5.8b)
+
+A *valid* forced-HDR DX12 client run still shows, in `dll-diag-validation.log`:
+
+| ID | Severity | Source | Owner |
+|---|---|---|---|
+| 654 | ERROR | `redstone-gpu::CommandContext::push_descriptors` copies a texture SRV from the session's **shader-visible** heap (CPU write-only → invalid copy source). Fires once per textured game draw, so thousands per session. The blit no longer uses that path (its own SRV ring), but the game/shader-pack chain does. | `redstone-gpu`: create the session heap with `CbvSrvUavHeap::create_with_cpu_mirror` and copy from the mirror |
+| 820 | WARNING | W2 render-pass clears pass values that differ from the texture's creation-time `ClearHint` (derived from `(flags, format)` = zero for RTs; the game clears the world target with its sky colour). Present in SDR runs too (226 in the 14:50 SDR baseline). | Java clear value into `CreateCommittedResource` (Java/gpu) |
+
+The isolated run the gate was based on (pid 15976) had **neither** of these only because its DX12
+backend failed and the client fell back to OpenGL — it also has no `[dx12-blit]`/`[dx12-hud]` lines.
+Re-run the gate only after `latest.log` shows `Using graphics backend DX12` and no `D3D12 self-test
+failed`; its 538/527 must be 0 (this fix) while 654/820 are tracked W2 items, not HDR present bugs.

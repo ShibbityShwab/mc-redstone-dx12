@@ -373,6 +373,7 @@ fn capture_writes_depth_and_nonzero_finite_motion_vectors() {
             depth.raw(),
             (OUT_W, OUT_H),
             &camera_block(0.0),
+            D3D12_RESOURCE_STATE_COMMON,
         )
         .expect("first capture");
     submit(&device, first_list);
@@ -388,6 +389,7 @@ fn capture_writes_depth_and_nonzero_finite_motion_vectors() {
             depth.raw(),
             (OUT_W, OUT_H),
             &camera_block(0.2),
+            D3D12_RESOURCE_STATE_COMMON,
         )
         .expect("second capture");
     let frame_id = capture.frame_id();

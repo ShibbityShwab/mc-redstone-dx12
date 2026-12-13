@@ -418,6 +418,7 @@ fn fsr4_context_and_synthetic_dispatch() {
             depth.raw(),
             (OUT_W, OUT_H),
             &camera_block(),
+            D3D12_RESOURCE_STATE_COMMON,
         )
         .expect("synthetic frame capture");
     let frame_id = capture.frame_id();

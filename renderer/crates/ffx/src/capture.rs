@@ -327,6 +327,13 @@ impl FrameCapture {
     /// `out` is the presentation size (`surface.width/height`); the render size comes from the
     /// depth texture's descriptor. The caller owns list begin/end, like the frozen
     /// `ngxDlssCaptureFrame` contract.
+    ///
+    /// `depth_before` is the state the **game depth actually has now**. The Java capture hook runs
+    /// at `renderLevel` TAIL, i.e. while the vanilla world pass can still be open and the depth is
+    /// `DEPTH_WRITE`; a later call (after `endRenderPass`) sees `COMMON`. The pass must transition
+    /// from, and restore to, that state — restoring to `COMMON` unconditionally made the world
+    /// pass's own `DEPTH_WRITE -> COMMON` restore a debug-layer ERROR 527 (both directions).
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &mut self,
         device: &Device,
@@ -335,12 +342,15 @@ impl FrameCapture {
         depth: &ID3D12Resource,
         out: (u32, u32),
         data: &[f32],
+        depth_before: D3D12_RESOURCE_STATES,
     ) -> Result<(), CaptureError> {
         let camera = CameraCapture::parse(data)?;
-        self.record(device, list, slot, depth, out, camera, false)
+        self.record(device, list, slot, depth, out, camera, false, depth_before)
     }
 
     /// Depth-only fallback: a real R32F depth copy plus **synthetic zero** motion vectors.
+    ///
+    /// `depth_before` has the same contract as [`Self::capture`].
     pub fn capture_depth_only(
         &mut self,
         device: &Device,
@@ -348,6 +358,7 @@ impl FrameCapture {
         slot: usize,
         depth: &ID3D12Resource,
         out: (u32, u32),
+        depth_before: D3D12_RESOURCE_STATES,
     ) -> Result<(), CaptureError> {
         let desc = unsafe { depth.GetDesc() };
         let render = (desc.Width as u32, desc.Height);
@@ -366,6 +377,7 @@ impl FrameCapture {
             out,
             CameraCapture::depth_only(aspect),
             true,
+            depth_before,
         )
     }
 
@@ -379,6 +391,7 @@ impl FrameCapture {
         out: (u32, u32),
         camera: CameraCapture,
         synthetic_mv: bool,
+        depth_before: D3D12_RESOURCE_STATES,
     ) -> Result<(), CaptureError> {
         if slot >= CAPTURE_SLOTS {
             return Err(CaptureError::Slot { slot });
@@ -416,11 +429,13 @@ impl FrameCapture {
             .as_ref()
             .ok_or(CaptureError::Slot { slot })?;
 
-        // Game depth: COMMON -> NON_PIXEL_SHADER_RESOURCE, restored to COMMON after the pass.
+        // Game depth: <actual> -> NON_PIXEL_SHADER_RESOURCE, restored to <actual> after the pass.
+        // <actual> is DEPTH_WRITE while the vanilla world pass is still open (the common case:
+        // the Java hook runs at renderLevel TAIL, before endRenderPass) and COMMON afterwards.
         transition(
             list,
             depth,
-            D3D12_RESOURCE_STATE_COMMON,
+            depth_before,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         );
 
@@ -530,7 +545,7 @@ impl FrameCapture {
             list,
             depth,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_COMMON,
+            depth_before,
         );
         if let Some(capture_slot) = self.slots[slot].as_mut() {
             capture_slot.state = after;

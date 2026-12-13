@@ -87,6 +87,19 @@ pub(crate) struct UpscaleParams {
     pub(crate) sharpness: f32,
 }
 
+/// The attachments of the render pass currently open through `dx12BeginRenderPass`.
+///
+/// Registry handles (`0` never stored) so a cross-context path can ask "is this texture a pass
+/// attachment right now, and in which state?" without touching the W2 per-context tracker (which
+/// cannot see another encoder's list). See [`Bridge::pass_attachment_state`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ActivePass {
+    /// The encoder handle the pass began on.
+    pub(crate) encoder: u64,
+    pub(crate) colors: Vec<u64>,
+    pub(crate) depth: Option<u64>,
+}
+
 /// The last `dx12Fsr4SetPresentInputs` push (present-path depth/MV handles).
 ///
 /// The present path itself is deferred until the Rust frame-capture layer and the blit
@@ -223,6 +236,8 @@ fn fsr4_blit_path(
     back_buffer: &ID3D12Resource,
     rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
     depth_hint: Option<&Texture>,
+    source_before: ResourceState,
+    depth_before: ResourceState,
     hdr: bool,
     paper_white_nits: u32,
     compose_hud: bool,
@@ -277,6 +292,7 @@ fn fsr4_blit_path(
             capture_slot,
             depth_hint.raw(),
             (surface_width, surface_height),
+            depth_before.d3d12(),
         );
         drop(guard);
         if let Err(error) = captured {
@@ -347,11 +363,14 @@ fn fsr4_blit_path(
     let Some(list) = guard.command_list() else {
         return false;
     };
-    // The game colour/depth are COMMON at the blit; capture leaves depth/MV as NON_PIXEL SRVs.
+    // The game colour/depth can still be pass attachments here (the world pass ends after the
+    // blit in this frame's list order): transition from their actual state and restore to it, so
+    // the pass's end-of-pass transfer stays valid. `COMMON` when no pass is open (the usual case
+    // for a replay/offscreen call).
     surface_raw::transition(
         list,
         source.raw(),
-        ResourceState::COMMON,
+        source_before,
         ResourceState::NON_PIXEL_SHADER_RESOURCE,
     );
     surface_raw::transition(
@@ -389,7 +408,7 @@ fn fsr4_blit_path(
         list,
         source.raw(),
         ResourceState::NON_PIXEL_SHADER_RESOURCE,
-        ResourceState::COMMON,
+        source_before,
     );
     drop(guard);
     let stats = match dispatched {
@@ -1874,6 +1893,16 @@ pub(crate) struct Bridge {
     /// Last logged `dx12BlitSurface` present mode, so a CAS/HDR10 change emits one line and the
     /// per-frame path stays quiet.
     blit_mode_log: Option<String>,
+    /// The render pass currently open through the JNI pass API.
+    ///
+    /// The world pass is recorded on the frontend's encoder, while the shared capture/blit can run
+    /// on another context (or a different list) while that pass is still open — the FSR4 capture
+    /// hook runs at `renderLevel` TAIL, i.e. before the vanilla pass ends. Those cross-context
+    /// paths must transition an attachment from its **actual** state (`RENDER_TARGET`/
+    /// `DEPTH_WRITE`), not from an assumed `COMMON`: they used to hard-code `COMMON` and the
+    /// debug layer reported ERROR 527 in both directions (the capture's barrier, then the pass's
+    /// own restore). This is the "clear state tracker" for those resources.
+    active_pass: Option<ActivePass>,
     /// The `dx12Fsr4SetPresentInputs` push (recorded; present dispatch still deferred).
     fsr4_present_inputs: Fsr4PresentInputs,
     /// The last `dx12SetHdrConfig` push, already resolved through `DX12_HDR` /
@@ -2576,6 +2605,15 @@ impl Bridge {
             }
             return false;
         }
+        // Same cross-context state rule as `blit_surface`: the colour/depth may still be pass
+        // attachments of the frontend's open world pass.
+        let source_before = self.pass_attachment_state(color, ctx);
+        let depth_hint_handle = if depth != 0 {
+            depth
+        } else {
+            self.fsr4_present_inputs.depth
+        };
+        let depth_before = self.pass_attachment_state(depth_hint_handle, ctx);
         let Bridge {
             session,
             encoders,
@@ -2662,6 +2700,8 @@ impl Bridge {
             back_buffer,
             rtv,
             depth_hint,
+            source_before,
+            depth_before,
             hdr,
             paper_white_nits,
             false,
@@ -2709,6 +2749,31 @@ impl Bridge {
                 next.sharpness
             ));
             self.upscale_params = next;
+        }
+    }
+
+    /// The state a texture is actually in because it is an attachment of the open render pass.
+    ///
+    /// The world pass is the frontend's; the FSR4 capture and the blit's cross-context source
+    /// barriers can run while it is still open. Those paths must transition the attachment from
+    /// (and back to) this state instead of assuming `COMMON` — both directions of the mismatch were
+    /// debug-layer ERROR 527 on `dx12-tex#14`/`#15` in the forced-HDR run.
+    fn pass_attachment_state(&self, handle: u64, reader: u64) -> ResourceState {
+        if handle == 0 {
+            return ResourceState::COMMON;
+        }
+        match &self.active_pass {
+            // Only the encoder that owns the pass records after the begin transition on the same
+            // execution path. A different encoder's list executes either before the pass list (the
+            // attachment is still COMMON) or after it was submitted — and submitting restores the
+            // attachments and clears `active_pass` — so it can only ever observe COMMON here.
+            Some(pass) if pass.encoder == reader && pass.colors.contains(&handle) => {
+                ResourceState::RENDER_TARGET
+            }
+            Some(pass) if pass.encoder == reader && pass.depth == Some(handle) => {
+                ResourceState::DEPTH_WRITE
+            }
+            _ => ResourceState::COMMON,
         }
     }
 
@@ -2908,6 +2973,10 @@ impl Bridge {
 
     /// `dx12DlssCaptureFrame`: run the shared MV/depth compute pass on the open game list.
     fn dlss_capture_frame(&mut self, ctx: u64, surface: u64, depth: u64, data: &[f32]) -> bool {
+        // The capture hook runs at `renderLevel` TAIL, which is before the vanilla world pass ends
+        // (the depth is still a `DEPTH_WRITE` attachment). Transition from that actual state and
+        // restore to it, so the pass's own end-of-pass restore stays valid.
+        let depth_before = self.pass_attachment_state(depth, ctx);
         let Bridge {
             session,
             encoders,
@@ -3011,9 +3080,15 @@ impl Bridge {
             );
             return false;
         };
-        let result = session
-            .capture
-            .capture(device, list, slot, depth.raw(), out, data);
+        let result = session.capture.capture(
+            device,
+            list,
+            slot,
+            depth.raw(),
+            out,
+            data,
+            depth_before.d3d12(),
+        );
         drop(guard);
         match result {
             Ok(()) => {
@@ -4810,6 +4885,16 @@ impl Bridge {
         };
         if executed {
             self.mark_query_writes_submitted(handle);
+            // Submitting a list restores every tracked attachment to COMMON (`tracker.finish_list`)
+            // and closes the pass in the W2 context, so a cross-context reader after this point
+            // sees COMMON again. The pass is no longer open for the state map either.
+            if self
+                .active_pass
+                .as_ref()
+                .is_some_and(|pass| pass.encoder == handle)
+            {
+                self.active_pass = None;
+            }
         }
         // The oracle records this submit's queue-fence value on the active surface's current
         // back buffer (`submitCommandList`, `dx12_device.cpp:2816-2824`), which is what makes
@@ -5440,10 +5525,23 @@ impl Bridge {
             session,
             encoders,
             objects,
+            active_pass,
             ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let encoder = require_encoder_mut(encoders, objects, handle)?;
+
+        // The cross-context capture/blit needs the attachments' real state; record them before the
+        // `depth` request below is consumed by the match.
+        let depth_handle = depth
+            .as_ref()
+            .map(|request| request.texture)
+            .filter(|texture| *texture != 0);
+        let color_handles: Vec<u64> = colors
+            .iter()
+            .map(|request| request.texture)
+            .filter(|texture| *texture != 0)
+            .collect();
 
         let mut attachments: Vec<ColorAttachment<'_>> = Vec::with_capacity(colors.len());
         for request in colors {
@@ -5515,15 +5613,24 @@ impl Bridge {
         );
         counter!("native.render_pass.begun").inc();
         first_render_pass_evidence(handle, attachments.len(), attachment_size, scissor);
+        *active_pass = Some(ActivePass {
+            encoder: handle,
+            colors: color_handles,
+            depth: depth_handle,
+        });
         Ok(())
     }
 
     /// `dx12EndRenderPass`: restore every attachment to `COMMON` (idempotent, like the oracle).
     fn end_render_pass(&mut self, handle: u64) -> Result<(), BridgeError> {
         let Bridge {
-            encoders, objects, ..
+            encoders,
+            objects,
+            active_pass,
+            ..
         } = self;
         let encoder = require_encoder_mut(encoders, objects, handle)?;
+        *active_pass = None;
         encoder
             .context
             .end_render_pass()
@@ -6371,6 +6478,11 @@ impl Bridge {
         surface_handle: u64,
         texture: u64,
     ) -> Result<(), BridgeError> {
+        // Cross-context state: the FSR4 dispatch/frame capture run on the shared encoder while the
+        // frontend world pass can still be open, so the world colour/depth may be pass attachments
+        // (`RENDER_TARGET`/`DEPTH_WRITE`) rather than `COMMON`.
+        let source_before = self.pass_attachment_state(texture, ctx);
+        let depth_before = self.pass_attachment_state(self.fsr4_present_inputs.depth, ctx);
         let Bridge {
             session,
             encoders,
@@ -6549,6 +6661,8 @@ impl Bridge {
             &back_buffer,
             rtv,
             depth_hint,
+            source_before,
+            depth_before,
             hdr,
             paper_white_nits,
             compose_hud,
@@ -9582,6 +9696,46 @@ mod tests {
     }
 
     #[test]
+    fn an_open_pass_attachment_state_is_only_visible_to_its_own_encoder() {
+        let mut bridge = Bridge::default();
+        // Nothing open: every cross-context reader sees COMMON (the pre-pass state).
+        assert_eq!(
+            bridge.pass_attachment_state(0x22, 0x1001),
+            ResourceState::COMMON
+        );
+        bridge.active_pass = Some(ActivePass {
+            encoder: 0x1001,
+            colors: vec![0x22],
+            depth: Some(0x33),
+        });
+        // The owning encoder records after the pass begin on the same execution path.
+        assert_eq!(
+            bridge.pass_attachment_state(0x22, 0x1001),
+            ResourceState::RENDER_TARGET
+        );
+        assert_eq!(
+            bridge.pass_attachment_state(0x33, 0x1001),
+            ResourceState::DEPTH_WRITE
+        );
+        // Another encoder's list executes either before the pass list (attachment still COMMON) or
+        // after the pass list was submitted (which restores attachments and clears the pass), so it
+        // must never assume RENDER_TARGET/DEPTH_WRITE.
+        assert_eq!(
+            bridge.pass_attachment_state(0x22, 0x1002),
+            ResourceState::COMMON
+        );
+        assert_eq!(
+            bridge.pass_attachment_state(0x33, 0x1002),
+            ResourceState::COMMON
+        );
+        // A texture that is not part of the pass is always COMMON.
+        assert_eq!(
+            bridge.pass_attachment_state(0x44, 0x1001),
+            ResourceState::COMMON
+        );
+    }
+
+    #[test]
     fn surface_handles_that_are_not_surfaces_name_the_actual_kind() {
         let mut surfaces = HandleTable::<Surface>::default();
         let objects = HandleTable::<Object>::default();
@@ -10770,6 +10924,125 @@ mod tests {
                  unavailable); the DRED/device-removal check still ran"
             ));
         }
+    }
+
+    /// Forced-HDR null-source clear/present: the oracle's black-clear branch and a plain present
+    /// on an `R10G10B10A2` swapchain, with no acquisition of a world source in between.
+    #[test]
+    #[ignore = "GPU lease required: forced-HDR clear/present validation probe"]
+    fn the_forced_hdr_null_source_clear_and_present_is_validation_clean() {
+        let _ = create_device().expect("device");
+        set_hdr_config(2, 203);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        let encoder = create_command_encoder().expect("encoder");
+        for frame in 0..4 {
+            acquire_surface(surface).expect("acquire");
+            begin_command_list(encoder, None).expect("begin");
+            blit_surface(encoder, surface, 0).expect("clear");
+            let value = submit(encoder).expect("submit");
+            assert!(
+                wait_for_fence(encoder, value, 5_000_000_000).expect("fence"),
+                "clear submission completed"
+            );
+            present_surface(surface).expect("present");
+            evidence(format!(
+                "[dx12-blit] forced-HDR clear/present frame {frame} complete"
+            ));
+        }
+        assert_probe_device_clean("forced-HDR clear/present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// Cross-encoder state: the frontend's world pass stays open on its own encoder while the
+    /// shared capture/blit encoder records the depth capture and the FSR4 colour transition.
+    ///
+    /// This is the client's `renderLevel`-TAIL ordering (the capture hook runs before the vanilla
+    /// pass ends), which produced debug-layer ERROR 527 in both directions: the capture's
+    /// hard-coded `COMMON -> NON_PIXEL` barrier (actual `DEPTH_WRITE`) and then the world pass's
+    /// own `DEPTH_WRITE/RENDER_TARGET -> COMMON` restore (already `COMMON` because the capture had
+    /// restored it). The pass-attachment tracker makes both transitions start/end at the real
+    /// state.
+    #[test]
+    #[ignore = "GPU lease + FSR4 DLLs: cross-encoder world pass/capture/blit state ordering"]
+    fn a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean() {
+        let _ = create_device().expect("device");
+        assert!(fsr4_is_available(), "FSR4 context");
+        set_hdr_config(2, 203);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        let world = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("world colour");
+        // Ordinal 51 is the D32_FLOAT family (`formats::has_depth_aspect`); the client's world
+        // depth is `dx12-tex#14 857x482 fmt=51`.
+        let depth = create_texture(4 | 8, 51, 857, 482, 1, 1).expect("depth");
+        let pass_encoder = create_command_encoder().expect("pass encoder");
+        let shared_encoder = create_command_encoder().expect("shared encoder");
+        // Same-encoder ordering (the client's primary case: the capture/blit record into the list
+        // that already holds the world pass begin): the attachments are `RENDER_TARGET`/
+        // `DEPTH_WRITE` at that point, so the capture/blit must use those as Before and restore
+        // them. Then the cross-encoder order (the shared encoder's list executes before the pass
+        // list is submitted): the real state is `COMMON`, and submitting the pass list restores it.
+        for frame in 0..6 {
+            acquire_surface(surface).expect("acquire");
+            let shared = frame >= 3;
+            let reader = if shared { shared_encoder } else { pass_encoder };
+            begin_command_list(pass_encoder, None).expect("begin pass list");
+            begin_render_pass(
+                pass_encoder,
+                &[ColorPassRequest {
+                    texture: world,
+                    mip: 0,
+                    clear: None,
+                }],
+                Some(DepthPassRequest {
+                    texture: depth,
+                    mip: 0,
+                    clear: None,
+                }),
+                [0, 0, 857, 482],
+            )
+            .expect("pass begin");
+            begin_command_list(reader, None).expect("begin reader list");
+            dlss_begin_frame(true, false);
+            assert!(
+                dlss_capture_frame(reader, surface, depth, &probe_camera_block()),
+                "capture frame {frame}"
+            );
+            blit_surface(reader, surface, world).expect("blit");
+            if shared {
+                // Cross-encoder: submit the shared list first; the pass list is still unsubmitted.
+                let shared_value = submit(shared_encoder).expect("submit shared");
+                assert!(
+                    wait_for_fence(shared_encoder, shared_value, 5_000_000_000)
+                        .expect("shared fence"),
+                    "shared submission completed"
+                );
+                end_render_pass(pass_encoder).expect("pass end");
+            } else {
+                // Same-encoder: end the pass, then submit the one list.
+                end_render_pass(pass_encoder).expect("pass end");
+            }
+            let pass_value = submit(pass_encoder).expect("submit pass");
+            assert!(
+                wait_for_fence(pass_encoder, pass_value, 5_000_000_000).expect("pass fence"),
+                "pass submission completed"
+            );
+            present_surface(surface).expect("present");
+            evidence(format!(
+                "[dx12-blit] cross-encoder pass/capture/blit frame {frame} complete"
+            ));
+        }
+        assert_probe_device_clean("cross-encoder pass/capture/blit");
+        destroy_resource(world);
+        destroy_resource(depth);
+        destroy_surface(surface);
+        destroy_command_encoder(pass_encoder);
+        destroy_command_encoder(shared_encoder);
+        destroy_probe_window(hwnd);
     }
 
     /// CAS A/B on the SDR present: `mode=1, sharpness=1` must raise the high-frequency energy of
