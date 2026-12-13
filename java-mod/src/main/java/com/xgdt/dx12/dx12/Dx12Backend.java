@@ -138,12 +138,8 @@ public class Dx12Backend implements GpuBackend {
             pushFsr4Config();
             // 同上，把帧生成参数推送到原生渲染线程。
             pushFrameGenParams();
-            // NGX（DLSS）：有 App ID 才会真正初始化，否则原生侧只记一条日志。
-            pushNgxConfig();
-            // DLSS 超分/帧生成配置（必须在 NGX 初始化之后推送）。
-            pushDlssConfig();
-            // XeSS 超分配置（与 DLSS 超分互斥，原生侧优先 DLSS）。
-            pushXessConfig();
+            // DLSS/NGX and XeSS config pushes were removed with the AMD-only settings surface:
+            // nothing in Java pushes them any more. Dx12Native's ABI declarations stay intact.
             // AMD FSR Frame Generation（amd_fg，默认 0）：必须在任何 surface 创建
             // 之前推送——原生侧在 surface 配置阶段决定是否接管 swapchain。
             pushAmdFgConfig();
@@ -238,73 +234,9 @@ public class Dx12Backend implements GpuBackend {
      */
     public static void pushFrameGenParams() {
         Dx12Config cfg = Dx12Config.getInstance();
-        // DLSS-G 开启时关闭自研插帧：两套帧生成同时 Present 会互相抢 back buffer。
+        // 自研插帧开关（frame_gen）。DLSS-G 已移除，不再存在两套帧生成互斥。
         int mode = cfg.isCustomFrameGenActive() ? 1 : 0;
         Dx12Native.dx12SetFrameGenParams(mode, cfg.getFrameGenStrength() / 100.0f);
-    }
-
-    /**
-     * 把 DLSS 超分/帧生成配置推送到原生侧。
-     *
-     * @return DLSS 超分是否可用（无 NVIDIA 显卡/驱动不支持时为 false）
-     */
-    public static boolean pushDlssConfig() {
-        Dx12Config cfg = Dx12Config.getInstance();
-        boolean srAvailable;
-        boolean fgAvailable = false;
-        try {
-            srAvailable = Dx12Native.dx12SetDlssConfig(
-                cfg.getDlssSr() == 1, cfg.getDlssQuality(), cfg.getDlssPreset(),
-                cfg.getDlssFg() == 1, cfg.getDlssFgFrames());
-            fgAvailable = Dx12Native.dx12DlssIsFgAvailable();
-        } catch (Throwable t) {
-            LOGGER.warn("[dx12] DLSS config push failed: {}", t.toString());
-            srAvailable = false;
-        }
-        DlssFrameCapture.setSrAvailable(srAvailable);
-        DlssFrameCapture.setFgAvailable(fgAvailable);
-        // DLSS-G 开关会改变自研插帧是否生效，同步一次。
-        pushFrameGenParams();
-        // 配置变化会让时间历史失效（质量档/预设/尺寸都可能变化）。
-        try {
-            Dx12Native.dx12DlssReset();
-        } catch (Throwable ignored) {
-        }
-        LOGGER.info("[dx12] DLSS config: sr={} quality={} preset={} fg={} frames={} srAvailable={} fgAvailable={}",
-            cfg.getDlssSr(), cfg.getDlssQuality(), cfg.getDlssPreset(),
-            cfg.getDlssFg(), cfg.getDlssFgFrames(), srAvailable, fgAvailable);
-        return srAvailable;
-    }
-
-    /**
-     * 把 XeSS 超分配置推送到原生侧。
-     *
-     * @return XeSS 是否可用（libxess.dll 缺失或设备不支持 SM 6.4 时为 false）
-     */
-    public static boolean pushXessConfig() {
-        Dx12Config cfg = Dx12Config.getInstance();
-        boolean available;
-        try {
-            available = Dx12Native.dx12SetXessConfig(
-                cfg.getXessSr() == 1, cfg.getXessQuality());
-        } catch (Throwable t) {
-            LOGGER.warn("[dx12] XeSS config push failed: {}", t.toString());
-            available = false;
-        }
-        DlssFrameCapture.setXessAvailable(available);
-        // 超分后端切换会改变 jitter 与历史状态，统一重置一次。
-        try {
-            Dx12Native.dx12DlssReset();
-        } catch (Throwable ignored) {
-        }
-        LOGGER.info("[dx12] XeSS config: sr={} quality={} available={}",
-            cfg.getXessSr(), cfg.getXessQuality(), available);
-        return available;
-    }
-
-    /** 读取原生侧 XeSS 状态（一行文案），供视频设置界面显示。 */
-    public static String getXessStatus() {
-        return Dx12Native.dx12GetXessStatus();
     }
 
     /**
@@ -382,27 +314,6 @@ public class Dx12Backend implements GpuBackend {
         } catch (Throwable t) {
             return "AMD FG: n/a (" + t + ")";
         }
-    }
-
-    /**
-     * 把配置中的 NGX（DLSS）App ID / Project ID 推送到原生侧。
-     * 两者都为空时原生侧只写一条日志，DLSS 通道保持关闭。
-     * 数据目录取 {@code <user.dir>/dx12mod}：与 dx12_mc.dll 同目录，NGX 从这里
-     * 找 nvngx_dlss.dll，并写日志/临时文件。
-     */
-    public static void pushNgxConfig() {
-        Dx12Config cfg = Dx12Config.getInstance();
-        String appDataPath = java.nio.file.Path.of(System.getProperty("user.dir"), "dx12mod")
-            .toAbsolutePath().toString();
-        Dx12Native.dx12SetNgxConfig(cfg.getNgxAppId(), cfg.getNgxProjectId(), appDataPath);
-        // 原生侧的 stderr（dbgLog）不会进启动器日志，这里把 NGX 状态转成 Java 日志，
-        // 否则初始化成功与否、失败码是多少在 latest.log 里完全看不到。
-        LOGGER.info("[dx12] {}", getNgxStatus());
-    }
-
-    /** 读取原生侧 NGX 状态（一行文案），供视频设置界面显示。 */
-    public static String getNgxStatus() {
-        return Dx12Native.dx12GetNgxStatus();
     }
 
     /**

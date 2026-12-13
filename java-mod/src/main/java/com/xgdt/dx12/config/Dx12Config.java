@@ -21,6 +21,12 @@ public class Dx12Config {
     private static final String KEY_UPSCALE_SHARPNESS = "upscale_sharpness";
     private static final String KEY_FRAME_GEN = "frame_gen";
     private static final String KEY_FRAME_GEN_STRENGTH = "frame_gen_strength";
+    // ---- Deprecated DLSS / XeSS keys ------------------------------------
+    // The DLSS and XeSS controls were removed from the settings UI and Dx12Backend no longer
+    // pushes this configuration to the native side (AMD RDNA4-only product). The keys are
+    // still read so an existing config/gl4dx12.properties loads cleanly, and the fields are
+    // kept because DlssFrameCapture / GameRendererRenderScaleMixin still read three of them.
+    // Do not expose these again; delete them together with the native DLSS/XeSS paths.
     private static final String KEY_NGX_APP_ID = "ngx_app_id";
     private static final String KEY_NGX_PROJECT_ID = "ngx_project_id";
     private static final String KEY_DLSS_SR = "dlss_sr";
@@ -139,22 +145,31 @@ public class Dx12Config {
     /** æ’å€¼å¸§æƒé‡ï¼ˆ0..100ï¼‰ï¼šè¶Šå¤§è¶Šé è¿‘å½“å‰çœŸå®žå¸§ã€‚ */
     private int frameGenStrength = 50;
     /** NVIDIA NGXï¼ˆDLSSï¼‰Application IDï¼šNVIDIA åˆ†é…çš„åè¿›åˆ¶æ•°å­—ï¼Œç•™ç©ºåˆ™ DLSS é€šé“å…³é—­ã€‚ */
+    @Deprecated
     private String ngxAppId = "";
     /** NGX Project IDï¼šæ²¡æœ‰ App ID æ—¶çš„æ›¿ä»£æ ‡è¯†ï¼ˆåŒæ ·ç•™ç©ºåˆ™å…³é—­ï¼‰ã€‚ */
+    @Deprecated
     private String ngxProjectId = "";
     /** DLSS è¶…åˆ†å¼€å…‰ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
+    @Deprecated
     private int dlssSr = 0;
     /** DLSS è´¨é‡æ¡£ä½ï¼š0=DLAA, 1=Quality, 2=Balanced, 3=Performance, 4=UltraPerformance, 5=Customã€‚ */
+    @Deprecated
     private int dlssQuality = 1;
     /** DLSS æ¸²æŸ“é¢„è®¾ï¼š0=Default, 10=J, 11=K, 12=L, 13=Mã€‚ */
+    @Deprecated
     private int dlssPreset = 11;
     /** DLSS å¸§ç”Ÿæˆå¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
+    @Deprecated
     private int dlssFg = 0;
     /** æ¯ä¸ªçœŸå®žå¸§é¢å¤–ç”Ÿæˆçš„å¸§æ•°ï¼š1=2x, 2=3x, 3=4xã€‚ */
+    @Deprecated
     private int dlssFgFrames = 1;
     /** Intel XeSS è¶…åˆ†å¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ï¼ˆä¸Ž DLSS è¶…åˆ†äº’æ–¥ï¼‰ã€‚ */
+    @Deprecated
     private int xessSr = 0;
     /** XeSS è´¨é‡æ¡£ä½ï¼š0=AA, 1=Quality, 2=Balanced, 3=Performance, 4=UltraPerformanceã€‚ */
+    @Deprecated
     private int xessQuality = 1;
     /** LOD è¿œè§†è·å¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
     private int lodEnabled = 0;
@@ -463,32 +478,40 @@ public class Dx12Config {
         save();
     }
 
+    @Deprecated
     public String getNgxAppId() { return ngxAppId; }
 
+    @Deprecated
     public void setNgxAppId(String appId) {
         this.ngxAppId = appId == null ? "" : appId.trim();
         props.setProperty(KEY_NGX_APP_ID, this.ngxAppId);
         save();
     }
 
+    @Deprecated
     public int getDlssSr() { return dlssSr; }
 
+    @Deprecated
     public void setDlssSr(int enabled) {
         this.dlssSr = enabled == 1 ? 1 : 0;
         props.setProperty(KEY_DLSS_SR, String.valueOf(this.dlssSr));
         save();
     }
 
+    @Deprecated
     public int getDlssQuality() { return dlssQuality; }
 
+    @Deprecated
     public void setDlssQuality(int quality) {
         this.dlssQuality = Math.max(0, Math.min(5, quality));
         props.setProperty(KEY_DLSS_QUALITY, String.valueOf(this.dlssQuality));
         save();
     }
 
+    @Deprecated
     public int getDlssPreset() { return dlssPreset; }
 
+    @Deprecated
     public void setDlssPreset(int preset) {
         // åªæŽ¥å— NGX å½“å‰æ”¯æŒçš„é¢„è®¾å€¼ï¼›å…¶ä»–å€¼å›žè½åˆ° Kã€‚
         if (preset != 0 && preset != 10 && preset != 11 && preset != 12 && preset != 13) {
@@ -499,32 +522,40 @@ public class Dx12Config {
         save();
     }
 
+    @Deprecated
     public int getDlssFg() { return dlssFg; }
 
+    @Deprecated
     public void setDlssFg(int enabled) {
         this.dlssFg = enabled == 1 ? 1 : 0;
         props.setProperty(KEY_DLSS_FG, String.valueOf(this.dlssFg));
         save();
     }
 
+    @Deprecated
     public int getDlssFgFrames() { return dlssFgFrames; }
 
+    @Deprecated
     public void setDlssFgFrames(int frames) {
         this.dlssFgFrames = Math.max(1, Math.min(3, frames));
         props.setProperty(KEY_DLSS_FG_FRAMES, String.valueOf(this.dlssFgFrames));
         save();
     }
 
+    @Deprecated
     public int getXessSr() { return xessSr; }
 
+    @Deprecated
     public void setXessSr(int enabled) {
         this.xessSr = enabled == 1 ? 1 : 0;
         props.setProperty(KEY_XESS_SR, String.valueOf(this.xessSr));
         save();
     }
 
+    @Deprecated
     public int getXessQuality() { return xessQuality; }
 
+    @Deprecated
     public void setXessQuality(int quality) {
         this.xessQuality = Math.max(0, Math.min(4, quality));
         props.setProperty(KEY_XESS_QUALITY, String.valueOf(this.xessQuality));
@@ -949,6 +980,9 @@ public class Dx12Config {
      * 59% / 50% / 44% / 34%ï¼Œè€Œä¸æ˜¯ DLSS çš„ 67% / 58% / 50% / 33%ã€‚
      */
     public int getEffectiveRenderScale() {
+        // Legacy DLSS/XeSS quality-preset override. No UI can set these any more and an AMD
+        // config always has dlss_sr=xess_sr=0, so this returns render_scale for this product;
+        // the branches remain only so an old properties file keeps its previous ratio.
         if (this.dlssSr == 1) {
             switch (this.dlssQuality) {
                 case 0: return 100; // DLAA
@@ -972,13 +1006,16 @@ public class Dx12Config {
         return this.renderScale;
     }
 
-    /** DLSS-G å¼€å¯æ—¶è‡ªç ”æ’å¸§å¿…é¡»è®©ä½ï¼Œé¿å…ä¸¤å¥—å¸§ç”ŸæˆåŒæ—¶ Presentã€‚ */
     public boolean isCustomFrameGenActive() {
-        return this.frameGen == 1 && this.dlssFg != 1;
+        // DLSS-G is no longer part of the product, so nothing arbitrates against the
+        // built-in interpolator; frame_gen is the single switch.
+        return this.frameGen == 1;
     }
 
+    @Deprecated
     public String getNgxProjectId() { return ngxProjectId; }
 
+    @Deprecated
     public void setNgxProjectId(String projectId) {
         this.ngxProjectId = projectId == null ? "" : projectId.trim();
         props.setProperty(KEY_NGX_PROJECT_ID, this.ngxProjectId);
