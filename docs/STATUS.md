@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W4 in-game RT / W5 FSR4+FG live | RT shadows + hand denoise; FSR4 with real MVs in-world (118.7 fps); FG 4.0.2 live FI swapchain ran 6,000 prepares/interpolations; HUD callback + RR/NRC next |
+| W3 / W4 / W5 | W4 in-game RT / W5 FSR4+FG HUD live | RT shadows + hand denoise; FSR4 real MVs; FG 4.0.2 live FI swapchain + HUD callback passed 140 s soak (2.00x uplift); RR/NRC next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -77,7 +77,7 @@ pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2
 evidence; `a976917` FidelityFX loader + FSR4 context/synthetic dispatch; `88d87e8` SEH shim build fix;
 `8100132` frame capture + FSR4 blit/present handoff; `8e409c3` capture across closed/rotated lists;
 `d047de2` real in-world MVs; `5bb1867` Frame Generation provider/FI swapchain/context; `d56eb18` live
-FI swapchain adoption + per-frame PrepareV2.
+FI swapchain adoption + per-frame PrepareV2; `eef21e5` present-callback HUD after interpolation.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -184,6 +184,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   Screenshot: [in-game-fg-2026-12-13.png](evidence/in-game-fg-2026-12-13.png). The present callback/HUD
   is still unregistered, so HUD frames are currently interpolated (visible pixelation/ghosting); the
   140 s/uplift gate and HUD shadow-ring draw are the next step.
+- W5 FG HUD + 140 s soak (2026-12-13, factory client, SDR gate): the present callback armed after a
+  16x16 compose self-test and ran the shadow-ring HUD after interpolation. Steady state:
+  **rendered=10,060, generated=10,060, presented=20,120, appPresents=10,060, uplift=2.00x,
+  prepareOk=10,060/prepareFail=0**, `hudRoute=callback`, **hudCbPresents=20,118, hudCbCopies=20,118,
+  hudCbDraws=20,118, hudShadowCopies=10,060, hudFailures=0, hudMismatch=0.00%, hudArmed=1**; no device
+  removal/TDR and the process was alive at 140 s. The screenshot attempt captured an unrelated stale
+  `redstone_native` probe crash dialog, so it is not committed; the stats line is the evidence.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -209,7 +216,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT shadows + hand denoise and FSR4 with real MVs run in-world; live FG generates frames but its HUD callback/140 s gate is pending; RR/NRC, CAS/HDR10 PQ and mask readback are open | [in-game-fg-2026-12-13.png](evidence/in-game-fg-2026-12-13.png) |
+| Rust visual parity incomplete | RT shadows + hand denoise, FSR4 real MVs, and FG + HUD post-interpolation pass the 140 s/2.00x gate; Ray Regeneration/NRC, CAS/HDR10 PQ, HDR10 FG and mask readback are open | [in-game-fsr4-world-2026-12-13.png](evidence/in-game-fsr4-world-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -242,9 +249,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W5 FG HUD + RR/NRC next**: register the present callback and draw the premultiplied HUD from the
-  shadow ring, then run the 140 s/uplift gate; after that Ray Regeneration/NRC (and the stale NRC header
-  resync), CAS/HDR10 PQ, differential capture and all-on baseline. Read
+- **W5 Ray Regeneration/NRC next**: denoiser context/prepare/resolve on the G-buffer guides, then the
+  Radiance Caching provider and the stale NRC header resync; after that CAS/HDR10 PQ, HDR10 FG, the
+  differential capture and all-on baseline. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
