@@ -109,6 +109,9 @@ bool createRtBuffer(ID3D12Device* device, UINT64 size, D3D12_HEAP_TYPE heap,
         err = std::string(what) + " hr=0x" + hrText(hr);
         return false;
     }
+    // CASE-0003: DRED page-fault allocation nodes read debug names; name every RT
+    // scene resource so a future removed-device capture identifies its owner.
+    setObjectDebugName(*out, what);
     // WARNING 1328 mechanism：scratch/AS 缓冲的 InitialState 现在传 COMMON（buffer 的
     // InitialState 本来就被运行时忽略）。每条名字只记一次，证明修复后的创建路径真的
     // 走了，且不是靠停用某条路径把警告"藏"起来。
@@ -153,6 +156,12 @@ struct RtKeyHash {
 };
 
 // 等待释放的几何缓冲 / BLAS（TLAS 与非 PixelShader 阶段的 GPU 可能仍在引用）。
+// frame count alone is not a proof: under a GPU backlog (FG present queue, heavy
+// rows) the queue can still be executing work that references the resource after
+// kGeomFreeDelayFrames render-thread frames. CASE-0003 captured a DRED page fault
+// into six recently freed RESOURCE allocations, so every entry also records the
+// queue-fence value of the next submit and is only released once the GPU has
+// completed it.
 struct PendingFree {
     ComPtr<ID3D12Resource> vb;
     ComPtr<ID3D12Resource> ib;
@@ -160,6 +169,7 @@ struct PendingFree {
     ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12Resource> instance;   // 实例缓冲扩容时替换下来的旧缓冲
     int framesLeft = 0;
+    UINT64 tlasSerial = 0;             // TLAS generation at queue time
 };
 
 std::mutex gSceneMutex;
@@ -176,6 +186,26 @@ std::atomic<size_t> gGlassTriangleTotal{ 0 };
 std::atomic<int> gGlassSections{ 0 };
 std::vector<PendingFree> gPendingFree;
 bool gTlasDirty = true;
+// Incremented every time a new TLAS generation becomes active (or no TLAS is
+// active). A BLAS/scratch buffer queued for free at serial S may only be released
+// after the active TLAS no longer references it, i.e. after a newer generation
+// was built. The 2026-12-12 CASE-0003 capture showed a DISPATCH traversing a TLAS
+// whose BLAS had been freed, so a gate on a stale queue fence alone is not enough.
+std::atomic<UINT64> gTlasBuildSerial{ 0 };
+
+// CASE-0003: queue a free that may only run after the GPU has completed every
+// submit that can still reference it. The old code captured queueFenceValue+1 at
+// enqueue time, but under a GPU backlog the resource is referenced by dispatches
+// submitted in the following frames too; 8 frames later that stale target was
+// already complete. Release therefore checks the CURRENT submitted value, and
+// additionally waits for a newer TLAS generation that cannot reference the
+// resource (which also covers a failed TLAS rebuild keeping the old TLAS active).
+static void queuePendingFree(PendingFree pending)
+{
+    pending.framesLeft = kGeomFreeDelayFrames;
+    pending.tlasSerial = gTlasBuildSerial.load();
+    gPendingFree.push_back(std::move(pending));
+}
 
 // ---------------------------------------------------------------------------
 // 诊断（只写 <workspace>\dll-diag.log，见 dx12_diag_log.h）
@@ -1236,8 +1266,7 @@ bool rtUpdateSection(long long key, int layer, int cx, int cy, int cz,
             pending.vb = it->second->vb;
             pending.ib = it->second->ib;
             pending.blas = it->second->blas;
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gSections[mapKey] = std::move(section);
         gTlasDirty = true;
@@ -1269,8 +1298,7 @@ bool rtRemoveSection(long long key)
             pending.vb = it->second->vb;
             pending.ib = it->second->ib;
             pending.blas = it->second->blas;
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         it = gSections.erase(it);
         removed = true;
@@ -1292,13 +1320,13 @@ void rtResetScene()
         pending.ib = entry.second->ib;
         pending.blas = entry.second->blas;
         if (pending.vb || pending.blas) {
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
     }
     gSections.clear();
     gTlasDirty = true;
     gTlasActive = -1;
+    gTlasBuildSerial.fetch_add(1);
 }
 
 // ---- NRC GI 集成用的只读访问器 --------------------------------------------
@@ -1418,8 +1446,7 @@ bool buildOneBlas(ID3D12GraphicsCommandList4* list, RtSection& section, std::str
     {
         PendingFree pending;
         pending.scratch = scratch;
-        pending.framesLeft = kGeomFreeDelayFrames;
-        gPendingFree.push_back(std::move(pending));
+        queuePendingFree(std::move(pending));
     }
 
     D3D12_RESOURCE_BARRIER barrier{};
@@ -1481,8 +1508,7 @@ bool buildWaterTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
         if (gWaterInstanceBuffer[slot]) {
             PendingFree pending;
             pending.instance = gWaterInstanceBuffer[slot];
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gWaterInstanceBuffer[slot] = buffer;
         gWaterInstanceCapacity[slot] = capacity;
@@ -1618,6 +1644,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     if (entries.empty()) {
         gTlasActive = -1;
         gTlasDirty = false;
+        gTlasBuildSerial.fetch_add(1);
         std::string waterErr;
         if (!buildWaterTlas(list4, waterErr)) {
             ++gWaterTlasFailures;
@@ -1647,8 +1674,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
             // 旧缓冲可能仍被在飞帧的 TLAS 构建命令读取，延迟释放。
             PendingFree pending;
             pending.instance = gInstanceBuffer[slot];
-            pending.framesLeft = kGeomFreeDelayFrames;
-            gPendingFree.push_back(std::move(pending));
+            queuePendingFree(std::move(pending));
         }
         gInstanceBuffer[slot] = buffer;
         gInstanceCapacity[slot] = capacity;
@@ -1736,6 +1762,7 @@ bool rebuildTlas(ID3D12GraphicsCommandList4* list4, std::string& err)
     gTlasIndex = slot;
     gTlasActive = slot;
     gTlasDirty = false;
+    gTlasBuildSerial.fetch_add(1);
     std::string waterErr;
     if (!buildWaterTlas(list4, waterErr)) {
         ++gWaterTlasFailures;
@@ -1785,13 +1812,50 @@ bool rtBuildAccelerationStructures(CommandContext* ctx, std::string& err)
         // 单个 section 失败不致命（可能是退化三角形），继续下一个。
     }
 
-    // 2) 延迟释放 BLAS 已消费的几何缓冲
+    // 2) 延迟释放 BLAS 已消费的几何缓冲。frame count is only a lower bound.
+    // The 2026-12-12 capture faulted a DISPATCH traversing a TLAS whose BLAS had
+    // been freed, because the old gate compared against a fence value captured 8
+    // frames earlier. Now require BOTH: (a) the GPU has completed every submit
+    // issued so far, and (b) a newer TLAS generation is active (so the active
+    // TLAS cannot reference the queued BLAS; a failed rebuild keeps the old TLAS
+    // active and therefore keeps the release blocked).
+    DeviceContext& pfDev = deviceContextForJni();
+    const UINT64 pfGpuDone = pfDev.queueFence
+        ? pfDev.queueFence->GetCompletedValue() : UINT64_MAX;
+    const UINT64 pfSubmitFence = pfDev.queueFence ? pfDev.queueFenceValue : 0;
+    const UINT64 pfTlasSerial = gTlasBuildSerial.load();
+    size_t heldByFence = 0;
+    size_t heldByTlas = 0;
     for (size_t i = 0; i < gPendingFree.size();) {
         PendingFree& p = gPendingFree[i];
-        if (--p.framesLeft <= 0) {
-            gPendingFree.erase(gPendingFree.begin() + (long long)i);
-        } else {
+        if (--p.framesLeft > 0) {
             ++i;
+            continue;
+        }
+        if (pfSubmitFence != 0 && pfGpuDone < pfSubmitFence) {
+            ++heldByFence;
+            ++i;
+            continue;
+        }
+        if (pfTlasSerial <= p.tlasSerial) {
+            ++heldByTlas;
+            ++i;
+            continue;
+        }
+        gPendingFree.erase(gPendingFree.begin() + (long long)i);
+    }
+    if (heldByFence > 0 || heldByTlas > 0) {
+        static long long sHeldFenceTotal = 0;
+        static long long sHeldTlasTotal = 0;
+        static long long sHeldLogs = 0;
+        sHeldFenceTotal += (long long)heldByFence;
+        sHeldTlasTotal += (long long)heldByTlas;
+        if (sHeldLogs++ % 600 == 0) {
+            diagLogLine("rt-shadow pending-free held: fence=%zu tlas=%zu totalFence=%lld "
+                "totalTlas=%lld gpuDone=%llu submit=%llu tlasSerial=%llu pending=%zu",
+                heldByFence, heldByTlas, sHeldFenceTotal, sHeldTlasTotal,
+                (unsigned long long)pfGpuDone, (unsigned long long)pfSubmitFence,
+                (unsigned long long)pfTlasSerial, gPendingFree.size());
         }
     }
 

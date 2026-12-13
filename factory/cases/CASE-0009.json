@@ -1,0 +1,67 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.spec_pins",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "unit.controller_selftest",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.context_budget",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.factory_state",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T10:25:28.868162Z",
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T10:27:49.122478Z",
+      "candidate": "73954637c883fd93ec1334496ef4d9eb91dd67b7",
+      "checks": [
+        "static.spec_pins",
+        "unit.controller_selftest",
+        "static.context_budget",
+        "static.factory_state"
+      ],
+      "report": "factory/runs/RUN-20261212-172636-17a515/report.json",
+      "runId": "RUN-20261212-172636-17a515"
+    }
+  ],
+  "fingerprint": "docs:spec-pins",
+  "history": [
+    {
+      "at": "2026-12-12T10:27:49.127940Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifi ..."
+    }
+  ],
+  "id": "CASE-0009",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "docs/",
+    "scripts/",
+    "factory/",
+    "AGENTS.md"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "done",
+  "title": "Authoritative spec/reference layer: pinned registry, generated anchors, drift gate",
+  "updatedAt": "2026-12-12T10:27:49.127940Z"
+}

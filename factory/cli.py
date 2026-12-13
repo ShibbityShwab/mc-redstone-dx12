@@ -15,6 +15,7 @@ import contextlib
 import csv
 import ctypes
 import hashlib
+import inspect
 import json
 import os
 import platform
@@ -68,10 +69,20 @@ REQUIRED_SCRIPTS = [
     "scripts/common.ps1",
     "scripts/deploy-dx12-26.4.ps1",
     "scripts/build-native-26.4.ps1",
+    "scripts/factory-client.ps1",
     "native/tests/build-and-run.ps1",
     "native/tests/build-and-run-tex-copy-math.ps1",
     "native/tests/build-and-run-sun-cone.ps1",
+    "native/tests/build-and-run-dx12host.ps1",
+    "native/tests/build-and-run-pix-capture.ps1",
 ]
+
+# Tokens that must never appear in the PID-scoped client path: a name/wildcard
+# kill cannot prove ownership, so it is forbidden there by static contract.
+KILL_SCOPE_FORBIDDEN = ["Stop-Process -Name", "Stop-Process -Id $_.", "taskkill /IM",
+                        "Get-Process prismlauncher | Stop-Process", "kill-process -name"]
+SAVE_GUARD_SCHEMA = "factory/save-guard/1"
+CLIENT_SCHEMA = "factory/client/1"
 
 
 class FactoryError(Exception):
@@ -109,11 +120,21 @@ def read_json(path: Path, default=None):
 def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    last_error = None
+    # A virus scanner or another reader can hold a freshly created temp file for a
+    # few milliseconds on Windows; one PermissionError must not kill a 15-minute run.
+    for attempt in range(4):
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            last_error = exc
+            time.sleep(0.05 * (attempt + 1))
+    raise last_error
 
 
 def atomic_write_json(path: Path, data) -> None:
@@ -180,6 +201,511 @@ def load_policy(repo: Path) -> dict:
     if not path.exists():
         return {}
     return read_json(path, {})
+
+
+# ---------------------------------------------------------------------------
+# install topology: user instance vs the dedicated factory instance
+# ---------------------------------------------------------------------------
+
+def policy_repo(policy: dict) -> dict:
+    return policy.get("repo", {}) if isinstance(policy, dict) else {}
+
+
+def factory_instance(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("factoryInstance") or "DX12-26.4-factory")
+
+
+def user_instance(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("instance") or "DX12-26.4")
+
+
+def user_save_name(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("userSave") or "New World")
+
+
+def harness_save_name(repo: Path) -> str:
+    return str(policy_repo(load_policy(repo)).get("harnessSave") or "FrozenAB2")
+
+
+def prism_instances_dir(repo: Path) -> Path:
+    policy = load_policy(repo)
+    explicit = policy_repo(policy).get("prismInstances")
+    if explicit:
+        return Path(str(explicit))
+    env = os.environ.get("PRISM_INSTANCES")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("APPDATA", "")) / "PrismLauncher" / "instances"
+
+
+def instance_dir(repo: Path, name: str) -> Path:
+    return prism_instances_dir(repo) / name
+
+
+def client_script(repo: Path) -> Path:
+    return repo / "scripts" / "factory-client.ps1"
+
+
+def client_state_path(repo: Path, instance: str | None = None, run_id: str | None = None) -> Path:
+    inst = instance or factory_instance(repo)
+    if run_id:
+        return runs_dir(repo) / run_id / "client-state.json"
+    return repo / "factory" / "tmp" / f"client-{inst}.json"
+
+
+def run_factory_client(repo: Path, action: str, instance: str, state: Path, *,
+                       timeout: int = 300, extra: list[str] | None = None,
+                       process_snapshot: Path | None = None) -> dict:
+    """Invoke scripts/factory-client.ps1 with an argument list (no shell)."""
+    script = client_script(repo)
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing PID-scoped client script: {rel(repo, script)}")
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-Action", action, "-InstanceId", instance, "-RepoRoot", str(repo),
+           "-StateFile", str(state), "-TimeoutSec", str(int(timeout))]
+    if process_snapshot:
+        cmd += ["-ProcessSnapshot", str(process_snapshot)]
+    if extra:
+        cmd += list(extra)
+    # File-backed stdio, not pipes: a launched javaw can inherit the caller's
+    # pipe handle, which makes capture_output wait for the whole game session even
+    # after factory-client exited. Files have no EOF wait.
+    tmp = repo / "factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    out_path = tmp / f"factory-client-{action}.stdout.log"
+    err_path = tmp / f"factory-client-{action}.stderr.log"
+    try:
+        with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
+            proc = subprocess.run(cmd, cwd=str(repo), stdin=subprocess.DEVNULL,
+                                  stdout=fo, stderr=fe,
+                                  timeout=max(90, int(timeout) + 90))
+    except subprocess.TimeoutExpired:
+        raise FactoryError(EXIT_PARTIAL, f"factory-client {action} timed out")
+    stdout = out_path.read_text(encoding="utf-8", errors="replace")
+    stderr = err_path.read_text(encoding="utf-8", errors="replace")
+    payload = None
+    for line in stdout.splitlines():
+        if line.startswith("FACTORY-CLIENT: "):
+            try:
+                payload = json.loads(line[len("FACTORY-CLIENT: "):])
+            except json.JSONDecodeError:
+                payload = None
+    return {
+        "action": action, "exitCode": proc.returncode, "ok": proc.returncode == 0,
+        "result": payload,
+        "stdout": stdout[-16000:], "stderr": stderr[-8000:],
+    }
+
+
+# ---------------------------------------------------------------------------
+# save guard + offscreen sensor checks
+# ---------------------------------------------------------------------------
+
+def _hash_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_digest(root: Path) -> dict:
+    """Deterministic fingerprint of a directory tree (path + size + sha256)."""
+    root = root.resolve()
+    files: list[dict] = []
+    total = 0
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in sorted(filenames):
+                p = Path(dirpath) / name
+                try:
+                    if p.is_symlink() or not p.is_file():
+                        continue
+                    size = p.stat().st_size
+                    files.append({"path": str(p.relative_to(root)).replace("\\", "/"),
+                                  "size": size, "sha256": _hash_file(p)})
+                    total += size
+                except OSError:
+                    continue
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f["path"].encode("utf-8"))
+        h.update(b"\0")
+        h.update(f["sha256"].encode("ascii"))
+        h.update(b"\n")
+    return {"root": str(root), "exists": root.is_dir(), "files": len(files),
+            "bytes": total, "sha256": h.hexdigest() if files else ""}
+
+
+def user_save_dir(repo: Path) -> Path:
+    return instance_dir(repo, user_instance(repo)) / ".minecraft" / "saves" / user_save_name(repo)
+
+
+def capture_user_save(repo: Path) -> dict:
+    return {"schema": SAVE_GUARD_SCHEMA, "instance": user_instance(repo),
+            "save": user_save_name(repo), "tree": tree_digest(user_save_dir(repo)),
+            "capturedAt": now_ts()}
+
+
+def check_device_hung(repo: Path, ctx: dict) -> dict:
+    """Report-only sensor: did this run end in a post-sampling device removal?
+
+    The renderer teardown can DEVICE_HUNG after a healthy measurement (CASE-0008);
+    this never gates the run, but it must be visible in the report so the next
+    run's validity and the case evidence are honest.
+    """
+    findings, rows = [], []
+    dll = repo / "dll-diag.log"
+    if dll.exists():
+        lines = tail_text(dll, 4_000_000).splitlines()
+        start = 0
+        for i in range(len(lines) - 1, -1, -1):
+            if "diag log opened" in lines[i]:
+                start = i
+                break
+        window = lines[start:]
+        for line in window:
+            if ("DEVICE LOST" in line or "GetDeviceRemovedReason" in line
+                    or "0x887A0006" in line or "0x887A0005" in line):
+                findings.append({"channel": "dll-diag", "line": line.strip()[:500]})
+    latest = (instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log")
+    if latest.exists():
+        try:
+            text = latest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            if ("GetDeviceRemovedReason" in line or "dx12MapBuffer: Map: HRESULT" in line
+                    or "dx12CreateBuffer: CreateCommittedResource" in line):
+                findings.append({"channel": "latest.log", "line": line.strip()[:500]})
+    dedup = []
+    seen = set()
+    for f in findings:
+        key = f["line"]
+        if key in seen:
+            continue
+        seen.add(key)
+        dedup.append(f)
+    status = "fail" if dedup else "pass"
+    return {"id": "guard.device_hung",
+            "name": "no post-sampling device removal in this run (report-only)",
+            "status": status, "reportOnly": True,
+            "detail": (f"{len(dedup)} device-removal line(s) after sampling; see CASE-0008"
+                       if dedup else "no device-removal lines in this run's channels"),
+            "data": {"findings": dedup[:10]}}
+
+
+RUNTIME_CHANNELS_FILE = "runtime-channels-start.json"
+
+# Device-removal markers are the same ones the report-only guard uses, but these
+# checks are gating: CASE-0003 accepts only 0 removals across the core gate+soak,
+# and DRED breadcrumbs must be present on any removal.
+_DEVICE_REMOVAL_PATTERNS = (
+    "DEVICE LOST", "GetDeviceRemovedReason", "0x887A0005", "0x887A0006",
+    "dx12MapBuffer: Map: HRESULT", "dx12CreateBuffer: CreateCommittedResource",
+)
+
+
+def _is_device_removal_line(line: str) -> bool:
+    return any(pattern in line for pattern in _DEVICE_REMOVAL_PATTERNS)
+
+
+def record_runtime_channels_start(repo: Path, ctx: dict) -> dict:
+    """Record the byte offset of the native diag sink before any client launch.
+
+    dll-diag.log is append-only for the run, so an offset gives an exact slice of
+    this run's device-removal evidence (CASE-0003 needs both the core gate session
+    and the soak session, so the report-only guard's "last session" window is not
+    enough). latest.log rotates per launch and is therefore read whole.
+    """
+    dll = repo / "dll-diag.log"
+    latest = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log"
+    data = {
+        "at": now_ts(),
+        "tier": ctx.get("tier"),
+        "dllDiag": {"path": str(dll),
+                    "offset": dll.stat().st_size if dll.is_file() else 0},
+        "latestLog": {"path": str(latest),
+                      "size": latest.stat().st_size if latest.is_file() else 0},
+    }
+    atomic_write_json(Path(ctx["runDir"]) / RUNTIME_CHANNELS_FILE, data)
+    return {"id": "runtime.channels_start", "name": "channel offsets recorded",
+            "status": "pass",
+            "detail": f"dll-diag offset {data['dllDiag']['offset']} bytes",
+            "data": data}
+
+
+def _runtime_channel_slices(repo: Path, ctx: dict) -> list[dict]:
+    run_dir = Path(ctx["runDir"])
+    marker = run_dir / RUNTIME_CHANNELS_FILE
+    start = read_json(marker, {}) if marker.exists() else {}
+    dll = repo / "dll-diag.log"
+    latest = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "logs" / "latest.log"
+    out = []
+    if dll.is_file():
+        offset = int((start.get("dllDiag") or {}).get("offset") or 0)
+        size = dll.stat().st_size
+        if offset < 0 or offset > size:
+            offset = 0
+        with open(dll, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read().decode("utf-8", errors="replace")
+        out.append({"channel": "dll-diag", "text": text, "offset": offset, "size": size})
+    if latest.is_file():
+        try:
+            text = latest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        out.append({"channel": "latest.log", "text": text, "offset": 0,
+                    "size": latest.stat().st_size,
+                    "note": "latest.log only holds the last client session"})
+    return out
+
+
+def check_runtime_device_removed(repo: Path, ctx: dict) -> dict:
+    """CASE-0003 gate: zero device removals across this run's client sessions."""
+    findings, channels = [], []
+    for channel in _runtime_channel_slices(repo, ctx):
+        lines = channel["text"].splitlines()
+        hits = [line.strip()[:500] for line in lines if _is_device_removal_line(line)]
+        channels.append({"channel": channel["channel"], "offset": channel["offset"],
+                         "lines": len(lines), "removals": len(hits)})
+        for line in hits:
+            findings.append({"channel": channel["channel"], "line": line})
+    dedup, seen = [], set()
+    for row in findings:
+        if row["line"] in seen:
+            continue
+        seen.add(row["line"])
+        dedup.append(row)
+    status = "fail" if dedup else "pass"
+    return {"id": "runtime.device_removed",
+            "name": "zero device removals across core gate + soak",
+            "status": status,
+            "detail": (f"{len(dedup)} device-removal line(s) in this run; see CASE-0008/0003"
+                       if dedup else
+                       "no device-removal lines in this run's channels"),
+            "data": {"channels": channels, "findings": dedup[:10]}}
+
+
+def check_runtime_dred(repo: Path, ctx: dict) -> dict:
+    """CASE-0003 gate: DRED must be armed, and any removal must carry breadcrumbs."""
+    dll_lines = []
+    for channel in _runtime_channel_slices(repo, ctx):
+        if channel["channel"] == "dll-diag":
+            dll_lines = channel["text"].splitlines()
+    armed = [line.strip()[:300] for line in dll_lines
+             if "[dx12-dred]" in line and "DRED enabled" in line]
+    losses = [line.strip()[:500] for line in dll_lines if _is_device_removal_line(line)]
+    unbreadcrumbed = [line for line in losses
+                      if "dred[" not in line.lower() and "drednodes" not in line.lower()]
+    if not armed:
+        status, detail = "fail", ("DRED not armed (no `[dx12-dred] DRED enabled` line); "
+                                  "client lane must launch with DX12_DRED=1")
+    elif unbreadcrumbed:
+        status, detail = "fail", (f"{len(unbreadcrumbed)} removal(s) without DRED breadcrumbs "
+                                  f"of {len(losses)} total")
+    else:
+        status = "pass"
+        detail = (f"DRED armed at {len(armed)} device creation(s); "
+                  f"{len(losses)} removal(s), all with breadcrumbs")
+    return {"id": "runtime.dred.breadcrumbs",
+            "name": "DRED armed; removals carry reason + last-op chain",
+            "status": status, "detail": detail,
+            "data": {"armed": armed[:3], "removals": losses[:5],
+                     "unbreadcrumbed": unbreadcrumbed[:5]}}
+
+
+def make_save_guard_before(check_id: str):
+    def fn(repo: Path, ctx: dict) -> dict:
+        snapshot = capture_user_save(repo)
+        path = Path(ctx["runDir"]) / "save-guard.json"
+        atomic_write_json(path, snapshot)
+        tree = snapshot["tree"]
+        if not tree["exists"]:
+            return {"id": check_id, "name": "user save fingerprint captured",
+                    "status": "fail", "detail": f"user save missing: {tree['root']}",
+                    "data": {"snapshot": rel(repo, path), "tree": tree}}
+        return {"id": check_id, "name": "user save fingerprint captured", "status": "pass",
+                "detail": f"{tree['files']} file(s), {tree['bytes']} bytes, treeSha256={tree['sha256'][:16]}",
+                "data": {"snapshot": rel(repo, path), "tree": tree}}
+    return fn
+
+
+def make_save_guard_after(check_id: str):
+    def fn(repo: Path, ctx: dict) -> dict:
+        path = Path(ctx["runDir"]) / "save-guard.json"
+        if not path.exists():
+            return {"id": check_id, "name": "user save unchanged by the client run",
+                    "status": "fail", "detail": "no before-snapshot; guard did not run"}
+        before = read_json(path, {})
+        after = capture_user_save(repo)
+        tree_after = after["tree"]
+        before_tree = before.get("tree", {})
+        same = bool(before_tree.get("exists")) and before_tree.get("sha256") == tree_after.get("sha256")
+        detail = ("user save tree unchanged" if same else
+                  f"USER SAVE CHANGED: before={str(before_tree.get('sha256'))[:16]} after={str(tree_after.get('sha256'))[:16]}")
+        detail += f" ({tree_after['files']} file(s), {tree_after['bytes']} bytes)"
+        return {"id": check_id, "name": "user save unchanged by the client run",
+                "status": "pass" if same else "fail", "detail": detail,
+                "data": {"before": before_tree, "after": tree_after}}
+    return fn
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_pid_scoped_refusal(repo: Path, ctx: dict) -> dict:
+    """Deterministic proof that the client kill scope is PID/ownership only.
+
+    Feeds synthetic process tables to scripts/factory-client.ps1: an unowned
+    javaw for the factory instance, an unrelated PrismLauncher, another
+    instance's client, an owned row (replaceable), and a PID whose command line
+    no longer matches the recorded state. The script must refuse every unowned
+    case and accept only the owned one. No real process is touched.
+    """
+    check_id = "integration.pid_scoped_refusal"
+    factory = factory_instance(repo)
+    other = user_instance(repo)
+    inst_root = prism_instances_dir(repo)
+    fixture_dir = Path(ctx["runDir"]) / "pid-scope"
+    fixture_dir.mkdir(parents=True, exist_ok=True)
+    javaw_path = r"C:\jdk-25\bin\javaw.exe"
+    prism_path = r"C:\PrismLauncher\prismlauncher.exe"
+    unowned_cmd = f"javaw.exe --gameDir C:/Prism/instances/{factory}/.minecraft"
+    other_cmd = f"prismlauncher.exe --launch {other}"
+    bare_cmd = "prismlauncher.exe"
+    owned_row = {"Name": "javaw.exe", "ProcessId": 41001, "ExecutablePath": javaw_path,
+                 "CommandLine": unowned_cmd}
+    other_row = {"Name": "prismlauncher.exe", "ProcessId": 41002,
+                 "ExecutablePath": prism_path, "CommandLine": other_cmd}
+    bare_row = {"Name": "prismlauncher.exe", "ProcessId": 41003,
+                "ExecutablePath": prism_path, "CommandLine": bare_cmd}
+    owned_state = {"schema": CLIENT_SCHEMA, "instance": factory, "gamePid": 41001,
+                   "gameExe": javaw_path, "gameCmdlineHash": _sha256_text(unowned_cmd)}
+    rows, errors = [], []
+
+    def run_case(name, snapshot_rows, *, state=None, action="preflight", expect=0,
+                 reason_contains=""):
+        snap = fixture_dir / f"{name}.snapshot.json"
+        st = fixture_dir / f"{name}.state.json"
+        atomic_write_json(snap, snapshot_rows)
+        if state is not None:
+            atomic_write_json(st, state)
+        else:
+            st.unlink(missing_ok=True)
+        res = run_factory_client(repo, action, factory, st, timeout=60,
+                                 extra=["-PrismInstances", str(inst_root)],
+                                 process_snapshot=snap)
+        payload = res["result"] or {}
+        reason = str(payload.get("reason") or "")
+        ok = res["exitCode"] == expect and (not reason_contains or reason_contains in reason)
+        rows.append({"case": name, "action": action, "expectExit": expect,
+                     "exit": res["exitCode"], "ok": ok, "refused": payload.get("refused"),
+                     "reason": reason[:300]})
+        if not ok:
+            errors.append(f"{name}: exit={res['exitCode']} expected={expect} "
+                          f"reason={reason[:200]!r} stderr={res['stderr'][-300:]!r}")
+        return payload
+
+    if not (inst_root / factory).is_dir():
+        return {"id": check_id, "name": "PID-scoped client refuses unowned kill",
+                "status": "warn",
+                "detail": f"factory instance {factory!r} not provisioned; run `instance provision`",
+                "data": {"rows": rows, "errors": errors}}
+
+    run_case("empty", [])
+    run_case("unowned-target", [owned_row], expect=2, reason_contains="refuses to kill")
+    run_case("other-instance", [other_row], expect=2, reason_contains="refuses to kill")
+    run_case("bare-launcher", [bare_row], expect=2, reason_contains="refuses to kill")
+    run_case("owned-replaceable", [owned_row], state=owned_state, expect=0)
+    changed_row = dict(owned_row, CommandLine=f"javaw.exe --gameDir C:/Prism/instances/{other}/.minecraft")
+    run_case("identity-changed", [changed_row], state=owned_state, action="stop", expect=2)
+    status = "pass" if not errors else "fail"
+    return {"id": check_id, "name": "PID-scoped client refuses unowned kill", "status": status,
+            "detail": (f"{len(rows)} kill-scope case(s) verified; no real process touched"
+                       if not errors else "; ".join(errors[:4])),
+            "data": {"rows": rows, "errors": errors, "instance": factory}}
+
+
+def check_controller_selftest(repo: Path, ctx: dict) -> dict:
+    """Deterministic proof of the controller loop's CLI contracts.
+
+    Runs the hermetic factory test suite as a unit-tier check, so the
+    dispatch/attach/accept/cancel/kill-scope contracts are re-proven on every
+    unit tick instead of relying on prose.
+    """
+    check_id = "unit.controller_selftest"
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(repo / "factory" / "tests")],
+        cwd=str(repo), capture_output=True, text=True, timeout=300, errors="replace")
+    out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    passed = proc.returncode == 0 and "OK" in out
+    fails = [line.strip() for line in out.splitlines()
+             if line.strip().startswith(("FAIL:", "ERROR:"))][:6]
+    ran = re.search(r"Ran (\d+) tests?", out)
+    detail = (f"{ran.group(1) + ' ' if ran else ''}factory CLI tests OK"
+              if passed else ("; ".join(fails) or f"unittest exit {proc.returncode}"))
+    return {"id": check_id, "name": "factory controller selftest", "status": "pass" if passed else "fail",
+            "detail": detail, "durationSec": round(time.monotonic() - started, 2),
+            "data": {"exitCode": proc.returncode,
+                     "tests": int(ran.group(1)) if ran else None,
+                     "tail": out[-6000:]}}
+
+
+def check_user_hold_refusal(repo: Path, ctx: dict) -> dict:
+    """Prove a user hold makes a client-tier run refuse before touching anything."""
+    check_id = "integration.user_hold_refusal"
+    existing = hold_view(repo)
+    we_set = not bool(existing.get("held"))
+    before_pids = sorted(process_pids({"javaw.exe", "prismlauncher.exe"}))
+    run_id, status, error = None, None, ""
+    try:
+        if we_set:
+            set_hold(repo, "factory integration refusal probe")
+        started = start_run(repo, "smoke", None, False)
+        run_id = started["runId"]
+        run = wait_run(repo, run_id, 180)
+        status = run.get("status")
+        error = str(run.get("error") or "")
+    finally:
+        if we_set:
+            clear_hold(repo)
+    after_pids = sorted(process_pids({"javaw.exe", "prismlauncher.exe"}))
+    ok = (status == "refused" and "user hold" in error and before_pids == after_pids)
+    return {"id": check_id, "name": "user hold refuses a client-tier run", "status": "pass" if ok else "fail",
+            "detail": (f"run {run_id} refused before lease/launch; client pids unchanged ({len(before_pids)})"
+                       if ok else
+                       f"hold refusal not proven: status={status} error={error!r} pids {before_pids}->{after_pids}"),
+            "data": {"runId": run_id, "status": status, "error": error,
+                     "holdWasSet": not we_set, "pidsBefore": before_pids, "pidsAfter": after_pids}}
+
+
+def load_local_env(repo: Path) -> dict:
+    """Apply machine-local, git-ignored environment (factory/env.local.json).
+
+    Worktrees are clean checkouts: toolchain paths that live beside the main
+    checkout (NGX SDK, CMake, Ninja, JDK, gradle cache, FSR DLLs) are inherited
+    from the main repo's legacy layout only when the script runs from there. A
+    local, ignored env file makes the factory lane reproducible from any
+    worktree without committing machine paths. An already-set variable wins.
+    """
+    path = repo / "factory" / "env.local.json"
+    if os.environ.get("FACTORY_ENV_FILE"):
+        path = Path(os.environ["FACTORY_ENV_FILE"])
+    if not path.exists():
+        return {}
+    data = read_json(path, {})
+    applied = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(key, str) and isinstance(value, str) and key not in os.environ:
+                os.environ[key] = value
+                applied[key] = value
+    return applied
 
 
 def git_common_dir(repo: Path) -> Path:
@@ -560,6 +1086,11 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
         "smoke.check": ["scripts/", "java-mod/", "native/"],
         "core.check": ["scripts/", "java-mod/", "native/"],
         "full.check": ["scripts/", "java-mod/", "native/"],
+        "integration.check": ["scripts/", "factory/", "java-mod/", "native/"],
+        "integration.pid_scoped_refusal": ["scripts/", "factory/"],
+        "integration.user_hold_refusal": ["factory/"],
+        "guard.save_before": ["factory/"],
+        "guard.save_after": ["factory/"],
     }
     existing = None
     for c in load_cases(repo):
@@ -808,9 +1339,658 @@ def check_scripts(repo: Path) -> dict:
     }
 
 
+def check_factory_instance(repo: Path) -> dict:
+    """The dedicated instance is the only client the factory lane may target."""
+    check_id = "static.factory_instance"
+    root = prism_instances_dir(repo)
+    factory = factory_instance(repo)
+    user = user_instance(repo)
+    user_save = user_save_name(repo)
+    harness = harness_save_name(repo)
+    fdir = root / factory
+    marker = fdir / "factory-instance.json"
+    errors, warns = [], []
+    if not root.is_dir():
+        warns.append(f"Prism instances dir not found: {root}")
+    if not (fdir / ".minecraft").is_dir():
+        warns.append(f"factory instance not provisioned: {fdir}")
+    else:
+        if not marker.exists():
+            errors.append(f"{rel(repo, marker)} missing: instance provenance unproven")
+        saves = fdir / ".minecraft" / "saves"
+        if not (saves / harness).is_dir():
+            errors.append(f"factory instance is missing harness save {harness!r}")
+        if (saves / user_save).exists():
+            errors.append(f"factory instance contains the user save {user_save!r}; it must be excluded")
+        if not (fdir / ".minecraft" / "mods").is_dir():
+            errors.append("factory instance has no mods directory")
+    user_dir = root / user / ".minecraft" / "saves" / user_save
+    if root.is_dir() and not user_dir.is_dir():
+        warns.append(f"user save not found: {user_dir}")
+    if errors:
+        status = "fail"
+        detail = "; ".join(errors[:5])
+    elif warns:
+        status = "warn"
+        detail = "; ".join(warns[:5])
+    else:
+        status = "pass"
+        detail = f"{factory}: harness save {harness!r}, user save {user_save!r} excluded"
+    return {"id": check_id, "name": "dedicated factory instance is provisioned and isolated",
+            "status": status, "detail": detail,
+            "data": {"instancesDir": str(root), "factoryInstance": factory,
+                     "userInstance": user, "userSave": user_save,
+                     "harnessSave": harness, "errors": errors, "warnings": warns}}
+
+
+def check_client_kill_scope(repo: Path) -> dict:
+    """Static contract: the PID-scoped path can only kill verified-owned PIDs."""
+    check_id = "static.client_kill_scope"
+    errors, rows = [], []
+    script = client_script(repo)
+    required_markers = ["Test-OwnedRow", "Stop-Process -Id", "FACTORY-CLIENT:",
+                        "factory refuses to kill an unowned", "-ProcessSnapshot"]
+    if not script.exists():
+        errors.append(f"missing {rel(repo, script)}")
+    else:
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for marker in required_markers:
+            rows.append({"file": rel(repo, script), "marker": marker, "found": marker in text})
+            if marker not in text:
+                errors.append(f"{rel(repo, script)}: missing ownership marker {marker!r}")
+        lowered = text.lower()
+        for forbidden in KILL_SCOPE_FORBIDDEN:
+            found = forbidden.lower() in lowered
+            rows.append({"file": rel(repo, script), "forbidden": forbidden, "found": found})
+            if found:
+                errors.append(f"{rel(repo, script)}: forbidden unowned-kill token {forbidden!r}")
+    for name in ("scripts/deploy-dx12-26.4.ps1", "scripts/bench-v2.ps1", "scripts/check.ps1"):
+        p = repo / name
+        text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+        has = "PidScoped" in text
+        if name != "scripts/check.ps1":
+            has = has and "factory-client.ps1" in text
+        rows.append({"file": name, "marker": "pid-scoped plumbing", "found": has})
+        if not has:
+            errors.append(f"{name}: missing -PidScoped plumbing")
+    return {"id": check_id, "name": "client kill scope is PID/ownership only",
+            "status": "fail" if errors else "pass",
+            "detail": ("kill scope verified: no name/wildcard kill in the factory path"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
+def check_sensors(repo: Path) -> dict:
+    """Static contract for the GPU sensors (offscreen self-tests + PIX capture)."""
+    check_id = "static.sensors"
+    errors, rows = [], []
+    dxh = repo / "native" / "tests" / "build-and-run-dx12host.ps1"
+    pix = repo / "native" / "tests" / "build-and-run-pix-capture.ps1"
+    fixture = repo / "native" / "tools" / "pix_present_test.cpp"
+    requirements = {
+        "dx12host": (dxh, ["CHECK RESULT: PASS", "dxrSmokeTestStandalone",
+                           "nrcGiSelfTestStandalone", "fsr4SmokeTestStandalone",
+                           "rtDenoiseSmokeTestStandalone"]),
+        "pix-capture": (pix, ["take-capture", "save-capture", "save-screenshot",
+                              "CHECK RESULT: PASS", "SKIP (pixtool not installed)"]),
+        "pix-fixture": (fixture, ["D3D12CreateDevice", "Present", "FLIP_DISCARD"]),
+        "client-watch": (repo / "scripts" / "client-watch.ps1",
+                         ["IsHungAppWindow", "DEVICE LOST", "watch.json", "frozen",
+                          "screenshots"]),
+    }
+    for name, (path, markers) in requirements.items():
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for marker in markers:
+            found = marker in text
+            rows.append({"file": rel(repo, path), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, path)}: missing {marker!r}")
+    if dxh.exists():
+        text = dxh.read_text(encoding="utf-8", errors="replace").lower()
+        ok = "exit code" in text and "pass line" in text
+        rows.append({"file": rel(repo, dxh), "marker": "PASS-line classification contract",
+                     "found": ok})
+        if not ok:
+            errors.append("build-and-run-dx12host.ps1 must document PASS-line (not exit-code) classification")
+    return {
+        "id": check_id, "name": "GPU sensor scripts carry deterministic contracts",
+        "status": "fail" if errors else "pass",
+        "detail": ("sensors verified: dx12host PASS-line contract + PIX capture artifacts"
+                   if not errors else "; ".join(errors[:5])),
+        "data": {"rows": rows, "errors": errors},
+    }
+
+
+def check_gfx_scenes(repo: Path) -> dict:
+    """Static contract for the safe graphics benchmark scenes (factory gfx tier)."""
+    check_id = "static.gfx_scenes"
+    errors, rows = [], []
+    suite = repo / "scripts" / "gfx-suite.py"
+    if not suite.exists():
+        errors.append("missing scripts/gfx-suite.py")
+    else:
+        text = suite.read_text(encoding="utf-8", errors="replace")
+        for marker in ("summary.json", "unsafe_rows", "playerHealth", "scene"):
+            if marker not in text:
+                errors.append(f"scripts/gfx-suite.py: missing {marker!r}")
+    scenes = sorted((repo / "bench" / "scenes").glob("*.json")) \
+        if (repo / "bench" / "scenes").is_dir() else []
+    if not scenes:
+        errors.append("no bench/scenes/*.json scene files")
+    # gfx scenes must not build platforms/clear entities near a committed benchmark
+    # pose: doing that once silently invalidated the core-matrix baseline. Keep the
+    # scene stage >=256 horizontal blocks away from every non-gfx scenario pose.
+    baseline_poses = []
+    for scenario in sorted((repo / "bench" / "scenarios").glob("*.json")):
+        if scenario.name.startswith(("gfx-", "graphics-debug")):
+            continue
+        try:
+            data = json.loads(scenario.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        candidates = [data.get("pose")] + [row.get("pose") for row in data.get("scenarios") or []]
+        for pose in candidates:
+            if isinstance(pose, list) and len(pose) >= 3:
+                baseline_poses.append((float(pose[0]), float(pose[2]), scenario.name))
+    # Every scene row must be self-contained: platform under the pose, safe spawn and
+    # gamerules, invulnerability, capture on. A row that only teleports is exactly the
+    # class of scene that spawned the player in mid-air and killed them.
+    required = ("fill ", "setworldspawn", "spawnpoint",
+                "gamerule doMobSpawning false", "gamerule fallDamage false",
+                "effect give @s minecraft:resistance")
+    for scene in scenes:
+        try:
+            data = json.loads(scene.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{rel(repo, scene)}: invalid JSON ({exc})")
+            continue
+        scenarios = data.get("scenarios") or []
+        rows.append({"file": rel(repo, scene), "scenarios": len(scenarios)})
+        if not scenarios:
+            errors.append(f"{rel(repo, scene)}: no scenarios")
+        for row in scenarios:
+            rid = row.get("id", "?")
+            if len(row.get("pose") or []) < 3:
+                errors.append(f"{rel(repo, scene)}[{rid}]: missing pose")
+            else:
+                px, pz = float(row["pose"][0]), float(row["pose"][2])
+                for bx, bz, bfile in baseline_poses:
+                    dist = ((px - bx) ** 2 + (pz - bz) ** 2) ** 0.5
+                    if dist < 256.0:
+                        errors.append(f"{rel(repo, scene)}[{rid}]: pose {dist:.0f} blocks from "
+                                      f"benchmark pose in {bfile} (must be >=256)")
+                        break
+            if row.get("capture") is not True:
+                errors.append(f"{rel(repo, scene)}[{rid}]: capture must be true")
+            commands = " ".join(str(c) for c in (row.get("commands") or []))
+            for marker in required:
+                if marker not in commands:
+                    errors.append(f"{rel(repo, scene)}[{rid}]: missing safe setup {marker!r}")
+    return {"id": check_id, "name": "safe graphics scenes are self-contained",
+            "status": "fail" if errors else "pass",
+            "detail": (f"{len(scenes)} scene file(s) valid"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
+def _gfx_summary(repo: Path):
+    path = repo / "bench" / "gfx-suite" / "summary.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _gfx_rows(summary) -> list[tuple[str, dict]]:
+    rows = []
+    for scene in (summary or {}).get("scenes", []):
+        for row in scene.get("rows") or []:
+            rows.append((str(scene.get("scene")), row))
+    return rows
+
+
+def check_gfx_safety(repo: Path, ctx: dict) -> dict:
+    """Gfx acceptance gate: every captured row stayed safe and on its requested pose."""
+    summary = _gfx_summary(repo)
+    issues, total = [], 0
+    if summary is None:
+        issues.append("missing bench/gfx-suite/summary.json (gfx.suite did not run)")
+    else:
+        for scene, row in _gfx_rows(summary):
+            total += 1
+            rid = row.get("id", "?")
+            if row.get("playerAlive") is not True:
+                issues.append(f"{scene}/{rid}: player not alive")
+            health = row.get("playerHealth")
+            if not isinstance(health, (int, float)) or health < 20:
+                issues.append(f"{scene}/{rid}: player health {health!r} < 20")
+            capture = row.get("capture")
+            if not capture or not (repo / capture).exists():
+                issues.append(f"{scene}/{rid}: missing capture PNG")
+            for warning in row.get("warnings") or []:
+                if "pose drift" in str(warning) or "player unsafe" in str(warning):
+                    issues.append(f"{scene}/{rid}: {warning}")
+    return {"id": "gfx.safety", "name": "graphics suite rows are safe and pose-locked",
+            "status": "fail" if issues or total == 0 else "pass",
+            "detail": (f"{total} row(s) safe: player alive at 20 hp, capture present, no pose drift"
+                       if not issues else "; ".join(issues[:6])),
+            "data": {"rows": total, "issues": issues}}
+
+
+def check_gfx_masks(repo: Path, ctx: dict) -> dict:
+    """Gfx acceptance gate: every row produced numeric shadow masks and a valid fps."""
+    summary = _gfx_summary(repo)
+    issues, total = [], 0
+    if summary is None:
+        issues.append("missing bench/gfx-suite/summary.json (gfx.suite did not run)")
+    else:
+        for scene, row in _gfx_rows(summary):
+            total += 1
+            rid = row.get("id", "?")
+            for key in ("maskRaw", "maskHand", "maskResolved"):
+                value = row.get(key)
+                if not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+                    issues.append(f"{scene}/{rid}: {key}={value!r} not in [0,1]")
+            fps = row.get("fps")
+            if not isinstance(fps, (int, float)) or fps <= 0:
+                issues.append(f"{scene}/{rid}: fps={fps!r} invalid")
+    return {"id": "gfx.masks", "name": "graphics suite produced shadow masks and fps",
+            "status": "fail" if issues or total == 0 else "pass",
+            "detail": (f"{total} row(s) with numeric raw/hand/resolved masks and fps"
+                       if not issues else "; ".join(issues[:6])),
+            "data": {"rows": total, "issues": issues}}
+
+
+def run_gfx_suite(repo: Path, ctx: dict) -> dict:
+    """Execute the committed safe scene suite and classify on its exit contract."""
+    logs = Path(ctx["runDir"]) / "logs"
+    env = dict(os.environ)
+    env.update({"DX12_DRED": "1", "DX12_WORKSPACE": str(repo),
+                "DX12_INSTANCE": factory_instance(repo)})
+    template = repo / "factory" / "offline-launch.json"
+    if template.exists():
+        env["DX12_OFFLINE"] = "1"
+        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+
+    template = repo / "factory" / "offline-launch.json"
+    if template.exists():
+        env["DX12_OFFLINE"] = "1"
+        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+
+    res = run_process(
+        [sys.executable, str(repo / "scripts" / "gfx-suite.py"), "--no-build"],
+        repo, 1500,
+        logs / "gfx_suite.stdout.log", logs / "gfx_suite.stderr.log", env=env)
+    if res.get("timedOut"):
+        return {"id": "gfx.suite", "name": "safe graphics scene suite",
+                "status": "error", "detail": "gfx suite timed out", "data": res}
+    tail = [line.strip() for line in (res.get("stdoutTail") or "").splitlines() if line.strip()]
+    status = "pass" if res.get("exitCode") == 0 else "fail"
+    return {"id": "gfx.suite", "name": "safe graphics scene suite",
+            "status": status,
+            "detail": (tail[-1][:300] if status == "pass"
+                       else "; ".join(tail[-3:])[:300] or f"gfx suite exit {res.get('exitCode')}"),
+            "data": {"exitCode": res.get("exitCode")}}
+
+
+_CLIENT_WATCH_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def client_watch_verdict(summary) -> tuple[str, str, dict]:
+    """Classify a client-watch summary: freeze/device-lost/runaway fail the run."""
+    if not isinstance(summary, dict):
+        return "warn", "client watcher summary missing (watch start failed?)", {}
+    issues = []
+    if summary.get("frozen"):
+        issues.append(f"client froze ({summary.get('maxStallSec')}s without log/frame progress)")
+    if summary.get("deviceLost"):
+        issues.append("DEVICE LOST observed by the client watcher")
+    if summary.get("runaway"):
+        issues.append(f"runaway run duration {summary.get('durationSec')}s")
+    mem = summary.get("maxWorkingSetMb") or 0
+    limit = summary.get("memoryLimitMb") or 12288
+    if mem and mem > limit:
+        issues.append(f"working set {mem}MB > {limit}MB")
+    data = {
+        "samples": summary.get("samples"),
+        "clientSeen": summary.get("clientSeen"),
+        "frozen": summary.get("frozen"),
+        "deviceLost": summary.get("deviceLost"),
+        "runaway": summary.get("runaway"),
+        "maxStallSec": summary.get("maxStallSec"),
+        "maxWorkingSetMb": mem,
+        "screenshots": summary.get("screenshots") or [],
+        "reason": summary.get("reason"),
+    }
+    if issues:
+        return "fail", "; ".join(issues), data
+    if not summary.get("clientSeen"):
+        return "warn", "client watcher saw no client (launch refused or exited instantly)", data
+    return ("pass",
+            f"client watcher: {summary.get('samples')} samples, max stall "
+            f"{summary.get('maxStallSec')}s, {len(data['screenshots'])} screenshot(s), "
+            "no freeze/device-lost/runaway", data)
+
+
+def start_client_watch(repo: Path, ctx: dict) -> dict:
+    """Start the client watchdog before a client step; stopped after the last one."""
+    out = Path(ctx["runDir"]) / "watch"
+    out.mkdir(parents=True, exist_ok=True)
+    stop = out / "stop.flag"
+    if stop.exists():
+        stop.unlink()
+    script = repo / "scripts" / "client-watch.ps1"
+    if not script.exists():
+        return {"id": "guard.client_watch_start", "name": "client watchdog",
+                "status": "fail", "detail": "missing scripts/client-watch.ps1",
+                "data": {}}
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-InstanceId", factory_instance(repo), "-RepoRoot", str(repo),
+           "-OutDir", str(out), "-StopFile", str(stop),
+           "-IntervalSec", "5", "-FreezeSec", "45", "-MaxMinutes", "45"]
+    try:
+        stdout = open(out / "watcher.stdout.log", "wb")
+        stderr = open(out / "watcher.stderr.log", "wb")
+        proc = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL,
+                                stdout=stdout, stderr=stderr, env=dict(os.environ))
+    except OSError as exc:
+        return {"id": "guard.client_watch_start", "name": "client watchdog",
+                "status": "error", "detail": f"watcher spawn failed: {exc}", "data": {}}
+    _CLIENT_WATCH_PROCS[str(ctx["runId"])] = proc
+    (Path(ctx["runDir"]) / "watch.pid").write_text(str(proc.pid), encoding="utf-8")
+    return {"id": "guard.client_watch_start", "name": "client watchdog",
+            "status": "pass", "detail": f"watcher pid {proc.pid} started",
+            "data": {"pid": proc.pid, "outDir": rel(repo, out)}}
+
+
+def stop_client_watch(repo: Path, ctx: dict) -> dict:
+    """Stop the watchdog, read its summary and gate freeze/device-lost/runaway."""
+    out = Path(ctx["runDir"]) / "watch"
+    stop = out / "stop.flag"
+    out.mkdir(parents=True, exist_ok=True)
+    stop.write_text("stop\n", encoding="utf-8")
+    proc = _CLIENT_WATCH_PROCS.pop(str(ctx["runId"]), None)
+    if proc is not None:
+        try:
+            proc.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+    summary = None
+    summary_path = out / "watch.json"
+    if summary_path.exists():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            summary = None
+    status, detail, data = client_watch_verdict(summary)
+    return {"id": "guard.client_watch", "name": "client watchdog (freeze/crash/runaway)",
+            "status": status, "detail": detail, "data": data}
+
+
+def check_offline_launch(repo: Path) -> dict:
+    """Static contract for the factory-owned offline launch lane."""
+    check_id = "static.offline_launch"
+    errors, rows = [], []
+    client = repo / "scripts" / "factory-client.ps1"
+    template = repo / "scripts" / "offline-template.ps1"
+    requirements = {
+        "factory-client": (client, ["DX12_OFFLINE", "offline-launch.ps1",
+                                    "templatePath", "helper"]),
+        "offline-template": (template, ["CommandLineToArgvW", "offline-launch/2",
+                                        "stdin", "assetIndex", "FactoryBench"]),
+        "offline-launcher": (repo / "scripts" / "offline-launch.ps1",
+                             ["CreateProcessW", "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+                              "offline-stdin.txt"]),
+    }
+    for name, (path, markers) in requirements.items():
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for marker in markers:
+            found = marker in text
+            rows.append({"file": rel(repo, path), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, path)}: missing offline marker {marker!r}")
+    return {"id": check_id, "name": "factory-owned offline launch lane is wired",
+            "status": "fail" if errors else "pass",
+            "detail": ("offline lane: sanitized javaw template + dummy credentials; no account changes"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
+def run_world_template(repo: Path, action: str, world: str = "FrozenAB2") -> dict:
+    """Invoke scripts/world-template.ps1 and return its WORLD-TEMPLATE payload."""
+    script = repo / "scripts" / "world-template.ps1"
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, script)}")
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-Action", action, "-InstanceId", factory_instance(repo), "-RepoRoot", str(repo),
+           "-WorldName", world]
+    proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
+                          timeout=600, errors="replace")
+    payload = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("WORLD-TEMPLATE: "):
+            try:
+                payload = json.loads(line[len("WORLD-TEMPLATE: "):])
+            except json.JSONDecodeError:
+                payload = None
+    return {"ok": proc.returncode == 0 and payload is not None,
+            "exitCode": proc.returncode, "result": payload,
+            "stdout": proc.stdout[-8000:], "stderr": proc.stderr[-4000:]}
+
+
+def install_world_template(repo: Path, ctx: dict) -> dict:
+    """Reset the factory world from the committed benchmark template before launch."""
+    if str(os.environ.get("DX12_SKIP_WORLD_INSTALL") or "") == "1":
+        return {"id": "guard.world_install", "name": "benchmark world template installed",
+                "status": "pass", "skipped": True,
+                "detail": "world install skipped (DX12_SKIP_WORLD_INSTALL=1; fresh-world bootstrap)",
+                "data": {}}
+    res = run_world_template(repo, "install")
+    if res["ok"]:
+        data = res["result"] or {}
+        return {"id": "guard.world_install", "name": "benchmark world template installed",
+                "status": "pass",
+                "detail": (f"world reset from template ({data.get('files')} files, "
+                           f"{data.get('bytes')} bytes, sha {str(data.get('treeSha256'))[:12]})"),
+                "data": data}
+    detail = (res["stderr"] or res["stdout"] or f"exit {res['exitCode']}").strip().splitlines()
+    return {"id": "guard.world_install", "name": "benchmark world template installed",
+            "status": "fail",
+            "detail": ("world template install failed: " + "; ".join(detail[-3:]))[:300],
+            "data": res.get("result") or {}}
+
+
+def cmd_world(args) -> int:
+    repo = repo_from_args(args)
+    if args.world_command == "snapshot":
+        res = run_world_template(repo, "snapshot", args.world)
+        if res["ok"]:
+            data = res["result"] or {}
+            summary = (f"snapshot {args.world}: {data.get('files')} files, {data.get('bytes')} bytes, "
+                       f"tree {str(data.get('treeSha256'))[:16]}")
+        else:
+            summary = "world snapshot failed"
+    elif args.world_command == "install":
+        res = run_world_template(repo, "install", args.world)
+        summary = "world installed from template" if res["ok"] else "world install failed"
+    else:
+        res = run_world_template(repo, "status", args.world)
+        summary = ("world template OK" if res["ok"] else "world template missing/hash mismatch")
+    emit(args, {"ok": res["ok"], "exitCode": res["exitCode"], "world": args.world,
+                "result": res["result"], "stdout": res["stdout"], "stderr": res["stderr"],
+                "summary": summary})
+    return EXIT_OK if res["ok"] else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+def check_world_template(repo: Path) -> dict:
+    """Static contract for the resettable benchmark-world template."""
+    check_id = "static.world_template"
+    errors, rows = [], []
+    script = repo / "scripts" / "world-template.ps1"
+    if not script.exists():
+        errors.append(f"missing {rel(repo, script)}")
+    else:
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for marker in ("snapshot", "install", "status", "treeSha256", "bench-template",
+                       "players"):
+            found = marker in text
+            rows.append({"file": rel(repo, script), "marker": marker, "found": found})
+            if not found:
+                errors.append(f"{rel(repo, script)}: missing {marker!r}")
+    manifest = repo / "bench" / "worlds" / "FrozenAB2.manifest.json"
+    if manifest.exists():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            for key in ("schema", "treeSha256", "files", "bytes"):
+                if key not in data:
+                    errors.append(f"{rel(repo, manifest)}: missing {key!r}")
+            rows.append({"file": rel(repo, manifest), "marker": "manifest",
+                         "found": bool(data.get("treeSha256"))})
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{rel(repo, manifest)}: invalid JSON ({exc})")
+    return {"id": check_id, "name": "benchmark world template is resettable",
+            "status": "fail" if errors else "pass",
+            "detail": ("world template script/manifest verified (template files stay outside git)"
+                       if not errors else "; ".join(errors[:5])),
+            "data": {"rows": rows, "errors": errors}}
+
+
+def check_spec_pins(repo: Path) -> dict:
+    """The spec registry must agree with the repo pins and stay internally valid.
+
+    This is the deterministic guard against agents citing a deprecated spec: if
+    java-mod/gradle.properties moves and docs/specs/sources.json is not re-pinned,
+    the unit tier goes red instead of the repo quietly documenting the wrong
+    Minecraft/Fabric/Java version.
+    """
+    check_id = "static.spec_pins"
+    errors, warns, rows = [], [], []
+    files = {
+        "sources": repo / "docs" / "specs" / "sources.json",
+        "anchors": repo / "docs" / "specs" / "anchors.json",
+        "guide": repo / "docs" / "SPECS.md",
+        "tool": repo / "scripts" / "specs.py",
+    }
+    for name, path in files.items():
+        exists = path.exists()
+        rows.append({"file": rel(repo, path), "exists": exists})
+        if not exists:
+            errors.append(f"missing {rel(repo, path)}")
+    required_sources = ["d3d12-spec", "learn-directx", "jls25", "jvms25", "jni25",
+                        "fabric-docs", "fabric-meta", "minecraft-26-4-version"]
+    required_oracles = ["windows-sdk-d3d12-headers", "jdk-javap", "loom-remapped-client-jar"]
+    sources = {}
+    if files["sources"].exists():
+        try:
+            sources = read_json(files["sources"], {})
+        except Exception as exc:
+            errors.append(f"{rel(repo, files['sources'])}: {exc}")
+    ids: set[str] = set()
+    if sources:
+        if sources.get("schema") != "mc-redstone-dx12/specs/1":
+            errors.append(f"unexpected sources schema {sources.get('schema')!r}")
+        entries = sources.get("sources") or []
+        ids = {str(row.get("id")) for row in entries if isinstance(row, dict)}
+        missing = [sid for sid in required_sources if sid not in ids]
+        if missing:
+            errors.append("missing source ids: " + ", ".join(missing))
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("id", "title", "authority", "useFor"):
+                if not entry.get(key):
+                    errors.append(f"source {entry.get('id')}: missing {key!r}")
+        oracle_ids = {str(row.get("id")) for row in sources.get("oracles") or []}
+        missing_oracles = [oid for oid in required_oracles if oid not in oracle_ids]
+        if missing_oracles:
+            errors.append("missing oracle ids: " + ", ".join(missing_oracles))
+        pins = sources.get("repoPins") or {}
+        gradle = _gradle_pins(repo)
+        pin_rows = []
+        for key in ("minecraft", "fabricLoader", "fabricApi"):
+            match = str(pins.get(key)) == str(gradle.get(key))
+            pin_rows.append({"pin": key, "registry": pins.get(key),
+                             "gradle": gradle.get(key), "match": match})
+            if not match:
+                errors.append(f"registry {key}={pins.get(key)!r} != gradle.properties "
+                              f"{key}={gradle.get(key)!r}; run `python scripts/specs.py index`")
+        try:
+            java_major = int(pins.get("javaMajor") or 0)
+        except (TypeError, ValueError):
+            java_major = 0
+        if java_major != 25:
+            errors.append(f"registry javaMajor={pins.get('javaMajor')!r} != 25")
+        rows.append({"pins": pin_rows, "javaMajor": java_major})
+        if sources.get("indexErrors"):
+            warns.append(f"last specs index had {len(sources['indexErrors'])} source error(s)")
+    if files["anchors"].exists():
+        try:
+            anchors = read_json(files["anchors"], {})
+        except Exception as exc:
+            anchors = {}
+            errors.append(f"{rel(repo, files['anchors'])}: {exc}")
+        if anchors:
+            if anchors.get("schema") != "mc-redstone-dx12/specs-anchors/1":
+                errors.append(f"unexpected anchors schema {anchors.get('schema')!r}")
+            anchor_ids = set((anchors.get("sources") or {}).keys())
+            unknown = sorted(anchor_ids - ids) if ids else []
+            if unknown:
+                errors.append("anchors index unknown source ids: " + ", ".join(unknown))
+            docs = sum((row.get("documentCount") or 0)
+                       for row in (anchors.get("sources") or {}).values())
+            anchor_count = sum((row.get("anchorCount") or 0)
+                               for row in (anchors.get("sources") or {}).values())
+            if docs <= 0:
+                errors.append("anchors index has no documents")
+            rows.append({"indexedSources": len(anchor_ids), "documents": docs,
+                         "anchors": anchor_count})
+    status = "fail" if errors else ("warn" if warns else "pass")
+    detail = ("; ".join(errors[:5]) if errors else
+              ("; ".join(warns[:3]) if warns else
+               "spec registry in sync with gradle pins; local oracles referenced"))
+    return {"id": check_id, "name": "spec registry is pinned in sync with the repo",
+            "status": status, "detail": detail,
+            "data": {"rows": rows, "errors": errors, "warnings": warns}}
+
+
+def _gradle_pins(repo: Path) -> dict:
+    path = repo / "java-mod" / "gradle.properties"
+    values = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"minecraft": "", "fabricLoader": "", "fabricApi": ""}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return {
+        "minecraft": values.get("minecraft_version", ""),
+        "fabricLoader": values.get("loader_version", ""),
+        "fabricApi": values.get("fabric_api_version", ""),
+    }
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
-    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state, check_context_budget):
+    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
+               check_context_budget, check_factory_instance, check_client_kill_scope,
+               check_sensors, check_gfx_scenes, check_offline_launch,
+               check_world_template, check_spec_pins):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -873,12 +2053,15 @@ def classify_suncone(res: dict) -> tuple[str, str]:
     if res.get("timedOut"):
         return "error", "timeout"
     out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
-    if re.search(r"\bFAIL\b", out):
-        fails = [line.strip() for line in out.splitlines() if re.search(r"\bFAIL\b", line)][:4]
-        return "fail", "; ".join(fails)
-    if res.get("exitCode") != 0:
-        return "fail", f"exit {res.get('exitCode')}"
-    return "pass", "no FAIL lines"
+    new = re.search(r"new authored cone shader\s*:\s*([0-9.]+)x\s*\((PASS|FAIL)\)", out)
+    old = re.search(r"old embedded 1-ray shader\s*:\s*([0-9.]+)x\s*\((.*?)\)", out)
+    if new and new.group(2) == "PASS" and res.get("exitCode") == 0:
+        if old and "FAIL: distance independent" not in old.group(2):
+            return "fail", "old 1-ray control unexpectedly passed (test invalid)"
+        return "pass", f"authored cone ratio {new.group(1)}x (old control {old.group(1) if old else '?'}x as expected)"
+    fails = [line.strip() for line in out.splitlines()
+             if re.search(r"\bFAIL\b", line) and "old embedded 1-ray shader" not in line][:4]
+    return "fail", "; ".join(fails) or f"authored cone ratio missing/failed (exit {res.get('exitCode')})"
 
 
 def classify_check(res: dict) -> tuple[str, str]:
@@ -893,13 +2076,223 @@ def classify_check(res: dict) -> tuple[str, str]:
     return "fail", f"check.ps1 exit {res.get('exitCode')}"
 
 
+def classify_bench(res: dict) -> tuple[str, str]:
+    """Classify a direct `bench-v2.ps1` soak run (not wrapped by check.ps1)."""
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "")
+    if "BENCH-V2 RESULT: PASS" in out and res.get("exitCode") == 0:
+        return "pass", "BENCH-V2 RESULT: PASS"
+    fails = [line.strip() for line in out.splitlines()
+             if "BENCH-V2 RESULT: FAIL" in line or line.strip().startswith("FAIL:")]
+    return "fail", "; ".join(fails[:4]) or f"bench-v2 exit {res.get('exitCode')}"
+
+
+# The dx12host self-tests print PASS and then can crash during process teardown
+# (measured: dxr exits 2170, rtDenoise/nrcGi 0xC0000409 after printing PASS).
+# The sensor therefore classifies on these PASS lines, never on the exit code.
+DX12HOST_PASS_PATTERNS = {
+    "dxr": r"\[dxr-standalone\] DXR smoke: PASS",
+    "fsr4": r"\[fsr4-standalone\] FSR4 smoke: PASS.*provider='4\.1\.2'",
+    "rtdenoise": r"\[rt-denoise-standalone\] RayRegen smoke: PASS",
+    "nrcgi": r"\[nrc-gi-standalone\] PASS:",
+}
+
+
+def classify_dx12host(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
+    if "BUILD FAILED" in out:
+        return "fail", "build failed"
+    missing = [name for name, pat in DX12HOST_PASS_PATTERNS.items() if not re.search(pat, out)]
+    fails = [line.strip() for line in out.splitlines()
+             if re.search(r"TEST \w+: FAIL", line)][:4]
+    if "CHECK RESULT: PASS" in out and not missing and not fails:
+        return "pass", "4 offscreen GPU self-tests PASS (PASS lines, not exit code)"
+    if fails:
+        return "fail", "; ".join(fails)
+    if missing:
+        return "fail", "missing PASS line(s): " + ", ".join(missing)
+    return "fail", "CHECK RESULT: PASS line missing"
+
+
+def classify_pixcapture(res: dict) -> tuple[str, str]:
+    if res.get("timedOut"):
+        return "error", "timeout"
+    out = res.get("stdoutTail", "")
+    if "CHECK RESULT: SKIP" in out:
+        return "skipped", "pixtool not installed"
+    if "BUILD FAILED" in out:
+        return "fail", "build failed"
+    if "CHECK RESULT: PASS" in out:
+        return "pass", "PIX GPU capture wpix+png saved"
+    fails = [line.strip() for line in out.splitlines()
+             if line.strip().startswith("TEST pix-capture: FAIL")][:2]
+    return "fail", "; ".join(fails) or f"pix capture exit {res.get('exitCode')}"
+
+
+def classify_build(res: dict) -> tuple[str, str]:
+    """Classify a build/deploy/suite script that only promises exit-code 0."""
+    if res.get("timedOut"):
+        return "error", "timeout"
+    if res.get("exitCode") == 0:
+        return "pass", "exit 0"
+    lines = [line.strip() for line in ((res.get("stderrTail") or "")
+                                       + (res.get("stdoutTail") or "")).splitlines() if line.strip()]
+    return "fail", ("; ".join(lines[-2:])[:300] or f"exit {res.get('exitCode')}")
+
+
+def _opt_report(repo: Path) -> dict | None:
+    path = repo / "bench" / "opt-report.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_opt_ab(repo: Path, ctx: dict) -> dict:
+    """Run the safe NRC A/B matrix on the factory instance and analyze it."""
+    logs = Path(ctx["runDir"]) / "logs"
+    env = dict(os.environ)
+    env.update({"DX12_DRED": "1", "DX12_WORKSPACE": str(repo),
+                "DX12_INSTANCE": factory_instance(repo)})
+    tag = "opt-nrc"
+    res = run_process(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", str(repo / "scripts" / "bench-v2.ps1"),
+         "-Mode", "matrix", "-Scenarios", str(repo / "bench" / "scenarios" / "opt-nrc-ab.json"),
+         "-Tag", tag, "-PidScoped", "-NoBuild", "-NoReport",
+         "-InstanceId", factory_instance(repo), "-MaxFps", "120"],
+        repo, 900, logs / "opt_nrc.stdout.log", logs / "opt_nrc.stderr.log", env=env)
+    jsonl = repo / "bench" / f"matrix-{tag}.jsonl"
+    if res.get("timedOut"):
+        return {"id": "opt.ab", "status": "error", "detail": "NRC A/B timed out", "data": res}
+    if res.get("exitCode") != 0 or not jsonl.exists():
+        tail = (res.get("stdoutTail") or "").strip().splitlines()
+        return {"id": "opt.ab", "status": "fail",
+                "detail": (tail[-1][:300] if tail else f"NRC A/B failed (exit {res.get('exitCode')})"),
+                "data": res}
+    out = repo / "bench" / "opt-report.json"
+    ana = run_process([sys.executable, str(repo / "scripts" / "opt-ab.py"),
+                       "--nrc-jsonl", str(jsonl), "--out", str(out)],
+                      repo, 120, logs / "opt_analyze.stdout.log",
+                      logs / "opt_analyze.stderr.log", env=env)
+    report = _opt_report(repo)
+    if report is None:
+        return {"id": "opt.ab", "status": "error", "detail": "analyzer produced no report"}
+    nrc = report.get("nrc") or {}
+    return {"id": "opt.ab", "status": "pass" if nrc else "fail",
+            "detail": f"NRC A/B analyzed ({nrc.get('status', 'missing')})",
+            "data": {"analyzerExit": ana.get("exitCode"), "report": report}}
+
+
+def check_opt_nrc_sky(repo: Path, ctx: dict) -> dict:
+    report = _opt_report(repo) or {}
+    sky = (report.get("nrc") or {}).get("sky") or {}
+    delta = sky.get("delta")
+    ok = isinstance(delta, float) and delta <= 1e-3
+    return {"id": "opt.nrc.sky.identity", "name": "NRC-on sky matches NRC-off",
+            "status": "pass" if ok else "fail",
+            "detail": f"sky mean delta={delta} (bound 1e-3)",
+            "data": sky}
+
+
+def check_opt_nrc_veil(repo: Path, ctx: dict) -> dict:
+    report = _opt_report(repo) or {}
+    veil = (report.get("nrc") or {}).get("veil") or {}
+    bounds = {"dc": 0.005, "ac": 0.005, "coverage": 0.05, "p99": 0.02}
+    vals = {k: veil.get(k) for k in bounds}
+    ok = all(isinstance(vals[k], (int, float)) and abs(vals[k]) <= bounds[k] for k in bounds)
+    return {"id": "opt.nrc.veil.metric", "name": "NRC veil stays below research bounds",
+            "status": "pass" if ok else "fail",
+            "detail": "; ".join(f"{k}={vals[k]}<={bounds[k]}" for k in bounds),
+            "data": {"values": vals, "bounds": bounds}}
+
+
+def offline_client_env(repo: Path, factory: str) -> dict:
+    """Factory client environment: always use the offline replay lane.
+
+    There is no online/Prism fallback: factory evaluation never needs an account,
+    and a missing template is a refusal (provision one with `client template`).
+    Clean checkouts may set DX12_OFFLINE_TEMPLATE to the machine-local template.
+    """
+    env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
+    template = os.environ.get("DX12_OFFLINE_TEMPLATE") or str(repo / "factory" / "offline-launch.json")
+    env["DX12_OFFLINE"] = "1"
+    env["DX12_OFFLINE_TEMPLATE"] = str(template)
+    return env
+
+
 def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     ps = powershell_exe()
 
-    def ps_step(sid, script, args, timeout, classify, report_only=False):
+    def ps_step(sid, script, args, timeout, classify, report_only=False, env=None, retries=0):
         return {"kind": "ps", "id": sid, "script": script, "args": args,
                 "timeout": timeout, "classify": classify, "reportOnly": report_only,
-                "exe": ps}
+                "exe": ps, "env": env or {}, "retries": int(retries)}
+
+    def static_steps(tier_prefix: bool = False):
+        out = []
+        for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
+                        ("static.scenario_schema", check_scenarios),
+                        ("static.scripts_present", check_scripts),
+                        ("static.factory_state", check_factory_state),
+                        ("static.context_budget", check_context_budget),
+                        ("static.factory_instance", check_factory_instance),
+                        ("static.client_kill_scope", check_client_kill_scope),
+                        ("static.sensors", check_sensors),
+                        ("static.gfx_scenes", check_gfx_scenes),
+                        ("static.offline_launch", check_offline_launch),
+                        ("static.world_template", check_world_template),
+                        ("static.spec_pins", check_spec_pins)):
+            out.append({"kind": "py", "id": sid, "fn": fn})
+        return out
+
+    def client_steps(tier_name: str, fast: bool, timeout: int, soak: bool = False) -> list[dict]:
+        factory = factory_instance(repo)
+        state = "factory/runs/{RUN}/client-state.json"
+        args = ["-Fast"] if fast else []
+        args += ["-Tag", f"factory-{tier_name}-{'-'.join([]) or ''}{{RUN}}".replace("--", "-"),
+                 "-InstanceId", factory, "-PidScoped", "-ClientStateFile", state]
+        # DRED must be armed before device creation (native/src/dx12_device.cpp reads
+        # DX12_DRED at CreateDevice), otherwise a removal leaves no breadcrumbs and
+        # CASE-0003's runtime.dred.breadcrumbs gate can never be satisfied.
+        env = offline_client_env(repo, factory)
+        steps = [
+            {"kind": "py", "id": "runtime.channels_start",
+             "fn": record_runtime_channels_start},
+            {"kind": "py", "id": "guard.world_install", "fn": install_world_template},
+            {"kind": "py", "id": "guard.client_watch_start",
+             "fn": start_client_watch},
+            {"kind": "py", "id": "guard.save_before",
+             "fn": make_save_guard_before("guard.save_before")},
+            ps_step(f"{tier_name}.check", "scripts/check.ps1", args, timeout,
+                    classify_check, env=env, retries=1),
+        ]
+        if soak:
+            # CASE-0003 acceptance is "0 removals across a core gate + 10-minute
+            # soak"; s5-soak.json is the committed 80-row soak matrix.
+            soak_args = ["-Mode", "matrix",
+                         "-Scenarios", str(repo / "bench" / "scenarios" / "case-0003-soak.json"),
+                         "-Tag", "factory-soak-{RUN}", "-NoBuild", "-RepoRoot", str(repo),
+                         "-InstanceId", factory, "-PidScoped",
+                         "-ClientStateFile", "factory/runs/{RUN}/client-state-soak.json",
+                         "-TimeoutSec", "2400"]
+            soak_step = ps_step(f"{tier_name}.soak", "scripts/bench-v2.ps1", soak_args,
+                                2700, classify_bench, env=env)
+            soak_step["skipIfPriorFail"] = [f"{tier_name}.check"]
+            steps.append(soak_step)
+        steps.extend([
+            {"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch},
+            {"kind": "py", "id": "guard.device_hung", "fn": check_device_hung},
+            {"kind": "py", "id": "runtime.device_removed",
+             "fn": check_runtime_device_removed},
+            {"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred},
+            {"kind": "py", "id": "guard.save_after",
+             "fn": make_save_guard_after("guard.save_after")},
+        ])
+        return steps
 
     steps: list[dict] = []
     if tier in ("unit", "shader"):
@@ -907,24 +2300,102 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             steps.extend([
                 ps_step("unit.motion_harness", "native/tests/build-and-run.ps1", [], 300, classify_motion),
                 ps_step("unit.tex_copy_math", "native/tests/build-and-run-tex-copy-math.ps1", [], 300, classify_texcopy),
+                {"kind": "py", "id": "unit.controller_selftest", "fn": check_controller_selftest},
             ])
-            for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
-                            ("static.scenario_schema", check_scenarios),
-                            ("static.scripts_present", check_scripts),
-                            ("static.factory_state", check_factory_state),
-                            ("static.context_budget", check_context_budget)):
-                steps.append({"kind": "py", "id": sid, "fn": fn})
+            steps.extend(static_steps())
+        if tier == "shader":
+            # The shader tier carries the same static contracts as the other
+            # tiers so a sensor case can be accepted from its own report.
+            steps.extend(static_steps())
         if tier == "shader" or include_gpu:
+            run_root = runs_dir(repo)
+            fsr_dir = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "dx12mod"
+            steps.append(ps_step("shader.dx12host", "native/tests/build-and-run-dx12host.ps1",
+                                 ["-RepoRoot", str(repo),
+                                  "-WorkDir", str(run_root / "{RUN}" / "dx12host"),
+                                  "-FsrDllDir", str(fsr_dir)], 420, classify_dx12host))
+            steps.append(ps_step("shader.pix_capture", "native/tests/build-and-run-pix-capture.ps1",
+                                 ["-RepoRoot", str(repo),
+                                  "-WorkDir", str(run_root / "{RUN}" / "pix")], 240,
+                                 classify_pixcapture, report_only=True))
             steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
-                                 ["4", "0.267"], 300, classify_suncone, report_only=True))
+                                 ["4", "1.5"], 300, classify_suncone, report_only=True))
+        return steps
+    if tier == "integration":
+        # Deterministic proof bundle for the integration lane itself: static
+        # contracts, refusal paths, then one smoke-tier client run guarded by a
+        # user-save fingerprint before/after.
+        steps.extend(static_steps())
+        steps.append({"kind": "py", "id": "integration.user_hold_refusal",
+                      "fn": check_user_hold_refusal})
+        steps.append({"kind": "py", "id": "integration.pid_scoped_refusal",
+                      "fn": check_pid_scoped_refusal})
+        steps.extend(client_steps("integration", True, 2400))
+        return steps
+    if tier == "gfx":
+        # Safe, self-contained graphics benchmark: static scene contract -> build
+        # native/java -> deploy -> run scripts/gfx-suite.py -> gate the suite's
+        # safety/mask checks and the run-wide device-removal/DRED checks.
+        steps.extend(static_steps())
+        factory = factory_instance(repo)
+        env = offline_client_env(repo, factory)
+        steps.append(ps_step("gfx.build_native", "scripts/build-native-26.4.ps1",
+                             ["-RepoRoot", str(repo)], 900, classify_build))
+        steps.append(ps_step("gfx.deploy", "scripts/deploy-dx12-26.4.ps1",
+                             ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
+                             900, classify_build, env=env))
+        steps.append({"kind": "py", "id": "runtime.channels_start",
+                      "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.world_install", "fn": install_world_template})
+        steps.append({"kind": "py", "id": "guard.client_watch_start",
+                      "fn": start_client_watch})
+        steps.append({"kind": "py", "id": "guard.save_before",
+                      "fn": make_save_guard_before("guard.save_before")})
+        steps.append({"kind": "py", "id": "gfx.suite", "fn": run_gfx_suite})
+        steps.append({"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch})
+        steps.append({"kind": "py", "id": "guard.device_hung", "fn": check_device_hung})
+        steps.append({"kind": "py", "id": "runtime.device_removed",
+                      "fn": check_runtime_device_removed})
+        steps.append({"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred})
+        steps.append({"kind": "py", "id": "gfx.safety", "fn": check_gfx_safety})
+        steps.append({"kind": "py", "id": "gfx.masks", "fn": check_gfx_masks})
+        steps.append({"kind": "py", "id": "guard.save_after",
+                      "fn": make_save_guard_after("guard.save_after")})
+        return steps
+    if tier == "opt":
+        # Opt-lane measurement: build/deploy, run the safe NRC A/B matrix on the
+        # factory instance under the watchdog, analyze it with the accepted
+        # research-backed bounds, then gate opt.nrc.* checks.
+        steps.extend(static_steps())
+        factory = factory_instance(repo)
+        env = offline_client_env(repo, factory)
+        steps.append(ps_step("opt.build_native", "scripts/build-native-26.4.ps1",
+                             ["-RepoRoot", str(repo)], 900, classify_build))
+        steps.append(ps_step("opt.deploy", "scripts/deploy-dx12-26.4.ps1",
+                             ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
+                             900, classify_build, env=env))
+        steps.append({"kind": "py", "id": "runtime.channels_start",
+                      "fn": record_runtime_channels_start})
+        steps.append({"kind": "py", "id": "guard.world_install", "fn": install_world_template})
+        steps.append({"kind": "py", "id": "guard.client_watch_start",
+                      "fn": start_client_watch})
+        steps.append({"kind": "py", "id": "guard.save_before",
+                      "fn": make_save_guard_before("guard.save_before")})
+        steps.append({"kind": "py", "id": "opt.ab", "fn": run_opt_ab})
+        steps.append({"kind": "py", "id": "guard.client_watch", "fn": stop_client_watch})
+        steps.append({"kind": "py", "id": "guard.device_hung", "fn": check_device_hung})
+        steps.append({"kind": "py", "id": "runtime.device_removed",
+                      "fn": check_runtime_device_removed})
+        steps.append({"kind": "py", "id": "runtime.dred.breadcrumbs", "fn": check_runtime_dred})
+        steps.append({"kind": "py", "id": "opt.nrc.sky.identity", "fn": check_opt_nrc_sky})
+        steps.append({"kind": "py", "id": "opt.nrc.veil.metric", "fn": check_opt_nrc_veil})
+        steps.append({"kind": "py", "id": "guard.save_after",
+                      "fn": make_save_guard_after("guard.save_after")})
         return steps
     if tier == "smoke":
-        return [ps_step("smoke.check", "scripts/check.ps1", ["-Fast", "-Tag", "factory-{RUN}"],
-                        1800, classify_check)]
+        return client_steps("smoke", True, 1800)
     if tier in ("core", "full"):
-        steps = [ps_step(f"{tier}.check", "scripts/check.ps1", ["-Tag", "factory-{RUN}"],
-                         3600, classify_check)]
-        return steps
+        return client_steps(tier, False, 3600, soak=(tier == "core"))
     raise FactoryError(EXIT_REFUSED, f"unknown tier: {tier}")
 
 
@@ -1023,7 +2494,7 @@ def run_exec(args) -> int:
         save()
         tier = run["tier"]
         include_gpu = bool(run.get("includeGpu"))
-        needs_client = tier in ("smoke", "core", "full")
+        needs_client = tier in ("smoke", "core", "full", "integration", "gfx")
         needs_gpu = tier == "shader" or include_gpu or needs_client
         if needs_gpu:
             hold = hold_view(repo)
@@ -1051,39 +2522,100 @@ def run_exec(args) -> int:
                 save()
                 return EXIT_REFUSED
             lease_kind = "client" if needs_client else "gpu"
+            if needs_client:
+                fdir = instance_dir(repo, factory_instance(repo))
+                if not (fdir / ".minecraft").is_dir():
+                    run["status"] = "refused"
+                    run["error"] = (f"dedicated factory instance {factory_instance(repo)!r} is not provisioned "
+                                    f"at {fdir}; run `python factory/cli.py instance provision --json`")
+                    run.setdefault("steps", []).append({
+                        "id": "preflight", "name": "factory instance precondition", "status": "refused",
+                        "detail": run["error"], "durationSec": 0.0, "reportOnly": False,
+                    })
+                    run["finishedAt"] = now_ts()
+                    write_report(repo, run)
+                    save()
+                    return EXIT_REFUSED
             lease = acquire_lease(repo, lease_kind, f"factory:{run_id}", 7200,
                                   note=f"tier={tier} run={run_id}")
             run["lease"] = {"kind": lease_kind, "leaseId": lease["leaseId"]}
             save()
+        run_ctx = {"runId": run_id, "runDir": rdir, "tier": tier}
         steps = build_steps(repo, tier, include_gpu)
         for step in steps:
             sid = step["id"]
             run["currentStep"] = sid
             save()
+            # If the gate step already failed, do not burn the soak duration: the
+            # report is already a fail, and a 13-minute client session on a failing
+            # gate only delays the fix loop.
+            skip_ids = step.get("skipIfPriorFail") or []
+            failed_ids = {s.get("id") for s in run.get("steps", [])
+                          if s.get("status") in ("fail", "error", "refused")}
+            blocked = [sid2 for sid2 in skip_ids if sid2 in failed_ids]
+            if blocked:
+                run["steps"].append({
+                    "id": sid, "name": sid, "status": "skipped",
+                    "detail": f"skipped: prerequisite failed ({', '.join(blocked)})",
+                    "durationSec": 0.0, "reportOnly": False, "skipped": True,
+                })
+                save()
+                continue
             started = time.monotonic()
-            if step["kind"] == "py":
-                try:
-                    result = step["fn"](repo)
-                    result.setdefault("durationSec", round(time.monotonic() - started, 2))
-                    result.setdefault("reportOnly", False)
-                except Exception as exc:
-                    result = {"id": sid, "name": sid, "status": "error", "detail": str(exc),
-                              "durationSec": round(time.monotonic() - started, 2), "reportOnly": False}
-            else:
-                log_base = rdir / "logs" / sid.replace(".", "_")
-                step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
-                cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
-                       "-File", str(repo / step["script"]), *step_args]
-                res = run_process(cmd, repo, step["timeout"],
-                                  Path(str(log_base) + ".stdout.log"),
-                                  Path(str(log_base) + ".stderr.log"))
-                status, detail = step["classify"](res)
-                result = {"id": sid, "name": sid, "status": status, "detail": detail,
-                          "durationSec": res["durationSec"], "exitCode": res["exitCode"],
-                          "timedOut": res["timedOut"], "stdoutPath": res["stdoutPath"],
-                          "stderrPath": res["stderrPath"],
-                          "stdoutTail": res["stdoutTail"], "stderrTail": res["stderrTail"],
-                          "reportOnly": bool(step.get("reportOnly"))}
+            attempts = 1 + int(step.get("retries") or 0)
+            attempt_logs = []
+            result = None
+            for attempt in range(attempts):
+                attempt_started = time.monotonic()
+                if step["kind"] == "py":
+                    try:
+                        fn = step["fn"]
+                        param_count = len(inspect.signature(fn).parameters)
+                        result = fn(repo, run_ctx) if param_count >= 2 else fn(repo)
+                        result.setdefault("id", sid)
+                        result.setdefault("name", sid)
+                        result.setdefault("durationSec", round(time.monotonic() - attempt_started, 2))
+                        result.setdefault("reportOnly", False)
+                    except Exception as exc:
+                        result = {"id": sid, "name": sid, "status": "error", "detail": str(exc),
+                                  "durationSec": round(time.monotonic() - attempt_started, 2),
+                                  "reportOnly": False}
+                else:
+                    log_base = rdir / "logs" / sid.replace(".", "_")
+                    if attempts > 1:
+                        log_base = Path(str(log_base) + f"-a{attempt + 1}")
+                    step_args = [a.replace("{RUN}", run_id) for a in step["args"]]
+                    cmd = [step["exe"], "-NoProfile", "-ExecutionPolicy", "Bypass",
+                           "-File", str(repo / step["script"]), *step_args]
+                    step_env = dict(os.environ)
+                    step_env.update({str(k): str(v) for k, v in (step.get("env") or {}).items()})
+                    res = run_process(cmd, repo, step["timeout"],
+                                      Path(str(log_base) + ".stdout.log"),
+                                      Path(str(log_base) + ".stderr.log"),
+                                      env=step_env)
+                    status, detail = step["classify"](res)
+                    result = {"id": sid, "name": sid, "status": status, "detail": detail,
+                              "durationSec": res["durationSec"], "exitCode": res["exitCode"],
+                              "timedOut": res["timedOut"], "stdoutPath": res["stdoutPath"],
+                              "stderrPath": res["stderrPath"],
+                              "stdoutTail": res["stdoutTail"], "stderrTail": res["stderrTail"],
+                              "reportOnly": bool(step.get("reportOnly"))}
+                attempt_logs.append({
+                    "attempt": attempt + 1,
+                    "status": result.get("status"),
+                    "detail": str(result.get("detail") or "")[:400],
+                    "stdoutPath": result.get("stdoutPath"),
+                    "stderrPath": result.get("stderrPath"),
+                })
+                if result.get("status") not in ("fail", "error") or attempt == attempts - 1:
+                    break
+                time.sleep(1)
+            if len(attempt_logs) > 1:
+                result["attempts"] = attempt_logs
+                result["retried"] = True
+                result["detail"] = (f"attempt {len(attempt_logs)}/{attempts}: "
+                                    f"{result.get('detail')}")
+            result["durationSec"] = round(time.monotonic() - started, 2)
             result.setdefault("reportOnly", False)
             run["steps"].append(result)
             run["durationSec"] = round((run.get("durationSec") or 0) + float(result.get("durationSec") or 0), 2)
@@ -1126,6 +2658,16 @@ def run_exec(args) -> int:
         return EXIT_INTERNAL
     finally:
         stop.set()
+        if run.get("tier") in ("smoke", "core", "full", "integration"):
+            # Best-effort PID-scoped cleanup: if the harness died before its own
+            # stop path, only state-recorded PIDs are stopped. The state file is
+            # the sole proof of ownership; unowned processes are never touched.
+            try:
+                state = client_state_path(repo, factory_instance(repo), run_id)
+                if state.exists():
+                    run_factory_client(repo, "stop", factory_instance(repo), state, timeout=90)
+            except Exception:
+                pass
         if lease and lease_kind:
             try:
                 release_lease(repo, lease_kind, lease["leaseId"])
@@ -1334,16 +2876,47 @@ def cmd_doctor(args) -> int:
     presentmon = shutil.which("PresentMon.exe") or shutil.which("presentmon")
     add("PresentMon", bool(presentmon), presentmon or "not found",
         "winget install Intel.PresentMon.Console; independent frame timing", kind="warn")
-    instances = Path(os.environ.get("APPDATA", "")) / "PrismLauncher" / "instances"
+    instances = prism_instances_dir(repo)
     add("Prism instances", instances.is_dir(), str(instances), "install Prism / set PRISM_INSTANCES", kind="warn")
     if instances.is_dir():
         names = {p.name for p in instances.iterdir() if p.is_dir()}
-        add("Prism DX12-26.4", "DX12-26.4" in names,
+        add("Prism user instance", user_instance(repo) in names,
             ", ".join(sorted(n for n in names if n.startswith("DX12"))) or "none",
-            "create/install the DX12-26.4 instance", kind="warn")
-        add("Prism factory instance", "DX12-26.4-factory" in names,
-            "DX12-26.4-factory" if "DX12-26.4-factory" in names else "not created",
-            "recommended: dedicated instance so factory launches never kill the user's client", kind="warn")
+            "create/install the user instance", kind="warn")
+    inst_check = check_factory_instance(repo)
+    add("Prism factory instance", inst_check["status"] == "pass", inst_check["detail"],
+        "python factory/cli.py instance provision --json", kind="warn")
+    save_tree = tree_digest(user_save_dir(repo))
+    add("user save", save_tree["exists"],
+        (f"{user_save_name(repo)}: {save_tree['files']} file(s), sha256={save_tree['sha256'][:16]}"
+         if save_tree["exists"] else f"missing: {user_save_dir(repo)}"),
+        "the factory fingerprints this save before/after every client run", kind="warn")
+    kill_scope = check_client_kill_scope(repo)
+    add("client kill scope", kill_scope["status"] == "pass", kill_scope["detail"],
+        "restore scripts/factory-client.ps1", kind="warn")
+    if (instance_dir(repo, factory_instance(repo)) / ".minecraft").is_dir():
+        try:
+            res = run_factory_client(repo, "status", factory_instance(repo),
+                                     client_state_path(repo), timeout=60)
+            payload = res["result"] or {}
+            procs = payload.get("processes") or {}
+            unowned = ((procs.get("targetUnowned") or []) + (procs.get("otherInstance") or [])
+                       + (procs.get("unrelatedLauncher") or []))
+            owned = procs.get("owned") or []
+            add("factory client ownership", not unowned,
+                f"owned={len(owned)} unowned={len(unowned)} "
+                f"state={'yes' if client_state_path(repo).exists() else 'no'}",
+                "`client stop` only stops state-recorded PIDs; unowned processes are never killed",
+                kind="warn")
+        except FactoryError as exc:
+            add("factory client ownership", False, exc.message,
+                "check scripts/factory-client.ps1", kind="warn")
+    for name, path, hint in (
+            ("dx12host sensor", repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+             "offscreen GPU self-tests (shader tier; PASS-line classified)"),
+            ("pix capture sensor", repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
+             "PIX pixtool capture sensor (shader tier; requires PIX, Present-delimited target)")):
+        add(name, path.exists(), rel(repo, path) if path.exists() else "missing", hint, kind="warn")
     vcvars = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
     add("vcvars64", vcvars.exists(), str(vcvars), "install MSVC 2022 Build Tools", kind="warn")
     dxc = repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll"
@@ -1433,6 +3006,45 @@ def cmd_case_update(args) -> int:
     return EXIT_OK
 
 
+def _safe_label(text: str) -> str:
+    label = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(text)).strip("-")
+    return label[:64] or "artifact"
+
+
+def cmd_case_attach(args) -> int:
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
+    src = Path(args.file)
+    if not src.is_absolute():
+        src = repo / src
+    if not src.exists():
+        raise FactoryError(EXIT_REFUSED, f"evidence file not found: {src}")
+    if not src.is_file():
+        raise FactoryError(EXIT_REFUSED, f"evidence must be a file: {src}")
+    suffix = src.suffix.lower()
+    kind = args.kind or ("pix" if suffix in (".wpix", ".png") else
+                         "log" if suffix in (".log", ".txt") else
+                         "json" if suffix == ".json" else "file")
+    size = src.stat().st_size
+    sha = _hash_file(src)
+    dest_dir = repo / "factory" / "evidence" / str(case["id"])
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    label = _safe_label(args.label or src.stem)
+    dest = dest_dir / f"{label}-{sha[:12]}{suffix}"
+    if src.resolve() != dest.resolve():
+        shutil.copy2(src, dest)
+    evidence = {"kind": kind, "artifact": rel(repo, dest), "sha256": sha, "bytes": size,
+                "attachedAt": now_ts(), "note": args.note or "",
+                "runId": args.run or None, "source": rel(repo, src)}
+    updated = update_case(repo, case, evidence=evidence)
+    write_status(repo)
+    emit(args, {"ok": True, "case": public_case(updated), "evidence": evidence,
+                "summary": f"attached {kind} {size}B sha256={sha[:16]} to {updated['id']}"})
+    return EXIT_OK
+
+
 def cmd_case_accept(args) -> int:
     repo = repo_from_args(args)
     case = case_by_id(repo, args.id)
@@ -1443,6 +3055,29 @@ def cmd_case_accept(args) -> int:
     if not report_path.exists():
         raise FactoryError(EXIT_REFUSED, f"no report for run {args.run}")
     report = read_json(report_path)
+    if report.get("verdict") != "pass":
+        raise FactoryError(EXIT_FAIL, "acceptance run verdict is not pass",
+                           {"run": args.run, "verdict": report.get("verdict"),
+                            "gateFailures": report.get("gateFailures"),
+                            "reportOnlyFailures": report.get("reportOnlyFailures")})
+    if str(report.get("caseId") or "") != str(case.get("id")):
+        raise FactoryError(EXIT_REFUSED,
+                           f"run {args.run} is not tied to {case.get('id')} (caseId={report.get('caseId')!r}); "
+                           "start acceptance runs with `run start --case <id>`",
+                           {"runCaseId": report.get("caseId"), "caseId": case.get("id")})
+    provenance = report.get("provenance") or {}
+    prov_git = provenance.get("git") or {}
+    if int(prov_git.get("dirty") or 0) != 0:
+        raise FactoryError(EXIT_REFUSED,
+                           "acceptance run came from a dirty checkout; verification must run from a clean "
+                           "candidate worktree",
+                           {"dirty": prov_git.get("dirty"), "dirtySample": prov_git.get("dirtySample")})
+    candidate = str(getattr(args, "candidate", "") or "")
+    head = str(prov_git.get("head") or "")
+    if candidate and not head.startswith(candidate):
+        raise FactoryError(EXIT_FAIL,
+                           f"acceptance run head {head[:12]} does not match candidate {candidate}",
+                           {"head": head, "candidate": candidate})
     by_id = {str(c.get("id")): c for c in report.get("checks", [])}
     required = [str(a.get("id")) for a in case.get("acceptance", []) if a.get("kind") == "check"]
     if not required:
@@ -1455,7 +3090,7 @@ def cmd_case_accept(args) -> int:
                             "report": rel(repo, report_path),
                             "verdict": report.get("verdict")})
     evidence = {"runId": args.run, "report": rel(repo, report_path),
-                "checks": required, "acceptedAt": now_ts()}
+                "checks": required, "candidate": head, "acceptedAt": now_ts()}
     if case.get("status") == "working":
         case = update_case(repo, case, state="review", note=f"acceptance run {args.run}", evidence=evidence)
     if case.get("status") not in ("triaged", "review"):
@@ -1494,14 +3129,117 @@ def cmd_next(args) -> int:
     return EXIT_OK
 
 
+TIER_BY_LANE = {"unit": "unit", "shader": "shader", "smoke": "smoke", "core": "core",
+                "full": "full", "integration": "integration", "gfx": "gfx",
+                "opt": "opt", "refactor": "unit"}
+
+
+def case_tier(case: dict) -> str:
+    return TIER_BY_LANE.get(str(case.get("lane") or "unit"), "unit")
+
+
+def cmd_dispatch(args) -> int:
+    """Build a bounded fixer/verifier dispatch packet for a case.
+
+    The controller (DSH session) is the dispatcher; this command is the
+    deterministic part: it validates the case state, claims it for a fixer,
+    maps the lane to the acceptance tier, and prints the exact commands and
+    evidence contract. It never spawns agents and never merges.
+    """
+    repo = repo_from_args(args)
+    case = case_by_id(repo, args.case_id)
+    if not case:
+        raise FactoryError(EXIT_REFUSED, f"case not found: {args.case_id}")
+    role = args.role
+    tier = case_tier(case)
+    acceptance = [str(a.get("id")) for a in case.get("acceptance", [])
+                  if a.get("kind") == "check"]
+    scope = list(case.get("scope") or [])
+    owner = args.owner or role
+    slug = re.sub(r"[^a-z0-9]+", "-", str(case.get("title", "case")).lower()).strip("-")[:40]
+    branch = args.branch or f"factory/{str(case['id']).lower()}-{slug or 'case'}"
+    base = args.candidate or "HEAD"
+
+    if role == "fixer":
+        if case.get("status") not in ("new", "triaged"):
+            raise FactoryError(EXIT_REFUSED,
+                               f"fixer dispatch requires case state new/triaged (is {case.get('status')})")
+        status = case.get("status")
+        if status == "new":
+            case = update_case(repo, case, state="triaged", owner=owner,
+                               note="dispatch: triaged for a fixer")
+        claimed = update_case(repo, case, state="working", owner=owner,
+                              note=f"dispatched fixer branch={branch} tier={tier}")
+        brief = "\n".join([
+            f"CASE {claimed['id']} [{claimed.get('severity')}] {claimed.get('title')}",
+            f"Lane/tier: {claimed.get('lane')} -> {tier}; risk={claimed.get('risk')}",
+            f"Branch: {branch} (from {base}); work in a worktree, produce a case-scoped diff.",
+            f"Write scope (do not touch outside): {', '.join(scope) or '(unset)'}",
+            f"Acceptance checks (must pass in the acceptance run report): {', '.join(acceptance) or '(none)'}",
+            "Evidence required: mechanism log line, effect number, no-regression result, provenance (clean commit).",
+            "Use `python factory/cli.py` for factory operations; never compose PowerShell for them.",
+            "Never merge main; never kill an unowned javaw/PrismLauncher; owner gates still apply.",
+        ])
+        emit(args, {
+            "ok": True, "role": "fixer", "tier": tier, "case": public_case(claimed),
+            "branch": branch, "base": base,
+            "worktreeHint": str(repo / ".agents" / "worktrees" / f"{str(claimed['id']).lower()}-fixer"),
+            "brief": brief,
+            "commands": {
+                "worktree": f"git -C {repo} worktree add -b {branch} <path> {base}",
+                "fixer_run": f"python factory/cli.py run start --tier {tier} --case {claimed['id']}",
+                "verify_later": f"python factory/cli.py dispatch --case {claimed['id']} --role verifier --candidate <commit>",
+            },
+            "summary": f"dispatched fixer for {claimed['id']} tier={tier} branch={branch}",
+        })
+        return EXIT_OK
+
+    # verifier
+    if case.get("status") not in ("working", "review"):
+        raise FactoryError(EXIT_REFUSED,
+                           f"verifier dispatch requires case state working/review (is {case.get('status')})")
+    if not args.candidate:
+        raise FactoryError(EXIT_REFUSED, "verifier dispatch requires --candidate <commit>")
+    if not acceptance:
+        raise FactoryError(EXIT_REFUSED, "case has no machine-checkable acceptance checks")
+    verify_dir = repo / ".agents" / "verify" / f"{str(case['id']).lower()}-{args.candidate[:8]}"
+    brief = "\n".join([
+        f"VERIFY CASE {case['id']} from a CLEAN checkout of candidate {args.candidate} (you are not the fixer).",
+        f"Acceptance tier: {tier}. Checks that must be pass in the run report: {', '.join(acceptance)}.",
+        f"1) git -C {repo} worktree add --detach {verify_dir} {args.candidate}",
+        f"2) in that worktree run: python factory/cli.py run start --tier {tier} --case {case['id']}",
+        "3) run wait --id <runId>, then run report --id <runId>; report head must equal the candidate and dirty=0.",
+        "4) report verdict + per-check status to the controller; the controller closes with case accept.",
+        "Do not edit tracked files, do not merge, do not kill processes outside the factory CLI.",
+    ])
+    emit(args, {
+        "ok": True, "role": "verifier", "tier": tier, "case": public_case(case),
+        "candidate": args.candidate, "verifyDir": str(verify_dir),
+        "brief": brief,
+        "commands": {
+            "checkout": f"git -C {repo} worktree add --detach {verify_dir} {args.candidate}",
+            "run": f"python factory/cli.py run start --tier {tier} --case {case['id']}",
+            "accept": f"python factory/cli.py case accept --id {case['id']} --run <runId> --candidate {args.candidate}",
+        },
+        "summary": f"verifier packet for {case['id']} candidate={args.candidate[:12]} tier={tier}",
+    })
+    return EXIT_OK
+
+
 def cmd_case_close(args) -> int:
+    """Cancel a case. `case accept` is the only path to state=done."""
     repo = repo_from_args(args)
     case = case_by_id(repo, args.id)
     if not case:
         raise FactoryError(EXIT_REFUSED, f"case not found: {args.id}")
-    updated = update_case(repo, case, state="done", note=args.note or "closed by owner", owner=args.owner)
+    if case.get("status") in TERMINAL_CASE_STATES:
+        raise FactoryError(EXIT_REFUSED, f"case {args.id} is already {case.get('status')}")
+    updated = update_case(repo, case, state="cancelled",
+                          note=args.note or "cancelled by owner (accept is the only path to done)",
+                          owner=args.owner)
     write_status(repo)
-    emit(args, {"ok": True, "case": public_case(updated), "summary": f"closed {updated['id']}"})
+    emit(args, {"ok": True, "case": public_case(updated),
+                "summary": f"cancelled {updated['id']} (done requires case accept with a passing run)"})
     return EXIT_OK
 
 
@@ -1550,13 +3288,280 @@ def cmd_client_release(args) -> int:
     return EXIT_OK
 
 
+def client_status_data(repo: Path) -> dict:
+    factory = factory_instance(repo)
+    state = client_state_path(repo, factory)
+    pids = process_pids({"javaw.exe", "prismlauncher.exe"})
+    data = {
+        "hold": hold_view(repo),
+        "pids": pids,
+        "leases": {k: lease_view(repo, k) for k in ("gpu", "client")},
+        "factoryInstance": factory,
+        "userInstance": user_instance(repo),
+        "factoryInstanceDir": str(instance_dir(repo, factory)),
+        "factoryInstanceProvisioned": (instance_dir(repo, factory) / ".minecraft").is_dir(),
+        "stateFile": str(state),
+        "state": read_json(state, None) if state.exists() else None,
+    }
+    script = client_script(repo)
+    if script.exists() and (instance_dir(repo, factory) / ".minecraft").is_dir():
+        try:
+            res = run_factory_client(repo, "status", factory, state, timeout=60)
+            data["client"] = res["result"]
+            data["clientExit"] = res["exitCode"]
+        except FactoryError as exc:
+            data["client"] = {"ok": False, "error": exc.message}
+    else:
+        data["client"] = {"ok": False, "error": "factory client script or instance missing"}
+    client = data.get("client") or {}
+    owned = (client.get("processes") or {}).get("owned") or []
+    data["summary"] = (f"hold={data['hold'].get('held')} pids={pids or 'none'} "
+                       f"factoryInstance={factory} provisioned={data['factoryInstanceProvisioned']} "
+                       f"owned={len(owned)} clientLease={data['leases']['client'].get('held')}")
+    return data
+
+
 def cmd_client_status(args) -> int:
     repo = repo_from_args(args)
-    data = {"hold": hold_view(repo), "pids": process_pids({"javaw.exe", "prismlauncher.exe"}),
-            "leases": {k: lease_view(repo, k) for k in ("gpu", "client")}}
-    data["summary"] = (f"hold={data['hold'].get('held')} running={data['pids'] or 'none'} "
-                       f"clientLease={data['leases']['client'].get('held')}")
+    data = client_status_data(repo)
     emit(args, {"ok": True, **data})
+    return EXIT_OK
+
+
+def cmd_client_launch(args) -> int:
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to launch non-factory instance {instance!r}; the factory lane only targets {factory!r}")
+    hold = hold_view(repo)
+    if hold.get("held"):
+        raise FactoryError(EXIT_REFUSED, "user hold is set: " + str(hold.get("reason")))
+    lease = lease_view(repo, "client")
+    if not lease.get("held") and not getattr(args, "allow_unleased", False):
+        raise FactoryError(EXIT_REFUSED,
+                           "client lease is not held; acquire one with `python factory/cli.py lease acquire --kind client --owner <name>`")
+    if not (instance_dir(repo, instance) / ".minecraft").is_dir():
+        raise FactoryError(EXIT_REFUSED, f"factory instance not provisioned: {instance_dir(repo, instance)}")
+    state = Path(args.state) if args.state else client_state_path(repo, instance)
+    res = run_factory_client(repo, "launch", instance, state, timeout=args.timeout)
+    data = {"ok": res["exitCode"] == 0, "exitCode": res["exitCode"],
+            "instance": instance, "stateFile": str(state), "client": res["result"],
+            "stdout": res["stdout"], "stderr": res["stderr"],
+            "summary": (f"{'launched' if res['exitCode'] == 0 else 'launch failed'} {instance} "
+                        f"(exit {res['exitCode']}) state={state}")}
+    emit(args, data)
+    return EXIT_OK if res["exitCode"] == 0 else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+def cmd_client_template(args) -> int:
+    """Capture a sanitized offline-launch template from the running factory client.
+
+    Replays the Prism-generated javaw command with dummy credentials later, so
+    client runs need no Microsoft sign-in and never touch the user's account.
+    """
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to template non-factory instance {instance!r}; the factory lane only targets {factory!r}")
+    script = repo / "scripts" / "offline-template.ps1"
+    if not script.exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, script)}")
+    out = Path(args.out) if args.out else (repo / "factory" / "offline-launch.json")
+    if not out.is_absolute():
+        out = repo / out
+    cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-InstanceId", instance, "-RepoRoot", str(repo), "-OutFile", str(out)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True,
+                              timeout=90, errors="replace")
+    except subprocess.TimeoutExpired:
+        raise FactoryError(EXIT_PARTIAL, "offline template capture timed out")
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    ok = proc.returncode == 0 and any(line.startswith("TEMPLATE-OK") for line in lines)
+    detail = next((line for line in lines if line.startswith(("TEMPLATE-OK", "TEMPLATE-ERROR"))),
+                  (proc.stderr or "").strip()[:300] or f"exit {proc.returncode}")
+    data = {
+        "ok": ok, "exitCode": proc.returncode, "instance": instance,
+        "templatePath": rel(repo, out) if out.exists() else str(out),
+        "detail": detail,
+        "summary": (f"offline launch template captured ({detail.split(' args=')[-1]})"
+                    if ok else f"offline template capture failed: {detail}"),
+    }
+    emit(args, data)
+    return EXIT_OK if ok else EXIT_FAIL
+
+
+def cmd_client_stop(args) -> int:
+    repo = repo_from_args(args)
+    factory = factory_instance(repo)
+    instance = args.instance or factory
+    if instance != factory:
+        raise FactoryError(EXIT_REFUSED,
+                           f"refusing to stop non-factory instance {instance!r}; the factory lane only owns {factory!r}")
+    state = Path(args.state) if args.state else client_state_path(repo, instance)
+    if not (client_script(repo)).exists():
+        raise FactoryError(EXIT_REFUSED, f"missing {rel(repo, client_script(repo))}")
+    res = run_factory_client(repo, "stop", instance, state, timeout=args.timeout)
+    data = {"ok": res["exitCode"] == 0, "exitCode": res["exitCode"],
+            "instance": instance, "stateFile": str(state), "client": res["result"],
+            "stdout": res["stdout"], "stderr": res["stderr"],
+            "summary": (f"stopped {instance} (exit {res['exitCode']})" if res["exitCode"] == 0
+                        else f"stop refused/failed for {instance} (exit {res['exitCode']})")}
+    emit(args, data)
+    return EXIT_OK if res["exitCode"] == 0 else (EXIT_REFUSED if res["exitCode"] == 2 else EXIT_FAIL)
+
+
+# ---------------------------------------------------------------------------
+# instance provisioning (dedicated factory Prism instance)
+# ---------------------------------------------------------------------------
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _set_ini_name(cfg: Path, name: str) -> None:
+    text = cfg.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    text = re.sub(r"(?m)^name=.*$", f"name={name}", text)
+    if re.search(r"(?m)^JoinWorldOnLaunch=", text):
+        text = re.sub(r"(?m)^JoinWorldOnLaunch=.*$", "JoinWorldOnLaunch=", text)
+    elif "[UI]" in text:
+        text = text.replace("[UI]", "JoinWorldOnLaunch=\n[UI]", 1)
+    else:
+        text = text.rstrip("\n") + "\nJoinWorldOnLaunch=\n"
+    atomic_write_bytes(cfg, text.replace("\n", "\r\n").encode("utf-8"))
+
+
+def _copy_instance_tree(src: Path, dst: Path, *, user_save: str) -> dict:
+    skip_dirs = {"logs", "crash-reports", "screenshots"}
+    copied = skipped = total = 0
+    for dirpath, dirnames, filenames in os.walk(src):
+        relp = Path(dirpath).relative_to(src)
+        parts = relp.parts
+        keep = []
+        for d in sorted(dirnames):
+            if parts == (".minecraft",) and d in skip_dirs:
+                skipped += 1
+                continue
+            if parts == (".minecraft", "saves") and d == user_save:
+                skipped += 1
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        target_dir = dst / relp
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in sorted(filenames):
+            if parts == (".minecraft", "saves", user_save):
+                skipped += 1
+                continue
+            sp = Path(dirpath) / name
+            if sp.is_symlink() or not sp.is_file():
+                continue
+            tp = target_dir / name
+            shutil.copy2(sp, tp)
+            copied += 1
+            try:
+                total += tp.stat().st_size
+            except OSError:
+                pass
+    return {"copied": copied, "skipped": skipped, "bytes": total}
+
+
+def cmd_instance_status(args) -> int:
+    repo = repo_from_args(args)
+    root = prism_instances_dir(repo)
+    factory = factory_instance(repo)
+    user = user_instance(repo)
+    names = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    fdir = root / factory
+    marker = read_json(fdir / "factory-instance.json", None) if (fdir / "factory-instance.json").exists() else None
+    mods = sorted(p.name for p in (fdir / ".minecraft" / "mods").glob("*")) if (fdir / ".minecraft" / "mods").is_dir() else []
+    dll = fdir / ".minecraft" / "dx12mod" / "dx12_mc.dll"
+    data = {
+        "instancesDir": str(root), "instances": names,
+        "factoryInstance": factory, "factoryInstanceDir": str(fdir),
+        "factoryExists": fdir.is_dir(),
+        "factoryProvisioned": bool(marker),
+        "marker": marker,
+        "factoryMods": mods,
+        "factoryDll": {"path": str(dll), "exists": dll.exists(),
+                       "sha256": _hash_file(dll)[:16] if dll.exists() else ""},
+        "userInstance": user, "userSave": str(user_save_dir(repo)),
+        "userSaveSha256": tree_digest(user_save_dir(repo)).get("sha256", "")[:16],
+    }
+    data["summary"] = (f"instances={len(names)} factory={factory} provisioned={data['factoryProvisioned']} "
+                       f"userSave={user_save_name(repo)} sha={data['userSaveSha256']}")
+    emit(args, {"ok": True, **data})
+    return EXIT_OK
+
+
+def cmd_instance_provision(args) -> int:
+    repo = repo_from_args(args)
+    root = prism_instances_dir(repo)
+    src_name = args.from_instance or user_instance(repo)
+    dst_name = args.to_instance or factory_instance(repo)
+    if src_name == dst_name:
+        raise FactoryError(EXIT_REFUSED, "source and target are the same instance")
+    src = root / src_name
+    dst = root / dst_name
+    if not (src / ".minecraft").is_dir():
+        raise FactoryError(EXIT_REFUSED, f"source instance missing: {src}")
+    marker = dst / "factory-instance.json"
+    if dst.exists():
+        if not args.force:
+            raise FactoryError(EXIT_REFUSED,
+                               f"target instance already exists: {dst} (rerun with --force to replace a factory-provisioned instance)")
+        if not marker.exists():
+            raise FactoryError(EXIT_REFUSED,
+                               f"refusing to delete {dst}: no factory-instance.json marker, so the factory did not create it")
+        shutil.rmtree(dst)
+    user_save = user_save_name(repo)
+    harness = harness_save_name(repo)
+    user_dir = src / ".minecraft" / "saves" / user_save
+    before = tree_digest(user_dir)
+    copy = _copy_instance_tree(src, dst, user_save=user_save)
+    cfg = dst / "instance.cfg"
+    if cfg.exists():
+        _set_ini_name(cfg, dst_name)
+    saves = dst / ".minecraft" / "saves"
+    for lock in saves.glob("*/session.lock"):
+        lock.unlink(missing_ok=True)
+    after = tree_digest(user_dir)
+    checks = {
+        "harnessSavePresent": (saves / harness).is_dir(),
+        "userSaveExcluded": not (saves / user_save).exists(),
+        "userSaveUnchanged": before.get("sha256") == after.get("sha256"),
+        "minecraftPresent": (dst / ".minecraft").is_dir(),
+    }
+    failed = [k for k, v in checks.items() if not v]
+    marker_data = {
+        "schema": "factory/instance/1", "factoryVersion": VERSION,
+        "createdAt": now_ts(), "sourceInstance": src_name, "instance": dst_name,
+        "userSaveExcluded": user_save, "harnessSave": harness,
+        "copy": copy, "sourceUserSaveSha256": before.get("sha256"),
+        "checks": checks,
+    }
+    if failed:
+        atomic_write_json(marker, {**marker_data, "checks": checks, "ok": False})
+        raise FactoryError(EXIT_FAIL, f"instance provisioning verification failed: {failed}",
+                           {"target": str(dst), "checks": checks})
+    atomic_write_json(marker, {**marker_data, "ok": True})
+    emit(args, {"ok": True, "instance": dst_name, "dir": str(dst),
+                "source": src_name, "copy": copy, "checks": checks,
+                "userSave": {"path": str(user_dir), "sha256": before.get("sha256"),
+                             "unchanged": checks["userSaveUnchanged"]},
+                "harnessSave": str(saves / harness),
+                "summary": (f"provisioned {dst_name} from {src_name}: {copy['copied']} files, "
+                            f"{copy['bytes']} bytes, user save excluded and unchanged")})
     return EXIT_OK
 
 
@@ -1722,6 +3727,8 @@ def cmd_tick(args) -> int:
         })
         mapping = {"pass": EXIT_OK, "fail": EXIT_FAIL, "refused": EXIT_REFUSED,
                    "error": EXIT_INTERNAL, "cancelled": EXIT_REFUSED}
+        if run.get("status") == "refused":
+            return EXIT_REFUSED
         return mapping.get(report.get("verdict"), EXIT_FAIL)
 
 
@@ -1813,7 +3820,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = csub.add_parser("new", parents=[common], help="create a case")
     p.add_argument("--title", required=True)
     p.add_argument("--severity", default="P2", choices=["P0", "P1", "P2", "P3"])
-    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "opt", "refactor"])
+    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "refactor"])
     p.add_argument("--risk", default="low", choices=["low", "high"])
     p.add_argument("--scope", action="append", default=[])
     p.add_argument("--check", action="append", default=[])
@@ -1837,19 +3844,38 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--needs-owner", action="store_true")
     p.add_argument("--clear-needs-owner", action="store_true")
     p.set_defaults(func=cmd_case_update)
-    p = csub.add_parser("close", parents=[common])
+    p = csub.add_parser("close", parents=[common],
+                        help="cancel a case (accept is the only path to done)")
     p.add_argument("--id", required=True, dest="id")
     p.add_argument("--note", default="")
     p.add_argument("--owner", default="owner")
     p.set_defaults(func=cmd_case_close)
+    p = csub.add_parser("attach", parents=[common], help="attach evidence (capture/log/json) to a case")
+    p.add_argument("--id", required=True, dest="id")
+    p.add_argument("--file", required=True, help="artifact path (copied to factory/evidence/<case>/)")
+    p.add_argument("--kind", default="", choices=["", "pix", "log", "json", "file"])
+    p.add_argument("--label", default="")
+    p.add_argument("--run", default="")
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_case_attach)
     p = csub.add_parser("accept", parents=[common], help="accept a case only with a passing evidence run")
     p.add_argument("--id", required=True, dest="id")
     p.add_argument("--run", required=True)
+    p.add_argument("--candidate", default="", help="require the run provenance head to match this commit")
     p.add_argument("--note", default="")
     p.set_defaults(func=cmd_case_accept)
 
     p = sub.add_parser("next", parents=[common], help="pick the next workable case, owner queue excluded")
     p.set_defaults(func=cmd_next)
+
+    p = sub.add_parser("dispatch", parents=[common],
+                       help="build a bounded fixer/verifier packet for a case (controller dispatcher)")
+    p.add_argument("--case", required=True, dest="case_id")
+    p.add_argument("--role", required=True, choices=["fixer", "verifier"])
+    p.add_argument("--owner", default="")
+    p.add_argument("--branch", default="")
+    p.add_argument("--candidate", default="")
+    p.set_defaults(func=cmd_dispatch)
 
     lease = sub.add_parser("lease", parents=[common], help="GPU/client leases shared by worktrees")
     lsub = lease.add_subparsers(dest="lease_command", required=True)
@@ -1871,7 +3897,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", default="", choices=["", "gpu", "client"])
     p.set_defaults(func=cmd_lease_status)
 
-    client = sub.add_parser("client", parents=[common], help="user hold and client state")
+    client = sub.add_parser("client", parents=[common],
+                            help="user hold, PID-scoped factory client, client state")
     clsub = client.add_subparsers(dest="client_command", required=True)
     p = clsub.add_parser("hold", parents=[common])
     p.add_argument("--reason", default="user is playing")
@@ -1880,11 +3907,48 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_client_release)
     p = clsub.add_parser("status", parents=[common])
     p.set_defaults(func=cmd_client_status)
+    p = clsub.add_parser("launch", parents=[common], help="launch the dedicated factory client (PID-scoped)")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--state", default="", help="client ownership state file")
+    p.add_argument("--timeout", type=int, default=300)
+    p.add_argument("--allow-unleased", action="store_true",
+                   help="diagnostic only: bypass the client lease requirement")
+    p.set_defaults(func=cmd_client_launch)
+    p = clsub.add_parser("template", parents=[common],
+                         help="capture a sanitized offline-launch template from the running factory client")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--out", default="", help="template path (default factory/offline-launch.json)")
+    p.set_defaults(func=cmd_client_template)
+    p = clsub.add_parser("stop", parents=[common], help="stop only PIDs recorded by the factory client state")
+    p.add_argument("--instance", default="", help="must be the policy factory instance")
+    p.add_argument("--state", default="")
+    p.add_argument("--timeout", type=int, default=120)
+    p.set_defaults(func=cmd_client_stop)
+
+    world = sub.add_parser("world", parents=[common],
+                           help="resettable benchmark world template (snapshot/install/status)")
+    wsub = world.add_subparsers(dest="world_command", required=True)
+    for wname in ("status", "install", "snapshot"):
+        p = wsub.add_parser(wname, parents=[common])
+        p.add_argument("--world", default="FrozenAB2")
+        p.set_defaults(func=cmd_world)
+
+    instance = sub.add_parser("instance", parents=[common],
+                              help="dedicated factory Prism instance")
+    isub = instance.add_subparsers(dest="instance_command", required=True)
+    p = isub.add_parser("status", parents=[common])
+    p.set_defaults(func=cmd_instance_status)
+    p = isub.add_parser("provision", parents=[common],
+                        help="copy the user instance into the dedicated factory instance, excluding the user save")
+    p.add_argument("--from", dest="from_instance", default="")
+    p.add_argument("--to", dest="to_instance", default="")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_instance_provision)
 
     run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
     rsub = run.add_subparsers(dest="run_command", required=True)
     p = rsub.add_parser("start", parents=[common])
-    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.set_defaults(func=cmd_run_start)
@@ -1911,7 +3975,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run_cancel)
 
     p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
-    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full"])
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.add_argument("--timeout", type=float, default=1800)
@@ -1954,6 +4018,12 @@ def main(argv=None) -> int:
         args.repo = ""
     if not hasattr(args, "json"):
         args.json = False
+    env_repo = Path(args.repo).resolve() if getattr(args, "repo", None) else ROOT
+    if (env_repo / "factory").is_dir():
+        try:
+            load_local_env(env_repo)
+        except FactoryError:
+            pass
     try:
         return int(args.func(args) or 0)
     except FactoryError as exc:

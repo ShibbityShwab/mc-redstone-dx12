@@ -38,6 +38,11 @@ namespace dx12mc {
 
 using Microsoft::WRL::ComPtr;
 
+// CASE-0003: name a D3D12 object for debug-layer/DRED diagnostics. No-op unless
+// object naming is enabled (debug layer or DX12_DRED=1). Safe to call for any
+// resource; used by the RT scene so DRED page-fault nodes identify their owner.
+void setObjectDebugName(ID3D12Object* obj, const char* name);
+
 // P15: 日志分级 - ERROR/WARNING 始终输出；INFO/DEBUG 默认关闭，需 DX12_LOG_VERBOSE=1
 
 enum class DbgLogLevel : int {

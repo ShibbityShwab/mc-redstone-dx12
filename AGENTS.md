@@ -314,21 +314,47 @@ had measured the wrong thing.
 not a second build system.
 
 - `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
-  the factory Prism instance and the built DLL are present.
+  the factory Prism instance, the built DLL, the client kill-scope contract and the GPU sensors are present.
 - `python factory/cli.py tick --tier unit` is the fast inner loop (~10 s CPU sensors -> cases). Explicit runs:
-  `run start --tier unit|shader|smoke|core`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `run start --tier unit|shader|smoke|gfx|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `gfx` runs the safe scene benchmark (`bench/scenes/*.json` via `scripts/gfx-suite.py`), gating
+  `gfx.safety`/`gfx.masks` plus device-removal/DRED; scenes must be self-contained or the tier fails.
+  `shader` runs offscreen `dx12host` GPU self-tests + the PIX capture sensor; `integration` is the client-lane
+  acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing
   scripts with `powershell.exe -File` and argument lists, so quoting and 5.1 pitfalls stay out of agent text.
 - GPU/client work takes a lease stored in the shared git directory (`lease acquire --kind gpu|client`).
   Run `client hold` before playing; the factory refuses to launch while a client/launcher is running.
-- `next --json` picks the highest-priority workable case. Close a case with
-  `case accept --id CASE-... --run RUN-... --json` only: every acceptance check must pass in that
-  run's report; a run verdict alone is not evidence.
+- **The client is PID-scoped.** `instance provision` creates the dedicated `DX12-26.4-factory` instance
+  (excludes the user's `New World` save); `client launch/stop` go through `scripts/factory-client.ps1`, which
+  stops only state-recorded PIDs after re-verifying their identity. Unowned javaw/PrismLauncher is never killed.
+- `next --json` picks the highest-priority workable case. Dispatch with `dispatch --role fixer` (claims the
+  case, prints the bounded packet) and `dispatch --role verifier --candidate <commit>`; mirror the case into
+  one DSH team task. Close a case with `case accept --id CASE-... --run RUN-... --candidate <commit> --json`
+  only: the report must be verdict pass, tied to the case, from a clean checkout, and every acceptance check
+  must pass. `case close` only cancels.
+- A scheduled DSH tick runs `tick --tier unit` daily (09:00 Asia/Bangkok); client/GPU tiers are deliberate.
+- Client tiers run `scripts/client-watch.ps1` (`guard.client_watch`): it samples frame/log progress, hung-window
+  state, DEVICE LOST and working set and takes PNG screenshots; a 45 s stall, device loss or runaway fails the
+  run. Treat a hung tool call as a client freeze until the watcher artifacts say otherwise.
+- Client tiers also reset the factory world first (`guard.world_install`): a hash-verified
+  template beside the Prism instance is copied over the save every run, so benchmark runs
+  cannot mutate the world the committed baseline depends on (manifest in `bench/worlds/`).
+- **Offline lane (always):** factory client tiers replay a machine-local javaw template with dummy credentials through a restricted-handle `CreateProcess` (no sign-in/account changes). A missing template is a refusal, not a Prism fallback; clean checkouts set `DX12_OFFLINE_TEMPLATE`. The hash-verified benchmark world is installed before every client run, and startup UI is skipped (`onboardAccessibility:false`, `tutorialStep:none`, `narrator:0`, `skipMultiplayerWarning:true`). Details: docs/OFFLINE-CLIENT-2026-12-13.md.
 - Quality before throughput: deterministic checks gate cases; LLM judges are advisory. `context --json`
   tracks the injected footprint. The factory is a byproduct; do not add dashboards, orchestrators or
   more prose until the loop is high-trust.
-- Cases live in `factory/cases/` (committed); runs and evidence in `factory/runs/` (ignored). The factory
+- Cases live in `factory/cases/` (committed); runs/evidence in `factory/runs/`, `factory/evidence/` (ignored).
+  Machine toolchain paths live in the ignored `factory/env.local.json` (or `FACTORY_ENV_FILE`). The factory
   never merges to main. Owner gates: shipped defaults, visual quality, dependencies/SDKs, merge to main.
 - Details: `factory/README.md`. DSH skill: `.dsh/skills/redstone-factory/SKILL.md`.
 
+---
 
+## 11. Authoritative references (verify, don't remember)
+
+The reference layer is `docs/SPECS.md` + `docs/specs/sources.json` (pinned registry) +
+`docs/specs/anchors.json` + `python scripts/specs.py` (`find`, `decl`, `oracles`, `verify`, `index`).
+Authority: machine oracle > pinned machine data > canonical spec > community docs. Never cite an
+older Java spec (repo targets Java 25). `static.spec_pins` (unit tier) fails if
+`java-mod/gradle.properties` moves without re-pinning the registry.

@@ -650,8 +650,11 @@ std::string queryAdapterName(ID3D12Device* dev) {
 // The 0x887A0005 device removals leave nothing useful behind unless DRED was
 // armed BEFORE device creation. This is env-gated: DX12_DRED=1, or any
 // validation run (DX12_DEBUG_LAYER=1) so debugging sessions get it for free.
-// The settings object must be configured on the DXGI debug interface before
-// D3D12CreateDevice; the output is queried from the device after a removal.
+// The settings object must be configured before D3D12CreateDevice. Microsoft's
+// documented accessor is D3D12GetDebugInterface; DXGIGetDebugInterface1 only
+// provides the (older) DXGI debug interface and returns E_NOINTERFACE for the
+// DRED settings interface on current runtimes. The output is queried from the
+// device after a removal.
 // ---------------------------------------------------------------------------
 void enableDredIfRequested() {
     static bool sDone = false;
@@ -664,17 +667,24 @@ void enableDredIfRequested() {
         return;
     }
     ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
-    const HRESULT hr = DXGIGetDebugInterface1(0, IID_PPV_ARGS(&settings));
+    HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings));
+    const char* via = "D3D12GetDebugInterface";
     if (FAILED(hr) || !settings) {
-        diagLogLine("[dx12-dred] DXGIGetDebugInterface1(ID3D12DeviceRemovedExtendedDataSettings) "
-                    "failed (0x%08X) — DRED unavailable", (unsigned)hr);
+        // Keep the DXGI path only as a fallback for older runtimes.
+        settings.Reset();
+        hr = DXGIGetDebugInterface1(0, IID_PPV_ARGS(&settings));
+        via = "DXGIGetDebugInterface1";
+    }
+    if (FAILED(hr) || !settings) {
+        diagLogLine("[dx12-dred] %s(ID3D12DeviceRemovedExtendedDataSettings) "
+                    "failed (0x%08X) — DRED unavailable", via, (unsigned)hr);
         return;
     }
     settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-    diagLogLine("[dx12-dred] DRED enabled for this device: auto-breadcrumbs=FORCED_ON "
-                "page-fault=FORCED_ON (a device removal will log the last command list "
-                "and breadcrumb)");
+    diagLogLine("[dx12-dred] DRED enabled for this device via %s: "
+                "auto-breadcrumbs=FORCED_ON page-fault=FORCED_ON (a device removal "
+                "will log the last command list and breadcrumb)", via);
 }
 
 std::string wideToUtf8Dred(const wchar_t* w) {
@@ -683,6 +693,57 @@ std::string wideToUtf8Dred(const wchar_t* w) {
     if (n <= 1) return std::string();
     std::string s((size_t)n - 1, '\0');
     WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+static const char* autoBreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP op) {
+    switch (op) {
+        case D3D12_AUTO_BREADCRUMB_OP_SETMARKER: return "SETMARKER";
+        case D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT: return "BEGINEVENT";
+        case D3D12_AUTO_BREADCRUMB_OP_ENDEVENT: return "ENDEVENT";
+        case D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED: return "DRAWINSTANCED";
+        case D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED: return "DRAWINDEXEDINSTANCED";
+        case D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT: return "EXECUTEINDIRECT";
+        case D3D12_AUTO_BREADCRUMB_OP_DISPATCH: return "DISPATCH";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION: return "COPYBUFFERREGION";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION: return "COPYTEXTUREREGION";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE: return "COPYRESOURCE";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYTILES: return "COPYTILES";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE: return "RESOLVESUBRESOURCE";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW: return "CLEARRENDERTARGETVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARUNORDEREDACCESSVIEW: return "CLEARUNORDEREDACCESSVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW: return "CLEARDEPTHSTENCILVIEW";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER: return "RESOURCEBARRIER";
+        case D3D12_AUTO_BREADCRUMB_OP_EXECUTEBUNDLE: return "EXECUTEBUNDLE";
+        case D3D12_AUTO_BREADCRUMB_OP_PRESENT: return "PRESENT";
+        case D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA: return "RESOLVEQUERYDATA";
+        case D3D12_AUTO_BREADCRUMB_OP_BEGINSUBMISSION: return "BEGINSUBMISSION";
+        case D3D12_AUTO_BREADCRUMB_OP_ENDSUBMISSION: return "ENDSUBMISSION";
+        case D3D12_AUTO_BREADCRUMB_OP_WRITEBUFFERIMMEDIATE: return "WRITEBUFFERIMMEDIATE";
+        case D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE: return "BUILDRAYTRACINGACCELERATIONSTRUCTURE";
+        case D3D12_AUTO_BREADCRUMB_OP_COPYRAYTRACINGACCELERATIONSTRUCTURE: return "COPYRAYTRACINGACCELERATIONSTRUCTURE";
+        case D3D12_AUTO_BREADCRUMB_OP_DISPATCHRAYS: return "DISPATCHRAYS";
+        case D3D12_AUTO_BREADCRUMB_OP_SETPIPELINESTATE1: return "SETPIPELINESTATE1";
+        default: return "OP";
+    }
+}
+
+// Names/types of the DRED allocations whose VA ranges match the page fault:
+// existing first, then recently freed. A freed matching allocation is the
+// classic use-after-free signal (CASE-0003).
+static std::string dredAllocationNodes(const D3D12_DRED_ALLOCATION_NODE* head,
+                                       const char* tag, int maxNodes) {
+    std::string s;
+    int shown = 0;
+    for (const D3D12_DRED_ALLOCATION_NODE* n = head; n && shown < maxNodes;
+         n = n->pNext, ++shown) {
+        s += " | ";
+        s += tag;
+        s += "[" + std::to_string(shown) + "] type="
+            + std::to_string((long long)n->AllocationType);
+        const std::string name = wideToUtf8Dred(n->ObjectNameW);
+        if (!name.empty()) s += " name=" + name;
+    }
     return s;
 }
 
@@ -700,22 +761,34 @@ std::string dredDiagnostics() {
     if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&crumbs))
         && crumbs.pHeadAutoBreadcrumbNode) {
         int shown = 0;
+        int total = 0;
         for (const D3D12_AUTO_BREADCRUMB_NODE* n = crumbs.pHeadAutoBreadcrumbNode;
-             n && shown < 8; n = n->pNext, ++shown) {
+             n; n = n->pNext, ++total) {
+            if (shown >= 12) {
+                continue;
+            }
             const UINT count = n->BreadcrumbCount;
             const UINT done = (n->pLastBreadcrumbValue && *n->pLastBreadcrumbValue <= count)
                 ? *n->pLastBreadcrumbValue : count;
             s += " | dred[" + std::to_string(shown) + "] cmdlist=";
             const std::string name = wideToUtf8Dred(n->pCommandListDebugNameW);
             s += name.empty() ? "<unnamed>" : name;
+            const std::string queue = wideToUtf8Dred(n->pCommandQueueDebugNameW);
+            s += " queue=" + (queue.empty() ? std::string("<unnamed>") : queue);
             s += " ops=" + std::to_string((long long)count)
                 + " done=" + std::to_string((long long)done);
             if (n->pCommandHistory && done < count) {
-                s += " lastOp=" + std::to_string((long long)n->pCommandHistory[done]);
+                const D3D12_AUTO_BREADCRUMB_OP op = n->pCommandHistory[done];
+                s += " nextOp=" + std::string(autoBreadcrumbOpName(op))
+                    + "(" + std::to_string((long long)op) + ")";
             }
+            ++shown;
         }
-        if (shown > 0) {
-            s += " | dredNodes=" + std::to_string((long long)shown);
+        if (total > 0) {
+            s += " | dredNodes=" + std::to_string((long long)total);
+            if (shown < total) {
+                s += "(shown=" + std::to_string((long long)shown) + ")";
+            }
         }
     }
     D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
@@ -723,6 +796,8 @@ std::string dredDiagnostics() {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)fault.PageFaultVA);
         s += " | dred-pagefault=" + std::string(buf);
+        s += dredAllocationNodes(fault.pHeadExistingAllocationNode, "pf-existing", 6);
+        s += dredAllocationNodes(fault.pHeadRecentFreedAllocationNode, "pf-freed", 6);
     }
     return s;
 }
@@ -1154,8 +1229,11 @@ bool ensureDevice(std::string& errorOut) {
     }
     gCtx.device = device;
     gCtx.adapterName = queryAdapterName(device.Get());
-    // 538 归因：只有调试层真正启用时才给对象命名（无层时没人读名字）。
-    gDebugObjectNames = debugEnabled;
+    // 538 归因 / CASE-0003: names are read by the debug layer AND by DRED page-fault
+    // allocation nodes, so enable them for DRED sessions as well (debug layer off).
+    // The name string formatting cost is acceptable on the diagnostic/factory lane.
+    const char* dredEnv = std::getenv("DX12_DRED");
+    gDebugObjectNames = debugEnabled || (dredEnv && dredEnv[0] == '1');
     // 验证会话从设备创建成功开始：独立文件 + 去重计数（见文件头的设计说明）。
     if (debugEnabled) {
         if (!validationBeginSession(gpuValidationEnabled)) {
@@ -7389,6 +7467,14 @@ void asyncSendCommandsReady(CommandContext* ctx) {
 
 void clearAsyncRenderCtx() {
     gAsyncRenderCtx = nullptr;
+}
+
+// CASE-0003: public wrapper for the object naming used by DRED/debug-layer output.
+// Called by RT-scene resource creation so a page-fault allocation node names the
+// exact BLAS / scratch / vertex / instance buffer instead of "type=34" only.
+void setObjectDebugName(ID3D12Object* obj, const char* name) {
+    if (!obj || !name || !name[0] || !gDebugObjectNames) return;
+    setDebugNameUtf8(obj, "%s", name);
 }
 
 }  // namespace dx12mc

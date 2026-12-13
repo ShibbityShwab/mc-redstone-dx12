@@ -21,6 +21,8 @@ bench/*.png
 bench/*.json
 bench/*.done
 bench/matrix-*.jsonl
+bench/gfx-suite/
+factory/offline-launch.json
 bench/*.lock
 *.tmp
 .tmp/
@@ -45,7 +47,9 @@ tools/sysinternals/
 
 # Factory runtime state (cases and policy are committed)
 factory/runs/
+factory/evidence/
 factory/STATUS.md
 factory/OWNER-QUEUE.md
 factory/tmp/
+factory/env.local.json
 __pycache__/

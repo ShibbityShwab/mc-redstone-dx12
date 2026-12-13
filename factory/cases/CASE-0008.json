@@ -1,0 +1,59 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "runtime.device_removed",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.check",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:46:57.483139Z",
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0008/devhung-repro-attempt-946785d67edd.json",
+      "attachedAt": "2026-12-12T19:05:58.595188Z",
+      "bytes": 530,
+      "kind": "json",
+      "note": "Unsafe-scenario retry under watchdog: 4/4 rows, no device loss, health 20. The 2026-12-13 DEVICE_REMOVED is non-deterministic; no validated renderer fix is possible from the available evidence.",
+      "runId": null,
+      "sha256": "946785d67edd6e0845b991e54fbc30a5dd7ec035fede6bc826a6cd74382753d7",
+      "source": "factory/evidence/devhung-repro-attempt-20261213.json"
+    }
+  ],
+  "fingerprint": "runtime:post-bench-device-hung",
+  "history": [
+    {
+      "at": "2026-12-12T10:45:30.356250Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "2026-1 ..."
+    },
+    {
+      "at": "2026-12-13T03:27:47.870661Z",
+      "by": "owner",
+      "event": "state:triaged->cancelled",
+      "note": "Closed as a harness defect, not a renderer defect: the only reproduction was an unsafe opt scenario (player health 10, pose drift, rapid BLAS churn). The safe/watched campaigns and an unsafe-scenario retry are clean; the scenario safety contract now prevents recurrence. Recurrence guard remains in client tiers (guard.device_hung)."
+    }
+  ],
+  "id": "CASE-0008",
+  "lane": "integration",
+  "needsOwner": false,
+  "risk": "high",
+  "schema": "factory/case/1",
+  "scope": [
+    "native/src/",
+    "scripts/"
+  ],
+  "severity": "P1",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "cancelled",
+  "title": "Post-bench teardown DEVICE_HUNG (0x887A0006): fires after sampling on the factory client, 3/3 runs",
+  "updatedAt": "2026-12-13T03:27:47.870661Z"
+}

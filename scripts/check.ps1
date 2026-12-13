@@ -26,7 +26,11 @@ param(
     [string]$Scenarios = '',
     [string]$Tag = 'check',
     [int]$TimeoutSec = 900,
-    [string]$RepoRoot = ''
+    [string]$RepoRoot = '',
+    # Factory lane: target a dedicated instance and never kill an unowned client.
+    [string]$InstanceId = '',
+    [switch]$PidScoped,
+    [string]$ClientStateFile = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -79,13 +83,20 @@ Write-Host ("baseline : " + $baselinePath)
 # ---------------------------------------------------------------------------
 if (-not $SkipBuild) {
     $null = Invoke-Step 'build native' (Join-Path $PSScriptRoot 'build-native-26.4.ps1') @('-RepoRoot', $repo)
-    $null = Invoke-Step 'build + package java' (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @('-NoLaunch', '-RepoRoot', $repo)
+    $deployArgs = @('-NoLaunch', '-RepoRoot', $repo)
+    if ($InstanceId) { $deployArgs += @('-InstanceId', $InstanceId) }
+    if ($PidScoped) { $deployArgs += @('-PidScoped') }
+    if ($ClientStateFile) { $deployArgs += @('-ClientStateFile', $ClientStateFile) }
+    $null = Invoke-Step 'build + package java' (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') $deployArgs
 }
 
 # ---------------------------------------------------------------------------
 # 2. Run the matrix (this launches the client; it owns it for the run).
 # ---------------------------------------------------------------------------
 $benchArgs = @('-Mode', 'matrix', '-Scenarios', $Scenarios, '-Tag', $Tag, '-NoBuild', '-RepoRoot', $repo)
+if ($InstanceId) { $benchArgs += @('-InstanceId', $InstanceId) }
+if ($PidScoped) { $benchArgs += @('-PidScoped') }
+if ($ClientStateFile) { $benchArgs += @('-ClientStateFile', $ClientStateFile) }
 if ($KeepClient) { $benchArgs += '-KeepClient' }
 $bench = Invoke-Step 'bench matrix' (Join-Path $PSScriptRoot 'bench-v2.ps1') $benchArgs
 if ($bench.Exit -ne 0) { $failures.Add('bench-v2 failed') | Out-Null }
@@ -165,7 +176,7 @@ if ($checked -eq 0) { Fail 'no rows compared against the baseline' } else { Pass
 # 4. No-regression log lines (AGENTS.md §5), from this run's channels only.
 # ---------------------------------------------------------------------------
 $instRoot = Resolve-Dx12PrismInstances ''
-$mc = Join-Path (Join-Path $instRoot (Resolve-Dx12Instance '')) '.minecraft'
+$mc = Join-Path (Join-Path $instRoot (Resolve-Dx12Instance $InstanceId)) '.minecraft'
 $latest = Join-Path $mc 'logs\latest.log'
 $diagPath = Join-Path $repo 'dll-diag.log'
 $diagLines = @()

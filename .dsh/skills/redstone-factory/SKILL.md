@@ -29,31 +29,40 @@ arguments, runs without a shell, and returns one JSON object.
    and any GPU or client work need a lease. If `client status --json` reports a user hold or
    a running `javaw`/PrismLauncher, stop and ask; do not kill it.
 7. **Fixers work in a worktree and produce a case-scoped diff.** The case has `scope`
-   paths; do not touch files outside them. The verifier re-runs the acceptance tier from a
-   clean checkout of the candidate branch.
-8. **Evidence or it did not happen.** A case closes only with a report under
-   `factory/runs/<id>/report.json` whose acceptance check passes, plus the mechanism log
-   line, the effect number, and the no-regression result.
-9. **Never merge to main.** The factory produces a branch and evidence. Owner gates:
-   shipped defaults, visual-quality tradeoffs, dependencies/SDKs, merge to main.
+   paths; do not touch files outside them. Use `dispatch --role fixer` to claim the case and
+   get the bounded packet, and `dispatch --role verifier --candidate <commit>` for a clean
+   checkout. The verifier is a different agent and re-runs the acceptance tier there.
+8. **Evidence or it did not happen.** A case closes only with `case accept`: the run report
+   must be verdict `pass`, tied to the case (`run start --case <id>`), produced from a clean
+   checkout (`dirty=0`), and every acceptance check must be `pass`. Attach captures/logs
+   with `case attach` (stored under the ignored `factory/evidence/<case>/`). A run verdict
+   alone is not evidence.
+9. **Never merge to main.** The factory produces a branch and evidence. Owner gates: shipped
+   defaults, visual-quality tradeoffs, dependencies/SDKs, merge to main.
 10. **No self-modification.** Changes to `factory/policy.json`, `factory/cli.py` gates, or
     acceptance checks are their own cases and need owner approval. The factory is a
     byproduct of improving the renderer, not the product.
+11. **`case close` cancels; only `case accept` marks done.** Never hand-edit a case to
+    `done`.
 
 ## Loop
 
 - Inner: `run start --tier unit` (~10 s CPU), `run wait`, `run report`. Use after every
   native/static edit.
-- Shader: `run start --tier shader` (GPU lease; report-only while CASE-0001 is red).
-- Integration: `run start --tier smoke` (quiet machine, client lease), then `core` before
-  proposing a merge. The client must not be yours or the user's at the same time.
+- Shader: `run start --tier shader` (GPU lease). Runs the offscreen dx12host self-tests
+  (PASS-line classified), the PIX capture sensor (report-only) and the sun-cone harness
+  (report-only while CASE-0001 is red).
+- Integration: `run start --tier integration` (quiet machine, client lease): static
+  contracts + user-hold refusal + unowned-kill refusal cases + save guard + one PID-scoped
+  smoke run on `DX12-26.4-factory`. This is the acceptance lane for the integration lane
+  itself and for any change to the client path.
 - Sensor-driven backlog: `tick --tier unit` runs the tier, then creates/updates cases from
-  failed checks. Work a case with `case show --id CASE-....`, then update it through
-  `triaged -> working -> review -> done` (or `blocked`). `next --json` picks the highest-priority
-  workable case and excludes the owner queue.
-- `case accept --id CASE-... --run RUN-... --json` closes a case only when every acceptance
-  check in the run report passes. It exits `1` and leaves the case open otherwise; never edit a
-  case to `done` by hand instead.
+  failed checks. Work a case with `case show`, dispatch it, then move it through
+  `triaged -> working -> review -> done` (or `blocked`). `next --json` picks the
+  highest-priority workable case and excludes the owner queue.
+- `case accept --id CASE-... --run RUN-... [--candidate <commit>] --json` is the only close:
+  pass verdict + tied `caseId` + clean provenance + every acceptance check pass. `case
+  close` only cancels.
 - Owner queue: `status --json` shows cases with `needsOwner` or `blocked`.
 
 ## Case commands
@@ -62,8 +71,11 @@ arguments, runs without a shell, and returns one JSON object.
 python factory/cli.py case list
 python factory/cli.py case show --id CASE-0001
 python factory/cli.py case update --id CASE-0001 --state working --owner <agent>
-python factory/cli.py case update --id CASE-0001 --state review --note "acceptance run RUN-..."
-python factory/cli.py case close --id CASE-0001 --note "evidence: RUN-..."
+python factory/cli.py dispatch --case CASE-0001 --role fixer --owner <agent>
+python factory/cli.py dispatch --case CASE-0001 --role verifier --candidate <commit>
+python factory/cli.py case attach --id CASE-0001 --file <capture.wpix> --kind pix
+python factory/cli.py case accept --id CASE-0001 --run RUN-... --candidate <commit>
+python factory/cli.py case close --id CASE-0001 --note "cancelled, reason"   # cancel only
 ```
 
 ## Failure handling
@@ -77,10 +89,12 @@ python factory/cli.py case close --id CASE-0001 --note "evidence: RUN-..."
 
 ## Integration with DSH
 
-- A controller session reads `status`, picks the highest-value ready case, and dispatches
-  a fixer subagent in a worktree; the verifier is a separate agent.
-- A scheduled tick (`schedule_create`) or a human message can start `tick --tier unit`;
-  integration tiers are only started deliberately.
-- The optional third-party `dsh-swarm-orchestrator` can provide the kanban/review board;
-  this CLI remains the sensor/lease/evidence layer. Do not install two orchestrators into
-  one DSH profile.
+- A controller session reads `status`, picks the highest-value ready case, and dispatches a
+  fixer subagent with `dispatch --role fixer` in a worktree; the verifier is a separate agent
+  using `dispatch --role verifier --candidate <commit>` and a clean checkout. Mirror each case
+  into one DSH team task (scope paths as write scopes); the team board coordinates, the
+  factory ledger is the system of record.
+- A scheduled DSH tick runs `tick --tier unit` daily and reports case changes; integration
+  tiers are only started deliberately on a quiet machine.
+- The factory CLI stays the sensor/lease/evidence layer. Do not install two orchestrators
+  into one DSH profile.

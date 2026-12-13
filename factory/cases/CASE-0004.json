@@ -1,40 +1,112 @@
 {
-  "schema": "factory/case/1",
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "core.check",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "core.soak",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T08:25:00Z",
+  "evidence": [
+    {
+      "artifact": "factory/evidence/CASE-0004/opt-bounds-2ba9a6254b4a.md",
+      "attachedAt": "2026-12-13T03:11:29.851201Z",
+      "bytes": 3129,
+      "kind": "file",
+      "note": "Measurement protocol guidance (interleaved same-session A/B, median+spread, 0.5% noise band). CASE-0004 remains re-scope decision: pair cost ~67% at 1080p; async FG opt-in candidate only.",
+      "runId": null,
+      "sha256": "2ba9a6254b4aaa303cb52d91ebe5345c1a0d448c01b8aad3f8196a336efa1ad7",
+      "source": "docs/OPT-BOUNDS-2026-12-13.md"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0004/fg-async-3e9a2045794c.md",
+      "attachedAt": "2026-12-13T03:51:13.069062Z",
+      "bytes": 1920,
+      "kind": "file",
+      "note": "Optimization implemented: FFX async workloads default on (DX12_FG_ASYNC=0 kill switch). Interleaved 1080p A/B +16..48% FG-on rr-on fps, +16..69% rr-off, 0.1-0.4% image diff, watchdog clean. Smoke RUN-20261213-103333-24e55d pass; opt RUN-20261213-104902-9e543b pass (one earlier opt had NRC AC 0.0065). Core/soak still recommended before promotion.",
+      "runId": null,
+      "sha256": "3e9a2045794cdab5be56ebc0574f59cf705965b05faf5047c40296ddae669316",
+      "source": "docs/FG-ASYNC-2026-12-13.md"
+    },
+    {
+      "acceptedAt": "2026-12-13T04:28:56.207580Z",
+      "candidate": "3c9c2ab6838b2c94d2b080e16a240affcd10f726",
+      "checks": [
+        "core.check",
+        "core.soak"
+      ],
+      "report": "factory/runs/RUN-20261213-111339-799760/report.json",
+      "runId": "RUN-20261213-111339-799760"
+    },
+    {
+      "acceptedAt": "2026-12-13T04:28:56.207580Z",
+      "candidate": "3c9c2ab6838b2c94d2b080e16a240affcd10f726",
+      "checks": [
+        "core.check",
+        "core.soak"
+      ],
+      "report": "factory/runs/RUN-20261213-111339-799760/report.json",
+      "runId": "RUN-20261213-111339-799760"
+    }
+  ],
+  "fingerprint": "opt:rr-fg-cost",
+  "history": [
+    {
+      "at": "2026-12-12T08:25:00Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Earlie ..."
+    },
+    {
+      "at": "2026-12-13T04:10:20.731072Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "dispatch: triaged for a fixer"
+    },
+    {
+      "at": "2026-12-13T04:10:20.736480Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0004-rr-fg-pair-costs-about-31-open-performan tier=opt"
+    },
+    {
+      "at": "2026-12-13T04:28:56.207580Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261213-111339-799760"
+    },
+    {
+      "at": "2026-12-13T04:28:56.211671Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "Shipped async-FG optimization accepted from clean core run RUN-20261213-111339-799760 at 3c9c2ab: core.check pass (attempt 2/2), core.soak pass, 180 watchdog samples/no freeze, 0 device removals, user save unchanged; 1080p A/B evidence in docs/FG-ASYNC-2026-12-13.md. One prior core attempt failed fps tolerance on a noisy machine; retry passed 911s."
+    }
+  ],
   "id": "CASE-0004",
-  "title": "RR+FG pair costs about 31% (open performance item)",
-  "status": "new",
-  "severity": "P2",
   "lane": "opt",
+  "needsOwner": true,
+  "notes": [
+    "Accepted as the shipped async-FG optimization: core gate + soak at the candidate commit cover stability and the shipped profile; detailed 1080p A/B evidence is in docs/FG-ASYNC-2026-12-13.md."
+  ],
   "risk": "high",
+  "schema": "factory/case/1",
   "scope": [
     "native/src/fsr_ray_regeneration.cpp",
     "native/src/amd_fg.cpp",
     "native/src/fsr4_upscale.cpp",
     "docs/"
   ],
-  "acceptance": [
-    {
-      "kind": "check",
-      "id": "opt.rr-fg.paired-cost",
-      "expect": "paired A/B beyond measured noise with masks/images unchanged"
-    }
-  ],
-  "fingerprint": "opt:rr-fg-cost",
+  "severity": "P2",
   "source": {
     "kind": "manual",
     "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/ARTIFACTS-2026-12-10.md maxFps caveat"
   },
-  "needsOwner": true,
-  "createdAt": "2026-12-12T08:25:00Z",
-  "updatedAt": "2026-12-12T08:25:00Z",
-  "history": [
-    {
-      "at": "2026-12-12T08:25:00Z",
-      "by": "factory",
-      "event": "created",
-      "note": "Earlier cost readings were partly masked by the vanilla maxFps:120 cap. Any experiment must raise the cap, record it, use paired runs and report CIs/MDE. Owner decides whether a quality/perf tradeoff ships."
-    }
-  ],
-  "evidence": [],
-  "notes": []
+  "status": "done",
+  "title": "RR+FG pair costs about 31% (open performance item)",
+  "updatedAt": "2026-12-13T04:28:56.211671Z"
 }

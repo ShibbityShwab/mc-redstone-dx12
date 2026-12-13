@@ -1,0 +1,59 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.gfx_scenes",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "unit.controller_selftest",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.context_budget",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T14:23:27.970085Z",
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T14:29:31.208451Z",
+      "candidate": "d0f66b33eab00896320afba650bca73c6c1af29b",
+      "checks": [
+        "static.gfx_scenes",
+        "unit.controller_selftest",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-212742-a9accc/report.json",
+      "runId": "RUN-20261212-212742-a9accc"
+    }
+  ],
+  "fingerprint": "gfx:scene-isolation:1",
+  "history": [
+    {
+      "at": "2026-12-12T14:29:31.215322Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifi ..."
+    }
+  ],
+  "id": "CASE-0011",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "bench/scenes/",
+    "factory/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "done",
+  "title": "Isolate the gfx scene stage from benchmark baselines (256-block rule)",
+  "updatedAt": "2026-12-12T14:29:31.215322Z"
+}

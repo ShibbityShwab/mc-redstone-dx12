@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -7,6 +8,14 @@ import unittest
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "cli.py"
+
+
+def load_cli_module():
+    """Import cli.py in-process so the runtime gates can be unit-tested without a client."""
+    spec = importlib.util.spec_from_file_location("factory_cli_under_test", CLI)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_factory(repo: Path, *args: str, timeout: int = 60):
@@ -60,7 +69,9 @@ class FactoryCliTest(unittest.TestCase):
 
         rc, data, _ = run_factory(self.repo, "case", "close", "--id", case_id, "--note", "test")
         self.assertEqual(rc, 0, data)
-        self.assertEqual(data["case"]["status"], "done")
+        self.assertEqual(data["case"]["status"], "cancelled")
+        self.assertIn("accept", data["summary"])
+        self.assertIn("passing run", data["summary"])
 
         rc, data, _ = run_factory(self.repo, "case", "update", "--id", case_id, "--state", "working")
         self.assertNotEqual(rc, 0)
@@ -100,11 +111,51 @@ class FactoryCliTest(unittest.TestCase):
         for script in [
             "scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/common.ps1",
             "scripts/deploy-dx12-26.4.ps1", "scripts/build-native-26.4.ps1",
+            "scripts/factory-client.ps1",
             "native/tests/build-and-run.ps1",
             "native/tests/build-and-run-tex-copy-math.ps1",
             "native/tests/build-and-run-sun-cone.ps1",
+            "native/tests/build-and-run-dx12host.ps1",
+            "native/tests/build-and-run-pix-capture.ps1",
         ]:
             write(self.repo / script, "# fixture\n")
+        # The sensor contract reads real markers, so the fixtures carry them.
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
+              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
+              "rtDenoiseSmokeTestStandalone\n")
+        write(self.repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
+              "# fixture: take-capture save-capture save-screenshot CHECK RESULT: PASS\n"
+              "# CHECK RESULT: SKIP (pixtool not installed)\n")
+        write(self.repo / "native" / "tools" / "pix_present_test.cpp",
+              "// D3D12CreateDevice Present FLIP_DISCARD\n")
+        write(self.repo / "scripts" / "client-watch.ps1",
+              "# fixture IsHungAppWindow DEVICE LOST watch.json frozen screenshots\n")
+        # The kill-scope contract reads real markers, so the fixture carries them.
+        write(self.repo / "scripts" / "factory-client.ps1",
+              "# fixture: Test-OwnedRow Stop-Process -Id FACTORY-CLIENT: "
+              "factory refuses to kill an unowned -ProcessSnapshot "
+              "# offline DX12_OFFLINE offline-launch.ps1 templatePath helper\n")
+        write(self.repo / "scripts" / "offline-template.ps1",
+              "# fixture CommandLineToArgvW offline-launch/2 stdin assetIndex "
+              "FactoryBench\n")
+        write(self.repo / "scripts" / "offline-launch.ps1",
+              "# fixture CreateProcessW PROC_THREAD_ATTRIBUTE_HANDLE_LIST offline-stdin.txt\n")
+        write(self.repo / "scripts" / "world-template.ps1",
+              "# fixture snapshot install status treeSha256 bench-template players\n")
+        for name in ("scripts/check.ps1", "scripts/bench-v2.ps1", "scripts/deploy-dx12-26.4.ps1"):
+            write(self.repo / name, "# fixture PidScoped factory-client.ps1\n")
+        # Hermetic install root: the static factory-instance check must not read the host.
+        instances = self.repo / "test-instances"
+        mc = instances / "TestUser" / ".minecraft"
+        write(mc / "saves" / "FrozenAB2" / "level.dat", "frozen")
+        write(mc / "saves" / "New World" / "level.dat", "user-save")
+        write(instances / "TestUser" / "instance.cfg", "name=TestUser\n")
+        write(self.repo / "factory" / "policy.json", json.dumps({
+            "repo": {"prismInstances": str(instances), "instance": "TestUser",
+                     "factoryInstance": "TestFactory", "userSave": "New World",
+                     "harnessSave": "FrozenAB2"},
+        }))
         embeds = {
             "rt_sun_cone_shadow.hlsl": "rt_sun_cone_hlsl.h",
             "rt_lighting.hlsl": "rt_lighting_hlsl.h",
@@ -118,13 +169,55 @@ class FactoryCliTest(unittest.TestCase):
                   "// GENERATED FILE\n// source sha256 = " + digest + "\n")
         write(self.repo / "bench" / "scenarios" / "ok.json",
               json.dumps({"pose": [0, 0, 0, 0], "scenarios": [{"id": "s", "time": 9000}]}))
+        # Safe graphics benchmark fixture: the static contract reads the scene file.
+        write(self.repo / "scripts" / "gfx-suite.py",
+              "# fixture summary.json unsafe_rows playerHealth scene\n")
+        write(self.repo / "bench" / "scenes" / "arena-scenes.json", json.dumps({
+            "profile": {},
+            "scenarios": [{
+                "id": "arena", "time": 9000, "pose": [20.0, 70.0, -382.0, 45.0, 0.0],
+                "samples": 3, "warmup": 120, "capture": True,
+                "commands": [
+                    "gamerule doMobSpawning false",
+                    "gamerule fallDamage false",
+                    "fill 16 69 -386 24 69 -378 minecraft:stone",
+                    "effect give @s minecraft:resistance 999999 4 true",
+                    "setworldspawn 20 70 -382",
+                    "spawnpoint @s 20 70 -382",
+                ],
+            }],
+        }))
+
+        # Spec registry fixture: matches gradle.properties so static.spec_pins is green.
+        write(self.repo / "java-mod" / "gradle.properties",
+              "minecraft_version=26.4\nloader_version=0.20.1\n"
+              "fabric_api_version=0.169.2+26.4\n")
+        required_sources = ["d3d12-spec", "learn-directx", "jls25", "jvms25", "jni25",
+                            "fabric-docs", "fabric-meta", "minecraft-26-4-version"]
+        write(self.repo / "docs" / "specs" / "sources.json", json.dumps({
+            "schema": "mc-redstone-dx12/specs/1",
+            "repoPins": {"minecraft": "26.4", "fabricLoader": "0.20.1",
+                         "fabricApi": "0.169.2+26.4", "javaMajor": 25},
+            "sources": [{"id": sid, "title": sid, "authority": "canonical",
+                         "useFor": ["fixture"]} for sid in required_sources],
+            "oracles": [{"id": oid, "title": oid} for oid in (
+                "windows-sdk-d3d12-headers", "jdk-javap", "loom-remapped-client-jar")],
+        }))
+        write(self.repo / "docs" / "specs" / "anchors.json", json.dumps({
+            "schema": "mc-redstone-dx12/specs-anchors/1",
+            "sources": {"d3d12-spec": {
+                "documentCount": 1, "anchorCount": 0,
+                "documents": [{"title": "fixture", "url": "https://example.invalid/"}]}},
+        }))
+        write(self.repo / "docs" / "SPECS.md", "# fixture specs guide\n")
+        write(self.repo / "scripts" / "specs.py", "# fixture specs tool\n")
 
     def test_static_checks_and_drift(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 5)
+        self.assertEqual(len(data["checks"]), 12)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -134,38 +227,399 @@ class FactoryCliTest(unittest.TestCase):
         self.assertTrue(any(c["id"] == "static.hlsl_embed_drift" and c["status"] == "fail"
                             for c in data["checks"]))
 
-    def test_case_accept_requires_passing_evidence(self):
-        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "accept-me",
-                                  "--check", "unit.motion_harness")
+    def test_static_checks_expose_factory_lane_contracts(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
-        case_id = data["case"]["id"]
-        rc, data, _ = run_factory(self.repo, "case", "update", "--id", case_id, "--state", "triaged")
-        self.assertEqual(rc, 0, data)
+        ids = {c["id"]: c for c in data["checks"]}
+        self.assertEqual(ids["static.factory_instance"]["status"], "warn")  # not provisioned yet
+        self.assertEqual(ids["static.client_kill_scope"]["status"], "pass")
+        self.assertEqual(ids["static.sensors"]["status"], "pass")
+        self.assertEqual(ids["static.spec_pins"]["status"], "pass")
+
+        # Breaking the PASS-line contract of the offscreen sensor must fail.
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture with no contract\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad_sensors = [c for c in data["checks"] if c["id"] == "static.sensors"]
+        self.assertEqual(bad_sensors[0]["status"], "fail")
+        # restore the sensor fixture for the rest of the assertions below
+        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
+              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
+              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
+              "rtDenoiseSmokeTestStandalone\n")
+
+        # A name/wildcard kill in the PID-scoped path must fail the contract.
+        write(self.repo / "scripts" / "factory-client.ps1",
+              "# fixture Test-OwnedRow Stop-Process -Id FACTORY-CLIENT: "
+              "factory refuses to kill an unowned -ProcessSnapshot\n"
+              "Get-Process javaw | Stop-Process -Name javaw\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        self.assertFalse(data["ok"])
+        bad = [c for c in data["checks"] if c["id"] == "static.client_kill_scope"]
+        self.assertEqual(bad[0]["status"], "fail")
+
+    def test_runtime_device_removal_and_dred_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
         run_dir = self.repo / "factory" / "runs" / "RUN-TEST"
         run_dir.mkdir(parents=True)
-        write(run_dir / "report.json", json.dumps({
-            "schema": "factory/eval/1", "runId": "RUN-TEST", "verdict": "pass",
-            "checks": [{"id": "unit.motion_harness", "status": "pass"}],
+        ctx = {"runId": "RUN-TEST", "runDir": str(run_dir), "tier": "core"}
+        self.assertEqual(mod.record_runtime_channels_start(self.repo, ctx)["status"], "pass")
+
+        dll = self.repo / "dll-diag.log"
+        write(dll, "[diag log opened] build=test\n"
+                   "[dx12-dred] DRED enabled for this device: auto-breadcrumbs=FORCED_ON "
+                   "page-fault=FORCED_ON\n")
+        self.assertEqual(mod.check_runtime_device_removed(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "pass")
+
+        # A removal with DRED breadcrumbs: device_removed fails, dred passes.
+        with open(dll, "a", encoding="utf-8") as handle:
+            handle.write("[dx12-device] DEVICE LOST at mapBuffer: hr=HRESULT 0x887A0005 | "
+                         "GetDeviceRemovedReason=HRESULT 0x887A0006 | dred[2] cmdlist=render "
+                         "| dredNodes=2\n")
+        self.assertEqual(mod.check_runtime_device_removed(self.repo, ctx)["status"], "fail")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "pass")
+
+        # A removal without breadcrumbs must fail the DRED gate.
+        with open(dll, "a", encoding="utf-8") as handle:
+            handle.write("[dx12-device] DEVICE LOST at mapBuffer: hr=HRESULT 0x887A0005 | "
+                         "GetDeviceRemovedReason=HRESULT 0x887A0006\n")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "fail")
+
+        # Re-arming the offset without a DRED line must fail: the gate needs proof.
+        self.assertEqual(mod.record_runtime_channels_start(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_runtime_dred(self.repo, ctx)["status"], "fail")
+
+    def test_core_tier_includes_soak_and_runtime_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        steps = mod.build_steps(self.repo, "core", False)
+        ids = [step["id"] for step in steps]
+        for expected in ("runtime.channels_start", "guard.world_install",
+                         "guard.client_watch_start", "guard.save_before", "core.check",
+                         "core.soak", "guard.device_hung", "runtime.device_removed",
+                         "runtime.dred.breadcrumbs", "guard.save_after"):
+            self.assertIn(expected, ids)
+        check = next(step for step in steps if step["id"] == "core.check")
+        self.assertEqual(check["env"].get("DX12_DRED"), "1")
+        self.assertEqual(check.get("retries"), 1)
+        soak = next(step for step in steps if step["id"] == "core.soak")
+        self.assertEqual(soak["script"], "scripts/bench-v2.ps1")
+        self.assertIn("case-0003-soak.json", " ".join(soak["args"]))
+        self.assertEqual(soak.get("skipIfPriorFail"), ["core.check"])
+
+    def test_gfx_tier_wires_suite_and_gates(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        steps = mod.build_steps(self.repo, "gfx", False)
+        ids = [step["id"] for step in steps]
+        for expected in ("static.gfx_scenes", "gfx.build_native", "gfx.deploy",
+                         "runtime.channels_start", "guard.world_install",
+                         "guard.client_watch_start", "guard.save_before", "gfx.suite",
+                         "guard.client_watch", "guard.device_hung",
+                         "runtime.device_removed", "runtime.dred.breadcrumbs", "gfx.safety",
+                         "gfx.masks", "guard.save_after"):
+            self.assertIn(expected, ids, ids)
+        deploy = next(step for step in steps if step["id"] == "gfx.deploy")
+        self.assertEqual(deploy["env"].get("DX12_DRED"), "1")
+
+    def test_gfx_suite_checks_gate_safety_and_masks(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        ctx = {"runId": "RUN-GFX", "runDir": str(self.repo / "factory" / "runs" / "RUN-GFX"),
+               "tier": "gfx"}
+        write(self.repo / "bench" / "gfx-suite" / "capture.png", "png")
+        summary = {"scenes": [{"scene": "arena", "rows": [{
+            "id": "arena", "playerHealth": 20.0, "playerAlive": True,
+            "capture": "bench/gfx-suite/capture.png", "warnings": [],
+            "maskRaw": 0.5, "maskHand": 0.5, "maskResolved": 0.5, "fps": 80.0,
+        }]}]}
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_safety(self.repo, ctx)["status"], "pass")
+        self.assertEqual(mod.check_gfx_masks(self.repo, ctx)["status"], "pass")
+
+        summary["scenes"][0]["rows"][0]["playerHealth"] = 4.0
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_safety(self.repo, ctx)["status"], "fail")
+
+        summary["scenes"][0]["rows"][0].update({"playerHealth": 20.0, "maskRaw": 1.5})
+        write(self.repo / "bench" / "gfx-suite" / "summary.json", json.dumps(summary))
+        self.assertEqual(mod.check_gfx_masks(self.repo, ctx)["status"], "fail")
+
+    def test_gfx_scene_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.gfx_scenes"]["status"], "pass")
+
+        scene = self.repo / "bench" / "scenes" / "arena-scenes.json"
+        scene.write_text(json.dumps({"scenarios": [{
+            "id": "unsafe", "time": 9000, "pose": [0, 70, 0], "capture": True,
+            "commands": ["tp @s 0 70 0"],
+        }]}), encoding="utf-8")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
+        self.assertEqual(bad[0]["status"], "fail")
+
+        # A scene that builds near a committed benchmark pose must fail too: that is
+        # how the gfx platform silently invalidated the core baseline once.
+        command_list = ["gamerule doMobSpawning false", "gamerule fallDamage false",
+                        "fill 0 69 -2 2 69 2 minecraft:stone",
+                        "effect give @s minecraft:resistance 999999 4 true",
+                        "setworldspawn 0 70 0", "spawnpoint @s 0 70 0"]
+        scene.write_text(json.dumps({"scenarios": [{
+            "id": "near-baseline", "pose": [0.0, 70.0, 0.0], "capture": True,
+            "commands": command_list,
+        }]}), encoding="utf-8")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.gfx_scenes"]
+        self.assertEqual(bad[0]["status"], "fail")
+        self.assertIn("256", bad[0]["detail"])
+
+    def test_client_watch_wiring_and_verdict(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        for tier in ("smoke", "gfx"):
+            ids = [step["id"] for step in mod.build_steps(self.repo, tier, False)]
+            self.assertIn("guard.client_watch_start", ids, (tier, ids))
+            self.assertIn("guard.client_watch", ids, (tier, ids))
+        good = {"samples": 10, "clientSeen": True, "frozen": False, "deviceLost": False,
+                "runaway": False, "maxStallSec": 2.0, "maxWorkingSetMb": 4000,
+                "screenshots": ["watch/sample.png"], "reason": "stopped"}
+        self.assertEqual(mod.client_watch_verdict(good)[0], "pass")
+        self.assertEqual(mod.client_watch_verdict(dict(good, frozen=True))[0], "fail")
+        self.assertEqual(mod.client_watch_verdict(dict(good, deviceLost=True))[0], "fail")
+        self.assertEqual(mod.client_watch_verdict(dict(good, clientSeen=False))[0], "warn")
+        self.assertEqual(mod.client_watch_verdict(None)[0], "warn")
+
+    def test_offline_launch_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.offline_launch"]["status"], "pass")
+
+        write(self.repo / "scripts" / "offline-template.ps1", "# empty\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.offline_launch"]
+        self.assertEqual(bad[0]["status"], "fail")
+
+    def test_world_template_contract_static(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["static.world_template"]["status"], "pass")
+
+        write(self.repo / "scripts" / "world-template.ps1", "# empty\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [check for check in data["checks"] if check["id"] == "static.world_template"]
+        self.assertEqual(bad[0]["status"], "fail")
+
+    def test_spec_pins_fail_on_gradle_drift(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        # A version bump without re-pinning the spec registry must fail the unit tier.
+        write(self.repo / "java-mod" / "gradle.properties",
+              "minecraft_version=26.5\nloader_version=0.20.1\n"
+              "fabric_api_version=0.169.2+26.4\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = [c for c in data["checks"] if c["id"] == "static.spec_pins"]
+        self.assertEqual(bad[0]["status"], "fail")
+        self.assertIn("gradle.properties", bad[0]["detail"])
+
+    def test_suncone_classifier_expects_old_control_to_fail(self):
+        mod = load_cli_module()
+        good = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
+            "new authored cone shader  : 5.92x  (PASS)")}
+        status, detail = mod.classify_suncone(good)
+        self.assertEqual(status, "pass", detail)
+        self.assertIn("5.92", detail)
+        bad_new = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
+            "new authored cone shader  : 3.79x  (FAIL)")}
+        self.assertEqual(mod.classify_suncone(bad_new)[0], "fail")
+        old_passed = {"exitCode": 0, "stdoutTail": (
+            "old embedded 1-ray shader : 6.00x  (pass)\n"
+            "new authored cone shader  : 5.92x  (PASS)")}
+        self.assertEqual(mod.classify_suncone(old_passed)[0], "fail")
+
+    def test_instance_provision_excludes_user_save(self):
+        instances = self.repo / "test-instances"
+        mc = instances / "DX12-26.4" / ".minecraft"
+        write(mc / "saves" / "New World" / "level.dat", "user-level")
+        write(mc / "saves" / "New World" / "region" / "r.0.0.mca", "user-region")
+        write(mc / "saves" / "FrozenAB2" / "level.dat", "harness-level")
+        write(mc / "logs" / "latest.log", "noise")
+        write(mc / "mods" / "fabric-api.jar", "mod")
+        write(mc / "dx12mod" / "dx12_mc.dll", "dll")
+        write(instances / "DX12-26.4" / "instance.cfg", "name=DX12-26.4\n[UI]\n")
+        write(self.repo / "factory" / "policy.json", json.dumps({
+            "repo": {"prismInstances": str(instances), "instance": "DX12-26.4",
+                     "factoryInstance": "DX12-26.4-factory", "userSave": "New World",
+                     "harnessSave": "FrozenAB2"},
         }))
-        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-TEST")
+        user_level = mc / "saves" / "New World" / "level.dat"
+        before = hashlib.sha256(user_level.read_bytes()).hexdigest()
+
+        rc, data, _ = run_factory(self.repo, "instance", "provision")
+        self.assertEqual(rc, 0, data)
+        factory = instances / "DX12-26.4-factory"
+        fmc = factory / ".minecraft"
+        self.assertTrue((fmc / "saves" / "FrozenAB2" / "level.dat").is_file())
+        self.assertFalse((fmc / "saves" / "New World").exists())
+        self.assertFalse((fmc / "logs").exists())
+        self.assertTrue((factory / "factory-instance.json").is_file())
+        self.assertEqual(hashlib.sha256(user_level.read_bytes()).hexdigest(), before)
+        self.assertIn("name=DX12-26.4-factory", (factory / "instance.cfg").read_text(encoding="utf-8"))
+
+        # A second provision without --force is refused, not silently overwritten.
+        rc, data, _ = run_factory(self.repo, "instance", "provision")
+        self.assertEqual(rc, 2, data)
+
+        rc, data, _ = run_factory(self.repo, "instance", "status")
+        self.assertEqual(rc, 0, data)
+        self.assertTrue(data["factoryProvisioned"])
+
+        # The static contract now sees a complete, isolated factory instance.
+        rc, data, _ = run_factory(self.repo, "check-static")
+        ids = {c["id"]: c for c in data["checks"]}
+        self.assertEqual(ids["static.factory_instance"]["status"], "pass")
+
+    def test_client_launch_refuses_non_factory_instance(self):
+        write(self.repo / "factory" / "policy.json", json.dumps({
+            "repo": {"factoryInstance": "DX12-26.4-factory", "instance": "DX12-26.4",
+                     "prismInstances": str(self.repo / "test-instances")},
+        }))
+        rc, data, _ = run_factory(self.repo, "client", "launch", "--instance", "DX12-26.4",
+                                  "--allow-unleased")
+        self.assertEqual(rc, 2, data)
+        self.assertIn("non-factory instance", data.get("error", ""))
+
+    def test_client_tier_refuses_without_factory_instance(self):
+        write(self.repo / "factory" / "policy.json", json.dumps({
+            "repo": {"factoryInstance": "DX12-26.4-factory", "instance": "DX12-26.4",
+                     "prismInstances": str(self.repo / "test-instances")},
+        }))
+        rc, data, _ = run_factory(self.repo, "run", "start", "--tier", "smoke")
+        self.assertEqual(rc, 0, data)
+        run_id = data["runId"]
+        rc, data, _ = run_factory(self.repo, "run", "wait", "--id", run_id, "--timeout", "60")
+        self.assertEqual(rc, 2, data)
+        self.assertEqual(data["run"]["status"], "refused")
+        report = json.loads((self.repo / "factory" / "runs" / run_id / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["verdict"], "fail")
+        self.assertTrue(any(c["id"] == "preflight" and c["status"] == "refused"
+                            for c in report["checks"]))
+
+    def _make_case_and_run(self, checks, *, verdict="pass", dirty=0, case_id=None,
+                           run_id="RUN-TEST", head="a" * 40):
+        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "accept-me",
+                                  *[arg for c in checks for arg in ("--check", c)])
+        self.assertEqual(rc, 0, data)
+        cid = data["case"]["id"]
+        rc, data, _ = run_factory(self.repo, "case", "update", "--id", cid, "--state", "triaged")
+        self.assertEqual(rc, 0, data)
+        run_dir = self.repo / "factory" / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        write(run_dir / "report.json", json.dumps({
+            "schema": "factory/eval/1", "runId": run_id, "verdict": verdict,
+            "caseId": case_id if case_id is not None else cid,
+            "provenance": {"git": {"branch": "factory/x", "head": head, "dirty": dirty}},
+            "checks": [{"id": c, "status": "pass"} for c in checks],
+        }))
+        return cid, head
+
+    def test_case_accept_requires_passing_evidence(self):
+        case_id, head = self._make_case_and_run(["unit.motion_harness"])
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id,
+                                  "--run", "RUN-TEST", "--candidate", head[:12])
         self.assertEqual(rc, 0, data)
         self.assertEqual(data["case"]["status"], "done")
         self.assertTrue(any(e.get("runId") == "RUN-TEST" for e in data["case"]["evidence"]))
+        self.assertTrue(any(e.get("candidate") == head for e in data["case"]["evidence"]))
 
-        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "do-not-accept",
-                                  "--check", "shader.sun_cone")
-        self.assertEqual(rc, 0, data)
-        bad_case = data["case"]["id"]
-        run_factory(self.repo, "case", "update", "--id", bad_case, "--state", "triaged")
-        bad_dir = self.repo / "factory" / "runs" / "RUN-BAD"
-        bad_dir.mkdir(parents=True)
+    def test_accept_rejects_dirty_untied_or_failed_report(self):
+        # Dirty checkout: not a clean candidate worktree.
+        case_id, _ = self._make_case_and_run(["unit.motion_harness"], dirty=3,
+                                             run_id="RUN-DIRTY")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-DIRTY")
+        self.assertEqual(rc, 2, data)
+        self.assertIn("dirty checkout", data.get("error", ""))
+        # Run not tied to the case.
+        case_id, head = self._make_case_and_run(["unit.motion_harness"],
+                                                case_id="CASE-9999", run_id="RUN-UNTIED")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-UNTIED")
+        self.assertEqual(rc, 2, data)
+        self.assertIn("not tied", data.get("error", ""))
+        # Verdict fail even though the acceptance check line says pass.
+        case_id, _ = self._make_case_and_run(["shader.sun_cone"], verdict="fail",
+                                             run_id="RUN-VERDICT")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-VERDICT")
+        self.assertEqual(rc, 1, data)
+        self.assertIn("verdict is not pass", data.get("error", ""))
+        # Failing acceptance check.
+        case_id, _ = self._make_case_and_run(["shader.sun_cone"], run_id="RUN-CHECK")
+        bad_dir = self.repo / "factory" / "runs" / "RUN-CHECK"
         write(bad_dir / "report.json", json.dumps({
-            "schema": "factory/eval/1", "runId": "RUN-BAD", "verdict": "fail",
+            "schema": "factory/eval/1", "runId": "RUN-CHECK", "verdict": "fail",
+            "caseId": case_id,
+            "provenance": {"git": {"branch": "factory/x", "head": "a" * 40, "dirty": 0}},
             "checks": [{"id": "shader.sun_cone", "status": "fail"}],
         }))
-        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", bad_case, "--run", "RUN-BAD")
+        rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-CHECK")
         self.assertEqual(rc, 1, data)
-        self.assertIn("acceptance checks are not met", data.get("error", ""))
+
+    def test_dispatch_packet_and_claim(self):
+        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "dispatch-me",
+                                  "--check", "unit.motion_harness")
+        self.assertEqual(rc, 0, data)
+        case_id = data["case"]["id"]
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "fixer",
+                                  "--owner", "fixer-1")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["role"], "fixer")
+        self.assertEqual(data["case"]["status"], "working")
+        self.assertIn("unit", data["brief"])
+        self.assertIn("unit.motion_harness", data["brief"])
+        self.assertIn("factory/", data["branch"])
+        self.assertIn("worktree", data["commands"])
+
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "verifier")
+        self.assertEqual(rc, 2, data)  # candidate required
+        rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "verifier",
+                                  "--candidate", "b" * 40)
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["role"], "verifier")
+        self.assertIn("run start --tier unit", data["commands"]["run"])
+
+    def test_case_attach_copies_evidence(self):
+        rc, data, _ = run_factory(self.repo, "case", "new", "--title", "attach-me")
+        self.assertEqual(rc, 0, data)
+        case_id = data["case"]["id"]
+        src = self.repo / "factory" / "runs" / "RUN-A" / "capture.wpix"
+        write(src, "fake-wpix-bytes")
+        rc, data, _ = run_factory(self.repo, "case", "attach", "--id", case_id,
+                                  "--file", str(src), "--kind", "pix", "--label", "pix-selftest")
+        self.assertEqual(rc, 0, data)
+        ev = data["evidence"]
+        self.assertEqual(ev["kind"], "pix")
+        self.assertEqual(ev["bytes"], len("fake-wpix-bytes"))
+        self.assertTrue((self.repo / ev["artifact"]).is_file())
+        rc, data, _ = run_factory(self.repo, "case", "show", "--id", case_id)
+        self.assertTrue(any(e.get("kind") == "pix" for e in data["case"]["evidence"]))
 
     def test_context_command(self):
         rc, data, _ = run_factory(self.repo, "context")
@@ -183,6 +637,11 @@ class FactoryCliTest(unittest.TestCase):
                             for c in data["checks"]))
 
     def test_status_and_doctor_shape(self):
+        # Keep doctor hermetic: no host Prism directory or process table dependency.
+        write(self.repo / "factory" / "policy.json", json.dumps({
+            "repo": {"prismInstances": str(self.repo / "missing-instances"),
+                     "factoryInstance": "DX12-26.4-factory", "instance": "DX12-26.4"},
+        }))
         rc, data, _ = run_factory(self.repo, "status")
         self.assertEqual(rc, 0, data)
         self.assertIn("cases", data)

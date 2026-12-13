@@ -1,0 +1,59 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "unit.controller_selftest",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.factory_state",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.context_budget",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:38:16.575903Z",
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T10:11:55.257919Z",
+      "candidate": "c41f8c7dc53af8ca2de5ac17db5402974cca8bb0",
+      "checks": [
+        "unit.controller_selftest",
+        "static.factory_state",
+        "static.context_budget"
+      ],
+      "report": "factory/runs/RUN-20261212-165352-b58806/report.json",
+      "runId": "RUN-20261212-165352-b58806"
+    }
+  ],
+  "fingerprint": "controller:loop-v2",
+  "history": [
+    {
+      "at": "2026-12-12T10:11:55.265930Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifi ..."
+    }
+  ],
+  "id": "CASE-0007",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    ".dsh/skills/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "done",
+  "title": "Controller loop: scheduled unit tick, fixer/verifier dispatch, accept-only close",
+  "updatedAt": "2026-12-12T10:11:55.265930Z"
+}

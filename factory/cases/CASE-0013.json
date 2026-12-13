@@ -1,0 +1,66 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "guard.world_install",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "smoke.check",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.client_watch",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.save_after",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T17:40:32.280078Z",
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T17:44:13.193592Z",
+      "candidate": "193f12dfccae6fa3c2fb9077755dc3c9fd85a899",
+      "checks": [
+        "guard.world_install",
+        "smoke.check",
+        "guard.client_watch",
+        "guard.save_after"
+      ],
+      "report": "factory/runs/RUN-20261213-004210-44ca06/report.json",
+      "runId": "RUN-20261213-004210-44ca06"
+    }
+  ],
+  "fingerprint": "world:fresh-seed:1",
+  "history": [
+    {
+      "at": "2026-12-12T17:44:13.199729Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifi ..."
+    }
+  ],
+  "id": "CASE-0013",
+  "lane": "smoke",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "bench/",
+    "scripts/",
+    "factory/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "done",
+  "title": "Fresh fixed-seed benchmark world + median baseline re-record",
+  "updatedAt": "2026-12-12T17:44:13.199729Z"
+}

@@ -1,0 +1,21 @@
+{
+  "_comment": "Graphics debug matrix: one fixed pose, per-row feature toggles, mask readbacks and PNG captures. Purpose: visually diff the debug views (RT/RR/NRC/FG/HUD) and look for anomalies and run-to-run instability without long soaks. Generated for the CASE-0003/CASE-0001 visual triage; run with bench-v2 -Mode matrix -NoBuild.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": {},
+  "scenarios": [
+    {"id": "gfx-all-on", "time": 9000, "samples": 3, "warmup": 120, "capture": true},
+    {"id": "gfx-all-on-repeat", "time": 9000, "samples": 3, "warmup": 120, "capture": true},
+    {"id": "gfx-no-rt", "time": 9000, "samples": 3, "warmup": 120, "capture": true,
+     "profile": {"rt_shadows": 0, "rt_denoise": 0, "rt_nrc": 0, "amd_fg": 0}},
+    {"id": "gfx-no-fg", "time": 9000, "samples": 3, "warmup": 120, "capture": true,
+     "profile": {"amd_fg": 0}},
+    {"id": "gfx-no-nrc", "time": 9000, "samples": 3, "warmup": 120, "capture": true,
+     "profile": {"rt_nrc": 0}},
+    {"id": "gfx-no-rr", "time": 9000, "samples": 3, "warmup": 120, "capture": true,
+     "profile": {"rt_denoise": 0}},
+    {"id": "gfx-no-hud", "time": 9000, "samples": 3, "warmup": 120, "capture": true,
+     "profile": {"hud_native": 0}},
+    {"id": "gfx-noon", "time": 6000, "samples": 3, "warmup": 120, "capture": true},
+    {"id": "gfx-sunset", "time": 12000, "samples": 3, "warmup": 120, "capture": true}
+  ]
+}

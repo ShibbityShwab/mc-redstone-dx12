@@ -1,0 +1,83 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "integration.pid_scoped_refusal",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.user_hold_refusal",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.save_before",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "guard.save_after",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "integration.check",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.factory_instance",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.client_kill_scope",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-12T09:11:57.906742Z",
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-12T09:46:47.266876Z",
+      "candidate": "78e5ba7ec26106c905a7718d0fdc77802a01ff4d",
+      "checks": [
+        "integration.pid_scoped_refusal",
+        "integration.user_hold_refusal",
+        "guard.save_before",
+        "guard.save_after",
+        "integration.check",
+        "static.factory_instance",
+        "static.client_kill_scope"
+      ],
+      "report": "factory/runs/RUN-20261212-164428-f3e0d2/report.json",
+      "runId": "RUN-20261212-164428-f3e0d2"
+    }
+  ],
+  "fingerprint": "integration:pid-scoped-lane",
+  "history": [
+    {
+      "at": "2026-12-12T09:46:47.275915Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifi ..."
+    }
+  ],
+  "id": "CASE-0005",
+  "lane": "integration",
+  "needsOwner": false,
+  "risk": "high",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "scripts/"
+  ],
+  "severity": "P1",
+  "source": {
+    "by": "session-1763aee8-393f-4263-b9ca-f14ce1336154",
+    "kind": "manual"
+  },
+  "status": "done",
+  "title": "Integration lane: dedicated Prism instance + PID-scoped factory client + refusal proofs + save-guarded smoke",
+  "updatedAt": "2026-12-12T09:46:47.275915Z"
+}

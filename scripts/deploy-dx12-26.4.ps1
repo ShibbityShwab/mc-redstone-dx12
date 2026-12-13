@@ -26,11 +26,20 @@ param(
     [string]$InstanceId = '',
     [string]$PrismInstances = '',
     [string]$JdkHome = '',
+    # JVM that runs Gradle (Java compilation still uses the toolchain JDK). Lets a
+    # host whose full JDK is unsuitable for Gradle (e.g. a patched java.base)
+    # run the daemon on a standard runtime without changing the toolchain.
+    [string]$GradleJdkHome = '',
     [string]$GradleUserHome = '',
     [string]$FsrDllDir = '',
     [string]$FabricApiJar = '',
     [string]$DllPath = '',
     [string]$PrismExe = '',
+    # Factory lane: never kill an unowned javaw/PrismLauncher. Only processes
+    # recorded in ClientStateFile by scripts\factory-client.ps1 are stopped, and
+    # the launcher runs behind the same PID-verifying path.
+    [switch]$PidScoped,
+    [string]$ClientStateFile = '',
     [switch]$NoLaunch
 )
 $ErrorActionPreference = 'Continue'
@@ -65,7 +74,10 @@ Write-Dx12Step ("dll      : " + $ourDll + "  sha256=" + (Get-Dx12ShortHash $ourD
 # Build the Java mod
 # ---------------------------------------------------------------------------
 if (-not $SkipBuild) {
-    $jdk = Resolve-Dx12Jdk $JdkHome $repo
+    $gradleJdk = if ($GradleJdkHome) { $GradleJdkHome }
+        elseif ($env:DX12_GRADLE_JDK_HOME) { $env:DX12_GRADLE_JDK_HOME }
+        else { '' }
+    $jdk = Resolve-Dx12Jdk $gradleJdk $repo
     if (-not $GradleUserHome) {
         $GradleUserHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { Join-Path $repo '.gradle' }
     }
@@ -74,7 +86,7 @@ if (-not $SkipBuild) {
     $env:GRADLE_USER_HOME = $GradleUserHome
     $buildLog = Join-Path $proj 'build\portbuild-26.4.log'
     New-Item -ItemType Directory -Force -Path (Split-Path $buildLog -Parent) | Out-Null
-    Write-Dx12Step ("jdk      : " + $jdk)
+    Write-Dx12Step ("gradle jdk: " + $jdk)
     Write-Dx12Step ("gradle   : " + $GradleUserHome)
     Write-Dx12Step "building java-mod ..."
     Push-Location -LiteralPath $proj
@@ -134,21 +146,48 @@ Write-Output ("jar packaged: {0} bytes  sha256={1}" -f (Get-Item -LiteralPath $o
 # ---------------------------------------------------------------------------
 # Install into the instance
 # ---------------------------------------------------------------------------
-# Kill the target client AND the Prism process tree before the launch. Prism
+# Clear the previous client before launch. Prism
 # hands --launch to an already-running process, which was started without this
 # session's environment (DX12_DEBUG_LAYER never reaches the JVM otherwise).
-Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and $_.CommandLine -like ("*" + $instance + "*") } |
-    ForEach-Object {
-        Write-Dx12Step ("stopping javaw pid " + $_.ProcessId)
-        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+# -PidScoped: the factory lane. Any unowned javaw/PrismLauncher (user playing,
+# another instance, an unrelated launcher) is a refusal, never a kill. Only the
+# exact PIDs recorded by scripts\factory-client.ps1 are stopped, after their
+# identity is re-verified. The user client is sacred.
+# ---------------------------------------------------------------------------
+$clientScript = Join-Path $PSScriptRoot 'factory-client.ps1'
+$clientArgs = @('-InstanceId', $instance, '-PrismInstances', $instRoot, '-RepoRoot', $repo)
+if ($ClientStateFile) { $clientArgs += @('-StateFile', $ClientStateFile) }
+if ($PidScoped) {
+    if (-not (Test-Path -LiteralPath $clientScript)) { throw "PID-scoped launch requested but $clientScript is missing" }
+    $preOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $clientScript -Action preflight @clientArgs 2>&1
+    $preRc = $LASTEXITCODE
+    $preText = (@($preOut) -join "`n")
+    Write-Dx12Step ("pid-scoped preflight: exit " + $preRc)
+    if ($preRc -eq 2) {
+        Write-Output ("REFUSED: " + $preText)
+        exit 2
     }
-$prism = Get-Process prismlauncher -ErrorAction SilentlyContinue
-if ($prism) {
-    Write-Dx12Step ("stopping prismlauncher pid(s) " + (($prism | ForEach-Object { $_.Id }) -join ','))
-    $prism | Stop-Process -Force -ErrorAction SilentlyContinue
+    if ($preRc -ne 0) { throw ("factory-client preflight failed (exit " + $preRc + "): " + $preText) }
+    $stopOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $clientScript -Action stop @clientArgs 2>&1
+    $stopRc = $LASTEXITCODE
+    if ($stopRc -ne 0) {
+        throw ("factory-client stop failed (exit " + $stopRc + "): " + (@($stopOut) -join "`n"))
+    }
+    Start-Sleep -Seconds 1
+} else {
+    Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -like ("*" + $instance + "*") } |
+        ForEach-Object {
+            Write-Dx12Step ("stopping javaw pid " + $_.ProcessId)
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    $prism = Get-Process prismlauncher -ErrorAction SilentlyContinue
+    if ($prism) {
+        Write-Dx12Step ("stopping prismlauncher pid(s) " + (($prism | ForEach-Object { $_.Id }) -join ','))
+        $prism | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
 }
-Start-Sleep -Seconds 2
 
 Get-ChildItem -LiteralPath $mods -Filter 'DirectXmod*' -ErrorAction SilentlyContinue |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
@@ -177,10 +216,17 @@ $fsrMap = @(
 )
 foreach ($m in $fsrMap) {
     $src = Find-Dx12FsrDll $m.Target $m.Sdk $repo $FsrDllDir
+    $dest = Join-Path $dx12mod $m.Target
     if ($src) {
-        Copy-Item -LiteralPath $src -Destination (Join-Path $dx12mod $m.Target) -Force
-        Write-Output ("dx12mod: {0} ({1} bytes)" -f $m.Target, (Get-Item -LiteralPath $src).Length)
-    } elseif (Test-Path -LiteralPath (Join-Path $dx12mod $m.Target)) {
+        if ([string]::Equals((Split-Path -Parent $src), $dx12mod, [StringComparison]::OrdinalIgnoreCase)) {
+            # The factory instance is already the FSR source directory; copying a
+            # file onto itself throws. It is already in place.
+            Write-Dx12Step ("dx12mod: keeping installed " + $m.Target)
+        } else {
+            Copy-Item -LiteralPath $src -Destination $dest -Force
+            Write-Output ("dx12mod: {0} ({1} bytes)" -f $m.Target, (Get-Item -LiteralPath $src).Length)
+        }
+    } elseif (Test-Path -LiteralPath $dest) {
         Write-Dx12Step ("dx12mod: keeping existing " + $m.Target + " (no source found)")
     } else {
         Write-Dx12Step ("dx12mod: WARNING missing " + $m.Target + " (pass -FsrDllDir / DX12_FSR_DLL_DIR)")
@@ -213,12 +259,28 @@ if ($NoLaunch) {
     exit 0
 }
 
-$prismExe = Resolve-Dx12PrismExe $PrismExe
 # Native diagnostics (dll-diag.log, PGM/BIN dumps, the validation sink) resolve their
 # workspace from this env var; default it to the repo so evidence lands beside the code.
 # The variable is inherited by prismlauncher -> javaw -> dx12_mc.dll.
 if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
 Write-Dx12Step ("diag workspace: " + $env:DX12_WORKSPACE)
+
+if ($PidScoped) {
+    # Factory lane: the verified state file is the only thing allowed to stop a
+    # client, and the launcher is outside this script's kill surface.
+    $launchArgs = $clientArgs + @('-Action', 'launch', '-TimeoutSec', "$TimeoutSec")
+    $launchOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $clientScript @launchArgs 2>&1
+    $launchRc = $LASTEXITCODE
+    $launchOut | ForEach-Object { Write-Output ([string]$_) }
+    if ($launchRc -eq 0) { Write-Output "STATE: DX12 RUNNING"; exit 0 }
+    if ($launchRc -eq 2) { Write-Output "STATE: REFUSED"; exit 2 }
+    $crash = Get-ChildItem (Join-Path $mc 'crash-reports') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($crash) { Write-Output "crash report: $($crash.Name)" }
+    Write-Output "STATE: ERROR"
+    exit 1
+}
+
+$prismExe = Resolve-Dx12PrismExe $PrismExe
 Write-Dx12Step ("launching: " + $prismExe + " --launch " + $instance)
 Start-Process -FilePath $prismExe -ArgumentList '--launch', $instance | Out-Null
 

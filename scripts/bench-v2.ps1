@@ -29,12 +29,25 @@ param(
     [ValidateSet('shipped', 'rawmask', 'denoise1', 'noshadow')]
     [string]$Profile = 'shipped',
     [string]$Tag = '',
+    # Opt-lane A/B support: semicolon-separated profile overrides applied on top of
+    # -Profile (e.g. "amd_fg=0;render_scale=100"), and an uncapped options.txt maxFps
+    # for paired performance measurements (default 120 = shipped cap).
+    [string]$Overrides = '',
+    [int]$MaxFps = 120,
+    # Window size for matrix runs (default 1280x720). Opt-lane paired measurements
+    # need a heavier operating point than the 120 fps cap to expose real cost.
+    [int]$WinWidth = 1280,
+    [int]$WinHeight = 720,
     [switch]$KeepClient,
     [switch]$UpdateBaseline,
     [switch]$Determinism,
     [switch]$NoBuild,
     [switch]$DryRun,
     [switch]$NoReport,
+    # Factory lane: deploy/launch/stop through scripts\factory-client.ps1 so no
+    # unowned javaw/PrismLauncher can ever be killed by a factory run.
+    [switch]$PidScoped,
+    [string]$ClientStateFile = '',
     [int]$TimeoutSec = 900,
     [int]$PerInstanceVramMb = 1800,
     [string]$Baseline = '',
@@ -53,6 +66,15 @@ $benchDir = $BenchDir
 $instRoot = Resolve-Dx12PrismInstances $PrismInstances
 $primaryId = Resolve-Dx12Instance $InstanceId
 New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+# Factory PID-scoped bench runs are offline by default: never sign in to Prism
+# unless the caller explicitly sets DX12_OFFLINE=0 for a diagnostic run.
+if ($PidScoped -and -not $env:DX12_OFFLINE) {
+    $env:DX12_OFFLINE = '1'
+    $offlineTpl = Join-Path $repo 'factory\offline-launch.json'
+    if (-not $env:DX12_OFFLINE_TEMPLATE -and (Test-Path -LiteralPath $offlineTpl)) {
+        $env:DX12_OFFLINE_TEMPLATE = $offlineTpl
+    }
+}
 # Native diagnostics (dll-diag.log, PGM dumps) land in the workspace root; default it to
 # the repo (native/src/dx12_diag_log.h). Inherited by every client this script launches.
 if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
@@ -71,6 +93,9 @@ if ($Mode -eq 'matrix' -and $PSBoundParameters.ContainsKey('Instances') -and $In
     Log "note: -Instances is ignored in matrix mode (fps is only valid serially)"
 }
 if ($Mode -eq 'matrix') { $Instances = 1 }
+if ($Mode -eq 'parallel' -and $PidScoped) {
+    Die "-Mode parallel cannot run -PidScoped: the factory lane is one instance; slot copies have no verified client state"
+}
 if ($Mode -eq 'parallel') {
     if ($Instances -lt 2) { Die "-Mode parallel needs -Instances >= 2 (got $Instances)" }
     if ($Instances -gt 3) {
@@ -128,6 +153,20 @@ $runProfile['rt_sun_cone_live'] = '0'
 if ($Mode -eq 'parallel') {
     $runProfile['render_scale'] = '50'
 }
+if ($Overrides) {
+    foreach ($part in ($Overrides -split ';')) {
+        if (-not $part.Trim()) { continue }
+        if ($part -notmatch '^\s*([A-Za-z0-9_]+)\s*=\s*(\S+)\s*$') {
+            Die "bad -Overrides entry: $part (expected key=value)"
+        }
+        $k = $Matches[1]
+        if (-not $profileKeys.Contains($k)) {
+            Die "unsupported -Overrides key: $k"
+        }
+        $runProfile[$k] = $Matches[2]
+    }
+    Log ("overrides: " + (($runProfile.GetEnumerator() | Where-Object { $_.Name -in ($Overrides -replace '\s','' -split ';' | ForEach-Object { ($_ -split '=')[0] }) } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
+}
 
 function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep = '=') {
     if (-not (Test-Path $path)) { return }
@@ -178,7 +217,13 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     Set-KeyFile $opt 'overrideHeight' "$height" ':'
     Set-KeyFile $opt 'guiScale' "$guiScale" ':'
     Set-KeyFile $opt 'pauseOnLostFocus' 'false' ':'
-    Set-KeyFile $opt 'maxFps' '120' ':'
+    Set-KeyFile $opt 'maxFps' "$MaxFps" ':'
+    # Skip first-run/accessibility UI that costs launch time and gives no benchmark signal.
+    Set-KeyFile $opt 'onboardAccessibility' 'false' ':'
+    Set-KeyFile $opt 'tutorialStep' 'none' ':'
+    Set-KeyFile $opt 'narrator' '0' ':'
+    Set-KeyFile $opt 'skipMultiplayerWarning' 'true' ':'
+    Set-KeyFile $opt 'skipRealms32bitWarning' 'true' ':'
     # 26.4's vanilla AFK throttle ("inactivityFpsLimit":"afk" -> 30 fps after ~1 min
     # without input) silently caps long automated runs; with Frame Generation on it
     # shows up as rendered=30/presented=60. Force "minimized" for the run and restore
@@ -387,12 +432,27 @@ function Invoke-DeployRun([bool]$build) {
     $deployArgs = @('-SkipBuild')
     if ($build) { $deployArgs = @() }
     $deployArgs += @('-RepoRoot', $repo, '-InstanceId', $primaryId, '-PrismInstances', $instRoot)
-    $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-        (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+    if ($PidScoped) {
+        $deployArgs += @('-PidScoped')
+        if ($ClientStateFile) { $deployArgs += @('-ClientStateFile', $ClientStateFile) }
+    }
+    # PS 5.1 turns a native child's stderr into a terminating error when the
+    # caller's ErrorActionPreference is Stop (known pitfall; see check.ps1). The
+    # deploy child legitimately writes step progress there, so keep it
+    # non-terminating and use its exit code + STATE marker as the signal.
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $dep = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            (Join-Path $PSScriptRoot 'deploy-dx12-26.4.ps1') @deployArgs 2>&1
+        $depRc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
     $text = $dep -join "`n"
-    if ($text -notmatch 'STATE: DX12 RUNNING') {
+    if ($text -notmatch 'STATE: DX12 RUNNING' -or $depRc -ne 0) {
         Log $text
-        Die "client did not reach DX12 RUNNING (deploy/launch failed)"
+        Die "client did not reach DX12 RUNNING (deploy/launch failed, exit $depRc)"
     }
     return $text
 }
@@ -448,7 +508,7 @@ foreach ($s in $slots) {
     if ($Mode -eq 'parallel') {
         Set-Options $s.Mc 640 360 2 $true
     } else {
-        Set-Options $s.Mc 1280 720 0 $false
+        Set-Options $s.Mc $WinWidth $WinHeight 0 $false
     }
     Log ("configured {0}: tag={1} cfg={2}" -f $s.Id, $rt, $cfg)
 }
@@ -523,7 +583,19 @@ foreach ($k in $script:origInactivity.Keys) {
 }
 
 if (-not $KeepClient) {
-    foreach ($s in $slots) { Stop-InstanceClient $s.Id }
+    if ($PidScoped) {
+        $stopArgs = @('-Action', 'stop', '-InstanceId', $primaryId, '-PrismInstances', $instRoot, '-RepoRoot', $repo)
+        if ($ClientStateFile) { $stopArgs += @('-StateFile', $ClientStateFile) }
+        $stopOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            (Join-Path $PSScriptRoot 'factory-client.ps1') @stopArgs 2>&1
+        $stopRc = $LASTEXITCODE
+        $stopOut | ForEach-Object { Log ([string]$_) }
+        if ($stopRc -ne 0) {
+            Log "WARN: PID-scoped stop exited $stopRc; a stale factory client may remain (client status shows ownership)"
+        }
+    } else {
+        foreach ($s in $slots) { Stop-InstanceClient $s.Id }
+    }
     Log "clients stopped (use -KeepClient to leave one in-world)"
 } else {
     Log "client(s) left running; shipped profile restored (rt_sun_cone_live applies next launch)"

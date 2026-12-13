@@ -1,0 +1,28 @@
+{
+  "_comment": "Opt-lane NRC A/B at the committed core pose (factory world template is installed before client tiers). Same pose/time for all rows, capture on; long warmup so NRC has converged. Safety commands mirror the gfx suite and never edit terrain at the benchmark pose.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": {
+    "render_scale": 67,
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "amd_fg": 1,
+    "rt_nrc": 1,
+    "rt_shadow_strength": 55
+  },
+  "scenarios": [
+    {"id": "nrc-on-a", "time": 6000, "samples": 5, "warmup": 600, "capture": true,
+     "commands": ["gamerule doMobSpawning false", "gamerule fallDamage false",
+                   "gamerule keepInventory true", "gamerule doImmediateRespawn true",
+                   "difficulty peaceful", "weather clear",
+                   "effect give @s minecraft:resistance 999999 4 true",
+                   "effect give @s minecraft:regeneration 999999 4 true",
+                   "setworldspawn 20 70 -382", "spawnpoint @s 20 70 -382"]},
+    {"id": "nrc-on-b", "time": 6000, "samples": 5, "warmup": 240, "capture": true},
+    {"id": "nrc-off-a", "profile": {"rt_nrc": 0}, "time": 6000, "samples": 5, "warmup": 240, "capture": true},
+    {"id": "nrc-off-b", "profile": {"rt_nrc": 0}, "time": 6000, "samples": 5, "warmup": 240, "capture": true}
+  ]
+}
