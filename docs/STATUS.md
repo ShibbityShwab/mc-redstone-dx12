@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 in progress | first in-client Rust load achieved; pipeline/render-pass/draw next; then DXR/RT and FSR4/FG/RR/NRC |
+| W3 / W4 / W5 | W3 in progress | first Rust-rendered frame (title-screen panorama); fullscreen blit/FSR/HUD parity next; then DXR/RT and FSR4/FG/RR/NRC |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -67,7 +67,9 @@ packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint m
 AMD-only settings surface; `6a182ad` jar notices; `dc2c242` AGENTS context diet; `2187817` canonical
 STATUS; `5d63c25` W2 device; `d6b774d` Redstone Render rebrand; `4819bf4` W2 resources; `3c3ca8d` W2
 swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipeline; `47a3b93` W3 JNI
-device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge.
+device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge; `a52e930` W3 graphics
+pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2` query pool;
+`be2f64a` first Rust-rendered frame.
 
 Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -89,6 +91,11 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
   loaded, device probe + `Command layer self-test OK`, and the game surface configured/acquired/blitted/
   presented frames (`640x480`, flip-discard+tearing, validation layer on). GUI pipelines still fail
   non-fatally because the pipeline/draw exports are stubs; no rendered Rust frame yet.
+- First Rust-rendered frame (2026-12-13, factory client, client lease): after the negative-fence-timeout
+  fix the client rendered continuously for **70 s / 3,820 queue submissions**, with pipeline/draw/
+  `pushDescriptors` evidence at 1280x720 and a same-size blit+present; no crash. Screenshot:
+  [first-rust-frame-2026-12-13.png](evidence/first-rust-frame-2026-12-13.png). This is the title-screen
+  world panorama; GUI/HUD placement and the upscaler are not yet parity.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -114,7 +121,7 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| No rendered Rust frame yet | the Rust DLL loads in Minecraft and the surface presents, but GUI/title pipelines fail because pipeline/draw JNI is stubbed; first rendered frame waits on W3 pipeline/render-pass/draw | [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md) |
+| Rust visual parity incomplete | the first frame renders, but GUI/HUD composition, the fullscreen blit/upscale at `render_scale<100`, FSR, and the RT/FFX stack are not wired; title-screen panorama is the current evidence | [first-rust-frame-2026-12-13.png](evidence/first-rust-frame-2026-12-13.png) |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
 
@@ -145,9 +152,8 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 
 ## 6. Where to look next
 
-- **W3 pipeline/draw next**: `dx12CreateGraphicsPipeline` (packed desc + D3DCompile), render pass/draws/
-  clears/push descriptors, then a visible title screen. After that the fullscreen blit/upscale and HUD
-  composite, then the first golden-frame comparison. Read
+- **W3 visual parity next**: fullscreen blit/upscale for `render_scale=67`, HUD/GUI composition, then a
+  pose-matched comparison against the frozen C++ oracle and the first Rust baseline re-record. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
