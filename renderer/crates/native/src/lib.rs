@@ -7,7 +7,10 @@
 //!
 //! W3 wires the device/resource subset (`renderer/docs/JNI-BRIDGE.md`): [`state`] owns the
 //! process-wide W2 device session and the generation-checked handle registry, and [`bridge`]
-//! turns its typed errors into Java exceptions. Every other export is still an ABI v1 stub.
+//! turns its typed errors into Java exceptions. The same session also owns the command layer's
+//! shared `CommandSync`/deferred-delete queue and a second registry of command encoders
+//! (`CommandContext`s), which the copy/submit/fence exports drive. Every other export is still
+//! an ABI v1 stub.
 
 #![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]

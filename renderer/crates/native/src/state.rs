@@ -16,27 +16,33 @@
 //!   best-effort and never throw, because Java's `close()` paths must stay exception-free.
 //!
 //! The session owns the W2 [`Device`] (which owns the direct queue and queue fence), the
-//! shader-visible CBV/SRV/UAV heap and the sampler heap — exactly the objects the W3 resource
-//! subset needs. The RTV/DSV/draw heaps and the command ring belong to the W2 command/pipeline
-//! layer (`renderer/docs/RESOURCES.md` §6) and are not created here.
+//! shader-visible CBV/SRV/UAV heap and the sampler heap, plus the process-wide
+//! [`CommandSync`] and deferred-delete queue the command layer shares. Command encoders are a
+//! second generation-checked registry of [`CommandEncoder`] entries, each a W2
+//! [`CommandContext`] (three allocator/list ring slots, one recording list open at a time).
+//! The RTV/DSV/draw heaps belong to the W2 pipeline layer (`renderer/docs/RESOURCES.md` §6)
+//! and are still not created here.
 //!
 //! Deviations from the oracle are documented in `renderer/docs/JNI-BRIDGE.md`: the JNI
 //! `createBuffer` carries no stride, so the bridge declares stride 1 (`BRIDGE_BUFFER_STRIDE`),
-//! and an out-of-range texture-view mip request is clamped at the boundary instead of reaching
-//! the strict [`TextureView`] constructor.
+//! an out-of-range texture-view mip request is clamped at the boundary instead of reaching
+//! the strict [`TextureView`] constructor, and destroying a resource while the GPU may still
+//! reference it goes through the W2 deferred-delete queue instead of an immediate release.
 
 #![allow(unsafe_code)] // the Send marker for the COM session and the self-test's mapped writes
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use redstone_diag::{Level, counter, diag, evidence};
+use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, RetireQueue};
 use redstone_gpu::contracts::{BufferDescription, ContractError};
 use redstone_gpu::device::feature_level_text;
 use redstone_gpu::{
     Buffer, BufferUsage, CbvSrvUavHeap, DescriptorError, Device, DeviceConfig, GpuError, MapAccess,
-    ResourceError, Sampler, SamplerDescription, SamplerHeap, Texture, TextureDescription,
-    TextureView,
+    RING_SLOTS, ResourceError, Sampler, SamplerDescription, SamplerHeap, Texture,
+    TextureDescription, TextureView,
 };
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
@@ -100,6 +106,13 @@ pub(crate) enum BridgeError {
         kind: &'static str,
         #[source]
         source: DescriptorError,
+    },
+    /// A command-list recording/submit operation failed.
+    #[error("{kind}: {source}")]
+    Command {
+        kind: &'static str,
+        #[source]
+        source: CommandError,
     },
     /// A contract type rejected the request.
     #[error("{kind}: {source}")]
@@ -239,6 +252,48 @@ impl<T> HandleTable<T> {
         Ok(value)
     }
 
+    /// Resolve two live handles, one mutably and one immutably.
+    ///
+    /// The command layer needs e.g. a `&mut Buffer` (the copy source is CPU-repacked through
+    /// its mapping) next to a `&Texture` for one recording call; going through the slot vector
+    /// once is what keeps that a safe borrow instead of aliasing.
+    pub(crate) fn get_mut_and_ref(
+        &mut self,
+        mutable: u64,
+        shared: u64,
+    ) -> Result<(&mut T, &T), BridgeError> {
+        let (mutable_index, _) = self.locate(mutable)?;
+        let (shared_index, _) = self.locate(shared)?;
+        if mutable_index == shared_index {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "handles 0x{mutable:016X} and 0x{shared:016X} are the same object; this \
+                     call needs two distinct objects"
+                ),
+            });
+        }
+        let (low, high) = if mutable_index < shared_index {
+            (mutable_index, shared_index)
+        } else {
+            (shared_index, mutable_index)
+        };
+        let (left, right) = self.slots.split_at_mut(high as usize);
+        let (mutable_slot, shared_slot) = if mutable_index < shared_index {
+            (&mut left[low as usize], &right[0])
+        } else {
+            (&mut right[0], &left[low as usize])
+        };
+        let mutable_value = mutable_slot
+            .value
+            .as_mut()
+            .ok_or(BridgeError::StaleHandle { handle: mutable })?;
+        let shared_value = shared_slot
+            .value
+            .as_ref()
+            .ok_or(BridgeError::StaleHandle { handle: shared })?;
+        Ok((mutable_value, shared_value))
+    }
+
     /// Live object count (test evidence for the free-list reuse).
     #[cfg(test)]
     pub(crate) fn live(&self) -> usize {
@@ -273,15 +328,50 @@ impl Object {
     }
 }
 
+/// One registered command encoder: the W2 [`CommandContext`] behind a `jlong` handle.
+pub(crate) struct CommandEncoder {
+    context: CommandContext,
+}
+
+impl CommandEncoder {
+    pub(crate) const fn is_open(&self) -> bool {
+        self.context.is_open()
+    }
+}
+
+/// Whether a resource destroyed right now must be deferred.
+///
+/// Two conditions can keep a destroyed object alive on the GPU: an open list may have recorded
+/// a reference to it (the command is not even submitted yet), or the queue fence may not have
+/// reached the last submitted value. Only when neither holds is an immediate COM release safe.
+fn should_defer_release(open_lists: u32, queue_fence_value: u64, completed: u64) -> bool {
+    open_lists > 0 || completed < queue_fence_value
+}
+
+/// A destroyed object waiting for the GPU: the handle is kept only for the evidence line.
+pub(crate) struct DeferredObject {
+    handle: u64,
+    object: Object,
+}
+
 // ---------------------------------------------------------------------------
 // Session: the W2 device plus the two heaps the resource subset uses
 // ---------------------------------------------------------------------------
 
-/// The process's D3D12 device and the descriptor heaps W3 resources live in.
+/// The process's D3D12 device, the descriptor heaps W3 resources live in and the command
+/// layer's shared fence/deferred-delete state.
 pub(crate) struct Session {
     pub(crate) device: Device,
     pub(crate) srv_heap: CbvSrvUavHeap,
     pub(crate) sampler_heap: SamplerHeap,
+    /// Open-list count + highest submitted queue-fence value, cloned by every encoder.
+    pub(crate) sync: CommandSync,
+    /// Objects destroyed while the GPU may still reference them.
+    ///
+    /// This is [`RetireQueue`] over the registry's own [`DeferredObject`] (not `cmd::Retired`)
+    /// so the sampler/texture-view descriptor releases go through the same fence-keyed queue as
+    /// textures and buffers; `RetireQueue` is generic exactly for this.
+    pub(crate) retire: RetireQueue<DeferredObject>,
 }
 
 impl Session {
@@ -314,6 +404,8 @@ impl Session {
             device,
             srv_heap,
             sampler_heap,
+            sync: CommandSync::new(),
+            retire: RetireQueue::new(),
         })
     }
 }
@@ -327,15 +419,17 @@ impl Session {
 pub(crate) struct Bridge {
     session: Option<Session>,
     objects: HandleTable<Object>,
+    encoders: HandleTable<CommandEncoder>,
 }
 
 // SAFETY: every access to a `Bridge` (and therefore to its COM interfaces, the mapped buffer
-// pointers they own and the handle table) goes through `Mutex<Bridge>`, which is the only owner
-// of the value. D3D12 objects are free-threaded for creation, use and release; the one raw
-// pointer field (`Buffer::mapped_base`) is only read under that same lock, except for the memory
-// a `dx12MapBuffer` returns to Java, whose lifetime the ABI already makes the caller's
-// responsibility (`renderer/docs/ABI.md`, ByteBuffer note). The auto-trait is absent only
-// because `windows` interfaces wrap a `NonNull`; serializing access restores the guarantee.
+// pointers they own, the command contexts and the handle tables) goes through `Mutex<Bridge>`,
+// which is the only owner of the value. D3D12 objects are free-threaded for creation, use and
+// release; the one raw pointer field (`Buffer::mapped_base`) is only read under that same lock,
+// except for the memory a `dx12MapBuffer` returns to Java, whose lifetime the ABI already makes
+// the caller's responsibility (`renderer/docs/ABI.md`, ByteBuffer note). The auto-trait is
+// absent only because `windows` interfaces wrap a `NonNull`; serializing access restores the
+// guarantee.
 unsafe impl Send for Bridge {}
 
 impl Bridge {
@@ -414,7 +508,9 @@ impl Bridge {
             kind: "create texture",
             source,
         })?;
-        let Bridge { session, objects } = self;
+        let Bridge {
+            session, objects, ..
+        } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let texture = Texture::create(&session.device, &description).map_err(|source| {
             BridgeError::Resource {
@@ -452,7 +548,9 @@ impl Bridge {
                     source,
                 }
             })?;
-        let Bridge { session, objects } = self;
+        let Bridge {
+            session, objects, ..
+        } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let buffer = Buffer::create(&session.device, usage, description).map_err(|source| {
             BridgeError::Resource {
@@ -490,7 +588,9 @@ impl Bridge {
             max_anisotropy.max(0) as u32,
             max_lod,
         );
-        let Bridge { session, objects } = self;
+        let Bridge {
+            session, objects, ..
+        } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let Session {
             device,
@@ -520,7 +620,9 @@ impl Bridge {
         mip_levels: i32,
     ) -> Result<u64, BridgeError> {
         self.ensure_session()?;
-        let Bridge { session, objects } = self;
+        let Bridge {
+            session, objects, ..
+        } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let object = objects.get(texture)?;
         let kind = object.kind();
@@ -561,7 +663,9 @@ impl Bridge {
         length: u64,
         access: MapAccess,
     ) -> Result<*mut u8, BridgeError> {
-        let Bridge { session, objects } = self;
+        let Bridge {
+            session, objects, ..
+        } = self;
         let object = objects.get_mut(handle)?;
         let kind = object.kind();
         let Object::Buffer(buffer) = object else {
@@ -618,7 +722,39 @@ impl Bridge {
     }
 
     fn destroy(&mut self, handle: u64) -> Result<(), BridgeError> {
-        let object = self.objects.take(handle)?;
+        let mut object = self.objects.take(handle)?;
+        // A destroyed buffer must not stay mapped, whether it is released now or deferred: the
+        // Java `ByteBuffer` handed out by `dx12MapBuffer` dies with the handle (`ABI.md`).
+        if let Object::Buffer(buffer) = &mut object {
+            buffer.unmap();
+        }
+        let defer = match self.session.as_ref() {
+            Some(session) => should_defer_release(
+                session.sync.open_lists(),
+                session.sync.queue_fence_value(),
+                session.device.fence().get_completed(),
+            ),
+            None => false,
+        };
+        if defer {
+            let session = self.session.as_mut().ok_or(BridgeError::NotInitialized)?;
+            let required_fence = {
+                let Session { sync, retire, .. } = session;
+                retire.retire(DeferredObject { handle, object }, sync)
+            };
+            diag!(
+                Level::Debug,
+                "[dx12-native] destroy deferred handle=0x{handle:016X} until queue fence \
+                 {required_fence} (open lists or GPU work in flight)"
+            );
+            counter!("native.destroy.deferred").inc();
+            return Ok(());
+        }
+        self.release_object(handle, object)
+    }
+
+    /// Release one destroyed registry object (immediately, or from the deferred queue).
+    fn release_object(&mut self, handle: u64, object: Object) -> Result<(), BridgeError> {
         match object {
             Object::Texture(texture) => {
                 diag!(
@@ -628,8 +764,7 @@ impl Bridge {
                 );
                 counter!("native.texture.destroyed").inc();
             }
-            Object::Buffer(mut buffer) => {
-                buffer.unmap();
+            Object::Buffer(buffer) => {
                 diag!(
                     Level::Debug,
                     "[dx12-native] destroy buffer handle=0x{handle:016X} name=\"{}\"",
@@ -668,6 +803,531 @@ impl Bridge {
             }
         }
         Ok(())
+    }
+
+    /// Release every deferred object the GPU has finished with; returns the released count.
+    ///
+    /// The W2 contract is that nothing is released while a list is open and nothing before the
+    /// fence it must outlive; `RetireQueue::flush` enforces both, and the sentinel back-fill
+    /// happens here because this is a call site where the open-list count has dropped to 0.
+    fn flush_deletes(&mut self) -> usize {
+        let Some(session) = self.session.as_mut() else {
+            return 0;
+        };
+        let completed = session.device.fence().get_completed();
+        let released = {
+            let Session { sync, retire, .. } = session;
+            retire.flush(completed, sync)
+        };
+        let count = released.len();
+        for deferred in released {
+            counter!("native.destroy.flushed").inc();
+            if let Err(error) = self.release_object(deferred.handle, deferred.object) {
+                diag!(
+                    Level::Warn,
+                    "[dx12-native] deferred release failed: {error}"
+                );
+            }
+        }
+        if count > 0 {
+            diag!(
+                Level::Debug,
+                "[dx12-native] flushPendingDeletes: released={count} completed={completed}"
+            );
+        }
+        count
+    }
+
+    /// Release every deferred object; the caller guarantees the GPU is idle and no list is open.
+    fn drain_deletes(&mut self) -> usize {
+        let Some(session) = self.session.as_mut() else {
+            return 0;
+        };
+        let drained = {
+            let Session { retire, .. } = session;
+            retire.drain_all()
+        };
+        let count = drained.len();
+        for deferred in drained {
+            counter!("native.destroy.flushed").inc();
+            if let Err(error) = self.release_object(deferred.handle, deferred.object) {
+                diag!(
+                    Level::Warn,
+                    "[dx12-native] deferred release failed: {error}"
+                );
+            }
+        }
+        if count > 0 {
+            diag!(
+                Level::Debug,
+                "[dx12-native] drainPendingDeletes: released={count} (GPU idle)"
+            );
+        }
+        count
+    }
+
+    // -- command encoders --------------------------------------------------
+
+    fn create_command_encoder(&mut self) -> Result<u64, BridgeError> {
+        self.ensure_session()?;
+        let Bridge {
+            session, encoders, ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let context =
+            CommandContext::new(&session.device, session.sync.clone()).map_err(|source| {
+                BridgeError::Command {
+                    kind: "create command encoder",
+                    source,
+                }
+            })?;
+        let handle = encoders.insert(CommandEncoder { context });
+        diag!(
+            Level::Debug,
+            "[dx12-native] createCommandEncoder ok handle=0x{handle:016X} ring={RING_SLOTS} \
+             allocator/list slots"
+        );
+        counter!("native.command_encoder.created").inc();
+        Ok(handle)
+    }
+
+    /// Tear down an encoder: wait its last submission, close a stray list, drain deletes.
+    fn destroy_command_encoder(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let encoder = self.encoders.take(handle)?;
+        let result = {
+            let session = self.session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            encoder
+                .context
+                .destroy(&session.device)
+                .map_err(|source| BridgeError::Command {
+                    kind: "destroy command encoder",
+                    source,
+                })
+        };
+        // `CommandContext::destroy` waited this context's last submission. When that also means
+        // the whole queue is idle (no open list, every signalled value complete), the deferred
+        // queue can be drained unconditionally — the oracle's `flushPendingDeletes(force=true)`
+        // teardown path. Otherwise only the entries the completed fence provably covers go.
+        let idle = self.session.as_ref().is_some_and(|session| {
+            session.sync.open_lists() == 0
+                && session.device.fence().get_completed() >= session.sync.queue_fence_value()
+        });
+        let flushed = if idle {
+            self.drain_deletes()
+        } else {
+            self.flush_deletes()
+        };
+        diag!(
+            Level::Debug,
+            "[dx12-native] destroyCommandEncoder done handle=0x{handle:016X} flushed={flushed} \
+             idle={idle}"
+        );
+        counter!("native.command_encoder.destroyed").inc();
+        result
+    }
+
+    /// `dx12BeginCommandList` / `dx12BeginCommandListWithWait` (`wait = None` is the plain begin).
+    fn begin_command_list(
+        &mut self,
+        handle: u64,
+        wait_for_value: Option<u64>,
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let result = match wait_for_value {
+            Some(value) => encoder.context.begin_with_wait(&session.device, value),
+            None => encoder.context.begin(&session.device),
+        };
+        result.map_err(|source| BridgeError::Command {
+            kind: "begin command list",
+            source,
+        })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] beginCommandList ok handle=0x{handle:016X} wait={} open={}",
+            wait_for_value.unwrap_or(0),
+            encoder.context.is_open()
+        );
+        Ok(())
+    }
+
+    fn end_command_list(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        encoder
+            .context
+            .end()
+            .map_err(|source| BridgeError::Command {
+                kind: "end command list",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] endCommandList ok handle=0x{handle:016X} open={}",
+            encoder.context.is_open()
+        );
+        Ok(())
+    }
+
+    /// Close + `ExecuteCommandLists` + signal; returns the queue-fence value of this submit.
+    ///
+    /// The submit does not wait (the oracle's is non-blocking too): Java's `createFence` token
+    /// waits for `dx12GetFenceValue` + 1 through `dx12WaitForFence`, exactly like the frozen C++
+    /// DLL (`native/src/jni_bridge_p3.cpp:79-114`).
+    fn submit_command_list(&mut self, handle: u64) -> Result<u64, BridgeError> {
+        let value =
+            {
+                let Bridge {
+                    session,
+                    encoders,
+                    objects,
+                    ..
+                } = self;
+                let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+                let encoder = require_encoder_mut(encoders, objects, handle)?;
+                let ticket = encoder.context.submit(&session.device).map_err(|source| {
+                    BridgeError::Command {
+                        kind: "submit command list",
+                        source,
+                    }
+                })?;
+                ticket.value()
+            };
+        let flushed = self.flush_deletes();
+        let queue_fence = self
+            .session
+            .as_ref()
+            .map_or(0, |session| session.sync.queue_fence_value());
+        diag!(
+            Level::Debug,
+            "[dx12-native] submit ok handle=0x{handle:016X} fence={value} queue_fence={queue_fence} \
+             flushed={flushed}"
+        );
+        counter!("native.command_encoder.submits").inc();
+        Ok(value)
+    }
+
+    fn is_list_open(&self, handle: u64) -> Result<bool, BridgeError> {
+        let encoder = require_encoder(&self.encoders, &self.objects, handle)?;
+        Ok(encoder.is_open())
+    }
+
+    /// The current global queue-fence value (the oracle's `currentQueueFenceValue`).
+    fn fence_value(&self, handle: u64) -> Result<u64, BridgeError> {
+        require_encoder(&self.encoders, &self.objects, handle)?;
+        Ok(self
+            .session
+            .as_ref()
+            .map_or(0, |session| session.sync.queue_fence_value()))
+    }
+
+    /// Wait for the device queue fence; a timeout is `false`, not an exception.
+    fn wait_for_fence(
+        &mut self,
+        handle: u64,
+        value: u64,
+        timeout_ns: u64,
+    ) -> Result<bool, BridgeError> {
+        let completed = {
+            let Bridge {
+                session,
+                encoders,
+                objects,
+                ..
+            } = self;
+            let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            require_encoder(encoders, objects, handle)?;
+            let fence = session.device.fence();
+            if fence.get_completed() >= value {
+                true
+            } else if timeout_ns == 0 {
+                // `timeout = 0` is the ABI's non-blocking poll (vanilla's `GpuFence.awaitCompletion(0)`
+                // retires staged buffers every frame). Answer it from `GetCompletedValue` instead of
+                // creating a wait event per poll — the oracle's P60 fast path.
+                diag!(
+                    Level::Debug,
+                    "[dx12-native] waitForFence poll value={value} completed={} -> false",
+                    fence.get_completed()
+                );
+                false
+            } else {
+                match fence.wait(value, Some(Duration::from_nanos(timeout_ns))) {
+                    Ok(()) => true,
+                    Err(GpuError::FenceTimeout { completed, .. }) => {
+                        diag!(
+                            Level::Debug,
+                            "[dx12-native] waitForFence TIMEOUT value={value} \
+                             completed={completed} timeout_ns={timeout_ns}"
+                        );
+                        false
+                    }
+                    Err(error) => {
+                        return Err(BridgeError::Command {
+                            kind: "wait for fence",
+                            source: CommandError::from(error),
+                        });
+                    }
+                }
+            }
+        };
+        self.flush_deletes();
+        Ok(completed)
+    }
+
+    // -- command recording -------------------------------------------------
+
+    fn copy_buffer(
+        &mut self,
+        handle: u64,
+        source: u64,
+        source_offset: i64,
+        destination: u64,
+        destination_offset: i64,
+        size: i64,
+    ) -> Result<(), BridgeError> {
+        let source_offset = non_negative_u64("srcOffset", source_offset)?;
+        let destination_offset = non_negative_u64("dstOffset", destination_offset)?;
+        let size = non_negative_u64("size", size)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let _ = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let source = as_buffer(objects.get(source)?, source)?;
+        let destination = as_buffer(objects.get(destination)?, destination)?;
+        encoder
+            .context
+            .copy_buffer_to_buffer(source, source_offset, destination, destination_offset, size)
+            .map_err(|source| BridgeError::Command {
+                kind: "copy buffer",
+                source,
+            })
+    }
+
+    /// `dx12WriteToTexture`: tightly-packed texels from a staging buffer into a sub-region.
+    #[allow(clippy::too_many_arguments)]
+    fn write_to_texture(
+        &mut self,
+        handle: u64,
+        staging: u64,
+        staging_offset: i64,
+        width: i32,
+        height: i32,
+        texture: u64,
+        mip: i32,
+        layer: i32,
+        destination_x: i32,
+        destination_y: i32,
+    ) -> Result<(), BridgeError> {
+        let staging_offset = non_negative_u64("stagingOffset", staging_offset)?;
+        let width = non_negative_u32("width", width)?;
+        let height = non_negative_u32("height", height)?;
+        let mip = non_negative_u32("mip", mip)?;
+        let layer = non_negative_u32("layer", layer)?;
+        let destination_x = non_negative_u32("dstX", destination_x)?;
+        let destination_y = non_negative_u32("dstY", destination_y)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let (staging, texture) = buffer_and_texture_mut(objects, staging, texture)?;
+        encoder
+            .context
+            .copy_buffer_to_texture(
+                &session.device,
+                staging,
+                staging_offset,
+                width,
+                height,
+                texture,
+                mip,
+                layer,
+                destination_x,
+                destination_y,
+                width,
+                height,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "write to texture",
+                source,
+            })
+    }
+
+    /// `dx12CopyBufferToTexture`: a (possibly padded) source sub-rect into a texture.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_buffer_to_texture(
+        &mut self,
+        handle: u64,
+        source: u64,
+        source_offset: i64,
+        source_width: i32,
+        source_height: i32,
+        texture: u64,
+        mip: i32,
+        layer: i32,
+        destination_x: i32,
+        destination_y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(), BridgeError> {
+        let source_offset = non_negative_u64("srcOffset", source_offset)?;
+        let source_width = non_negative_u32("srcWidth", source_width)?;
+        let source_height = non_negative_u32("srcHeight", source_height)?;
+        let mip = non_negative_u32("mip", mip)?;
+        let layer = non_negative_u32("layer", layer)?;
+        let destination_x = non_negative_u32("dstX", destination_x)?;
+        let destination_y = non_negative_u32("dstY", destination_y)?;
+        let width = non_negative_u32("w", width)?;
+        let height = non_negative_u32("h", height)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let (source, texture) = buffer_and_texture_mut(objects, source, texture)?;
+        encoder
+            .context
+            .copy_buffer_to_texture(
+                &session.device,
+                source,
+                source_offset,
+                source_width,
+                source_height,
+                texture,
+                mip,
+                layer,
+                destination_x,
+                destination_y,
+                width,
+                height,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "copy buffer to texture",
+                source,
+            })
+    }
+
+    /// `dx12CopyTextureToBuffer`: a texture sub-rect into a compact readback buffer.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_texture_to_buffer(
+        &mut self,
+        handle: u64,
+        texture: u64,
+        mip: i32,
+        layer: i32,
+        source_x: i32,
+        source_y: i32,
+        width: i32,
+        height: i32,
+        destination: u64,
+        destination_offset: i64,
+    ) -> Result<(), BridgeError> {
+        let mip = non_negative_u32("mip", mip)?;
+        let layer = non_negative_u32("layer", layer)?;
+        let source_x = non_negative_u32("srcX", source_x)?;
+        let source_y = non_negative_u32("srcY", source_y)?;
+        let width = non_negative_u32("w", width)?;
+        let height = non_negative_u32("h", height)?;
+        let destination_offset = non_negative_u64("dstOffset", destination_offset)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let _ = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let texture = as_texture(objects.get(texture)?, texture)?;
+        let destination = as_buffer(objects.get(destination)?, destination)?;
+        encoder
+            .context
+            .copy_texture_to_buffer(
+                texture,
+                mip,
+                layer,
+                source_x,
+                source_y,
+                width,
+                height,
+                destination,
+                destination_offset,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "copy texture to buffer",
+                source,
+            })
+    }
+
+    /// `dx12CopyTextureToTexture`: same-format sub-rect copy.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_texture_to_texture(
+        &mut self,
+        handle: u64,
+        source: u64,
+        destination: u64,
+        mip: i32,
+        layer: i32,
+        source_x: i32,
+        source_y: i32,
+        destination_x: i32,
+        destination_y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(), BridgeError> {
+        let mip = non_negative_u32("mip", mip)?;
+        let layer = non_negative_u32("layer", layer)?;
+        let source_x = non_negative_u32("srcX", source_x)?;
+        let source_y = non_negative_u32("srcY", source_y)?;
+        let destination_x = non_negative_u32("dstX", destination_x)?;
+        let destination_y = non_negative_u32("dstY", destination_y)?;
+        let width = non_negative_u32("w", width)?;
+        let height = non_negative_u32("h", height)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let _ = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let source = as_texture(objects.get(source)?, source)?;
+        let destination = as_texture(objects.get(destination)?, destination)?;
+        encoder
+            .context
+            .copy_texture_to_texture(
+                source,
+                destination,
+                mip,
+                layer,
+                source_x,
+                source_y,
+                destination_x,
+                destination_y,
+                width,
+                height,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "copy texture to texture",
+                source,
+            })
     }
 
     // -- the oracle's resource self-test ----------------------------------
@@ -814,6 +1474,107 @@ fn clamp_view_mips(description: &TextureDescription, base_mip: i32, mip_levels: 
 }
 
 // ---------------------------------------------------------------------------
+// Argument decoding and registry lookups
+// ---------------------------------------------------------------------------
+
+fn non_negative_u64(field: &'static str, value: i64) -> Result<u64, BridgeError> {
+    u64::try_from(value).map_err(|_| BridgeError::Argument {
+        message: format!("{field} must not be negative (got {value})"),
+    })
+}
+
+fn non_negative_u32(field: &'static str, value: i32) -> Result<u32, BridgeError> {
+    u32::try_from(value).map_err(|_| BridgeError::Argument {
+        message: format!("{field} must not be negative (got {value})"),
+    })
+}
+
+/// Turn a failed command-encoder lookup into the most specific error available.
+///
+/// A handle that names a live *resource* is a kind bug (`dx12Submit(ctx = texture)`), not a
+/// stale handle; keeping the kinds separate is what makes that diagnosable from Java.
+fn encoder_lookup_error(
+    objects: &HandleTable<Object>,
+    handle: u64,
+    fallback: BridgeError,
+) -> BridgeError {
+    match objects.get(handle) {
+        Ok(object) => BridgeError::WrongKind {
+            handle,
+            expected: "command encoder",
+            actual: object.kind(),
+        },
+        Err(_) => fallback,
+    }
+}
+
+fn require_encoder<'a>(
+    encoders: &'a HandleTable<CommandEncoder>,
+    objects: &HandleTable<Object>,
+    handle: u64,
+) -> Result<&'a CommandEncoder, BridgeError> {
+    encoders
+        .get(handle)
+        .map_err(|error| encoder_lookup_error(objects, handle, error))
+}
+
+fn require_encoder_mut<'a>(
+    encoders: &'a mut HandleTable<CommandEncoder>,
+    objects: &HandleTable<Object>,
+    handle: u64,
+) -> Result<&'a mut CommandEncoder, BridgeError> {
+    encoders
+        .get_mut(handle)
+        .map_err(|error| encoder_lookup_error(objects, handle, error))
+}
+
+fn as_buffer(object: &Object, handle: u64) -> Result<&Buffer, BridgeError> {
+    match object {
+        Object::Buffer(buffer) => Ok(buffer),
+        other => Err(BridgeError::WrongKind {
+            handle,
+            expected: "buffer",
+            actual: other.kind(),
+        }),
+    }
+}
+
+fn as_buffer_mut(object: &mut Object, handle: u64) -> Result<&mut Buffer, BridgeError> {
+    match object {
+        Object::Buffer(buffer) => Ok(buffer),
+        other => Err(BridgeError::WrongKind {
+            handle,
+            expected: "buffer",
+            actual: other.kind(),
+        }),
+    }
+}
+
+fn as_texture(object: &Object, handle: u64) -> Result<&Texture, BridgeError> {
+    match object {
+        Object::Texture(texture) => Ok(texture),
+        other => Err(BridgeError::WrongKind {
+            handle,
+            expected: "texture",
+            actual: other.kind(),
+        }),
+    }
+}
+
+/// The `(mutable staging buffer, texture)` pair one upload call needs.
+fn buffer_and_texture_mut(
+    objects: &mut HandleTable<Object>,
+    buffer: u64,
+    texture: u64,
+) -> Result<(&mut Buffer, &Texture), BridgeError> {
+    let (buffer_object, texture_object) = objects.get_mut_and_ref(buffer, texture)?;
+    Ok((
+        as_buffer_mut(buffer_object, buffer)?,
+        as_texture(texture_object, texture)?,
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Global access
 // ---------------------------------------------------------------------------
 
@@ -904,6 +1665,218 @@ pub(crate) fn create_texture_view(
     mip_levels: i32,
 ) -> Result<u64, BridgeError> {
     with_bridge(|bridge| bridge.create_texture_view(texture, base_mip, mip_levels))
+}
+
+// -- command encoders --------------------------------------------------------
+
+/// `dx12CreateCommandEncoder`.
+pub(crate) fn create_command_encoder() -> Result<u64, BridgeError> {
+    with_bridge(Bridge::create_command_encoder)
+}
+
+/// `dx12DestroyCommandEncoder`. Best-effort: Java's `close()` calls it on cleanup paths, so an
+/// unknown/stale handle is a warning and a failed fence wait is logged, never thrown.
+pub(crate) fn destroy_command_encoder(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    match with_bridge(|bridge| bridge.destroy_command_encoder(handle)) {
+        Ok(()) => {}
+        Err(error) if error.is_handle_noise() => redstone_diag::log(
+            Level::Warn,
+            format!("[dx12-native] dx12DestroyCommandEncoder ignored: {error}"),
+        ),
+        Err(error) => redstone_diag::log(
+            Level::Error,
+            format!("[dx12-native] dx12DestroyCommandEncoder failed: {error}"),
+        ),
+    }
+}
+
+/// `dx12BeginCommandList` (`wait_for_value = None`) / `dx12BeginCommandListWithWait`.
+pub(crate) fn begin_command_list(
+    handle: u64,
+    wait_for_value: Option<u64>,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.begin_command_list(handle, wait_for_value))
+}
+
+/// `dx12EndCommandList`.
+pub(crate) fn end_command_list(handle: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.end_command_list(handle))
+}
+
+/// `dx12Submit`: returns the queue-fence value of this submission.
+pub(crate) fn submit(handle: u64) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.submit_command_list(handle))
+}
+
+/// `dx12IsListOpen`.
+pub(crate) fn is_list_open(handle: u64) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.is_list_open(handle))
+}
+
+/// `dx12GetFenceValue`: the global queue fence (the oracle ignored `ctx`; the Rust bridge
+/// still validates it, so a stale encoder fails fast instead of reading a shared counter).
+pub(crate) fn fence_value(handle: u64) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.fence_value(handle))
+}
+
+/// `dx12WaitForFence`: `Ok(false)` is a timeout, never an exception.
+pub(crate) fn wait_for_fence(
+    handle: u64,
+    value: u64,
+    timeout_ns: i64,
+) -> Result<bool, BridgeError> {
+    let timeout_ns = non_negative_u64("timeoutNs", timeout_ns)?;
+    with_bridge(|bridge| bridge.wait_for_fence(handle, value, timeout_ns))
+}
+
+/// `dx12CopyBuffer`.
+pub(crate) fn copy_buffer(
+    handle: u64,
+    source: u64,
+    source_offset: i64,
+    destination: u64,
+    destination_offset: i64,
+    size: i64,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.copy_buffer(
+            handle,
+            source,
+            source_offset,
+            destination,
+            destination_offset,
+            size,
+        )
+    })
+}
+
+/// `dx12WriteToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_to_texture(
+    handle: u64,
+    staging: u64,
+    staging_offset: i64,
+    width: i32,
+    height: i32,
+    texture: u64,
+    mip: i32,
+    layer: i32,
+    destination_x: i32,
+    destination_y: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.write_to_texture(
+            handle,
+            staging,
+            staging_offset,
+            width,
+            height,
+            texture,
+            mip,
+            layer,
+            destination_x,
+            destination_y,
+        )
+    })
+}
+
+/// `dx12CopyBufferToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_buffer_to_texture(
+    handle: u64,
+    source: u64,
+    source_offset: i64,
+    source_width: i32,
+    source_height: i32,
+    texture: u64,
+    mip: i32,
+    layer: i32,
+    destination_x: i32,
+    destination_y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.copy_buffer_to_texture(
+            handle,
+            source,
+            source_offset,
+            source_width,
+            source_height,
+            texture,
+            mip,
+            layer,
+            destination_x,
+            destination_y,
+            width,
+            height,
+        )
+    })
+}
+
+/// `dx12CopyTextureToBuffer`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_texture_to_buffer(
+    handle: u64,
+    texture: u64,
+    mip: i32,
+    layer: i32,
+    source_x: i32,
+    source_y: i32,
+    width: i32,
+    height: i32,
+    destination: u64,
+    destination_offset: i64,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.copy_texture_to_buffer(
+            handle,
+            texture,
+            mip,
+            layer,
+            source_x,
+            source_y,
+            width,
+            height,
+            destination,
+            destination_offset,
+        )
+    })
+}
+
+/// `dx12CopyTextureToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_texture_to_texture(
+    handle: u64,
+    source: u64,
+    destination: u64,
+    mip: i32,
+    layer: i32,
+    source_x: i32,
+    source_y: i32,
+    destination_x: i32,
+    destination_y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.copy_texture_to_texture(
+            handle,
+            source,
+            destination,
+            mip,
+            layer,
+            source_x,
+            source_y,
+            destination_x,
+            destination_y,
+            width,
+            height,
+        )
+    })
 }
 
 /// `dx12MapBuffer`: map the range and hand back the mapped pointer plus its length.
@@ -1070,8 +2043,71 @@ mod tests {
     fn a_fresh_bridge_has_no_session_and_reports_the_zero_capability_line() {
         let bridge = Bridge::default();
         assert!(bridge.session.is_none());
+        assert!(
+            bridge.encoders.get(0).is_err(),
+            "no encoder handles before a device"
+        );
         assert_eq!(bridge.capabilities(), ZERO_CAPABILITIES);
         assert_eq!(bridge.timestamp_frequency(), 0);
         assert!(matches!(bridge.session(), Err(BridgeError::NotInitialized)));
+    }
+
+    #[test]
+    fn release_is_deferred_only_while_a_list_is_open_or_the_gpu_is_behind() {
+        // Idle: nothing references the object, release now.
+        assert!(!should_defer_release(0, 7, 7));
+        assert!(!should_defer_release(0, 0, 0));
+        // An open list may already have recorded a reference that is not submitted yet.
+        assert!(should_defer_release(1, 7, 7));
+        assert!(should_defer_release(1, 0, 0));
+        // Submitted work the GPU has not finished.
+        assert!(should_defer_release(0, 7, 6));
+        assert!(!should_defer_release(0, 7, 8));
+    }
+
+    #[test]
+    fn two_handles_resolve_one_mutable_and_one_shared() {
+        let mut table = HandleTable::<u32>::default();
+        let first = table.insert(10);
+        let second = table.insert(20);
+        let (mutable, shared) = table
+            .get_mut_and_ref(second, first)
+            .expect("distinct slots");
+        *mutable = 21;
+        assert_eq!(*shared, 10);
+        let (mutable, shared) = table
+            .get_mut_and_ref(first, second)
+            .expect("reversed order");
+        *mutable = 11;
+        assert_eq!(*shared, 21);
+        assert_eq!(*table.get(first).expect("first"), 11);
+        assert_eq!(*table.get(second).expect("second"), 21);
+        // The same object twice cannot be split into two references.
+        assert!(matches!(
+            table.get_mut_and_ref(first, first),
+            Err(BridgeError::Argument { .. })
+        ));
+        // A stale handle is rejected before any reference is produced.
+        table.take(second).expect("take");
+        assert!(matches!(
+            table.get_mut_and_ref(first, second),
+            Err(BridgeError::StaleHandle { .. })
+        ));
+    }
+
+    #[test]
+    fn negative_command_arguments_are_named_in_the_error() {
+        assert_eq!(non_negative_u64("dstOffset", 0).expect("zero"), 0);
+        assert_eq!(non_negative_u32("w", 8).expect("positive"), 8);
+        let error = non_negative_u32("w", -1).expect_err("negative");
+        assert!(
+            error.to_string().contains("w must not be negative"),
+            "{error}"
+        );
+        let error = non_negative_u64("dstOffset", -4).expect_err("negative");
+        assert!(
+            error.to_string().contains("dstOffset must not be negative"),
+            "{error}"
+        );
     }
 }

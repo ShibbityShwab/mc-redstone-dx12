@@ -12,7 +12,7 @@
 use jni::Env;
 use jni::errors::Result as JniResult;
 use jni::strings::JNIString;
-use jni::sys::{jfloat, jint, jlong, jobject, jstring};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong, jobject, jstring};
 
 use crate::state::{self, BridgeError};
 
@@ -124,6 +124,305 @@ pub(crate) fn create_texture_view(
         Err(error) => {
             fail(env, error)?;
             Ok(0)
+        }
+    }
+}
+
+// -- command encoders --------------------------------------------------------
+
+/// `dx12CreateCommandEncoder`: a W2 `CommandContext` behind a registry handle.
+pub(crate) fn create_command_encoder(env: &mut Env<'_>) -> JniResult<jlong> {
+    match state::create_command_encoder() {
+        Ok(handle) => Ok(handle as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12DestroyCommandEncoder`: best-effort, never throws (Java `close()` paths).
+pub(crate) fn destroy_command_encoder(handle: jlong) {
+    state::destroy_command_encoder(state::as_handle(handle));
+}
+
+/// `dx12BeginCommandList` / `dx12BeginCommandListWithWait`.
+pub(crate) fn begin_command_list(
+    env: &mut Env<'_>,
+    handle: jlong,
+    wait_for_value: Option<jlong>,
+) -> JniResult<()> {
+    let wait_for_value = match wait_for_value {
+        Some(value) => match u64::try_from(value) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                fail(
+                    env,
+                    BridgeError::Argument {
+                        message: format!("waitForValue must not be negative (got {value})"),
+                    },
+                )?;
+                return Ok(());
+            }
+        },
+        None => None,
+    };
+    match state::begin_command_list(state::as_handle(handle), wait_for_value) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12EndCommandList`.
+pub(crate) fn end_command_list(env: &mut Env<'_>, handle: jlong) -> JniResult<()> {
+    match state::end_command_list(state::as_handle(handle)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12Submit`: returns the queue-fence value of the submission (0 with a pending exception).
+pub(crate) fn submit(env: &mut Env<'_>, handle: jlong) -> JniResult<jlong> {
+    match state::submit(state::as_handle(handle)) {
+        Ok(value) => Ok(value as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12IsListOpen`.
+pub(crate) fn is_list_open(env: &mut Env<'_>, handle: jlong) -> JniResult<jboolean> {
+    match state::is_list_open(state::as_handle(handle)) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12GetFenceValue`.
+pub(crate) fn fence_value(env: &mut Env<'_>, handle: jlong) -> JniResult<jlong> {
+    match state::fence_value(state::as_handle(handle)) {
+        Ok(value) => Ok(value as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12WaitForFence`: `false` on timeout (no exception, the ABI contract).
+pub(crate) fn wait_for_fence(
+    env: &mut Env<'_>,
+    handle: jlong,
+    value: jlong,
+    timeout_ns: jlong,
+) -> JniResult<jboolean> {
+    let value = match u64::try_from(value) {
+        Ok(value) => value,
+        Err(_) => {
+            fail(
+                env,
+                BridgeError::Argument {
+                    message: format!("fence value must not be negative (got {value})"),
+                },
+            )?;
+            return Ok(JNI_FALSE);
+        }
+    };
+    match state::wait_for_fence(state::as_handle(handle), value, timeout_ns) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12CopyBuffer`.
+pub(crate) fn copy_buffer(
+    env: &mut Env<'_>,
+    handle: jlong,
+    source: jlong,
+    source_offset: jlong,
+    destination: jlong,
+    destination_offset: jlong,
+    size: jlong,
+) -> JniResult<()> {
+    let result = state::copy_buffer(
+        state::as_handle(handle),
+        state::as_handle(source),
+        source_offset,
+        state::as_handle(destination),
+        destination_offset,
+        size,
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12WriteToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_to_texture(
+    env: &mut Env<'_>,
+    handle: jlong,
+    staging: jlong,
+    staging_offset: jlong,
+    width: jint,
+    height: jint,
+    texture: jlong,
+    mip: jint,
+    layer: jint,
+    destination_x: jint,
+    destination_y: jint,
+) -> JniResult<()> {
+    let result = state::write_to_texture(
+        state::as_handle(handle),
+        state::as_handle(staging),
+        staging_offset,
+        width,
+        height,
+        state::as_handle(texture),
+        mip,
+        layer,
+        destination_x,
+        destination_y,
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12CopyBufferToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_buffer_to_texture(
+    env: &mut Env<'_>,
+    handle: jlong,
+    source: jlong,
+    source_offset: jlong,
+    source_width: jint,
+    source_height: jint,
+    texture: jlong,
+    mip: jint,
+    layer: jint,
+    destination_x: jint,
+    destination_y: jint,
+    width: jint,
+    height: jint,
+) -> JniResult<()> {
+    let result = state::copy_buffer_to_texture(
+        state::as_handle(handle),
+        state::as_handle(source),
+        source_offset,
+        source_width,
+        source_height,
+        state::as_handle(texture),
+        mip,
+        layer,
+        destination_x,
+        destination_y,
+        width,
+        height,
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12CopyTextureToBuffer`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_texture_to_buffer(
+    env: &mut Env<'_>,
+    handle: jlong,
+    texture: jlong,
+    mip: jint,
+    layer: jint,
+    source_x: jint,
+    source_y: jint,
+    width: jint,
+    height: jint,
+    destination: jlong,
+    destination_offset: jlong,
+) -> JniResult<()> {
+    let result = state::copy_texture_to_buffer(
+        state::as_handle(handle),
+        state::as_handle(texture),
+        mip,
+        layer,
+        source_x,
+        source_y,
+        width,
+        height,
+        state::as_handle(destination),
+        destination_offset,
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12CopyTextureToTexture`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_texture_to_texture(
+    env: &mut Env<'_>,
+    handle: jlong,
+    source: jlong,
+    destination: jlong,
+    mip: jint,
+    layer: jint,
+    source_x: jint,
+    source_y: jint,
+    destination_x: jint,
+    destination_y: jint,
+    width: jint,
+    height: jint,
+) -> JniResult<()> {
+    let result = state::copy_texture_to_texture(
+        state::as_handle(handle),
+        state::as_handle(source),
+        state::as_handle(destination),
+        mip,
+        layer,
+        source_x,
+        source_y,
+        destination_x,
+        destination_y,
+        width,
+        height,
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
         }
     }
 }

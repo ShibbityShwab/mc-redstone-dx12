@@ -79,9 +79,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncSendCommandsR
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandList(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::begin_command_list(env, ctx, None) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -90,11 +90,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandList(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandListWithWait(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _waitForValue: jlong,
+    ctx: jlong,
+    waitForValue: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::begin_command_list(env, ctx, Some(waitForValue))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Creates RTV/DSV descriptors, transitions attachments, sets targets/viewport/scissor and optional clears.
@@ -216,15 +218,17 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ConfigureSurface(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _src: jlong,
-    _srcOffset: jlong,
-    _dst: jlong,
-    _dstOffset: jlong,
-    _size: jlong,
+    ctx: jlong,
+    src: jlong,
+    srcOffset: jlong,
+    dst: jlong,
+    dstOffset: jlong,
+    size: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::copy_buffer(env, ctx, src, srcOffset, dst, dstOffset, size)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Copies a (possibly padded) source buffer sub-rect into a texture.
@@ -232,21 +236,25 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBuffer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBufferToTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _srcBuf: jlong,
-    _srcOffset: jlong,
-    _srcWidth: jint,
-    _srcHeight: jint,
-    _dstTex: jlong,
-    _mip: jint,
-    _layer: jint,
-    _dstX: jint,
-    _dstY: jint,
-    _w: jint,
-    _h: jint,
+    ctx: jlong,
+    srcBuf: jlong,
+    srcOffset: jlong,
+    srcWidth: jint,
+    srcHeight: jint,
+    dstTex: jlong,
+    mip: jint,
+    layer: jint,
+    dstX: jint,
+    dstY: jint,
+    w: jint,
+    h: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::copy_buffer_to_texture(
+            env, ctx, srcBuf, srcOffset, srcWidth, srcHeight, dstTex, mip, layer, dstX, dstY, w, h,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Copies a texture sub-rect into a 256-byte-row-pitch readback buffer.
@@ -254,19 +262,23 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBufferToTextur
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _srcTex: jlong,
-    _mip: jint,
-    _layer: jint,
-    _srcX: jint,
-    _srcY: jint,
-    _w: jint,
-    _h: jint,
-    _dstBuf: jlong,
-    _dstOffset: jlong,
+    ctx: jlong,
+    srcTex: jlong,
+    mip: jint,
+    layer: jint,
+    srcX: jint,
+    srcY: jint,
+    w: jint,
+    h: jint,
+    dstBuf: jlong,
+    dstOffset: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::copy_texture_to_buffer(
+            env, ctx, srcTex, mip, layer, srcX, srcY, w, h, dstBuf, dstOffset,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Copies a texture sub-rect into another texture.
@@ -274,20 +286,24 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToBuffe
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _srcTex: jlong,
-    _dstTex: jlong,
-    _mip: jint,
-    _layer: jint,
-    _srcX: jint,
-    _srcY: jint,
-    _dstX: jint,
-    _dstY: jint,
-    _w: jint,
-    _h: jint,
+    ctx: jlong,
+    srcTex: jlong,
+    dstTex: jlong,
+    mip: jint,
+    layer: jint,
+    srcX: jint,
+    srcY: jint,
+    dstX: jint,
+    dstY: jint,
+    w: jint,
+    h: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::copy_texture_to_texture(
+            env, ctx, srcTex, dstTex, mip, layer, srcX, srcY, dstX, dstY, w, h,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Creates a buffer and returns a Dx12Object* handle (0 + Java exception on failure).
@@ -308,7 +324,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateCommandEncod
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::create_command_encoder(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -443,10 +459,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyAsyncRender
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyCommandEncoder(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_command_encoder(ctx);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys a hidden window.
@@ -572,9 +591,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndirect(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndCommandList(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::end_command_list(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -658,9 +677,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetDeviceHandle(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFenceValue(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::fence_value(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -721,9 +740,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12InitAsyncRenderer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsListOpen(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
+    env.with_env(|env| -> JniResult<jboolean> { crate::bridge::is_list_open(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -886,9 +905,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetVertexBuffer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12Submit(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::submit(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -923,12 +942,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12UnmapBuffer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12WaitForFence(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _value: jlong,
-    _timeoutNs: jlong,
+    ctx: jlong,
+    value: jlong,
+    timeoutNs: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::wait_for_fence(env, ctx, value, timeoutNs)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records EndQuery(TIMESTAMP) at a pool index.
@@ -949,17 +970,31 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteTimestamp(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteToTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _stagingBuf: jlong,
-    _stagingOffset: jlong,
-    _width: jint,
-    _height: jint,
-    _dstTex: jlong,
-    _mip: jint,
-    _layer: jint,
-    _dstX: jint,
-    _dstY: jint,
+    ctx: jlong,
+    stagingBuf: jlong,
+    stagingOffset: jlong,
+    width: jint,
+    height: jint,
+    dstTex: jlong,
+    mip: jint,
+    layer: jint,
+    dstX: jint,
+    dstY: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::write_to_texture(
+            env,
+            ctx,
+            stagingBuf,
+            stagingOffset,
+            width,
+            height,
+            dstTex,
+            mip,
+            layer,
+            dstX,
+            dstY,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
