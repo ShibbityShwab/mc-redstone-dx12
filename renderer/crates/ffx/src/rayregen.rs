@@ -3542,14 +3542,18 @@ fn read_rgba16_pair(
             drop(ManuallyDrop::into_inner(ptr::read(&dst.pResource)));
             drop(ManuallyDrop::into_inner(ptr::read(&src.pResource)));
         }
-        // Leave the texture in the state the live path's tracker believes it is in, so a later
-        // frame's transition does not desync.
+        // Restore the texture to `COMMON`, the state the live path's W2 tracker believes it is in
+        // between frames: the end-of-list restore returns every tracked resource to `COMMON`, and
+        // this diagnostic list is not part of that context. Leaving it in `SHADER_RESOURCE` here
+        // made the **next** poll (same list shape, `COMMON -> COPY_SOURCE`) a debug-layer ERROR 527
+        // (`Before COMMON` vs the SRV this list left behind), twice per poll — the in-game
+        // `dx12-tex#4030..#4033 fmt=43 usage=0x20` errors. The RR dispatch of the next frame also
+        // transitions from the tracker's `COMMON`, so `COMMON` is the consistent end state.
         record_transition(
             &list,
             texture.raw(),
             D3D12_RESOURCE_STATE_COPY_SOURCE,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COMMON,
         );
         staging.push((staging_resource, footprint, total_bytes));
     }
@@ -4207,7 +4211,11 @@ pub fn run_live_gbuffer_probe(device: &Device) -> Result<LiveProbeSummary, FfxEr
         .map(|value| f64::from(*value))
         .sum::<f64>()
         / sky_pixels.max(1.0);
+    // Poll twice: the client's stats hook re-reads the ring every ~1.6 s, and the second poll is
+    // the one that exposes a readback which leaves the ring in a state the last submitted list left
+    // behind (see `read_rgba16_pair`). One poll alone cannot see that ordering.
     let radiance = runtime.readback_radiance_stats(device)?;
+    let _repeated = runtime.readback_radiance_stats(device)?;
     let removed = device.removed_reason();
     let (debug_layer, validation_errors) = probe_validation_state(device);
     let summary = LiveProbeSummary {
