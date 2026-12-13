@@ -1,6 +1,6 @@
 # RT.md — W4 ray tracing: DXR smoke (W4.0), scene/accel (W4.1), authored mask (W4.2/W4.3)
 
-Status: **W4.0–W4.8 deliverables (W4.7/W4.8 dispatch deferred - see section 17).** Implementation:
+Status: **W4.0–W4.8 deliverables (G-buffer and hand denoiser dispatched; section 17).** Implementation:
 `renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask,radiance,reflections,stats}/**`,
 `renderer/crates/shaders/**` (the catalog + build-time DXC + `FrameUniforms`),
 `renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support), wired to the ABI by
@@ -10,7 +10,7 @@ Contract sources: `PORTING-MANIFEST-rt.md` §0–§2/§2C/§2D/§6, the frozen o
 (section decode, BLAS/TLAS/SBT/dispatch/readback), plus the W2 layers in `DEVICE.md`, `COMMAND.md`,
 `CONTRACTS.md` and `RESOURCES.md`.
 
-The crate now executes four real hardware paths:
+The crate now executes six real hardware paths:
 
 * **W4.0 DXR smoke** (`dx12RunDxrSmokeTest`): runtime DXC compile → BLAS → TLAS → RTPSO → SBT →
   `DispatchRays` → queue-fence wait → readback classified against an analytic model (§2–§7).
@@ -31,6 +31,13 @@ The crate now executes four real hardware paths:
 * **W4.5 water reflections**: `dx12RtDispatchReflections` traces the **water TLAS** first and then
   the main TLAS for the reflection, sampling the `SceneColor` copy at `t3` exactly as the HLSL
   declares it; `dx12RtReflectionStats` shares the 5-band reader (§13).
+* **W4.7 shared G-buffer**: `dx12RtGbufferConfigure/Frame/Status` record the authored
+  `rt_gbuffer.hlsl` over colour + visibility + the water mask + the depth the mask dispatch
+  received, keep three complete guide rings, and return a one-shot `gbuffer guides …` readback
+  (§17.2).
+* **W4.8 hand denoiser**: `dx12RtHandDenoiseConfigure/Dispatch/Status` record the two authored
+  compute passes (spatial cross-bilateral → UAV barrier → temporal reprojection) onto the
+  caller's R16F target with history parity/reset (§17.3).
 
 No Minecraft client is involved: every GPU result in this document is an offscreen `cargo test`
 probe under a factory GPU lease.
@@ -94,8 +101,10 @@ probe under a factory GPU lease.
 
 **Deferred (in manifest order):**
 
-* **W4.6 `glass`**, **W4.7 `gbuffer`**, **W4.8 `hand_denoise`**, **W4.10 `lights`**,
-  **W4.11 remaining RT ABI wrappers**.
+* **W4.10 `lights`**, **W4.11 remaining RT ABI wrappers**.
+* **W4.7 motion guide / W4.8 MV input** — the Java ABI passes no motion-vector texture, so the
+  G-buffer's `u4` is zero and the hand denoiser derives its own camera-only motion from raw depth
+  (§17.4).
 * **W4.10 light tables** — the radiance pass runs with `PassParams.w = 0` and zeroed
   `LightData`/`LightGrid`; `dx12RtxLights*` are still stubs, so the block-light term is absent.
 * **Radiance/reflection measurement** — the GPU probe is a 64×64 synthetic scene; the harness
@@ -104,7 +113,7 @@ probe under a factory GPU lease.
 * **W4.9 `dx12host` measure harness** — the probes live in crate integration tests because
   `renderer/tools/dx12host` was outside the write scope; a `--rt-scene-smoke` subcommand is a
   two-line call to `redstone_rt::accel` + `sun_mask`.
-* **Denoise chain** (`rt_denoise`, `rt_hand_denoise`, RR) — W4.8/W5.
+* **FSR Ray Regeneration (`rt_denoise`)** — W5; the W4.8 hand denoiser is now live ahead of it.
 
 The rest of `dx12RunDxrSmokeTest`'s shape is the oracle's: the export is called from
 `Dx12Device`'s constructor after `dx12CreateDevice`, returns a bare string, and Java only logs it
@@ -697,19 +706,29 @@ types). The GPU probe for the two W2 additions is
    arithmetic so the GPU result matches the oracle; if a future A/B shows radiance's world
    reconstruction is wrong, fix the HLSL in the same change as the C++ oracle. The GPU probe
    supplies a matrix that is valid for each shader's own convention.
+6. **No public texture UAV barrier.** `CommandContext::uav_barrier` covers buffers only; the
+   hand denoiser's inter-pass barrier is the raw `D3D12_RESOURCE_BARRIER` recorded by
+   `rt::compute::uav_barrier_texture` (with the COM reference released after the call). A W2
+   `uav_barrier_texture` would remove the unsafe block.
+7. **No public whole-texture readback.** `rt::stats::read_image` records one
+   `CopyTextureRegion` into a 256-byte-pitch READBACK buffer and decodes RGBA16F/R16F/R32F; the
+   G-buffer, hand and mask diagnostics all duplicate that machinery. A W2 `readback_texture`
+   would remove it (it also restores the source's `NON_PIXEL_SHADER_RESOURCE` state so the frame
+   context's tracker stays correct).
 
 ## 15. Next W4 step
 
-1. **W4.6 `glass`** (`rt::glass`): the CPU coverage raster of collected world-space glass triangles
-   (`dx12_rt_scene.cpp:1118-1146`, `:3679-3771`) — clip, no depth test, column-vector transform,
-   `-1` on bad input. The glass triangles are collected by the scene decoder (GLASS layer), which
-   is not part of W4.1's layer set yet; that collection lands with W4.6.
-2. **W4.7 `gbuffer`**, then **W4.8 `hand_denoise`** on top of the radiance/visibility targets.
-3. **W4.10 `lights`**: implement `dx12RtxLightsConfigure/Set/Count`, fill `LightData`/`LightGrid`
+1. **W4.10 `lights`**: implement `dx12RtxLightsConfigure/Set/Count`, fill `LightData`/`LightGrid`
    per TLAS slot, and pass the Java light count through `PassParams.w`; then the radiance
    block-light term is live and the harness gates (`meanRaw`/coverage) become meaningful.
-4. **W4.9**: add `--rt-scene-smoke`/`--rt-mask-probe`/`--rt-radiance-probe` to
-   `renderer/tools/dx12host` so the factory `shader` tier runs the probes without `cargo test`.
+2. **W4.10 material tables**: `dx12RtSectionMaterials` / `dx12RtxMaterialsSet` become the real
+   LabPBR data behind the G-buffer's t5..t9 (currently 1x1 dummies), which also unblocks
+   `rt::glass`'s translucent-triangle classifier.
+3. **W4.11 remaining ABI wrappers** (`dx12RtDenoise*`, `dx12RtHandDenoiseMeasure`,
+   `dx12RtMaterial*`).
+4. **W4.9** add `--rt-scene-smoke`/`--rt-mask-probe`/`--rt-radiance-probe`/`--rt-gbuffer-probe`/
+   `--rt-hand-probe` to `renderer/tools/dx12host` so the factory `shader` tier runs the probes
+   without `cargo test`.
 
 ## 16. Verification (this task)
 
@@ -718,28 +737,32 @@ From `renderer/` (MSVC resolved like `scripts/build-renderer.ps1`):
 ```text
 cargo fmt --all -- --check                              # clean
 cargo check --workspace                                 # clean
-cargo test --workspace                                  # all pass; 16 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
+cargo test --workspace                                  # all pass; 22 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
 cargo clippy --workspace --all-targets -- -D warnings    # clean
 .\scripts\build-renderer.ps1                             # release DLL, 199 exports
 ```
 
-`redstone-rt` now runs 70 unit tests (packed-vertex, the DXR smoke contracts, the scene
+`redstone-rt` now runs 91 unit tests (packed-vertex, the DXR smoke contracts, the scene
 decode/upload/remove/palette rules, the accel instance images/stats, the root-signature/SBT/
-define-key/payload/light-grid contracts, the sun-mask analytic model, the half/band-stat readers
-and the radiance/reflection HLSL binding contracts) and has six ignored probes:
+define-key/payload/light-grid contracts, the sun-mask analytic model, the half/band-stat readers,
+the G-buffer camera-block/constants/octahedral contracts, the hand-denoiser strength/history/guide
+contracts and the radiance/reflection HLSL binding contracts) and has eight ignored probes:
 `dxr::tests::dxc_compiles_the_smoke_library_to_a_dxil_container` (CPU, needs DXC),
 `dxr_smoke_probe_requires_a_lease`, `rt_scene_build_probe_requires_a_lease`
 (`rt/tests/rt_scene_gpu.rs`), `authored_mask_dispatch_matches_the_scene` and
 `sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`), and
-`radiance_and_reflections_match_the_synthetic_scene` (`rt/tests/radiance_gpu.rs`).
+`radiance_and_reflections_match_the_synthetic_scene` (`rt/tests/radiance_gpu.rs`),
+`gbuffer_guides_match_the_synthetic_depth_plane` (`rt/tests/gbuffer_gpu.rs`) and
+`hand_denoise_reduces_penumbra_variance_and_resets` (`rt/tests/hand_denoise_gpu.rs`).
 `redstone-shaders` adds the build-time artifact/define-key/layout tests. `redstone-gpu` adds
 `resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease`, and
 `redstone-native` adds `state::tests::the_rt_scene_export_path_uploads_builds_and_clears` and
 `state::tests::the_mask_export_path_builds_the_authored_pipeline` and
-`state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats` (all GPU
+`state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats` and
+`state::tests::the_gbuffer_and_hand_export_paths_record_the_compute_passes` (all GPU
 lease). The other ignored tests are the pre-existing W2 GPU probes.
 
-## 17. W4.6 glass and the W4.7/W4.8 contracts
+## 17. W4.6 glass, W4.7 G-buffer, W4.8 hand denoiser
 
 **W4.6 glass (landed).** `rt::glass::GlassSet` collects world-space GLASS triangles (9 floats each)
 and `rasterize(view_proj, w, h)` is the oracle's CPU coverage raster verbatim: column-vector
@@ -752,20 +775,148 @@ through the block-material grid (`rtxCollectGlassTriangles`), and `dx12RtSection
 therefore stays empty in-game until W4.10; `GlassSet::set_collect_translucent(true)` is the explicit
 diagnostic opt-in, and `replace_section` is the entry point the material-grid classifier will call.
 
-**W4.7 G-buffer / W4.8 hand denoise (contracts + artifacts landed, GPU dispatch deferred).**
-The two compute HLSL sets are authored in the catalog and baked at build time as `cs_6_0` artifacts
-(`rt_gbuffer.dxil`, `rt_hand_denoise_spatial.dxil`, `rt_hand_denoise_temporal.dxil`), and the shared
-compute pipeline plumbing exists in `rt::compute` (root signature: 48-bit-constant block at param 0,
-a **named** SRV table at param 1 and a **named** UAV table at param 2, so no `kUavBase`/`kUavInTable`
-base-offset collision is possible; `CreateComputePipelineState` from the artifact; 3-set descriptor
-ring; 8x8 dispatch).
-The layouts are pinned by CPU tests in `rt::gbuffer` (10 SRVs t0..t9, 6 UAVs u0..u5: normals octa
-RG/roughness/type, sqrt-encoded diffuse+specular albedo, linearDepth `0 = sky` with the oracle's
-1e-6 sky test, motion, hit count; 48-DWORD `GbufConstants`; 3-slot ring) and `rt::hand_denoise`
-(5 SRVs + 2 UAVs = the 7-descriptor table, 48-DWORD `HandConstants` with the invVP/curVP/cameraPos/
-size/filter/temporal split, history parity/reset rules, depth-guide fallback via `Filter.w = 0`).
-What remains is the recording + readback wiring for `dx12RtGbufferConfigure/Frame/Status` and
-`dx12RtHandDenoiseConfigure/Dispatch/Status/Measure`: those exports still return their stubs.
-This is deferred, not claimed: the next task must dispatch the guide set (verify normals/albedo
-non-zero, linearDepth 0 for sky, validation/DRED clean) and then the two-pass denoise (penumbra
-variance reduction, crawl at rest, reset convergence) on the synthetic scene.
+### 17.1 The shared compute layer (`rt::compute`)
+
+Both passes run on one pipeline shape: a `cs_6_0` `CreateComputePipelineState` from the build-time
+artifact (runtime DXC fallback with the same `-T cs_6_0 -E CSMain`), and a global root signature with
+exactly three parameters — a 48-DWORD 32-bit constant block at 0, a **named** SRV table at 1 and a
+**named** UAV table at 2. The two tables are deliberate: the oracle merged them with the UAV range
+based at descriptor offset 5 (`kUavBase`, `rt_gbuffer.cpp:90-92`), which is the "write a guide into
+t0" bug class. The heap is a 3-set ring; `compute_set(context)` selects the set from the command
+context's ring slot, the same rule the mask/radiance RTPSOs use. `dispatch()` records inside the W2
+`ForeignDispatch` guard (the only public open-list access), so the draw-state fast path is
+invalidated on drop. `uav_barrier_texture` is the texture form W2 lacks (buffers only); it releases
+the COM reference the barrier takes.
+
+### 17.2 W4.7 G-buffer (landed, GPU probe green)
+
+`rt::gbuffer::GbufferRuntime` owns the pipeline, three complete guide rings (6 textures each:
+normals/diffuse/specular/motion RGBA16F, linearDepth/hitCount R32F) and the 1x1 dummy inputs.
+`frame(device, context, inputs, camera, w, h)`:
+
+1. writes the 10 named SRVs (depth, motion, visibility, colour, water mask, five material slots) and
+   the six UAVs into the ring set;
+2. transitions the real inputs + dummies to `NON_PIXEL_SHADER_RESOURCE` and the ring to
+   `UNORDERED_ACCESS`;
+3. records the dispatch through `compute::dispatch` with the 48-DWORD `GbufConstants`;
+4. transitions every output to `NON_PIXEL_SHADER_RESOURCE` (the guide contract's resting state).
+
+The constants layout is pinned word for word in both halves: `InvVP` (0..15), `CurVP` (16..31),
+`CameraPos` (32..35), `Sun` (36..39), `Size` (40..43), `Flags` (44..47). `Flags` is all IEEE-754
+binary32 (`frame`, depth-real, water-real, visibility-real) because the HLSL compares the flags
+numerically. The octahedral normal encoding uses `SignNotZero` (the reference AMD encoder), not
+plain HLSL `sign`, which collapses exactly axis-aligned ceiling/floor normals onto the wrong octant;
+the hand denoiser's decoder is its exact inverse.
+
+**Java camera block.** The 86-float block is five JOML 4x4 matrices (`viewProj`, `invViewProj`,
+`prevViewProj`, `view`, `projection`), then camera xyz, then the light-to-target direction. A CPU
+test reads `Dx12RtShadowDriver.java` and asserts the writer's order and the `float[86]` size;
+`CameraBlock::parse` pins the offsets. The shader's sun is `-normalize(lightDirection)` (the oracle's
+`RtDenoiseCamera` convention). `WorldFromDepth` uses `mul(InvVP, clip)` (column-vector; JOML's
+`get(float[])` is column-major) and does **not** add `CameraPos` again — the block's `InvViewProj`
+is the full inverse of the world→clip matrix, unlike the shader pack's camera-relative one.
+
+**Wiring.** `dx12RtGbufferConfigure(enabled)` is the driver-managed latch (not a user switch).
+`dx12RtGbufferFrame(ctx, colour, visibility, waterMask, camera, w, h)` records the pass; the depth
+guide is the texture the mask dispatch received that frame (the W4.7 ABI passes no depth handle),
+remembered by `dx12RtDispatch`. `dx12RtGbufferStatus()` returns
+`gbuffer enabled=… frames=… fail=… WxH water=REAL|absent | <state> | <provenance>` and, once, at
+`frames_since_enable >= 30` (the oracle's gate), appends the one-shot `gbuffer guides slot=… …`
+readback. The readback blocks (`deviceWaitIdle`) and copies the five UAVs + the hit counter with
+`rt::stats::read_image` (RGBA16F/R16F/R32F, 256-byte pitch), then computes decoded octa `N·L`,
+roughness/material classes, encoded and linear albedo, `linearDepth` sky fraction, motion magnitude
+and five sampled rows.
+
+GPU probe (`rt/tests/gbuffer_gpu.rs`): a 64×64 orthographic plane whose top 8 rows are sky, colour
+`(0.5, 0.4, 0.3)`, visibility 1, water 0; 30 frames (the readback gate):
+
+```text
+gbuffer guides slot=0 64x64 frames=30 | albedo(INPUT) encMean=0.428 encMax=1.000 linMean=0.237
+  linRGB=0.299/0.231/0.181 cover=100.0% | normals meanNdotL=0.859 pos=85.9% rough mean=0.74
+  min=0.70 max=1.00 mat0=100.0% mat2=0.0% | linZ min=0.00 mean=0.88 max=1.00 sky=12.5% |
+  motion meanPx=0.00 maxPx=0.00 meanZ=0.000 | spec mean=0.159 | hit=0.0% |
+  sun=(-0.000,-0.000,1.000) strength=0.85 |
+  bands=[y6 alb=1.000 linZ=0.000 sky=100.0% y19 alb=0.341 linZ=1.000 sky=0.0% …]
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+What the numbers prove: `linearDepth` is exactly 0 on the 512 sky texels (12.5% = 8/64) and 1.0
+(`clip.w`) on the surface rows; the decoded octa normals are +Z and face the sun for 85.9% of the
+frame (the 8 sky rows plus the first surface row whose silhouette guard falls back to +Y); the
+surface band's sqrt-encoded albedo is the illuminant estimate `mean(sqrt(pow(c, 2.2) / 1.15)) =
+0.341`, and the sky band is the oracle's white; roughness is 0.70/1.0 and the material class is 0
+everywhere. `motion=0.00` is the honest ABI gap (no MV handle). Validation and DRED are clean; the
+`[rt-compute] pipeline ready: shader=rt_gbuffer target=cs_6_0 entry=CSMain` line and the status
+line are in `dll-diag.log`. The native ABI path (no JVM) is
+`state::tests::the_gbuffer_and_hand_export_paths_record_the_compute_passes`, which also pins the
+honest `depth=MISSING` line when no mask dispatch has run.
+
+### 17.3 W4.8 hand denoiser (landed, GPU probe green)
+
+`rt::hand_denoise::HandDenoiseRuntime` owns both pipelines, the RGBA16F spatial target, two R16F
+history textures and the 1x1 dummies. `dispatch(device, context, visibility, output, raw_depth,
+linear_depth, normals, camera, w, h)` records on the caller's open list:
+
+1. **Pass A** — spatial cross-bilateral (named 5-SRV table: raw mask, depth, guide, two unused
+   dummy slots; 2 UAVs: spatial result, dummy). The guide is picked from what exists:
+   `Filter.w=0` none (uniform Gaussian over a 1.0 dummy depth), `1` raw depth only, `2` raw depth +
+   this frame's G-buffer octa normals (the shipped path), `3` G-buffer linear depth + normals.
+2. an explicit texture **UAV barrier** on the spatial result (the oracle's `kSpatialBarrier`), then
+   the descriptor transition to SRV;
+3. **Pass B** — temporal reprojection + 3×3 min/max TAA clamp: `t0` spatial, `t1` depth, `t2` dummy
+   motion slot, `t3` history read, `t4` dummy depth; `u0` the Java R16F target, `u1` the history
+   write. Camera-only motion is derived in-shader from the raw reversed-Z depth through `InvVP` and
+   the previous frame's `PrevVP`; a vector over `Temporal.z` (96 px) rejects the pixel's history.
+
+The 48-DWORD constants are `InvVP` (0..15), `PrevVP` (16..31), `CameraPos` (32..35), `Size`
+(36..39), `Filter` (40..43), `Temporal` (44..47); every `Temporal` word is binary32 (a raw integer
+`1` in the reset slot would read as a subnormal and never reset — the probe caught exactly that).
+History: parity selects the read/write texture, and the runtime resets on the first frame, a resize,
+a config change and a forced reset. The reset frame writes the spatial result verbatim (the shader
+bypasses the history read). The runtime keeps the *previous dispatch's* `viewProj` itself: the Java
+driver calls `buildCameraBlock` more than once per frame (the G-buffer and the hand stage), and that
+helper advances its own `prevViewProj` on every call, so the block the hand stage sees would always
+carry `prevViewProj == viewProj` (zero motion). The block's prev slot is only the first-frame
+fallback.
+
+GPU probe (`rt/tests/hand_denoise_gpu.rs`): a 128×128 visibility mask with a 32-column noisy
+penumbra (`0.5 ± 0.35` deterministic noise), constant depth/normals, static camera:
+
+```text
+raw: penumbra mean=0.500 std=0.202 shadow=0.000 lit=1.000
+filtered: penumbra mean=0.500 std=0.079 shadow=0.000 lit=1.000 (raw std=0.202)
+reset: max |temporal - spatial| = 0.000000
+reset convergence: |frame1 - spatial|=0.00000 |frame8 - spatial|=0.00000 |frame8 - frame7|=0.00000
+raw-depth fallback: penumbra mean=0.500 std=0.079
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+The penumbra standard deviation drops 0.202 → 0.079 (a 2.6× noise reduction) with the mean
+unchanged and the fully shadowed/lit bands at 0/1 (no signal-space edge stop, no smearing). The
+reset is exact (`0.000000` against the spatial pass) and the static input's fixed point is recovered
+on the next frame. Both guide fallbacks run (`raw-depth` and `guideless`), and an RGBA16F hand
+target is rejected with the format reason. The ABI path is the same native test as the G-buffer's.
+
+### 17.4 Deferred / gaps (reported, not claimed)
+
+* **No motion-vector handle in the W4.7/W4.8 ABI.** Java passes colour/visibility/water/camera to
+  `dx12RtGbufferFrame` and visibility/output/camera to `dx12RtHandDenoiseDispatch`; the oracle's MV
+  came from the FSR capture. The G-buffer's `u4` is therefore zero (`motion=MISSING` in the
+  provenance line) and the hand stage derives camera-only motion itself. A real MV texture needs a
+  Java signature change or the W5 shared capture.
+* **Material slots t5..t9 are 1x1 dummies** until `dx12RtSectionMaterials`/`dx12RtxMaterialsSet`
+  (W4.10) supply the LabPBR tables; the HLSL declares them but never reads them yet.
+* **`dx12RtHandDenoiseMeasure` and `dx12RtDenoise*` remain stubs.** The W4.8 measurement is the GPU
+  probe; `Measure` has 0 Java call sites and its oracle runs AMD's RR on top, which is W5.
+* **The guide readback can read the previous submitted frame in-game.** `dx12RtGbufferStatus` is
+  called from the Java frame while the shared list is still open; the blocking readback uses its own
+  command context and `deviceWaitIdle` (the oracle's pattern), so the current frame's commands are
+  not yet submitted and the copied guides are the last submitted frame's. The gate (`>= 30` frames)
+  makes that irrelevant for the diagnostic, but a deferred readback (submit-then-map) would be the
+  exact current-frame version.
+* **Moving-camera ghosting and crawl** are not measured by the static probe; the client harness and
+  a camera-pan scenario remain the acceptance path, along with the fps/image gates.
+* **W2 gaps:** no public texture UAV barrier (`rt::compute` records the raw barrier) and no public
+  texture readback (`rt::stats::read_image`). Both are reported in §14.

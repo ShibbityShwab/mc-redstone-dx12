@@ -14,31 +14,39 @@
 //! offset 0 and the UAV range at its own table, so a slot is addressed by name/index, never by a
 //! base offset that can collide.
 //!
-//! The DXIL comes from `redstone-shaders` build-time compute artifacts (`cs_6_0`, `-E CSMain`).
+//! The DXIL comes from `redstone-shaders` build-time compute artifacts (`cs_6_0`, `-E CSMain`);
+//! a build without DXC falls back to an in-process DXC compile with the same target and entry.
 
 #![allow(unsafe_code)] // D3D12 compute recording; the blocks carry SAFETY notes.
 
 use std::mem::ManuallyDrop;
 
+use redstone_diag::evidence;
 use redstone_gpu::Device;
 use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
 use redstone_gpu::heap::{DescriptorHeap, DescriptorHeapType, HeapSlot};
+use redstone_gpu::resource::Texture;
 use redstone_shaders::ShaderId;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::{
     D3D_ROOT_SIGNATURE_VERSION_1_0, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_DESCRIPTOR_RANGE,
     D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, D3D12_PIPELINE_STATE_FLAGS,
-    D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
-    D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
-    D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_VISIBILITY_ALL,
-    D3D12SerializeRootSignature, ID3D12PipelineState, ID3D12RootSignature,
+    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_FLAG_NONE,
+    D3D12_RESOURCE_BARRIER_TYPE_UAV, D3D12_RESOURCE_UAV_BARRIER, D3D12_ROOT_DESCRIPTOR_TABLE,
+    D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+    D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE,
+    D3D12_SHADER_VISIBILITY_ALL, D3D12SerializeRootSignature, ID3D12PipelineState,
+    ID3D12RootSignature,
 };
 
 use crate::dxr::DxrError;
-use crate::rtpso::{ResolvedShader, resolve};
+use crate::rtpso::{ResolvedShader, resolve_compute};
 
 /// Descriptor sets in a compute heap (one per uniform/frame ring slot).
 pub const COMPUTE_HEAP_SETS: u32 = redstone_shaders::UNIFORM_FRAMES;
+
+/// Root-constant DWORDs reserved by the shared compute signature (both guide sets).
+pub const COMPUTE_CONSTANT_DWORDS: u32 = 48;
 
 /// A created compute pipeline plus its descriptor heap.
 pub struct ComputePipeline {
@@ -74,9 +82,9 @@ impl ComputePipeline {
         let ResolvedShader {
             dxil,
             note,
-            source_sha256: _,
-        } = resolve(shader, None)?;
-        let root = create_root_signature(device, srv_count, uav_count, 48)?;
+            source_sha256,
+        } = resolve_compute(shader)?;
+        let root = create_root_signature(device, srv_count, uav_count, COMPUTE_CONSTANT_DWORDS)?;
         // SAFETY: the DXIL bytes and root signature are alive for the call; `CS` describes them.
         let state = unsafe {
             device
@@ -102,6 +110,23 @@ impl ComputePipeline {
             (srv_count + uav_count) * COMPUTE_HEAP_SETS,
             true,
         )?;
+        evidence(format!(
+            "[rt-compute] pipeline ready: shader={} target={} entry={} DXIL={} B rootSig=\
+             b0/t0..t{}/u0..u{} constants={}D srv={} uav={} sets={} note={} sha256:{} heap={}",
+            shader.slug(),
+            crate::rtpso::COMPUTE_TARGET,
+            crate::rtpso::COMPUTE_ENTRY,
+            dxil.len(),
+            srv_count.saturating_sub(1),
+            uav_count.saturating_sub(1),
+            COMPUTE_CONSTANT_DWORDS,
+            srv_count,
+            uav_count,
+            COMPUTE_HEAP_SETS,
+            note,
+            source_sha256.chars().take(16).collect::<String>(),
+            heap.slots()
+        ));
         Ok(Self {
             root,
             state,
@@ -280,6 +305,14 @@ pub fn dispatch(
             reason: "no open command list".to_owned(),
         });
     }
+    if constants.len() > COMPUTE_CONSTANT_DWORDS as usize {
+        return Err(DxrError::ComputeDispatch {
+            reason: format!(
+                "{} root constants exceed the signature's {COMPUTE_CONSTANT_DWORDS} DWORDs",
+                constants.len()
+            ),
+        });
+    }
     let srv = pipeline.heap().gpu_handle(pipeline.srv_slot(set, 0))?;
     let uav = pipeline.heap().gpu_handle(pipeline.uav_slot(set, 0))?;
     let guard = ForeignDispatch::begin(context);
@@ -300,5 +333,44 @@ pub fn dispatch(
         list.SetPipelineState(pipeline.state());
         list.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
     }
+    Ok(())
+}
+
+/// Insert a UAV barrier for `texture` (write-after-write / write-after-read visibility).
+///
+/// W2 exposes `CommandContext::uav_barrier` for buffers only; the denoiser needs the texture form
+/// between pass A's UAV write and pass B's SRV read. The descriptor transition that follows is also
+/// a full barrier, but the oracle records the explicit UAV barrier and the probe's validation
+/// window is the contract that it must stay legal.
+pub fn uav_barrier_texture(
+    context: &mut CommandContext,
+    texture: &Texture,
+) -> Result<(), DxrError> {
+    if !context.is_open() {
+        return Err(DxrError::ComputeDispatch {
+            reason: "no open command list".to_owned(),
+        });
+    }
+    let guard = ForeignDispatch::begin(context);
+    let Some(list) = guard.command_list() else {
+        return Err(DxrError::ComputeDispatch {
+            reason: "no open command list".to_owned(),
+        });
+    };
+    let mut barriers = [D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: ManuallyDrop::new(Some(texture.raw().clone())),
+            }),
+        },
+    }];
+    // SAFETY: the list is open, the texture is live, and the barrier owns its resource reference
+    // for the duration of the call.
+    unsafe { list.ResourceBarrier(&barriers) };
+    // SAFETY: `Type` selects the UAV variant; releasing the AddRef the barrier took is required
+    // (a `D3D12_RESOURCE_BARRIER` has no destructor, so `ManuallyDrop` would leak the COM ref).
+    unsafe { ManuallyDrop::drop(&mut barriers[0].Anonymous.UAV) };
     Ok(())
 }

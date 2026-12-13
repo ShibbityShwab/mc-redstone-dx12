@@ -295,6 +295,21 @@ impl DxcRuntime {
         target: &str,
         defines: &[String],
     ) -> Result<CompiledLibrary, DxcError> {
+        self.compile_with_defines_entry(source, target, defines, None)
+    }
+
+    /// Compile `source` for `target`, optionally selecting one `-E` entry point.
+    ///
+    /// The W4.7/W4.8 compute artifacts are compiled with `-T cs_6_0 -E CSMain`; the runtime
+    /// fallback must pass the same entry or DXC rejects the source (a compute target has no
+    /// default entry). RT libraries keep `entry = None`.
+    pub fn compile_with_defines_entry(
+        &self,
+        source: &str,
+        target: &str,
+        defines: &[String],
+        entry: Option<&str>,
+    ) -> Result<CompiledLibrary, DxcError> {
         let utils: IDxcUtils = self.create_instance(CLSID_DxcUtils, "IDxcUtils")?;
         let compiler: IDxcCompiler3 = self.create_instance(CLSID_DxcCompiler, "IDxcCompiler3")?;
         // `IDxcUtils` is not needed for an include-free in-memory compile, but creating it proves
@@ -302,6 +317,10 @@ impl DxcRuntime {
         let _ = &utils;
 
         let mut arguments: Vec<&str> = compile_arguments(target).to_vec();
+        if let Some(entry) = entry {
+            arguments.push("-E");
+            arguments.push(entry);
+        }
         arguments.extend(defines.iter().map(String::as_str));
         let wide: Vec<Vec<u16>> = arguments.iter().map(|argument| wide(argument)).collect();
         let pcwstrs: Vec<PCWSTR> = wide.iter().map(|text| PCWSTR(text.as_ptr())).collect();

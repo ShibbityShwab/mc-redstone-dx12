@@ -1474,6 +1474,134 @@ pub(crate) fn rt_glass_mask(
     }
 }
 
+/// Read the Java 86-float camera block, or report the shape error and return `None`.
+fn read_camera_block(env: &Env<'_>, camera: jfloatArray, export: &'static str) -> Option<Vec<f32>> {
+    let values = match read_floats(env, camera, export) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return None;
+        }
+    };
+    if values.len() < redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS {
+        report(BridgeError::Argument {
+            message: format!(
+                "{export}: camera block has {} float(s), expected {}",
+                values.len(),
+                redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS
+            ),
+        });
+        return None;
+    }
+    Some(values)
+}
+
+/// `dx12RtGbufferConfigure`: enable/disable the shared guide set (driver-managed, not a switch).
+pub(crate) fn rt_gbuffer_configure(_env: &mut Env<'_>, enabled: jboolean) -> JniResult<()> {
+    if let Err(error) = state::rt_gbuffer_configure(enabled) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtGbufferFrame`: record the shared G-buffer dispatch on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_gbuffer_frame(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    colour: jlong,
+    visibility: jlong,
+    water_mask: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    if width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!("dx12RtGbufferFrame: width={width} height={height}"),
+        });
+        return Ok(JNI_FALSE);
+    }
+    let Some(camera) = read_camera_block(env, camera, "dx12RtGbufferFrame") else {
+        return Ok(JNI_FALSE);
+    };
+    match state::rt_gbuffer_frame(
+        state::as_handle(ctx),
+        state::as_handle(colour),
+        state::as_handle(visibility),
+        state::as_handle(water_mask),
+        &camera,
+        width as u32,
+        height as u32,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtGbufferStatus`: state + provenance, and the one-shot guide readback when due.
+pub(crate) fn rt_gbuffer_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::rt_gbuffer_status())?.into_raw())
+}
+
+/// `dx12RtHandDenoiseConfigure`: enabled + strength percentage.
+pub(crate) fn rt_hand_denoise_configure(
+    _env: &mut Env<'_>,
+    enabled: jboolean,
+    strength_percent: jint,
+) -> JniResult<()> {
+    if let Err(error) = state::rt_hand_denoise_configure(enabled, strength_percent) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtHandDenoiseDispatch`: record the two-pass hand denoiser on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_hand_denoise_dispatch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    visibility: jlong,
+    out_hand: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    if width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!("dx12RtHandDenoiseDispatch: width={width} height={height}"),
+        });
+        return Ok(JNI_FALSE);
+    }
+    let Some(camera) = read_camera_block(env, camera, "dx12RtHandDenoiseDispatch") else {
+        return Ok(JNI_FALSE);
+    };
+    match state::rt_hand_denoise_dispatch(
+        state::as_handle(ctx),
+        state::as_handle(visibility),
+        state::as_handle(out_hand),
+        &camera,
+        width as u32,
+        height as u32,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtHandDenoiseStatus`: enabled/strength/radius/blend/frames/resets/size.
+pub(crate) fn rt_hand_denoise_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::rt_hand_denoise_status())?.into_raw())
+}
+
 /// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
 pub(crate) fn rtx_lighting_configure(_env: &mut Env<'_>, mode: jint) -> JniResult<()> {
     if let Err(error) = state::rt_set_lighting_mode(mode != 0) {

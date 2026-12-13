@@ -258,6 +258,20 @@ pub enum DxrError {
         /// What was wrong (format/dimensions/handle).
         reason: String,
     },
+
+    /// A W4.7/W4.8 compute pipeline could not be created.
+    #[error("compute pipeline rejected: {reason}")]
+    ComputePipeline {
+        /// What was wrong (shader/provenance/PSO description).
+        reason: String,
+    },
+
+    /// A W4.7/W4.8 compute dispatch argument was missing or the wrong kind.
+    #[error("compute dispatch rejected: {reason}")]
+    ComputeDispatch {
+        /// What was wrong (binding/size/state).
+        reason: String,
+    },
 }
 
 impl DxrError {

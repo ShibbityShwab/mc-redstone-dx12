@@ -747,6 +747,17 @@ pub(crate) struct Session {
     pub(crate) rt_lighting_mode: bool,
     /// W4.6 glass triangles + the CPU coverage raster (`dx12RtGlassMask`).
     pub(crate) glass: redstone_rt::glass::GlassSet,
+    /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
+    pub(crate) gbuffer: redstone_rt::gbuffer::GbufferRuntime,
+    /// The W4.8 hand denoiser (`dx12RtHandDenoiseConfigure/Dispatch/Status`).
+    pub(crate) hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime,
+    /// The depth texture the last mask dispatch received (the W4.7 ABI passes no depth handle).
+    ///
+    /// `dx12RtDispatch` already resolves the Java depth view to its backing texture every frame,
+    /// before the G-buffer pass runs, so remembering that handle gives the guide/denoise passes
+    /// the same real depth the mask uses without a Java signature change. A stale handle (resize)
+    /// resolves to `None` and the guide line reports `depth=MISSING`.
+    pub(crate) rt_depth: Option<u64>,
 }
 
 impl Session {
@@ -804,6 +815,9 @@ impl Session {
             rt_reflections: None,
             rt_lighting_mode: false,
             glass: redstone_rt::glass::GlassSet::new(),
+            gbuffer: redstone_rt::gbuffer::GbufferRuntime::new(),
+            hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
+            rt_depth: None,
         })
     }
 
@@ -1188,6 +1202,9 @@ impl Bridge {
                 });
             }
         };
+        // W4.7: the G-buffer/denoiser exports have no depth argument in the Java ABI; this is the
+        // same depth texture the mask is about to read, remembered so those passes can bind it.
+        session.rt_depth = Some(depth_texture);
         let output = match objects.get(out_texture)? {
             Object::Texture(texture) => texture,
             other => {
@@ -1509,6 +1526,257 @@ impl Bridge {
         match &self.session {
             Some(session) => session.glass.rasterize(view_proj, width, height),
             None => 0,
+        }
+    }
+
+    /// `dx12RtGbufferConfigure`: the driver-managed G-buffer enable latch.
+    ///
+    /// This never creates a session: the driver calls it from the in-world path, after
+    /// `dx12CreateDevice`. A call before the device exists is remembered nowhere (there is no GPU
+    /// to build guides with) and is logged.
+    fn gbuffer_configure(&mut self, enabled: bool) -> Result<(), BridgeError> {
+        match self.session.as_mut() {
+            Some(session) => {
+                if session.gbuffer.set_enabled(enabled) {
+                    evidence(format!(
+                        "gbuffer: enabled={} (automatic guide set while rt_denoise=1; not a user \
+                         switch)",
+                        u8::from(enabled)
+                    ));
+                }
+                Ok(())
+            }
+            None => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtGbufferConfigure({}): ignored before dx12CreateDevice",
+                        u8::from(enabled)
+                    ),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// `dx12RtGbufferFrame`: record this frame's guide dispatch on the encoder's open list.
+    ///
+    /// The ABI carries colour, visibility, the water mask and the camera block; the real depth is
+    /// the texture the mask dispatch received (`Session::rt_depth`) and motion vectors have no
+    /// handle in this ABI version, so the guide line reports `motion=MISSING`.
+    #[allow(clippy::too_many_arguments)]
+    fn gbuffer_frame(
+        &mut self,
+        ctx: u64,
+        colour: u64,
+        visibility: u64,
+        water_mask: u64,
+        camera: &[f32],
+        width: u32,
+        height: u32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtGbufferFrame: no device session",
+            );
+            return Ok(false);
+        };
+        if !session.gbuffer.enabled() {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtGbufferFrame: pass is disabled (no consumer)",
+            );
+            return Ok(false);
+        }
+        let block = match redstone_rt::gbuffer::CameraBlock::parse(camera) {
+            Ok(block) => block,
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtGbufferFrame: {error}"),
+                );
+                return Ok(false);
+            }
+        };
+        let colour = optional_texture(objects, colour, "dx12RtGbufferFrame colour")?;
+        let visibility = optional_texture(objects, visibility, "dx12RtGbufferFrame visibility")?;
+        let water_mask = optional_texture(objects, water_mask, "dx12RtGbufferFrame water mask")?;
+        let depth_handle = session.rt_depth;
+        let depth = depth_handle.and_then(|handle| match objects.get(handle) {
+            Ok(Object::Texture(texture)) => Some(texture),
+            _ => None,
+        });
+        let Session {
+            device, gbuffer, ..
+        } = session;
+        let encoder = encoders.get_mut(ctx)?;
+        let inputs = redstone_rt::gbuffer::GbufferInputs {
+            depth,
+            motion: None,
+            visibility,
+            colour,
+            water_mask,
+        };
+        match gbuffer.frame(device, &mut encoder.context, inputs, &block, width, height) {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtGbufferFrame: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtGbufferStatus`: the status/provenance line plus the one-shot guide readback.
+    fn gbuffer_status(&mut self) -> String {
+        match self.session.as_mut() {
+            Some(session) => session.gbuffer.status_with_readback(&session.device),
+            None => "gbuffer enabled=0 frames=0 fail=0 0x0 water=absent | gbuffer: no device \
+                     session"
+                .to_owned(),
+        }
+    }
+
+    /// `dx12RtHandDenoiseConfigure`: enabled + strength percentage, without creating a session.
+    fn hand_configure(&mut self, enabled: bool, strength_percent: i32) -> Result<(), BridgeError> {
+        match self.session.as_mut() {
+            Some(session) => {
+                session.hand_denoise.configure(enabled, strength_percent);
+                Ok(())
+            }
+            None => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtHandDenoiseConfigure({}, {strength_percent}): \
+                         ignored before dx12CreateDevice",
+                        u8::from(enabled)
+                    ),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// `dx12RtHandDenoiseDispatch`: record the two-pass hand denoise on the open list.
+    ///
+    /// The depth guide is the mask's remembered depth texture; when the session's G-buffer matches
+    /// the dispatch size its normals (and, if no raw depth exists, its linear depth) guide the
+    /// bilateral. Everything missing degrades through `Filter.w` and is logged in the evidence line.
+    #[allow(clippy::too_many_arguments)]
+    fn hand_dispatch(
+        &mut self,
+        ctx: u64,
+        visibility: u64,
+        output: u64,
+        camera: &[f32],
+        width: u32,
+        height: u32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtHandDenoiseDispatch: no device session",
+            );
+            return Ok(false);
+        };
+        if !session.hand_denoise.enabled() {
+            session
+                .hand_denoise
+                .log_skip("rt_hand_denoise disabled (not pushed by the driver)");
+            return Ok(false);
+        }
+        let block = match redstone_rt::gbuffer::CameraBlock::parse(camera) {
+            Ok(block) => block,
+            Err(error) => {
+                session.hand_denoise.log_skip(&error.to_string());
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtHandDenoiseDispatch: {error}"),
+                );
+                return Ok(false);
+            }
+        };
+        let visibility = texture_object(
+            objects,
+            texture_from_view_or_texture(objects, visibility)?,
+            "dx12RtHandDenoiseDispatch visibility",
+        )?;
+        let output = texture_object(
+            objects,
+            texture_from_view_or_texture(objects, output)?,
+            "dx12RtHandDenoiseDispatch output",
+        )?;
+        let Session {
+            device,
+            hand_denoise,
+            gbuffer,
+            rt_depth,
+            ..
+        } = session;
+        let size_matches =
+            |texture: &Texture| texture.width() == width && texture.height() == height;
+        let raw_depth = rt_depth.and_then(|handle| match objects.get(handle) {
+            Ok(Object::Texture(texture)) if size_matches(texture) => Some(texture),
+            _ => None,
+        });
+        // The oracle's stale-guide rule: the G-buffer must be ENABLED and have built a frame, not
+        // merely have allocated textures, or the hand stage would read the last direct-diffuse
+        // frame's guides after `rt_denoise` went back to 0.
+        let (linear_depth, normals) = match gbuffer.guide_slot() {
+            Some(slot) if gbuffer.ready() && size_matches(&slot.linear_depth) => {
+                (Some(&slot.linear_depth), Some(&slot.normals))
+            }
+            _ => (None, None),
+        };
+        let camera = redstone_rt::hand_denoise::HandCamera::from_block(&block);
+        let encoder = encoders.get_mut(ctx)?;
+        match hand_denoise.dispatch(
+            device,
+            &mut encoder.context,
+            visibility,
+            output,
+            raw_depth,
+            linear_depth,
+            normals,
+            &camera,
+            width,
+            height,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                hand_denoise.log_skip(&error.to_string());
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtHandDenoiseDispatch: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtHandDenoiseStatus`: enabled/strength/radius/blend/frames/resets/size.
+    fn hand_status(&self) -> String {
+        match &self.session {
+            Some(session) => session.hand_denoise.status_line(),
+            None => "hand denoise enabled=0 strength=0.00 radius=1 (3x3) blend=0.00 frames=0 \
+                     resets=0 size=0x0 | hand denoise: no device session"
+                .to_owned(),
         }
     }
 
@@ -5085,6 +5353,64 @@ pub(crate) fn rt_glass_mask(view_proj: [f32; 16], width: i32, height: i32) -> i3
     with_bridge(|bridge| Ok(bridge.rt_glass_mask(&view_proj, width, height))).unwrap_or(-1)
 }
 
+/// `dx12RtGbufferConfigure`: driver-managed G-buffer enable latch.
+pub(crate) fn rt_gbuffer_configure(enabled: bool) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.gbuffer_configure(enabled))
+}
+
+/// `dx12RtGbufferFrame`: record this frame's guide dispatch on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_gbuffer_frame(
+    ctx: u64,
+    colour: u64,
+    visibility: u64,
+    water_mask: u64,
+    camera: &[f32],
+    width: u32,
+    height: u32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.gbuffer_frame(ctx, colour, visibility, water_mask, camera, width, height)
+    })
+}
+
+/// `dx12RtGbufferStatus`: status/provenance + the one-shot guide readback when due.
+pub(crate) fn rt_gbuffer_status() -> String {
+    with_bridge(|bridge| Ok(bridge.gbuffer_status())).unwrap_or_else(|_| {
+        "gbuffer enabled=0 frames=0 fail=0 0x0 water=absent | gbuffer: bridge unavailable"
+            .to_owned()
+    })
+}
+
+/// `dx12RtHandDenoiseConfigure`: enabled + strength percentage.
+pub(crate) fn rt_hand_denoise_configure(
+    enabled: bool,
+    strength_percent: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.hand_configure(enabled, strength_percent))
+}
+
+/// `dx12RtHandDenoiseDispatch`: record the two-pass hand denoise on the encoder's list.
+pub(crate) fn rt_hand_denoise_dispatch(
+    ctx: u64,
+    visibility: u64,
+    output: u64,
+    camera: &[f32],
+    width: u32,
+    height: u32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.hand_dispatch(ctx, visibility, output, camera, width, height))
+}
+
+/// `dx12RtHandDenoiseStatus`: enabled/strength/radius/blend/frames/resets/size.
+pub(crate) fn rt_hand_denoise_status() -> String {
+    with_bridge(|bridge| Ok(bridge.hand_status())).unwrap_or_else(|_| {
+        "hand denoise enabled=0 strength=0.00 radius=1 (3x3) blend=0.00 frames=0 resets=0 \
+         size=0x0 | hand denoise: bridge unavailable"
+            .to_owned()
+    })
+}
+
 /// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
 pub(crate) fn rt_set_lighting_mode(enabled: bool) -> Result<(), BridgeError> {
     with_bridge(|bridge| bridge.rt_set_lighting_mode(enabled))
@@ -5870,6 +6196,20 @@ fn texture_from_view_or_texture(
             actual: other.kind(),
         }),
     }
+}
+
+/// Resolve an optional texture handle: `0` means "absent", a view resolves to its texture, and an
+/// unknown/wrong-kind handle is the caller's error (the frame exports turn it into `false`).
+fn optional_texture<'a>(
+    objects: &'a HandleTable<Object>,
+    handle: u64,
+    what: &'static str,
+) -> Result<Option<&'a Texture>, BridgeError> {
+    if handle == 0 {
+        return Ok(None);
+    }
+    let handle = texture_from_view_or_texture(objects, handle)?;
+    Ok(Some(texture_object(objects, handle, what)?))
 }
 
 /// Resolve a handle that must be a texture, logging the actual kind on error.
@@ -6776,5 +7116,106 @@ mod tests {
         let mut broken = identity;
         broken[0] = f32::NAN;
         assert_eq!(rt_glass_mask(broken, 8, 8), -1);
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: records the W4.7 guide dispatch and the W4.8 two-pass denoise"]
+    fn the_gbuffer_and_hand_export_paths_record_the_compute_passes() {
+        // ABI path without a JVM: `dx12CreateDevice` -> `dx12RtGbufferConfigure(true)` ->
+        // `dx12RtGbufferFrame` -> `dx12RtHandDenoiseConfigure(true, 60)` ->
+        // `dx12RtHandDenoiseDispatch` -> `dx12RtGbufferStatus` / `dx12RtHandDenoiseStatus`.
+        // No scene TLAS exists, so the G-buffer has no remembered depth: the pass still records
+        // (all-sky guides) and the status line reports `depth=MISSING`, which is the honest
+        // wiring proof this test pins.
+        let _ = create_device().expect("device session");
+        let mut camera = [0.0f32; redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS];
+        // Orthographic world->clip, column-major, as `buildCameraBlock` writes JOML matrices.
+        let view_proj: [f32; 16] = [
+            1.0 / 16.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / 16.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / 100.0,
+            0.0,
+            0.0,
+            0.0,
+            0.5,
+            1.0,
+        ];
+        let inv_view_proj: [f32; 16] = [
+            16.0, 0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, -50.0, 1.0,
+        ];
+        camera[0..16].copy_from_slice(&view_proj);
+        camera[16..32].copy_from_slice(&inv_view_proj);
+        camera[32..48].copy_from_slice(&view_proj);
+        camera[83] = 0.0;
+        camera[84] = 0.0;
+        camera[85] = 1.0;
+
+        rt_gbuffer_configure(true).expect("gbuffer configure");
+        rt_hand_denoise_configure(true, 60).expect("hand configure");
+        // TEXTURE_BINDING (4): colour/visibility/water are SRVs in this pass.
+        let colour = create_texture(4, 42, 64, 64, 1, 1).expect("colour");
+        let visibility = create_texture(4, 42, 64, 64, 1, 1).expect("visibility");
+        let water = create_texture(4, 44, 64, 64, 1, 1).expect("water mask");
+        // TEXTURE_BINDING | UAV (36): the Java hand target is R16_FLOAT with UAV usage.
+        let hand = create_texture(36, 40, 64, 64, 1, 1).expect("hand target");
+
+        let encoder = create_command_encoder().expect("command encoder");
+        begin_command_list(encoder, None).expect("begin");
+        assert!(
+            rt_gbuffer_frame(encoder, colour, visibility, water, &camera, 64, 64)
+                .expect("gbuffer frame"),
+            "the guide dispatch must record"
+        );
+        assert!(
+            rt_hand_denoise_dispatch(encoder, visibility, hand, &camera, 64, 64)
+                .expect("hand dispatch"),
+            "the two-pass denoise must record"
+        );
+        end_command_list(encoder).expect("end list");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the compute submission must complete"
+        );
+
+        let gbuffer = rt_gbuffer_status();
+        println!("gbuffer status: {gbuffer}");
+        assert!(gbuffer.contains("gbuffer enabled=1"), "{gbuffer}");
+        assert!(gbuffer.contains("frames=1"), "{gbuffer}");
+        assert!(gbuffer.contains("depth=MISSING"), "{gbuffer}");
+        assert!(gbuffer.contains("motion=MISSING"), "{gbuffer}");
+        let hand_status = rt_hand_denoise_status();
+        println!("hand status: {hand_status}");
+        assert!(
+            hand_status.contains("hand denoise enabled=1"),
+            "{hand_status}"
+        );
+        assert!(hand_status.contains("frames=1"), "{hand_status}");
+        assert!(hand_status.contains("radius=1 (3x3)"), "{hand_status}");
+
+        // Disabling is idempotent and never creates a second device.
+        rt_gbuffer_configure(false).expect("disable gbuffer");
+        rt_hand_denoise_configure(false, 60).expect("disable hand");
+        assert!(rt_gbuffer_status().contains("gbuffer enabled=0"));
+        assert!(rt_hand_denoise_status().contains("hand denoise enabled=0"));
+
+        let log = std::fs::read_to_string(redstone_diag::log_path()).unwrap_or_default();
+        for needle in [
+            "gbuffer: enabled=1 (automatic guide set",
+            "gbuffer: first frame built 64x64",
+            "hand denoise config: enabled=1 strength=0.60",
+            "[rt-hand] first hand denoise dispatch: 64x64",
+        ] {
+            assert!(log.contains(needle), "dll-diag.log is missing {needle:?}");
+        }
+        destroy_command_encoder(encoder);
     }
 }

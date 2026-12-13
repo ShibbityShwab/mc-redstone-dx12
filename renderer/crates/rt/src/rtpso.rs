@@ -215,6 +215,53 @@ pub fn resolve(id: ShaderId, sun_cone: Option<SunConeDefines>) -> Result<Resolve
     })
 }
 
+/// The DXC target for the W4.7/W4.8 compute passes (`build.rs` compiles the same profile).
+pub const COMPUTE_TARGET: &str = "cs_6_0";
+
+/// The single entry point every compute artifact in this crate exports (`-E CSMain`).
+pub const COMPUTE_ENTRY: &str = "CSMain";
+
+/// Load a catalogued **compute** shader: build-time `cs_6_0` artifact first, else a runtime DXC
+/// compile with the same target and entry point.
+///
+/// This is [`resolve`]'s compute sibling because a compute target needs `-E CSMain`: compiling a
+/// `cs_6_0` source with `lib_6_3` (what [`resolve`] uses for RT libraries) fails in DXC.
+pub fn resolve_compute(id: ShaderId) -> Result<ResolvedShader, DxrError> {
+    let source_sha256 = redstone_shaders::source_sha256(id).to_owned();
+    let short_sha = source_sha256.chars().take(16).collect::<String>();
+    if let Some(artifact) = redstone_shaders::find_artifact(id, None) {
+        return Ok(ResolvedShader {
+            dxil: artifact.bytes.to_vec(),
+            note: format!(
+                "build-time dxc {} ({} B) sha256:{short_sha}",
+                artifact.dxc,
+                artifact.bytes.len()
+            ),
+            source_sha256,
+        });
+    }
+    let dxc = DxcRuntime::discover()?;
+    let defines = redstone_shaders::artifacts::runtime_defines(id, None);
+    let compiled = dxc.compile_with_defines_entry(
+        redstone_shaders::source(id),
+        COMPUTE_TARGET,
+        &defines,
+        Some(COMPUTE_ENTRY),
+    )?;
+    let note = format!(
+        "runtime dxc {} path=\"{}\" target={COMPUTE_TARGET} entry={COMPUTE_ENTRY} defines=[{}] \
+         sha256:{short_sha}",
+        dxc.version_text(),
+        dxc.location().display(),
+        defines.join(",")
+    );
+    Ok(ResolvedShader {
+        dxil: compiled.dxil,
+        note,
+        source_sha256,
+    })
+}
+
 /// One descriptor range of a root table.
 #[derive(Clone, Copy)]
 struct RangeSpec {

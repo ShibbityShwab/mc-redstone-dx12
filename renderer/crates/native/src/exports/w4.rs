@@ -219,9 +219,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtEnsurePipeline(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
+    enabled: jboolean,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rt_gbuffer_configure(env, enabled) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -230,16 +230,20 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferConfigure
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferFrame(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _colour: jlong,
-    _visibility: jlong,
-    _waterMask: jlong,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    colour: jlong,
+    visibility: jlong,
+    waterMask: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_gbuffer_frame(
+            env, ctx, colour, visibility, waterMask, camera, width, height,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // G-buffer status + guide provenance + a one-shot guide readback.
@@ -248,7 +252,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferStatus(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_gbuffer_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -272,11 +276,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGlassMask(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
-    _strengthPercent: jint,
+    enabled: jboolean,
+    strengthPercent: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::rt_hand_denoise_configure(env, enabled, strengthPercent)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Runs the hand spatio-temporal filter on the mask and writes an R16_FLOAT output.
@@ -284,15 +290,19 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseConfi
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseDispatch(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _visibility: jlong,
-    _outHand: jlong,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    visibility: jlong,
+    outHand: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_hand_denoise_dispatch(
+            env, ctx, visibility, outHand, camera, width, height,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Offscreen hand-denoiser measurement with the real shaders and the real AMD denoiser.
@@ -312,7 +322,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseStatu
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_hand_denoise_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
