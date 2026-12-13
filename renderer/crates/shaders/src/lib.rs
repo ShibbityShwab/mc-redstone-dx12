@@ -58,6 +58,7 @@ pub mod uniforms;
 
 pub use artifacts::{
     BakedArtifact, SunConeDefines, baked_artifacts, baked_count, baked_dxc, find as find_artifact,
+    find_entry as find_shader_entry,
 };
 pub use catalog::{
     ALL_SHADERS, CPP_RT_LIBRARY_COUNT, CompilePath, EntryKind, EntryPoint, HeaderSync,

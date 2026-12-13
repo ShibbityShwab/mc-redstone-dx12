@@ -52,6 +52,8 @@ struct Spec {
     defines: &'static [&'static str],
     /// DXC target profile (`lib_6_3` for RT libraries, `cs_6_0` for compute).
     target: &'static str,
+    /// DXC `-E` entry point. Empty for a library compile (the container exports the entries).
+    entry: &'static str,
     /// `Some((samples, angle_ten_thousandths, static_pattern))` for the authored sun-cone set.
     sun_cone: Option<(u32, u32, bool)>,
 }
@@ -75,6 +77,7 @@ fn main() {
             output: "dxr_smoke.dxil",
             defines: &[],
             target: TARGET,
+            entry: "",
             sun_cone: None,
         },
         Spec {
@@ -83,6 +86,7 @@ fn main() {
             output: "sun_mask_probe.dxil",
             defines: &[],
             target: TARGET,
+            entry: "",
             sun_cone: None,
         },
         Spec {
@@ -98,6 +102,7 @@ fn main() {
                 "-DRT_SUN_DYNAMIC_PATTERN=1",
             ],
             target: TARGET,
+            entry: "",
             sun_cone: Some((4, 2670, false)),
         },
         Spec {
@@ -112,6 +117,7 @@ fn main() {
                 "-DRT_SKY_DEPTH_EPS=3e-4",
             ],
             target: TARGET,
+            entry: "",
             sun_cone: Some((4, 2670, false)),
         },
         Spec {
@@ -123,6 +129,7 @@ fn main() {
             output: "rt_reflections_shipped.dxil",
             defines: &[],
             target: TARGET,
+            entry: "",
             sun_cone: None,
         },
         Spec {
@@ -131,6 +138,7 @@ fn main() {
             output: "rt_gbuffer.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
             sun_cone: None,
         },
         Spec {
@@ -139,6 +147,7 @@ fn main() {
             output: "rr_prepare.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
             sun_cone: None,
         },
         Spec {
@@ -147,6 +156,7 @@ fn main() {
             output: "rr_gbuffer_prepare.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
             sun_cone: None,
         },
         Spec {
@@ -155,6 +165,7 @@ fn main() {
             output: "rr_gbuffer_resolve.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
             sun_cone: None,
         },
         Spec {
@@ -163,6 +174,7 @@ fn main() {
             output: "rt_hand_denoise_spatial.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
             sun_cone: None,
         },
         Spec {
@@ -171,6 +183,73 @@ fn main() {
             output: "rt_hand_denoise_temporal.dxil",
             defines: &[],
             target: "cs_6_0",
+            entry: "CSMain",
+            sun_cone: None,
+        },
+        // NRC's seven kernels: the oracle compiles each entry separately with
+        // `-T cs_6_5 -E <entry>` (`nrc_gi.cpp:268-311`), so the catalog's `PerEntry` source
+        // becomes seven artifacts of the same `ShaderId`, keyed by `BakedArtifact::entry`.
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_clear_counters.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcClearCounters",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_emit_grid.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcEmitGrid",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_trace_samples.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcTraceSamples",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_metric.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcMetric",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_copy_predictions.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcCopyPredictions",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_gi_calib.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcGiCalib",
+            sun_cone: None,
+        },
+        Spec {
+            id: "NrcGi",
+            source: manifest.join("hlsl").join("nrc_gi.hlsl"),
+            output: "nrc_gi_gi_modulate.dxil",
+            defines: &[],
+            target: "cs_6_5",
+            entry: "NrcGiModulate",
             sun_cone: None,
         },
     ];
@@ -200,7 +279,14 @@ fn main() {
     let mut entries = String::new();
     for spec in &specs {
         let output = out_dir.join(spec.output);
-        compile(&dxc, &spec.source, &output, spec.defines, spec.target);
+        compile(
+            &dxc,
+            &spec.source,
+            &output,
+            spec.defines,
+            spec.target,
+            spec.entry,
+        );
         let key = match spec.sun_cone {
             Some((samples, angle, static_pattern)) => format!(
                 "Some(crate::artifacts::SunConeDefines::from_ten_thousandths({samples}, {angle}, \
@@ -210,8 +296,10 @@ fn main() {
         };
         entries.push_str(&format!(
             "    BakedArtifact {{\n        shader: ShaderId::{id},\n        sun_cone: {key},\n        \
-             bytes: include_bytes!(r\"{path}\"),\n        dxc: BAKED_DXC,\n    }},\n",
+             entry: {entry:?},\n        bytes: include_bytes!(r\"{path}\"),\n        dxc: \
+             BAKED_DXC,\n    }},\n",
             id = spec.id,
+            entry = spec.entry,
             path = forward_slashes(&output),
         ));
     }
@@ -229,12 +317,13 @@ fn main() {
 }
 
 /// Compile one source and verify the DXIL container.
-fn compile(dxc: &Path, source: &Path, output: &Path, defines: &[&str], target: &str) {
+fn compile(dxc: &Path, source: &Path, output: &Path, defines: &[&str], target: &str, entry: &str) {
     let mut command = Command::new(dxc);
     command.args(["-T", target, "-O3", "-HV", "2018"]);
-    if target.starts_with("cs_") {
-        // Compute artifacts have a single named entry; the PSO uses the blob directly.
-        command.args(["-E", "CSMain"]);
+    if !entry.is_empty() {
+        // A compute artifact is compiled for its single named entry; the PSO uses the blob
+        // directly. Library artifacts have no `-E` and export their entries in the container.
+        command.args(["-E", entry]);
     }
     command.args(defines);
     command.arg("-Fo").arg(output).arg(source);

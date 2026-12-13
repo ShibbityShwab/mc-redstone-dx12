@@ -40,27 +40,66 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use redstone_diag::evidence;
-use redstone_gpu::Device;
+use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
+use redstone_gpu::{
+    CommandSync, Device, GpuFormat, ResourceUse, Texture, TextureDescription, TextureUsage,
+};
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE,
-    D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_RANGE, D3D12_RESOURCE_DESC,
+    D3D_ROOT_SIGNATURE_VERSION_1_0, D3D12_BUFFER_UAV, D3D12_BUFFER_UAV_FLAGS,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_CPU_DESCRIPTOR_HANDLE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DESCRIPTOR_HEAP_DESC,
+    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+    D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE,
+    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_RANGE,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV, D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAGS,
     D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
     D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-    D3D12_RESOURCE_STATES, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12CommandAllocator,
-    ID3D12CommandList, ID3D12Device, ID3D12GraphicsCommandList, ID3D12PipelineState,
-    ID3D12Resource,
+    D3D12_RESOURCE_STATES, D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE,
+    D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_CBV,
+    D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
+    D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC,
+    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+    D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV,
+    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_UAV_DIMENSION_BUFFER, D3D12_UAV_DIMENSION_TEXTURE2D,
+    D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0,
+    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap,
+    ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
+    ID3D12RootSignature,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0, D3D12_ELEMENTS_LAYOUT_ARRAY,
+    D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_GEOMETRY_DESC,
+    D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+    D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+    D3D12_RAYTRACING_INSTANCE_DESC, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+    ID3D12GraphicsCommandList4,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
+    DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
 use windows::core::Interface;
 
 use crate::FfxError;
+use crate::api::FfxApiMatrix4x4;
 use crate::api::{
     self, DispatchDescRadianceCache, FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE,
     FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE, FFX_API_EFFECT_ID_RADIANCECACHE,
-    FFX_RADIANCE_CACHE_DISPATCH_INFERENCE, FFX_RADIANCECACHE_VERSION, FfxApiHeader, FfxApiResource,
-    RadianceCacheOverrides,
+    FFX_RADIANCE_CACHE_DISPATCH_INFERENCE, FFX_RADIANCE_CACHE_DISPATCH_TRAINING,
+    FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE, FFX_RADIANCE_CACHE_RESET, FFX_RADIANCECACHE_VERSION,
+    FfxApiHeader, FfxApiResource, RadianceCacheOverrides,
 };
+use crate::barrier::record_global_uav_barrier;
 use crate::barrier::{record_transition, record_uav_barrier};
 use crate::contract::{BufferContract, ProviderBuffer};
 use crate::guarded;
@@ -495,6 +534,19 @@ pub struct NrcRuntime {
     grid: Option<(u32, u32)>,
     prewarm: Option<Prewarm>,
     last_synthetic: Option<String>,
+    /// Live frame resources, one state per render size ever dispatched.
+    ///
+    /// Old sizes stay alive so a command list recorded before a resize can still reference them
+    /// (the same rule as the RR live ring). The provider buffers are shared and capacity-sized.
+    live: Vec<NrcLiveState>,
+    /// Session-global live state: bounding box, reset/lr schedules, calibration constants.
+    frame_state: NrcFrameState,
+    /// The last completed diagnostic readback (non-blocking; updated one-to-two frames behind).
+    diag: NrcDiag,
+    /// Why the live frame path cannot run (missing build-time artifacts), latched once.
+    live_error: Option<String>,
+    live_frames: u64,
+    last_frame_log: Option<String>,
 }
 
 impl Default for NrcRuntime {
@@ -551,6 +603,12 @@ impl NrcRuntime {
             grid: None,
             prewarm: None,
             last_synthetic: None,
+            live: Vec::new(),
+            frame_state: NrcFrameState::default(),
+            diag: NrcDiag::default(),
+            live_error: None,
+            live_frames: 0,
+            last_frame_log: None,
         }
     }
 
@@ -584,6 +642,7 @@ impl NrcRuntime {
     pub fn last_error(&self) -> Option<&str> {
         self.disabled
             .as_deref()
+            .or(self.live_error.as_deref())
             .or(self.create_error.as_deref())
             .or(self.load_error.as_deref())
     }
@@ -979,6 +1038,18 @@ impl NrcRuntime {
         self.render = Some(render);
         self.grid = Some((grid_w, grid_h));
         if self.buffers.is_none() {
+            // The live frame path records seven build-time DXIL kernels. A build without dxc.exe
+            // has an empty artifact table; say so here instead of failing after Java allocated its
+            // prediction/composite targets and marked the stage ready.
+            if let Some(missing) = self.missing_artifact() {
+                let message = format!(
+                    "NRC live shader artifact '{missing}' is unavailable (the build ran without \
+                     dxc.exe); the provider/contract are ready but the A-D frame path cannot run"
+                );
+                evidence(format!("[dx12-nrc-gi] {message}"));
+                self.live_error = Some(message.clone());
+                return Err(FfxError::Argument { message });
+            }
             let buffers = NrcBuffers::create(
                 device,
                 context.max_inference_samples,
@@ -1005,6 +1076,8 @@ impl NrcRuntime {
                 buffers.alloc_bytes() as f64 / 1_048_576.0
             ));
             self.buffers = Some(buffers);
+            self.frame_state = NrcFrameState::default();
+            self.diag = NrcDiag::default();
         }
         Ok(true)
     }
@@ -1031,10 +1104,28 @@ impl NrcRuntime {
                     )
                 },
             );
+            let live = if self.live_frames > 0 {
+                let d = &self.diag;
+                format!(
+                    " | live frames={} counters={}/{} canary=0x{:08X} relL1={:.4} kAmb={:.4} \
+                     kSun={:.4} ratio={:.4}",
+                    self.live_frames,
+                    d.counter_inference,
+                    d.counter_training,
+                    d.canary_clear,
+                    d.rel_l1_heldout,
+                    d.gi_k_amb,
+                    d.gi_k_sun,
+                    d.gi_ratio
+                )
+            } else if self.live_error.is_some() {
+                " | live frame path unavailable (see the error above)".to_owned()
+            } else {
+                " | live A-D frame path ready".to_owned()
+            };
             format!(
-                "NrcCache: provider/context/contract ready | provider='{}' \
-                 maxInference={} maxTraining={} | {shape} holdout={} train={}/{} | frame stages \
-                 A-D deferred: dx12NrcFrame returns false (no kernels, no caller textures)",
+                "NrcCache: provider/context/contract ready | provider='{}' maxInference={} \
+                 maxTraining={} | {shape} holdout={} train={}/{}{live}",
                 self.provider
                     .as_ref()
                     .map_or("(unknown)", |provider| provider.name.as_str()),
@@ -1116,12 +1207,18 @@ impl NrcRuntime {
             self.destroy_context(&mut context);
         }
         self.buffers = None;
+        self.live.clear();
         self.provider = None;
         self.render = None;
         self.grid = None;
         self.capacity_inference = 0;
         self.capacity_training = 0;
         self.create_error = None;
+        self.live_error = None;
+        self.live_frames = 0;
+        self.diag = NrcDiag::default();
+        self.frame_state = NrcFrameState::default();
+        self.last_frame_log = None;
         evidence("[dx12-nrc-gi] context destroyed (runtime DLL intentionally stays loaded)");
     }
 
@@ -2152,6 +2249,2638 @@ fn probe_validation_state(device: &Device) -> (bool, usize) {
     (true, errors)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Live Radiance Caching frame path (W5.7): stages A-D on the caller's command list
+// ---------------------------------------------------------------------------------------------
+
+/// The seven frozen NRC entry points, in record order (`nrc_gi.cpp:413-416`).
+pub const NRC_ENTRY_NAMES: [&str; 7] = [
+    "NrcClearCounters",
+    "NrcEmitGrid",
+    "NrcTraceSamples",
+    "NrcMetric",
+    "NrcCopyPredictions",
+    "NrcGiCalib",
+    "NrcGiModulate",
+];
+const PSO_CLEAR: usize = 0;
+const PSO_EMIT: usize = 1;
+const PSO_TRACE: usize = 2;
+const PSO_METRIC: usize = 3;
+const PSO_COPY_PREDICTIONS: usize = 4;
+const PSO_CALIB: usize = 5;
+const PSO_MODULATE: usize = 6;
+
+const NRC_SRV_COUNT: u32 = 3;
+const NRC_UAV_COUNT: u32 = 16;
+const NRC_DESCRIPTOR_COUNT: u32 = NRC_SRV_COUNT + NRC_UAV_COUNT;
+/// `NRC_CAL_GROUPS * NRC_CAL_ACC` partial sums, after the 24-float header (`nrc_gi.hlsl:895-920`).
+const NRC_CAL_GROUPS: u32 = 16;
+const NRC_CAL_ACC: u32 = 20;
+const NRC_CAL_OUT: u32 = 24;
+const NRC_CAL_ELEMENTS: u32 = NRC_CAL_OUT + NRC_CAL_GROUPS * NRC_CAL_ACC; // 344
+/// `kHeldRing` (`nrc_gi.cpp`): the held-out error rolling window.
+const NRC_HELD_RING: usize = 192;
+/// The frozen readback map: counters 16 B, metric 64 B, predOut0 16 B, predIn0 48 B, then the
+/// calibration partials at offset 144 (`nrc_gi.cpp:1292-1305`).
+const NRC_READBACK_CAL_OFFSET: u64 = 144;
+const NRC_READBACK_BYTES: u64 = NRC_READBACK_CAL_OFFSET + (NRC_CAL_GROUPS * NRC_CAL_ACC) as u64 * 4;
+
+/// The 544-byte `NrcParams` cbuffer (`nrc_gi.hlsl:72-93`, `NrcGpuParams` in `nrc_gi.cpp:421-447`).
+///
+/// Every member is a `float4`; the first 17 blocks are `InvViewProj` (one 16-float matrix, laid out
+/// as four float4 rows) through `Misc5`, followed by the 8-light Remix block. The frame path always
+/// writes `light_misc[0] = 0` in this milestone (local block lights are deferred), which the shader
+/// treats as "disabled".
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NrcGpuParams {
+    pub inv_view_proj: [f32; 16],
+    pub camera_pos: [f32; 4],
+    pub sun_dir: [f32; 4],
+    pub sun_color: [f32; 4],
+    pub sky_color: [f32; 4],
+    pub bounds_lower: [f32; 4],
+    pub bounds_upper: [f32; 4],
+    pub dims: [f32; 4],
+    pub misc0: [f32; 4],
+    pub misc1: [f32; 4],
+    pub misc2: [f32; 4],
+    pub misc3: [f32; 4],
+    pub misc4: [f32; 4],
+    pub misc5: [f32; 4],
+    pub light_pos_range: [[f32; 4]; 8],
+    pub light_color_int: [[f32; 4]; 8],
+    pub light_misc: [f32; 4],
+}
+
+/// The camera inputs the NRC frame path consumes (the first 86 floats of Java's shared block).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NrcLiveCamera {
+    /// Column-major `invViewProj` exactly as Java pushes it (`[16,32)` of the block); the shader
+    /// multiplies `mul(float4(ndc, depth, 1), InvViewProj)` like the frozen host.
+    pub inv_view_proj: [f32; 16],
+    /// Camera world position (`[80,83)`).
+    pub position: [f32; 3],
+    /// Unit direction **towards** the sun (`-block[83..86]`, like `nrc_gi.cpp:1742-1747`).
+    pub sun_direction: [f32; 3],
+}
+
+impl NrcLiveCamera {
+    /// Normalise the sun and leave a fallback for a degenerate block.
+    #[must_use]
+    pub fn sanitised(self) -> Self {
+        let mut sun = self.sun_direction;
+        let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+        if length > 1e-6 && length.is_finite() {
+            sun = [sun[0] / length, sun[1] / length, sun[2] / length];
+        } else {
+            sun = [0.0, 1.0, 0.0];
+        }
+        let mut matrix = self.inv_view_proj;
+        if !matrix.iter().all(|value| value.is_finite()) {
+            matrix = FfxApiMatrix4x4::identity().to_row_major();
+        }
+        Self {
+            inv_view_proj: matrix,
+            position: self.position,
+            sun_direction: sun,
+        }
+    }
+}
+
+/// Everything one live `dx12NrcFrame` needs.
+pub struct NrcFrameInputs<'a> {
+    /// The game's open command list, owned by the W2 command context (the runtime records into the
+    /// same list and uses the context's state tracker for the caller-owned textures).
+    pub context: &'a mut CommandContext,
+    /// World depth (R32_FLOAT / D32_FLOAT / R32_TYPELESS), sampled as `DepthTex` (t0).
+    pub depth: &'a Texture,
+    /// Reduced-resolution RGBA16F prediction target (u7), caller-owned.
+    pub prediction: &'a Texture,
+    /// Full-resolution RGBA16F composite terms (u15), caller-owned.
+    pub composite: &'a Texture,
+    /// RGBA8_UNORM display-encoded world colour copy (t2), caller-owned; left in `COMMON`.
+    pub scene_color: &'a Texture,
+    /// GPU virtual address of the chunk TLAS (t1). No TLAS → the caller must not call this.
+    pub tlas_gpu_va: u64,
+    /// Chunk scene AABB; the cache's position-normalisation box (camera ±48 without it).
+    pub scene_bounds: Option<([f32; 3], [f32; 3])>,
+    pub camera: NrcLiveCamera,
+    pub render_size: (u32, u32),
+}
+
+/// One live frame's shape and counters, for the evidence line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NrcFrameStats {
+    pub frame: u64,
+    pub grid: (u32, u32),
+    pub grid_count: u32,
+    pub inference: u32,
+    pub training: u32,
+    pub reset: bool,
+    pub millis: f64,
+}
+
+/// The measured diagnostics the frozen `dx12NrcDiag` array exposes (`jni_bridge_nrc.cpp:243-270`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NrcDiag {
+    pub valid: bool,
+    pub frame: u64,
+    pub counter_inference: u32,
+    pub counter_training: u32,
+    pub canary_clear: u32,
+    pub canary_grid_count: u32,
+    pub shader_grid_count: i32,
+    pub shader_grid_w: i32,
+    pub shader_render_w: i32,
+    pub pred_out0: [f32; 4],
+    pub pred_in0: [f32; 12],
+    pub grid_samples: i32,
+    pub train_samples: i32,
+    pub holdout_samples: i32,
+    pub n_heldout: i32,
+    pub rel_l1_heldout: f32,
+    pub abs_l1_heldout: f32,
+    pub mean_target_heldout: f32,
+    pub rel_l1_train: f32,
+    pub abs_l1_train: f32,
+    pub mean_target_train: f32,
+    pub n_train: i32,
+    pub resets: i64,
+    pub learning_rate: f32,
+    pub rel_l1_heldout_rolling: f32,
+    pub n_rolling: i32,
+    pub rel_drift_heldout: f32,
+    pub n_drift: i32,
+    pub gi_ratio: f32,
+    pub gi_k_amb: f32,
+    pub gi_k_sun: f32,
+    pub gi_term_flat: f32,
+    pub gi_scene_flat: f32,
+    pub gi_term_shadow: f32,
+    pub gi_scene_shadow: f32,
+    pub gi_term_side: f32,
+    pub gi_scene_side: f32,
+    pub gi_term_corner: f32,
+    pub gi_scene_corner: f32,
+    pub gi_mean_scene_lit: f32,
+    pub gi_mean_scene_shadow: f32,
+    pub gi_cal_samples: i32,
+    pub gi_cal_groups: i32,
+}
+
+impl NrcDiag {
+    /// The frozen 33-float JNI array (index 32 is unused and stays 0).
+    #[must_use]
+    pub fn array(&self) -> [f32; 33] {
+        let mut out = [0.0f32; 33];
+        out[0] = self.counter_inference as f32;
+        out[1] = self.counter_training as f32;
+        out[2] = self.grid_samples as f32;
+        out[3] = self.n_heldout as f32;
+        out[4] = self.rel_l1_heldout;
+        out[5] = self.abs_l1_heldout;
+        out[6] = self.mean_target_heldout;
+        out[7] = self.rel_l1_train;
+        out[8] = self.abs_l1_train;
+        out[9] = self.mean_target_train;
+        out[10] = self.n_train as f32;
+        out[11] = self.canary_clear as f32;
+        out[12] = self.resets as f32;
+        out[13] = self.learning_rate;
+        out[14] = self.rel_l1_heldout_rolling;
+        out[15] = self.rel_drift_heldout;
+        out[16] = self.n_drift as f32;
+        out[17] = self.gi_ratio;
+        out[18] = self.gi_k_amb;
+        out[19] = self.gi_k_sun;
+        out[20] = self.gi_term_flat;
+        out[21] = self.gi_scene_flat;
+        out[22] = self.gi_term_shadow;
+        out[23] = self.gi_scene_shadow;
+        out[24] = self.gi_term_side;
+        out[25] = self.gi_scene_side;
+        out[26] = self.gi_term_corner;
+        out[27] = self.gi_scene_corner;
+        out[28] = self.gi_mean_scene_lit;
+        out[29] = self.gi_mean_scene_shadow;
+        out[30] = self.gi_cal_samples as f32;
+        out[31] = self.gi_cal_groups as f32;
+        out
+    }
+
+    /// One-line summary for `dll-diag.log` (mirrors the frozen `metric f=` / `gi f=` split).
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        format!(
+            "frame={} counters={}/{} canary=0x{:08X} grid={} metric[held relL1={:.4} roll={:.4} \
+             n={} train relL1={:.4} n={}] lr={:.6} resets={} | gi ratio={:.4} kAmb={:.4} \
+             kSun={:.4} n={} term/scene flat={:.3}/{:.3} sh={:.3}/{:.3} side={:.3}/{:.3} \
+             corner={:.3}/{:.3}",
+            self.frame,
+            self.counter_inference,
+            self.counter_training,
+            self.canary_clear,
+            self.grid_samples,
+            self.rel_l1_heldout,
+            self.rel_l1_heldout_rolling,
+            self.n_heldout,
+            self.rel_l1_train,
+            self.n_train,
+            self.learning_rate,
+            self.resets,
+            self.gi_ratio,
+            self.gi_k_amb,
+            self.gi_k_sun,
+            self.gi_cal_samples,
+            self.gi_term_flat,
+            self.gi_scene_flat,
+            self.gi_term_shadow,
+            self.gi_scene_shadow,
+            self.gi_term_side,
+            self.gi_scene_side,
+            self.gi_term_corner,
+            self.gi_scene_corner
+        )
+    }
+}
+
+/// The session-global mutable state of the live stage (everything that is not a GPU resource).
+#[derive(Debug, Clone)]
+struct NrcFrameState {
+    frame: u64,
+    bbox_lower: [f32; 3],
+    bbox_upper: [f32; 3],
+    bbox_init: bool,
+    prev_camera: [f32; 3],
+    prev_camera_valid: bool,
+    prev_sun: [f32; 3],
+    prev_sun_valid: bool,
+    resets: i64,
+    last_reset_frame: i64,
+    reset_next: bool,
+    train_steps: i64,
+    cal_k_amb: f32,
+    cal_k_sun: f32,
+    cal_ratio: f32,
+    cal_valid: bool,
+    /// Values for the `gi f=` evidence line (the frozen `NrcGiDiag` gi block).
+    gi_term_flat: f32,
+    gi_scene_flat: f32,
+    gi_term_shadow: f32,
+    gi_scene_shadow: f32,
+    gi_term_side: f32,
+    gi_scene_side: f32,
+    gi_term_corner: f32,
+    gi_scene_corner: f32,
+    gi_mean_scene_lit: f32,
+    gi_mean_scene_shadow: f32,
+    gi_cal_samples: i32,
+    held_ring: [f32; NRC_HELD_RING],
+    held_ring_pos: usize,
+    held_ring_count: usize,
+    last_do_train: bool,
+    last_lr: f32,
+    last_reset_reason: Option<&'static str>,
+    /// Frame shape echoed into the diagnostic array (the readback itself arrives one frame later).
+    grid_count: u32,
+    holdout_samples: u32,
+    train_samples: u32,
+}
+
+impl Default for NrcFrameState {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            bbox_lower: [0.0; 3],
+            bbox_upper: [0.0; 3],
+            bbox_init: false,
+            prev_camera: [0.0; 3],
+            prev_camera_valid: false,
+            prev_sun: [0.0; 3],
+            prev_sun_valid: false,
+            resets: 0,
+            last_reset_frame: -1_000_000,
+            reset_next: true,
+            train_steps: 0,
+            cal_k_amb: 0.20,
+            cal_k_sun: 0.55,
+            cal_ratio: 0.0,
+            cal_valid: false,
+            gi_term_flat: 0.0,
+            gi_scene_flat: 0.0,
+            gi_term_shadow: 0.0,
+            gi_scene_shadow: 0.0,
+            gi_term_side: 0.0,
+            gi_scene_side: 0.0,
+            gi_term_corner: 0.0,
+            gi_scene_corner: 0.0,
+            gi_mean_scene_lit: 0.0,
+            gi_mean_scene_shadow: 0.0,
+            gi_cal_samples: 0,
+            held_ring: [0.0; NRC_HELD_RING],
+            held_ring_pos: 0,
+            held_ring_count: 0,
+            last_do_train: false,
+            last_lr: 0.0,
+            last_reset_reason: None,
+            grid_count: 0,
+            holdout_samples: 0,
+            train_samples: 0,
+        }
+    }
+}
+
+impl NrcFrameState {
+    fn push_heldout(&mut self, value: f32) {
+        self.held_ring[self.held_ring_pos] = value;
+        self.held_ring_pos = (self.held_ring_pos + 1) % NRC_HELD_RING;
+        if self.held_ring_count < NRC_HELD_RING {
+            self.held_ring_count += 1;
+        }
+    }
+
+    fn heldout_rolling(&self) -> f32 {
+        if self.held_ring_count == 0 {
+            return 0.0;
+        }
+        let sum: f32 = self.held_ring[..self.held_ring_count].iter().sum();
+        sum / self.held_ring_count as f32
+    }
+}
+
+/// One size's live GPU resources (the working buffers are grid-sized; provider buffers are shared).
+struct NrcLiveState {
+    width: u32,
+    height: u32,
+    grid_w: u32,
+    grid_h: u32,
+    grid_count: u32,
+    holdout: u32,
+    train_cap: u32,
+    root: ID3D12RootSignature,
+    pso: Vec<ID3D12PipelineState>,
+    heap: ID3D12DescriptorHeap,
+    increment: u32,
+    params: ID3D12Resource,
+    params_ptr: *mut u8,
+    held_target: ID3D12Resource,
+    held_prev: ID3D12Resource,
+    grid_slot: ID3D12Resource,
+    held_slot: ID3D12Resource,
+    train_slot: ID3D12Resource,
+    metric: ID3D12Resource,
+    grid_geom: ID3D12Resource,
+    grid_vis: ID3D12Resource,
+    gi_calib: ID3D12Resource,
+    readback: ID3D12Resource,
+    copy_allocator: ID3D12CommandAllocator,
+    copy_list: ID3D12GraphicsCommandList,
+    read_fence: ID3D12Fence,
+    read_value: u64,
+    read_pending: bool,
+    /// The frame whose kernels the pending copy read.
+    copied_frame: u64,
+}
+
+// SAFETY: `params_ptr` is a persistent mapping owned by `params`, which the state owns; every use
+// is serialized through the bridge mutex like the rest of the renderer's COM objects.
+unsafe impl Send for NrcLiveState {}
+
+impl NrcGpuParams {
+    /// Copy the block into the persistently mapped cbuffer.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be a writable mapping of at least 544 bytes.
+    pub(crate) unsafe fn write_to(&self, pointer: *mut u8) {
+        debug_assert_eq!(std::mem::size_of::<Self>(), 544);
+        // SAFETY: the caller's contract covers the mapping; the struct is plain old data (no
+        // padding: every member is a float4 block).
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self as *const Self as *const u8,
+                pointer,
+                std::mem::size_of::<Self>(),
+            )
+        };
+    }
+}
+
+fn create_nrc_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, FfxError> {
+    let ranges = [
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: NRC_SRV_COUNT,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: NRC_UAV_COUNT,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+    ];
+    let parameters = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                },
+            },
+            ShaderVisibility: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &ranges[0],
+                },
+            },
+            ShaderVisibility: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &ranges[1],
+                },
+            },
+            ShaderVisibility: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_ALL,
+        },
+    ];
+    let description = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: parameters.len() as u32,
+        pParameters: parameters.as_ptr(),
+        NumStaticSamplers: 0,
+        pStaticSamplers: ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+    let mut errors: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+    // SAFETY: the description and the ranges it points at outlive the call.
+    unsafe {
+        D3D12SerializeRootSignature(
+            &description,
+            D3D_ROOT_SIGNATURE_VERSION_1_0,
+            &mut blob,
+            Some(&mut errors),
+        )
+    }
+    .map_err(|error| FfxError::Hresult {
+        call: "NRC D3D12SerializeRootSignature",
+        code: error.code().0 as u32,
+    })?;
+    let blob = blob.ok_or(FfxError::Argument {
+        message: "NRC: root-signature serialiser returned no blob".to_owned(),
+    })?;
+    // SAFETY: the blob owns a valid serialised signature until it drops after the create.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+    };
+    // SAFETY: `bytes` is a valid serialised root signature and the device is live.
+    unsafe { device.CreateRootSignature(0, bytes) }.map_err(|error| FfxError::Hresult {
+        call: "NRC CreateRootSignature",
+        code: error.code().0 as u32,
+    })
+}
+
+fn create_nrc_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    entry: &str,
+) -> Result<ID3D12PipelineState, FfxError> {
+    let artifact = redstone_shaders::find_shader_entry(redstone_shaders::ShaderId::NrcGi, entry)
+        .ok_or_else(|| FfxError::Argument {
+            message: format!(
+                "NRC: shader artifact '{entry}' is unavailable (build without dxc.exe?)"
+            ),
+        })?;
+    // SAFETY: the DXIL bytes and root signature outlive the call; `CS` describes them.
+    unsafe {
+        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: artifact.bytes.as_ptr().cast(),
+                BytecodeLength: artifact.bytes.len(),
+            },
+            ..Default::default()
+        })
+    }
+    .map_err(|error| FfxError::Hresult {
+        call: "NRC CreateComputePipelineState",
+        code: error.code().0 as u32,
+    })
+}
+
+fn create_nrc_heap(device: &ID3D12Device) -> Result<ID3D12DescriptorHeap, FfxError> {
+    let description = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        NumDescriptors: NRC_DESCRIPTOR_COUNT,
+        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        NodeMask: 0,
+    };
+    // SAFETY: POD descriptor heap; the returned object owns its reference.
+    unsafe {
+        device
+            .CreateDescriptorHeap(&description)
+            .map_err(|error| FfxError::Hresult {
+                call: "NRC CreateDescriptorHeap",
+                code: error.code().0 as u32,
+            })
+    }
+}
+
+impl NrcLiveState {
+    fn create(
+        device: &Device,
+        render: (u32, u32),
+        grid: (u32, u32),
+        grid_count: u32,
+        holdout: u32,
+        train_cap: u32,
+    ) -> Result<Self, FfxError> {
+        let raw = device.raw_device();
+        let working = |label: &'static str, bytes: u64| -> Result<ID3D12Resource, FfxError> {
+            create_buffer(
+                device,
+                bytes.max(4),
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+            .map_err(|error| FfxError::Argument {
+                message: format!("NRC live working buffer '{label}': {error}"),
+            })
+        };
+        let holdout_records = u64::from(holdout.max(1));
+        let held_target = working("heldTarget", holdout_records * 12)?;
+        let held_prev = working("heldPrev", holdout_records * 12)?;
+        let grid_slot = working("gridSlot", u64::from(grid_count) * 4)?;
+        let held_slot = working("heldSlot", holdout_records * 4)?;
+        let train_slot = working("trainSlot", u64::from(train_cap) * 4)?;
+        let metric = working("metric", 16 * 4)?;
+        let grid_geom = working("gridGeom", u64::from(grid_count) * 32)?;
+        let grid_vis = working("gridVis", u64::from(grid_count) * 4)?;
+        let gi_calib = working("giCalib", u64::from(NRC_CAL_ELEMENTS) * 4)?;
+        let params = create_buffer(
+            device,
+            544,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            D3D12_RESOURCE_FLAG_NONE,
+        )?;
+        let params_ptr = map_range(&params, 544)?;
+        let readback = create_buffer(
+            device,
+            NRC_READBACK_BYTES,
+            D3D12_HEAP_TYPE_READBACK,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_FLAG_NONE,
+        )?;
+        let root = create_nrc_root_signature(raw)?;
+        let pso = NRC_ENTRY_NAMES
+            .iter()
+            .map(|entry| create_nrc_pipeline(raw, &root, entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let heap = create_nrc_heap(raw)?;
+        // SAFETY: a live device only reads the descriptor increment.
+        let increment =
+            unsafe { raw.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        // SAFETY: POD command objects; the allocator is only reset after the previous submission's
+        // fence completed (checked in `submit_readback_copy`).
+        let (copy_allocator, copy_list) = unsafe {
+            let allocator: ID3D12CommandAllocator = raw
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .map_err(|error| FfxError::Hresult {
+                    call: "NRC copy CreateCommandAllocator",
+                    code: error.code().0 as u32,
+                })?;
+            let list: ID3D12GraphicsCommandList = raw
+                .CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    &allocator,
+                    None::<&ID3D12PipelineState>,
+                )
+                .map_err(|error| FfxError::Hresult {
+                    call: "NRC copy CreateCommandList",
+                    code: error.code().0 as u32,
+                })?;
+            // `CreateCommandList` returns the list open; close it so the first
+            // `submit_readback_copy` can reset the allocator (a reset fails while a list is open).
+            list.Close().map_err(|error| FfxError::Hresult {
+                call: "NRC copy initial Close",
+                code: error.code().0 as u32,
+            })?;
+            (allocator, list)
+        };
+        // SAFETY: typed fence creation; the fence is owned by the returned state.
+        let read_fence: ID3D12Fence = unsafe {
+            raw.CreateFence::<ID3D12Fence>(
+                0,
+                windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "NRC readback CreateFence",
+                code: error.code().0 as u32,
+            })?
+        };
+        evidence(format!(
+            "[dx12-nrc-gi] live state ready: render {}x{} grid {}x{} ({} cells) holdout={} \
+             train={} shaders={} DXIL={{",
+            render.0,
+            render.1,
+            grid.0,
+            grid.1,
+            grid_count,
+            holdout,
+            train_cap,
+            NRC_ENTRY_NAMES.join(",")
+        ));
+        let state = Self {
+            width: render.0,
+            height: render.1,
+            grid_w: grid.0,
+            grid_h: grid.1,
+            grid_count,
+            holdout,
+            train_cap,
+            root,
+            pso,
+            heap,
+            increment,
+            params,
+            params_ptr,
+            held_target,
+            held_prev,
+            grid_slot,
+            held_slot,
+            train_slot,
+            metric,
+            grid_geom,
+            grid_vis,
+            gi_calib,
+            readback,
+            copy_allocator,
+            copy_list,
+            read_fence,
+            read_value: 0,
+            read_pending: false,
+            copied_frame: 0,
+        };
+        evidence(
+            "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t2)/UAV(u0..u15) slots=19",
+        );
+        Ok(state)
+    }
+
+    fn cpu_handle(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the heap is live; the getter only reads a handle value.
+        let start = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
+        D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: start.ptr + (index * self.increment) as usize,
+        }
+    }
+
+    fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the heap is live; the getter only reads a handle value.
+        let start = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
+        D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: start.ptr + u64::from(index * self.increment),
+        }
+    }
+
+    fn write_srv_texture(
+        &self,
+        device: &ID3D12Device,
+        index: u32,
+        format: DXGI_FORMAT,
+        texture: &Texture,
+    ) {
+        let description = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: 1,
+                    PlaneSlice: 0,
+                    ResourceMinLODClamp: 0.0,
+                },
+            },
+        };
+        // SAFETY: the heap/descriptor are live and `texture` is a 2D resource in a compatible state.
+        unsafe {
+            device.CreateShaderResourceView(
+                Some(texture.raw()),
+                Some(&description),
+                self.cpu_handle(index),
+            );
+        }
+    }
+
+    fn write_srv_tlas(&self, device: &ID3D12Device, index: u32, gpu_va: u64) {
+        let description = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                RaytracingAccelerationStructure: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
+                    Location: gpu_va,
+                },
+            },
+        };
+        // SAFETY: a TLAS SRV takes no resource pointer; the heap/descriptor are live.
+        unsafe {
+            device.CreateShaderResourceView(None, Some(&description), self.cpu_handle(index))
+        };
+    }
+
+    fn write_uav_texture(
+        &self,
+        device: &ID3D12Device,
+        index: u32,
+        format: DXGI_FORMAT,
+        texture: &Texture,
+    ) {
+        let description = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_UAV {
+                    MipSlice: 0,
+                    PlaneSlice: 0,
+                },
+            },
+        };
+        // SAFETY: the heap/descriptor are live and `texture` was created with UAV usage.
+        unsafe {
+            device.CreateUnorderedAccessView(
+                texture.raw(),
+                None,
+                Some(&description),
+                self.cpu_handle(index),
+            );
+        }
+    }
+
+    fn write_uav_buffer(
+        &self,
+        device: &ID3D12Device,
+        index: u32,
+        resource: &ID3D12Resource,
+        stride: u32,
+        elements: u32,
+    ) {
+        let description = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_UAV {
+                    FirstElement: 0,
+                    NumElements: elements.max(1),
+                    StructureByteStride: stride,
+                    CounterOffsetInBytes: 0,
+                    Flags: D3D12_BUFFER_UAV_FLAGS(0),
+                },
+            },
+        };
+        // SAFETY: the heap/descriptor/resource are live; the view is a structured UAV.
+        unsafe {
+            device.CreateUnorderedAccessView(
+                resource,
+                None,
+                Some(&description),
+                self.cpu_handle(index),
+            );
+        }
+    }
+
+    /// Write all 19 descriptors for this frame (the provider buffers are shared; the textures are
+    /// caller-owned and can change when Java resizes).
+    fn write_descriptors(
+        &self,
+        device: &ID3D12Device,
+        buffers: &NrcBuffers,
+        inputs: &NrcFrameInputs<'_>,
+    ) {
+        // t0 depth, t1 TLAS, t2 scene colour.
+        self.write_srv_texture(device, 0, DXGI_FORMAT_R32_FLOAT, inputs.depth);
+        self.write_srv_tlas(device, 1, inputs.tlas_gpu_va);
+        self.write_srv_texture(device, 2, DXGI_FORMAT_R8G8B8A8_UNORM, inputs.scene_color);
+        // u0..u4 / heap slots 3..7: the five provider buffers (contract-bound descriptions).
+        self.write_uav_buffer(device, 3, buffers.sample_counters.raw(), 4, 4);
+        self.write_uav_buffer(
+            device,
+            4,
+            buffers.prediction_inputs.raw(),
+            crate::contract::NRC_INPUT_RECORD_BYTES,
+            buffers.capacity_inference,
+        );
+        self.write_uav_buffer(
+            device,
+            5,
+            buffers.train_inputs.raw(),
+            crate::contract::NRC_INPUT_RECORD_BYTES,
+            buffers.capacity_training,
+        );
+        self.write_uav_buffer(
+            device,
+            6,
+            buffers.prediction_outputs.raw(),
+            crate::contract::NRC_OUTPUT_RECORD_BYTES,
+            buffers.capacity_inference,
+        );
+        self.write_uav_buffer(
+            device,
+            7,
+            buffers.train_targets.raw(),
+            crate::contract::NRC_OUTPUT_RECORD_BYTES,
+            buffers.capacity_training,
+        );
+        // u5 = heldTarget (8), u6 = metric (9), u7 = predTex (10).
+        self.write_uav_buffer(device, 8, &self.held_target, 12, self.holdout);
+        self.write_uav_buffer(device, 9, &self.metric, 4, 16);
+        self.write_uav_texture(
+            device,
+            10,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            inputs.prediction,
+        );
+        // u8..u14 / heap slots 11..17: engine-owned working buffers.
+        self.write_uav_buffer(device, 11, &self.grid_slot, 4, self.grid_count);
+        self.write_uav_buffer(device, 12, &self.held_slot, 4, self.holdout);
+        self.write_uav_buffer(device, 13, &self.train_slot, 4, self.train_cap);
+        self.write_uav_buffer(device, 14, &self.held_prev, 12, self.holdout);
+        self.write_uav_buffer(device, 15, &self.grid_geom, 16, self.grid_count * 2);
+        self.write_uav_buffer(device, 16, &self.grid_vis, 4, self.grid_count);
+        self.write_uav_buffer(device, 17, &self.gi_calib, 4, NRC_CAL_ELEMENTS);
+        // u15 = giTex (18).
+        self.write_uav_texture(device, 18, DXGI_FORMAT_R16G16B16A16_FLOAT, inputs.composite);
+    }
+
+    fn bind(&self, list: &ID3D12GraphicsCommandList) {
+        let heaps = [Some(self.heap.clone())];
+        let srv = self.gpu_handle(0);
+        let uav = self.gpu_handle(NRC_SRV_COUNT);
+        // SAFETY: every object is live; the heap/root signature/PSO match and the cbuffer mapping
+        // is persistent for the state's lifetime.
+        unsafe {
+            list.SetDescriptorHeaps(&heaps);
+            list.SetComputeRootSignature(&self.root);
+            // SAFETY: the buffer is an upload resource with a GPU virtual address.
+            list.SetComputeRootConstantBufferView(0, self.params.GetGPUVirtualAddress());
+            list.SetComputeRootDescriptorTable(1, srv);
+            list.SetComputeRootDescriptorTable(2, uav);
+        }
+    }
+
+    fn dispatch(&self, list: &ID3D12GraphicsCommandList, pso: usize, groups_x: u32, groups_y: u32) {
+        // SAFETY: the PSO belongs to this state's root signature, the list is open, and the global
+        // UAV barrier after it is the frozen host's `barrierUav(l, nullptr)`.
+        unsafe {
+            list.SetPipelineState(&self.pso[pso]);
+            list.Dispatch(groups_x.max(1), groups_y.max(1), 1);
+        }
+        record_global_uav_barrier(list);
+    }
+
+    fn readback_complete(&self) -> bool {
+        // SAFETY: GetCompletedValue reads the fence's current value.
+        unsafe { self.read_fence.GetCompletedValue() >= self.read_value }
+    }
+
+    /// Record the previous frame's counters/metric/predictions/calibration into the READBACK
+    /// buffer and submit the copy list.
+    ///
+    /// The copy runs at the *start* of a frame, i.e. after the previous frame's game list was
+    /// submitted, so the queue order is "frame N kernels → copy list → frame N+1 kernels". This is
+    /// the frozen host's readback without its queue-signal-at-record-time bug: the signal is
+    /// queued behind the copy and polled, never waited on.
+    fn submit_readback_copy(
+        &mut self,
+        device: &Device,
+        buffers: &NrcBuffers,
+        copied_frame: u64,
+    ) -> Result<(), FfxError> {
+        if self.read_pending {
+            return Ok(());
+        }
+        // SAFETY: the previous copy (if any) completed or a fence wait below would be needed; the
+        // allocator/list are only reset when not pending.
+        unsafe {
+            self.copy_allocator
+                .Reset()
+                .map_err(|error| FfxError::Hresult {
+                    call: "NRC readback allocator Reset",
+                    code: error.code().0 as u32,
+                })?;
+            self.copy_list
+                .Reset(&self.copy_allocator, None::<&ID3D12PipelineState>)
+                .map_err(|error| FfxError::Hresult {
+                    call: "NRC readback list Reset",
+                    code: error.code().0 as u32,
+                })?;
+        }
+        let list = &self.copy_list;
+        // (source, readback offset, source offset, bytes).
+        let pairs: [(&ID3D12Resource, u64, u64, u64); 5] = [
+            (buffers.sample_counters.raw(), 0, 0, 16),
+            (&self.metric, 16, 0, 64),
+            (buffers.prediction_outputs.raw(), 80, 0, 16),
+            (buffers.prediction_inputs.raw(), 96, 0, 48),
+            (
+                &self.gi_calib,
+                NRC_READBACK_CAL_OFFSET,
+                u64::from(NRC_CAL_OUT) * 4,
+                u64::from(NRC_CAL_GROUPS * NRC_CAL_ACC) * 4,
+            ),
+        ];
+        for (source, destination_offset, source_offset, bytes) in pairs {
+            record_transition(
+                list,
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            // SAFETY: source is in COPY_SOURCE and the READBACK buffer is in COPY_DEST; both are
+            // live and the copy stays inside their allocations.
+            unsafe {
+                list.CopyBufferRegion(
+                    &self.readback,
+                    destination_offset,
+                    source,
+                    source_offset,
+                    bytes,
+                )
+            };
+            record_transition(
+                list,
+                source,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+        }
+        // SAFETY: the list is open and holds only copy work; the queue accepts it while the game
+        // list is still being recorded.
+        unsafe {
+            list.Close().map_err(|error| FfxError::Hresult {
+                call: "NRC readback Close",
+                code: error.code().0 as u32,
+            })?;
+            let command_lists = [Some(list.cast::<ID3D12CommandList>().map_err(|error| {
+                FfxError::Hresult {
+                    call: "NRC readback cast",
+                    code: error.code().0 as u32,
+                }
+            })?)];
+            device.queue().raw().ExecuteCommandLists(&command_lists);
+        }
+        self.read_value = self.read_value.wrapping_add(1);
+        // SAFETY: `raw` is the live device's queue and fence; the signal is queued after the copy.
+        unsafe {
+            device
+                .queue()
+                .raw()
+                .Signal(&self.read_fence, self.read_value)
+                .map_err(|error| FfxError::Hresult {
+                    call: "NRC readback fence Signal",
+                    code: error.code().0 as u32,
+                })?;
+        }
+        self.read_pending = true;
+        self.copied_frame = copied_frame;
+        Ok(())
+    }
+
+    /// Map the readback buffer if the copy completed. Returns the bytes and clears the pending bit.
+    fn poll_readback(&mut self) -> Option<Vec<u8>> {
+        if !self.read_pending || !self.readback_complete() {
+            return None;
+        }
+        let bytes = match map_bytes(&self.readback, NRC_READBACK_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                evidence(format!("[dx12-nrc-gi] readback map failed: {error}"));
+                return None;
+            }
+        };
+        self.read_pending = false;
+        Some(bytes)
+    }
+
+    fn copied_frame(&self) -> u64 {
+        self.copied_frame
+    }
+}
+
+fn map_bytes(resource: &ID3D12Resource, bytes: u64) -> Result<Vec<u8>, FfxError> {
+    let mut mapped: *mut c_void = ptr::null_mut();
+    let range = D3D12_RANGE {
+        Begin: 0,
+        End: bytes as usize,
+    };
+    // SAFETY: a READBACK resource whose copy completed; the range is its exact size.
+    unsafe {
+        resource
+            .Map(
+                0,
+                Some(&range as *const D3D12_RANGE),
+                Some(&mut mapped as *mut _),
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "NRC diag Map",
+                code: error.code().0 as u32,
+            })?;
+    }
+    if mapped.is_null() {
+        return Err(FfxError::Argument {
+            message: "NRC diag: Map returned null".to_owned(),
+        });
+    }
+    // SAFETY: the mapping covers `bytes` and the Vec copies before the unmap.
+    let out = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), bytes as usize).to_vec() };
+    // SAFETY: no read happens after this call.
+    unsafe {
+        let no_write = D3D12_RANGE { Begin: 0, End: 0 };
+        resource.Unmap(0, Some(&no_write as *const D3D12_RANGE));
+    }
+    Ok(out)
+}
+
+fn open_nrc_list(context: &mut CommandContext) -> Result<ID3D12GraphicsCommandList, FfxError> {
+    // The guard snapshots the list and invalidates the cached draw state on drop, i.e. the
+    // manifest's `rebindOwnDrawState` discipline; our own binds after the provider re-establish the
+    // compute state, and the next `setPipeline` re-issues everything because the cache is invalid.
+    let guard = ForeignDispatch::begin(context);
+    guard
+        .command_list()
+        .cloned()
+        .ok_or_else(|| FfxError::Argument {
+            message: "NRC: no open command list".to_owned(),
+        })
+}
+
+fn nrc_transition(
+    context: &mut CommandContext,
+    texture: &Texture,
+    usage: ResourceUse,
+) -> Result<(), FfxError> {
+    context
+        .transition_texture(texture, usage)
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC: transition '{}': {error}", texture.debug_name()),
+        })
+}
+
+fn snap_lo(value: f32, step: f32) -> f32 {
+    if step <= 0.0 || !step.is_finite() {
+        return value;
+    }
+    (value / step).floor() * step
+}
+
+fn snap_hi(value: f32, step: f32) -> f32 {
+    if step <= 0.0 || !step.is_finite() {
+        return value;
+    }
+    (value / step).ceil() * step
+}
+
+fn nrc_norm_coord(position: f32, lower: f32, upper: f32) -> f32 {
+    let extent = upper - lower;
+    let normalised = if extent > 1e-6 {
+        (position - lower) / extent
+    } else {
+        0.5
+    };
+    (normalised - 0.5) / 1.05 + 0.5
+}
+
+/// The furthest any scene position's encoding moves under a box change (`nrc_gi.cpp:684-700`).
+fn bbox_encoding_shift(
+    old_lower: [f32; 3],
+    old_upper: [f32; 3],
+    new_lower: [f32; 3],
+    new_upper: [f32; 3],
+) -> f32 {
+    let mut worst = 0.0f32;
+    for corner in 0..8 {
+        for axis in 0..3 {
+            let position = if (corner >> axis) & 1 == 1 {
+                old_upper[axis]
+            } else {
+                old_lower[axis]
+            };
+            let before = nrc_norm_coord(position, old_lower[axis], old_upper[axis]);
+            let after = nrc_norm_coord(position, new_lower[axis], new_upper[axis]);
+            worst = worst.max((after - before).abs());
+        }
+    }
+    worst
+}
+
+/// Update the cache's normalisation box and return how far the encoding moved.
+fn update_scene_box(
+    state: &mut NrcFrameState,
+    config: &NrcConfig,
+    camera: [f32; 3],
+    bounds: Option<([f32; 3], [f32; 3])>,
+    frame: u64,
+) -> f32 {
+    let old_lower = state.bbox_lower;
+    let old_upper = state.bbox_upper;
+    let had_box = state.bbox_init;
+    let step = config.bbox_snap_blocks;
+    match bounds {
+        Some((lower, upper)) => {
+            if !state.bbox_init {
+                for axis in 0..3 {
+                    state.bbox_lower[axis] = snap_lo(lower[axis] - 1.0, step);
+                    state.bbox_upper[axis] = snap_hi(upper[axis] + 1.0, step);
+                }
+                state.bbox_init = true;
+            } else {
+                let mut grew = false;
+                for axis in 0..3 {
+                    let want_lower = snap_lo(lower[axis] - 1.0, step);
+                    let want_upper = snap_hi(upper[axis] + 1.0, step);
+                    if want_lower < state.bbox_lower[axis] {
+                        state.bbox_lower[axis] = want_lower;
+                        grew = true;
+                    }
+                    if want_upper > state.bbox_upper[axis] {
+                        state.bbox_upper[axis] = want_upper;
+                        grew = true;
+                    }
+                }
+                if !grew && frame % 240 == 0 {
+                    let mut oversized = false;
+                    for axis in 0..3 {
+                        let want = upper[axis] - lower[axis] + 2.0;
+                        if state.bbox_upper[axis] - state.bbox_lower[axis] > want * 2.5 + 32.0 {
+                            oversized = true;
+                        }
+                    }
+                    if oversized {
+                        for axis in 0..3 {
+                            state.bbox_lower[axis] = snap_lo(lower[axis] - 1.0, step);
+                            state.bbox_upper[axis] = snap_hi(upper[axis] + 1.0, step);
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            if !state.bbox_init {
+                for axis in 0..3 {
+                    state.bbox_lower[axis] = snap_lo(camera[axis] - 48.0, step);
+                    state.bbox_upper[axis] = snap_hi(camera[axis] + 48.0, step);
+                }
+                state.bbox_init = true;
+            }
+        }
+    }
+    if had_box {
+        bbox_encoding_shift(old_lower, old_upper, state.bbox_lower, state.bbox_upper)
+    } else {
+        0.0
+    }
+}
+
+/// Camera/sun frame-to-frame deltas, updating the previous values.
+fn measure_motion(state: &mut NrcFrameState, camera: [f32; 3], sun: [f32; 3]) -> (f32, f32) {
+    let camera_delta = if state.prev_camera_valid {
+        let d = [
+            camera[0] - state.prev_camera[0],
+            camera[1] - state.prev_camera[1],
+            camera[2] - state.prev_camera[2],
+        ];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    } else {
+        0.0
+    };
+    state.prev_camera = camera;
+    state.prev_camera_valid = true;
+    let sun_deg = if state.prev_sun_valid {
+        let dot =
+            (state.prev_sun[0] * sun[0] + state.prev_sun[1] * sun[1] + state.prev_sun[2] * sun[2])
+                .clamp(-1.0, 1.0);
+        dot.acos().to_degrees()
+    } else {
+        0.0
+    };
+    state.prev_sun = sun;
+    state.prev_sun_valid = true;
+    (camera_delta, sun_deg)
+}
+
+/// The frozen reset decision (`nrc_gi.cpp:1651-1711`), without the shared motion pulse (the W2
+/// motion policy is not ported; the box/camera/sun thresholds are the load-bearing ones).
+fn decide_reset(
+    state: &NrcFrameState,
+    config: &NrcConfig,
+    bbox_shift: f32,
+    camera_delta: f32,
+    sun_deg: f32,
+    frame: u64,
+) -> Option<(&'static str, f32)> {
+    let explicit = state.reset_next;
+    let (reason, detail) = if explicit {
+        ("init", 0.0)
+    } else if bbox_shift > config.reset_bbox_norm {
+        ("scene-box", bbox_shift)
+    } else if camera_delta > config.reset_camera_blocks {
+        ("camera-jump", camera_delta)
+    } else if sun_deg > config.reset_sun_deg {
+        ("sun-jump", sun_deg)
+    } else {
+        return None;
+    };
+    if !explicit
+        && state.resets > 0
+        && frame.saturating_sub(state.last_reset_frame as u64) < u64::from(config.reset_cooldown)
+    {
+        return None;
+    }
+    Some((reason, detail))
+}
+
+/// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
+#[allow(clippy::too_many_arguments)]
+fn build_params(
+    config: &NrcConfig,
+    camera: NrcLiveCamera,
+    state: &NrcFrameState,
+    render: (u32, u32),
+    grid: (u32, u32),
+    grid_count: u32,
+    holdout: u32,
+    effective_train: u32,
+    train_base: f32,
+    frame: u64,
+    do_train: bool,
+) -> NrcGpuParams {
+    let mut params = NrcGpuParams {
+        inv_view_proj: camera.inv_view_proj,
+        ..NrcGpuParams::default()
+    };
+    params.camera_pos = [
+        camera.position[0],
+        camera.position[1],
+        camera.position[2],
+        1.0,
+    ];
+    params.sun_dir = [
+        camera.sun_direction[0],
+        camera.sun_direction[1],
+        camera.sun_direction[2],
+        0.0,
+    ];
+    params.sun_color = [
+        1.00 * config.sun_strength,
+        0.96 * config.sun_strength,
+        0.88 * config.sun_strength,
+        0.0,
+    ];
+    params.sky_color = [
+        0.62 * config.sky_strength,
+        0.74 * config.sky_strength,
+        0.98 * config.sky_strength,
+        0.0,
+    ];
+    params.bounds_lower = [
+        state.bbox_lower[0],
+        state.bbox_lower[1],
+        state.bbox_lower[2],
+        0.0,
+    ];
+    params.bounds_upper = [
+        state.bbox_upper[0],
+        state.bbox_upper[1],
+        state.bbox_upper[2],
+        0.0,
+    ];
+    params.dims = [
+        render.0 as f32,
+        render.1 as f32,
+        grid.0 as f32,
+        grid.1 as f32,
+    ];
+    params.misc0 = [
+        config.roughness,
+        config.albedo,
+        (frame & 0x00FF_FFFF) as f32,
+        config.max_ray_dist,
+    ];
+    params.misc1 = [
+        grid_count as f32,
+        holdout as f32,
+        effective_train as f32,
+        train_base,
+    ];
+    let epoch_seed = (((frame / u64::from(config.holdout_epoch.max(1))) as u32)
+        .wrapping_mul(2_654_435_761))
+        & 0x00FF_FFFF;
+    params.misc2 = [
+        config.normal_offset,
+        config.max_radiance,
+        epoch_seed as f32,
+        if do_train { 1.0 } else { 0.0 },
+    ];
+    params.misc3 = [
+        config.gi_fraction,
+        config.gi_mask_depth.max(1e-5),
+        config.gi_mask_normal.clamp(0.0, 0.999),
+        config.display_gamma.max(1.0),
+    ];
+    params.misc4 = [
+        config.gain.max(0.0),
+        config.albedo_prior.clamp(0.02, 1.0),
+        config.debug_view as f32,
+        state.cal_k_amb,
+    ];
+    params.misc5 = [
+        state.cal_k_sun,
+        state.cal_ratio,
+        if state.cal_valid { 1.0 } else { 0.0 },
+        0.0,
+    ];
+    // Local block lights are deferred in this milestone: LightMisc.x = 0 disables the block and
+    // the shader's `LocalLights` returns 0. Allocated block stays zeroed.
+    params.light_misc = [0.0, 0.0, 0.0, 0.0];
+    params
+}
+
+/// Parse the frozen readback layout and reduce the Stage-D2 calibration sums
+/// (`nrc_gi.cpp:1288-1424`). This is pure so the CPU tests can pin it.
+fn consume_readback(
+    bytes: &[u8],
+    frame: u64,
+    state: &mut NrcFrameState,
+    config: &NrcConfig,
+) -> NrcDiag {
+    let u32_at = |offset: usize| -> u32 {
+        u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    let f32_at = |offset: usize| -> f32 { f32::from_bits(u32_at(offset)) };
+    let words = [u32_at(0), u32_at(4), u32_at(8), u32_at(12)];
+    let mut metric = [0.0f32; 16];
+    for (index, value) in metric.iter_mut().enumerate() {
+        *value = f32_at(16 + index * 4);
+    }
+    let mut pred_out0 = [0.0f32; 4];
+    for (index, value) in pred_out0.iter_mut().enumerate() {
+        *value = f32_at(80 + index * 4);
+    }
+    let mut pred_in0 = [0.0f32; 12];
+    for (index, value) in pred_in0.iter_mut().enumerate() {
+        *value = f32_at(96 + index * 4);
+    }
+    let mut cal = [0.0f32; (NRC_CAL_GROUPS * NRC_CAL_ACC) as usize];
+    for (index, value) in cal.iter_mut().enumerate() {
+        *value = f32_at(NRC_READBACK_CAL_OFFSET as usize + index * 4);
+    }
+
+    let mut diag = NrcDiag {
+        valid: true,
+        frame,
+        counter_inference: words[0],
+        counter_training: words[1],
+        canary_clear: words[2],
+        canary_grid_count: words[3],
+        grid_samples: state.grid_count as i32,
+        train_samples: state.train_samples as i32,
+        holdout_samples: state.holdout_samples as i32,
+        shader_grid_count: metric[8] as i32,
+        shader_grid_w: metric[9] as i32,
+        shader_render_w: metric[10] as i32,
+        pred_out0,
+        pred_in0,
+        n_heldout: metric[3] as i32,
+        n_train: metric[7] as i32,
+        n_drift: metric[12] as i32,
+        resets: state.resets,
+        learning_rate: state.last_lr,
+        ..NrcDiag::default()
+    };
+    if diag.n_heldout > 0 {
+        diag.rel_l1_heldout = metric[0] / diag.n_heldout as f32;
+        diag.abs_l1_heldout = metric[1] / diag.n_heldout as f32;
+        diag.mean_target_heldout = metric[2] / diag.n_heldout as f32;
+        state.push_heldout(diag.rel_l1_heldout);
+    }
+    if diag.n_train > 0 {
+        diag.rel_l1_train = metric[4] / diag.n_train as f32;
+        diag.abs_l1_train = metric[5] / diag.n_train as f32;
+        diag.mean_target_train = metric[6] / diag.n_train as f32;
+    }
+    if diag.n_drift > 0 {
+        diag.rel_drift_heldout = metric[11] / diag.n_drift as f32;
+    }
+    diag.rel_l1_heldout_rolling = state.heldout_rolling();
+    diag.n_rolling = state.held_ring_count as i32;
+
+    // ---- Stage D2 calibration reduction ---------------------------------
+    let mut sum = [0.0f32; NRC_CAL_ACC as usize];
+    for group in 0..NRC_CAL_GROUPS as usize {
+        for index in 0..NRC_CAL_ACC as usize {
+            sum[index] += cal[group * NRC_CAL_ACC as usize + index];
+        }
+    }
+    let prior = config.albedo_prior.clamp(0.02, 1.0);
+    let n_lit = sum[4];
+    let n_sh = sum[7];
+    let mean_lit = if n_lit > 0.5 { sum[3] / n_lit } else { 0.0 };
+    let mean_sh = if n_sh > 0.5 { sum[6] / n_sh } else { 0.0 };
+    let mut k_amb = state.cal_k_amb;
+    let mut k_sun = state.cal_k_sun;
+    if mean_sh > 1e-4 {
+        k_amb = mean_sh / prior;
+        if n_lit > 0.5 {
+            let mean_ndl = sum[5] / n_lit;
+            let sun = mean_lit / prior - k_amb;
+            if mean_ndl > 0.05 && sun > 0.0 {
+                k_sun = sun / mean_ndl;
+            }
+        }
+    }
+    state.cal_k_amb = k_amb.clamp(1e-3, 8.0);
+    state.cal_k_sun = k_sun.clamp(0.0, 32.0);
+    let sum_a = sum[0];
+    let n_a = sum[1];
+    let sum_s = sum[2];
+    if sum_a > 1e-5 && n_a > 16.0 {
+        let fraction = config.gi_fraction.clamp(0.0, 1.0);
+        let raw = fraction * sum_s / sum_a;
+        state.cal_ratio = if state.cal_valid {
+            state.cal_ratio * 0.9 + raw * 0.1
+        } else {
+            raw
+        };
+        state.cal_valid = true;
+    }
+    let mean = |sum: f32, count: f32| if count > 0.5 { sum / count } else { 0.0 };
+    state.gi_term_flat = mean(sum[8], sum[9]);
+    state.gi_scene_flat = mean(sum[10], sum[9]);
+    state.gi_term_shadow = mean(sum[11], sum[12]);
+    state.gi_scene_shadow = mean(sum[13], sum[12]);
+    state.gi_term_side = mean(sum[14], sum[15]);
+    state.gi_scene_side = mean(sum[16], sum[15]);
+    state.gi_term_corner = mean(sum[17], sum[18]);
+    state.gi_scene_corner = mean(sum[19], sum[18]);
+    state.gi_mean_scene_lit = mean_lit;
+    state.gi_mean_scene_shadow = mean_sh;
+    state.gi_cal_samples = (n_a + 0.5) as i32;
+    diag.gi_ratio = state.cal_ratio;
+    diag.gi_k_amb = state.cal_k_amb;
+    diag.gi_k_sun = state.cal_k_sun;
+    diag.gi_term_flat = state.gi_term_flat;
+    diag.gi_scene_flat = state.gi_scene_flat;
+    diag.gi_term_shadow = state.gi_term_shadow;
+    diag.gi_scene_shadow = state.gi_scene_shadow;
+    diag.gi_term_side = state.gi_term_side;
+    diag.gi_scene_side = state.gi_scene_side;
+    diag.gi_term_corner = state.gi_term_corner;
+    diag.gi_scene_corner = state.gi_scene_corner;
+    diag.gi_mean_scene_lit = state.gi_mean_scene_lit;
+    diag.gi_mean_scene_shadow = state.gi_mean_scene_shadow;
+    diag.gi_cal_samples = state.gi_cal_samples;
+    diag.gi_cal_groups = NRC_CAL_GROUPS as i32;
+    diag
+}
+
+impl NrcRuntime {
+    /// The first NRC entry whose build-time DXIL artifact is missing (a DXC-less build).
+    fn missing_artifact(&self) -> Option<&'static str> {
+        NRC_ENTRY_NAMES
+            .iter()
+            .find(|entry| {
+                redstone_shaders::find_shader_entry(redstone_shaders::ShaderId::NrcGi, entry)
+                    .is_none()
+            })
+            .copied()
+    }
+
+    /// Find or create the live GPU state for `render`, checking the context's create-time budgets.
+    ///
+    /// Old sizes are retained so a command list recorded before a resize can still reference their
+    /// resources; the number of distinct sizes in a session is small.
+    fn ensure_live_state(
+        &mut self,
+        device: &Device,
+        render: (u32, u32),
+    ) -> Result<usize, FfxError> {
+        let (grid_w, grid_h, grid_count) = plan_grid(render.0, render.1, self.config.res_div);
+        let required = grid_count
+            .saturating_add(self.config.holdout_samples)
+            .saturating_add(self.config.train_samples);
+        let (capacity_inference, capacity_training) = self.capacities();
+        if required > capacity_inference {
+            let reason = format!(
+                "render {}x{} needs {required} prediction records but the context was created for \
+                 {capacity_inference}",
+                render.0, render.1
+            );
+            evidence(format!("[dx12-nrc-gi] {reason}"));
+            return Err(FfxError::ContextRecreateRequired { reason });
+        }
+        if let Some(index) = self
+            .live
+            .iter()
+            .position(|state| state.width == render.0 && state.height == render.1)
+        {
+            return Ok(index);
+        }
+        if let Some(missing) = self.missing_artifact() {
+            let message = format!(
+                "NRC live shader artifact '{missing}' is unavailable (the build ran without \
+                 dxc.exe); the live frame path cannot run"
+            );
+            evidence(format!("[dx12-nrc-gi] {message}"));
+            self.live_error = Some(message.clone());
+            return Err(FfxError::Argument { message });
+        }
+        let state = NrcLiveState::create(
+            device,
+            render,
+            (grid_w, grid_h),
+            grid_count,
+            self.config.holdout_samples.max(1),
+            capacity_training,
+        )?;
+        self.live.push(state);
+        self.live_error = None;
+        Ok(self.live.len() - 1)
+    }
+
+    /// Record one whole NRC frame: stages A–D and the provider inference/training on `inputs`.
+    ///
+    /// The seven kernels run in the frozen order (`nrc_gi.cpp:1910-2017`): clear counters → emit
+    /// grid → trace samples → provider dispatch → UAV barrier → rebind → metric → copy predictions
+    /// → calib → modulate. The caller owns all four textures and the command list; the runtime only
+    /// records. Readback is polled, never waited on.
+    pub fn record_frame(
+        &mut self,
+        device: &Device,
+        inputs: &mut NrcFrameInputs<'_>,
+    ) -> Result<NrcFrameStats, FfxError> {
+        let (width, height) = inputs.render_size;
+        if width == 0 || height == 0 {
+            return Err(FfxError::Argument {
+                message: "NRC frame: render size must be non-zero".to_owned(),
+            });
+        }
+        if inputs.tlas_gpu_va == 0 {
+            return Err(FfxError::Argument {
+                message: "NRC frame: no TLAS available (no chunk geometry built yet)".to_owned(),
+            });
+        }
+        let depth_format = inputs.depth.dxgi_format().0 as u32;
+        // D32_FLOAT, R32_FLOAT, R32_TYPELESS — the frozen depth contract.
+        if !matches!(depth_format, 39..=41) {
+            return Err(FfxError::Argument {
+                message: format!(
+                    "NRC frame: depth buffer is DXGI {depth_format}, not a 32-bit float depth"
+                ),
+            });
+        }
+        if inputs.scene_color.dxgi_format().0 as u32 != DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32 {
+            return Err(FfxError::Argument {
+                message: "NRC frame: scene colour is not RGBA8_UNORM".to_owned(),
+            });
+        }
+        let prediction_format = inputs.prediction.dxgi_format().0 as u32;
+        let composite_format = inputs.composite.dxgi_format().0 as u32;
+        let half_float = DXGI_FORMAT_R16G16B16A16_FLOAT.0 as u32;
+        if prediction_format != half_float || composite_format != half_float {
+            return Err(FfxError::Argument {
+                message: format!(
+                    "NRC frame: prediction/composite must be RGBA16_FLOAT (got \
+                     {prediction_format}/{composite_format})"
+                ),
+            });
+        }
+        if !self.is_ready() {
+            return Err(FfxError::NrcNotReady {
+                reason: self.status_text(),
+            });
+        }
+        let state_index = self.ensure_live_state(device, (width, height))?;
+        // Parse any completed readback before this frame's parameters are built: the calibration
+        // constants it derives are the ones this frame's GiCalib/GiModulate consume (one-frame lag,
+        // exactly like the frozen host).
+        self.poll_diag();
+
+        let NrcRuntime {
+            config,
+            library,
+            context,
+            buffers,
+            live,
+            frame_state,
+            live_frames,
+            last_frame_log,
+            disabled,
+            provider,
+            ..
+        } = self;
+        let cfg = *config;
+        let buffers = buffers.as_ref().ok_or_else(|| FfxError::NrcNotReady {
+            reason: "no provider buffers".to_owned(),
+        })?;
+        let library = library.as_ref().ok_or(FfxError::NotLoaded)?;
+        let context = context.as_ref().ok_or(FfxError::NotLoaded)?;
+        let state = &mut live[state_index];
+
+        // Copy the previous frame's counters/metric/predictions into the readback buffer. The copy
+        // list executes between the previous frame's submitted list and this frame's list.
+        if !state.read_pending && frame_state.frame > 0 {
+            state.submit_readback_copy(device, buffers, frame_state.frame)?;
+        }
+
+        frame_state.frame += 1;
+        let frame = frame_state.frame;
+        let camera = inputs.camera.sanitised();
+        let bbox_shift = update_scene_box(
+            frame_state,
+            &cfg,
+            camera.position,
+            inputs.scene_bounds,
+            frame,
+        );
+        let (camera_delta, sun_deg) =
+            measure_motion(frame_state, camera.position, camera.sun_direction);
+        let decision = decide_reset(frame_state, &cfg, bbox_shift, camera_delta, sun_deg, frame);
+        let reset = decision.is_some();
+        if let Some((reason, detail)) = decision {
+            frame_state.reset_next = false;
+            frame_state.train_steps = 0;
+            frame_state.last_reset_frame = frame as i64;
+            frame_state.resets += 1;
+            frame_state.last_reset_reason = Some(reason);
+            evidence(format!(
+                "[dx12-nrc-gi] RESET #{} at frame {frame}: reason={reason} detail={detail:.4} \
+                 (thresholds box={:.4} cam={:.1}blk sun={:.2}deg) | bbox=[{:.0},{:.0},{:.0}]..\
+                 [{:.0},{:.0},{:.0}] cam=({:.1},{:.1},{:.1}) sunJump={sun_deg:.3}deg",
+                frame_state.resets,
+                cfg.reset_bbox_norm,
+                cfg.reset_camera_blocks,
+                cfg.reset_sun_deg,
+                frame_state.bbox_lower[0],
+                frame_state.bbox_lower[1],
+                frame_state.bbox_lower[2],
+                frame_state.bbox_upper[0],
+                frame_state.bbox_upper[1],
+                frame_state.bbox_upper[2],
+                camera.position[0],
+                camera.position[1],
+                camera.position[2]
+            ));
+        }
+        let do_train = cfg.train_samples > 0 && frame % u64::from(cfg.train_every.max(1)) == 0;
+        let effective_train = if do_train { cfg.train_samples } else { 0 };
+        if do_train {
+            frame_state.train_steps += 1;
+        }
+        let learning_rate = if cfg.learning_rate > 0.0 {
+            let mut scale = 1.0f32;
+            if cfg.lr_half_life > 0 {
+                scale = 0.5f32
+                    .powf(frame_state.train_steps as f32 / cfg.lr_half_life as f32)
+                    .max(cfg.lr_floor);
+            }
+            cfg.learning_rate * scale
+        } else {
+            0.0
+        };
+        frame_state.last_lr = learning_rate;
+        frame_state.last_do_train = do_train;
+        frame_state.grid_count = state.grid_count;
+        frame_state.holdout_samples = state.holdout;
+        frame_state.train_samples = cfg.train_samples;
+        // `((frame * max(trainSamples,1)) % max(gridCount,1))` — exact in f32 at these sizes.
+        let train_base = ((u128::from(frame) * u128::from(cfg.train_samples.max(1)))
+            % u128::from(state.grid_count.max(1))) as f32;
+        let params = build_params(
+            &cfg,
+            camera,
+            frame_state,
+            (width, height),
+            (state.grid_w, state.grid_h),
+            state.grid_count,
+            state.holdout,
+            effective_train,
+            train_base,
+            frame,
+            do_train,
+        );
+        // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
+        unsafe { params.write_to(state.params_ptr) };
+
+        let list = open_nrc_list(inputs.context)?;
+        nrc_transition(inputs.context, inputs.depth, ResourceUse::ShaderRead)?;
+        nrc_transition(inputs.context, inputs.scene_color, ResourceUse::ShaderRead)?;
+        nrc_transition(
+            inputs.context,
+            inputs.prediction,
+            ResourceUse::UnorderedAccess,
+        )?;
+        nrc_transition(
+            inputs.context,
+            inputs.composite,
+            ResourceUse::UnorderedAccess,
+        )?;
+        state.write_descriptors(device.raw_device(), buffers, inputs);
+        state.bind(&list);
+
+        // Stage A: counters + metric, then the grid emission.
+        state.dispatch(&list, PSO_CLEAR, 1, 1);
+        state.dispatch(&list, PSO_EMIT, state.grid_count.div_ceil(64), 1);
+        let trace_count = state.holdout + effective_train;
+        if trace_count > 0 {
+            state.dispatch(&list, PSO_TRACE, trace_count.div_ceil(64), 1);
+        }
+
+        // Stage C: the provider (inference, plus training on a training frame).
+        let ffx = buffers.ffx();
+        let mut flags = FFX_RADIANCE_CACHE_DISPATCH_INFERENCE;
+        if do_train {
+            flags |= FFX_RADIANCE_CACHE_DISPATCH_TRAINING;
+        }
+        if reset {
+            flags |= FFX_RADIANCE_CACHE_RESET;
+        }
+        if learning_rate > 0.0 {
+            flags |= FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE;
+        }
+        let desc = DispatchDescRadianceCache {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE,
+                next: ptr::null_mut(),
+            },
+            command_list: Interface::as_raw(&list),
+            prediction_inputs: ffx.prediction_inputs,
+            prediction_outputs: ffx.prediction_outputs,
+            train_inputs: ffx.train_inputs,
+            train_targets: ffx.train_targets,
+            sample_counters: ffx.sample_counters,
+            flags,
+            overrides: RadianceCacheOverrides {
+                learning_rate,
+                weight_smoothing: 0.0,
+            },
+        };
+        // SAFETY: `library` owns the resolved `ffxDispatch`, `context` is the live NRC context, and
+        // `desc` (with the contract-bound buffer records) outlives the call. The SEH shim catches a
+        // provider fault.
+        let outcome = unsafe {
+            guarded::dispatch_guarded(library, context.raw(), &desc.header as *const FfxApiHeader)
+        };
+        match outcome {
+            Ok(()) => {}
+            Err(FfxError::DispatchCrashed) => {
+                let reason = "ffxDispatch raised a native exception (SEH)".to_owned();
+                *disabled = Some(reason.clone());
+                evidence(format!(
+                    "[dx12-nrc-gi] {reason}; render={width}x{height} grid={}x{} -> NRC disabled \
+                     for this process",
+                    state.grid_w, state.grid_h
+                ));
+                return Err(FfxError::DispatchCrashed);
+            }
+            Err(error) => {
+                evidence(format!(
+                    "[dx12-nrc-gi] provider dispatch failed (frame {frame}): {error}"
+                ));
+                return Err(error);
+            }
+        }
+        record_global_uav_barrier(&list);
+        // ffxDispatch leaves the provider's root signature and heap bound; take ours back before
+        // the remaining kernels (the frozen `bindOurs()`).
+        state.bind(&list);
+
+        // Stage B/D: measured error, predictions → reduced-res texture, calibration, composite.
+        state.dispatch(&list, PSO_METRIC, 1, 1);
+        state.dispatch(
+            &list,
+            PSO_COPY_PREDICTIONS,
+            state.grid_count.div_ceil(64),
+            1,
+        );
+        state.dispatch(&list, PSO_CALIB, NRC_CAL_GROUPS, 1);
+        state.dispatch(&list, PSO_MODULATE, width.div_ceil(8), height.div_ceil(8));
+
+        nrc_transition(inputs.context, inputs.prediction, ResourceUse::ShaderRead)?;
+        nrc_transition(inputs.context, inputs.composite, ResourceUse::ShaderRead)?;
+        nrc_transition(inputs.context, inputs.scene_color, ResourceUse::Common)?;
+
+        *live_frames = live_frames.saturating_add(1);
+        let stats = NrcFrameStats {
+            frame,
+            grid: (state.grid_w, state.grid_h),
+            grid_count: state.grid_count,
+            inference: state.grid_count,
+            training: effective_train,
+            reset,
+            millis: 0.0,
+        };
+        let line = format!(
+            "[dx12-nrc-gi] frame {frame}: {width}x{height} grid={}x{} ({}) inference~{}{} reset={} \
+             lr={learning_rate:.6} provider='{}' frames={}",
+            state.grid_w,
+            state.grid_h,
+            state.grid_count,
+            stats.inference,
+            if do_train {
+                format!(" train={effective_train}")
+            } else {
+                String::new()
+            },
+            u8::from(reset),
+            provider
+                .as_ref()
+                .map_or("(unknown)", |provider| provider.name.as_str()),
+            *live_frames
+        );
+        if (frame == 1 || frame % 60 == 0) && last_frame_log.as_deref() != Some(&line) {
+            evidence(&line);
+            *last_frame_log = Some(line);
+        }
+        Ok(stats)
+    }
+
+    /// Consume a completed readback (if any) and return the newest diagnostics.
+    ///
+    /// Never waits: a frame whose copy has not completed returns the previous diagnostic (or
+    /// `None` before the first one). This is what `dx12NrcDiag` exposes.
+    pub fn poll_diag(&mut self) -> Option<NrcDiag> {
+        let mut consumed = None;
+        for state in &mut self.live {
+            if let Some(bytes) = state.poll_readback() {
+                let frame = state.copied_frame();
+                let diag = consume_readback(&bytes, frame, &mut self.frame_state, &self.config);
+                if diag.frame > 0 && diag.frame % 10 == 0 {
+                    evidence(format!("[dx12-nrc-gi] metric f={}", diag.summary_line()));
+                }
+                self.diag = diag;
+                consumed = Some(diag);
+                break;
+            }
+        }
+        match consumed {
+            Some(diag) => Some(diag),
+            None if self.diag.valid => Some(self.diag),
+            None => None,
+        }
+    }
+
+    /// The last diagnostic without polling (the JNI export calls [`Self::poll_diag`] first).
+    #[must_use]
+    pub fn diag(&self) -> Option<NrcDiag> {
+        self.diag.valid.then_some(self.diag)
+    }
+
+    /// The composite gain knob (`nrcGiIndirectGain`): the user value; the Stage-D2 terms already
+    /// bake it in, so the Java composite must not scale by it a second time.
+    #[must_use]
+    pub fn indirect_gain(&self) -> f32 {
+        self.config.gain
+    }
+
+    /// Live frames recorded since the last shutdown/ensure.
+    #[must_use]
+    pub fn live_frames(&self) -> u64 {
+        self.live_frames
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// GPU probe: the live A-D frame path with a synthetic TLAS, depth and composite targets
+// ---------------------------------------------------------------------------------------------
+
+/// Render size of the live probe: small enough that the grid/working buffers are cheap, large
+/// enough that the calib/modulate passes see a real 2D domain.
+pub const LIVE_PROBE_RENDER: (u32, u32) = (320, 180);
+/// Frames recorded by the live probe: the first readback is consumed at the second frame, and the
+/// calibration constants it derives feed the third frame's composite terms.
+pub const LIVE_PROBE_FRAMES: u32 = 3;
+
+/// Channel statistics of one RGBA16F probe target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeTargetStats {
+    pub mean_rgba: f64,
+    pub max_rgba: f32,
+    pub max_rgb: f32,
+    pub non_finite: u64,
+    pub pixels: u64,
+}
+
+impl ProbeTargetStats {
+    fn of(values: &[f32]) -> Self {
+        let mut sum = 0.0f64;
+        let mut max_rgba = 0.0f32;
+        let mut max_rgb = 0.0f32;
+        let mut non_finite = 0u64;
+        let pixels = (values.len() / 4) as u64;
+        for pixel in values.chunks_exact(4) {
+            for (channel, value) in pixel.iter().enumerate() {
+                if !value.is_finite() {
+                    non_finite += 1;
+                    continue;
+                }
+                sum += f64::from(*value);
+                max_rgba = max_rgba.max(*value);
+                if channel < 3 {
+                    max_rgb = max_rgb.max(*value);
+                }
+            }
+        }
+        let channels = values.len().max(1) as f64;
+        Self {
+            mean_rgba: sum / channels,
+            max_rgba,
+            max_rgb,
+            non_finite,
+            pixels,
+        }
+    }
+}
+
+/// Result of [`run_live_probe`].
+#[derive(Debug, Clone)]
+pub struct NrcLiveProbeSummary {
+    pub adapter: String,
+    pub provider: Option<ProviderVersion>,
+    pub render: (u32, u32),
+    pub grid: (u32, u32),
+    pub grid_count: u32,
+    pub holdout: u32,
+    pub train_per_frame: u32,
+    pub frames: u32,
+    /// The `dx12NrcStatus` text after the probe frames (the live branch of the state machine).
+    pub status: String,
+    pub diag: NrcDiag,
+    pub prediction: ProbeTargetStats,
+    pub composite: ProbeTargetStats,
+    pub device_removed: u32,
+    pub debug_layer: bool,
+    pub validation_errors: usize,
+    pub millis: f64,
+}
+
+impl NrcLiveProbeSummary {
+    /// PASS requires: the seven kernels ran (`0x00C0FFEE` canary), the shader saw the intended
+    /// grid (canary + shader-side echo), the counters equal grid + hold-out + training, both
+    /// caller-owned targets are finite with non-zero content, and the device/validation state is
+    /// clean.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        let expected_inference = self.grid_count + self.holdout + self.train_per_frame;
+        self.diag.valid
+            && self.diag.canary_clear == 0x00C0_FFEE
+            // `Counters[3]` is `asuint(Misc1.x)`: the shader-side gridCount as a float bit pattern.
+            && f32::from_bits(self.diag.canary_grid_count) == self.grid_count as f32
+            && self.diag.counter_inference == expected_inference
+            && self.diag.counter_training == self.train_per_frame
+            && self.diag.shader_grid_count == self.grid_count as i32
+            && self.prediction.non_finite == 0
+            && self.prediction.max_rgba > 0.0
+            && self.composite.non_finite == 0
+            && self.composite.max_rgba > 0.0
+            && self.device_removed == 0
+            && (self.validation_errors == 0 || !self.debug_layer)
+    }
+
+    /// One-line PASS/WEAK summary.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{} adapter='{}' provider='{}' render={}x{} grid={}x{} ({}) holdout={} \
+             train/frame={} frames={} | counters={}/{} canary=0x{:08X} gridEcho={} relL1={:.4} \
+             kAmb={:.4} kSun={:.4} ratio={:.4} | prediction{{mean={:.5} max={:.5} maxRGB={:.5} \
+             nonFinite={} pixels={}}} composite{{mean={:.5} max={:.5} maxRGB={:.5} nonFinite={} \
+             pixels={}}} deviceRemoved=0x{:08X} debugLayer={} validationErrors={} ({:.1} ms)",
+            if self.passed() { "PASS" } else { "WEAK" },
+            self.adapter,
+            self.provider
+                .as_ref()
+                .map_or("(unknown)", |provider| provider.name.as_str()),
+            self.render.0,
+            self.render.1,
+            self.grid.0,
+            self.grid.1,
+            self.grid_count,
+            self.holdout,
+            self.train_per_frame,
+            self.frames,
+            self.diag.counter_inference,
+            self.diag.counter_training,
+            self.diag.canary_clear,
+            self.diag.shader_grid_count,
+            self.diag.rel_l1_heldout,
+            self.diag.gi_k_amb,
+            self.diag.gi_k_sun,
+            self.diag.gi_ratio,
+            self.prediction.mean_rgba,
+            self.prediction.max_rgba,
+            self.prediction.max_rgb,
+            self.prediction.non_finite,
+            self.prediction.pixels,
+            self.composite.mean_rgba,
+            self.composite.max_rgba,
+            self.composite.max_rgb,
+            self.composite.non_finite,
+            self.composite.pixels,
+            self.device_removed,
+            u8::from(self.debug_layer),
+            self.validation_errors,
+            self.millis
+        )
+    }
+}
+
+fn probe_texture(
+    device: &Device,
+    ordinal: u32,
+    width: u32,
+    height: u32,
+    usage: TextureUsage,
+) -> Result<Texture, FfxError> {
+    let format = GpuFormat::try_new(ordinal).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: GPU format {ordinal}: {error}"),
+    })?;
+    let description = TextureDescription::texture_2d(format, width, height)
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: texture description: {error}"),
+        })?
+        .with_usage(usage)
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: texture usage: {error}"),
+        })?;
+    Texture::create(device, &description).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: create texture: {error}"),
+    })
+}
+
+/// Build a one-triangle BLAS + one-instance TLAS and return the TLAS buffer and its GPU VA.
+///
+/// The live stage needs a valid acceleration structure at t1; an empty TLAS would also be legal,
+/// but a real triangle makes the probe exercise the same `RayQuery` path the game uses.
+///
+/// The returned struct keeps the **BLAS and its vertex/index/instance inputs alive**: a TLAS
+/// traverses the BLAS memory, and the BLAS stores GPU addresses of its vertex/index buffers, so
+/// freeing any of them while the TLAS is bound would fault the `RayQuery`.
+#[allow(dead_code)] // the resource fields exist for their lifetime, not to be read
+struct ProbeTlas {
+    tlas: ID3D12Resource,
+    blas: ID3D12Resource,
+    vertices: ID3D12Resource,
+    indices: ID3D12Resource,
+    instance: ID3D12Resource,
+    gpu_va: u64,
+}
+
+fn create_probe_tlas(device: &Device, context: &mut CommandContext) -> Result<ProbeTlas, FfxError> {
+    let device5 = device.device5().ok_or_else(|| FfxError::Argument {
+        message: "NRC live probe: device has no ID3D12Device5 (DXR unavailable)".to_owned(),
+    })?;
+    let vertices = create_buffer(
+        device,
+        36,
+        D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+        D3D12_RESOURCE_FLAG_NONE,
+    )?;
+    let indices = create_buffer(
+        device,
+        12,
+        D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+        D3D12_RESOURCE_FLAG_NONE,
+    )?;
+    let instance = create_buffer(
+        device,
+        64,
+        D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+        D3D12_RESOURCE_FLAG_NONE,
+    )?;
+    let vertex_ptr = map_range(&vertices, 36)?;
+    let index_ptr = map_range(&indices, 12)?;
+    let instance_ptr = map_range(&instance, 64)?;
+    // SAFETY: the three mappings are exactly the buffer sizes written here.
+    unsafe {
+        let vertex_data: [[f32; 3]; 3] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        std::ptr::copy_nonoverlapping(
+            vertex_data.as_ptr().cast::<u8>(),
+            vertex_ptr,
+            std::mem::size_of_val(&vertex_data),
+        );
+        let index_data: [u32; 3] = [0, 1, 2];
+        std::ptr::copy_nonoverlapping(
+            index_data.as_ptr().cast::<u8>(),
+            index_ptr,
+            std::mem::size_of_val(&index_data),
+        );
+    }
+    let geometry = D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                Transform3x4: 0,
+                IndexFormat: DXGI_FORMAT_R32_UINT,
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                IndexCount: 3,
+                VertexCount: 3,
+                IndexBuffer: unsafe { indices.GetGPUVirtualAddress() },
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+                    StartAddress: unsafe { vertices.GetGPUVirtualAddress() },
+                    StrideInBytes: 12,
+                },
+            },
+        },
+    };
+    let blas_inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        NumDescs: 1,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+            pGeometryDescs: &geometry,
+        },
+    };
+    let mut prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    // SAFETY: `blas_inputs` points at `geometry`, which outlives the call; `prebuild` is a valid
+    // out pointer.
+    unsafe { device5.GetRaytracingAccelerationStructurePrebuildInfo(&blas_inputs, &mut prebuild) };
+    if prebuild.ResultDataMaxSizeInBytes == 0 {
+        return Err(FfxError::Argument {
+            message: "NRC live probe: BLAS prebuild info is empty".to_owned(),
+        });
+    }
+    let blas = create_buffer(
+        device,
+        prebuild.ResultDataMaxSizeInBytes,
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )?;
+    let blas_scratch = create_buffer(
+        device,
+        prebuild.ScratchDataSizeInBytes.max(4),
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_COMMON,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )?;
+    // SAFETY: the instance mapping is 64 B (one D3D12_RAYTRACING_INSTANCE_DESC).
+    unsafe {
+        let desc = D3D12_RAYTRACING_INSTANCE_DESC {
+            Transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            _bitfield1: 0xFF00_0000, // InstanceID 0, InstanceMask 0xFF
+            _bitfield2: 0,           // contribution 0, flags 0
+            AccelerationStructure: blas.GetGPUVirtualAddress(),
+        };
+        std::ptr::copy_nonoverlapping(
+            (&desc as *const D3D12_RAYTRACING_INSTANCE_DESC).cast::<u8>(),
+            instance_ptr,
+            std::mem::size_of::<D3D12_RAYTRACING_INSTANCE_DESC>(),
+        );
+    }
+    let tlas_inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        NumDescs: 1,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+            InstanceDescs: unsafe { instance.GetGPUVirtualAddress() },
+        },
+    };
+    let mut tlas_prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    // SAFETY: `tlas_inputs` uses the live instance buffer and `tlas_prebuild` is a valid out.
+    unsafe {
+        device5.GetRaytracingAccelerationStructurePrebuildInfo(&tlas_inputs, &mut tlas_prebuild)
+    };
+    if tlas_prebuild.ResultDataMaxSizeInBytes == 0 {
+        return Err(FfxError::Argument {
+            message: "NRC live probe: TLAS prebuild info is empty".to_owned(),
+        });
+    }
+    let tlas = create_buffer(
+        device,
+        tlas_prebuild.ResultDataMaxSizeInBytes,
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )?;
+    let tlas_scratch = create_buffer(
+        device,
+        tlas_prebuild.ScratchDataSizeInBytes.max(4),
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_COMMON,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )?;
+    context.begin(device).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: TLAS context begin: {error}"),
+    })?;
+    let list = {
+        // The guard snapshots the open list and invalidates the cached draw state on drop.
+        let guard = ForeignDispatch::begin(context);
+        guard
+            .command_list()
+            .cloned()
+            .ok_or_else(|| FfxError::Argument {
+                message: "NRC live probe: no open command list for the TLAS build".to_owned(),
+            })?
+    };
+    let list4: ID3D12GraphicsCommandList4 = list.cast().map_err(|error| FfxError::Hresult {
+        call: "NRC live probe: ID3D12GraphicsCommandList4",
+        code: error.code().0 as u32,
+    })?;
+    let blas_build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+        DestAccelerationStructureData: unsafe { blas.GetGPUVirtualAddress() },
+        Inputs: blas_inputs,
+        SourceAccelerationStructureData: 0,
+        ScratchAccelerationStructureData: unsafe { blas_scratch.GetGPUVirtualAddress() },
+    };
+    // SAFETY: both addresses belong to live buffers; the geometry descriptor outlives the call.
+    unsafe { list4.BuildRaytracingAccelerationStructure(&blas_build, None) };
+    record_uav_barrier(&list, &blas);
+    let tlas_build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+        DestAccelerationStructureData: unsafe { tlas.GetGPUVirtualAddress() },
+        Inputs: tlas_inputs,
+        SourceAccelerationStructureData: 0,
+        ScratchAccelerationStructureData: unsafe { tlas_scratch.GetGPUVirtualAddress() },
+    };
+    // SAFETY: as above; the TLAS build reads the finished BLAS.
+    unsafe { list4.BuildRaytracingAccelerationStructure(&tlas_build, None) };
+    record_uav_barrier(&list, &tlas);
+    // `submit` closes the list; calling end() first would make it an empty submit.
+    context.submit(device).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: TLAS submit: {error}"),
+    })?;
+    context
+        .wait_idle(device)
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: TLAS wait: {error}"),
+        })?;
+    let gpu_va = unsafe { tlas.GetGPUVirtualAddress() };
+    Ok(ProbeTlas {
+        tlas,
+        blas,
+        vertices,
+        indices,
+        instance,
+        gpu_va,
+    })
+}
+
+/// Read one RGBA16F texture back and decode it to f32 (RGBA order).
+fn read_rgba16_texture(
+    device: &Device,
+    texture: &Texture,
+) -> Result<(Vec<f32>, u32, u32), FfxError> {
+    let width = texture.width();
+    let height = texture.height();
+    device
+        .wait_idle(Some(Duration::from_secs(120)))
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: readback wait: {error}"),
+        })?;
+    let desc = unsafe { texture.raw().GetDesc() };
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut rows = 0u32;
+    let mut row_bytes = 0u64;
+    let mut total_bytes = 0u64;
+    // SAFETY: the four out pointers are valid for the call.
+    unsafe {
+        device.raw_device().GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            Some(&mut rows),
+            Some(&mut row_bytes),
+            Some(&mut total_bytes),
+        );
+    }
+    let readback = create_buffer(
+        device,
+        total_bytes.max(4),
+        D3D12_HEAP_TYPE_READBACK,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_FLAG_NONE,
+    )?;
+    // SAFETY: POD command objects; the list is single-use and waited on below.
+    let (allocator, list) = unsafe {
+        let allocator: ID3D12CommandAllocator = device
+            .raw_device()
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            .map_err(|error| FfxError::Hresult {
+                call: "NRC live probe: readback allocator",
+                code: error.code().0 as u32,
+            })?;
+        let list: ID3D12GraphicsCommandList = device
+            .raw_device()
+            .CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &allocator,
+                None::<&ID3D12PipelineState>,
+            )
+            .map_err(|error| FfxError::Hresult {
+                call: "NRC live probe: readback list",
+                code: error.code().0 as u32,
+            })?;
+        (allocator, list)
+    };
+    record_transition(
+        &list,
+        texture.raw(),
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+        D3D12_RESOURCE_STATE_COPY_SOURCE,
+    );
+    let src = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: std::mem::ManuallyDrop::new(Some(texture.raw().clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    let dst = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: std::mem::ManuallyDrop::new(Some(readback.clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: footprint,
+        },
+    };
+    // SAFETY: both locations name live resources in the states recorded above.
+    unsafe { list.CopyTextureRegion(&dst, 0, 0, 0, &src, None) };
+    // SAFETY: the two locations each own one reference and are not used afterwards.
+    unsafe {
+        drop(std::mem::ManuallyDrop::into_inner(std::ptr::read(
+            &src.pResource,
+        )));
+        drop(std::mem::ManuallyDrop::into_inner(std::ptr::read(
+            &dst.pResource,
+        )));
+    }
+    // SAFETY: the list is open and holds only the copy; it is submitted and fenced below.
+    unsafe {
+        list.Close().map_err(|error| FfxError::Hresult {
+            call: "NRC live probe: readback Close",
+            code: error.code().0 as u32,
+        })?;
+        let command_lists = [Some(list.cast::<ID3D12CommandList>().map_err(|error| {
+            FfxError::Hresult {
+                call: "NRC live probe: readback cast",
+                code: error.code().0 as u32,
+            }
+        })?)];
+        device.queue().raw().ExecuteCommandLists(&command_lists);
+    }
+    let value = device
+        .fence()
+        .signal_next(device.queue())
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: readback signal: {error}"),
+        })?;
+    device
+        .fence()
+        .wait(value, Some(Duration::from_secs(120)))
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: readback wait: {error}"),
+        })?;
+    let _ = allocator;
+    let bytes = map_bytes(&readback, total_bytes)?;
+    let pitch = footprint.Footprint.RowPitch as usize;
+    let offset = footprint.Offset as usize;
+    let mut values = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let base = offset + y * pitch + x * 8;
+            if base + 8 > bytes.len() {
+                values.extend_from_slice(&[0.0; 4]);
+                continue;
+            }
+            for channel in 0..4 {
+                let bits =
+                    u16::from_le_bytes([bytes[base + channel * 2], bytes[base + channel * 2 + 1]]);
+                values.push(crate::rayregen::half_to_f32(bits));
+            }
+        }
+    }
+    Ok((values, width, height))
+}
+
+/// Run the full live NRC frame path on synthetic inputs.
+///
+/// This is the W5.7 GPU gate: a real provider context (worker prewarm + capacity plan), the seven
+/// build-time `cs_6_5` kernels recorded in the frozen order on a `CommandContext`, synthetic
+/// depth/scene-colour/prediction/composite targets and a real one-triangle BLAS + one-instance TLAS.
+/// It runs [`LIVE_PROBE_FRAMES`] frames, consumes the first polled readback (counters + metric +
+/// calibration), and reads the caller-owned prediction and composite textures back.
+pub fn run_live_probe(device: &Device) -> Result<NrcLiveProbeSummary, FfxError> {
+    let started = Instant::now();
+    let adapter = device.adapter_info().name.clone();
+    evidence(format!(
+        "[dx12-nrc-gi] live probe begin: adapter='{adapter}' render={}x{} frames={} \
+         debug_layer={} dred={}",
+        LIVE_PROBE_RENDER.0,
+        LIVE_PROBE_RENDER.1,
+        LIVE_PROBE_FRAMES,
+        device.debug_layer_enabled(),
+        device.dred_armed()
+    ));
+    let mut runtime = NrcRuntime::new();
+    runtime.set_config(NrcConfig {
+        enabled: true,
+        ..NrcConfig::default()
+    });
+    if !runtime.prewarm(device.raw_device(), LIVE_PROBE_RENDER) {
+        return Err(FfxError::Argument {
+            message: "NRC live probe: prewarm did not start".to_owned(),
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        match runtime.ensure(device.raw_device(), LIVE_PROBE_RENDER) {
+            Ok(true) => break,
+            Ok(false) => {
+                if Instant::now() > deadline {
+                    return Err(FfxError::Argument {
+                        message: format!(
+                            "NRC live probe: context not ready after 120 s: {}",
+                            runtime.status_text()
+                        ),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let provider = runtime.provider().cloned();
+    let (grid_w, grid_h, grid_count) = plan_grid(
+        LIVE_PROBE_RENDER.0,
+        LIVE_PROBE_RENDER.1,
+        runtime.config().res_div,
+    );
+    let holdout = runtime.config().holdout_samples;
+    let train_per_frame = runtime.config().train_samples;
+    let depth = probe_texture(
+        device,
+        44,
+        LIVE_PROBE_RENDER.0,
+        LIVE_PROBE_RENDER.1,
+        TextureUsage::RENDER_TARGET,
+    )?;
+    let scene_color = probe_texture(
+        device,
+        6,
+        LIVE_PROBE_RENDER.0,
+        LIVE_PROBE_RENDER.1,
+        TextureUsage::RENDER_TARGET,
+    )?;
+    let prediction = probe_texture(
+        device,
+        43,
+        grid_w,
+        grid_h,
+        TextureUsage::NONE.with(TextureUsage::UAV),
+    )?;
+    let composite = probe_texture(
+        device,
+        43,
+        LIVE_PROBE_RENDER.0,
+        LIVE_PROBE_RENDER.1,
+        TextureUsage::NONE.with(TextureUsage::UAV),
+    )?;
+    let mut context =
+        CommandContext::new(device, CommandSync::new()).map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: command context: {error}"),
+        })?;
+    context.begin(device).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: begin: {error}"),
+    })?;
+    context
+        .clear_color(device, &depth, [0.5, 0.0, 0.0, 0.0])
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: clear depth: {error}"),
+        })?;
+    context
+        .clear_color(device, &scene_color, [0.3, 0.3, 0.3, 1.0])
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: clear scene colour: {error}"),
+        })?;
+    // `submit` closes the list; calling end() first would make it an empty submit.
+    context.submit(device).map_err(|error| FfxError::Argument {
+        message: format!("NRC live probe: clear submit: {error}"),
+    })?;
+    context
+        .wait_idle(device)
+        .map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: clear wait: {error}"),
+        })?;
+    let probe_tlas = create_probe_tlas(device, &mut context)?;
+    let tlas_gpu_va = probe_tlas.gpu_va;
+    let camera = NrcLiveCamera {
+        inv_view_proj: FfxApiMatrix4x4::identity().to_row_major(),
+        position: [0.0, 0.0, 0.0],
+        sun_direction: [0.0, 1.0, 0.0],
+    };
+    let mut diag = None;
+    for frame in 0..LIVE_PROBE_FRAMES {
+        context.begin(device).map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: frame {frame} begin: {error}"),
+        })?;
+        {
+            let mut inputs = NrcFrameInputs {
+                context: &mut context,
+                depth: &depth,
+                prediction: &prediction,
+                composite: &composite,
+                scene_color: &scene_color,
+                tlas_gpu_va,
+                scene_bounds: None,
+                camera,
+                render_size: LIVE_PROBE_RENDER,
+            };
+            runtime.record_frame(device, &mut inputs)?;
+        }
+        // `submit` closes the list; an explicit end() would make this an empty submit.
+        context.submit(device).map_err(|error| FfxError::Argument {
+            message: format!("NRC live probe: frame {frame} submit: {error}"),
+        })?;
+        context
+            .wait_idle(device)
+            .map_err(|error| FfxError::Argument {
+                message: format!("NRC live probe: frame {frame} wait: {error}"),
+            })?;
+        if let Some(current) = runtime.poll_diag() {
+            diag = Some(current);
+        }
+    }
+    // Keep the acceleration structure (and its BLAS inputs) alive until every frame has executed.
+    let _keep_tlas = &probe_tlas;
+    let diag = diag.ok_or_else(|| FfxError::Argument {
+        message: "NRC live probe: no diagnostic readback completed".to_owned(),
+    })?;
+    let (prediction_values, _, _) = read_rgba16_texture(device, &prediction)?;
+    let (composite_values, _, _) = read_rgba16_texture(device, &composite)?;
+    let prediction = ProbeTargetStats::of(&prediction_values);
+    let composite = ProbeTargetStats::of(&composite_values);
+    let status = runtime.status_text();
+    runtime.shutdown();
+    let removed = device.removed_reason();
+    let (debug_layer, validation_errors) = probe_validation_state(device);
+    let summary = NrcLiveProbeSummary {
+        adapter,
+        provider,
+        render: LIVE_PROBE_RENDER,
+        grid: (grid_w, grid_h),
+        grid_count,
+        holdout,
+        train_per_frame,
+        frames: LIVE_PROBE_FRAMES,
+        status,
+        diag,
+        prediction,
+        composite,
+        device_removed: removed,
+        debug_layer,
+        validation_errors,
+        millis: started.elapsed().as_secs_f64() * 1000.0,
+    };
+    evidence(format!(
+        "[dx12-nrc-gi] live probe: {}",
+        summary.summary_line()
+    ));
+    evidence(format!(
+        "[dx12-nrc-gi] live diag: {}",
+        summary.diag.summary_line()
+    ));
+    evidence(format!("[dx12-nrc-gi] live status: {}", summary.status));
+    Ok(summary)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2481,5 +5210,233 @@ mod tests {
                 "guard byte {index} must be the guard pattern"
             );
         }
+    }
+
+    #[test]
+    fn the_gpu_params_block_is_544_bytes_with_the_shader_offsets() {
+        assert_eq!(std::mem::size_of::<NrcGpuParams>(), 544);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, inv_view_proj), 0);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, camera_pos), 64);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, dims), 10 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, misc1), 12 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, misc4), 15 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, misc5), 16 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, light_pos_range), 17 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, light_color_int), 25 * 16);
+        assert_eq!(std::mem::offset_of!(NrcGpuParams, light_misc), 33 * 16);
+        // The frozen static_asserts (`nrc_gi.cpp:443-447`) are the oracle for these offsets.
+    }
+
+    #[test]
+    fn the_readback_parser_maps_the_frozen_layout_and_reduces_calibration() {
+        // Build the 1424-byte frozen readback: counters[4], metric[16], predOut0[4],
+        // predIn0[12], then 16 groups x 20 calibration sums.
+        let mut bytes = vec![0u8; NRC_READBACK_BYTES as usize];
+        let put_u32 = |bytes: &mut [u8], offset: usize, value: u32| {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        put_u32(&mut bytes, 0, 14_400);
+        put_u32(&mut bytes, 4, 2_048);
+        put_u32(&mut bytes, 8, 0x00C0_FFEE);
+        put_u32(&mut bytes, 12, 14_400);
+        // metric[0..] = relH sum, absH, tgtH, nH, relT, absT, tgtT, nT, grid, gridW, renderW, driftH, driftN, epoch
+        let metric = [
+            50.0f32, 10.0, 20.0, 100.0, 5.0, 2.0, 4.0, 2_048.0, 14_400.0, 160.0, 320.0, 3.0, 30.0,
+            7.0, 0.0, 0.0,
+        ];
+        for (index, value) in metric.iter().enumerate() {
+            put_u32(&mut bytes, 16 + index * 4, value.to_bits());
+        }
+        for index in 0..4 {
+            put_u32(
+                &mut bytes,
+                80 + index * 4,
+                (0.1 * (index + 1) as f32).to_bits(),
+            );
+        }
+        for index in 0..12 {
+            put_u32(&mut bytes, 96 + index * 4, (index as f32).to_bits());
+        }
+        let cal = {
+            let mut values = [0.0f32; 20];
+            values[0] = 100.0; // CAL_A
+            values[1] = 200.0; // CAL_N
+            values[2] = 80.0; // CAL_S
+            values[3] = 50.0; // CAL_LIT
+            values[4] = 40.0; // CAL_NLIT
+            values[5] = 20.0; // CAL_NDL
+            values[6] = 30.0; // CAL_SH
+            values[7] = 10.0; // CAL_NSH
+            values[8] = 40.0; // flat A
+            values[9] = 20.0; // flat N
+            values[10] = 30.0; // flat S
+            values[11] = 25.0; // shadow A
+            values[12] = 10.0; // shadow N
+            values[13] = 15.0; // shadow S
+            values[14] = 12.0; // side A
+            values[15] = 8.0; // side N
+            values[16] = 16.0; // side S
+            values[17] = 6.0; // corner A
+            values[18] = 3.0; // corner N
+            values[19] = 9.0; // corner S
+            values
+        };
+        for (index, value) in cal.iter().enumerate() {
+            put_u32(
+                &mut bytes,
+                NRC_READBACK_CAL_OFFSET as usize + index * 4,
+                value.to_bits(),
+            );
+        }
+        let config = NrcConfig::default();
+        let mut state = NrcFrameState::default();
+        let diag = consume_readback(&bytes, 7, &mut state, &config);
+        assert!(diag.valid);
+        assert_eq!(diag.frame, 7);
+        assert_eq!(diag.counter_inference, 14_400);
+        assert_eq!(diag.counter_training, 2_048);
+        assert_eq!(diag.canary_clear, 0x00C0_FFEE);
+        assert_eq!(diag.canary_grid_count, 14_400);
+        assert_eq!(diag.shader_grid_count, 14_400);
+        assert_eq!(diag.shader_grid_w, 160);
+        assert_eq!(diag.shader_render_w, 320);
+        assert_eq!(diag.n_heldout, 100);
+        assert_close(diag.rel_l1_heldout, 0.5);
+        assert_close(diag.abs_l1_heldout, 0.1);
+        assert_close(diag.mean_target_heldout, 0.2);
+        assert_eq!(diag.n_train, 2_048);
+        assert_eq!(diag.n_drift, 30);
+        assert_close(diag.rel_drift_heldout, 3.0 / 30.0);
+        assert_eq!(diag.pred_out0[0], 0.1);
+        assert_eq!(diag.pred_in0[11], 11.0);
+        assert_eq!(diag.n_rolling, 1);
+        // Calibration: kAmb = mean(shadow up-facing colour)/prior = (30/10)/0.45.
+        assert_close(diag.gi_k_amb, (30.0f32 / 10.0) / 0.45);
+        // The derived sun constant would be negative, so it keeps the previous value.
+        assert_close(diag.gi_k_sun, 0.55);
+        // ratio = giFraction * sum(scene) / sum(pred*albedo) on the first valid frame.
+        assert_close(diag.gi_ratio, 0.35 * 80.0 / 100.0);
+        assert_close(diag.gi_term_flat, 40.0 / 20.0);
+        assert_close(diag.gi_scene_flat, 30.0 / 20.0);
+        assert_eq!(diag.gi_cal_samples, 200);
+        assert_eq!(diag.gi_cal_groups, 16);
+        assert_close(state.cal_k_amb, diag.gi_k_amb);
+        assert_close(state.cal_ratio, diag.gi_ratio);
+    }
+
+    #[test]
+    fn the_reset_decision_matches_the_frozen_thresholds() {
+        let config = NrcConfig::default();
+        let mut state = NrcFrameState::default();
+        // First frame: explicit init, never throttled.
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 0.0, 0.0, 1),
+            Some(("init", 0.0))
+        );
+        state.reset_next = false;
+        assert_eq!(decide_reset(&state, &config, 0.0, 0.0, 0.0, 2), None);
+        // Scene box / camera / sun thresholds.
+        assert_eq!(
+            decide_reset(&state, &config, 0.06, 0.0, 0.0, 2),
+            Some(("scene-box", 0.06))
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 17.0, 0.0, 2),
+            Some(("camera-jump", 17.0))
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 0.0, 6.0, 2),
+            Some(("sun-jump", 6.0))
+        );
+        // The cooldown suppresses a non-explicit reset too soon after the previous one.
+        state.resets = 1;
+        state.last_reset_frame = 10;
+        assert_eq!(decide_reset(&state, &config, 0.06, 0.0, 0.0, 20), None);
+        assert_eq!(
+            decide_reset(&state, &config, 0.06, 0.0, 0.0, 41),
+            Some(("scene-box", 0.06))
+        );
+        // An explicit reset bypasses the cooldown.
+        state.reset_next = true;
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 0.0, 0.0, 20),
+            Some(("init", 0.0))
+        );
+    }
+
+    #[test]
+    fn the_scene_box_snapping_and_encoding_shift_match_the_frozen_math() {
+        // Outward snapping: lo floors, hi ceils, on a 64-block grid.
+        assert_close(snap_lo(-1.0, 64.0), -64.0);
+        assert_close(snap_hi(1.0, 64.0), 64.0);
+        assert_close(snap_lo(0.0, 64.0), 0.0);
+        assert_close(snap_hi(0.0, 64.0), 0.0);
+        // A box that doubles maps the old corner to a different normalised coordinate.
+        let shift = bbox_encoding_shift(
+            [-64.0, -64.0, -64.0],
+            [64.0, 64.0, 64.0],
+            [-128.0, -128.0, -128.0],
+            [128.0, 128.0, 128.0],
+        );
+        // nrc_norm_coord(-64, -64, 64) = (0 - 0.5)/1.05 + 0.5 = 0.02381;
+        // nrc_norm_coord(-64, -128, 128) = (0.25 - 0.5)/1.05 + 0.5 = 0.2619;
+        // the worst corner moves by exactly that difference.
+        let old_corner = (0.0f32 - 0.5) / 1.05 + 0.5;
+        let new_corner = (0.25f32 - 0.5) / 1.05 + 0.5;
+        assert_close(shift, new_corner - old_corner);
+        // A camera-only box is 96 blocks wide and snaps outward.
+        let mut state = NrcFrameState::default();
+        let config = NrcConfig::default();
+        let shift = update_scene_box(&mut state, &config, [0.0, 64.0, 0.0], None, 1);
+        assert_close(shift, 0.0);
+        assert_close(state.bbox_lower[0], -64.0);
+        assert_close(state.bbox_upper[0], 64.0);
+        assert_close(state.bbox_lower[1], 0.0); // 64-48 = 16 flips to 0 on the 64 grid
+        assert_close(state.bbox_upper[1], 128.0);
+    }
+
+    #[test]
+    fn the_local_light_block_is_explicitly_disabled_in_this_milestone() {
+        let config = NrcConfig::default();
+        let camera = NrcLiveCamera {
+            inv_view_proj: FfxApiMatrix4x4::identity().to_row_major(),
+            position: [0.0; 3],
+            sun_direction: [0.0, 1.0, 0.0],
+        }
+        .sanitised();
+        let state = NrcFrameState::default();
+        let params = build_params(
+            &config,
+            camera,
+            &state,
+            (640, 360),
+            (320, 180),
+            57_600,
+            256,
+            2_048,
+            0.0,
+            1,
+            true,
+        );
+        assert_eq!(params.light_misc, [0.0; 4]);
+        assert!(
+            params
+                .light_pos_range
+                .iter()
+                .all(|light| *light == [0.0; 4])
+        );
+        assert!(
+            params
+                .light_color_int
+                .iter()
+                .all(|light| *light == [0.0; 4])
+        );
+        // The core parameters carry the intended frame shape.
+        assert_eq!(params.dims, [640.0, 360.0, 320.0, 180.0]);
+        assert_eq!(params.misc1[0], 57_600.0);
+        assert_eq!(params.misc1[1], 256.0);
+        assert_eq!(params.misc1[2], 2_048.0);
+        assert_eq!(params.misc2[3], 1.0);
+        assert_close(params.misc4[0], config.gain);
     }
 }

@@ -167,9 +167,9 @@ pub enum CompilePath {
     /// (`dx12_device.cpp:3923-3939`) — path A/B/C of the support manifest.
     RuntimeD3DCompile,
     /// The source is pinned, embedded and hashed, but this build produces **no** artifact for it.
-    /// NRC's `cs_6_5` entries are compiled per entry point by the oracle's runtime DXC loader
-    /// (`nrc_gi.cpp:268-311`); the Rust NRC stage (next W5 step) must add those artifacts, and
-    /// until then the pinned copy is the single source of truth.
+    /// Used for a pinned source whose compiler plan is not implemented yet; every current
+    /// descriptor is `BuildTimeDxc` (NRC's seven `cs_6_5` entries were the last `SourceOnly`
+    /// source and are now build-time artifacts, one per entry).
     SourceOnly,
     /// A checked-in DXIL blob with no committed generator (path E).
     EmbeddedDxil,
@@ -458,12 +458,12 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     },
     ShaderDesc {
         id: ShaderId::NrcGi,
-        display_name: "NRC GI compute library",
+        display_name: "NRC GI compute library (7 compute entries)",
         source_path: "renderer/crates/shaders/hlsl/nrc_gi.hlsl",
         source: NRC_GI_HLSL,
         entry: NRC_ENTRY,
         target: TargetProfile::Cs6_5,
-        compile_path: CompilePath::SourceOnly,
+        compile_path: CompilePath::BuildTimeDxc,
         defines: &[],
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/nrc_gi_hlsl.h"),
@@ -478,9 +478,10 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
                 eba62f2b…`, embeds a body whose own SHA-256 is a3d64df8… and is 1278 lines — \
                 25 lines shorter, missing the three 2026-12-11 sanitize/clamp blocks \
                 (calibration, composite prediction, final GI clamp). The ~311-line figure in the \
-                W5 hand-off is not what this tree contains. SourceOnly: no Rust artifact yet; \
-                the oracle compiles each entry separately with `-T cs_6_5 -E <entry>` \
-                (nrc_gi.cpp:268-311).",
+                W5 hand-off is not what this tree contains. BuildTimeDxc since W5.7: the build \
+                compiles one `-T cs_6_5 -E <entry>` artifact per entry (the oracle's \
+                nrc_gi.cpp:268-311 plan), keyed by `BakedArtifact::entry`; the frame path looks \
+                them up with `redstone_shaders::find_entry`.",
     },
     ShaderDesc {
         id: ShaderId::RrPrepare,
@@ -1156,7 +1157,7 @@ mod tests {
                     "NrcGiCalib",
                     "NrcGiModulate",
                 ],
-                CompilePath::SourceOnly,
+                CompilePath::BuildTimeDxc,
             ),
             (
                 ShaderId::DxrSmoke,

@@ -258,14 +258,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcConfigure(
 }
 
 // Non-blocking float[33] NRC diagnostics (counters, error, GI composite accounting).
-// note: returns null until the stage A-D readback exists (the Java caller already handles null as
-// "no fresh readback"); the provider/context/contract state is in dx12NrcStatus instead.
+// note: null until the first polled readback is ready (the Java caller already handles null as
+// "no fresh readback"); the readback is copied at the start of the next frame and never waited on.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcDiag(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jfloatArray {
-    env.with_env(|_env| -> JniResult<jfloatArray> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jfloatArray> { crate::bridge::nrc_diag(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -288,42 +288,38 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcEnsure(
 }
 
 // Records one whole NRC frame: inputs, traced targets, inference/training, predicted radiance and GI composite terms.
-// note: DEFERRED in this milestone. The provider, context, worker prewarm and the 44/12/4 buffer
-// contract are implemented and GPU-verified; stages A-D, the caller-owned predTex/giTex UAV writes
-// and the TLAS/depth accessors are the next step. Returns false with one evidence line so Java
-// falls back honestly (no false active state, no silent no-op success).
+// note: records clear counters -> emit grid -> trace samples -> provider inference(+training) ->
+// UAV barrier -> rebind -> metric -> copy predictions -> calib -> modulate on the caller's list.
+// The four textures and the TLAS are caller-owned; false on any failure (Java latches NRC off).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcFrame(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _depthView: jlong,
-    _predTex: jlong,
-    _giTex: jlong,
-    _sceneColor: jlong,
-    _camera: jfloatArray,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    depthView: jlong,
+    predTex: jlong,
+    giTex: jlong,
+    sceneColor: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> {
-        Ok(if crate::state::nrc_frame_deferred() {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        })
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::nrc_frame(
+            env, ctx, depthView, predTex, giTex, sceneColor, camera, width, height,
+        )
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Current NRC indirect-gain blend knob.
-// note: 0.0 until the Stage-D2 composite exists; Java multiplies the composite term by this knob,
-// so 0 means "leave the frame untouched" rather than replaying a stale gain.
+// note: the user gain; the Stage-D2 terms already bake it in, so the composite must not scale again.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcIndirectGain(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jfloat {
-    env.with_env(|_env| -> JniResult<jfloat> { Ok(0.0) })
+    env.with_env(|_env| -> JniResult<jfloat> { Ok(crate::state::nrc_indirect_gain()) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

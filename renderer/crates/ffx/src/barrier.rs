@@ -94,3 +94,21 @@ pub(crate) fn record_uav_barrier(list: &ID3D12GraphicsCommandList, resource: &ID
     // SAFETY: as above.
     unsafe { list.ResourceBarrier(barrier.as_slice()) };
 }
+
+/// A global UAV barrier (`pResource = null`): every UAV write before it is visible to every read
+/// after it. The frozen NRC host uses exactly this after each of its own compute dispatches
+/// (`nrc_gi.cpp:1882`).
+pub(crate) fn record_global_uav_barrier(list: &ID3D12GraphicsCommandList) {
+    let barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: ManuallyDrop::new(None),
+            }),
+        },
+    };
+    // SAFETY: the list is open; a global UAV barrier owns no reference.
+    unsafe { list.ResourceBarrier(std::slice::from_ref(&barrier)) };
+    // The ManuallyDrop::None holds no COM reference; nothing to release.
+}

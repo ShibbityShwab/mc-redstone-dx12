@@ -107,6 +107,11 @@ impl SunConeDefines {
 pub struct BakedArtifact {
     /// Which catalog source it was compiled from.
     pub shader: ShaderId,
+    /// The DXC `-E` entry-point name this artifact was compiled for.
+    ///
+    /// Per-entry compute sources (NRC's seven kernels) produce several artifacts for the same
+    /// [`ShaderId`]; an empty string is a library compile (the DXIL exports are in the container).
+    pub entry: &'static str,
     /// The define-set key, for shaders whose artifact depends on one.
     pub sun_cone: Option<SunConeDefines>,
     /// The DXIL container (`DXBC` magic).
@@ -132,6 +137,9 @@ pub fn baked_count() -> usize {
 
 /// Look up the artifact for `shader` compiled with `sun_cone` (pass `None` for define-free
 /// libraries).
+///
+/// A per-entry source has several artifacts for the same shader; this returns the first, so
+/// per-entry consumers must use [`find_entry`].
 pub fn find(shader: ShaderId, sun_cone: Option<SunConeDefines>) -> Option<&'static BakedArtifact> {
     baked_artifacts().iter().find(|artifact| {
         artifact.shader == shader
@@ -141,6 +149,14 @@ pub fn find(shader: ShaderId, sun_cone: Option<SunConeDefines>) -> Option<&'stat
                 _ => false,
             }
     })
+}
+
+/// Look up the artifact for `shader` compiled with `-E entry`
+/// (e.g. `find_entry(ShaderId::NrcGi, "NrcEmitGrid")`).
+pub fn find_entry(shader: ShaderId, entry: &str) -> Option<&'static BakedArtifact> {
+    baked_artifacts()
+        .iter()
+        .find(|artifact| artifact.shader == shader && artifact.entry == entry)
 }
 
 /// The `-D` arguments a runtime compile must pass for `shader` to match its build-time artifact.

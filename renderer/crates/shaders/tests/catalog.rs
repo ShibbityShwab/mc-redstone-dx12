@@ -322,7 +322,74 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
             recorded: DECLARED_SHA
         }
     );
-    assert_eq!(compile_path(ShaderId::NrcGi).as_str(), "source-only");
+    assert_eq!(compile_path(ShaderId::NrcGi).as_str(), "build-time-dxc");
+}
+
+#[test]
+fn nrc_entries_are_seven_build_time_cs_6_5_artifacts() {
+    // W5.7 deliverable 1: the seven NRC kernels are compiled one artifact per entry with the
+    // oracle's exact profile (`nrc_gi.cpp:268-311`), not one library compile and not source-only.
+    use redstone_shaders::{EntryKind, baked_artifacts, baked_dxc, find_shader_entry};
+
+    assert_eq!(entry(ShaderId::NrcGi).kind, EntryKind::PerEntry);
+    assert_eq!(target(ShaderId::NrcGi).as_str(), "cs_6_5");
+    assert_eq!(compile_path(ShaderId::NrcGi).as_str(), "build-time-dxc");
+    let names = entry(ShaderId::NrcGi).names;
+    assert_eq!(
+        names,
+        &[
+            "NrcClearCounters",
+            "NrcEmitGrid",
+            "NrcTraceSamples",
+            "NrcMetric",
+            "NrcCopyPredictions",
+            "NrcGiCalib",
+            "NrcGiModulate",
+        ],
+        "the entry names are the frozen kShaderEntries[] order (nrc_gi.cpp:413-416)"
+    );
+
+    // The frozen host logged each runtime compile's size. Those are the oracle's own artifacts
+    // (nrc_gi.cpp:880): a Rust artifact outside ±10% means the wrong entry (or a rewritten shader)
+    // was compiled. The exact size is DXC-version dependent, so the bound is deliberate.
+    let oracle_sizes = [
+        ("NrcClearCounters", 4_396u64),
+        ("NrcEmitGrid", 9_852),
+        ("NrcTraceSamples", 13_356),
+        ("NrcMetric", 7_828),
+        ("NrcCopyPredictions", 4_932),
+        ("NrcGiCalib", 9_292),
+        ("NrcGiModulate", 13_212),
+    ];
+    let mut seen = 0usize;
+    for (name, oracle_size) in oracle_sizes {
+        let Some(artifact) = find_shader_entry(ShaderId::NrcGi, name) else {
+            // A build without dxc.exe has an empty table; the catalog contract still holds and the
+            // live path refuses with a typed error (tested by redstone-ffx).
+            assert!(
+                baked_dxc().is_empty() || baked_artifacts().is_empty(),
+                "{name} missing from a build that produced artifacts"
+            );
+            continue;
+        };
+        seen += 1;
+        assert_eq!(artifact.entry, name);
+        assert_eq!(artifact.shader, ShaderId::NrcGi);
+        assert!(
+            artifact.bytes.starts_with(b"DXBC"),
+            "{name} is not a DXIL container"
+        );
+        let size = artifact.bytes.len() as u64;
+        let low = oracle_size * 9 / 10;
+        let high = oracle_size * 11 / 10 + 256;
+        assert!(
+            (low..=high).contains(&size),
+            "{name}: artifact is {size} B, oracle compiled {oracle_size} B (expected {low}..={high})"
+        );
+    }
+    if !baked_dxc().is_empty() {
+        assert_eq!(seen, 7, "every NRC entry must have its own artifact");
+    }
 }
 
 #[test]

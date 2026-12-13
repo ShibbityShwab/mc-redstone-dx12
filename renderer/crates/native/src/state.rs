@@ -2307,14 +2307,13 @@ impl Bridge {
         {
             Ok(ready) => {
                 if ready {
-                    // The provider side is ready; the frame path is a later milestone. Say so once.
+                    // Provider + contract ready, and the live A-D frame path can now record.
                     if !self.radiance_cache_frame_logged {
                         self.radiance_cache_frame_logged = true;
                         evidence(
-                            "[dx12-nrc-gi] provider/context/contract ready; dx12NrcFrame stays \
-                             deferred in this milestone (stages A-D and the caller textures are \
-                             not implemented), so the Java side will latch NRC off on the first \
-                             frame",
+                            "[dx12-nrc-gi] provider/context/contract ready and the live A-D frame \
+                             path is available; dx12NrcFrame records clear/emit/trace/provider/\
+                             metric/copy/calib/modulate on the game command list",
                         );
                     }
                 }
@@ -2334,6 +2333,7 @@ impl Bridge {
     /// `dx12NrcStatus`: poll a finished worker create, then report one honest line.
     fn nrc_status(&mut self) -> String {
         self.radiance_cache.poll();
+        self.radiance_cache.poll_diag();
         self.radiance_cache.status_text()
     }
 
@@ -2348,19 +2348,131 @@ impl Bridge {
         self.radiance_cache_ensure_error = None;
     }
 
-    /// `dx12NrcFrame` is deferred: log the exact missing stage once and return `false`.
-    fn nrc_frame_deferred(&mut self) -> bool {
-        if !self.radiance_cache_frame_logged {
-            self.radiance_cache_frame_logged = true;
-            evidence(
-                "[dx12-nrc-gi] dx12NrcFrame: DEFERRED - the live path needs stages A-D (the seven \
-                 nrc_gi.hlsl compute kernels compiled to DXIL), the caller-owned predTex/giTex \
-                 UAV writes and the shared TLAS/depth accessors. The provider, context, worker \
-                 prewarm and the 44/12/4 contract are implemented and verified by \
-                 radiance_cache_gpu; this export returns false so the caller falls back honestly.",
-            );
+    /// `dx12NrcFrame`: record stages A–D plus the provider inference/training on the game list.
+    ///
+    /// The caller owns the four textures and the TLAS; this resolves the Java handles, builds the
+    /// camera contract, and records into the open command context. It never blocks on the context
+    /// worker (Java calls this only after `dx12NrcEnsure` returned true) and never waits on the
+    /// diagnostic readback.
+    #[allow(clippy::too_many_arguments)]
+    fn nrc_frame(
+        &mut self,
+        ctx: u64,
+        depth_view: u64,
+        prediction: u64,
+        composite: u64,
+        scene_color: u64,
+        camera: &[f32],
+        width: i32,
+        height: i32,
+    ) -> bool {
+        if width <= 0 || height <= 0 {
+            return self.note_nrc_frame_failure("zero render size");
         }
-        false
+        let block = match redstone_rt::gbuffer::CameraBlock::parse(camera) {
+            Ok(block) => block,
+            Err(error) => return self.note_nrc_frame_failure(&error.to_string()),
+        };
+        let camera = redstone_ffx::radiance_cache::NrcLiveCamera {
+            inv_view_proj: block.inv_view_proj,
+            position: block.position,
+            // The shared block's light direction points away from the sun; NRC's SunDir points
+            // toward it (`nrc_gi.cpp:1742-1747` negates the same slot).
+            sun_direction: [
+                -block.light_direction[0],
+                -block.light_direction[1],
+                -block.light_direction[2],
+            ],
+        };
+        let Bridge {
+            session,
+            objects,
+            encoders,
+            radiance_cache,
+            radiance_cache_ensure_error,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            return note_nrc_frame_failure(radiance_cache_ensure_error, "no D3D12 device session");
+        };
+        let Some(tlas) = session.rt.active_tlas() else {
+            return note_nrc_frame_failure(
+                radiance_cache_ensure_error,
+                "no TLAS yet (no chunk geometry built)",
+            );
+        };
+        let tlas_gpu_va = tlas.gpu_virtual_address();
+        let scene_bounds = session
+            .rt
+            .bounds()
+            .map(|bounds| (bounds.lower, bounds.upper));
+        let Ok(encoder) = encoders.get_mut(ctx) else {
+            return note_nrc_frame_failure(radiance_cache_ensure_error, "unknown command encoder");
+        };
+        if !encoder.context.is_open() {
+            return note_nrc_frame_failure(radiance_cache_ensure_error, "command list is not open");
+        }
+        let resolve = |handle: u64, what: &'static str| {
+            texture_from_view_or_texture(objects, handle)
+                .and_then(|handle| texture_object(objects, handle, what))
+        };
+        let depth = match resolve(depth_view, "dx12NrcFrame depth") {
+            Ok(texture) => texture,
+            Err(error) => {
+                return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
+            }
+        };
+        let prediction = match resolve(prediction, "dx12NrcFrame prediction") {
+            Ok(texture) => texture,
+            Err(error) => {
+                return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
+            }
+        };
+        let composite = match resolve(composite, "dx12NrcFrame composite") {
+            Ok(texture) => texture,
+            Err(error) => {
+                return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
+            }
+        };
+        let scene_color = match resolve(scene_color, "dx12NrcFrame sceneColor") {
+            Ok(texture) => texture,
+            Err(error) => {
+                return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
+            }
+        };
+        let mut inputs = redstone_ffx::radiance_cache::NrcFrameInputs {
+            context: &mut encoder.context,
+            depth,
+            prediction,
+            composite,
+            scene_color,
+            tlas_gpu_va,
+            scene_bounds,
+            camera,
+            render_size: (width as u32, height as u32),
+        };
+        match radiance_cache.record_frame(&session.device, &mut inputs) {
+            Ok(_stats) => {
+                *radiance_cache_ensure_error = None;
+                true
+            }
+            Err(error) => note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string()),
+        }
+    }
+
+    /// Log one distinct `dx12NrcFrame` failure and return `false` (the Java side latches NRC off).
+    fn note_nrc_frame_failure(&mut self, what: &str) -> bool {
+        note_nrc_frame_failure(&mut self.radiance_cache_ensure_error, what)
+    }
+
+    /// `dx12NrcDiag`: a non-blocking 33-float diagnostic array, or `None` before the first readback.
+    fn nrc_diag(&mut self) -> Option<[f32; 33]> {
+        self.radiance_cache.poll_diag().map(|diag| diag.array())
+    }
+
+    /// `dx12NrcIndirectGain`: the config gain (the Stage-D2 terms already bake it in).
+    fn nrc_indirect_gain(&self) -> f32 {
+        self.radiance_cache.indirect_gain()
     }
 
     /// `dx12Fsr4Present`: the present-path fallback for a frame without `dx12BlitSurface`.
@@ -7507,9 +7619,41 @@ pub(crate) fn nrc_shutdown() {
     });
 }
 
-/// `dx12NrcFrame`: deferred in this milestone; always `false`, with one evidence line.
-pub(crate) fn nrc_frame_deferred() -> bool {
-    with_bridge(|bridge| Ok(bridge.nrc_frame_deferred())).unwrap_or(false)
+/// `dx12NrcFrame`: record one live NRC frame on the caller's list; `false` on any failure.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nrc_frame(
+    ctx: u64,
+    depth_view: u64,
+    prediction: u64,
+    composite: u64,
+    scene_color: u64,
+    camera: &[f32],
+    width: i32,
+    height: i32,
+) -> bool {
+    with_bridge(|bridge| {
+        Ok(bridge.nrc_frame(
+            ctx,
+            depth_view,
+            prediction,
+            composite,
+            scene_color,
+            camera,
+            width,
+            height,
+        ))
+    })
+    .unwrap_or(false)
+}
+
+/// `dx12NrcDiag`: the non-blocking 33-float diagnostic array, `None` before the first readback.
+pub(crate) fn nrc_diag() -> Option<[f32; 33]> {
+    with_bridge(|bridge| Ok(bridge.nrc_diag())).unwrap_or(None)
+}
+
+/// `dx12NrcIndirectGain`: the config gain.
+pub(crate) fn nrc_indirect_gain() -> f32 {
+    with_bridge(|bridge| Ok(bridge.nrc_indirect_gain())).unwrap_or(0.0)
 }
 
 /// `dx12Fsr4SetConfig`: store/clamp the Java config; the runtime logs changes.
@@ -8628,6 +8772,16 @@ fn note_rayregen_failure(failures: &mut u64, last: &mut Option<String>, error: &
             format!("[rt-denoise] live dispatch failed #{}: {error}", *failures),
         );
     }
+}
+
+/// Log one distinct live-NRC failure (frame or ensure) and return `false`.
+fn note_nrc_frame_failure(last: &mut Option<String>, error: &str) -> bool {
+    let changed = last.as_deref() != Some(error);
+    *last = Some(error.to_owned());
+    if changed {
+        evidence(format!("[dx12-nrc-gi] live frame failed: {error}"));
+    }
+    false
 }
 
 /// Resolve a handle that must be a texture, logging the actual kind on error.
@@ -9837,8 +9991,8 @@ mod tests {
         assert!(!bridge.nrc_ensure(640, 360));
         assert!(bridge.session.is_none());
         assert!(!bridge.radiance_cache.prewarm_pending());
-        // The deferred frame path answers false and cannot flip readiness.
-        assert!(!bridge.nrc_frame_deferred());
+        // A frame with no session/device answers false and cannot flip readiness.
+        assert!(!bridge.nrc_frame(1, 2, 3, 4, 5, &[0.0f32; 86], 640, 360));
         assert!(!bridge.radiance_cache.is_ready());
         // Shutdown without a device or context is a no-op that still leaves an honest status.
         bridge.nrc_shutdown();
@@ -9893,13 +10047,12 @@ mod tests {
             status.contains("provider/context/contract ready"),
             "{status}"
         );
-        assert!(status.contains("A-D deferred"), "{status}");
+        assert!(status.contains("live A-D frame path ready"), "{status}");
         assert!(status.contains("grid=320x180(57600)"), "{status}");
         // 640x360 resDiv 2 -> 57,600 grid; capacity 57,600*5/2 + 256 + 2048 = 146,304 (128-aligned).
         assert_eq!(bridge.radiance_cache.capacities(), (146_304, 2_048));
-        // The frame path is deferred: false, and the runtime stays provider-ready (no false
-        // "active" claim exists, but readiness must not be retracted by a frame refusal).
-        assert!(!bridge.nrc_frame_deferred());
+        // No TLAS in this synthetic session: the frame refuses honestly and readiness stays.
+        assert!(!bridge.nrc_frame(1, 2, 3, 4, 5, &[0.0f32; 86], 640, 360));
         assert!(bridge.radiance_cache.is_ready());
 
         bridge.nrc_shutdown();

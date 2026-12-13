@@ -92,6 +92,64 @@ pub(crate) fn nrc_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::nrc_status())?.into_raw())
 }
 
+/// `dx12NrcFrame`: read the shared 86-float camera block and record one NRC frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nrc_frame(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    depth_view: jlong,
+    prediction: jlong,
+    composite: jlong,
+    scene_color: jlong,
+    camera: jfloatArray,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    if camera.is_null() {
+        report(BridgeError::Argument {
+            message: "dx12NrcFrame: null camera block".to_owned(),
+        });
+        return Ok(JNI_FALSE);
+    }
+    // SAFETY: `camera` is this export's live local reference for the call.
+    let array = unsafe { JFloatArray::from_raw(env, camera) };
+    let mut values = [0.0f32; 86];
+    if array.get_region(env, 0, &mut values).is_err() {
+        report(BridgeError::Argument {
+            message: "dx12NrcFrame: camera block shorter than 86 floats".to_owned(),
+        });
+        return Ok(JNI_FALSE);
+    }
+    Ok(
+        if state::nrc_frame(
+            state::as_handle(ctx),
+            state::as_handle(depth_view),
+            state::as_handle(prediction),
+            state::as_handle(composite),
+            state::as_handle(scene_color),
+            &values,
+            width,
+            height,
+        ) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        },
+    )
+}
+
+/// `dx12NrcDiag`: non-blocking 33-float diagnostics, `null` before the first readback.
+pub(crate) fn nrc_diag(env: &mut Env<'_>) -> JniResult<jfloatArray> {
+    match state::nrc_diag() {
+        Some(values) => {
+            let array = env.new_float_array(values.len())?;
+            array.set_region(env, 0, &values)?;
+            Ok(array.into_raw())
+        }
+        None => Ok(std::ptr::null_mut()),
+    }
+}
+
 /// `dx12RtDenoiseSmokeTest`: run the offscreen synthetic denoiser probe (blocking; evidence line
 /// in `dll-diag.log`). Returns the PASS/WEAK/FAIL summary, never a Java exception.
 pub(crate) fn rt_denoise_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {

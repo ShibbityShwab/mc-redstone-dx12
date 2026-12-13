@@ -3,10 +3,12 @@
 Status: **runtime + frame capture + FSR4 blit/present handoff + the FG provider/swapchain/context
 foundation delivered; Ray Regeneration (W5.4) has its provider, context, honest status and a
 synthetic prepare/dispatch/readback probe, with the live G-buffer path deferred; Radiance Caching
-(W5.5) has its provider, worker-thread context prewarm, the 44/12/4 buffer contract, honest JNI
-wiring and a synthetic context/contract/inference/readback probe, with the live A–D frame path
-deferred. In-game client run pending the lead's acceptance launch and the FG live-surface handoff
-(§9.2).** This document is the contract for `redstone-ffx`'s
+(W5.5) has its provider, worker-thread context prewarm, the 44/12/4 buffer contract and honest JNI
+wiring, and (W5.7) the **live A–D frame path** — seven build-time `cs_6_5` kernels recorded in the
+frozen order against the caller's depth/predTex/giTex and the chunk TLAS — with a synthetic GPU
+probe that passes end to end. In-game client run pending the lead's acceptance launch and the FG
+live-surface handoff (§9.2); the exact NRC acceptance command is §12.** This document is the
+contract for `redstone-ffx`'s
 `api`/`loader`/`guarded`/`capture`/`upscale`/`framegen`/`rayregen`/`contract`/`radiance_cache`
 modules and the FSR4/FG/RR/NRC JNI wiring in `redstone-native`. The authoritative porting contract
 remains `PORTING-MANIFEST-ffx.md` (sections 0-3, 5, 7-14).
@@ -15,9 +17,10 @@ No Minecraft client was launched for this milestone. GPU evidence is the offscre
 `cargo test -p redstone-ffx --test fsr4_gpu -- --ignored` (capture + FSR4) and
 `capture_gpu.rs` (depth/MV readback) plus, for W5.3, `framegen_gpu.rs` (ForHwnd FI swapchain +
 FG context + `PrepareV2` + presents), under a factory GPU lease on the RX 9070 XT; the exact lines
-are in §8. W5.4/RR and W5.5/NRC each add a synthetic provider probe (`rayregen_gpu.rs`,
-`radiance_cache_gpu.rs`, §8.4/§8.5). The remaining in-game gap is **verification and the
-live-surface/live-stage handoff**, not the provider binding.
+are in §8. W5.4/RR adds a synthetic provider probe (`rayregen_gpu.rs`, §8.4); W5.5/NRC adds the
+provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A–D probe**
+(`radiance_cache_live_gpu.rs`, §8.7). The remaining in-game gap is **verification and the
+live-surface handoff**, not the provider binding.
 
 ## 1. What is implemented
 
@@ -51,13 +54,14 @@ live-surface/live-stage handoff**, not the provider binding.
 | Ray Regeneration provider + descriptor contract (`api`/`loader`/`rayregen`) | **done** | denoiser version line, provider id `0x7456000100402001`, context created in ~37 ms, 16 synthetic dispatches (§8.4) |
 | RR JNI `dx12RtDenoiseConfigure` / `Status` / `SmokeTest` | **done (honest)** | config/status never create a device or claim a context; the smoke test runs the synthetic probe on the session device and releases its context |
 | RR live route (G-buffer guides + prepare/resolve CS) | **deferred (next step)** | needs the shared G-buffer textures and the `rt_gbuffer`/capture ABI accessors; the synthetic probe synthesises the guides and reports the gap (§9.3) |
-| NRC source resync (W5 prerequisite) | **done (source-only)** | pinned `renderer/crates/shaders/hlsl/nrc_gi.hlsl` = frozen source SHA-256 `ba30a880…`; stale C++ header documented (embedded body `a3d64df8…`, 1278 vs 1303 lines, delta **25**, not ~311) |
+| NRC source pin + **seven build-time `cs_6_5` artifacts** (W5.7) | **done** | pinned `renderer/crates/shaders/hlsl/nrc_gi.hlsl` = frozen SHA-256 `ba30a880…`; one `-T cs_6_5 -E <entry>` artifact per kernel, sizes 4,408 / 9,976 / 13,488 / 7,836 / 4,944 / 9,348 / 13,620 B (oracle 4,396 / 9,852 / 13,356 / 7,828 / 4,932 / 9,292 / 13,212); `find_shader_entry` lookup + catalog tests (§8.7) |
 | Radiance Caching provider + loader side by side (W5.5) | **done** | `radiance-cache module preloaded …` / `ffx-api resolved`; `ffxQuery(GetVersions)`: `0.9.0[id=0xaad1a2ce00009000]` |
 | NRC context on a worker thread, heap-owned descriptors, `FFX_RADIANCECACHE_VERSION`, no WMMA force | **done** | `ffxCreateContext -> OK … in 17961.7 ms … version=0x00009000 … flags=0x0 (no WMMA force)` (§8.5) |
 | 44/12/4 `BufferContract` (explicit stride, `Height == 1` handling, read-back + D3D12 `Width` assertion, typed rejection) | **done** | 5 x `[dx12-nrc] nrc: buffer … dx12_default_stride=1 (desc.Height) -> OK`; `contract::tests` + compile-fail doctest |
 | NRC synthetic inference dispatch through the SEH guard | **done** | `predictionOutputs` written 49,152/49,152 words (old stride-1 law 4,098), diff=0, guard dirty=0, finite=49,152, counters `[16384,0]`, validation 0, DRED 0 (§8.5) |
-| NRC JNI `Configure` / `Prewarm` / `Ensure` / `Status` / `Shutdown` | **done (honest)** | config/status never create a device or claim the frame path; prewarm/ensure need the session device; the worker status says "compiling"; `dx12NrcFrame` is deferred and returns false (§9.4) |
-| NRC live A–D frame path (`dx12NrcFrame`, composite, diag) | **deferred (next step)** | needs the seven per-entry `cs_6_5` DXIL artifacts, the caller-owned `predTex`/`giTex` writes and the TLAS/depth accessors (§9.4) |
+| NRC JNI `Configure` / `Prewarm` / `Ensure` / `Status` / `Shutdown` / `Frame` / `Diag` | **done** | config/status never create a device; prewarm/ensure need the session device; `dx12NrcFrame` resolves the four Java textures + TLAS + 86-float camera block and records the A–D chain; `dx12NrcDiag` returns the frozen 33-float array (§9.4) |
+| NRC live A–D frame path (`clear → emit → trace → provider → metric → copy → calib → modulate`) | **done (GPU-proven)** | `radiance_cache_live_gpu`: counters `16704/2048` (= 14,400 grid + 256 hold-out + 2,048 training), canary `0x00C0FFEE`, grid echo 14,400, prediction maxRGB 0.03998 / composite maxRGB 0.03323, 0 non-finite, DRED 0, validation 0 (§8.7) |
+| NRC in-world `rt_nrc=1` acceptance | **pending (lead run; this task launched no client)** | exact factory command + gates in §12 |
 
 ## 2. Crate layout
 
@@ -90,16 +94,18 @@ live-surface/live-stage handoff**, not the provider binding.
   contract. Tried and failed twice before: this is the stride-1 trap (§4).
 * `src/radiance_cache.rs` — NRC 0.9.0: the `NrcConfig` port of `NrcGiConfig` (defaults + clamps),
   grid/capacity planning (`plan_grid`/`plan_capacity`/`NrcPlan`), the worker-thread context prewarm,
-  `NrcBuffers` (the five provider buffers), the honest `NrcRuntime` state machine/status, and the
-  synthetic context/contract/inference/readback probe (§8.5, §9.4).
+  `NrcBuffers` (the five provider buffers), the honest `NrcRuntime` state machine/status, the
+  **live A–D frame path** (`NrcLiveState`: root signature CBV(b0)/SRV(t0..t2)/UAV(u0..u15), seven
+  PSOs, the 544 B `NrcGpuParams` cbuffer, per-size working buffers, the polled readback copy and the
+  frozen calibration reduction), and the two GPU probes (§8.5, §8.7, §9.4).
 * `src/barrier.rs` — the `OwnedBarrier` transition/UAV helpers shared by the RR and NRC probes (the
   `windows` bindings own one COM reference per barrier; leaking it per frame is not acceptable).
 * `shaders/mv_cs.hlsl` — the only shader in the crate; ported from the frozen `kMvShader`.
 * `shim/ffx_guard.cpp` — the only C++ in the crate (`__try/__except`).
 * `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` / `tests/framegen_gpu.rs` / `tests/rayregen_gpu.rs`
-  / `tests/radiance_cache_gpu.rs` — lease-gated capture, capture+FSR4, FG
-  swapchain/context/`PrepareV2`, RR context/dispatch/readback, and NRC
-  context/contract/inference/readback probes.
+  / `tests/radiance_cache_gpu.rs` / `tests/radiance_cache_live_gpu.rs` — lease-gated capture,
+  capture+FSR4, FG swapchain/context/`PrepareV2`, RR context/dispatch/readback, the NRC
+  context/contract/inference probe, and the live NRC A–D probe on a synthetic TLAS.
 
 `redstone-native` owns one `redstone_ffx::upscale::Fsr4Runtime` in `Bridge` (not in `Session`, so
 `dx12Fsr4SetConfig` works before a device and `dx12Fsr4IsActive` cannot create one). The JNI layer
@@ -1000,6 +1006,64 @@ image quality. If the mask ratio sits outside `0.90..0.96`, the first A/B is
 `rt_hand_denoise=0`: with the hand stage on, the ML input is the hand-denoised signal, so the
 raw-vs-den comparison is no longer the frozen host's measured pair.
 
+### 8.7 W5.7 live Radiance Caching: the seven kernels on a synthetic TLAS
+
+This is the A–D frame path itself, not a provider smoke test. The probe builds a real provider
+context (worker prewarm + capacity plan), a constant R32_FLOAT depth, an RGBA8 scene-colour copy,
+caller-owned RGBA16F prediction/composite targets, and a one-triangle BLAS + one-instance TLAS, then
+records **three** frames through `NrcRuntime::record_frame`:
+
+```text
+clear counters -> emit grid -> trace samples -> provider inference(+training) -> UAV barrier
+-> rebind -> metric -> copy predictions -> calib -> modulate
+```
+
+Command (renderer/; factory GPU lease `a2c5bc30a5864ac0bed48d21be4c1485`):
+
+```powershell
+$env:DX12_FSR4_DLL_DIR = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod"
+$env:DX12_DEBUG_LAYER = "1"
+$env:DX12_DRED = "1"
+cargo test -p redstone-ffx --test radiance_cache_live_gpu -- --ignored --nocapture
+```
+
+`1 passed`; mechanism lines from the probe binary's `dll-diag.log`:
+
+```text
+[dx12-nrc-gi] context ready after 100.4 ms (NRC 0.9.0 maxInferenceSamples=38400 maxTrainingSamples=2048)
+[dx12-nrc-gi] nrc: buffer predictionInputs   size=1689600  stride=44 elements=38400 alloc=1755136 …
+[dx12-nrc-gi] nrc: buffer predictionOutputs  size=460800   stride=12 elements=38400 alloc=526336  …
+[dx12-nrc-gi] live state ready: render 320x180 grid 160x90 (14400 cells) holdout=256 train=2048 shaders=NrcClearCounters,NrcEmitGrid,NrcTraceSamples,NrcMetric,NrcCopyPredictions,NrcGiCalib,NrcGiModulate
+[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t2)/UAV(u0..u15) slots=19
+[dx12-nrc-gi] RESET #1 at frame 1: reason=init …
+[dx12-nrc-gi] live diag: frame=2 counters=16704/2048 canary=0x00C0FFEE grid=14400 metric[held relL1=0.8247 roll=0.8248 n=256 train relL1=0.8224 n=2048] lr=0.002000 resets=1 | gi ratio=1.1593 kAmb=0.2000 kSun=0.5500 n=14400 …
+[dx12-nrc-gi] live probe: PASS … counters=16704/2048 canary=0x00C0FFEE gridEcho=14400 … prediction{mean=0.27637 max=1.00000 maxRGB=0.03998 nonFinite=0 pixels=14400} composite{mean=0.18441 max=0.64990 maxRGB=0.03323 nonFinite=0 pixels=57600} deviceRemoved=0x00000000 debugLayer=1 validationErrors=0 (174.8 ms)
+[dx12-nrc-gi] live status: NrcCache: provider/context/contract ready | provider='0.9.0' maxInference=38400 maxTraining=2048 | grid=160x90(14400) render=320x180 resDiv=2 holdout=256 train=2048/1 | live frames=3 counters=16704/2048 canary=0x00C0FFEE relL1=0.8247 kAmb=0.2000 kSun=0.5500 ratio=1.1593
+```
+
+What the numbers prove:
+
+* **The kernels ran and saw the host's parameters.** `Counters[2] = 0x00C0FFEE` is written only by
+  `NrcClearCounters`; `Counters[3] = asuint(gridCount)` and `MetricBuf[8..10] =
+  gridCount/gridW/renderW` are the shader-side echo of the root CBV (`gridEcho=14400`,
+  `grid=14400`, `render=320x180`).
+* **Dense occupancy and counters.** Constant depth 0.5 makes every grid cell a surface, so
+  `counterInference = 14,400 grid + 256 hold-out + 2,048 training = 16,704` and
+  `counterTraining = 2,048` exactly.
+* **The provider wrote real predictions.** `prediction{maxRGB=0.03998}` is `NrcCopyPredictions`
+  reading `PredOut`; every value is finite (the copy kernel guards NaN/negatives and writes alpha=1).
+* **Stage D2 produced composite terms.** `composite{maxRGB=0.03323, maxRGBA=0.64990}` is
+  `NrcGiModulate` writing `rgb = prediction*albedo*gain*ratio` and `a = 1 - giFraction*gain*mask`
+  at full resolution; the calibration reduction produced `ratio=1.1593` from the first readback.
+* **No crash and no false positive.** The provider ran through the SEH guard, the readback copy is
+  polled (never waited on), validation recorded 0 errors, DRED 0 removals.
+
+The readback path is deliberately **not** the frozen queue-signal-at-record-time approach: the
+previous frame's counters/metric/predictions/calibration are copied by a second command list
+submitted at the start of the next frame (queue order: frame N kernels → copy → frame N+1 kernels),
+with a dedicated fence polled by `dx12NrcDiag`. This makes the numbers one-to-two frames old but
+never blocks the render thread.
+
 ## 9. Implemented vs deferred, and the exact W2 gaps
 
 ### 9.1 Deferred in this milestone
@@ -1033,9 +1097,10 @@ Deferred in this milestone, with the blocker:
    and the present callback now copies the frame and composites the HUD after interpolation on
    every presented frame (§6.9/§8.3). What remains is the lead's in-game soak (§10), the HDR10 FG
    variant, and the `ui` route. Ray Regeneration's provider/context/status/smoke-test are wired and
-   offscreen-proven (§8.4); its **live dispatch exports and NRC remain ABI v1 stubs** (see §9.3).
-   Radiance Caching's provider/context/contract/prewarm/shutdown are wired and offscreen-proven
-   (§8.5); its live frame path is deferred (§9.4).
+   offscreen-proven (§8.4), and its live prepare/resolve/denoiser dispatch exports are wired
+   (W5.6, §8.6). Radiance Caching's provider/context/contract/prewarm/shutdown **and the live A–D
+   frame path** are wired and offscreen-proven (§8.5/§8.7); what remains is the in-world `rt_nrc=1`
+   acceptance run (§12).
 9. **Recreate/resize paths**: context recreate (1920x1080 → 4K) and output-ring resize are
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
 10. **HDR**: the output ring uses the colour-target format and a same-format copy or the scaled blit
@@ -1118,59 +1183,63 @@ Deferred, with the blocker:
    *live* measurement; the synthetic chain now preserves the mean (`0.997` at 640x360) but that is
    not the in-game gate. The client command below is the acceptance run.
 
-### 9.4 W5.5 Radiance Caching: implemented vs deferred
+### 9.4 W5.5/W5.7 Radiance Caching: implemented vs deferred
 
-Implemented and offscreen-proven (§8.5):
+Implemented and GPU-proven (§8.5, §8.7):
 
 * the signed `amd_fidelityfx_radiancecache_dx12.dll` + loader side by side through the data-driven
   search order, `ffxQuery(GetVersions)` (`0.9.0`, provider id `0xaad1a2ce00009000`), the provider
   message hook, and a real `FFX_RADIANCECACHE_VERSION` (`0x00009000`) context with a **heap-owned**
   descriptor chain, flags `0` (no `TRY_FORCE_WMMA`), created on a named worker thread;
-* `NrcConfig` — the complete `NrcGiConfig` port (defaults + `nrcGiConfigure` clamps), the 22-value
-  `dx12NrcConfigure` mapping, and the learning-rate/scene-reset knobs recorded for the next
-  milestone (nothing dispatches yet);
+* `NrcConfig` — the complete `NrcGiConfig` port (defaults + `nrcGiConfigure` clamps) and the 22-value
+  `dx12NrcConfigure` mapping;
 * grid/capacity planning that reproduces the frozen engine's numbers exactly
   (`857x482 -> grid 429x241 = 103,389`, `capacity 260,864/2,048`; `1280x720 -> 578,304/2,048`);
 * `BufferContract` + `ProviderBuffer` — the five provider buffers at the documented 44/12/4 B
   layout, explicit stride, `Height == 1` handling, read-back and D3D12 `Width` assertions, typed
   rejection, compile-fail doctest (§4);
-* the inference dispatch through the SEH guard, the UAV barrier + copy readback, the sentinel/guard
-  analysis and the determinism check;
+* the inference/training dispatch through the SEH guard, the UAV barrier + copy readback, the
+  sentinel/guard analysis and the determinism check;
+* **the seven per-entry `cs_6_5` artifacts** in `redstone-shaders` (one `-E <entry>` compile each,
+  looked up by `find_shader_entry(ShaderId::NrcGi, entry)`; catalog tests pin the seven names and a
+  ±10% size band against the oracle's runtime compiles, `SHADERS.md` §2);
+* **the live A–D frame path** (`NrcRuntime::record_frame`): the frozen record order on the caller's
+  `CommandContext`, the 544 B `NrcGpuParams` cbuffer (frozen offsets), the CBV+2-table root
+  signature with 19 descriptors, per-size working buffers (`heldTarget`/`heldPrev`/`gridSlot`/
+  `heldSlot`/`trainSlot`/`metric`/`gridGeom`/`gridVis`/`giCalib`), the scene-box/reset/learning-rate
+  heuristics, and the host-side calibration reduction (`kAmb`/`kSun`/`ratio`/region means) from the
+  polled readback;
 * the JNI surface: `dx12NrcConfigure` records/clamps; `dx12NrcPrewarm` starts the worker (and
   refuses without a session device); `dx12NrcEnsure` allocates the five buffers and binds the
   contract, returning `false` while the worker compiles and logging a typed failure once;
-  `dx12NrcStatus` polls and never claims more than exists; `dx12NrcShutdown` drains the device and
-  destroys the context, keeping the signed DLL loaded (`PORTING-MANIFEST-ffx.md` §8).
+  `dx12NrcStatus` polls and never claims more than exists; `dx12NrcFrame` resolves the four texture
+  handles + TLAS + 86-float camera block and records the chain; `dx12NrcDiag` returns the frozen
+  33-float array; `dx12NrcShutdown` drains the device and destroys the context, keeping the signed
+  DLL loaded (`PORTING-MANIFEST-ffx.md` §8).
 
 Deferred, with the blocker:
 
-1. **Stages A–D (the actual GI loop)**: `dx12NrcFrame` returns `false` with one evidence line. The
-   frozen host's seven `cs_6_5` kernels (`NrcClearCounters`, `NrcEmitGrid`, `NrcTraceSamples`,
-   `NrcMetric`, `NrcCopyPredictions`, `NrcGiCalib`, `NrcGiModulate`) live in the pinned
-   `renderer/crates/shaders/hlsl/nrc_gi.hlsl`, which is still `source-only` (`SHADERS.md` §5): the
-   catalog produces one artifact per source, these are seven per-entry functions, so the next step
-   is a per-entry DXIL artifact table (same `-T cs_6_5 -O3 -HV 2018 -E <entry>` flags as
-   `nrc_gi.cpp:268-311`).
-2. **Caller-owned textures and scene data**: the live loop writes the caller's `predTex` (reduced-res
-   RGBA16F prediction) and `giTex` (full-res composite terms) and samples the world depth + the
-   chunk TLAS. The JNI side already passes the handles (`Dx12RtShadowDriver.tryNrc`); the bridge
-   needs the `redstone-gpu` texture/descriptor accessors and the shared TLAS/depth handles (the same
-   W2 accessor gap as RR, §9.3 item 1).
-3. **Diag/composite**: `dx12NrcDiag` stays `null` (Java treats that as "no fresh readback") and
-   `dx12NrcIndirectGain` stays `0.0` (the composite is not wired, so the blob's gain must be 0 =
-   untouched image). The counter canary, held-out error, calibration and composite means of the
-   manifest's NRC gate are only measurable after stage A–D runs.
+1. **In-world acceptance**: the live path is GPU-proven offscreen but has not run inside Minecraft;
+   §12 is the exact lead command and gate. The host's own number is
+   `counterInference == grid + holdout + training` (the manifest's `== gridCount` shorthand omits
+   the traced sets).
+2. **Local block lights**: `LightMisc.x` is always 0 in this milestone, so `LocalLights()` returns
+   0; wiring the frozen `rtx_lights` block (8 nearest lights) is a follow-on, not an A–D risk.
+3. **Shared motion pulse**: the frozen reset heuristic also consumes the shared camera-motion pulse
+   (`ngxDlssMotionTakeReset`); the W2 motion policy is not ported, so only the box/camera/sun
+   thresholds feed `decide_reset` here. A teleport inside an unchanged box therefore relies on the
+   camera-jump threshold (16 blocks).
 4. **Capacity-defining config changes**: `res_div`/`train_samples`/`holdout_samples` are baked into
-   the provider at create time; `ensure` returns `ContextRecreateRequired` when the current render
-   needs more records than the context was created for. The native wrapper logs that once and
-   returns `false`; a full recreate-under-device-idle loop is the same shape RR already documents.
-   Likewise, a `dx12NrcShutdown` that races the ~18 s worker create logs once and detaches; the
-   worker holds its own device reference, so the only cost is one provider context leaking until
-   process exit (the frozen host detached its worker with the same bound; closing it fully needs a
-   join or a channel-drain on the next poll, which is not worth blocking the render thread for).
-5. **The NRC acceptance gate** (`counterInference == gridCount`, canary `0x00C0FFEE`, held-out
-   `relL1` improvement, mean-preserving composite) is a *live* measurement. The synthetic probe
-   validates the provider contract and the 3N write law, not image quality or convergence.
+   the provider at create time; `ensure`/`record_frame` return `ContextRecreateRequired` when the
+   current render needs more records than the context was created for. A full recreate-under-idle
+   loop is the same shape RR already documents. A `dx12NrcShutdown` that races the context worker
+   logs once and detaches; the worker holds its own device reference, so the only cost is one
+   provider context leaking until process exit (the frozen host had the same bound).
+5. **`dx12NrcIndirectGain`**: returns the user gain (frozen `nrcGiIndirectGain`). The Stage-D2 terms
+   already bake the gain in, so the Java composite must not scale by it again.
+6. **The NRC acceptance gate's image part** (held-out `relL1` falling, mean-preserving composite) is
+   a *live* measurement. The offscreen probe validates the chain, counters, canary, finite targets
+   and calibration plumbing, not image quality or convergence.
 
 ## 10. Next W5 step
 
@@ -1187,13 +1256,18 @@ Deferred, with the blocker:
    G-buffer/capture routes are wired, and the three JNI dispatch exports are live. What remains is
    the **in-game acceptance run** (the command below with `rt_denoise=1`) and the legacy-route GPU
    validation if a client ever runs without a ready G-buffer.
-6. **NRC stages A–D (the immediate W5.5 follow-on)**: add the seven per-entry `cs_6_5` DXIL
-   artifacts for `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (a per-entry artifact table, since the
-   catalog is one-artifact-per-source), port the frozen record order (clear counters → emit grid →
-   trace samples → provider dispatch → UAV barrier → copy predictions → metric/composite), and wire
-   the caller-owned `predTex`/`giTex` + TLAS/depth handles through `dx12NrcFrame`. The provider,
-   context, buffers and contract are already verified (§8.5), so this step is shaders + bridge
-   accessors, not provider risk. The in-game NRC gate is measurable only after it lands.
+6. **NRC in-world acceptance (the immediate W5.7 follow-on)**: run the §12 factory command with
+   `rt_nrc=1`, then verify `NrcCache: provider/context/contract ready`, the `[dx12-nrc-gi] frame 1`
+   line, the periodic `metric f=`/`gi f=` lines, and the Java `nrc diag:` line (counters, canary,
+   `relL1` trend, `ratio`). The offscreen chain is green (§8.7); the in-world gate is the image
+   part (`relL1` falling over a run, mean-preserving composite, no DEVICE_HUNG/TDR). The two
+   non-image follow-ons are the local-light block (§9.4 item 2) and the shared motion pulse
+   (item 3).
+
+**After NRC**: the remaining W5 feature work is **CAS sharpening** (`dx12SetUpscaleParams`, the
+`upscaleParams` CAS slot is recorded but the pass is not wired) and **HDR10** (FG PQ swapchain +
+HUD callback PQ variant, then the in-world `hdr=1` measurement). Both are independent of the NRC
+chain.
 
 Exact factory-client soak command (repo root; run it from a checkout with the W5.3c commit and
 `renderer/out/dx12_mc.dll` built). It acquires the client lease, installs the DLL, writes the
@@ -1258,9 +1332,9 @@ From `renderer/` unless noted:
 
 ```text
 cargo fmt --all -- --check
-cargo test -p redstone-ffx --lib                    # 74 tests (+ 1 compile-fail doctest)
+cargo test -p redstone-ffx --lib                    # 79 tests (+ 1 compile-fail doctest)
 cargo test -p redstone-native                        # 56 passed, 11 GPU-ignored
-cargo test -p redstone-shaders                       # 24 lib + 11 catalog + doctest
+cargo test -p redstone-shaders                       # 24 lib + 12 catalog + doctest
 cargo test --workspace                               # all pass (GPU tests ignored; +NRC doctest)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace
@@ -1270,6 +1344,7 @@ cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU l
 cargo test -p redstone-ffx --test rayregen_live_gpu -- --ignored --nocapture  # GPU lease + DLL dir (section 8.6)
 cargo test -p redstone-ffx --test rayregen_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.4)
 cargo test -p redstone-ffx --test radiance_cache_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.5)
+cargo test -p redstone-ffx --test radiance_cache_live_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.7)
 cargo test -p redstone-native --lib ray_regen_smoke_test_runs -- --ignored --nocapture
   # the JNI-path smoke test on a real session device; must leave rayregen.is_active() == false
 cargo test -p redstone-native --lib ray_regen_live_bridge -- --ignored --nocapture
@@ -1291,9 +1366,72 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The W5.6 build produced a 2,499,072-byte `dx12_mc.dll`,
-`sha256(eef2b7d0f6dd0b5bae71f8eae7a1c9da321d6180cdb6931c3d55332b1b5c4407)`; exports are unchanged
+route is the one the probe asserts. The W5.7 build produced a 2,626,560-byte `dx12_mc.dll`,
+`sha256(55d057f16db8c1050e379698a654fafabc143ee44c1ed44ab157e92e267a750e)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not
 because of any soak.
+
+## 12. In-world NRC acceptance run (lead; this task launched no client)
+
+Prerequisite: the W5.7 `renderer/out/dx12_mc.dll` installed in the factory instance, a quiet
+machine, and the factory client lease. The NRC chain is offscreen-green (§8.7); this run is the
+image/acceptance gate. Run it from the repo root, **without `rt_denoise`** first (the NRC chain only
+needs the depth buffer + chunk TLAS; `rt_shadows=1` keeps the RT path and its TLAS warm), and with
+`render_scale=100` so the composite is 1:1.
+
+```powershell
+python factory/cli.py lease acquire --kind client --owner lead --ttl 3600 --json
+python factory/cli.py client hold --reason "W5.7 NRC rt_nrc=1 acceptance" --json
+Copy-Item renderer/out/dx12_mc.dll "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll" -Force
+$cfg = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\config\redstonerender.properties"
+$lines = Get-Content $cfg | Where-Object { $_ -notmatch '^(render_scale|hud_native|amd_fg|hdr|rt_shadows|rt_denoise|rt_nrc|rt_samples|rt_sun_angle)=' }
+$lines += 'render_scale=100', 'hud_native=1', 'amd_fg=0', 'hdr=0',
+          'rt_shadows=1', 'rt_denoise=0', 'rt_nrc=1', 'rt_samples=4', 'rt_sun_angle=0.267'
+Set-Content -Path $cfg -Value $lines
+python factory/cli.py client launch --instance DX12-26.4-factory --json
+Start-Sleep -Seconds 120
+python factory/cli.py client status --json          # must report the client alive
+python factory/cli.py client stop --json
+```
+
+Acceptance (from `dll-diag.log` at the repo root; the factory sets `DX12_WORKSPACE=<repo>`):
+
+```powershell
+$log = '.\dll-diag.log'
+$ready = (Select-String -Path $log -Pattern 'NrcCache: provider/context/contract ready').Line
+if (-not $ready) { throw 'NRC never became ready (check dx12NrcEnsure / context lines)' }
+$first = (Select-String -Path $log -Pattern '\[dx12-nrc-gi\] frame 1:').Line
+if (-not $first) { throw 'dx12NrcFrame never recorded a frame' }
+$metric = (Select-String -Path $log -Pattern '\[dx12-nrc-gi\] metric f=').Line
+if ($metric.Count -lt 2) { throw 'fewer than two metric lines (stage B/metric did not run long enough)' }
+$metric[-1]
+$gi = (Select-String -Path $log -Pattern '\[dx12-nrc-gi\] gi f=').Line
+$gi[-1]
+# The Java side logs the same counters every ~10 s (its label depends on the Java side; the
+# authoritative numbers are the `metric f=`/`gi f=` lines above):
+$java = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\logs\latest.log"
+$diag = (Select-String -Path $java -Pattern 'nrc diag:|NRC diag|NrcCache:').Line
+if ($diag) { $diag[-1] } else { Write-Warning 'no Java diag line; check dll-diag.log metric f= instead' }
+if ((Select-String -Path $log -Pattern 'DEVICE_HUNG|DEVICE_REMOVED|887A0006|TDR').Count -gt 0) { throw 'device loss/TDR' }
+```
+
+Gates (all must hold):
+
+1. `NrcCache: provider/context/contract ready` once, then no `NRC DISABLED`/`live frame failed`
+   lines after the first frame.
+2. The first frame line shows the real render size and `inference~=grid+holdout+train` shape; the
+   Java `nrc diag:` line shows `canary=0xc0ffee` and `counters` = grid + holdout + train (the
+   exact numbers depend on `render_scale`; `res_div=2` by default).
+3. Over the run, `metric f=` shows held-out `relL1` trending **down** and `gi f=` shows
+   `term/scene` **low on flat lit ground and higher in shadow/side/corner**; a flat ~equal ratio means
+   the term is not correlated with geometry.
+4. `DEVICE_HUNG|DEVICE_REMOVED|887A0006|TDR` = 0 in `dll-diag.log`, `latest.log` and
+   `dll-diag-validation.log` (validation ERROR/CORRUPTION counts 0).
+5. Image check (deferred to the owner's visual gate): NRC on vs off should not lift blacks; the
+   Stage-D2 composite is mean-preserving by construction (`gi.a` attenuation + `gi.rgb` addition).
+
+A failure of (1) is a bridge/texture-resolution bug (the frame exits the first `record_frame`), of
+(2) a cbuffer/grid mismatch, of (3) a training/calibration issue; the offscreen §8.7 probe already
+separates provider/contract failures from the bridge.

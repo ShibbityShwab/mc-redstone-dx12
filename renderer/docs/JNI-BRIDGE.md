@@ -386,9 +386,10 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
   Regeneration's provider/config/status/smoke-test landed in W5.4 (§13) and its live
   prepare/resolve/denoiser dispatch landed in W5.6 (§15). Radiance Caching's
   provider/context/worker-prewarm/44-12-4-contract landed in W5.5 (§14): `dx12NrcConfigure`,
-  `dx12NrcPrewarm`, `dx12NrcEnsure`, `dx12NrcStatus` and `dx12NrcShutdown` are wired honestly;
-  `dx12NrcFrame` is deferred and returns `false`, and `dx12NrcDiag`/`dx12NrcIndirectGain` stay
-  `null`/`0.0` until the live stages land. The AMD-only NGX/XeSS stubs are untouched.
+  `dx12NrcPrewarm`, `dx12NrcEnsure`, `dx12NrcStatus` and `dx12NrcShutdown` are wired honestly, and
+  W5.7 landed the live A–D frame path: `dx12NrcFrame` records the seven build-time kernels plus the
+  provider on the caller's list and `dx12NrcDiag` returns the frozen 33-float array. The in-world
+  `rt_nrc=1` acceptance run is `FFX.md` §12. The AMD-only NGX/XeSS stubs are untouched.
 
 ### 4.4 Wired surface layer
 
@@ -1842,7 +1843,7 @@ Signatures are unchanged; the built DLL still exports exactly the 199 `Java_*` n
 Not exercised: the three exports through a real JVM (no client was launched in this task); the
 state-layer functions they call are unit-tested and the probe function they call is GPU-verified.
 
-## 14. W5.5 Radiance Caching JNI wiring (this task)
+## 14. W5.5/W5.7 Radiance Caching JNI wiring
 
 `Bridge` owns one `redstone_ffx::radiance_cache::NrcRuntime` next to the FSR4/FG/RR runtimes,
 outside `Session` for the same reason: `dx12NrcConfigure` is pushed from `Dx12RtShadowDriver` when
@@ -1854,12 +1855,13 @@ config push, `dx12NrcPrewarm`/`dx12NrcEnsure` need the session device and refuse
 | `dx12NrcConfigure(22 args)` | Maps the Java argument order into `NrcConfig` (`enabled`, resDiv, train samples/every, holdout, debugView, gain, albedo, roughness, learning rate/half-life/floor, bbox snap, reset thresholds/cooldown, giFraction, mask depth/normal, display gamma, albedo prior), clamps exactly like `nrcGiConfigure`, and logs one `[dx12-nrc-gi] config …` line on a change. No device, no context, no GPU work. |
 | `dx12NrcPrewarm(width, height)` | Loads the signed provider+loader, plans capacity (`5/2` grid headroom + holdout + train, rounded to 128) and starts the context create on a named worker thread. Returns `true` = **started**, never "ready". Without a session device it logs once and returns `false`. |
 | `dx12NrcEnsure(width, height)` | Polls the worker; `false` while it compiles; once the context exists it checks the render size against the create-time capacity, allocates the five provider buffers and binds the 44/12/4 `BufferContract`, then `true`. A typed failure is logged once and returns `false` (Java retries and eventually latches the stage off). |
-| `dx12NrcStatus()` | Polls a finished worker, then the runtime's one-line status. States: `not initialized`, `unavailable: …`, `context create failed: …`, `context compiling on a worker thread (… s elapsed …)`, `context ready, buffers pending`, and `provider/context/contract ready … \| frame stages A-D deferred: dx12NrcFrame returns false`. A fresh bridge never says ready. |
-| `dx12NrcShutdown()` | Waits for device idle (bounded 30 s), destroys the context, drops the provider buffers, keeps the signed DLL loaded (`PORTING-MANIFEST-ffx.md` §8). Clears the "frame deferred" log latch so a fresh enable logs again. |
-| `dx12NrcFrame(...)` | **Deferred**: returns `false` and logs once the exact missing stage (seven per-entry `cs_6_5` DXIL artifacts, caller-owned `predTex`/`giTex` writes, TLAS/depth accessors). Java's `noteNrcFailure` then falls back to rendering without GI for the session. |
-| `dx12NrcDiag()` / `dx12NrcIndirectGain()` | `null` / `0.0` until the live stages exist: Java already treats `null` as "no fresh readback", and a 0 composite gain means "leave the frame untouched" rather than replaying a stale gain. |
+| `dx12NrcStatus()` | Polls a finished worker, then the runtime's one-line status. States: `not initialized`, `unavailable: …`, `context create failed: …`, `context compiling on a worker thread (… s elapsed …)`, `context ready, buffers pending`, and `provider/context/contract ready … \| live A-D frame path ready` or, once frames ran, `\| live frames=N counters=… canary=0x… relL1=… kAmb=… kSun=… ratio=…`. A fresh bridge never says ready. |
+| `dx12NrcShutdown()` | Waits for device idle (bounded 30 s), destroys the context, drops the provider buffers and every live size state, keeps the signed DLL loaded (`PORTING-MANIFEST-ffx.md` §8). Clears the frame log latch so a fresh enable logs again. |
+| `dx12NrcFrame(ctx, depthView, predTex, giTex, sceneColor, camera[86], w, h)` | Resolves the depth view to its backing texture and the three texture handles through the object table, reads the chunk TLAS VA + bounds from `Session.rt`, parses the shared 86-float camera block (negating `lightDirection` for `SunDir`), and records the frozen chain on the encoder's open list: `clear → emit → trace → provider inference(+training) → UAV barrier → rebind → metric → copy predictions → calib → modulate`. Requires `dx12NrcEnsure` to have returned true (no worker wait); returns `false` on a missing TLAS/texture/format, an artifact-less build, or a provider fault (Java then latches NRC off). |
+| `dx12NrcDiag()` / `dx12NrcIndirectGain()` | The frozen 33-float array when a polled readback is ready (counters, canary, held-out/training error, rolling, drift, then the Stage-D2 ratio/kAmb/kSun/region means); `null` before the first readback (Java handles it). `IndirectGain` returns the user gain (the Stage-D2 terms already bake it in). |
 
-Evidence (GPU lease `bc79ad83f05d4e898a26d76e7a8c42d6`, owner `w5-nrc`, RX 9070 XT, debug layer on):
+Evidence (GPU leases `bc79ad83…` for W5.5, `a2c5bc30a5864ac0bed48d21be4c1485` for W5.7; RX 9070 XT,
+debug layer on):
 
 * `cargo test -p redstone-native --lib nrc_without_a_device_is_not_ready_and_never_creates_one` —
   `1 passed`: a fresh bridge reports `not initialized`, the config push creates no device, prewarm
@@ -1868,15 +1870,23 @@ Evidence (GPU lease `bc79ad83f05d4e898a26d76e7a8c42d6`, owner `w5-nrc`, RX 9070 
   --nocapture` — `1 passed` on the factory GPU: real session device, worker create in 17.7 s on the
   first (cold-shader-cache) run (the same worker takes ~67 ms with the driver cache warm),
   capacity `146,304/2,048` for `640x360`, five `[dx12-nrc] nrc: buffer … -> OK` lines, status
-  `provider/context/contract ready … A-D deferred`, then a clean destroy and `not ready` status.
+  `provider/context/contract ready … live A-D frame path ready`, then a clean destroy and
+  `not ready` status. (This synthetic session has no TLAS, so `nrc_frame` refuses honestly there;
+  the live probe below is the frame-path gate.)
 * `cargo test -p redstone-ffx --test radiance_cache_gpu -- --ignored --nocapture` — `1 passed`:
   provider `0.9.0` (`id=0xaad1a2ce00009000`), context `flags=0x0`, 49,152/49,152 output words
   (old stride-1 law 4,098), deterministic, guard clean, finite, counters `[16384,0]`,
   `deviceRemoved=0`, `validationErrors=0` (`FFX.md` §8.5).
+* `cargo test -p redstone-ffx --test radiance_cache_live_gpu -- --ignored --nocapture` — `1 passed`
+  (W5.7): three live frames on a synthetic one-triangle TLAS with the seven build-time kernels;
+  `counters=16704/2048` (14,400 grid + 256 hold-out + 2,048 training), `canary=0x00C0FFEE`,
+  `gridEcho=14400`, prediction `maxRGB=0.03998`, composite `maxRGB=0.03323`, 0 non-finite,
+  `deviceRemoved=0`, `validationErrors=0` (`FFX.md` §8.7).
 
-Not exercised: the five wired exports through a real JVM (no client was launched in this task); the
-state-layer functions they call are unit-tested and the provider/contract path they use is
-GPU-verified.
+Not exercised: the exports through a real JVM (no client was launched in this task); the state-layer
+functions they call are unit-tested, the provider/contract path is GPU-verified, and the live A–D
+chain is GPU-verified on a synthetic TLAS. The in-world `rt_nrc=1` acceptance command is
+`FFX.md` §12.
 
 ## 15. W5.6 live Ray Regeneration JNI wiring (this task)
 
