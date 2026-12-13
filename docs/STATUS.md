@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W4 in-game RT / W5 FSR4 provider | RT shadows + hand denoise active in-game (1.48M tris); FSR4 4.1.2 context + synthetic dispatch real; capture/present, FG/RR/NRC next |
+| W3 / W4 / W5 | W4 in-game RT / W5 FSR4 in-game | RT shadows + hand denoise active in-game (1.48M tris); FSR4 4.1.2 blit path active with HUD; real MVs, FG/RR/NRC next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -74,7 +74,8 @@ pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2
 + W2 AS support + mask probe; `fbe7afe` shader catalog + authored sun mask + 512-byte uniforms;
 `c071858` radiance + reflection RTPSOs; `972fcfc` glass + G-buffer/denoise contracts; `b4caf1d` G-buffer
 + hand-denoiser dispatch; `050830c` LabPBR/glass/lights; `216c035` RGBA16F ordinal fix + in-game RT
-evidence; `a976917` FidelityFX loader + FSR4 context/synthetic dispatch; `88d87e8` SEH shim build fix.
+evidence; `a976917` FidelityFX loader + FSR4 context/synthetic dispatch; `88d87e8` SEH shim build fix;
+`8100132` frame capture + FSR4 blit/present handoff.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -157,6 +158,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   0/0 and no device removal. `dx12Fsr4IsAvailable/IsActive/GetFsr4Status/SetConfig/SetUpscaleParams` are
   wired; `dx12Fsr4Present` still returns false pending frame capture/output-ring integration, so the
   in-game present path remains bilinear.
+- W5 FSR4 in-game (2026-12-13, factory client with the repackaged jar): the blit path dispatched FSR4 for
+  **3,000 frames** (`[dx12-fsr] blit-path dispatch ok #3000`, 0.08 ms) and the HUD composited with
+  `world=fsr4`; Java reported `present-path skipped (blit-path FSR already dispatched)` at every sample, so
+  there is no double upscale. Screenshot:
+  [in-game-fsr4-2026-12-13.png](evidence/in-game-fsr4-2026-12-13.png). Honest caveat: the sampled frame
+  reported `mv=SYNTHETIC` (zero-motion fallback), so temporal quality is not parity yet; FG/RR/NRC are
+  still unwired.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -182,7 +190,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT shadows + hand denoise run in-game; FSR4 provider/context/dispatch are real but the present path is still bilinear (no capture/output ring), FG/RR/NRC and HDR10 PQ are open; mask readback export is a stub | [in-game-rt-shadows-2026-12-13.png](evidence/in-game-rt-shadows-2026-12-13.png) |
+| Rust visual parity incomplete | RT shadows + hand denoise and the FSR4 blit path run in-game; the FSR4 capture still falls back to synthetic zero MVs, and FG/RR/NRC, HDR10 PQ and mask readback are open | [in-game-fsr4-2026-12-13.png](evidence/in-game-fsr4-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -215,9 +223,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W5 capture + FSR4 present next**: port the 98-float camera block/depth copy/MV compute from the frozen
-  `ngx_dlss_render.*`, then wire the FSR4 output ring, blit-path dispatch, double-upscale latch and
-  HUD-after-upscale composite. Then Frame Generation, Ray Regeneration and Radiance Caching. Read
+- **W5 real MV capture + FFX next**: replace the synthetic-zero fallback with the real 98-float camera
+  block/MV compute, then Frame Generation, Ray Regeneration and Radiance Caching (including the stale NRC
+  header resync). Then the differential C++/Rust capture and all-on baseline. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
