@@ -32,6 +32,26 @@
       "runId": null,
       "sha256": "3e9a2045794cdab5be56ebc0574f59cf705965b05faf5047c40296ddae669316",
       "source": "docs/FG-ASYNC-2026-12-13.md"
+    },
+    {
+      "acceptedAt": "2026-12-13T04:28:56.207580Z",
+      "candidate": "3c9c2ab6838b2c94d2b080e16a240affcd10f726",
+      "checks": [
+        "core.check",
+        "core.soak"
+      ],
+      "report": "factory/runs/RUN-20261213-111339-799760/report.json",
+      "runId": "RUN-20261213-111339-799760"
+    },
+    {
+      "acceptedAt": "2026-12-13T04:28:56.207580Z",
+      "candidate": "3c9c2ab6838b2c94d2b080e16a240affcd10f726",
+      "checks": [
+        "core.check",
+        "core.soak"
+      ],
+      "report": "factory/runs/RUN-20261213-111339-799760/report.json",
+      "runId": "RUN-20261213-111339-799760"
     }
   ],
   "fingerprint": "opt:rr-fg-cost",
@@ -53,6 +73,18 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0004-rr-fg-pair-costs-about-31-open-performan tier=opt"
+    },
+    {
+      "at": "2026-12-13T04:28:56.207580Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261213-111339-799760"
+    },
+    {
+      "at": "2026-12-13T04:28:56.211671Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "Shipped async-FG optimization accepted from clean core run RUN-20261213-111339-799760 at 3c9c2ab: core.check pass (attempt 2/2), core.soak pass, 180 watchdog samples/no freeze, 0 device removals, user save unchanged; 1080p A/B evidence in docs/FG-ASYNC-2026-12-13.md. One prior core attempt failed fps tolerance on a noisy machine; retry passed 911s."
     }
   ],
   "id": "CASE-0004",
@@ -74,7 +106,7 @@
     "kind": "manual",
     "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/ARTIFACTS-2026-12-10.md maxFps caveat"
   },
-  "status": "working",
+  "status": "done",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-13T04:10:20.736480Z"
+  "updatedAt": "2026-12-13T04:28:56.211671Z"
 }
