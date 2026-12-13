@@ -1582,8 +1582,8 @@ The shared-capture aliases are wired in the same file:
 
 | Export | Java caller | Behaviour |
 |---|---|---|
-| `dx12DlssBeginFrame(active, notRendering)` | `DlssFrameCapture.beginFrame` every frame | Advances the capture frame id, clears this frame's validity and (state change) resets FSR4 history. No device/session creation. |
-| `dx12DlssCaptureFrame(ctx, surface, depthTex, data)` | `DlssFrameCapture.captureWorldDepth` | Reads the 98-float block, validates it, resolves the encoder/surface/depth textures, and records the 8×8 depth+MV compute pass on the open list through `ForeignDispatch` (rebind on drop). Returns `false` (logged once per reason) on every failure; never throws. |
+| `dx12DlssBeginFrame(active, notRendering)` | `DlssFrameCapture.beginFrame` every frame | Advances the capture frame id, clears this frame's validity and (state change) resets FSR4 history. Logs the first call and every `active` toggle (`[dx12-capture] begin active=…`) so a later no-`called` log proves Java-side early return. No device/session creation. |
+| `dx12DlssCaptureFrame(ctx, surface, depthTex, data)` | `DlssFrameCapture.captureWorldDepth` | Reads the 98-float block, validates it, resolves the encoder/surface/depth textures, and records the 8×8 depth+MV compute pass on the open list through `ForeignDispatch` (rebind on drop). Reopens the shared list if `renderLevel` TAIL runs after the W2 submit; every early return logs frame/slot/reason once. The blit finds the result by **frame id, independent of command-ring slot** (a submit can rotate it). Returns `false` on every failure; never throws. |
 | `dx12DlssReset()` | Java level/size/camera-jump reset | Clears capture prev-matrix state **and** the FSR4 reset latch. |
 
 ### 11.2 State honesty rules
@@ -1639,15 +1639,19 @@ a real swapchain:
 
 ```text
 cargo test -p redstone-native the_native_blit_path_upscales_a_synthetic_frame -- --ignored --nocapture
-[dx12-capture] first frame ok: depth=REAL mv=REAL slot=0 out=1280x720
+[dx12-capture] begin active=true frame=1 notRendering=false
+[dx12-capture] called frame=1 slot=0 ctx=0x… open=false
+[dx12-capture] opened the closed shared list for capture (renderLevel TAIL ran after the render pass closed)
+[dx12-capture] first frame ok: depth=REAL mv=REAL slot=1 stored=Some((1, 1)) out=1280x720
+[dx12-capture] blit found the frame's capture in slot=1 (requested slot=2)
 [dx12-fsr] output ring ready: 3x 1280x720 fmt=6 (allocated after device idle)
 [dx12-fsr] dispatch ok: src=857x482 out=1280x720 quality=Quality(1) reset=1 ...
-[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=0 reset=1 (53.20 ms)
+[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=1 reset=1 (50.64 ms)
 [dx12-fsr] native blit probe center=[64, 128, 191, 64] (3x3 RGBA)
 validation: corruption=0 error=0 (warnings are process-exit live objects)
 ```
 
-Release DLL: `renderer/out/dx12_mc.dll`, 2,059,264 bytes, sha256 `f27ea1f67b4ce4ba`.
+Release DLL: `renderer/out/dx12_mc.dll`, 2,066,944 bytes, sha256 `2b001d71bf19510c`.
 
 Delivered and offscreen-verified: shared capture, the 3-slot output ring, exactly-one-per-frame
 latch, `ForeignDispatch` rebind, back-buffer copy, and the validation-clean native blit path. Pending

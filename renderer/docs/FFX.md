@@ -203,8 +203,13 @@ positive), and records one 8x8 compute dispatch into the caller's open command l
   crash).
 
 **Blit path (primary).** `dx12BlitSurface` first tries `fsr4_blit_path` when `dx12Fsr4IsActive`:
-it reuses this frame's capture for the current slot (or runs the depth-only fallback from
-`dx12Fsr4SetPresentInputs`' depth hint), ensures the 1920x1080 capability context (recreating under
+it looks up this frame's capture by **frame id** and only uses the blit's current slot as a hint.
+If the shared list closed between `renderLevel` TAIL and the blit (a W2 submit rotates the ring),
+the capture is still found in the recorded slot; this is the fix for the in-game
+`mv=SYNTHETIC`/`capture missing` symptom. `dlss_capture_frame` also reopens a closed shared list
+before recording, and every early return is logged once with the exact frame/slot/reason. If no
+capture exists for the frame, the depth-only fallback from `dx12Fsr4SetPresentInputs`' depth hint
+is used and logged once as such. The path then ensures the 1920x1080 capability context (recreating under
 `device.wait_idle` when needed), ensures the 3-slot display output ring, records
 `COMMON→NON_PIXEL` on colour, `COMMON→UAV` on output, dispatches through the SEH shim, restores
 `UAV→COMMON`/`NON_PIXEL→COMMON`, then copies (same format/size) or full-screen-samples the output
@@ -220,6 +225,23 @@ committing the latch.
 capture/output-ring/dispatch/copy code with `compose_hud=false`, and returns `true` only after the
 copy; every failure returns `false` so Java keeps the normal present path. `dx12DlssReset` clears
 capture history and the FSR4 reset latch.
+
+**W5.2 follow-up (in-game `mv=SYNTHETIC`).** The frozen Java calls `captureWorldDepth()` at
+`renderLevel` TAIL (`GameRendererShaderPackMixin`), after `LevelRenderer.render` and after the W2
+render pass can have closed/submitted the shared command list. The first native handoff returned
+on `is_open() == false` before recording, and the blit could also see a different command-ring slot
+(submits rotate the slot). Both are native-only gaps: `dlss_capture_frame` now reopens the shared
+list (`CommandContext::begin` is idempotent), and `fsr4_blit_path` resolves the capture by frame id
+regardless of the recorded slot. The native probe reproduces exactly this order — closed list,
+capture stored in slot 1, blit in slot 2 — and reports `inputs=depth=REAL mv=REAL`.
+
+The 19:20 client log that exposed the symptom contained **no** `[dx12-capture] called` or
+`first frame ok` lines at all, only the `WARNING synthesised zero MV` emitted by the blit's
+depth-only fallback. The instrumentation added here now emits `[dx12-capture] begin active=…` on
+the first call and every active toggle, plus one `called frame/slot/open` line per capture entry.
+If the next run shows `begin active=true` but no `called`, Java's `captureWorldDepth()` returned
+before JNI (`frameActive`/`matricesReady`/shared encoder/surface/depth/camera); that is a Java-side
+contract, not a native early return.
 
 ## 6. SEH shim
 
@@ -291,14 +313,22 @@ The **native blit path itself** is covered by an ignored `redstone-native` test 
 real swapchain, `the_native_blit_path_upscales_a_synthetic_frame`):
 
 ```text
-[dx12-capture] first frame ok: depth=REAL mv=REAL slot=0 out=1280x720
+[dx12-capture] begin active=true frame=1 notRendering=false
+[dx12-capture] called frame=1 slot=0 ctx=0x… surface=0x… depth=0x… open=false
+[dx12-capture] opened the closed shared list for capture (renderLevel TAIL ran after the render pass closed)
+[dx12-capture] first frame ok: depth=REAL mv=REAL slot=1 stored=Some((1, 1)) out=1280x720
+[dx12-capture] blit found the frame's capture in slot=1 (requested slot=2)
 [dx12-fsr] output ring ready: 3x 1280x720 fmt=6 (allocated after device idle)
 [dx12-fsr] dispatch ok: src=857x482 out=1280x720 quality=Quality(1) reset=1 ...
-[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=0 reset=1 (53.20 ms)
+[dx12-fsr] blit-path dispatch ok #1: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=1 reset=1 (50.64 ms)
 [dx12-fsr] native blit probe center=[64, 128, 191, 64] (3x3 RGBA)
 ```
 
-Validation for that probe session: `corruption=0 error=0` (the 134 warnings are the process-exit
+The probe deliberately submits the clears (closing the list) before capture, then submits the
+capture and begins a new list for the blit (slots 0 → 1 → 2). `dlss_capture_frame` reopens the
+closed list, and the blit finds the capture by frame id across slots; the FSR dispatch is
+`depth=REAL mv=REAL`.
+Validation for that probe session: `corruption=0 error=0` (the warnings are the process-exit
 live-object inventory; ABI v1 has no destroy-device export). This exercises the real
 `dx12BlitSurface` → capture → FSR4 → output ring → back-buffer copy → HUD slot, not just the
 library-level dispatch.
@@ -336,6 +366,10 @@ Deferred in this milestone, with the blocker:
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
 10. **HDR**: the output ring uses the colour-target format and a same-format copy or the scaled blit
     handles a format mismatch; HDR10 (R10G10B10A2 + PQ) was not measured in this task.
+11. **Java-side capture gate**: if the next client run logs `[dx12-capture] begin active=true` but
+    never `called`, `DlssFrameCapture.captureWorldDepth()` returned before JNI
+    (`frameActive`/`matricesReady`/shared encoder/surface/depth/camera). Fixing that requires a
+    Java-side log or changing the call order; it is outside this task's write scope.
 
 `ForeignDispatch` (public `redstone-gpu` API) supplies the rebind guard; no `redstone-gpu` source
 change was needed. The production runtime depends on `redstone-gpu` for `Texture`/`Device`/guard;

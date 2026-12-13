@@ -296,6 +296,32 @@ impl FrameCapture {
         })
     }
 
+    /// The capture stored for `frame_id`, regardless of which command-list slot recorded it.
+    ///
+    /// The W2 command context can rotate slots between the capture pass and the blit (the
+    /// Java capture uses `Dx12Device.sharedEncoder()`, while the blit receives the render
+    /// thread's encoder). The capture textures are valid for either slot, so the blit can use
+    /// the frame's record instead of silently degrading to the depth-only fallback.
+    pub fn captured_any(&self, frame_id: u64) -> Option<CapturedView<'_>> {
+        let capture = self.capture.as_ref()?;
+        if capture.frame_id != frame_id {
+            return None;
+        }
+        let slot = self.slots.get(capture.slot)?.as_ref()?;
+        Some(CapturedView {
+            depth: &slot.depth,
+            mv: &slot.mv,
+            frame: *capture,
+        })
+    }
+
+    /// Which slot/frame the current capture is stored under, for diagnostics.
+    pub fn capture_location(&self) -> Option<(usize, u64)> {
+        self.capture
+            .as_ref()
+            .map(|capture| (capture.slot, capture.frame_id))
+    }
+
     /// Record the 8x8 capture pass into an already-open command list.
     ///
     /// `out` is the presentation size (`surface.width/height`); the render size comes from the

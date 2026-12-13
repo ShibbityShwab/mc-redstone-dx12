@@ -106,6 +106,8 @@ pub(crate) struct Fsr4PathState {
     pub(crate) last_dispatch_frame: u64,
     /// Last distinct skip reason (log once per reason).
     pub(crate) last_skip: Option<String>,
+    /// Last distinct capture-lookup fallback reason (slot/frame mismatch).
+    pub(crate) capture_fallback_logged: Option<String>,
     /// The present fallback has completed at least one frame (the oracle's
     /// `fsr4PresentPathClaimed`).
     pub(crate) present_path_used: bool,
@@ -180,6 +182,13 @@ fn fsr4_skip(path: &mut Fsr4PathState, reason: String) {
     }
 }
 
+fn capture_note(last: &mut Option<String>, text: String) {
+    if last.as_deref() != Some(&text) {
+        evidence(format!("[dx12-capture] {text}"));
+        *last = Some(text);
+    }
+}
+
 /// Record the FSR4 blit path into the caller's open list.
 ///
 /// Returns `true` only when the output was upscaled, copied/blitted into the back buffer, and the
@@ -210,7 +219,28 @@ fn fsr4_blit_path(
         return false;
     }
     let slot = encoder.context.current_slot();
+    let mut capture_slot = slot;
     let mut view = session.capture.captured(slot, frame_id);
+    if view.is_none() {
+        if let Some(capture) = session.capture.captured_any(frame_id) {
+            if let Some((stored_slot, _stored_frame)) = session.capture.capture_location() {
+                capture_slot = stored_slot;
+                capture_note(
+                    &mut path.capture_fallback_logged,
+                    format!(
+                        "blit found the frame's capture in slot={stored_slot} \
+                         (requested slot={slot})"
+                    ),
+                );
+            }
+            view = Some(capture);
+        } else if session.capture.capture_location().is_some() {
+            capture_note(
+                &mut path.capture_fallback_logged,
+                "blit lookup missed; a stored capture exists for a different frame".to_owned(),
+            );
+        }
+    }
     if view.is_none() {
         let Some(depth_hint) = depth_hint else {
             fsr4_skip(
@@ -227,7 +257,7 @@ fn fsr4_blit_path(
         let captured = session.capture.capture_depth_only(
             device,
             list,
-            slot,
+            capture_slot,
             depth_hint.raw(),
             (surface_width, surface_height),
         );
@@ -236,7 +266,11 @@ fn fsr4_blit_path(
             fsr4_skip(path, format!("depth-only capture failed: {error}"));
             return false;
         }
-        view = session.capture.captured(slot, frame_id);
+        capture_note(
+            &mut path.capture_fallback_logged,
+            "blit used depth-only fallback (no matching depth+MV capture)".to_owned(),
+        );
+        view = session.capture.captured(capture_slot, frame_id);
     }
     let (frame, depth_raw, mv_raw) = {
         let Some(view) = view else {
@@ -453,7 +487,7 @@ fn fsr4_blit_path(
     if *counter <= 3 || *counter % 600 == 0 {
         evidence(format!(
             "[dx12-fsr] {label}-path dispatch ok #{}: src={}x{} out={}x{} inputs=depth=REAL \
-             mv={} slot={slot} reset={} ({:.2} ms)",
+             mv={} slot={slot} capture_slot={capture_slot} reset={} ({:.2} ms)",
             *counter,
             render.0,
             render.1,
@@ -1369,6 +1403,10 @@ pub(crate) struct Bridge {
     fsr4_no_device_logged: bool,
     /// First successful capture line.
     capture_logged: bool,
+    /// First `dx12DlssCaptureFrame` call line (entry diagnostics).
+    capture_call_logged: bool,
+    /// Last `dx12DlssBeginFrame` active state logged (first call and toggles).
+    capture_begin_logged: Option<bool>,
     /// Last distinct capture failure, so a persistent gap logs once.
     capture_last_error: Option<String>,
 }
@@ -1671,6 +1709,13 @@ impl Bridge {
     fn dlss_begin_frame(&mut self, active: bool, not_rendering_game_frames: bool) {
         if let Some(session) = self.session.as_mut() {
             session.capture.begin_frame(active);
+            if self.capture_begin_logged != Some(active) {
+                self.capture_begin_logged = Some(active);
+                evidence(format!(
+                    "[dx12-capture] begin active={active} frame={} notRendering={not_rendering_game_frames}",
+                    session.capture.frame_id()
+                ));
+            }
         }
         if !active {
             self.fsr4.reset();
@@ -1686,35 +1731,101 @@ impl Bridge {
             objects,
             surfaces,
             capture_logged,
+            capture_call_logged,
             capture_last_error,
             ..
         } = self;
+        let frame = session
+            .as_ref()
+            .map_or(0, |session| session.capture.frame_id());
         let Some(session) = session.as_mut() else {
+            capture_note(
+                capture_last_error,
+                "called but no session exists (dx12CreateDevice has not run)".to_owned(),
+            );
             return false;
         };
         let Ok(encoder) = encoders.get_mut(ctx) else {
+            capture_note(
+                capture_last_error,
+                format!("called frame={frame} but ctx=0x{ctx:016X} is not a live encoder"),
+            );
             return false;
         };
+        let mut slot = encoder.context.current_slot();
+        if !*capture_call_logged {
+            *capture_call_logged = true;
+            evidence(format!(
+                "[dx12-capture] called frame={frame} slot={slot} ctx=0x{ctx:016X} \
+                 surface=0x{surface:016X} depth=0x{depth:016X} open={}",
+                encoder.context.is_open()
+            ));
+        }
         if !encoder.context.is_open() {
-            return false;
+            // The Java capture runs at `renderLevel` TAIL, which can be after the W2 render pass
+            // closed/submitted the shared list. Opening it here records the capture into the list
+            // the following blit will reuse (`begin` is idempotent on the Java side).
+            if let Err(error) = encoder.context.begin(&session.device) {
+                capture_note(
+                    capture_last_error,
+                    format!(
+                        "called frame={frame} slot={slot} but the shared encoder/list is closed \
+                         and reopening it failed: {error}"
+                    ),
+                );
+                return false;
+            }
+            capture_note(
+                capture_last_error,
+                "opened the closed shared list for capture \
+                 (renderLevel TAIL ran after the render pass closed)"
+                    .to_owned(),
+            );
+            slot = encoder.context.current_slot();
         }
         let Some(depth) = objects.get(depth).ok().and_then(|object| match object {
             Object::Texture(texture) => Some(texture),
             _ => None,
         }) else {
+            capture_note(
+                capture_last_error,
+                format!(
+                    "called frame={frame} slot={slot} but depth=0x{depth:016X} is not a live \
+                     texture (view or stale handle)"
+                ),
+            );
             return false;
         };
         let Some(surface) = surfaces.get(surface).ok() else {
+            capture_note(
+                capture_last_error,
+                format!(
+                    "called frame={frame} slot={slot} but surface=0x{surface:016X} is not live"
+                ),
+            );
             return false;
         };
         let out = (surface.width(), surface.height());
         if out.0 == 0 || out.1 == 0 {
+            capture_note(
+                capture_last_error,
+                format!(
+                    "called frame={frame} slot={slot} but the surface is {}x{}",
+                    out.0, out.1
+                ),
+            );
             return false;
         }
-        let slot = encoder.context.current_slot();
         let device = &session.device;
         let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
         let Some(list) = guard.command_list() else {
+            capture_note(
+                capture_last_error,
+                format!(
+                    "called frame={frame} slot={slot} but ForeignDispatch could not get an open \
+                     command list"
+                ),
+            );
             return false;
         };
         let result = session
@@ -1725,9 +1836,12 @@ impl Bridge {
             Ok(()) => {
                 if !*capture_logged {
                     *capture_logged = true;
-                    let view = session.capture.captured(slot, session.capture.frame_id());
+                    let view = session
+                        .capture
+                        .captured_any(session.capture.frame_id())
+                        .or_else(|| session.capture.captured(slot, session.capture.frame_id()));
                     evidence(format!(
-                        "[dx12-capture] first frame ok: {} slot={slot} out={}x{}",
+                        "[dx12-capture] first frame ok: {} slot={slot} stored={:?} out={}x{}",
                         view.as_ref().map_or("(missing)", |view| {
                             if view.frame.synthetic_mv {
                                 "depth=REAL mv=SYNTHETIC"
@@ -1735,6 +1849,7 @@ impl Bridge {
                                 "depth=REAL mv=REAL"
                             }
                         }),
+                        session.capture.capture_location(),
                         out.0,
                         out.1
                     ));
@@ -8575,11 +8690,31 @@ mod tests {
         clear_color_texture(encoder, depth, [0.5, 0.0, 0.0, 0.0]).expect("clear depth");
         restore_common(encoder, color);
         restore_common(encoder, depth);
+        // Close the list with the clears before the capture, like `renderLevel` TAIL after a W2
+        // submit; `dlss_capture_frame` must reopen it (idempotent `begin` for the later blit).
+        let clear_value = submit(encoder).expect("submit clears");
+        assert!(
+            wait_for_fence(encoder, clear_value, 5_000_000_000).expect("clear fence"),
+            "clear submission completed"
+        );
+        assert!(
+            !is_list_open(encoder).expect("list state"),
+            "list is closed before capture"
+        );
         dlss_begin_frame(true, false);
         assert!(
             dlss_capture_frame(encoder, surface, depth, &probe_camera_block()),
             "capture"
         );
+        // Submit the capture first, then begin a new list for the blit. This rotates the
+        // command-ring slot (0 -> 1), so the blit must find the frame's capture by frame id
+        // instead of assuming its own current slot recorded it.
+        let capture_value = submit(encoder).expect("submit capture");
+        assert!(
+            wait_for_fence(encoder, capture_value, 5_000_000_000).expect("capture fence"),
+            "capture submission completed"
+        );
+        begin_command_list(encoder, None).expect("begin blit list");
         blit_surface(encoder, surface, color).expect("blit");
         let value = submit(encoder).expect("submit");
         assert!(
@@ -8588,6 +8723,27 @@ mod tests {
         );
         let pixels = readback_surface_pixels(surface).expect("readback");
         let center = &pixels[16..20];
+        with_bridge(|bridge| {
+            let session = bridge.session.as_ref().expect("session");
+            assert_eq!(
+                session.capture.capture_location(),
+                Some((1, session.capture.frame_id())),
+                "capture is stored in the reopened list's slot 1"
+            );
+            assert_eq!(bridge.fsr4_path.blit_successes, 1);
+            assert!(
+                bridge
+                    .fsr4_path
+                    .capture_fallback_logged
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("found the frame's capture"),
+                "blit found the capture across slots: {:?}",
+                bridge.fsr4_path.capture_fallback_logged
+            );
+            Ok(())
+        })
+        .expect("capture lookup assertions");
         evidence(format!(
             "[dx12-fsr] native blit probe center={center:?} (3x3 RGBA)"
         ));
