@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR live; NRC A–D live; SDR + forced-HDR 527/538 = 0 with DX12 self-test OK; 654/820 W2 debt, HDR FG + CAS/NRC next |
+| W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR live; **HDR10 FG live 2.00×**; NRC A–D live; SDR/HDR 527/538 = 0; W2 654/820 debt + NRC tuning/parity next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -224,6 +224,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   (`f09021b`) make the gates valid: **SDR and forced-HDR both have 527=0, 538=0**, the Java
   `Command layer self-test OK` line appears, the backend is DX12, and forced HDR reports `pq=1`. The 654
   descriptor-copy and 820 clear-value advisories remain documented W2 debt (not HDR-transition errors).
+- W5 HDR10 Frame Generation live (2026-12-13, forced `hdr=2`, `amd_fg=1`, 140 s+ in-world):
+  `[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace=12)`; `LIVE FG surface attached:
+  1280x720 fmt=24 buffers=4`; PQ HUD callback armed at `mismatch=0.00%`. Steady state:
+  **rendered=7,717, generated=7,717, presented=15,434, uplift=2.00x, prepareFail=0**,
+  `hudCbPresents/Copies/Draws=15,432`, `hudFailures=0`, `hudMismatch=0.00%`; 527/538 remained **0**.
+  The 654/820 W2 debt is unchanged and is the next validation cleanup.
 - W5 RR live offscreen (2026-12-13, leased GPU): the three `rr_*` shaders are byte-identical ports with
   DXIL artifacts; the synthetic prepare→denoiser→resolve chain gives raw 0.7665 → resolved 0.7645
   (**0.997**), sky=1.0, nonFinite=0, validation 0/0.
@@ -258,7 +264,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD and RR live; NRC live but not converged; SDR/HDR 527/538 clean; W2 654/820 debt, HDR10 FG, CAS in-world and mask readback remain | [in-game-rr-2026-12-13.png](evidence/in-game-rr-2026-12-13.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR live in SDR and HDR; NRC live but not converged; W2 654/820 debt, mask readback and differential parity remain | [in-game-rr-2026-12-13.png](evidence/in-game-rr-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -291,9 +297,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **Presentation next**: HDR10 Frame Generation (`SetColorSpace1(PQ/P2020)` on the FI swapchain + a PQ
-  present-callback HUD) and the CAS in-world row; then the W2 654/820 debt, NRC tuning, differential
-  capture and all-on parity. Read
+- **Parity next**: clean up the W2 654/820 validation debt, tune NRC convergence, export mask/texture
+  readback, and run the differential C++/Rust capture and all-on factory parity. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
