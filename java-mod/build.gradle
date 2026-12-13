@@ -43,6 +43,12 @@ processResources {
     filesMatching("fabric.mod.json") {
         expand "version": project.version
     }
+    // Apache-2.0 §4(a)/(d): ship the licence and upstream NOTICE with the artifact.
+    from(rootProject.projectDir.parentFile) {
+        include 'LICENSE'
+        include 'NOTICE'
+        into 'META-INF'
+    }
 }
 
 // Emits the resolved compile classpath so plain javac can be run for fast,
