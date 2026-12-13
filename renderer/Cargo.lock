@@ -140,6 +140,9 @@ name = "redstone-native"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "redstone-diag",
+ "redstone-gpu",
+ "thiserror",
 ]
 
 [[package]]

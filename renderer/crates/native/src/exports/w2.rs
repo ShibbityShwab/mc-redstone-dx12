@@ -295,10 +295,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToTextu
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _usage: jint,
-    _size: jlong,
+    usage: jint,
+    size: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::create_buffer(env, usage, size) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -313,15 +313,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateCommandEncod
 }
 
 // Creates the D3D12 device/queue/heaps, runs the resource self-test and returns adapter + feature level + result.
-// note: W0 stub returns a short status string so the client can prove the DLL loaded
+// note: W3 bridge — W2 Device/queue/fence + SRV/sampler heaps and the oracle's resource self-test
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateDevice(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|env| -> JniResult<jstring> {
-        Ok(env.new_string("Redstone Render native (Rust ABI v1 scaffold): device probe, renderer not wired yet")?.into_raw())
-    })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::create_device(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -365,15 +363,25 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateQueryPool(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSampler(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _addressU: jint,
-    _addressV: jint,
-    _minFilter: jint,
-    _magFilter: jint,
-    _maxAnisotropy: jint,
-    _maxLod: jfloat,
+    addressU: jint,
+    addressV: jint,
+    minFilter: jint,
+    magFilter: jint,
+    maxAnisotropy: jint,
+    maxLod: jfloat,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jlong> {
+        crate::bridge::create_sampler(
+            env,
+            addressU,
+            addressV,
+            minFilter,
+            magFilter,
+            maxAnisotropy,
+            maxLod,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Creates a DXGI flip swapchain for an HWND and returns Dx12Surface*.
@@ -392,15 +400,17 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSurface(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTexture(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _usage: jint,
-    _format: jint,
-    _width: jint,
-    _height: jint,
-    _depthOrLayers: jint,
-    _mipLevels: jint,
+    usage: jint,
+    format: jint,
+    width: jint,
+    height: jint,
+    depthOrLayers: jint,
+    mipLevels: jint,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jlong> {
+        crate::bridge::create_texture(env, usage, format, width, height, depthOrLayers, mipLevels)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Creates a mip-sliced texture view Dx12Object*.
@@ -408,12 +418,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTexture(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTextureView(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _textureHandle: jlong,
-    _baseMipLevel: jint,
-    _mipLevels: jint,
+    textureHandle: jlong,
+    baseMipLevel: jint,
+    mipLevels: jint,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jlong> {
+        crate::bridge::create_texture_view(env, textureHandle, baseMipLevel, mipLevels)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys the async render thread and its events.
@@ -471,14 +483,18 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyQueryPool(
 }
 
 // Destroys any Dx12Object* created by the create* methods.
+// note: W3 bridge — best effort; unknown/stale handles warn and never throw (Java close() paths)
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyResource(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _handle: jlong,
+    handle: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_resource(handle);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys a swapchain surface.
@@ -622,7 +638,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetCapabilities(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::capabilities(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -674,7 +690,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampFreque
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> { Ok(crate::bridge::timestamp_frequency()) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -728,14 +744,16 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsSurfaceSuboptima
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12MapBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _bufferHandle: jlong,
-    _offset: jlong,
-    _length: jlong,
-    _read: jboolean,
-    _write: jboolean,
+    bufferHandle: jlong,
+    offset: jlong,
+    length: jlong,
+    read: jboolean,
+    write: jboolean,
 ) -> jobject {
-    env.with_env(|_env| -> JniResult<jobject> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jobject> {
+        crate::bridge::map_buffer(env, bufferHandle, offset, length, read, write)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Presents the acquired back buffer (skipped while the async render thread owns present).
@@ -890,10 +908,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SurfacePresentMode
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12UnmapBuffer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _bufferHandle: jlong,
+    bufferHandle: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::unmap_buffer(bufferHandle);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Waits until the queue fence reaches a value; false on timeout.

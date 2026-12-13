@@ -496,11 +496,12 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet(
 }
 
 // DXR smoke test: single-triangle BLAS/TLAS, RTPSO, DispatchRays 64x64 and GPU readback.
+// note: W3 bridge — Java only logs this line; the DXR scene itself is W4 (redstone-rt)
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RunDxrSmokeTest(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::dxr_smoke_test(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

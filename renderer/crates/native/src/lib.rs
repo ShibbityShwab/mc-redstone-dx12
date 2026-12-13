@@ -4,8 +4,18 @@
 //! `renderer/tools/abi/abi_manifest.json` into [`exports`]; the inventory and Java contract notes
 //! live in `renderer/docs/ABI.md`. Every export resolves through `EnvUnowned::with_env`, which
 //! catches panics before they cross the JNI boundary (unwinding into the JVM aborts the process).
-//! In W0 every body returns a safe default; each wave replaces its stubs with real behaviour.
+//!
+//! W3 wires the device/resource subset (`renderer/docs/JNI-BRIDGE.md`): [`state`] owns the
+//! process-wide W2 device session and the generation-checked handle registry, and [`bridge`]
+//! turns its typed errors into Java exceptions. Every other export is still an ABI v1 stub.
 
+#![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub(crate) mod bridge;
+// The generated export surface carries `#[unsafe(no_mangle)]`, which the crate-level
+// `deny(unsafe_code)` would otherwise reject. The allowance is scoped to the JNI boundary only;
+// every hand-written module below (`state`, `bridge`) keeps its own narrow allow + SAFETY notes.
+#[allow(unsafe_code)]
 pub mod exports;
+pub(crate) mod state;
