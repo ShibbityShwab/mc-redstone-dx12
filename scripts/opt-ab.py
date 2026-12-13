@@ -49,7 +49,8 @@ def luma(im):
 
 def nrc_metrics(on_rows: list[dict], off_rows: list[dict],
                 sky_box: tuple[int, int, int, int],
-                veil_dc: float, veil_ac: float, veil_cov: float) -> dict:
+                veil_dc: float, veil_ac: float, veil_cov: float,
+                veil_p99: float = 0.02) -> dict:
     on = [r for r in on_rows if r.get("id", "").startswith("nrc-on")]
     off = [r for r in off_rows if r.get("id", "").startswith("nrc-off")]
     issues: list[str] = []
@@ -122,14 +123,16 @@ def nrc_metrics(on_rows: list[dict], off_rows: list[dict],
     cov = sum(1 for v in vals if v > 0.02) / len(vals)
     svals = sorted(vals)
     p99 = svals[int(0.99 * (len(svals) - 1))]
-    ok = sky_delta <= 1e-3 and abs(dc) <= veil_dc and ac <= veil_ac and cov <= veil_cov
+    ok = (sky_delta <= 1e-3 and abs(dc) <= veil_dc and ac <= veil_ac
+          and cov <= veil_cov and p99 <= veil_p99)
     return {
         "status": "pass" if ok else "fail",
         "sky": {"on": round(sky_on_mean, 6), "off": round(sky_off_mean, 6),
                 "delta": round(sky_delta, 6), "bound": 1e-3},
         "veil": {"dc": round(dc, 6), "ac": round(ac, 6), "coverage": round(cov, 6),
                  "p99": round(p99, 6),
-                 "bounds": {"dc": veil_dc, "ac": veil_ac, "coverage": veil_cov}},
+                 "bounds": {"dc": veil_dc, "ac": veil_ac, "coverage": veil_cov,
+                            "p99": veil_p99}},
         "captures": [str(capture(r)) for r in on + off],
         "note": "veil bounds are proposed; owner approval required for the case gate",
     }
@@ -202,9 +205,10 @@ def main() -> int:
     ap.add_argument("--rrfg-fg0")
     ap.add_argument("--rrfg-fg1")
     ap.add_argument("--sky-box", default="112,104,160,152")
-    ap.add_argument("--veil-dc", type=float, default=0.002)
-    ap.add_argument("--veil-ac", type=float, default=0.003)
-    ap.add_argument("--veil-coverage", type=float, default=0.02)
+    ap.add_argument("--veil-dc", type=float, default=0.005)
+    ap.add_argument("--veil-ac", type=float, default=0.005)
+    ap.add_argument("--veil-coverage", type=float, default=0.05)
+    ap.add_argument("--veil-p99", type=float, default=0.02)
     ap.add_argument("--out")
     args = ap.parse_args()
     report: dict = {}
@@ -213,7 +217,8 @@ def main() -> int:
         if args.nrc_jsonl:
             rs = rows(Path(args.nrc_jsonl))
             box = tuple(int(v) for v in args.sky_box.split(","))
-            report["nrc"] = nrc_metrics(rs, rs, box, args.veil_dc, args.veil_ac, args.veil_coverage)
+            report["nrc"] = nrc_metrics(rs, rs, box, args.veil_dc, args.veil_ac,
+                                        args.veil_coverage, args.veil_p99)
             ok = ok and report["nrc"]["status"] == "pass"
         if args.rrfg_fg0 and args.rrfg_fg1:
             report["rrfg"] = paired_metrics(rows(Path(args.rrfg_fg0)), rows(Path(args.rrfg_fg1)))

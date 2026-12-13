@@ -37,6 +37,16 @@
       "runId": null,
       "sha256": "32269c4525647a86cc0d9d14a8507fc24a59cae1d5e75ff5a0274e469e6d4583",
       "source": "factory/evidence/opt-rrfg-summary-1080.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0004/opt-bounds-2ba9a6254b4a.md",
+      "attachedAt": "2026-12-13T03:11:29.851201Z",
+      "bytes": 3129,
+      "kind": "file",
+      "note": "Measurement protocol guidance (interleaved same-session A/B, median+spread, 0.5% noise band). CASE-0004 remains re-scope decision: pair cost ~67% at 1080p; async FG opt-in candidate only.",
+      "runId": null,
+      "sha256": "2ba9a6254b4aaa303cb52d91ebe5345c1a0d448c01b8aad3f8196a336efa1ad7",
+      "source": "docs/OPT-BOUNDS-2026-12-13.md"
     }
   ],
   "fingerprint": "opt:rr-fg-cost",
@@ -66,5 +76,5 @@
   },
   "status": "new",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-12T19:03:22.803479Z"
+  "updatedAt": "2026-12-13T03:11:29.852006Z"
 }

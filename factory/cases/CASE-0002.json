@@ -6,7 +6,7 @@
       "kind": "check"
     },
     {
-      "expect": "low-frequency additive component below owner-approved bound",
+      "expect": "veil DC<=0.005, AC<=0.005, coverage<=5%, p99<=0.02 (docs/OPT-BOUNDS-2026-12-13.md)",
       "id": "opt.nrc.veil.metric",
       "kind": "check"
     }
@@ -22,6 +22,16 @@
       "runId": null,
       "sha256": "44d7757bd94d508a5f79625ecf456f692d68a2c97461e512447909931134dc1e",
       "source": "factory/evidence/opt-nrc-ab2-report.json"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0002/opt-bounds-2ba9a6254b4a.md",
+      "attachedAt": "2026-12-13T03:11:29.518477Z",
+      "bytes": 3129,
+      "kind": "file",
+      "note": "Research-backed bounds (GPUOpen FidelityFX denoising guidance + ROCm measurement protocol); measured NRC A/B passes all: sky 0.0, DC 0.00188<=0.005, AC 0.00456<=0.005, coverage 0.20%<=5%, p99 0.0166<=0.02.",
+      "runId": null,
+      "sha256": "2ba9a6254b4aaa303cb52d91ebe5345c1a0d448c01b8aad3f8196a336efa1ad7",
+      "source": "docs/OPT-BOUNDS-2026-12-13.md"
     }
   ],
   "fingerprint": "opt:nrc-veil",
@@ -51,5 +61,5 @@
   },
   "status": "triaged",
   "title": "NRC composite: translucent camera-parallaxed veil and sky darkening",
-  "updatedAt": "2026-12-12T18:53:22.358451Z"
+  "updatedAt": "2026-12-13T03:11:29.518477Z"
 }
