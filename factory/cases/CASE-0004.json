@@ -17,6 +17,16 @@
       "runId": null,
       "sha256": "2ba9a6254b4aaa303cb52d91ebe5345c1a0d448c01b8aad3f8196a336efa1ad7",
       "source": "docs/OPT-BOUNDS-2026-12-13.md"
+    },
+    {
+      "artifact": "factory/evidence/CASE-0004/fg-async-3e9a2045794c.md",
+      "attachedAt": "2026-12-13T03:51:13.069062Z",
+      "bytes": 1920,
+      "kind": "file",
+      "note": "Optimization implemented: FFX async workloads default on (DX12_FG_ASYNC=0 kill switch). Interleaved 1080p A/B +16..48% FG-on rr-on fps, +16..69% rr-off, 0.1-0.4% image diff, watchdog clean. Smoke RUN-20261213-103333-24e55d pass; opt RUN-20261213-104902-9e543b pass (one earlier opt had NRC AC 0.0065). Core/soak still recommended before promotion.",
+      "runId": null,
+      "sha256": "3e9a2045794cdab5be56ebc0574f59cf705965b05faf5047c40296ddae669316",
+      "source": "docs/FG-ASYNC-2026-12-13.md"
     }
   ],
   "fingerprint": "opt:rr-fg-cost",
@@ -46,5 +56,5 @@
   },
   "status": "new",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-13T03:11:29.852006Z"
+  "updatedAt": "2026-12-13T03:51:13.069062Z"
 }
