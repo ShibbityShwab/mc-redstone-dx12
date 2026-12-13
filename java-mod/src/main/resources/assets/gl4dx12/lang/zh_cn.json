@@ -17,6 +17,8 @@
   "options.gl4dx12.lod_enabled": "远视距 LOD",
   "options.gl4dx12.lod_distance": "LOD 渲染距离",
   "options.gl4dx12.lod_quality": "LOD 网格精度",
+  "options.gl4dx12.hdr": "HDR10 输出",
+  "options.gl4dx12.hdr_paper_white": "HDR 纸白亮度",
 
   "options.gl4dx12.title": "DirectXmod 设置",
   "options.gl4dx12.open": "DirectXmod 设置…",

@@ -86,10 +86,16 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private OptionInstance<Integer> lodDistanceOption;
     private OptionInstance<Integer> lodQualityOption;
 
+    // 「显示」页的 HDR10 选项（hdr / hdr_paper_white_nits，直接读写 Dx12Config）。
+    private OptionInstance<Integer> hdrOption;
+    private OptionInstance<Integer> hdrPaperWhiteOption;
+
     /** 原生侧 NGX 状态一行文案；null = 尚未读取。 */
     private String ngxStatus;
     /** 原生侧 XeSS 状态一行文案；null = 尚未读取。 */
     private String xessStatus;
+    /** 原生侧 HDR 状态一行文案；null = 尚未读取。 */
+    private String hdrStatus;
 
     private int scroll;
     private int maxScroll;
@@ -156,8 +162,10 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         this.draggingRow = null;
         this.ngxStatus = null;
         this.xessStatus = null;
+        this.hdrStatus = null;
         this.buildFullscreenResolutionOption();
         this.buildUpscalingOptions();
+        this.buildHdrOptions();
         this.buildRows();
     }
 
@@ -346,6 +354,65 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             value -> cfg.setLodQuality(value));
     }
 
+    /**
+     * 「显示」页的 HDR10 选项：开关（off / auto / force）+ SDR 纸白（nits）。
+     *
+     * <p>两项都直接写 {@link Dx12Config} 并立即推送原生侧。原生 swapchain 的格式在
+     * 创建时固定，所以切换后需要重新打开世界/重建 surface 才会生效（auto 档在
+     * Windows 里开关 HDR 后同理，下一次 surface configure 生效）。
+     */
+    private void buildHdrOptions() {
+        Dx12Config cfg = Dx12Config.getInstance();
+        this.hdrOption = new OptionInstance<>(
+            "options.gl4dx12.hdr", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal(this.hdrLabel(value))),
+            new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), cfg.getHdr(),
+            value -> {
+                cfg.setHdr(value);
+                this.hdrStatus = null;
+            });
+        this.hdrPaperWhiteOption = new OptionInstance<>(
+            "options.gl4dx12.hdr_paper_white", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal(value + " nits")),
+            new OptionInstance.IntRange(80, 1000), cfg.getHdrPaperWhiteNits(),
+            value -> {
+                cfg.setHdrPaperWhiteNits(value);
+                this.hdrStatus = null;
+            });
+    }
+
+    private String hdrLabel(int value) {
+        boolean chinese = this.isChinese();
+        return switch (value) {
+            case 1 -> chinese ? "自动（Windows HDR 开启时）" : "Auto (Windows HDR on)";
+            case 2 -> chinese ? "强制 HDR10" : "Force HDR10";
+            default -> chinese ? "关闭（SDR）" : "Off (SDR)";
+        };
+    }
+
+    /** 原生侧 HDR 状态一行文案（首次进入「显示」页时问一次 native，随后缓存）。 */
+    private String hdrStatusLine() {
+        if (this.hdrStatus == null) {
+            String text = "";
+            try {
+                text = Dx12Backend.getHdrStatus();
+            } catch (Throwable t) {
+                text = "";
+            }
+            this.hdrStatus = text == null ? "" : text;
+        }
+        return this.hdrStatus;
+    }
+
+    /** 「显示」页是否显示 HDR 状态行（只在 HDR 开启且非搜索态时显示）。 */
+    private boolean showsHdrStatusLine() {
+        return this.search.isEmpty() && this.category == Category.DISPLAY
+            && Dx12Config.getInstance().getHdr() != 0
+            && !this.hdrStatusLine().isEmpty();
+    }
+
     private String lodEnabledLabel(int value) {
         boolean chinese = this.isChinese();
         if (value == 1) {
@@ -529,6 +596,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         Options o = this.options;
         return List.of(this.fullscreenResolution, o.framerateLimit(), o.enableVsync(),
             o.inactivityFpsLimit(), o.guiScale(), o.fullscreen(), o.exclusiveFullscreen(),
+            this.hdrOption, this.hdrPaperWhiteOption,
             o.gamma(), o.preferredGraphicsBackend());
     }
 
@@ -720,6 +788,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         if (this.showsXessStatusLine()) {
             top += 12;
         }
+        if (this.showsHdrStatusLine()) {
+            top += 12;
+        }
         return top;
     }
 
@@ -754,6 +825,11 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         }
         if (this.showsXessStatusLine()) {
             graphics.centeredText(this.font, Component.literal(this.xessStatusLine()),
+                this.contentX + this.contentW / 2, statusY, TEXT_DIM);
+            statusY += 12;
+        }
+        if (this.showsHdrStatusLine()) {
+            graphics.centeredText(this.font, Component.literal(this.hdrStatusLine()),
                 this.contentX + this.contentW / 2, statusY, TEXT_DIM);
         }
         int rowX = this.contentX;

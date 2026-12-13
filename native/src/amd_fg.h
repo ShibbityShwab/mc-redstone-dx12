@@ -47,6 +47,10 @@ float amdFgInterpGatePx();
 // 当前是否已完整就绪（swapchain 已包装 + FG context 已建），可执行插值。
 bool amdFgIsActive();
 
+// HDR10：FI swapchain 拒绝 PQ/P2020 色彩空间时为 true —— 本进程不再尝试 HDR FG，
+// surface 侧据此跳过 FG 接管（普通 HDR swapchain 继续呈现）。SDR 不受影响。
+bool amdFgHdrUnsupported();
+
 // 本帧是否真的在插值（= 已喂过深度/运动矢量且 configure 成功）。HUD 只在这条
 // 成立时交给 FG 的 uiResource 合成；否则仍由 blit 合成（保证画面不缺 HUD）。
 bool amdFgInterpolating();
@@ -133,7 +137,8 @@ std::string amdFgStatusText();
 // context + 若干帧 prepare/present，全过程写 diag log。返回 0 表示 PASS。
 // strategy：0=先包装再建 context，1=包装不链版本 desc，2=先建 context 再包装，
 //           3=composition swapchain，4=包装时链 backend desc，5=FFX 自己创建
-//           FI swapchain（ForHwnd），<0=自动跑 0 与 3。
+//           FI swapchain（ForHwnd），6=同 5 但 HDR10（R10G10B10A2 + PQ + HDR
+//           context 标志 + PQ dispatch），<0=自动跑 0 与 3。
 int amdFgProbeStandalone(int strategy);
 
 }  // namespace dx12mc
