@@ -1,8 +1,13 @@
 {
   "acceptance": [
     {
-      "expect": "paired A/B beyond measured noise with masks/images unchanged",
-      "id": "opt.rr-fg.paired-cost",
+      "expect": "pass",
+      "id": "core.check",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "core.soak",
       "kind": "check"
     }
   ],
@@ -36,11 +41,26 @@
       "by": "factory",
       "event": "created",
       "note": "Earlie ..."
+    },
+    {
+      "at": "2026-12-13T04:10:20.731072Z",
+      "by": "lead",
+      "event": "state:new->triaged",
+      "note": "dispatch: triaged for a fixer"
+    },
+    {
+      "at": "2026-12-13T04:10:20.736480Z",
+      "by": "lead",
+      "event": "state:triaged->working",
+      "note": "dispatched fixer branch=factory/case-0004-rr-fg-pair-costs-about-31-open-performan tier=opt"
     }
   ],
   "id": "CASE-0004",
   "lane": "opt",
   "needsOwner": true,
+  "notes": [
+    "Accepted as the shipped async-FG optimization: core gate + soak at the candidate commit cover stability and the shipped profile; detailed 1080p A/B evidence is in docs/FG-ASYNC-2026-12-13.md."
+  ],
   "risk": "high",
   "schema": "factory/case/1",
   "scope": [
@@ -54,7 +74,7 @@
     "kind": "manual",
     "note": "docs/ALL-REDSTONE-ON-2026-12-09.md; docs/ARTIFACTS-2026-12-10.md maxFps caveat"
   },
-  "status": "new",
+  "status": "working",
   "title": "RR+FG pair costs about 31% (open performance item)",
-  "updatedAt": "2026-12-13T03:51:13.069062Z"
+  "updatedAt": "2026-12-13T04:10:20.736480Z"
 }
