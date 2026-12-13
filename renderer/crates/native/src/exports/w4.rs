@@ -346,11 +346,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaskStats(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialAt(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _x: jint,
-    _y: jint,
-    _z: jint,
+    x: jint,
+    y: jint,
+    z: jint,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(0) })
+    env.with_env(|env| -> JniResult<jint> { crate::bridge::rt_material_at(env, x, y, z) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -360,7 +360,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialSections
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(0) })
+    env.with_env(|env| -> JniResult<jint> { crate::bridge::rt_material_sections(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -410,10 +410,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRemoveSection(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _node: jlong,
-    _ids: jintArray,
+    node: jlong,
+    ids: jintArray,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rt_section_materials(env, node, ids) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -503,11 +503,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigu
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
-    _maxLights: jint,
+    enabled: jboolean,
+    maxLights: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::rtx_lights_configure(env, enabled, maxLights)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Number of stored block lights (0 when the feature is disabled).
@@ -516,7 +518,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(0) })
+    env.with_env(|env| -> JniResult<jint> { crate::bridge::rtx_lights_count(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -525,10 +527,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _count: jint,
-    _lights: jfloatArray,
+    count: jint,
+    lights: jfloatArray,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rtx_lights_set(env, count, lights) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -537,12 +539,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialAlbedoAt(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _x: jint,
-    _y: jint,
-    _z: jint,
+    x: jint,
+    y: jint,
+    z: jint,
 ) -> jfloatArray {
-    env.with_env(|_env| -> JniResult<jfloatArray> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jfloatArray> {
+        crate::bridge::rt_material_albedo_at(env, x, y, z)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Number of block material rows stored.
@@ -551,7 +555,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(0) })
+    env.with_env(|env| -> JniResult<jint> { crate::bridge::rt_materials_count(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -560,13 +564,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _count: jint,
-    _blockIds: jintArray,
-    _rgb: jfloatArray,
-    _flags: jintArray,
+    count: jint,
+    blockIds: jintArray,
+    rgb: jfloatArray,
+    flags: jintArray,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::rt_materials_set(env, count, blockIds, rgb, flags)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // DXR smoke test: single-triangle BLAS/TLAS, RTPSO, DispatchRays 64x64 and GPU readback.

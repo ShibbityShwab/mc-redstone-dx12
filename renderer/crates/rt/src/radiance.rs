@@ -44,6 +44,7 @@ static LIGHTING_MODE: AtomicBool = AtomicBool::new(false);
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
 static SKIP_COUNT: AtomicU64 = AtomicU64::new(0);
+static LAST_LIGHTS: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// `[rt-lighting] dispatch: light mode` — the native latch the C++ keeps in `gLightingMode`.
 pub fn set_lighting_mode(enabled: bool) {
@@ -137,21 +138,21 @@ pub fn dispatch(
         let lights_view = SrvViewDescription::for_structured_buffer(
             StrideBytes::new(16)?,
             0,
-            pipeline.lights().size(),
+            pipeline.lights(set).size(),
         )?;
         writer.write_buffer_srv(
             heap_slot(set, 4, RADIANCE_DESCRIPTORS),
-            pipeline.lights(),
+            pipeline.lights(set),
             &lights_view,
         )?;
         let grid_view = SrvViewDescription::for_structured_buffer(
             StrideBytes::new(4)?,
             0,
-            pipeline.grid().size(),
+            pipeline.grid(set).size(),
         )?;
         writer.write_buffer_srv(
             heap_slot(set, 5, RADIANCE_DESCRIPTORS),
-            pipeline.grid(),
+            pipeline.grid(set),
             &grid_view,
         )?;
     }
@@ -217,17 +218,26 @@ pub fn dispatch(
     let stats = scene.stats();
     let spp = pipeline.config().samples;
     let angle = pipeline.config().angle_text();
+    let lights = pipeline.light_count();
+    let grid_stored = pipeline.grid_stored();
+    // One line per distinct light count: the harness greps `lights=N gridStored=M` when
+    // `rtx_lights` is toggled live, and the in-game count changes only when the Java scan does.
+    if LAST_LIGHTS.swap(u64::from(lights), Ordering::Relaxed) != u64::from(lights) {
+        evidence(format!(
+            "[rt-lighting] lights: count={lights} gridStored={grid_stored} cellCap=24"
+        ));
+    }
     if !FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         evidence(format!(
-            "[rt-lighting] radiance pass first dispatch: {width}x{height} tlasSlot={} lights=0 \
-             gridStored=0 cellCap=24 shader=authored spp={spp} sunAngle={angle}deg",
-            stats.tlas_slot
+            "[rt-lighting] radiance pass first dispatch: {width}x{height} tlasSlot={} lights={lights} \
+             gridStored={grid_stored} cellCap=24 shader=authored spp={spp} sunAngle={angle}deg",
+            stats.tlas_slot,
         ));
     } else if n % 600 == 0 {
         evidence(format!(
-            "[rt-lighting] radiance ok #{n}: {width}x{height} tlasSlot={} lights=0 \
-             sunAngle={angle}deg",
-            stats.tlas_slot
+            "[rt-lighting] radiance ok #{n}: {width}x{height} tlasSlot={} lights={lights} \
+             gridStored={grid_stored} sunAngle={angle}deg",
+            stats.tlas_slot,
         ));
     }
     counter!("rt.lighting.radiance.dispatch").inc();

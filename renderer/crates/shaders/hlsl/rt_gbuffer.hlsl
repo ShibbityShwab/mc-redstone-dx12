@@ -14,7 +14,7 @@
 //   u4 motion        RGBA16F  prevUV - curUV (xy), prevZ - curZ (z) (unused slots 0)
 //   u5 hitCount      R32F     one-visibility-hit counter for the diagnostic status line
 //
-// The constant block is 48 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
+// The constant block is 52 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
 // word for word:
 //   InvVP     0..15  full inverse(view-projection), Java camera block floats 16..31
 //   CurVP    16..31  view-projection, Java camera block floats 0..15
@@ -23,6 +23,7 @@
 //   Size     40..43  xy = render size, zw = 1/size
 //   Flags    44..47  x = frame, y = depth is REAL, z = water mask is REAL,
 //                    w = visibility mask is REAL
+//   Material 48..51  uint materialRows, tableHashSlots, sectionHashSlots, materialPad
 //
 // Guide provenance: normal = DERIVED from REAL depth (silhouette-guarded);
 // albedo = ESTIMATED from the rendered colour divided by the illuminant model
@@ -40,6 +41,10 @@ cbuffer GbufConstants : register(b0)
     float4 Sun;          // 4: xyz = direction toward the sun, w = strength
     float4 Size;         // 4: xy = render size, zw = 1/size
     float4 Flags;        // 4: frame, depth-real, water-real, visibility-real
+    uint materialRows;       // 48
+    uint tableHashSlots;     // 49
+    uint sectionHashSlots;   // 50
+    uint materialPad;        // 51
 };
 
 Texture2D<float> DepthTex : register(t0);
@@ -47,11 +52,12 @@ Texture2D<float2> MotionTex : register(t1);
 Texture2D<float4> VisibilityTex : register(t2);
 Texture2D<float4> ColourTex : register(t3);
 Texture2D<float> WaterTex : register(t4);
-Texture2D<float4> Material0 : register(t5);
-Texture2D<float4> Material1 : register(t6);
-Texture2D<float4> Material2 : register(t7);
-Texture2D<float4> Material3 : register(t8);
-Texture2D<float4> Material4 : register(t9);
+// LabPBR structured buffers (the oracle's gMatTable/gMatTableHash/gGrids/gSectionHash/gMatFlags).
+StructuredBuffer<uint4> MaterialTable : register(t5);       // (blockId, r, g, b) as float bits
+StructuredBuffer<uint4> MaterialTableHash : register(t6);   // (blockId, row, 0, valid)
+StructuredBuffer<uint> MaterialGrids : register(t7);        // 16^3 cell ids per section
+StructuredBuffer<uint4> MaterialSectionHash : register(t8); // (nodeLo, nodeHi, gridIndex, valid)
+StructuredBuffer<uint> MaterialFlags : register(t9);        // per-row LabPBR flags (bit2 = glass)
 
 RWTexture2D<float4> NormalsOut : register(u0);
 RWTexture2D<float4> DiffuseOut : register(u1);
@@ -168,6 +174,56 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         c = saturate(c / max(illum, 0.10));
         if (isWater) c = float3(0.10, 0.20, 0.30);
         albedo = c;
+    }
+
+    // LabPBR: replace the estimate with the true block albedo when the per-section material grid
+    // covers this pixel. Hash layouts and the lookups are the oracle's (`rt_gbuffer.cpp:406-453`):
+    // the section node splits into (lo, hi), the table hash maps the cell's block id to a row.
+    if (materialRows > 0u && tableHashSlots > 0u && sectionHashSlots > 0u)
+    {
+        const int3 wb = (int3)floor(P);
+        const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
+        const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
+        const uint x22 = (uint)(wb.x >> 4) & 0x3FFFFFu;
+        const uint lo = (z22 << 20) | y20;
+        const uint hi = (x22 << 10) | (z22 >> 12);
+        uint slot = (lo ^ (hi * 2654435761u)) & (sectionHashSlots - 1u);
+        int gridIndex = -1;
+        [loop] for (uint probe = 0u; probe < 8u; ++probe)
+        {
+            const uint4 entry = MaterialSectionHash[slot];
+            if (entry.w == 0u) break;
+            if (entry.x == lo && entry.y == hi)
+            {
+                gridIndex = (int)entry.z;
+                break;
+            }
+            slot = (slot + 1u) & (sectionHashSlots - 1u);
+        }
+        if (gridIndex >= 0)
+        {
+            const int lx = wb.x & 15;
+            const int ly = wb.y & 15;
+            const int lz = wb.z & 15;
+            const uint cell = (uint)((ly * 16 + lz) * 16 + lx);
+            const uint blockId = MaterialGrids[(uint)gridIndex * 4096u + cell];
+            if (blockId != 0u)
+            {
+                uint tslot = (blockId * 2654435761u) & (tableHashSlots - 1u);
+                [loop] for (uint rowProbe = 0u; rowProbe < 8u; ++rowProbe)
+                {
+                    const uint4 hashEntry = MaterialTableHash[tslot];
+                    if (hashEntry.w == 0u) break;
+                    if (hashEntry.x == blockId)
+                    {
+                        const uint4 row = MaterialTable[hashEntry.y];
+                        albedo = float3(asfloat(row.y), asfloat(row.z), asfloat(row.w));
+                        break;
+                    }
+                    tslot = (tslot + 1u) & (tableHashSlots - 1u);
+                }
+            }
+        }
     }
 
     const float4 clip = mul(CurVP, float4(P, 1.0));

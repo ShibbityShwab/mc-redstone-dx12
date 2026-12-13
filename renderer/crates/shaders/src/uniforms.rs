@@ -224,6 +224,13 @@ impl FrameUniforms {
         self.pass_params = Float4([strength, max_distance, normal_offset, 0.0]);
     }
 
+    /// `PassParams.w = block-light count` (the radiance pass's stale-index guard).
+    ///
+    /// The Java driver writes this from `dx12RtxLightsCount`; the GPU probe sets it directly.
+    pub fn set_light_count(&mut self, count: u32) {
+        self.pass_params.0[3] = count as f32;
+    }
+
     /// `Sky.x = sun angle` (radians), the rest zero.
     pub fn set_sun_angle_radians(&mut self, radians: f32) {
         self.sky = Float4([radians, 0.0, 0.0, 0.0]);

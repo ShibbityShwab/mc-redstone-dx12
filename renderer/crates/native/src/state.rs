@@ -745,8 +745,6 @@ pub(crate) struct Session {
     pub(crate) rt_reflections: Option<redstone_rt::rtpso::ReflectionPipeline>,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
-    /// W4.6 glass triangles + the CPU coverage raster (`dx12RtGlassMask`).
-    pub(crate) glass: redstone_rt::glass::GlassSet,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
     pub(crate) gbuffer: redstone_rt::gbuffer::GbufferRuntime,
     /// The W4.8 hand denoiser (`dx12RtHandDenoiseConfigure/Dispatch/Status`).
@@ -758,6 +756,10 @@ pub(crate) struct Session {
     /// the same real depth the mask uses without a Java signature change. A stale handle (resize)
     /// resolves to `None` and the guide line reports `depth=MISSING`.
     pub(crate) rt_depth: Option<u64>,
+    /// W4.10 block-light store (`dx12RtxLightsConfigure/Set/Count`), consumed by the radiance pass.
+    pub(crate) lights: redstone_rt::lights::LightStore,
+    /// Last stored light count that produced a `[dx12-rtx] lights buffer` evidence line.
+    pub(crate) last_light_count: usize,
 }
 
 impl Session {
@@ -814,10 +816,11 @@ impl Session {
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
             rt_lighting_mode: false,
-            glass: redstone_rt::glass::GlassSet::new(),
             gbuffer: redstone_rt::gbuffer::GbufferRuntime::new(),
             hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
             rt_depth: None,
+            lights: redstone_rt::lights::LightStore::new(),
+            last_light_count: usize::MAX,
         })
     }
 
@@ -1349,7 +1352,15 @@ impl Bridge {
         if !ensure_radiance_pipeline(session)? {
             return Ok(false);
         }
-        let Some(pipeline) = session.rt_radiance.as_ref() else {
+        let encoder = encoders.get_mut(ctx)?;
+        let Session {
+            device,
+            rt_radiance,
+            rt,
+            lights,
+            ..
+        } = session;
+        let Some(pipeline) = rt_radiance.as_mut() else {
             return Ok(false);
         };
         let depth_handle = texture_from_view_or_texture(objects, depth_view)?;
@@ -1362,14 +1373,24 @@ impl Bridge {
             "dx12RtDispatchRadiance reference",
         )?;
         let uniforms = buffer_object(objects, uniform_buffer, "dx12RtDispatchRadiance uniforms")?;
-        // The camera is the light-grid origin; the grid is empty until W4.10 fills it.
-        let _ = (camera_x, camera_y, camera_z);
-        let encoder = encoders.get_mut(ctx)?;
+        // W4.10: upload this frame's packed light list + camera-centred candidate grid into the
+        // descriptor set's buffers. An empty list leaves the zeroed buffers bound and the
+        // evidence reports `lights=0`; `PassParams.w` is written by Java from `dx12RtxLightsCount`.
+        let set = redstone_rt::rtpso::descriptor_set(&encoder.context);
+        let payload = lights.build_grid([camera_x, camera_y, camera_z]);
+        let payload = payload.as_ref().cloned().unwrap_or_default();
+        if let Err(error) = pipeline.upload_lights(set, &payload) {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] dx12RtDispatchRadiance: light upload failed: {error}"),
+            );
+            return Ok(false);
+        }
         match redstone_rt::radiance::dispatch(
-            &session.device,
+            device,
             &mut encoder.context,
             pipeline,
-            &session.rt,
+            rt,
             depth,
             radiance,
             reference,
@@ -1524,7 +1545,7 @@ impl Bridge {
             return -1;
         }
         match &self.session {
-            Some(session) => session.glass.rasterize(view_proj, width, height),
+            Some(session) => session.rt.glass().rasterize(view_proj, width, height),
             None => 0,
         }
     }
@@ -1614,7 +1635,10 @@ impl Bridge {
             _ => None,
         });
         let Session {
-            device, gbuffer, ..
+            device,
+            gbuffer,
+            rt,
+            ..
         } = session;
         let encoder = encoders.get_mut(ctx)?;
         let inputs = redstone_rt::gbuffer::GbufferInputs {
@@ -1624,7 +1648,16 @@ impl Bridge {
             colour,
             water_mask,
         };
-        match gbuffer.frame(device, &mut encoder.context, inputs, &block, width, height) {
+        let materials = rt.material_view();
+        match gbuffer.frame(
+            device,
+            &mut encoder.context,
+            inputs,
+            Some(materials),
+            &block,
+            width,
+            height,
+        ) {
             Ok(_) => Ok(true),
             Err(error) => {
                 redstone_diag::log(
@@ -1778,6 +1811,142 @@ impl Bridge {
                      resets=0 size=0x0 | hand denoise: no device session"
                 .to_owned(),
         }
+    }
+
+    // -- LabPBR materials + block lights (W4.10) ---------------------------
+
+    /// `dx12RtxMaterialsSet`: replace the block table; reclassifies the glass set.
+    fn materials_set(
+        &mut self,
+        block_ids: &[i32],
+        rgb: &[f32],
+        flags: &[i32],
+    ) -> Result<(), BridgeError> {
+        let Some(session) = self.session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtxMaterialsSet: ignored before dx12CreateDevice",
+            );
+            return Ok(());
+        };
+        if !session.rt.set_materials(block_ids, rgb, flags) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtxMaterialsSet: rejected {} id(s), {} rgb word(s), {} \
+                     flag(s)",
+                    block_ids.len(),
+                    rgb.len(),
+                    flags.len()
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// `dx12RtxMaterialsCount`: block-table rows (0 before a session).
+    fn materials_count(&self) -> i32 {
+        self.session
+            .as_ref()
+            .map_or(0, |session| session.rt.material_table_rows())
+    }
+
+    /// `dx12RtSectionMaterials`: store one node's 16³ block-id grid.
+    fn section_materials(&mut self, node: i64, ids: &[i32]) -> Result<(), BridgeError> {
+        let Some(session) = self.session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtSectionMaterials: ignored before dx12CreateDevice",
+            );
+            return Ok(());
+        };
+        if !session.rt.set_material_grid(node, ids) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtSectionMaterials: node={node} has {} entries, need 4096",
+                    ids.len()
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// `dx12RtMaterialSections`: nodes with a material grid.
+    fn material_sections(&self) -> i32 {
+        self.session
+            .as_ref()
+            .map_or(0, |session| session.rt.material_sections())
+    }
+
+    /// `dx12RtMaterialAt`: block id at a world block position.
+    fn material_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.session
+            .as_ref()
+            .map_or(0, |session| session.rt.material_at(x, y, z))
+    }
+
+    /// `dx12RtxMaterialAlbedoAt`: `[r,g,b,found]` at a world block position.
+    fn material_albedo_at(&self, x: i32, y: i32, z: i32) -> [f32; 4] {
+        self.session
+            .as_ref()
+            .map_or([0.0; 4], |session| session.rt.material_albedo_at(x, y, z))
+    }
+
+    /// `dx12RtxLightsConfigure`: feature switch + cap (clears the list when disabled).
+    fn lights_configure(&mut self, enabled: bool, max: i32) -> Result<(), BridgeError> {
+        let Some(session) = self.session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtxLightsConfigure: ignored before dx12CreateDevice",
+            );
+            return Ok(());
+        };
+        if session.lights.configure(enabled, max) {
+            evidence(format!(
+                "[dx12-rtx] lights config: enabled={} max={max} (Remix port phase 1)",
+                u8::from(enabled)
+            ));
+            session.last_light_count = usize::MAX;
+        }
+        Ok(())
+    }
+
+    /// `dx12RtxLightsSet`: replace the packed light list.
+    fn lights_set(&mut self, count: i32, packed: &[f32]) -> Result<(), BridgeError> {
+        let Some(session) = self.session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtxLightsSet: ignored before dx12CreateDevice",
+            );
+            return Ok(());
+        };
+        if !session.lights.enabled() {
+            return Ok(());
+        }
+        let stored = session.lights.set(count, packed);
+        if stored != session.last_light_count {
+            session.last_light_count = stored;
+            if stored > 0 {
+                let first =
+                    &session.lights.data()[..stored * redstone_rt::lights::FLOATS_PER_LIGHT];
+                evidence(format!(
+                    "[dx12-rtx] lights buffer: count={stored} pos=({:.1},{:.1},{:.1}) \
+                     rgb=({:.2},{:.2},{:.2}) intensity={:.2} range={:.1}",
+                    first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7]
+                ));
+            } else {
+                evidence("[dx12-rtx] lights buffer: count=0");
+            }
+        }
+        Ok(())
+    }
+
+    /// `dx12RtxLightsCount`: stored lights (0 when the feature is off or before a session).
+    fn lights_count(&self) -> i32 {
+        self.session
+            .as_ref()
+            .map_or(0, |session| session.lights.count() as i32)
     }
 
     // -- ray tracing -------------------------------------------------------
@@ -5353,6 +5522,55 @@ pub(crate) fn rt_glass_mask(view_proj: [f32; 16], width: i32, height: i32) -> i3
     with_bridge(|bridge| Ok(bridge.rt_glass_mask(&view_proj, width, height))).unwrap_or(-1)
 }
 
+/// `dx12RtxMaterialsSet`: block table + LabPBR flags.
+pub(crate) fn rt_materials_set(
+    block_ids: &[i32],
+    rgb: &[f32],
+    flags: &[i32],
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.materials_set(block_ids, rgb, flags))
+}
+
+/// `dx12RtxMaterialsCount`: block-table rows.
+pub(crate) fn rt_materials_count() -> i32 {
+    with_bridge(|bridge| Ok(bridge.materials_count())).unwrap_or(0)
+}
+
+/// `dx12RtSectionMaterials`: one node's 16³ block-id grid.
+pub(crate) fn rt_section_materials(node: i64, ids: &[i32]) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.section_materials(node, ids))
+}
+
+/// `dx12RtMaterialSections`: nodes with a grid.
+pub(crate) fn rt_material_sections() -> i32 {
+    with_bridge(|bridge| Ok(bridge.material_sections())).unwrap_or(0)
+}
+
+/// `dx12RtMaterialAt`: block id at a world block position.
+pub(crate) fn rt_material_at(x: i32, y: i32, z: i32) -> i32 {
+    with_bridge(|bridge| Ok(bridge.material_at(x, y, z))).unwrap_or(0)
+}
+
+/// `dx12RtxMaterialAlbedoAt`: `[r,g,b,found]` at a world block position.
+pub(crate) fn rt_material_albedo_at(x: i32, y: i32, z: i32) -> [f32; 4] {
+    with_bridge(|bridge| Ok(bridge.material_albedo_at(x, y, z))).unwrap_or([0.0; 4])
+}
+
+/// `dx12RtxLightsConfigure`: block-light switch + cap.
+pub(crate) fn rtx_lights_configure(enabled: bool, max: i32) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.lights_configure(enabled, max))
+}
+
+/// `dx12RtxLightsSet`: replace the packed 8-float light records.
+pub(crate) fn rtx_lights_set(count: i32, packed: &[f32]) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.lights_set(count, packed))
+}
+
+/// `dx12RtxLightsCount`: stored lights (0 when off).
+pub(crate) fn rtx_lights_count() -> i32 {
+    with_bridge(|bridge| Ok(bridge.lights_count())).unwrap_or(0)
+}
+
 /// `dx12RtGbufferConfigure`: driver-managed G-buffer enable latch.
 pub(crate) fn rt_gbuffer_configure(enabled: bool) -> Result<(), BridgeError> {
     with_bridge(|bridge| bridge.gbuffer_configure(enabled))
@@ -6934,6 +7152,37 @@ mod tests {
         bytes
     }
 
+    /// Three packed faces sharing one baked palette entry (the ABI glass test needs the
+    /// `vertexCount >= 3` gate). The face base is (0,0,0), so every face lands in cell 0.
+    fn synthetic_three_face_section() -> (Vec<u8>, Vec<u8>) {
+        let mut solid = vec![0u8; 3 * 32 + 128];
+        let packed = 7u32 | (7u32 << 8) | (7u32 << 16);
+        for face in 0..3 {
+            let base = face * 32;
+            solid[base..base + 4].copy_from_slice(&packed.to_le_bytes());
+            solid[base + 4..base + 8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            solid[base + 8..base + 12].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            solid[base + 20..base + 24].copy_from_slice(&0u32.to_le_bytes());
+        }
+        let palette = 3 * 32;
+        let corners = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        for (corner, xyz) in corners.into_iter().enumerate() {
+            let base = palette + corner * 32;
+            for (axis, value) in xyz.into_iter().enumerate() {
+                let offset = base + axis * 4;
+                solid[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            solid[base + 20..base + 24].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        }
+        let water = solid[..3 * 32].to_vec();
+        (solid, water)
+    }
+
     #[test]
     #[ignore = "GPU lease required: creates the session device and records BLAS/TLAS builds"]
     fn the_rt_scene_export_path_uploads_builds_and_clears() {
@@ -7167,6 +7416,21 @@ mod tests {
         // TEXTURE_BINDING | UAV (36): the Java hand target is R16_FLOAT with UAV usage.
         let hand = create_texture(36, 40, 64, 64, 1, 1).expect("hand target");
 
+        // W4.10 ABI: block table, node grid, lookups and the light store.
+        rt_materials_set(&[7], &[0.2, 0.4, 0.6], &[4]).expect("materials set");
+        let mut ids = vec![0i32; redstone_rt::materials::GRID_CELLS];
+        ids[0] = 7;
+        rt_section_materials(0, &ids).expect("section materials");
+        assert_eq!(rt_materials_count(), 1, "one table row");
+        assert_eq!(rt_material_sections(), 1, "one grid");
+        assert_eq!(rt_material_at(0, 0, 0), 7);
+        let albedo = rt_material_albedo_at(0, 0, 0);
+        assert_eq!(albedo[3], 1.0, "table row found");
+        assert!((albedo[0] - 0.2).abs() < 1e-6);
+        rtx_lights_configure(true, 256).expect("lights configure");
+        rtx_lights_set(1, &[1.0, 2.0, 3.0, 1.0, 0.5, 0.25, 1.0, 8.0]).expect("lights set");
+        assert_eq!(rtx_lights_count(), 1, "one stored light");
+
         let encoder = create_command_encoder().expect("command encoder");
         begin_command_list(encoder, None).expect("begin");
         assert!(
@@ -7186,12 +7450,59 @@ mod tests {
             "the compute submission must complete"
         );
 
+        // W4.10 glass: a SOLID section caches the palette, the TRANSLUCENT upload gets classified
+        // against the grid uploaded above, and the CPU raster must find coverage.
+        let (solid, water) = synthetic_three_face_section();
+        assert!(
+            rt_update_section(SectionUpload {
+                key: redstone_rt::scene::RtKey::new(0, 0),
+                cx: 0,
+                cy: 0,
+                cz: 0,
+                vertex_bytes: &solid,
+                vertex_stride: 32,
+                vertex_count: (solid.len() / 32) as i32,
+                index_bytes: &[0u8; 6],
+                index_count: 3,
+                index32: false,
+            })
+            .expect("solid section for the glass palette"),
+            "the SOLID section must be accepted"
+        );
+        assert!(
+            rt_update_section(SectionUpload {
+                key: redstone_rt::scene::RtKey::new(0, 2),
+                cx: 0,
+                cy: 0,
+                cz: 0,
+                vertex_bytes: &water,
+                vertex_stride: 32,
+                vertex_count: (water.len() / 32) as i32,
+                index_bytes: &[0u8; 6],
+                index_count: 3,
+                index32: false,
+            })
+            .expect("translucent section"),
+            "the TRANSLUCENT section must be accepted"
+        );
+        let glass_coverage = rt_glass_mask(view_proj, 64, 64);
+        println!("glass coverage: {glass_coverage}px of 64x64");
+        assert!(
+            glass_coverage > 0,
+            "the material grid must classify the translucent faces (coverage {glass_coverage})"
+        );
+        assert_eq!(rt_material_at(0, 0, 0), 7);
+
         let gbuffer = rt_gbuffer_status();
         println!("gbuffer status: {gbuffer}");
         assert!(gbuffer.contains("gbuffer enabled=1"), "{gbuffer}");
         assert!(gbuffer.contains("frames=1"), "{gbuffer}");
         assert!(gbuffer.contains("depth=MISSING"), "{gbuffer}");
         assert!(gbuffer.contains("motion=MISSING"), "{gbuffer}");
+        assert!(
+            gbuffer.contains("labpbr=REAL(rows=1, glass=1)"),
+            "{gbuffer}"
+        );
         let hand_status = rt_hand_denoise_status();
         println!("hand status: {hand_status}");
         assert!(
@@ -7204,6 +7515,8 @@ mod tests {
         // Disabling is idempotent and never creates a second device.
         rt_gbuffer_configure(false).expect("disable gbuffer");
         rt_hand_denoise_configure(false, 60).expect("disable hand");
+        rtx_lights_configure(false, 256).expect("disable lights");
+        assert_eq!(rtx_lights_count(), 0, "disabling clears the store");
         assert!(rt_gbuffer_status().contains("gbuffer enabled=0"));
         assert!(rt_hand_denoise_status().contains("hand denoise enabled=0"));
 
@@ -7213,6 +7526,10 @@ mod tests {
             "gbuffer: first frame built 64x64",
             "hand denoise config: enabled=1 strength=0.60",
             "[rt-hand] first hand denoise dispatch: 64x64",
+            "[rt-materials] table uploaded: entries=1",
+            "[rt-materials] section grids: 1",
+            "[dx12-rtx] lights config: enabled=1 max=256",
+            "[dx12-rtx] lights buffer: count=1",
         ] {
             assert!(log.contains(needle), "dll-diag.log is missing {needle:?}");
         }

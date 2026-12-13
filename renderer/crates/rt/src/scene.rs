@@ -39,6 +39,8 @@
 
 use std::collections::HashMap;
 
+use crate::glass::GlassSet;
+use crate::materials::{MaterialStore, MaterialView};
 use crate::packed_vertex::{self, DecodeError};
 
 /// Bytes per packed terrain face record (the oracle's live face stride).
@@ -133,6 +135,12 @@ pub struct RtSection {
     pub triangles: u32,
     /// Decoded geometry, or `None` once the build step has uploaded it.
     pub geometry: Option<CpuGeometry>,
+    /// Layer-2 geometry kept for glass classification after the BLAS upload.
+    ///
+    /// The material grid for a node can arrive *after* the translucent section (Java calls
+    /// `uploadMaterialGrid` after `dx12RtUpdateSection`), so the classifier needs the CPU positions
+    /// even though the build step has taken `geometry`. Only water sections keep this copy.
+    pub glass_source: Option<CpuGeometry>,
     /// Bumped on every successful upload (the build step can log changes).
     pub revision: u64,
 }
@@ -213,6 +221,12 @@ pub struct RtScene {
     counters: SceneCounters,
     revision: u64,
     logged_first_geometry: bool,
+    /// LabPBR block table + per-node 16³ grids (`dx12RtxMaterialsSet`/`dx12RtSectionMaterials`).
+    materials: MaterialStore,
+    /// World-space GLASS triangles classified from the material grid (W4.6 transport, W4.10 data).
+    glass: GlassSet,
+    /// One-shot latch for the glass-collection evidence line.
+    logged_glass: bool,
 }
 
 impl RtScene {
@@ -284,6 +298,12 @@ impl RtScene {
         }
 
         let origin = upload.origin();
+        let triangle_count = decoded.triangle_count() as u32;
+        let geometry = CpuGeometry {
+            positions: decoded.positions,
+            indices: decoded.indices,
+        };
+        let glass_source = water.then(|| geometry.clone());
         self.revision += 1;
         self.counters.accepted += 1;
         self.sections.insert(
@@ -292,14 +312,15 @@ impl RtScene {
                 key: upload.key,
                 origin,
                 faces: decoded.faces as u32,
-                triangles: decoded.triangle_count() as u32,
-                geometry: Some(CpuGeometry {
-                    positions: decoded.positions,
-                    indices: decoded.indices,
-                }),
+                triangles: triangle_count,
+                geometry: Some(geometry),
+                glass_source,
                 revision: self.revision,
             },
         );
+        if water {
+            self.reclassify_glass(upload.key.node);
+        }
         self.refresh_counters();
         Ok(())
     }
@@ -315,6 +336,7 @@ impl RtScene {
         removed.sort_unstable();
         for key in &removed {
             self.sections.remove(key);
+            self.glass.remove_section(key.node);
         }
         if !removed.is_empty() {
             self.revision += 1;
@@ -329,9 +351,172 @@ impl RtScene {
         removed.sort_unstable();
         self.sections.clear();
         self.palettes.clear();
+        self.glass.clear();
+        self.materials.clear();
         self.counters = SceneCounters::default();
         self.revision += 1;
         removed
+    }
+
+    // -- LabPBR material data (W4.10) --------------------------------------
+
+    /// `dx12RtxMaterialsSet`: replace the block table and reclassify the glass set.
+    ///
+    /// Java calls this once per session when `rt_lighting=1` or `rtx_lights=1`; the rows are
+    /// `(blockId, linear rgb, sidecar flags)`.
+    pub fn set_materials(&mut self, block_ids: &[i32], rgb: &[f32], flags: &[i32]) -> bool {
+        if !self.materials.set_table(block_ids, rgb, flags) {
+            return false;
+        }
+        let normal = self
+            .materials
+            .snapshot()
+            .flags
+            .iter()
+            .filter(|flags| **flags & crate::materials::FLAG_NORMAL != 0)
+            .count();
+        let specular = self
+            .materials
+            .snapshot()
+            .flags
+            .iter()
+            .filter(|flags| **flags & crate::materials::FLAG_SPECULAR != 0)
+            .count();
+        redstone_diag::evidence(format!(
+            "[rt-materials] table uploaded: entries={} labpbr_n={normal} labpbr_s={specular} \
+             glass={}",
+            self.materials.table_rows(),
+            self.materials.glass_rows()
+        ));
+        self.reclassify_all_water();
+        true
+    }
+
+    /// `dx12RtSectionMaterials`: store one node's 16³ block-id grid and reclassify its glass.
+    pub fn set_material_grid(&mut self, node: i64, ids: &[i32]) -> bool {
+        if !self.materials.set_grid(node, ids) {
+            return false;
+        }
+        self.materials.log_grid_self_check(node);
+        let sections = self.materials.section_count();
+        redstone_diag::evidence(format!(
+            "[rt-materials] section grids: {sections} (node={node})"
+        ));
+        self.reclassify_glass(node);
+        true
+    }
+
+    /// `dx12RtxMaterialsCount`: block-table rows.
+    pub fn material_table_rows(&self) -> i32 {
+        self.materials.table_rows() as i32
+    }
+
+    /// `dx12RtMaterialSections`: nodes with a material grid.
+    pub fn material_sections(&self) -> i32 {
+        self.materials.section_count() as i32
+    }
+
+    /// `dx12RtMaterialAt`: block id at a world block position (0 = air/unknown).
+    pub fn material_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.materials.material_at(x, y, z)
+    }
+
+    /// `dx12RtxMaterialAlbedoAt`: `[r,g,b,found]` at a world block position.
+    pub fn material_albedo_at(&self, x: i32, y: i32, z: i32) -> [f32; 4] {
+        self.materials.albedo_at(x, y, z)
+    }
+
+    /// The G-buffer's `t5..t9` view.
+    pub fn material_view(&self) -> MaterialView<'_> {
+        self.materials.view()
+    }
+
+    /// The collected glass triangles (the `dx12RtGlassMask` raster input).
+    pub const fn glass(&self) -> &GlassSet {
+        &self.glass
+    }
+
+    /// Reclassify one node's translucent section against the current material grid.
+    fn reclassify_glass(&mut self, node: i64) {
+        let triangles = self.collect_glass(node);
+        let count = triangles.len() / 9;
+        self.glass.replace_section(node, &triangles);
+        if count > 0 && !self.logged_glass {
+            self.logged_glass = true;
+            redstone_diag::evidence(format!(
+                "[rt-glass] collected: triangles={} sections={} glassRows={} (node={node})",
+                self.glass.triangle_count(),
+                self.glass.section_count(),
+                self.materials.glass_rows(),
+            ));
+        }
+    }
+
+    /// Reclassify every registered translucent section (after a table/flag change).
+    fn reclassify_all_water(&mut self) {
+        let nodes: Vec<i64> = self
+            .sections
+            .keys()
+            .filter(|key| key.is_water())
+            .map(|key| key.node)
+            .collect();
+        for node in nodes {
+            self.reclassify_glass(node);
+        }
+    }
+
+    /// Build the world-space GLASS triangles of one node (`rtxCollectGlassTriangles`).
+    ///
+    /// The material grid is indexed by the face's *base* corner (the oracle's `i0` of each index
+    /// triple); the port evaluates one cell per quad, so both triangles of a glass face are
+    /// collected together. Positions in the decoded stream are section-local, so the section origin
+    /// is added exactly like the oracle's `ox/oy/oz`.
+    fn collect_glass(&self, node: i64) -> Vec<f32> {
+        let key = RtKey::new(node, LAYER_TRANSLUCENT);
+        let Some(section) = self.sections.get(&key) else {
+            return Vec::new();
+        };
+        let Some(source) = section.glass_source.as_ref() else {
+            return Vec::new();
+        };
+        let Some(grid) = self.materials.grid(node) else {
+            return Vec::new();
+        };
+        if self.materials.glass_rows() == 0 {
+            return Vec::new();
+        }
+        let origin = section.origin.map(|value| value as f32);
+        let mut triangles = Vec::new();
+        for face in source.indices.chunks_exact(6) {
+            let Some(&base_index) = face.first() else {
+                continue;
+            };
+            let Some(base) = source.positions.get(base_index as usize) else {
+                continue;
+            };
+            let lx = base[0].floor() as i32;
+            let ly = base[1].floor() as i32;
+            let lz = base[2].floor() as i32;
+            if !(0..16).contains(&lx) || !(0..16).contains(&ly) || !(0..16).contains(&lz) {
+                continue;
+            }
+            let cell = grid[((ly * 16 + lz) * 16 + lx) as usize];
+            if cell == 0 || !self.materials.is_glass(cell) {
+                continue;
+            }
+            for &index in face {
+                let Some(position) = source.positions.get(index as usize) else {
+                    triangles.extend_from_slice(&[0.0; 3]);
+                    continue;
+                };
+                triangles.extend_from_slice(&[
+                    position[0] + origin[0],
+                    position[1] + origin[1],
+                    position[2] + origin[2],
+                ]);
+            }
+        }
+        triangles
     }
 
     /// Registered section count.
@@ -674,6 +859,77 @@ mod tests {
             3 * 2,
             "the water stream has faces only; the palette comes from the cache"
         );
+    }
+
+    #[test]
+    fn material_grids_classify_translucent_glass_and_answer_lookups() {
+        let solid = synthetic_section(4);
+        let face_bytes = 4 * FACE_STRIDE;
+        let mut scene = RtScene::new();
+        scene
+            .update_section(upload(RtKey::new(0, 0), &solid, 0, 0, 0))
+            .expect("solid caches the palette");
+        // The Java order: material grids can arrive AFTER the section upload.
+        scene
+            .update_section(upload(
+                RtKey::new(0, LAYER_TRANSLUCENT),
+                &solid[..face_bytes],
+                0,
+                0,
+                0,
+            ))
+            .expect("water section");
+        assert_eq!(scene.glass().triangle_count(), 0, "no grid yet");
+
+        // Two table rows: a glass block and an opaque block.
+        assert!(scene.set_materials(
+            &[0x1234, 0x5678],
+            &[0.25, 0.5, 0.75, 0.1, 0.2, 0.3],
+            &[crate::materials::FLAG_GLASS as i32, 0]
+        ));
+        assert_eq!(scene.material_table_rows(), 2);
+        assert_eq!(scene.material_sections(), 0);
+        // A grid whose (0,0,0) cell (the synthetic cube's cell) is the glass block.
+        let mut ids = vec![0i32; crate::materials::GRID_CELLS];
+        ids[0] = 0x1234;
+        assert!(scene.set_material_grid(0, &ids));
+        assert_eq!(scene.material_sections(), 1);
+        assert_eq!(scene.material_at(0, 0, 0), 0x1234);
+        assert_eq!(scene.material_at(15, 15, 15), 0);
+        assert_eq!(scene.material_albedo_at(0, 0, 0), [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(scene.material_albedo_at(1, 0, 0), [0.0; 4]);
+
+        // Four faces * two triangles = eight glass triangles, world-space at the origin.
+        assert_eq!(scene.glass().triangle_count(), 8);
+        assert_eq!(scene.glass().section_count(), 1);
+        let view_proj = [
+            1.0, 0.0, 0.0, -1.0, //
+            0.0, 1.0, 0.0, -1.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        assert!(
+            scene.glass().rasterize(&view_proj, 16, 16) > 0,
+            "glass coverage must be non-zero"
+        );
+
+        // Dropping the glass flag reclassifies: no glass ids -> no glass triangles.
+        assert!(scene.set_materials(
+            &[0x1234, 0x5678],
+            &[0.25, 0.5, 0.75, 0.1, 0.2, 0.3],
+            &[0, 0]
+        ));
+        assert_eq!(scene.glass().triangle_count(), 0);
+        // Removing the section drops its glass section too.
+        scene.remove_section(0);
+        assert_eq!(scene.glass().section_count(), 0);
+        // A grid without geometry is harmless; a short grid is rejected.
+        assert!(scene.set_material_grid(1, &ids));
+        assert!(!scene.set_material_grid(2, &[1, 2, 3]));
+        assert_eq!(scene.material_sections(), 2);
+        scene.reset();
+        assert_eq!(scene.material_sections(), 0);
+        assert_eq!(scene.material_table_rows(), 0);
     }
 
     #[test]

@@ -649,11 +649,21 @@ pub struct RadiancePipeline {
     config: SunConeConfig,
     root: ID3D12RootSignature,
     parts: PipelineParts,
-    /// `StructuredBuffer<float4> LightData` (2 float4 per light, zeroed until W4.10).
-    lights: Buffer,
-    /// `StructuredBuffer<uint> LightGrid` (counts + candidate indices, zeroed).
-    grid: Buffer,
+    /// `StructuredBuffer<float4> LightData`, one UPLOAD buffer per descriptor ring set.
+    ///
+    /// Per-set buffers (the oracle's `gLightBuf[slot]`) matter because the upload is rewritten
+    /// every frame while an earlier frame's `DispatchRays` can still read the previous slot.
+    lights: [Buffer; LIGHT_SETS],
+    /// `StructuredBuffer<uint> LightGrid`, one UPLOAD buffer per descriptor ring set.
+    grid: [Buffer; LIGHT_SETS],
+    /// Lights in the most recent upload (evidence / `PassParams.w` parity).
+    light_count: u32,
+    /// `(light, cell)` entries in the most recent grid (`gridStored`).
+    grid_stored: u32,
 }
+
+/// Descriptor ring sets the radiance pipeline keeps light buffers for.
+pub const LIGHT_SETS: usize = 3;
 
 impl std::fmt::Debug for RadiancePipeline {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -680,8 +690,16 @@ impl RadiancePipeline {
             &root,
             RADIANCE_DESCRIPTORS,
         )?;
-        let lights = zeroed_buffer(device, LIGHT_DATA_BYTES)?;
-        let grid = zeroed_buffer(device, LIGHT_GRID_BYTES)?;
+        let lights = [
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+        ];
+        let grid = [
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+        ];
         evidence(format!(
             "[rt-lighting] radiance RTPSO ready: shader=authored-hlsl spp={} sunAngle={}deg \
              DXIL={}B payload={}B rootSig=b0/t0/t1/u0,u1/t2,t3 note={} heap={} lights=0/{} \
@@ -700,6 +718,8 @@ impl RadiancePipeline {
             parts,
             lights,
             grid,
+            light_count: 0,
+            grid_stored: 0,
         })
     }
 
@@ -738,14 +758,62 @@ impl RadiancePipeline {
         &self.parts.heap
     }
 
-    /// `StructuredBuffer<float4> LightData`.
-    pub const fn lights(&self) -> &Buffer {
-        &self.lights
+    /// `StructuredBuffer<float4> LightData` for descriptor set `set`.
+    pub fn lights(&self, set: u32) -> &Buffer {
+        &self.lights[set as usize % LIGHT_SETS]
     }
 
-    /// `StructuredBuffer<uint> LightGrid`.
-    pub const fn grid(&self) -> &Buffer {
-        &self.grid
+    /// `StructuredBuffer<uint> LightGrid` for descriptor set `set`.
+    pub fn grid(&self, set: u32) -> &Buffer {
+        &self.grid[set as usize % LIGHT_SETS]
+    }
+
+    /// Lights in the most recent upload.
+    pub const fn light_count(&self) -> u32 {
+        self.light_count
+    }
+
+    /// `(light, cell)` entries in the most recent grid.
+    pub const fn grid_stored(&self) -> u32 {
+        self.grid_stored
+    }
+
+    /// Write one frame's packed light list + candidate grid into set `set`'s UPLOAD buffers.
+    ///
+    /// An empty payload leaves the zeroed buffers bound and reports `lights=0`; the shader then
+    /// reads `PassParams.w = 0` and skips the light loop.
+    pub fn upload_lights(
+        &mut self,
+        set: u32,
+        payload: &crate::lights::LightPayload,
+    ) -> Result<(), DxrError> {
+        if payload.count == 0 || payload.data.is_empty() || payload.grid.is_empty() {
+            self.light_count = 0;
+            self.grid_stored = 0;
+            return Ok(());
+        }
+        let index = set as usize % LIGHT_SETS;
+        {
+            let mut mapped =
+                self.lights[index].map(MapAccess::Write, 0, (payload.data.len() * 4) as u64)?;
+            let bytes = mapped.as_mut_slice();
+            for (word, value) in bytes.chunks_exact_mut(4).zip(&payload.data) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        self.lights[index].unmap();
+        {
+            let mut mapped =
+                self.grid[index].map(MapAccess::Write, 0, (payload.grid.len() * 4) as u64)?;
+            let bytes = mapped.as_mut_slice();
+            for (word, value) in bytes.chunks_exact_mut(4).zip(&payload.grid) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        self.grid[index].unmap();
+        self.light_count = payload.count;
+        self.grid_stored = payload.stored;
+        Ok(())
     }
 }
 

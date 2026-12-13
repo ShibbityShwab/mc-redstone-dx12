@@ -30,9 +30,10 @@ use redstone_gpu::resource::{
 };
 use redstone_gpu::{Device, DeviceConfig, GpuFormat};
 use redstone_rt::accel::AccelScene;
+use redstone_rt::lights::LightStore;
 use redstone_rt::radiance;
 use redstone_rt::reflections;
-use redstone_rt::rtpso::{RadiancePipeline, ReflectionPipeline, SunConeConfig};
+use redstone_rt::rtpso::{RadiancePipeline, ReflectionPipeline, SunConeConfig, descriptor_set};
 use redstone_rt::scene::{FACE_STRIDE, RtKey, SectionUpload};
 use redstone_rt::{stats, sun_mask};
 use redstone_shaders::{FrameUniforms, uniforms::Float4x4};
@@ -513,7 +514,7 @@ fn radiance_and_reflections_match_the_synthetic_scene() {
         .expect("upload fence");
 
     // -- radiance --------------------------------------------------------------------------
-    let pipeline = RadiancePipeline::create(&device, SunConeConfig::clamped(0.267, 4))
+    let mut pipeline = RadiancePipeline::create(&device, SunConeConfig::clamped(0.267, 4))
         .expect("radiance RTPSO");
     assert!(
         pipeline.provenance().contains("build-time dxc"),
@@ -582,6 +583,74 @@ fn radiance_and_reflections_match_the_synthetic_scene() {
         .expect("radiance stats");
     println!("radiance stats: {}", radiance_stats.summary);
     assert!(radiance_stats.max_luminance > 0.01);
+
+    // -- block lights (W4.10) --------------------------------------------------------------
+    let mut lights = LightStore::new();
+    assert!(lights.configure(true, 256));
+    let mut packed = Vec::new();
+    for (x, z) in [(4.0f32, 4.0f32), (12.0, 4.0), (4.0, 12.0), (12.0, 12.0)] {
+        // (x,y,z, r,g,b, intensity, range) — the Java `RtxLightCollector` packing.
+        packed.extend_from_slice(&[x, 1.5, z, 1.0, 0.6, 0.2, 1.0, 16.0]);
+    }
+    let stored_lights = lights.set(4, &packed);
+    assert_eq!(stored_lights, 4);
+    let payload = lights
+        .build_grid([8.0, 0.0, 8.0])
+        .expect("four-light payload");
+    println!(
+        "lights: count={} gridStored={} cells={}",
+        payload.count,
+        payload.stored,
+        redstone_rt::lights::GRID_COUNT
+    );
+    assert_eq!(payload.count, 4);
+    assert!(payload.stored > 0, "the grid must contain the lights");
+    context.begin(&device).expect("begin lights");
+    let set = descriptor_set(&context);
+    pipeline
+        .upload_lights(set, &payload)
+        .expect("upload light payload");
+    let mut lights_uniforms = radiance_uniforms();
+    lights_uniforms.set_light_count(payload.count);
+    let lights_uniform_buffer = uniform_buffer(&device, &lights_uniforms).expect("lights uniforms");
+    radiance::dispatch(
+        &device,
+        &mut context,
+        &pipeline,
+        &scene,
+        &depth,
+        &radiance_target,
+        &reference_target,
+        &lights_uniform_buffer,
+        0,
+        GRID,
+        GRID,
+    )
+    .expect("radiance dispatch with lights");
+    let ticket = context.submit(&device).expect("submit lights");
+    context
+        .wait_for_fence(&device, ticket, None)
+        .expect("lights fence");
+    let lights_stats = stats::band_stats(&device, &radiance_target, "rt-lighting-lights", "test")
+        .expect("lights radiance stats");
+    println!("lights radiance stats: {}", lights_stats.summary);
+    let lights_reference =
+        stats::band_stats(&device, &reference_target, "rt-lighting-lights-ref", "test")
+            .expect("lights reference stats");
+    println!("lights reference stats: {}", lights_reference.summary);
+    let mean_band = |report: &redstone_rt::stats::BandStatsReport| {
+        report.band_luminance.iter().sum::<f64>() / report.band_luminance.len() as f64
+    };
+    assert!(
+        mean_band(&lights_stats) > mean_band(&radiance_stats) + 0.005,
+        "block lights must raise the shadowed radiance band ({:.4} -> {:.4})",
+        mean_band(&radiance_stats),
+        mean_band(&lights_stats)
+    );
+    assert!(
+        mean_band(&lights_reference) > mean_band(&lights_stats),
+        "the unshadowed reference must keep at least the shadowed light energy"
+    );
 
     // -- reflections -----------------------------------------------------------------------
     let reflection_pipeline = ReflectionPipeline::create(&device).expect("reflection RTPSO");
@@ -689,6 +758,7 @@ fn radiance_and_reflections_match_the_synthetic_scene() {
         "[rt-lighting] radiance RTPSO ready: shader=authored-hlsl",
         "rootSig=b0/t0/t1/u0,u1/t2,t3",
         "[rt-lighting] radiance pass first dispatch: 64x64",
+        "[rt-lighting] lights: count=4 gridStored=",
         "[rt-reflection] RTPSO ready: shader=authored-hlsl",
         "rootSig=b0/t0/t1/t2,t3/u0",
         "[rt-reflection] first dispatch ok: 64x64",

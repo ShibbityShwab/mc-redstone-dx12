@@ -358,6 +358,48 @@ impl AccelScene {
         self.scene.bounds_of(self.gpu.keys().copied())
     }
 
+    // -- LabPBR material data + glass (W4.10) ------------------------------
+
+    /// The scene's material view for the G-buffer's `t5..t9`.
+    pub fn material_view(&self) -> crate::materials::MaterialView<'_> {
+        self.scene.material_view()
+    }
+
+    /// Replace the block table (`dx12RtxMaterialsSet`), reclassifying all glass sections.
+    pub fn set_materials(&mut self, block_ids: &[i32], rgb: &[f32], flags: &[i32]) -> bool {
+        self.scene.set_materials(block_ids, rgb, flags)
+    }
+
+    /// Store one node's 16³ grid (`dx12RtSectionMaterials`), reclassifying its glass section.
+    pub fn set_material_grid(&mut self, node: i64, ids: &[i32]) -> bool {
+        self.scene.set_material_grid(node, ids)
+    }
+
+    /// Block-table rows (`dx12RtxMaterialsCount`).
+    pub fn material_table_rows(&self) -> i32 {
+        self.scene.material_table_rows()
+    }
+
+    /// Nodes with a grid (`dx12RtMaterialSections`).
+    pub fn material_sections(&self) -> i32 {
+        self.scene.material_sections()
+    }
+
+    /// Block id at a world block position (`dx12RtMaterialAt`).
+    pub fn material_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.scene.material_at(x, y, z)
+    }
+
+    /// Linear albedo at a world block position (`dx12RtxMaterialAlbedoAt`).
+    pub fn material_albedo_at(&self, x: i32, y: i32, z: i32) -> [f32; 4] {
+        self.scene.material_albedo_at(x, y, z)
+    }
+
+    /// The collected glass triangles (`dx12RtGlassMask`).
+    pub fn glass(&self) -> &crate::glass::GlassSet {
+        self.scene.glass()
+    }
+
     /// Record this frame's BLAS builds and (when dirty) a new TLAS.
     ///
     /// The caller owns the open list: this records into the context's current list and returns

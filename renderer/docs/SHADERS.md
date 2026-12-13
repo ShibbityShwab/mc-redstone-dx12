@@ -211,15 +211,19 @@ The eight baked artifacts are `rt_sun_cone_shadow_shipped`, `rt_lighting_shipped
 `rt_hand_denoise_spatial` and `rt_hand_denoise_temporal`. The compute artifacts are compiled with
 `-T cs_6_0 -E CSMain`.
 
-**W4.7/W4.8 (landed).** The three `cs_6_0` artifacts are consumed by `rt::gbuffer::GbufferRuntime`
-and `rt::hand_denoise::HandDenoiseRuntime` through `rt::compute::ComputePipeline` (48-DWORD root
-constants, a named 10+6 SRV/UAV table for the guides and a named 5+2 table for the denoiser, 3-set
-descriptor ring). The HLSL's constant declaration order is pinned against the Rust setters in both
-crates' unit tests, and the octahedral normal encoder/decoder pair uses the reference
-`SignNotZero` (not plain HLSL `sign`, which collapses exactly axis-aligned floor/ceiling normals).
-Runtime fallback compiles with `-T cs_6_0 -E CSMain`; a build without DXC therefore still runs the
-same entry point, not a `lib_6_3` compile. The C++ inline literals listed under `PENDING_SHADERS`
-remain the oracle reference only.
+**W4.7/W4.8/W4.10 (landed).** The three `cs_6_0` artifacts are consumed by
+`rt::gbuffer::GbufferRuntime` and `rt::hand_denoise::HandDenoiseRuntime` through
+`rt::compute::ComputePipeline` (per-pipeline root-constant count: the **52-DWORD** guide block and
+the 48-DWORD denoiser block, a named 10+6 SRV/UAV table for the guides and a named 5+2 table for the
+denoiser, 3-set descriptor ring). The guide table's `t5..t9` are the oracle's LabPBR
+`StructuredBuffer`s (table/tableHash/grids/sectionHash/flags), not textures, and the constant block
+ends with `uint materialRows, tableHashSlots, sectionHashSlots, materialPad`. The HLSL's constant
+declaration order is pinned against the Rust setters in both crates' unit tests, and the octahedral
+normal encoder/decoder pair uses the reference `SignNotZero` (not plain HLSL `sign`, which collapses
+exactly axis-aligned floor/ceiling normals). Runtime fallback compiles with
+`-T cs_6_0 -E CSMain`; a build without DXC therefore still runs the same entry point, not a
+`lib_6_3` compile. The C++ inline literals listed under `PENDING_SHADERS` remain the oracle
+reference only.
 
 **The uniform block is shared, not duplicated.** `redstone_shaders::FrameUniforms` is the 512-byte
 `ShaderPackUniforms` block (Java `Dx12ShaderPackRenderer.UNIFORM_HEADER`): `Viewport@0`, `Time@16`,

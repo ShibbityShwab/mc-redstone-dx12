@@ -23,6 +23,8 @@ pub mod dxr;
 pub mod gbuffer;
 pub mod glass;
 pub mod hand_denoise;
+pub mod lights;
+pub mod materials;
 pub mod packed_vertex;
 // W4.1: the scene registry (CPU decode/upload), the acceleration-structure builder and the raw
 // list helpers they share. The JNI bridge in `redstone-native` owns one `accel::AccelScene` per

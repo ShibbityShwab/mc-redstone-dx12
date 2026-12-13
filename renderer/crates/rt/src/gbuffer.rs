@@ -28,7 +28,7 @@ use redstone_diag::{counter, evidence};
 use redstone_gpu::Device;
 use redstone_gpu::GpuFormat;
 use redstone_gpu::cmd::CommandContext;
-use redstone_gpu::contracts::BufferDescription;
+use redstone_gpu::contracts::{BufferDescription, StrideBytes};
 use redstone_gpu::descriptor::DescriptorWriter;
 use redstone_gpu::resource::{
     Buffer, BufferUsage, MapAccess, ResourceUse, SrvViewDescription, Texture, TextureDescription,
@@ -38,6 +38,7 @@ use redstone_shaders::ShaderId;
 
 use crate::compute::{self, ComputePipeline};
 use crate::dxr::DxrError;
+use crate::materials::MaterialView;
 use crate::stats::{self, R32F_ORDINAL, RGBA16F_ORDINAL};
 
 /// SRVs in the guide table (`t0..t9`).
@@ -46,8 +47,8 @@ pub const SRV_COUNT: u32 = 10;
 /// UAVs in the guide table (`u0..u5`).
 pub const UAV_COUNT: u32 = 6;
 
-/// Root-constant DWORDs.
-pub const CONSTANT_DWORDS: usize = 48;
+/// Root-constant DWORDs: 48 for the camera/size/flags block plus the 4-word LabPBR header.
+pub const CONSTANT_DWORDS: usize = 52;
 
 /// Frame-ring slots (one complete guide set per in-flight frame).
 pub const RING_SLOTS: u32 = 3;
@@ -323,10 +324,11 @@ impl Default for GbufferConfig {
     }
 }
 
-/// The 48-DWORD constants block, in the shader's register order.
+/// The 52-DWORD constants block, in the shader's register order.
 #[derive(Debug, Clone, Copy)]
 pub struct GbufConstants {
-    /// 48 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4).
+    /// 52 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
+    /// then the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`materialPad`.
     pub words: [u32; CONSTANT_DWORDS],
 }
 
@@ -402,6 +404,16 @@ impl GbufConstants {
     pub fn set_sources(&mut self, water_real: bool, visibility_real: bool) {
         self.words[46] = (u8::from(water_real) as f32).to_bits();
         self.words[47] = (u8::from(visibility_real) as f32).to_bits();
+    }
+
+    /// The LabPBR header at words 48..51 (`uint materialRows`, `tableHashSlots`,
+    /// `sectionHashSlots`, `materialPad`). These are integers: the HLSL declares `uint`s, unlike
+    /// the float `Flags` block above.
+    pub fn set_materials(&mut self, rows: u32, table_hash_slots: u32, section_hash_slots: u32) {
+        self.words[48] = rows;
+        self.words[49] = table_hash_slots;
+        self.words[50] = section_hash_slots;
+        self.words[51] = 0;
     }
 }
 
@@ -664,6 +676,147 @@ pub fn f32_to_half(value: f32) -> u16 {
     sign | ((exponent as u16) << 10) | ((bits >> 13) as u16 & 0x03FF)
 }
 
+/// The LabPBR structured buffers the guide shader reads at `t5..t9`.
+///
+/// The oracle keeps these in `jni_bridge_p5.cpp`'s `gMaterialGpu` (UPLOAD heap, rewritten in place
+/// on upload). The Rust port owns them next to the G-buffer pipeline so the descriptor set and the
+/// data share one lifetime; a revision change rewrites the mapped data, capacity growth (world
+/// load) waits the device first.
+#[derive(Debug)]
+struct MaterialBuffers {
+    table: Buffer,
+    table_hash: Buffer,
+    flags: Buffer,
+    grids: Buffer,
+    section_hash: Buffer,
+    /// Row capacity of `table`/`flags`.
+    capacity_rows: u32,
+    /// Section capacity of `grids`.
+    capacity_sections: u32,
+    /// Allocated table-hash slots (0 or the scene's 2048).
+    table_hash_slots: u32,
+    /// Allocated section-hash slots (0 or 4096).
+    section_hash_slots: u32,
+    table_rows: u32,
+    grid_sections: u32,
+    grid_cells: u32,
+    flag_count: u32,
+    revision: u64,
+}
+
+impl MaterialBuffers {
+    fn empty(device: &Device) -> Result<Self, DxrError> {
+        Ok(Self {
+            table: upload_words(device, 16, &[0])?,
+            table_hash: upload_words(device, 16, &[0, 0, 0, 0])?,
+            flags: upload_words(device, 4, &[0])?,
+            grids: upload_words(device, 4, &[0])?,
+            section_hash: upload_words(device, 16, &[0, 0, 0, 0])?,
+            capacity_rows: 0,
+            capacity_sections: 0,
+            table_hash_slots: 0,
+            section_hash_slots: 0,
+            table_rows: 0,
+            grid_sections: 0,
+            grid_cells: 0,
+            flag_count: 0,
+            revision: 0,
+        })
+    }
+
+    /// Make the buffers hold `view`'s data. A no-op when the revision already matches.
+    fn sync(&mut self, device: &Device, view: Option<MaterialView<'_>>) -> Result<(), DxrError> {
+        let Some(view) = view.filter(|view| view.is_usable()) else {
+            self.table_rows = 0;
+            self.grid_sections = 0;
+            self.grid_cells = 0;
+            self.flag_count = 0;
+            self.revision = view.map_or(0, |view| view.revision);
+            return Ok(());
+        };
+        if view.revision == self.revision
+            && self.table_rows == view.table_rows
+            && self.grid_sections == view.grid_sections
+        {
+            return Ok(());
+        }
+        if self.capacity_rows < view.table_rows {
+            device.wait_idle(None)?;
+            let capacity = next_capacity(view.table_rows);
+            self.table = upload_words(device, 16, &vec![0; capacity as usize * 4])?;
+            self.flags = upload_words(device, 4, &vec![0; capacity as usize])?;
+            self.capacity_rows = capacity;
+        }
+        if self.table_hash_slots < view.table_hash_slots {
+            device.wait_idle(None)?;
+            self.table_hash =
+                upload_words(device, 16, &vec![0; view.table_hash_slots as usize * 4])?;
+            self.table_hash_slots = view.table_hash_slots;
+        }
+        if self.capacity_sections < view.grid_sections {
+            device.wait_idle(None)?;
+            let capacity = next_capacity(view.grid_sections);
+            self.grids = upload_words(
+                device,
+                4,
+                &vec![0; capacity as usize * crate::materials::GRID_CELLS],
+            )?;
+            self.capacity_sections = capacity;
+        }
+        if self.section_hash_slots < view.section_hash_slots {
+            device.wait_idle(None)?;
+            self.section_hash =
+                upload_words(device, 16, &vec![0; view.section_hash_slots as usize * 4])?;
+            self.section_hash_slots = view.section_hash_slots;
+        }
+        write_words(&mut self.table, view.table)?;
+        write_words(&mut self.table_hash, view.table_hash)?;
+        write_words(&mut self.flags, view.flags)?;
+        write_words(&mut self.grids, view.grids)?;
+        write_words(&mut self.section_hash, view.section_hash)?;
+        self.table_rows = view.table_rows;
+        self.grid_sections = view.grid_sections;
+        self.grid_cells = view.grid_cells;
+        self.flag_count = view.flag_count;
+        self.revision = view.revision;
+        Ok(())
+    }
+}
+
+/// Power-of-two capacity at least `required` (minimum 64).
+fn next_capacity(required: u32) -> u32 {
+    required.max(64).next_power_of_two()
+}
+
+/// Create an UPLOAD buffer of `words.len() * 4` bytes (at least one `stride`-sized element).
+fn upload_words(device: &Device, stride: u32, words: &[u32]) -> Result<Buffer, DxrError> {
+    let bytes = (words.len() as u64 * 4).max(u64::from(stride));
+    let mut buffer = Buffer::create(
+        device,
+        BufferUsage::UPLOAD,
+        BufferDescription::for_buffer(stride, bytes)?,
+    )?;
+    if !words.is_empty() {
+        write_words(&mut buffer, words)?;
+    }
+    Ok(buffer)
+}
+
+/// Copy `words` into an UPLOAD buffer's mapping.
+fn write_words(buffer: &mut Buffer, words: &[u32]) -> Result<(), DxrError> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut mapped = buffer.map(MapAccess::Write, 0, (words.len() * 4) as u64)?;
+        for (destination, word) in mapped.as_mut_slice().chunks_exact_mut(4).zip(words) {
+            destination.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    buffer.unmap();
+    Ok(())
+}
+
 /// The W4.7 G-buffer runtime: pipeline, three guide rings, one-shot readback state.
 #[derive(Debug, Default)]
 pub struct GbufferRuntime {
@@ -683,6 +836,12 @@ pub struct GbufferRuntime {
     last_motion_real: bool,
     last_water_real: bool,
     readback_done: bool,
+    /// LabPBR structured buffers for `t5..t9`, created on the first dispatch.
+    material_gpu: Option<MaterialBuffers>,
+    /// Material rows in the most recent frame (0 = the shader's LabPBR lookup is off).
+    last_material_rows: u32,
+    /// Glass rows in the most recent table.
+    last_glass_rows: u32,
     status: String,
 }
 
@@ -789,7 +948,7 @@ impl GbufferRuntime {
             "guides normal=DERIVED(depth,silhouette-guarded,SHARED) \
              albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) \
              roughness=TABLE(default {:.2}{}) material=TABLE(0=opaque{}) \
-             depth={depth} motion={motion} signal=direct-diffuse",
+             labpbr={} depth={depth} motion={motion} signal=direct-diffuse",
             self.config.default_roughness,
             if self.last_water_real {
                 format!("/water {:.2}", self.config.water_roughness)
@@ -797,6 +956,14 @@ impl GbufferRuntime {
                 " (water mask absent)".to_owned()
             },
             if self.last_water_real { "/2=water" } else { "" },
+            if self.last_material_rows > 0 {
+                format!(
+                    "REAL(rows={}, glass={})",
+                    self.last_material_rows, self.last_glass_rows
+                )
+            } else {
+                "MISSING (no material table)".to_owned()
+            },
         )
     }
 
@@ -1089,11 +1256,13 @@ impl GbufferRuntime {
     ///
     /// Returns the ring slot that was written; `Err` means nothing was recorded (or the recording
     /// failed before the dispatch), and the caller must report the failure honestly.
+    #[allow(clippy::too_many_arguments)]
     pub fn frame(
         &mut self,
         device: &Device,
         context: &mut CommandContext,
         inputs: GbufferInputs<'_>,
+        materials: Option<MaterialView<'_>>,
         camera: &CameraBlock,
         width: u32,
         height: u32,
@@ -1121,28 +1290,82 @@ impl GbufferRuntime {
         self.ensure_pipeline(device)?;
         self.ensure_resources(device, width, height)?;
         self.ensure_dummies(device, context)?;
+        if self.material_gpu.is_none() {
+            self.material_gpu = Some(MaterialBuffers::empty(device)?);
+        }
+        if let Some(material_gpu) = self.material_gpu.as_mut() {
+            material_gpu.sync(device, materials)?;
+        }
 
         let set = compute::compute_set(context);
         let slot = &self.slots[set as usize];
         let dummies = self.dummies.as_ref().expect("ensured above");
         let pipeline = self.pipeline.as_ref().expect("ensured above");
+        let material_buffers = self.material_gpu.as_ref().expect("ensured above");
+        let material_rows = material_buffers.table_rows;
+        let table_hash_slots = if material_rows > 0 {
+            material_buffers.table_hash_slots
+        } else {
+            0
+        };
+        let section_hash_slots = if material_buffers.grid_sections > 0 {
+            material_buffers.section_hash_slots
+        } else {
+            0
+        };
+        let glass_rows = if material_rows > 0 {
+            materials.map_or(0, |view| view.glass_rows)
+        } else {
+            0
+        };
         {
             let writer = DescriptorWriter::new(device, pipeline.heap());
-            let srvs: [&Texture; SRV_COUNT as usize] = [
+            let textures: [&Texture; 5] = [
                 inputs.depth.unwrap_or(&dummies.r32_zero),
                 inputs.motion.unwrap_or(&dummies.rgba_zero),
                 inputs.visibility.unwrap_or(&dummies.rgba_zero),
                 inputs.colour.unwrap_or(&dummies.rgba_grey),
                 inputs.water_mask.unwrap_or(&dummies.r32_zero),
-                &dummies.rgba_zero,
-                &dummies.rgba_zero,
-                &dummies.rgba_zero,
-                &dummies.rgba_zero,
-                &dummies.rgba_zero,
             ];
-            for (index, texture) in srvs.iter().enumerate() {
+            for (index, texture) in textures.iter().enumerate() {
                 let view = SrvViewDescription::for_texture(texture.description(), 0, 1)?;
                 writer.write_texture_srv(pipeline.srv_slot(set, index as u32), texture, &view)?;
+            }
+            // t5..t9 are the oracle's LabPBR structured buffers, one SRV each.
+            let buffers: [(&Buffer, u32, u32); 5] = [
+                (&material_buffers.table, 16, material_rows.max(1)),
+                (
+                    &material_buffers.table_hash,
+                    16,
+                    material_buffers.table_hash_slots.max(1),
+                ),
+                (
+                    &material_buffers.grids,
+                    4,
+                    material_buffers.grid_cells.max(1),
+                ),
+                (
+                    &material_buffers.section_hash,
+                    16,
+                    material_buffers.section_hash_slots.max(1),
+                ),
+                (
+                    &material_buffers.flags,
+                    4,
+                    material_buffers.flag_count.max(1),
+                ),
+            ];
+            for (offset, (buffer, stride, elements)) in buffers.iter().enumerate() {
+                let view = SrvViewDescription::for_structured_buffer(
+                    StrideBytes::new(*stride)?,
+                    0,
+                    u64::from(*elements) * u64::from(*stride),
+                )?;
+                writer.write_buffer_srv(
+                    pipeline.srv_slot(set, 5 + offset as u32),
+                    buffer,
+                    &view,
+                )?;
             }
             for (index, texture) in slot.uavs().iter().enumerate() {
                 let view = UavViewDescription::for_texture(texture.description(), 0)?;
@@ -1180,6 +1403,7 @@ impl GbufferRuntime {
             inputs.depth.is_some(),
         );
         constants.set_sources(inputs.water_mask.is_some(), inputs.visibility.is_some());
+        constants.set_materials(material_rows, table_hash_slots, section_hash_slots);
         compute::dispatch(context, pipeline, set, &constants.words, width, height)?;
 
         // Leave every output where the guide contract says consumers find it. The transition is a
@@ -1198,6 +1422,10 @@ impl GbufferRuntime {
         self.last_depth_real = inputs.depth.is_some();
         self.last_motion_real = inputs.motion.is_some();
         self.last_water_real = inputs.water_mask.is_some();
+        // Report LabPBR as REAL only when the shader's full lookup can run (table + hashes).
+        let labpbr_usable = material_rows > 0 && table_hash_slots > 0 && section_hash_slots > 0;
+        self.last_material_rows = if labpbr_usable { material_rows } else { 0 };
+        self.last_glass_rows = if labpbr_usable { glass_rows } else { 0 };
         self.status = "gbuffer: ready".to_owned();
         counter!("rt.gbuffer.frames").inc();
         if self.frames == 1 {
@@ -1247,7 +1475,13 @@ impl GbufferRuntime {
         if self.pipeline.is_some() {
             return Ok(());
         }
-        match ComputePipeline::create(device, ShaderId::RtGbuffer, SRV_COUNT, UAV_COUNT) {
+        match ComputePipeline::create(
+            device,
+            ShaderId::RtGbuffer,
+            SRV_COUNT,
+            UAV_COUNT,
+            CONSTANT_DWORDS as u32,
+        ) {
             Ok(pipeline) => {
                 self.pipeline = Some(pipeline);
                 Ok(())
@@ -1373,11 +1607,11 @@ mod tests {
     }
 
     #[test]
-    fn the_constants_block_is_48_dwords() {
+    fn the_constants_block_is_52_dwords() {
         let constants = GbufConstants::zeroed();
         assert_eq!(constants.words.len(), CONSTANT_DWORDS);
-        assert_eq!(CONSTANT_DWORDS * 4, 192, "48 DWORDs = 192 B");
-        assert_eq!(std::mem::size_of::<GbufConstants>(), 48 * 4);
+        assert_eq!(CONSTANT_DWORDS * 4, 208, "52 DWORDs = 208 B");
+        assert_eq!(std::mem::size_of::<GbufConstants>(), 52 * 4);
     }
 
     #[test]
@@ -1392,6 +1626,7 @@ mod tests {
         constants.set_size(857, 482);
         constants.set_frame(7, true);
         constants.set_sources(true, false);
+        constants.set_materials(12, 2048, 4096);
         assert_eq!(f32::from_bits(constants.words[0]), 1.0);
         assert_eq!(f32::from_bits(constants.words[16]), 1.0);
         assert_eq!(f32::from_bits(constants.words[32]), 1.0);
@@ -1409,6 +1644,10 @@ mod tests {
             0.0,
             "visibility missing"
         );
+        assert_eq!(constants.words[48], 12, "material rows");
+        assert_eq!(constants.words[49], 2048, "table hash slots");
+        assert_eq!(constants.words[50], 4096, "section hash slots");
+        assert_eq!(constants.words[51], 0, "material pad");
     }
 
     #[test]
@@ -1420,7 +1659,11 @@ mod tests {
             "VisibilityTex : register(t2)",
             "ColourTex : register(t3)",
             "WaterTex : register(t4)",
-            "Material4 : register(t9)",
+            "MaterialTable : register(t5)",
+            "MaterialTableHash : register(t6)",
+            "MaterialGrids : register(t7)",
+            "MaterialSectionHash : register(t8)",
+            "MaterialFlags : register(t9)",
             "NormalsOut : register(u0)",
             "DiffuseOut : register(u1)",
             "SpecularOut : register(u2)",
@@ -1435,6 +1678,11 @@ mod tests {
         // Sky linear depth is 0 and the sky epsilon is the oracle's 1e-6.
         assert!(source.contains("GBUF_SKY_EPS 1e-6"));
         assert!(source.contains("LinearDepthOut[id.xy] = 0.0"));
+        // The LabPBR lookup is guarded exactly like the oracle's `gMaterialRows == 0` path.
+        assert!(
+            source.contains("materialRows > 0u && tableHashSlots > 0u && sectionHashSlots > 0u")
+        );
+        assert!(source.contains("MaterialGrids[(uint)gridIndex * 4096u + cell]"));
     }
 
     #[test]
@@ -1447,6 +1695,10 @@ mod tests {
             "float4 Sun;",
             "float4 Size;",
             "float4 Flags;",
+            "uint materialRows;",
+            "uint tableHashSlots;",
+            "uint sectionHashSlots;",
+            "uint materialPad;",
         ];
         let mut offset = 0;
         for declaration in order {
@@ -1459,8 +1711,8 @@ mod tests {
             );
             offset = position;
         }
-        // 16 + 16 + 4 + 4 + 4 + 4 = 48 DWORDs; the Rust setters use exactly these offsets.
-        assert_eq!(16 + 16 + 4 * 4, CONSTANT_DWORDS);
+        // 16 + 16 + 4 + 4 + 4 + 4 + 4 = 52 DWORDs; the Rust setters use exactly these offsets.
+        assert_eq!(16 + 16 + 4 * 4 + 4, CONSTANT_DWORDS);
     }
 
     #[test]

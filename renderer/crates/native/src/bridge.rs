@@ -1474,6 +1474,156 @@ pub(crate) fn rt_glass_mask(
     }
 }
 
+/// `dx12RtxMaterialsSet`: block table rows `(blockId, linear rgb, sidecar flags)`.
+pub(crate) fn rt_materials_set(
+    env: &mut Env<'_>,
+    count: jint,
+    block_ids: jintArray,
+    rgb: jfloatArray,
+    flags: jintArray,
+) -> JniResult<()> {
+    let count = usize::try_from(count.max(0)).unwrap_or(0);
+    let block_ids = match read_ints(env, block_ids, "dx12RtxMaterialsSet blockIds") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    let rgb = match read_floats(env, rgb, "dx12RtxMaterialsSet rgb") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    let flags = match read_ints(env, flags, "dx12RtxMaterialsSet flags") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    if block_ids.len() < count || rgb.len() < count * 3 || flags.len() < count {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtxMaterialsSet: count={count} but arrays are {} id(s), {} rgb word(s), {} \
+                 flag(s)",
+                block_ids.len(),
+                rgb.len(),
+                flags.len()
+            ),
+        });
+        return Ok(());
+    }
+    if let Err(error) =
+        state::rt_materials_set(&block_ids[..count], &rgb[..count * 3], &flags[..count])
+    {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtxMaterialsCount`: block-table rows.
+pub(crate) fn rt_materials_count(_env: &mut Env<'_>) -> JniResult<jint> {
+    Ok(state::rt_materials_count())
+}
+
+/// `dx12RtSectionMaterials`: one node's 16³ block-id grid.
+pub(crate) fn rt_section_materials(
+    env: &mut Env<'_>,
+    node: jlong,
+    ids: jintArray,
+) -> JniResult<()> {
+    let ids = match read_ints(env, ids, "dx12RtSectionMaterials ids") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    if ids.len() < redstone_rt::materials::GRID_CELLS {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtSectionMaterials: node={node} has {} entries, need {}",
+                ids.len(),
+                redstone_rt::materials::GRID_CELLS
+            ),
+        });
+        return Ok(());
+    }
+    if let Err(error) = state::rt_section_materials(node, &ids) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtMaterialSections`: nodes with a material grid.
+pub(crate) fn rt_material_sections(_env: &mut Env<'_>) -> JniResult<jint> {
+    Ok(state::rt_material_sections())
+}
+
+/// `dx12RtMaterialAt`: block id at a world block position.
+pub(crate) fn rt_material_at(_env: &mut Env<'_>, x: jint, y: jint, z: jint) -> JniResult<jint> {
+    Ok(state::rt_material_at(x, y, z))
+}
+
+/// `dx12RtxMaterialAlbedoAt`: `float[4]` = `[r, g, b, found]`.
+pub(crate) fn rt_material_albedo_at(
+    env: &mut Env<'_>,
+    x: jint,
+    y: jint,
+    z: jint,
+) -> JniResult<jfloatArray> {
+    let values = state::rt_material_albedo_at(x, y, z);
+    let array = env.new_float_array(values.len())?;
+    array.set_region(env, 0, &values)?;
+    Ok(array.into_raw())
+}
+
+/// `dx12RtxLightsConfigure`: block-light switch + cap.
+pub(crate) fn rtx_lights_configure(
+    _env: &mut Env<'_>,
+    enabled: jboolean,
+    max_lights: jint,
+) -> JniResult<()> {
+    if let Err(error) = state::rtx_lights_configure(enabled, max_lights) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtxLightsSet`: replace the packed 8-float light records.
+pub(crate) fn rtx_lights_set(env: &mut Env<'_>, count: jint, data: jfloatArray) -> JniResult<()> {
+    let count = usize::try_from(count.max(0)).unwrap_or(0);
+    let packed = match read_floats(env, data, "dx12RtxLightsSet lights") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    let wanted = count * redstone_rt::lights::FLOATS_PER_LIGHT;
+    if packed.len() < wanted {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtxLightsSet: count={count} needs {wanted} floats, got {}",
+                packed.len()
+            ),
+        });
+        return Ok(());
+    }
+    if let Err(error) = state::rtx_lights_set(count as i32, &packed) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtxLightsCount`: stored lights (0 when off).
+pub(crate) fn rtx_lights_count(_env: &mut Env<'_>) -> JniResult<jint> {
+    Ok(state::rtx_lights_count())
+}
+
 /// Read the Java 86-float camera block, or report the shape error and return `None`.
 fn read_camera_block(env: &Env<'_>, camera: jfloatArray, export: &'static str) -> Option<Vec<f32>> {
     let values = match read_floats(env, camera, export) {

@@ -30,6 +30,7 @@ use redstone_gpu::resource::{
 };
 use redstone_gpu::{DeviceConfig, GpuFormat};
 use redstone_rt::gbuffer::{self, CAMERA_BLOCK_FLOATS, CameraBlock, GbufferInputs, GbufferRuntime};
+use redstone_rt::materials::{GRID_CELLS, MaterialStore, section_node};
 
 const GRID: u32 = 64;
 const SKY_ROWS: u32 = 8;
@@ -299,7 +300,7 @@ fn gbuffer_guides_match_the_synthetic_depth_plane() {
     for frame in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
         context.begin(&device).expect("begin guide frame");
         let slot = runtime
-            .frame(&device, &mut context, inputs, &camera, GRID, GRID)
+            .frame(&device, &mut context, inputs, None, &camera, GRID, GRID)
             .unwrap_or_else(|error| panic!("guide frame {frame}: {error}"));
         assert!(
             slot < gbuffer::RING_SLOTS,
@@ -425,5 +426,118 @@ fn gbuffer_guides_match_the_synthetic_depth_plane() {
     }
 
     validate(&device, &mut validation, debug_layer, "gbuffer");
+    let _ = context.destroy(&device);
+}
+
+#[test]
+#[ignore = "GPU lease required: dispatches the guide pass with a real LabPBR material table"]
+fn the_material_table_overrides_the_estimated_albedo() {
+    let debug_layer = flag("DX12_DEBUG_LAYER");
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    let mut validation = ValidationTail::open();
+    if debug_layer {
+        assert!(
+            validation.is_some(),
+            "DX12_DEBUG_LAYER=1 must open the sink"
+        );
+    }
+
+    let mut context = CommandContext::new(&device, CommandSync::new()).expect("context");
+    context.begin(&device).expect("begin uploads");
+    let depth_values = vec![0.5f32; (GRID * GRID) as usize];
+    let (depth, depth_source) = upload_r32(&device, &mut context, &depth_values).expect("depth");
+    let (colour, colour_source) =
+        upload_rgba16f(&device, &mut context, [0.5, 0.4, 0.3, 1.0]).expect("colour");
+    let (visibility, visibility_source) =
+        upload_rgba16f(&device, &mut context, [1.0, 1.0, 1.0, 1.0]).expect("visibility");
+    let (water, water_source) =
+        upload_r32(&device, &mut context, &vec![0.0f32; (GRID * GRID) as usize]).expect("water");
+    let ticket = context.submit(&device).expect("submit uploads");
+    context
+        .wait_for_fence(&device, ticket, None)
+        .expect("upload fence");
+    drop((depth_source, colour_source, visibility_source, water_source));
+
+    // The orthographic probe maps the frame to world x,y in [-16,16), z = 0, i.e. four section
+    // nodes on the x/y sign split. Every cell is block id 77 with a distinctive linear albedo.
+    let mut materials = MaterialStore::new();
+    assert!(materials.set_table(&[77], &[0.25, 0.5, 0.75], &[0]));
+    let cells = vec![77i32; GRID_CELLS];
+    for (sx, sy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+        let node = section_node(sx * 16, sy * 16, 0);
+        assert!(materials.set_grid(node, &cells), "grid for ({sx},{sy})");
+    }
+    let view = materials.view();
+    assert!(view.is_usable());
+    assert_eq!(view.table_rows, 1);
+    assert_eq!(view.grid_sections, 4);
+
+    let camera = test_camera();
+    let mut runtime = GbufferRuntime::new();
+    assert!(runtime.set_enabled(true));
+    let inputs = GbufferInputs {
+        depth: Some(&depth),
+        motion: None,
+        visibility: Some(&visibility),
+        colour: Some(&colour),
+        water_mask: Some(&water),
+    };
+    for _ in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
+        context.begin(&device).expect("begin guide frame");
+        runtime
+            .frame(
+                &device,
+                &mut context,
+                inputs,
+                Some(view),
+                &camera,
+                GRID,
+                GRID,
+            )
+            .expect("guide frame");
+        let ticket = context.submit(&device).expect("submit guide frame");
+        context
+            .wait_for_fence(&device, ticket, None)
+            .expect("guide fence");
+    }
+    let stats = runtime
+        .readback_guide_stats(&device)
+        .expect("guide readback");
+    println!("{}", stats.summary);
+    let provenance = runtime.provenance_line();
+    println!("provenance: {provenance}");
+    assert!(
+        provenance.contains("labpbr=REAL(rows=1, glass=0)"),
+        "provenance must report the material table: {provenance}"
+    );
+    let expected = [0.25f64, 0.5, 0.75].into_iter().map(f64::sqrt).sum::<f64>() / 3.0;
+    for band in &stats.bands {
+        assert!(
+            (band.albedo_encoded_mean - expected).abs() < 2e-3,
+            "band y{} albedo {:.4} != LabPBR {:.4}",
+            band.row,
+            band.albedo_encoded_mean,
+            expected
+        );
+    }
+    for (actual, expected_channel) in stats.albedo_linear_rgb.iter().zip([0.25f64, 0.5, 0.75]) {
+        assert!(
+            (actual - expected_channel).abs() < 2e-3,
+            "linear albedo channel {actual:.4} != {expected_channel}"
+        );
+    }
+    // This probe's depth is a full-surface plane (no sky rows): the guides are otherwise the
+    // same as the first test's surface bands.
+    assert_eq!(stats.linear_depth_sky_pct, 0.0);
+    let status = runtime.status_with_readback(&device);
+    println!("status: {status}");
+    assert!(status.contains("labpbr=REAL(rows=1, glass=0)"));
+
+    let log = std::fs::read_to_string(redstone_diag::log_path()).unwrap_or_default();
+    assert!(
+        log.contains("labpbr=REAL(rows=1, glass=0)"),
+        "dll-diag.log is missing the LabPBR provenance"
+    );
+    validate(&device, &mut validation, debug_layer, "gbuffer-materials");
     let _ = context.destroy(&device);
 }

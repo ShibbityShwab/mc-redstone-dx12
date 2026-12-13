@@ -760,6 +760,7 @@ impl HandDenoiseRuntime {
                 ShaderId::HandDenoiseSpatial,
                 SRV_COUNT,
                 UAV_COUNT,
+                CONSTANT_DWORDS as u32,
             )?);
         }
         if self.temporal_pipeline.is_none() {
@@ -768,6 +769,7 @@ impl HandDenoiseRuntime {
                 ShaderId::HandDenoiseTemporal,
                 SRV_COUNT,
                 UAV_COUNT,
+                CONSTANT_DWORDS as u32,
             )?);
         }
         Ok(())

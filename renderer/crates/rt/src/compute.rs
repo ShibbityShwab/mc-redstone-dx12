@@ -55,6 +55,7 @@ pub struct ComputePipeline {
     heap: DescriptorHeap,
     srv_count: u32,
     uav_count: u32,
+    constant_dwords: u32,
     provenance: String,
     dxil_bytes: usize,
 }
@@ -65,6 +66,7 @@ impl std::fmt::Debug for ComputePipeline {
             .debug_struct("ComputePipeline")
             .field("srv_count", &self.srv_count)
             .field("uav_count", &self.uav_count)
+            .field("constant_dwords", &self.constant_dwords)
             .field("dxil_bytes", &self.dxil_bytes)
             .field("provenance", &self.provenance)
             .finish_non_exhaustive()
@@ -78,13 +80,19 @@ impl ComputePipeline {
         shader: ShaderId,
         srv_count: u32,
         uav_count: u32,
+        constant_dwords: u32,
     ) -> Result<Self, DxrError> {
+        if constant_dwords == 0 || constant_dwords > 64 {
+            return Err(DxrError::ComputePipeline {
+                reason: format!("root constant block must be 1..=64 DWORDs, not {constant_dwords}"),
+            });
+        }
         let ResolvedShader {
             dxil,
             note,
             source_sha256,
         } = resolve_compute(shader)?;
-        let root = create_root_signature(device, srv_count, uav_count, COMPUTE_CONSTANT_DWORDS)?;
+        let root = create_root_signature(device, srv_count, uav_count, constant_dwords)?;
         // SAFETY: the DXIL bytes and root signature are alive for the call; `CS` describes them.
         let state = unsafe {
             device
@@ -119,7 +127,7 @@ impl ComputePipeline {
             dxil.len(),
             srv_count.saturating_sub(1),
             uav_count.saturating_sub(1),
-            COMPUTE_CONSTANT_DWORDS,
+            constant_dwords,
             srv_count,
             uav_count,
             COMPUTE_HEAP_SETS,
@@ -133,6 +141,7 @@ impl ComputePipeline {
             heap,
             srv_count,
             uav_count,
+            constant_dwords,
             provenance: note,
             dxil_bytes: dxil.len(),
         })
@@ -161,6 +170,11 @@ impl ComputePipeline {
     /// UAV count in the table.
     pub const fn uav_count(&self) -> u32 {
         self.uav_count
+    }
+
+    /// Root-constant DWORDs this pipeline's global root signature declares.
+    pub const fn constant_dwords(&self) -> u32 {
+        self.constant_dwords
     }
 
     /// Compiler/source provenance.
@@ -305,11 +319,12 @@ pub fn dispatch(
             reason: "no open command list".to_owned(),
         });
     }
-    if constants.len() > COMPUTE_CONSTANT_DWORDS as usize {
+    if constants.len() > pipeline.constant_dwords() as usize {
         return Err(DxrError::ComputeDispatch {
             reason: format!(
-                "{} root constants exceed the signature's {COMPUTE_CONSTANT_DWORDS} DWORDs",
-                constants.len()
+                "{} root constants exceed the signature's {} DWORDs",
+                constants.len(),
+                pipeline.constant_dwords()
             ),
         });
     }

@@ -1,7 +1,7 @@
 # RT.md — W4 ray tracing: DXR smoke (W4.0), scene/accel (W4.1), authored mask (W4.2/W4.3)
 
-Status: **W4.0–W4.8 deliverables (G-buffer and hand denoiser dispatched; section 17).** Implementation:
-`renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask,radiance,reflections,stats}/**`,
+Status: **W4.0–W4.10 deliverables (G-buffer, hand denoiser, LabPBR materials/glass and block lights; sections 17–18).** Implementation:
+`renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask,radiance,reflections,stats,gbuffer,hand_denoise,materials,lights}/**`,
 `renderer/crates/shaders/**` (the catalog + build-time DXC + `FrameUniforms`),
 `renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support), wired to the ABI by
 `renderer/crates/native/src/{bridge,state}.rs` and `renderer/crates/native/src/exports/w4.rs`.
@@ -10,7 +10,7 @@ Contract sources: `PORTING-MANIFEST-rt.md` §0–§2/§2C/§2D/§6, the frozen o
 (section decode, BLAS/TLAS/SBT/dispatch/readback), plus the W2 layers in `DEVICE.md`, `COMMAND.md`,
 `CONTRACTS.md` and `RESOURCES.md`.
 
-The crate now executes six real hardware paths:
+The crate now executes eight real hardware paths:
 
 * **W4.0 DXR smoke** (`dx12RunDxrSmokeTest`): runtime DXC compile → BLAS → TLAS → RTPSO → SBT →
   `DispatchRays` → queue-fence wait → readback classified against an analytic model (§2–§7).
@@ -26,8 +26,8 @@ The crate now executes six real hardware paths:
   prefix, writes RGBA16F `.r/.g/.b`, and `dx12RtMaskStats` returns the oracle's five-band summary
   plus PGM dumps (§11).
 * **W4.4 RTGI radiance**: `dx12RtDispatchRadiance` records `rt_lighting.hlsl` over the main TLAS
-  with the two RGBA16F targets (`u0` shadowed, `u1` unshadowed reference) and the empty light
-  tables; `dx12RtRadianceStats` returns the 5-band summary (§12).
+  with the two RGBA16F targets (`u0` shadowed, `u1` unshadowed reference) and the W4.10 block-light
+  data; `dx12RtRadianceStats` returns the 5-band summary (§12).
 * **W4.5 water reflections**: `dx12RtDispatchReflections` traces the **water TLAS** first and then
   the main TLAS for the reflection, sampling the `SceneColor` copy at `t3` exactly as the HLSL
   declares it; `dx12RtReflectionStats` shares the 5-band reader (§13).
@@ -38,6 +38,9 @@ The crate now executes six real hardware paths:
 * **W4.8 hand denoiser**: `dx12RtHandDenoiseConfigure/Dispatch/Status` record the two authored
   compute passes (spatial cross-bilateral → UAV barrier → temporal reprojection) onto the
   caller's R16F target with history parity/reset (§17.3).
+* **W4.10 LabPBR + lights**: the material table/grids/hashes/flags classify translucent glass and
+  replace the guide albedo estimate at `t5..t9`; the 256-light store builds the camera-centred 16³
+  candidate grid the radiance pass uploads per ring set (§18).
 
 No Minecraft client is involved: every GPU result in this document is an offscreen `cargo test`
 probe under a factory GPU lease.
@@ -99,17 +102,28 @@ probe under a factory GPU lease.
 | ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtDispatchRadiance`, `dx12RtRadianceStats`, `dx12RtDispatchReflections`, `dx12RtReflectionStats`, `dx12RtxLightingConfigure` (199 exports kept) |
 | GPU probe | `rt/tests/radiance_gpu.rs` | one synthetic scene for both passes: CPU shadow model for radiance (reference ≥ radiance per pixel), water coverage + scene-colour hue for reflections, `NoWaterTlas` rejection, validation/DRED |
 
+**Real (W4.10 deliverable):**
+
+| Piece | Where | Notes |
+|---|---|---|
+| Material store | `rt::materials` | block table (`blockId, rgb, flags`), per-node 16³ grids, 2048-slot table hash, 4096-slot section hash, flat grids, flags; the oracle's `jni_bridge_p5.cpp` layouts |
+| Scene glue | `rt::scene`/`rt::accel` | `set_materials`/`set_material_grid` rebroadcast into the G-buffer view and reclassify the glass set on **either** arrival order; `material_at`/`material_albedo_at`/counts |
+| Glass classification | `rt::scene` | translucent quad → base cell → glass id set → world-space triangle stream in `GlassSet::replace_section`; `dx12RtGlassMask` non-empty |
+| G-buffer LabPBR | `rt::gbuffer`/`rt_gbuffer.hlsl` | `t5..t9` structured buffers replace the 1×1 dummies; 52-DWORD constants; per-pixel albedo override from the table |
+| Block lights | `rt::lights`/`rt::rtpso::RadiancePipeline` | 256-light store, camera-centred 16³ candidate grid (cap 24), per-ring-set `LightData`/`LightGrid` UPLOAD buffers, `PassParams.w` from `dx12RtxLightsCount` |
+| ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtxMaterialsSet/Count`, `dx12RtSectionMaterials`, `dx12RtMaterialSections/At`, `dx12RtxMaterialAlbedoAt`, `dx12RtxLightsConfigure/Set/Count` (199 exports kept) |
+| Probes | `rt/tests/gbuffer_gpu.rs` (2), `rt/tests/radiance_gpu.rs` (lights block), `redstone-native` ABI test | material albedo override, glass triangles/coverage, 4-light radiance lift, clean validation/DRED |
+
 **Deferred (in manifest order):**
 
-* **W4.10 `lights`**, **W4.11 remaining RT ABI wrappers**.
+* **W4.11 remaining RT ABI wrappers** — `dx12RtDenoise*` (FSR Ray Regeneration, W5) and the
+  offline `dx12RtHandDenoiseMeasure` stay stubs; the W4.8 GPU probe is the measurement.
 * **W4.7 motion guide / W4.8 MV input** — the Java ABI passes no motion-vector texture, so the
   G-buffer's `u4` is zero and the hand denoiser derives its own camera-only motion from raw depth
   (§17.4).
-* **W4.10 light tables** — the radiance pass runs with `PassParams.w = 0` and zeroed
-  `LightData`/`LightGrid`; `dx12RtxLights*` are still stubs, so the block-light term is absent.
-* **Radiance/reflection measurement** — the GPU probe is a 64×64 synthetic scene; the harness
+* **Client RT measurement** — the GPU probes are 64×64/128×128 synthetic scenes; the harness
   gates (`meanRaw=0.699/0.716 coverage=50.6%/52.2%`, reflection coverage at 857×482) need a
-  client run, which W4.9/`dx12host` will carry.
+  client run, which W4.9/`dx12host` will carry (§18.4 plan).
 * **W4.9 `dx12host` measure harness** — the probes live in crate integration tests because
   `renderer/tools/dx12host` was outside the write scope; a `--rt-scene-smoke` subcommand is a
   two-line call to `redstone_rt::accel` + `sun_mask`.
@@ -617,10 +631,15 @@ summary is `mask-abi 64x64 min=0.000 mean=0.000 max=0.000 | … | wrote rt-shado
 6. log the first dispatch and every 600th (`[rt-lighting] radiance pass first dispatch: …`,
    `[rt-lighting] radiance ok #N: …`); skips are `#1` then every 600.
 
-The light buffers are **zeroed** and `PassParams.w` (the Java light count) is 0 until W4.10: the
-shader still reads `LightGrid[cell]` unconditionally, so real buffers are bound rather than null
-descriptors. `RT_LIGHT_MAX=8` and `RT_SKY_DEPTH_EPS=3e-4` are part of the artifact key; the sky
-guard writes **zero to both targets** (unlike the mask's `(1,1,-1,1)` sentinel).
+**W4.10 block lights.** `dx12RtxLightsConfigure/Set/Count` fill the `rt::lights::LightStore`; each
+`dx12RtDispatchRadiance` builds the camera-centred 16³ candidate grid from the camera xyz Java
+already passes, uploads the packed `LightData` (2 `float4` per light) and `LightGrid` (4096 counts
++ 4096×24 candidate indices) into the **descriptor set's own** UPLOAD buffers (the oracle's
+`gLightBuf[slot]`), and binds them at `t2`/`t3`. `PassParams.w` is the Java-side light count
+(`dx12RtxLightsCount`), so the shader's stale-index guard and the evidence agree. An empty store
+leaves the zeroed buffers bound and reports `lights=0`. `RT_LIGHT_MAX=8` and
+`RT_SKY_DEPTH_EPS=3e-4` are part of the artifact key; the sky guard writes **zero to both targets**
+(unlike the mask's `(1,1,-1,1)` sentinel).
 
 GPU evidence (64×64 synthetic scene, box above a `y=0` receiver plane, sun `(0.6, 0.5, 0.2)`):
 
@@ -633,6 +652,23 @@ radiance: shadowed=26/320 (8.1%) cpu=6.9% maxLuma=1.011
 radiance stats: rt-lighting 64x64 5-band luminance/rgb/lit … y6:1.011/1.439/0.920/0.648 lit100% …
   | maxLum=1.011 -> radiance present
 ```
+
+W4.10 light evidence (same scene, four lights at `(4,1.5,4)…(12,1.5,12)`, range 16, colour
+`(1, 0.6, 0.2)`, `PassParams.w = 4`):
+
+```text
+lights: count=4 gridStored=500 cells=4096
+[rt-lighting] lights: count=4 gridStored=500 cellCap=24
+radiance stats:  y44:0.725/0.950/0.675/0.550 … maxLum=1.011
+lights stats:    y44:0.786/1.045/0.732/0.569 … maxLum=1.151
+lights ref:      y44:1.073/1.534/0.976/0.667 … maxLum=1.151
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+The shadowed band rises by the grid-limited block-light contribution and the unshadowed reference
+keeps at least that energy; `gridStored=500` is the `(light, cell)` count from the same
+`rtxLightsBuildGrid` walk the oracle uses (4 lights × ~125 cells inside the clipped span).
 
 `reference >= radiance` holds per pixel (the unshadowed target never loses light); the shadowed
 band's 8.1% matches the CPU ray/box model (6.9% over the whole grid, sampled rows weighted). The
@@ -697,8 +733,9 @@ types). The GPU probe for the two W2 additions is
 3. **No public `readback_texture` helper.** `rt::stats::read_rows` records the raw
    `CopyTextureRegion` row copies the oracle uses; it is crate-internal because W2 has no public
    texture-readback API.
-4. **Light tables are empty.** `dx12RtxLights*` are still stubs, so the radiance pass binds zeroed
-   `LightData`/`LightGrid` and `PassParams.w = 0`; the block-light term is absent until W4.10.
+4. ~~**Light tables are empty.**~~ **Closed by W4.10**: `dx12RtxLightsConfigure/Set/Count` fill the
+   store, the radiance dispatch uploads per-set `LightData`/`LightGrid`, and `PassParams.w` carries
+   the Java light count (§18).
 5. **`InvViewProj` convention mismatch in the oracle (reported, ported as-is).**
    `rt_sun_cone_shadow.hlsl:104` uses `mul(InvViewProj, float4(ndc, depth, 1))`,
    `rt_lighting.hlsl:104` uses `mul(float4(ndc, depth, 1), InvViewProj)` (the transpose) and
@@ -718,17 +755,14 @@ types). The GPU probe for the two W2 additions is
 
 ## 15. Next W4 step
 
-1. **W4.10 `lights`**: implement `dx12RtxLightsConfigure/Set/Count`, fill `LightData`/`LightGrid`
-   per TLAS slot, and pass the Java light count through `PassParams.w`; then the radiance
-   block-light term is live and the harness gates (`meanRaw`/coverage) become meaningful.
-2. **W4.10 material tables**: `dx12RtSectionMaterials` / `dx12RtxMaterialsSet` become the real
-   LabPBR data behind the G-buffer's t5..t9 (currently 1x1 dummies), which also unblocks
-   `rt::glass`'s translucent-triangle classifier.
-3. **W4.11 remaining ABI wrappers** (`dx12RtDenoise*`, `dx12RtHandDenoiseMeasure`,
-   `dx12RtMaterial*`).
-4. **W4.9** add `--rt-scene-smoke`/`--rt-mask-probe`/`--rt-radiance-probe`/`--rt-gbuffer-probe`/
+1. **W4.11 remaining ABI wrappers**: `dx12RtDenoise*` belongs to W5 (FSR Ray Regeneration);
+   `dx12RtHandDenoiseMeasure` can reuse the W4.8 probe scenario as an offline string export.
+2. **W4.9** add `--rt-scene-smoke`/`--rt-mask-probe`/`--rt-radiance-probe`/`--rt-gbuffer-probe`/
    `--rt-hand-probe` to `renderer/tools/dx12host` so the factory `shader` tier runs the probes
    without `cargo test`.
+3. **Stage 2 LabPBR**: the current G-buffer consumes the true albedo only; roughness/material class
+   from the table flags (bit0/bit1 = `_n`/`_s` sidecars) and a real primary-hit normal are the next
+   material slice.
 
 ## 16. Verification (this task)
 
@@ -737,22 +771,24 @@ From `renderer/` (MSVC resolved like `scripts/build-renderer.ps1`):
 ```text
 cargo fmt --all -- --check                              # clean
 cargo check --workspace                                 # clean
-cargo test --workspace                                  # all pass; 22 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
+cargo test --workspace                                  # all pass; 23 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
 cargo clippy --workspace --all-targets -- -D warnings    # clean
 .\scripts\build-renderer.ps1                             # release DLL, 199 exports
 ```
 
-`redstone-rt` now runs 91 unit tests (packed-vertex, the DXR smoke contracts, the scene
+`redstone-rt` now runs 103 unit tests (packed-vertex, the DXR smoke contracts, the scene
 decode/upload/remove/palette rules, the accel instance images/stats, the root-signature/SBT/
 define-key/payload/light-grid contracts, the sun-mask analytic model, the half/band-stat readers,
 the G-buffer camera-block/constants/octahedral contracts, the hand-denoiser strength/history/guide
-contracts and the radiance/reflection HLSL binding contracts) and has eight ignored probes:
+contracts, the LabPBR table/hash/grid/glass-classification contracts, the light store/grid layout
+contracts and the radiance/reflection HLSL binding contracts) and has nine ignored probes:
 `dxr::tests::dxc_compiles_the_smoke_library_to_a_dxil_container` (CPU, needs DXC),
 `dxr_smoke_probe_requires_a_lease`, `rt_scene_build_probe_requires_a_lease`
 (`rt/tests/rt_scene_gpu.rs`), `authored_mask_dispatch_matches_the_scene` and
 `sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`), and
 `radiance_and_reflections_match_the_synthetic_scene` (`rt/tests/radiance_gpu.rs`),
-`gbuffer_guides_match_the_synthetic_depth_plane` (`rt/tests/gbuffer_gpu.rs`) and
+`gbuffer_guides_match_the_synthetic_depth_plane` and
+`the_material_table_overrides_the_estimated_albedo` (`rt/tests/gbuffer_gpu.rs`) and
 `hand_denoise_reduces_penumbra_variance_and_resets` (`rt/tests/hand_denoise_gpu.rs`).
 `redstone-shaders` adds the build-time artifact/define-key/layout tests. `redstone-gpu` adds
 `resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease`, and
@@ -764,16 +800,17 @@ lease). The other ignored tests are the pre-existing W2 GPU probes.
 
 ## 17. W4.6 glass, W4.7 G-buffer, W4.8 hand denoiser
 
-**W4.6 glass (landed).** `rt::glass::GlassSet` collects world-space GLASS triangles (9 floats each)
+**W4.6 glass (landed, materials wired by W4.10).** `rt::glass::GlassSet` collects world-space GLASS
+triangles (9 floats each)
 and `rasterize(view_proj, w, h)` is the oracle's CPU coverage raster verbatim: column-vector
 `viewProj`, near-plane `w <= 1e-5` skip, bounding box + barycentric pixel-centre test, **no depth
 test**, union coverage counted once, `0` for no glass, `-1` for a bad input (empty size or a
 non-finite matrix). `dx12RtGlassMask` is wired: the export reads the Java `float[16]` and rasterizes
-the session's set. Collection is the one honest gap: the oracle classifies translucent triangles
-through the block-material grid (`rtxCollectGlassTriangles`), and `dx12RtSectionMaterials` /
-`dx12RtxMaterialsSet` are still ABI stubs, so the decoder has nothing to classify with. The set
-therefore stays empty in-game until W4.10; `GlassSet::set_collect_translucent(true)` is the explicit
-diagnostic opt-in, and `replace_section` is the entry point the material-grid classifier will call.
+the session's scene set. Since W4.10 the classifier is live: `rt::scene` evaluates each translucent
+face's base cell against the node's 16³ material grid and appends the glass-id faces (both triangles
+of the quad) to `replace_section`; the ABI probe shows `[rt-glass] collected: triangles=6
+sections=1 glassRows=1` and a non-zero `dx12RtGlassMask` coverage (§18). The material-less diagnostic
+opt-in `GlassSet::set_collect_translucent(true)` remains for shader packs that have no grid.
 
 ### 17.1 The shared compute layer (`rt::compute`)
 
@@ -906,8 +943,9 @@ target is rejected with the format reason. The ABI path is the same native test 
   came from the FSR capture. The G-buffer's `u4` is therefore zero (`motion=MISSING` in the
   provenance line) and the hand stage derives camera-only motion itself. A real MV texture needs a
   Java signature change or the W5 shared capture.
-* **Material slots t5..t9 are 1x1 dummies** until `dx12RtSectionMaterials`/`dx12RtxMaterialsSet`
-  (W4.10) supply the LabPBR tables; the HLSL declares them but never reads them yet.
+* ~~**Material slots t5..t9 are 1x1 dummies.**~~ **Closed by W4.10** (§18): they are the oracle's
+  five structured buffers, and the guide shader replaces the albedo estimate with the table row when
+  the per-section grid covers the pixel.
 * **`dx12RtHandDenoiseMeasure` and `dx12RtDenoise*` remain stubs.** The W4.8 measurement is the GPU
   probe; `Measure` has 0 Java call sites and its oracle runs AMD's RR on top, which is W5.
 * **The guide readback can read the previous submitted frame in-game.** `dx12RtGbufferStatus` is
@@ -920,3 +958,128 @@ target is rejected with the format reason. The ABI path is the same native test 
   a camera-pan scenario remain the acceptance path, along with the fps/image gates.
 * **W2 gaps:** no public texture UAV barrier (`rt::compute` records the raw barrier) and no public
   texture readback (`rt::stats::read_image`). Both are reported in §14.
+
+## 18. W4.10 materials, glass data and block lights
+
+### 18.1 The material store (`rt::materials`)
+
+One authoritative CPU store replaces the oracle's three separate copies (`gBlockMaterials`,
+`gSectionMaterials`, `gMaterialGpu`):
+
+* **table** (`dx12RtxMaterialsSet`) — rows `(blockId, linear rgb, sidecar flags)`; the Java
+  `BlockMaterialLibrary` pushes the string-hash block id and bit0/bit1 = `_n`/`_s`, bit2 = glass.
+* **grids** (`dx12RtSectionMaterials`) — one 4096-cell `u32` grid per node, in the Java order
+  `(ly*16 + lz)*16 + lx`; the node is `SectionPos.asLong` (`x<<42 | z<<20 | y`).
+* **GPU snapshot** — rebuilt on every mutation into `table` (`uint4: id,r,g,b` float bits),
+  `tableHash` (2048 `uint4` slots, `slot = id*2654435761 & 2047`, linear probing),
+  `grids` (flat, sections in sorted-node order), `sectionHash` (4096 `uint4` slots,
+  `slot = (lo ^ hi*2654435761) & 4095`) and `flags` (one `u32` per row).
+* **queries** — `material_at`, `material_albedo_at`, `material_table_rows`, `material_sections`
+  are the four CPU ABI exports; `material_view()` is the G-buffer's mirrored view.
+
+Scene glue keeps **both arrival orders correct**. Java uploads the section first and the material
+grid immediately after, so the first translucent upload has no grid; `RtScene` keeps the water
+section's CPU positions (`glass_source`) and reclassifies on *either* the water upload or the grid
+arrival. A table change (glass flags) reclassifies every water node. The classifier is the oracle's
+`rtxCollectGlassTriangles`: face base corner → `floor(local xyz)` → grid cell → glass-id set →
+world-space triangles (`section origin + local position`), both triangles of the quad.
+
+CPU evidence (`scene::tests::material_grids_classify_translucent_glass_and_answer_lookups` plus the
+ABI test):
+
+```text
+[rt-materials] table uploaded: entries=2 labpbr_n=0 labpbr_s=0 glass=1
+[rt-materials] grid self-check: node=0 cell=0 id=4660 found=1 albedo=(0.250,0.500,0.750)
+[rt-materials] section grids: 1 (node=0)
+[rt-glass] collected: triangles=8 sections=1 glassRows=1 (node=0)
+(ABI, 3-face water section): [rt-glass] collected: triangles=6 sections=1 glassRows=1 (node=0)
+                             glass coverage: 3px of 64x64
+```
+
+### 18.2 The G-buffer consumes the table (`rt_gbuffer.hlsl`)
+
+`t5..t9` are now `StructuredBuffer` SRVs (table 16 B stride, table hash 16 B, grids 4 B, section
+hash 16 B, flags 4 B), bound from `rt::gbuffer`'s own UPLOAD buffers (empty 1-element buffers and
+zero counts when no table exists). The constant block grew from 48 to **52 DWORDs** with
+`uint materialRows, tableHashSlots, sectionHashSlots, materialPad`; `rt::compute::ComputePipeline`
+takes the constant count per pipeline, so the hand denoiser stays at 48. The lookup is the oracle's
+code, with absolute world `P` from the full inverse VP: section hash → grid index → cell id → table
+hash → row → `albedo = asfloat(row.yzw)`, guarded by all three counts being non-zero.
+
+GPU probe (`the_material_table_overrides_the_estimated_albedo`, 64×64, one block id over the four
+nodes covering the frame):
+
+```text
+gbuffer guides slot=0 64x64 frames=30 | albedo(INPUT) encMean=0.691 encMax=0.691 linMean=0.500
+  linRGB=0.250/0.500/0.749 cover=100.0% | normals meanNdotL=1.000 pos=100.0% rough mean=0.70 …
+provenance: … labpbr=REAL(rows=1, glass=0) depth=REAL motion=MISSING …
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+The five bands all read `alb=0.691` = `mean(sqrt(0.25, 0.5, 0.75))` and the linear albedo is
+exactly the table row `0.250/0.500/0.749` (half rounding), not the illuminant estimate `0.341` the
+material-less probe produces.
+
+### 18.3 Block lights (`rt::lights`, radiance `t2/t3`)
+
+`LightStore` mirrors `rtx_lights.h`: 256 × 8 floats, a cap, the camera-centred 16³ grid of 8-block
+cells with 24 candidates/cell. `build_grid` returns the shader payload: `LightData` 2 `float4` per
+light (`pos.xyz,range` / `rgb,intensity`, zero beyond count) and `LightGrid` 4096 counts +
+4096×24 indices. `RadiancePipeline` owns **three** pairs of UPLOAD buffers (the oracle's
+`gLightBuf[slot]`), so a frame's upload cannot overwrite data an in-flight `DispatchRays` from the
+previous ring slot still reads; `upload_lights(set, payload)` writes the mapped buffers and records
+`lights`/`gridStored` for the evidence.
+
+`dx12RtDispatchRadiance` builds the grid from the camera xyz Java already passes (the same values it
+writes to `CameraPosition`, so the grid origin matches the shader), uploads the payload into
+`descriptor_set(context)`'s buffers and dispatches. `PassParams.w` is written by Java from
+`dx12RtxLightsCount`; the ABI keeps that count exact (0 when the feature is off). An empty store
+leaves the zeroed buffers bound and logs `lights=0`.
+
+GPU evidence is in §12 (four lights raise the shadowed band and `maxLum 1.011 → 1.151`,
+`lights=4 gridStored=500`, validation/DRED clean). The ABI probe additionally pins
+`[dx12-rtx] lights config: enabled=1 max=256`, `[dx12-rtx] lights buffer: count=1 …` and the clear
+on disable.
+
+### 18.4 Client RT measurement plan (do not launch from an agent)
+
+The probes prove mechanisms on synthetic scenes; the client lane is the acceptance gate. The
+measurement plan (W4.9/`dx12host` + the factory client tier):
+
+1. **Materials/glass** — one pose over a glass-heavy build; require
+   `[shaderpack] RT material grid uploaded: … sections=… filled=… roundTrip=…` (Java),
+   `[rt-materials] table uploaded: entries=… glass=…`, `[rt-glass] collected: triangles>0
+   sections>0`, `dx12RtGlassMask` coverage > 0 in the driver's `glass mask covered=… px` line, and
+   `MASK GBUFFER … labpbr=REAL(rows=…, glass=…)` in `latest.log`. A/B: `rt_lighting=0,1` with the
+   same pose must change the guide albedo bands (PGM/5-band readback) and leave the mask path
+   unchanged.
+2. **Lights** — a torch/lantern room at a fixed pose; require
+   `[dx12-rtx] lights: active=N scanned=…` (Java) and `[rt-lighting] lights: count=N gridStored=M`,
+   `radiance=…` bands increasing with `rtx_lights=0→1`, `meanRaw`/coverage within the §8 gate, and
+   0 device-removal/validation errors. Toggle `rtx_lights` live (bench row) to confirm the store
+   clears and `PassParams.w`/evidence follow.
+3. **No regressions** — the §5 harness lines (`[rt-shadow] ok`, `[rt-hand] ok depth=REAL mv=REAL`,
+   `[dx12-hud]`, water table, fps) plus `dll-diag-validation.log` totals 0.
+4. **W4.11** — the FSR Ray Regeneration family (`dx12RtDenoise*`) is W5; `dx12RtHandDenoiseMeasure`
+   can return the §17.3 probe summary as a string once `dx12host` owns the offscreen harness.
+
+### 18.5 Implemented vs deferred
+
+**Implemented:** material table/grids/hashes/flags through the ABI into the scene and the G-buffer's
+`t5..t9`; glass classification in both Java arrival orders with non-empty `dx12RtGlassMask`; 256-light
+store, camera-centred grid, per-ring-set radiance uploads and the real `PassParams.w` count;
+CPU/GPU evidence above.
+
+**Deferred:** `dx12RtDenoise*` (W5), `dx12RtHandDenoiseMeasure` (optional string harness), Stage-2
+LabPBR (sidecar roughness/normal, primary-hit normals), the client measurement itself (§18.4), and
+the W2 gaps noted in §14. No new W2 gap was introduced: the structured-buffer SRV path, UPLOAD
+`Buffer::map`/`unmap` and `device.wait_idle` covered every upload.
+
+**Known parity hazard (reported, not hidden).** The G-buffer's material buffers are rewritten **in
+place** when the scene revision changes, exactly like the oracle's `gMaterialGpu` UPLOAD buffers. A
+chunk material-grid upload that lands while the previous frame's guide dispatch is still reading the
+same buffer can tear that one frame's albedo. The safe fix is per-descriptor-ring-set material
+buffers (as the radiance lights already are) or a retire-and-replace allocation; it costs 3× the
+grid memory (up to ~24 MiB at 512 sections), so it is deferred to the Stage-2 material slice rather
+than mixed into this landing.
