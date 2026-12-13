@@ -435,6 +435,36 @@ surface.note_presented(&device)?;                        // surface-fence signal
 only guarantees the destination resource, its size/format and that it stays valid until
 `present`. `dx12GetActiveColorTextureHandle` is a pass-layer accessor and is not surface state.
 
+### 8.2 W3 present path delivered (fullscreen scaled blit)
+
+The W3 bridge now records the contract step 2's `blitSurface` for a non-null source through
+`renderer/crates/native/src/blit.rs` (`JNI-BRIDGE.md` §6.6). This layer's part is unchanged: the
+bridge fetches `back_buffer(index)`/`rtv_handle(index)` from the acquired `Surface` and records
+into them. The state contract the blit relies on:
+
+| Item | Contract |
+|---|---|
+| Destination | `Surface::back_buffer(acquired_index)` + `Surface::rtv_handle(acquired_index)`; both are invalidated by `configure` (§8), so they are fetched per frame, never cached |
+| Back-buffer state | `COMMON -> RENDER_TARGET` before the draw, `RENDER_TARGET -> COMMON` after (`D3D12_RESOURCE_STATE_PRESENT == COMMON == 0`, the same bracket the clear/copy present paths use); `present` then releases the buffer. `COMMON` is not a decaying state, so the explicit restore is mandatory |
+| Source state | a same-size/same-format source is copied (`COPY_SOURCE`); the scaled path samples it (`NON_PIXEL|PIXEL_SHADER_RESOURCE`, the oracle's `blitBindSourceTexture`) and restores `COMMON` so the next frame's GUI/world pass starts from the documented anchor |
+| Format | one blit PSO per swapchain format: SDR `R8G8B8A8_UNORM` and HDR10 `R10G10B10A2_UNORM` (`§4.1`). The PSO's RTV format must equal `surface.format().dxgi()`; a mismatch drops the draw |
+| Present ordering | the blit is recorded before `dx12PresentSurface`; the queue-fence ticket Java waits on covers it, and `note_submitted` still records the per-back-buffer fence |
+
+Measured (`JNI-BRIDGE.md` §6.6, `BlitHarness`, 83/83 in both SDR and HDR10 with a clean validation
+window): a 320x240 four-quadrant source presented into the 640x480 back buffer reads back the four
+quadrant colours at the corners in the correct (top-left) orientation and a bilinear blend at the
+centre; the shipped `render_scale=67` shape (857x482 source reconfigured into a 1280x720 back
+buffer) reads the same corner colours; and the exact-size `CopyTextureRegion` path still matches
+bit-exactly.
+
+**Remaining W5 present-path work** (this layer already exposes everything needed):
+FSR4/DLSS/XeSS SR handoff (`[dx12-fsr] blit-path dispatch ok …`), CAS sharpening
+(`dx12SetUpscaleParams`), the HUD-after-upscale premultiplied-alpha composite
+(`dx12SetHudOverlay` → `[dx12-hud] composite ok …`) and the HDR10 SDR→PQ transfer. With
+`hud_native=1` the Java GUI renders into a separate target and pushes it through
+`dx12SetHudOverlay`, which is still an ABI stub: the GUI is therefore **not** composited into the
+presented frame until the HUD bridge lands (the scaled world image itself is present).
+
 ## 9. Verification
 
 All commands from `renderer/` with the MSVC environment resolved the way

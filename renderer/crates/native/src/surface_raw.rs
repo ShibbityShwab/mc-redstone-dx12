@@ -12,9 +12,10 @@
 //!
 //! The oracle suppresses a null-source blit with a black clear and returns before any copy
 //! (`native/src/dx12_surface.cpp:1407-1415`, the `#else` of `DIAG_CLEAR_BACKBUFFER_TO_GREEN`);
-//! [`CLEAR_BLACK`] is that exact value. No upscaling happens here — a source that does not match
-//! the back buffer's size/format is a clear plus a documented TODO for the W5 fullscreen-blit/FSR
-//! path.
+//! [`CLEAR_BLACK`] is that exact value. A source that does not match the back buffer's
+//! size/format cannot use `CopyTextureRegion`, so the bridge records the fullscreen sampling
+//! blit instead ([`crate::blit`]); this module owns the copy/clear/readback commands and the
+//! raw barrier helper the blit's back-buffer side reuses.
 //!
 //! # Back-buffer state model
 //!
@@ -270,7 +271,7 @@ pub(crate) fn read_back_buffer(
 }
 
 /// The `BridgeError` for recording without an open list, matching the W2 error shape.
-fn no_open_list(op: &'static str) -> BridgeError {
+pub(crate) fn no_open_list(op: &'static str) -> BridgeError {
     BridgeError::Command {
         kind: op,
         source: CommandError::NoOpenList { op },
@@ -278,7 +279,10 @@ fn no_open_list(op: &'static str) -> BridgeError {
 }
 
 /// Emit one transition barrier for a raw resource and release the temporary COM reference.
-fn transition(
+///
+/// `pub(crate)` because [`crate::blit`] records the same `COMMON -> target -> COMMON` brackets
+/// around the swapchain back buffer the clear/copy commands here use.
+pub(crate) fn transition(
     list: &ID3D12GraphicsCommandList,
     resource: &ID3D12Resource,
     before: ResourceState,

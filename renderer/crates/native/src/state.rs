@@ -22,9 +22,11 @@
 //! [`CommandContext`] (three allocator/list ring slots, one recording list open at a time).
 //! A third registry holds the W2 [`Surface`]s (`dx12CreateSurface` … `dx12DestroySurface`): the
 //! HWND-bound swapchain, its persistent back-buffer RTVs and the acquire/present state machine.
-//! The back buffer is a bare `ID3D12Resource`, so the blit/readback recording lives in
-//! [`crate::surface_raw`]. The RTV/DSV/draw heaps for textures belong to the W2 pipeline layer
-//! (`renderer/docs/RESOURCES.md` §6) and are still not created here.
+//! The back buffer is a bare `ID3D12Resource`, so the clear/copy/readback recording lives in
+//! [`crate::surface_raw`] and the size/format-mismatch fullscreen sampling blit (the
+//! `render_scale != 100` present path) lives in [`crate::blit`]. The RTV/DSV/draw heaps for
+//! textures belong to the W2 pipeline layer (`renderer/docs/RESOURCES.md` §6) and are still not
+//! created here.
 //!
 //! Deviations from the oracle are documented in `renderer/docs/JNI-BRIDGE.md`: the JNI
 //! `createBuffer` carries no stride, so the bridge declares stride 1 (`BRIDGE_BUFFER_STRIDE`),
@@ -59,6 +61,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use crate::blit::{self, BlitPipelines};
 use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
 use crate::surface_raw;
@@ -584,6 +587,12 @@ pub(crate) struct Session {
     pub(crate) pipeline_cache: PipelineCache,
     /// Open-list count + highest submitted queue-fence value, cloned by every encoder.
     pub(crate) sync: CommandSync,
+    /// The lazily created fullscreen present-blit pipelines, one per back-buffer format.
+    ///
+    /// The `render_scale != 100` path samples the render-resolution source into the acquired
+    /// back buffer (`crate::blit`); the first scaled blit compiles the two shaders and builds the
+    /// PSO through the same `PipelineCache`/`RootSignatureCache` the game's pipelines use.
+    pub(crate) blit: BlitPipelines,
     /// Objects destroyed while the GPU may still reference them.
     ///
     /// This is [`RetireQueue`] over the registry's own [`DeferredObject`] (not `cmd::Retired`)
@@ -634,6 +643,7 @@ impl Session {
             roots: RootSignatureCache::new(),
             pipeline_cache: PipelineCache::new(),
             sync: CommandSync::new(),
+            blit: BlitPipelines::default(),
             retire: RetireQueue::new(),
         })
     }
@@ -2909,8 +2919,13 @@ impl Bridge {
         Ok(())
     }
 
-    /// `dx12BlitSurface`: record a clear (null source) or a same-size copy into the acquired
-    /// back buffer on the encoder's open list.
+    /// `dx12BlitSurface`: record the oracle's present step into the acquired back buffer.
+    ///
+    /// * null source -> the oracle's black clear (`dx12_surface.cpp:1407-1415`);
+    /// * same-size same-format source -> `CopyTextureRegion` (the exact-size fast path);
+    /// * any other size/format -> the fullscreen sampling blit (`crate::blit`), which is the
+    ///   `render_scale != 100` path. A failure there is fail-soft: the black clear is recorded
+    ///   instead, so the frame is always defined (the export is `void`).
     fn blit_surface(
         &mut self,
         ctx: u64,
@@ -2924,7 +2939,7 @@ impl Bridge {
             surfaces,
             ..
         } = self;
-        let _ = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let (index, surface_width, surface_height, surface_format, back_buffer, rtv) = {
             let surface = require_surface_mut(surfaces, objects, encoders, surface_handle)?;
             let index = surface
@@ -3004,32 +3019,93 @@ impl Bridge {
                 });
             }
         };
-        let same_shape = source.width() == surface_width
-            && source.height() == surface_height
-            && source.dxgi_format().0 == surface_format.dxgi().0;
+        let source_width = source.width();
+        let source_height = source.height();
+        let source_format = source.dxgi_format();
+        let target_format = surface_format.dxgi();
+        let same_shape = source_width == surface_width
+            && source_height == surface_height
+            && source_format.0 == target_format.0;
         if !same_shape {
-            // `CopyTextureRegion` cannot scale, so the oracle's fullscreen blit/upscale
-            // (`blitSurfaceReal`'s drawIndexed path) is the only correct implementation for a
-            // render-resolution source. That path is W5 (FSR/shaders); until then the honest
-            // behaviour is a defined frame plus one evidence line, never a claim of upscaling.
+            // `CopyTextureRegion` cannot scale and cannot convert format, so a render-resolution
+            // source (the shipped `render_scale=67` path) or a format-mismatched one takes the
+            // oracle's fullscreen sampling blit (`blitSurfaceReal`'s draw,
+            // `dx12_surface.cpp:1497-1617`). The PSO compile/create and the descriptor write all
+            // happen before the first back-buffer barrier, so a failure leaves the back buffer
+            // in `COMMON` and the oracle's black clear below is still a defined frame: the
+            // export is `void`, so the game cannot observe an exception and must keep rendering.
+            let Session {
+                device,
+                srv_heap,
+                pipeline_cache,
+                roots,
+                blit: blit_pipelines,
+                ..
+            } = session;
+            let sampleable = !source.is_volume() && !source.usage().cubemap_compatible();
+            let pipeline = if sampleable {
+                match blit_pipelines.pipeline_for(device, pipeline_cache, roots, target_format) {
+                    Ok(pipeline) => Some(pipeline),
+                    Err(error) => {
+                        warn_scaled_blit_fallback_once(&error.to_string());
+                        None
+                    }
+                }
+            } else {
+                warn_scaled_blit_fallback_once(
+                    "a volume/cubemap source cannot be sampled by the 2D blit shader",
+                );
+                None
+            };
+            if let Some(pipeline) = pipeline {
+                let back_buffer_view = blit::ScaledBackBuffer {
+                    back_buffer: &back_buffer,
+                    rtv,
+                    width: surface_width,
+                    height: surface_height,
+                };
+                if let Err(error) = blit::record_scaled_blit(
+                    &mut encoder.context,
+                    device,
+                    srv_heap,
+                    &pipeline,
+                    source,
+                    &back_buffer_view,
+                ) {
+                    diag!(
+                        Level::Warn,
+                        "[dx12-blit] fullscreen scaled blit failed: {error}; falling back to the \
+                         black clear"
+                    );
+                    counter!("native.surface.blit.scaled_failed").inc();
+                    warn_scaled_blit_fallback_once(&error.to_string());
+                } else {
+                    diag!(
+                        Level::Debug,
+                        "[dx12-native] blitSurface: scaled blit {source_width}x{source_height} \
+                         fmt={} -> back buffer {surface_width}x{surface_height} fmt={}",
+                        source_format.0,
+                        target_format.0
+                    );
+                    first_scaled_blit_evidence(
+                        surface_handle,
+                        index,
+                        (source_width, source_height, source_format.0),
+                        (surface_width, surface_height, target_format.0),
+                    );
+                    counter!("native.surface.blit.ok").inc();
+                    return Ok(());
+                }
+            }
             surface_raw::clear_back_buffer(
                 &mut encoder.context,
                 &back_buffer,
                 rtv,
                 surface_raw::CLEAR_BLACK,
             )?;
-            warn_fullscreen_blit_once(&format!(
-                "source {}x{} fmt={} -> back buffer {}x{} fmt={}",
-                source.width(),
-                source.height(),
-                source.dxgi_format().0,
-                surface_width,
-                surface_height,
-                surface_format.dxgi().0
-            ));
             evidence(format!(
                 "[dx12-native] blitSurface handle=0x{surface_handle:016X} idx={index} path=clear \
-                 (size/format mismatch; fullscreen blit/FSR is W5)"
+                 (scaled blit unavailable; recorded the oracle black clear)"
             ));
             return Ok(());
         }
@@ -3845,16 +3921,42 @@ fn decode_texel(texel: &[u8], format: DXGI_FORMAT) -> [i32; 4] {
     [0, 0, 0, 0]
 }
 
-/// One evidence line for the not-yet-wired fullscreen blit/upscale path.
-fn warn_fullscreen_blit_once(shape: &str) {
+/// One evidence line for the scaled-blit failure that fell back to the oracle's black clear.
+///
+/// The scaled path itself is implemented (`crate::blit`); this line only marks that the built
+/// pipeline/recording could not be used, so a black frame from the fallback is attributable.
+/// It fires once per process, like the other one-shot failure evidence lines.
+fn warn_scaled_blit_fallback_once(reason: &str) {
     static WARNED: AtomicBool = AtomicBool::new(false);
     if WARNED.swap(true, Ordering::Relaxed) {
         return;
     }
     evidence(format!(
-        "[dx12-blit] fullscreen blit/upscale not wired in W3 ({shape}); the acquired back buffer \
-         was cleared instead. The scaled shader blit + FSR dispatches are W5 \
-         (redstone-passes/W3 pre-upgrade path is not ported)"
+        "[dx12-blit] fullscreen scaled blit unavailable ({reason}); the acquired back buffer was \
+         cleared instead. Without the sampling blit a render-resolution source cannot be \
+         presented (FSR/CAS sharpening and the HUD composite remain W5)"
+    ));
+}
+
+/// One evidence line proving the fullscreen scaled present ran (the `render_scale != 100` path).
+///
+/// The per-blit line stays at DEBUG (there are 60+ per second in world); this one-shot line is
+/// what a non-verbose client run can grep for, exactly like [`first_render_pass_evidence`].
+fn first_scaled_blit_evidence(
+    surface: u64,
+    index: u32,
+    source: (u32, u32, i32),
+    target: (u32, u32, i32),
+) {
+    static FIRST: AtomicBool = AtomicBool::new(false);
+    if FIRST.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-blit] fullscreen scaled blit ok handle=0x{surface:016X} idx={index} \
+         src={}x{} fmt={} -> back buffer {}x{} fmt={} sampler=LinearClamp uv=top-left \
+         (FSR/CAS/HUD are W5)",
+        source.0, source.1, source.2, target.0, target.1, target.2
     ));
 }
 
@@ -4118,7 +4220,11 @@ pub(crate) fn wait_for_fence(
     value: u64,
     timeout_ns: i64,
 ) -> Result<bool, BridgeError> {
-    let timeout_ns = if timeout_ns < 0 { u64::MAX } else { timeout_ns as u64 };
+    let timeout_ns = if timeout_ns < 0 {
+        u64::MAX
+    } else {
+        timeout_ns as u64
+    };
     with_bridge(|bridge| bridge.wait_for_fence(handle, value, timeout_ns))
 }
 

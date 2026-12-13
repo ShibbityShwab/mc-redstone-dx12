@@ -15,6 +15,7 @@
 #![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub(crate) mod blit;
 pub(crate) mod bridge;
 pub(crate) mod graphics;
 pub(crate) mod query_raw;

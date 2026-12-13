@@ -2,9 +2,9 @@
 
 Status: **W3 deliverable** (real JNI bridge on top of the W2 renderer: device, resources, the
 command-encoder subset, the surface/swapchain layer, the graphics-pipeline compiler/binder and the
-render-pass / clear / draw recording layer).
+render-pass / clear / draw recording layer, plus the fullscreen scaled present blit).
 Implementation:
-`renderer/crates/native/src/{state.rs,bridge.rs,graphics.rs,surface_raw.rs,query_raw.rs}` plus the wired bodies in
+`renderer/crates/native/src/{state.rs,bridge.rs,graphics.rs,surface_raw.rs,blit.rs,query_raw.rs}` plus the wired bodies in
 `renderer/crates/native/src/exports/{w2.rs,w3.rs,w4.rs}`. Contract sources:
 `renderer/docs/ABI.md`, `renderer/docs/DEVICE.md`, `renderer/docs/RESOURCES.md`,
 `renderer/docs/COMMAND.md`, `renderer/docs/PIPELINE.md`,
@@ -35,14 +35,14 @@ on a zero handle. The symbol set is unchanged (**199/199** `Java_*` exports;
 | Command model | each encoder is a W2 `CommandContext` (3-slot allocator/list ring, one open list); one process-wide `CommandSync` (open-list count + highest submitted queue-fence value) and one deferred-delete queue live in the session |
 | Teardown | encoder destroy waits its last submission, closes a stray list, and drains the deferred queue when the whole queue is provably idle; `dx12DestroyResource` defers while a list is open or the GPU is behind |
 | Surfaces | a third generation-checked `HandleTable<Surface>`; `dx12CreateSurface` uses the window client rect and `HdrConfig::from_env(0, 203)`, `configure`/`acquire`/`present` map to the W2 state machine, and a successful configure sets the oracle's `gActiveSurface` |
-| Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a non-null source is a same-size/same-format `CopyTextureRegion`; any other source is a clear plus a one-time W5 fullscreen-blit TODO (no upscaling is claimed) |
+| Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a same-size/same-format source is a `CopyTextureRegion`; **any other size/format is the fullscreen sampling blit** (`blit.rs`: lazily compiled fullscreen-triangle VS + bilinear PS, `LinearClamp` static sampler, top-left UV) into the acquired back buffer — the `render_scale != 100` present path. FSR/CAS sharpening and the HUD overlay remain W5 |
 | Submit/present handoff | `dx12Submit` records the queue-fence ticket on the active surface's acquired back buffer (`Surface::note_submitted`, the oracle's `submitCommandList` write), so a reacquire can wait for in-flight GPU work; `dx12PresentSurface` flushes the deferred-delete queue after the present fence |
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
-| Evidence | six temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **43/43**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, and the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone checks (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5) |
-| Remaining for the visible frame | the async renderer, `dx12GetTimestampNow` (documented `0` tombstone), the HDR push and the fullscreen blit/FSR path; the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
+| Evidence | seven temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **51/51**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone, and the W3 scaled-blit harness **83/83** in SDR and **83/83** in HDR10 (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5/§6.6) |
+| Remaining for the visible frame | the async renderer, `dx12GetTimestampNow` (documented `0` tombstone), the HDR push, FSR/CAS upscaling and the HUD-after-upscale composite; the scaled present blit itself is delivered (§6.6), and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -135,13 +135,27 @@ a stale encoder throws `IllegalStateException` instead of recording into a dropp
 | Submit handoff | `dx12Submit` writes its queue-fence ticket to the active surface's acquired back buffer (`Surface::note_submitted`; oracle `submitCommandList` `:2816-2824`) so the next acquire of that index waits only when the GPU is actually behind |
 | Present | `Surface::present(&device, surface.vsync())`; occluded/mode-changed/failed status is logged and reflected by `dx12IsSurfaceSuboptimal`, a non-device-lost failure is not fatal (oracle `:1786-1824`); the deferred-delete queue is flushed after the present fence (oracle `:7252`) |
 | Destroy | `Surface::teardown(&device, 1 s)` (queue drain + present fences + back-buffer release), then the `Surface` is dropped; the session deferred queue is drained only from a whole-queue idle state, else flushed |
-| Blit / readback | the back buffer is a bare `ID3D12Resource` that W2's `Texture`-shaped clear/copy API cannot address, so `surface_raw.rs` records the commands on the encoder's open list through the public `ForeignDispatch` guard (§7.1 gap 1) |
+| Blit / readback | the back buffer is a bare `ID3D12Resource` that W2's `Texture`-shaped clear/copy API cannot address, so `surface_raw.rs` records the clear/copy/readback commands and `blit.rs` the fullscreen sampling draw on the encoder's open list through the public `ForeignDispatch` guard (§7.1 gap 1). The blit's PSO/root signature/SRV are W2 objects (`PipelineCache`/`push_descriptors`), not a second descriptor cache |
 
 `dx12BlitSurface` is fail-soft like the oracle: a stale/failed handle is logged and returns, because
 the game's per-frame `blitFromTexture` must not turn a resize race into an exception. The null-source
 clear value is the oracle's shipped `float black[4] = {0,0,0,1}`; the Java method name
 `clearToRed` and the `DIAG_CLEAR_BACKBUFFER_TO_GREEN` diagnostic are both compiled-out/misnamed
 scaffolding in the frozen tree (`dx12_surface.cpp:31`, `:1410`).
+
+The three present paths, in the order `Bridge::blit_surface` picks them:
+
+| Source | Path | Evidence |
+|---|---|---|
+| `0` (null) | `ClearRenderTargetView(black)` on the acquired back buffer — the oracle's branch | `blitSurface ok … path=clear … (oracle null-source branch)` |
+| same size **and** same DXGI format as the back buffer | `CopyTextureRegion` (`surface_raw::copy_to_back_buffer`) | `blitSurface ok … path=copy src=…` |
+| any other size or format | fullscreen sampling blit (`blit.rs`) — the `render_scale != 100` present path | `[dx12-blit] fullscreen scaled blit ok …` (one-shot) + `blitSurface: scaled blit …` (DEBUG per frame) |
+
+A failure to build/record the scaled path (unsupported back-buffer format, `D3DCompile`, PSO
+creation, descriptor-heap exhaustion) is logged once and the oracle's black clear is recorded
+instead, so the frame is always defined (`dx12BlitSurface` returns `void`; the game cannot observe
+an exception). The pipeline is compiled and created **before** the first back-buffer barrier, so the
+fallback never clears over a half-recorded frame.
 
 ## 1.3 Graphics pipelines
 
@@ -356,7 +370,7 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 | `dx12SurfacePresentModes` | `Dx12GpuSurface` ctor | `int[] {0, 2, 3}` (`IMMEDIATE`, `FIFO`, `FIFO_RELAXED` — no DXGI flip MAILBOX) |
 | `dx12ConfigureSurface` | `configure` | `Surface::configure`; `true` for every oracle success path (including unchanged/skip guards), `false` with a logged error otherwise |
 | `dx12AcquireSurface` | deferred acquire in `clearToRed`/`blitFromTexture` | `Surface::acquire(5 s)`; `false` on failure, which makes Java skip the frame and raise `SurfaceException` on the next acquire |
-| `dx12BlitSurface` | `clearToRed` (null source), `blitFromTexture` (source texture) | null source → the oracle's black clear; same-size/same-format source → `CopyTextureRegion`; otherwise clear + one-time W5 TODO. Records into the encoder's open list only |
+| `dx12BlitSurface` | `clearToRed` (null source), `blitFromTexture` (source texture) | null source → the oracle's black clear; same-size/same-format source → `CopyTextureRegion`; otherwise the fullscreen sampling blit (`blit.rs`, the `render_scale != 100` present path, SDR + HDR10 PSOs). Records into the encoder's open list only |
 | `dx12PresentSurface` | `present` | `Surface::present(vsync)` + deferred-delete flush |
 | `dx12DestroySurface` | `close` | `Surface::teardown` then COM release; best-effort, never throws |
 | `dx12GetBackBufferHandle` | P6 diagnostics | acquired back buffer's raw COM pointer, `0` when none |
@@ -576,9 +590,11 @@ Timestamp query harness, tombstone (no device, no GPU lease):
 [adapter] HARNESS OK
 ```
 
-Surface harness run (DLL 894464 bytes sha256 `f3f03ce8cb76eaa3`, AMD Radeon RX 9070 XT,
-2026-12-13, `DX12_DEBUG_LAYER=1`; the extra `ID3D12CommandAllocator`/list for the readback is
-created and released by `surface_raw.rs`, not the frame's command context):
+Surface harness run on the W3 scaled-blit DLL (1,214,976 bytes sha256 `576aefbde8e70cd4`, AMD
+Radeon RX 9070 XT, 2026-12-13, `DX12_DEBUG_LAYER=1`; the extra
+`ID3D12CommandAllocator`/list for the readback is created and released by `surface_raw.rs`, not
+the frame's command context). Frame 3 is the render-scale upscale, which is now a real presented
+image instead of the old clear fallback:
 
 ```text
 [surface] device probe: AMD Radeon RX 9070 XT (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (…)
@@ -589,17 +605,17 @@ created and released by `surface_raw.rs`, not the frame's command context):
 [surface] copy path=blitFromTexture
 [surface] copy readback centre=(16,32,48,255) corner=(16,32,48,255)
 [surface] frame 2 presented, suboptimal=false
-[surface] mismatch readback centre=(0,0,0,255)
-[surface] frame 3 (size-mismatch fallback) presented
+[surface] scaled readback centre=(200,0,0,255) corner=(200,0,0,255)
+[surface] frame 3 (render-scale upscale) presented
 [surface] surface create/configure/acquire/clear/copy/present/destroy ok
 [surface] validation: layer=on corruption=0 errors=0 warnings=0 non-clear-value-warnings=0 clean=true
-[surface] checks=43 failures=0
+[surface] checks=51 failures=0
 [surface] HARNESS OK
 ```
 
-The same harness was re-run on the W3.3 pipeline DLL (sha256 `a6bf3aaaab7fe443`) as the
-no-regression pass: `checks=43 failures=0`, validation clean (`corruption=0 errors=0 warnings=0`);
-its process-exit inventory is all `sev=WARNING id=0` like the other runs.
+The 51 checks are the original 43 plus the 9 back-buffer samples of the frame-3 upscale (one
+assertion per sample, all `(200,0,0,255)`); validation is clean
+(`corruption=0 errors=0 warnings=0`).
 
 `dll-diag.log` mechanism lines for the same run (workspace = repo root):
 
@@ -619,17 +635,19 @@ its process-exit inventory is all `sev=WARNING id=0` like the other runs.
 [dx12-native] blitSurface: copied 640x480 source into the acquired back buffer
 [dx12-native] blitSurface ok handle=0x…0001 idx=1 path=copy src=0x…0001 640x480 fmt=28
 [dx12-native] readbackSurfacePixels ok … idx=1 fence=4 centre=(16, 32, 48, 255)
-[dx12-native] blitSurface: cleared acquired back buffer rgba=(0, 0, 0, 1)
-[dx12-blit] fullscreen blit/upscale not wired in W3 (source 320x240 fmt=28 -> back buffer
-            640x480 fmt=28); the acquired back buffer was cleared instead. The scaled shader
-            blit + FSR dispatches are W5 (redstone-passes/W3 pre-upgrade path is not ported)
-[dx12-native] readbackSurfacePixels ok … idx=2 fence=6 centre=(0, 0, 0, 255)
+[dx12-blit] fullscreen blit pipeline ok rt=R8G8B8A8_UNORM fmt=28 pso=0x… srv_table=0
+            sampler=LinearClamp topology=TRIANGLES draw=3 vertices vs=752B ps=700B
+            (FSR/CAS/HUD are W5)
+[dx12-native] blitSurface: scaled blit 320x240 fmt=28 -> back buffer 640x480 fmt=28
+[dx12-blit] fullscreen scaled blit ok handle=0x…0001 idx=2 src=320x240 fmt=28 -> back buffer
+            640x480 fmt=28 sampler=LinearClamp uv=top-left (FSR/CAS/HUD are W5)
+[dx12-native] readbackSurfacePixels ok … idx=2 fence=6 centre=(200, 0, 0, 255)
 [dx12-native] destroySurface done handle=0x…0001 flushed=0 idle=true
 ```
 
-The readback proves the clear/copy reached the swapchain (`CreateRenderTargetView`/barriers/
-`CopyTextureRegion` on real back buffers), not merely that the calls returned. `fence=2,4,6` shows
-the readback's own signal is folded into the shared queue-fence value, so Java's
+The readback proves the clear/copy/draw reached the swapchain (`CreateRenderTargetView`/barriers/
+`CopyTextureRegion`/`DrawInstanced` on real back buffers), not merely that the calls returned.
+`fence=2,4,6` shows the readback's own signal is folded into the shared queue-fence value, so Java's
 `token = dx12GetFenceValue + 1` protocol can never be satisfied before the frame's submit
 (§1.2). The `presentSurface` `flags=512` is `DXGI_PRESENT_ALLOW_TEARING` for the `IMMEDIATE`
 present mode the self-test selects.
@@ -850,12 +868,13 @@ are delivered. What remains on the visible-frame path, in priority order:
 
 1. **Indirect draws** (`dx12DrawIndexedIndirect`/`dx12DrawIndirect`): stubbed, one-shot reason line
    (§7.2 gap 7).
-2. **The fullscreen blit / FSR upscaling and the HUD composite** behind a non-null
-   `dx12BlitSurface` source whose size or format differs from the back buffer (§7.1 gap 4): still a
-   clear + W5 TODO, so `render_scale != 100` presents black. `dx12SetHudOverlay` /
-   `dx12SetUpscaleParams` are the same W5 block (`redstone-passes` is still an empty crate), and the
-   render-scale + HUD-overlay path is what the shipped profile (`render_scale=67`, `hud_native=1`)
-   needs on top of this wave.
+2. **FSR/CAS upscaling, the HDR10 SDR→PQ transfer and the HUD-after-upscale composite** (§7.1 gap
+   4). The fullscreen **bilinear** present blit itself is delivered (§6.6): a non-null
+   `dx12BlitSurface` source whose size or format differs from the back buffer is now sampled into
+   the acquired back buffer, so `render_scale != 100` presents the rendered image instead of black.
+   `dx12SetHudOverlay` / `dx12SetUpscaleParams` are the same W5 block (`redstone-passes` is still an
+   empty crate); the HUD overlay is what the shipped profile (`render_scale=67`, `hud_native=1`)
+   still needs on top of this wave, and the HDR10 pipeline writes normalized values without PQ.
 3. **HDR push**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
 4. **The async renderer bundle**: `Dx12AsyncContext` already falls back to serial recording on the
    `0` handles `dx12InitAsyncRenderer` returns. Timestamp query pools are delivered (§4.7/§6.5);
@@ -994,6 +1013,94 @@ client/game was launched.
 Run command and evidence are §5; the debug-layer window for the real run is
 `corruption=0 errors=0 warnings=0` (the process-exit live-object inventory is the known §7 #11).
 
+### 6.6 Fullscreen scaled present blit — delivered (W3)
+
+The missing `render_scale != 100` present path is `renderer/crates/native/src/blit.rs`. It is the
+oracle's P22 fullscreen draw (`dx12_surface.cpp:1497-1617`, `initBlitPipeline` 6207-6489,
+`blitBindSourceTexture` 6507-6517) rebuilt on the W2 objects:
+
+| Piece | Implementation | Oracle |
+|---|---|---|
+| VS/PS | embedded HLSL literals in `blit.rs`, `D3DCompile`d through the existing `graphics::compile_stage` (`vs_5_1`/`ps_5_1`, entry `main`, flags 0) | `kBlitVS`/`kBlitPS` in `dx12_blit_shaders.h`, `compileShaderBytecode` |
+| Geometry | fullscreen **triangle** from `SV_VertexID` (`(-1,1)`, `(3,1)`, `(-1,-3)`), `DrawInstanced(3,1,0,0)`, no vertex/index buffer | 4-vertex quad + 6 indices, `DrawIndexedInstanced(6,1,0,0)` |
+| UV | `tc` is `(0,0)` at the attachment top-left; the source is presented upright (no Y flip) | the quad's `(-1,1)→(0,0)` / `(1,-1)→(1,1)` mapping |
+| Sampler | `BindingKind::SampledImage` → the W2 root signature's static `MIN_MAG_MIP_LINEAR` + `CLAMP` sampler (`s0`); `t0` is the one SRV table | the `D3D12_FILTER_MIN_MAG_MIP_LINEAR`/`CLAMP` static sampler, `t0` table |
+| PSO | `PipelineCache::get_or_create` from a `GraphicsPipelineDesc` (one opaque colour target, no depth, triangle list, cull off), one pipeline per back-buffer format: SDR `R8G8B8A8_UNORM` (GpuFormat 6) and HDR10 `R10G10B10A2_UNORM` (GpuFormat 48) | one PSO pair per RTV format (`pso`/`psoHdr`), cull none, `FrontCounterClockwise = FALSE` |
+| Descriptors | `push_descriptors` copies the source SRV from the session SRV heap into this frame's draw-ring slot and binds the table; the transient SRV slot is released immediately after the copy | `blitBindRawTextureSRV` writes the SRV into the draw ring and binds the table (the P24 fix: the handle must belong to the bound heap) |
+| Back buffer | raw `ForeignDispatch` block: `COMMON→RENDER_TARGET`, `OMSetRenderTargets`, full-attachment viewport/scissor, `DrawInstanced`, `RENDER_TARGET→COMMON` | the oracle's `transitionTo`/`RSSetViewports`/`OMSetRenderTargets`/draw/restore block |
+| Source state | `transition_texture(source, ResourceUse::ShaderRead)` before the draw, `ResourceUse::Common` after | `transitionTextureTo(..., PIXEL|NON_PIXEL_SHADER_RESOURCE)` then `COMMON` (step 7) |
+
+The pipeline is **lazy** (first scaled blit) and the PSO is cached per format; a compile/PSO failure
+is remembered so the per-frame path never retries. All fallible setup happens before the first
+back-buffer barrier, so a failure leaves the acquired buffer in `COMMON` and the caller records the
+oracle's black clear as a defined frame; the one-shot evidence line names the failure.
+
+`renderer/.tmp/jni-harness/BlitHarness.java` drives the real adapter on a real SDL HWND and reads
+every presented frame back through `dx12ReadbackSurfacePixels` (a real copy of the swapchain back
+buffer). Flows and measured pixels (SDR run, DLL sha256 `576aefbde8e70cd4`):
+
+1. **2× upscale** — 320×240 four-quadrant source (TL red, TR green, BL blue, BR white) into the
+   640×480 SDR back buffer: readback corners `(255,0,0,255)`/`(0,255,0,255)`/`(0,0,255,255)`/
+   `(255,255,255,255)` and centre `(159,191,191,255)` — the centre lands at source `(159.75,119.75)`,
+   so the value proves linear filtering across the quadrant boundary, and the corner order proves
+   the top-left UV orientation (a Y flip would swap red/blue).
+2. **160× upscale** — 4×4 quadrant source: same corner colours and a `(128,128,128,255)` centre
+   (an exact 4-quadrant average; a point sample would be one corner).
+3. **Exact-size copy** — 640×480 source in the back-buffer format: the `CopyTextureRegion` fast
+   path still produces the quadrant colours bit-exactly. On the HDR10 run the source is
+   `RGB10A2_UNORM`, so the copy path is covered on both swapchain formats.
+4. **Format-mismatch scaled path** — a 640×480 `RGBA16_FLOAT` source of `0.5` (same size, different
+   format) → `(128,128,128,255)`: the branch is selected by the format too, and the ROPs convert.
+5. **The shipped `render_scale=67` shape** — the surface is reconfigured to 1280×720 and a 857×482
+   source (857 = 1280×0.67 rounded) is presented: the same four corner colours, so a non-integer
+   scale ratio and non-256-byte-aligned source rows (3428 B) present correctly. This is the exact
+   shape the client profile uses.
+6. **Null source** — all nine samples `(0,0,0,255)`: the oracle's black clear branch.
+7. **Fail-soft** — a destroyed source handle records no exception and the frame still presents.
+8. **W2 state after the blit** — a 64×64 RGBA8 target clear + `dx12BeginRenderPass`/`dx12EndRenderPass`
+   + readback `(64,128,191,255)`: the per-context command/render-pass state is intact after the raw
+   back-buffer block (the `ForeignDispatch` guard invalidated the draw-state cache as designed).
+9. **Diag assertions** — exactly one `[dx12-blit] fullscreen blit pipeline ok rt=…` line, one
+   one-shot `[dx12-blit] fullscreen scaled blit ok … uv=top-left` line, four DEBUG scaled
+   recordings, one `path=copy` recording, and zero fallback/failure lines.
+
+The runs, `DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1` under the factory GPU leases
+`36f0d9d86f314702adea66befadaee2f` (first pass), `d21f63786c3d45e382bb7a6ad229dcab` (final DLL)
+and `47c2e45c02f749b184ff24c291433284` (render-scale shape), all `--owner w3-blit` and released
+after the runs; no Minecraft client was launched:
+
+```text
+[blit] surface=0x100000001 format=28 (SDR)
+[blit] 2x upscale readback TL=(255,0,0,255) TR=(0,255,0,255) BL=(0,0,255,255) BR=(255,255,255,255) centre=(159,191,191,255)
+[blit] 4x4 upscale readback TL=(255,0,0,255) TR=(0,255,0,255) BL=(0,0,255,255) BR=(255,255,255,255) centre=(128,128,128,255)
+[blit] exact-size copy readback TL=(255,0,0,255) TR=(0,255,0,255) BL=(0,0,255,255) BR=(255,255,255,255)
+[blit] format-mismatch readback centre=(128,128,128,255) TL=(128,128,128,255)
+[blit] render_scale=67 readback TL=(255,0,0,255) TR=(0,255,0,255) BL=(0,0,255,255) BR=(255,255,255,255)
+[blit] fail-soft stale source: no exception, frame submitted
+[blit] W2 pass-after-blit readback centre=(64,128,191,255)
+[blit] diag: pipeline_lines=1 (expected 1, rt=R8G8B8A8_UNORM), scaled_evidence=1 (expected 1), scaled_frames=4 (expected 4), copy_frames=1 (expected 1), unavailable=0, failed=0
+[blit] validation: layer=on corruption=0 errors=0 warnings=0 non-clear-value-warnings=0 clean=true
+[blit] checks=83 failures=0
+[blit] HARNESS OK
+```
+
+The `DX12_HDR=2` run created the forced HDR10 swapchain (`fmt=24`) and built the HDR10 PSO variant;
+it repeats every flow above with the same 8-bit-scaled readback values and
+`checks=83 failures=0`, `corruption=0 errors=0 warnings=0`:
+
+```text
+[blit] surface=0x100000001 format=24 (HDR10)
+[blit] diag pipeline: [dx12-blit] fullscreen blit pipeline ok rt=R10G10B10A2_UNORM fmt=24 pso=0x… srv_table=0 sampler=LinearClamp topology=TRIANGLES draw=3 vertices vs=752B ps=700B (FSR/CAS/HUD are W5)
+[blit] diag scaled: [dx12-blit] fullscreen scaled blit ok handle=0x… src=320x240 fmt=28 -> back buffer 640x480 fmt=24 sampler=LinearClamp uv=top-left (FSR/CAS/HUD are W5)
+[blit] validation: layer=on corruption=0 errors=0 warnings=0 non-clear-value-warnings=0 clean=true
+[blit] checks=83 failures=0
+[blit] HARNESS OK
+```
+
+The same DLL then passed the whole no-regression suite (`JniHarness` 45/45, `AdapterHarness`
+261/261, `PipelineHarness` 47/47, `RenderPassHarness` 243/243, `SurfaceHarness` 51/51,
+`QueryHarness` 25/25 + 13/13 tombstone), each with a clean validation window (§9).
+
 ## 7. Deviations from the frozen oracle
 
 | # | Oracle | Rust W3 | Why |
@@ -1015,7 +1122,7 @@ Run command and evidence are §5; the debug-layer window for the real run is
 | 15 | `dx12CreateSurface` prints the error and returns `nullptr` | logs the typed error and returns `0` | identical observable behaviour: `Dx12GpuSurface`'s constructor throws its own `IllegalStateException` on a zero handle (`jni_bridge_p5.cpp:47-58`) |
 | 16 | `dx12GetActiveSurfaceHandle` returns the raw `Dx12Surface*` | returns the registry handle | the value is opaque to Java and only fed back into the bridge's own exports (`dx12ReadbackSurfacePixels`); a stale one fails fast instead of dangling |
 | 17 | `readbackSurfacePixels` decodes HDR10 PQ→SDR (`hdrDecodeTexelToSdr8`) | 10-bit channels are scaled to 8-bit, **no PQ decode** | the PQ transfer function belongs to HDR presentation (W5/W6); the diagnostic samples only need "black vs not black", and no colour-accurate HDR claim is made |
-| 18 | a non-null blit is a fullscreen shader draw (bilinear/CAS + FSR/DLSS/XeSS), so a smaller source is upscaled | same-size/same-format source → `CopyTextureRegion`; any other size/format → black clear + one-time W5 TODO log | `CopyTextureRegion` cannot scale and the shader blit is not ported; claiming upscaling without it is exactly the overstatement `AGENTS.md` §9 forbids |
+| 18 | a non-null blit is a fullscreen shader draw (bilinear/CAS + FSR/DLSS/XeSS), so a smaller source is upscaled | same-size/same-format source → `CopyTextureRegion` (the exact-size fast path); any other size/format → the bilinear fullscreen sampling blit (§6.6). CAS sharpening, the FSR4/DLSS/XeSS handoff and the HUD overlay are W5 | the draw itself is now real and measured (corner/centre pixels in §6.6), so the upscale claim is no longer an overstatement; the upscaler providers and the sharpening pass still need their W5 ports, and the HDR10 variant deliberately lays out SDR values without PQ |
 | 19 | Java's `hdr=` mode reaches native through `dx12SetHdrConfig` before the first surface | that export is still an ABI v1 stub, so `dx12CreateSurface` resolves `HdrConfig::from_env(0, 203)` (SDR unless `DX12_HDR` overrides) | the W2 HDR decision exists but the push/status ABI is a separate W2 integration item; the surface layer must still create a working SDR swapchain until then |
 | 20 | `createGraphicsPipeline` prints to stderr and returns `nullptr` for **every** failure, including a truncated packed buffer | a malformed descriptor throws `IllegalStateException` with the field name and byte offset; a `D3DCompile`/`CreateGraphicsPipelineState` failure logs and returns `0` | the Java packer is the only writer of the buffer, so a zero handle would hide a packing bug. A compile/PSO failure is *not* a packing bug: Java handles `0` as "pipeline skipped, non-fatal" (the 26.4 optional pipelines need that path) |
 | 21 | a pipeline handle is a raw `Dx12Pipeline*`; `destroyPipeline` deletes it immediately | a generation-checked registry handle around `Arc<W2 GraphicsPipeline>`; destroy evicts the `CreateInfo` and defers the `Arc` release through the session retire queue while a list is open or the queue fence is behind | `PORTING-MANIFEST-support.md` §3 (generation-checked handles) plus the same no-release-under-in-flight-work rule the resources use; the oracle could only rely on Java's teardown ordering |
@@ -1036,13 +1143,14 @@ that same policy: malformed data throws, environment failures keep the oracle's 
 
 ### 7.1 W2 surface gaps this wave had to work around
 
-1. **No back-buffer-shaped clear/copy API.** `CommandContext::clear_color` and
+1. **No back-buffer-shaped clear/copy/draw API.** `CommandContext::clear_color` and
    `copy_texture_to_texture` take a `&Texture`; a swapchain back buffer is a bare
    `ID3D12Resource` with an RTV owned by `gpu::Surface`. The bridge therefore records the blit's
-   barriers/clear/copy on the encoder's open list through the public `ForeignDispatch` guard
+   barriers/clear/copy (and the scaled blit's `OMSetRenderTargets`/viewport/`DrawInstanced`;
+   `blit.rs`) on the encoder's open list through the public `ForeignDispatch` guard
    (`surface_raw.rs`), which keeps the one-open-list invariant and invalidates the draw-state
-   cache. Fix: W2 `clear_back_buffer`/`copy_to_back_buffer` (or a `Texture::wrap_external`) so the
-   state tracker can own the back buffer's `COMMON` restore too.
+   cache. Fix: W2 `clear_back_buffer`/`copy_to_back_buffer`/`draw_fullscreen_to_back_buffer` (or a
+   `Texture::wrap_external`) so the state tracker can own the back buffer's `COMMON` restore too.
 2. **Compact readback is not expressible legally.** `footprint::ReadbackPlan::plan` picks the
    per-row (spec-invalid) branch on `row_bytes % 256` alone, so a 256-aligned *staging* destination
    cannot select the legal single-copy branch — `CommandContext::copy_texture_to_buffer` has no
@@ -1054,11 +1162,14 @@ that same policy: malformed data throws, environment failures keep the oracle's 
    W2, but `dx12SetHdrConfig`/`dx12GetHdrStatus` are not wired, so the surface ignores Java's
    `hdr=` push and resolves only `DX12_HDR`/`DX12_HDR_PAPER_WHITE`. Fix: store the pushed config in
    the session and pass it to every new `SurfaceConfig`.
-4. **The fullscreen blit/upscale is not available.** W2 has copies and clears, not a sampling
-   blit, and `redstone-passes` is still an empty crate. `CopyTextureRegion` requires identical
-   dimensions/formats, so a render-resolution source (the shipped `render_scale=67` path) cannot be
-   presented. The bridge clears and logs the W5 TODO (§7 #18); do not read a visually correct
-   frame from this wave.
+4. **Resolved for the bilinear present path (W3): the fullscreen sampling draw.** W2 still has no
+   back-buffer-shaped draw API (gap 1), so the bridge records it through `ForeignDispatch`
+   (`blit.rs`); the pipeline/SRV/sampler are W2 objects, so nothing here duplicates the descriptor,
+   root-signature or PSO layers. A render-resolution source (the shipped `render_scale=67` path) is
+   now upscaled and presented (§6.6, SDR and HDR10 measured). **Still open (W5):** FSR4 / DLSS /
+   XeSS, CAS sharpening, the HDR10 SDR→PQ transfer and the `hud_native` premultiplied-alpha
+   composite (`redstone-passes` is still an empty crate); the HDR10 blit PSO currently writes the
+   sampled normalized values with no PQ.
 5. **`cmd::Retired` is resource-shaped.** It only carries `Texture`/`Buffer` (its own copy-scratch
    use), so deferring a destroyed sampler/texture-view needed a bridge-owned
    `RetireQueue<DeferredObject>`; `RetireQueue<T>` is generic but one shared queue type would avoid
@@ -1158,8 +1269,9 @@ that same policy: malformed data throws, environment failures keep the oracle's 
 
 `renderer/tools/abi/gen_abi.py` regenerates `exports/w2.rs` … `exports/w6.rs` from
 `abi_manifest.json`; running it without flags **replaces the W3-wired bodies with stubs**. The
-wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`/`query_raw.rs`; after
-a regeneration, re-point the **59** export bodies in §4.1/§4.2/§4.4/§4.5/§4.6/§4.7
+wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`/`blit.rs`/
+`query_raw.rs`; after a regeneration, re-point the **59** export bodies in
+§4.1/§4.2/§4.4/§4.5/§4.6/§4.7
 (11 device/resource + 14 command + 9 surface + 2 blit/readback + 3 pipeline + 14 render-pass/draw +
 6 timestamp/query) at
 `crate::bridge::*` (the only changed lines are the function bodies/parameter names). `--check` and
@@ -1171,7 +1283,7 @@ From the repo root unless noted. `cargo` commands run in `renderer/`.
 
 ```text
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
-  cargo exit: 0; dx12_mc.dll 1185280 bytes sha256=d983b5c787a35bbe
+  cargo exit: 0; dx12_mc.dll 1214976 bytes sha256=576aefbde8e70cd4
 python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0
 python renderer/tools/abi/gen_abi.py --check
@@ -1179,9 +1291,10 @@ python renderer/tools/abi/gen_abi.py --check
 cargo fmt --all -- --check                    # no diff
 cargo test --workspace                        # all pass; 5 GPU/lease-gated tests ignored
                                               #   (+3 ignored doc-tests)
-cargo test -p redstone-native                 # 37 passed (12 graphics::tests + 23 state::tests +
-                                              #   2 bridge tests; includes the render-pass decoding
-                                              #   and the tombstone query-pool contract)
+cargo test -p redstone-native                 # 41 passed (12 graphics::tests + 23 state::tests +
+                                              #   2 bridge tests + 4 blit::tests; includes the
+                                              #   render-pass decoding, the tombstone query-pool
+                                              #   contract and the blit PSO/root-signature plan)
 cargo clippy --workspace --all-targets -- -D warnings   # clean
 cargo check --workspace                       # clean
 ```
@@ -1217,27 +1330,40 @@ and a cull-off descriptor has a different identity digest from a cull-on one. `r
 `pipeline::tests` add the D3D12 mapping, the preserved solid/cull-back/CCW default, and the
 rasterizer's presence in `CreateInfo` identity (`PIPELINE.md` §10).
 
-GPU evidence (all on DLL 1,191,424 bytes sha256 `da668055b401d624`, AMD Radeon RX 9070 XT,
-`DX12_DEBUG_LAYER=1`): W3.6 `QueryHarness` 25/25 (real heap: `start=1438371411864`,
-`end=1438371423865`, frequency 100 MHz, `TimerQuery`'s `Dx12GpuQueryPool(6)` construction and
-`getValues(0,2)`), validation `corruption=0 errors=0 warnings=0`; `QueryHarness tombstone` 13/13
-with no device and no lease. No-regression on the same DLL: `JniHarness` 45/45, `AdapterHarness`
-261/261, `PipelineHarness` 47/47 and `RenderPassHarness` 243/243, each with a clean validation
-window (`corruption=0 errors=0 warnings=0`); the create lines read `raster=solid/none/ccw` and
-`raster=solid/back/ccw`. GPU lease `02b3be08989743a3986fd2fa0eb9d9db` (`--owner w3-query`) was
-released after the runs; no Minecraft client was launched. The
-debug layer's process-exit live-object inventory (all `id=0`) is the known §7 #11 gap (no
-`destroyDevice` export), not a leak: each harness's own validation window (device creation →
-teardown) is clean.
+W3 scaled blit adds `blit::tests::*` (4 tests, no device and no compiler): the two swapchain
+formats map to GpuFormat 6 (SDR) and 48 (HDR10) and everything else is rejected; the captured
+`CreateInfo` is one opaque colour target of the back-buffer format, no depth, triangle list, no
+vertex elements, and a root-signature plan with `cbv=0`, `srv=[t0]`, one `LinearClamp` static
+sampler and no UAV/root constants (the oracle's blit root signature); the SDR/HDR10 descriptors
+have different `PipelineKey`s while sharing the HLSL; and the fullscreen VS is `SV_VertexID`-only
+with the top-left UV (`1.0 - uv.y*2` in clip space, no `1.0 - IN.tc.y` in the PS).
+
+GPU evidence (all on the final W3 scaled-blit DLL 1,214,976 bytes sha256 `576aefbde8e70cd4`, AMD
+Radeon RX 9070 XT, `DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1`): `BlitHarness` **83/83 in SDR**
+(`fmt=28`) and **83/83 in HDR10** (`DX12_HDR=2`, swapchain `fmt=24`), validation
+`corruption=0 errors=0 warnings=0` in both (§6.6); W3.6 `QueryHarness` 25/25 (real heap:
+`start=1533257065130`, `end=1533257080396`, frequency 100 MHz, `TimerQuery`'s
+`Dx12GpuQueryPool(6)` construction and `getValues(0,2)`) and `QueryHarness tombstone` 13/13 with
+no device. No-regression on the same DLL: `JniHarness` 45/45, `AdapterHarness` 261/261,
+`PipelineHarness` 47/47, `RenderPassHarness` 243/243, `SurfaceHarness` 51/51 (its frame 3 now
+asserts the 320x240 → 640x480 upscale reads back `(200,0,0,255)` instead of the old black clear),
+each with a clean validation window (`corruption=0 errors=0 warnings=0`); the create lines read
+`raster=solid/none/ccw` and `raster=solid/back/ccw`. GPU leases
+`36f0d9d86f314702adea66befadaee2f` / `d21f63786c3d45e382bb7a6ad229dcab` /
+`47c2e45c02f749b184ff24c291433284` (`--owner w3-blit`) were released after the runs; no Minecraft
+client was launched. The debug layer's process-exit
+live-object inventory (all `id=0`) is the known §7 #11 gap (no `destroyDevice` export), not a
+leak: each harness's own validation window (device creation → teardown) is clean.
 
 ## 10. Next W3 steps
 
 The render-pass / clear / draw block (§4.6) and the rasterizer state (§7.2 gap 1) are done. Next,
 in dependency order:
 
-1. **Fullscreen blit / FSR hook (W5 or the blit owner)**: replace the size-mismatch clear fallback
-   with the shader blit, and hand the acquired back buffer's RTV to the FSR/HUD present hooks.
-   This is the one shipped-profile call that still produces a black frame (`render_scale=67`).
+1. **FSR/CAS + HUD present hooks (W5)**: the bilinear scaled blit is delivered (§6.6), so
+   `render_scale != 100` presents the rendered image. Still to hand to the present hooks: the
+   acquired back buffer's RTV (HUD-after-upscale composite, `dx12SetHudOverlay`), the CAS sharpen
+   pass (`dx12SetUpscaleParams`), the FSR4/DLSS/XeSS SR handoff, and the HDR10 SDR→PQ transfer.
 2. **Indirect draws (§7.2 gap 7)**: a `CommandContext` API for `ExecuteIndirect` that keeps the
    draw state valid, then wire `dx12DrawIndexedIndirect`/`dx12DrawIndirect`.
 3. **Empty scissor (§7.2 gap 8)**: an `Empty` scissor the bridge can record instead of skipping.
