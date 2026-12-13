@@ -66,6 +66,13 @@ pub use cmd::{
     classify_validation_message, color_clear_matches_hint, optimized_color_clear, ring_slot,
     subresource_index,
 };
+/// W4 ray-tracing contract types: the SBT 64-byte-start/32-byte-stride contract and the AS
+/// creation alignment, re-exported so `redstone-rt` does not have to reach into `contracts` by
+/// module path (`RT.md` §8 gap 5).
+pub use contracts::{
+    AS_BYTE_ALIGNMENT, ContractError, SBT_RECORD_ALIGNMENT, SBT_SHADER_IDENTIFIER_BYTES,
+    SBT_TABLE_START_ALIGNMENT, SbtAddress, SbtRecordStride, ShaderTable, ShaderTableLayout,
+};
 pub use descriptor::{
     CbvSrvUavHeap, DescriptorError, DescriptorWriter, FrameViewAllocator, FrameViewKey,
     FrameViewPlan, FrameViewStats, Sampler, SamplerHeap, TextureView, ViewKind,

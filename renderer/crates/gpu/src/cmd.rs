@@ -4192,6 +4192,62 @@ mod tests {
     }
 
     #[test]
+    fn the_tracker_rejects_a_transition_into_the_acceleration_structure_state() {
+        // D3D12 has no way to transition *into* D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE
+        // (debug layer ERROR 526, and the list then fails Close with E_INVALIDARG). A future pass
+        // that asks the tracker for it must get a typed error, not a doomed barrier.
+        let mut tracker = ResourceStateTracker::new();
+        let request = |target| TransitionRequest {
+            resource: ResourceId::for_test(11),
+            shape: ResourceShape::Buffer,
+            heap: HeapKind::Default,
+            initial_state: ResourceState::COMMON,
+            target,
+        };
+        tracker.begin_list();
+        assert_eq!(
+            tracker.transition(request(ResourceUse::AccelerationStructure)),
+            Err(TransitionError::AccelerationStructureTarget {
+                from: ResourceState::COMMON,
+            })
+        );
+        // The rejected plan left no tracked state behind.
+        assert_eq!(tracker.len(), 0);
+
+        // A buffer that *was created* in the AS state needs no transition into it: its initial
+        // state is already AS, so the same-target request is suppressed rather than rejected.
+        let mut tracker = ResourceStateTracker::new();
+        tracker.begin_list();
+        let already_as = TransitionRequest {
+            resource: ResourceId::for_test(12),
+            shape: ResourceShape::Buffer,
+            heap: HeapKind::Default,
+            initial_state: ResourceState::RAYTRACING_ACCELERATION_STRUCTURE,
+            target: ResourceUse::AccelerationStructure,
+        };
+        assert_eq!(
+            tracker.transition(already_as),
+            Ok(TransitionOutcome::SuppressedSameState)
+        );
+
+        // Leaving the AS state is legal and is what a readback-after-build path would record.
+        let to_common = TransitionRequest {
+            target: ResourceUse::Common,
+            ..already_as
+        };
+        match tracker.transition(to_common) {
+            Ok(TransitionOutcome::Barrier(barrier)) => {
+                assert_eq!(
+                    barrier.before(),
+                    ResourceState::RAYTRACING_ACCELERATION_STRUCTURE
+                );
+                assert_eq!(barrier.after(), ResourceState::COMMON);
+            }
+            other => panic!("expected an AS -> COMMON barrier, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn copy_range_and_alignment_errors_carry_the_offending_field() {
         assert!(check_range("copy", 0, 16, 16).is_ok());
         assert!(matches!(

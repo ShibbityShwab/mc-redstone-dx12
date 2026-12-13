@@ -61,6 +61,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use redstone_rt::scene::SectionUpload;
+
 use crate::blit::{self, BlitPipelines, BlitVariant};
 use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
@@ -426,7 +428,10 @@ pub(crate) struct QueryPool {
 /// The two timestamp backends a registered pool can have.
 enum QueryPoolKind {
     /// A real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap with its READBACK buffer.
-    Real(query_raw::QueryHeap),
+    ///
+    /// Boxed: the heap owns two GPU buffers, and the tombstone variant is empty — without the
+    /// indirection every `QueryPool` entry would be sizeof(heap) bytes (`large_enum_variant`).
+    Real(Box<query_raw::QueryHeap>),
     /// No GPU recording: writes are counted, reads return `0`.
     Tombstone,
 }
@@ -445,7 +450,7 @@ impl QueryPool {
     /// The real heap, or `None` for the tombstone.
     fn real_mut(&mut self) -> Option<&mut query_raw::QueryHeap> {
         match &mut self.kind {
-            QueryPoolKind::Real(heap) => Some(heap),
+            QueryPoolKind::Real(heap) => Some(heap.as_mut()),
             QueryPoolKind::Tombstone => None,
         }
     }
@@ -708,6 +713,12 @@ pub(crate) struct Session {
     /// so the sampler/texture-view descriptor releases go through the same fence-keyed queue as
     /// textures and buffers; `RetireQueue` is generic exactly for this.
     pub(crate) retire: RetireQueue<DeferredObject>,
+    /// The W4.1 ray-tracing scene: CPU section registry plus the BLAS/TLAS state.
+    ///
+    /// One per session/device. Uploads decode on the calling (chunk-worker) thread and allocate no
+    /// GPU object; the render thread's `dx12RtBuildScene` records the BLAS/TLAS builds. The scene
+    /// owns its AS buffers and retire tickets, so its GPU resources die with the session.
+    pub(crate) rt: redstone_rt::accel::AccelScene,
 }
 
 impl Session {
@@ -755,6 +766,7 @@ impl Session {
             blit: BlitPipelines::default(),
             hud: HudOverlayState::default(),
             retire: RetireQueue::new(),
+            rt: redstone_rt::accel::AccelScene::new(),
         })
     }
 
@@ -898,6 +910,14 @@ impl Bridge {
         self.session.as_ref().ok_or(BridgeError::NotInitialized)
     }
 
+    /// Create-or-reuse the session, returning it mutably (the RT scene lives in it).
+    fn ensure_session_mut(&mut self) -> Result<&mut Session, BridgeError> {
+        if self.session.is_none() {
+            self.session = Some(Session::create()?);
+        }
+        self.session.as_mut().ok_or(BridgeError::NotInitialized)
+    }
+
     fn session(&self) -> Result<&Session, BridgeError> {
         self.session.as_ref().ok_or(BridgeError::NotInitialized)
     }
@@ -936,6 +956,72 @@ impl Bridge {
         self.session
             .as_ref()
             .map_or(0, |session| session.device.timestamp_frequency())
+    }
+
+    // -- RT scene (W4.1) ---------------------------------------------------
+
+    /// `dx12RtUpdateSection`: decode one packed section into the CPU registry.
+    ///
+    /// Returns `false` (with one WARN line) for every rejection, exactly like the oracle's
+    /// `failQuiet`: this runs on a chunk-worker thread and an exception would abort the whole
+    /// section-build batch (`jni_bridge_p68.cpp:21-24`).
+    fn rt_update_section(&mut self, upload: SectionUpload<'_>) -> Result<bool, BridgeError> {
+        let session = self.ensure_session_mut()?;
+        match session.rt.update_section(upload) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtUpdateSection: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtRemoveSection`: drop every layer of `node`; `false` when nothing was registered.
+    fn rt_remove_section(&mut self, node: i64) -> Result<bool, BridgeError> {
+        let session = self.ensure_session_mut()?;
+        Ok(session.rt.remove_section(node))
+    }
+
+    /// `dx12RtClearScene`: drop the whole scene (world exit / dimension change).
+    fn rt_clear_scene(&mut self) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        session.rt.reset();
+        Ok(())
+    }
+
+    /// `dx12RtBuildScene`: record this frame's BLAS builds and (when dirty) the TLAS.
+    ///
+    /// The caller (Java) has an open list on `ctx`; the scene records through the W2 context's
+    /// `ForeignDispatch` guard. A build failure logs and returns `false`: Java's driver counts a
+    /// dispatch failure and skips the frame (`Dx12RtShadowDriver.java:891-895`), it does not throw.
+    fn rt_build_scene(&mut self, ctx: u64) -> Result<bool, BridgeError> {
+        let Bridge {
+            session, encoders, ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        let encoder = encoders.get_mut(ctx)?;
+        let Session { device, rt, .. } = session;
+        match rt.build(device, &mut encoder.context) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtBuildScene: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtStats`: the oracle's `sections=%d built=%d tris=%d tlas=%s` line.
+    fn rt_stats(&self) -> String {
+        match &self.session {
+            Some(session) => session.rt.stats().line(),
+            None => "sections=0 built=0 tris=0 tlas=no".to_owned(),
+        }
     }
 
     // -- ray tracing -------------------------------------------------------
@@ -983,7 +1069,7 @@ impl Bridge {
             Some(session) => match query_raw::QueryHeap::create(&session.device, size) {
                 Ok(heap) => {
                     log_query_real_once(&heap.summary());
-                    (QueryPoolKind::Real(heap), "real")
+                    (QueryPoolKind::Real(Box::new(heap)), "real")
                 }
                 Err(error) => {
                     evidence(format!(
@@ -4430,6 +4516,34 @@ pub(crate) fn dxr_smoke_test() -> String {
         .unwrap_or_else(|error| format!("DXR smoke: FAIL session access failed: {error}"))
 }
 
+// -- RT scene (W4.1) ----------------------------------------------------------
+
+/// `dx12RtUpdateSection`: decode one packed section into the session's RT scene.
+pub(crate) fn rt_update_section(upload: SectionUpload<'_>) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_update_section(upload))
+}
+
+/// `dx12RtRemoveSection`: remove every layer of a section node.
+pub(crate) fn rt_remove_section(node: i64) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_remove_section(node))
+}
+
+/// `dx12RtClearScene`: clear the whole RT scene.
+pub(crate) fn rt_clear_scene() -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_clear_scene())
+}
+
+/// `dx12RtBuildScene`: record the frame's BLAS/TLAS builds on the encoder's open list.
+pub(crate) fn rt_build_scene(ctx: u64) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_build_scene(ctx))
+}
+
+/// `dx12RtStats`: the scene statistics line.
+pub(crate) fn rt_stats() -> String {
+    with_bridge(|bridge| Ok(bridge.rt_stats()))
+        .unwrap_or_else(|_| "sections=0 built=0 tris=0 tlas=no".to_owned())
+}
+
 // -- timestamp query pools ----------------------------------------------------
 
 /// `dx12CreateQueryPool`: a generation-checked pool handle (real heap or tombstone).
@@ -5690,5 +5804,75 @@ mod tests {
         assert!(line.contains("event=PASS"), "{line}");
         assert!(line.contains("hit=2048"), "{line}");
         assert!(line.contains("miss=2048"), "{line}");
+    }
+
+    /// One packed section with a single quad (two triangles): face record + 128 B palette entry.
+    fn synthetic_packed_section() -> Vec<u8> {
+        let mut bytes = vec![0u8; 32 + 128];
+        let packed = 7u32 | (7u32 << 8) | (7u32 << 16);
+        bytes[0..4].copy_from_slice(&packed.to_le_bytes());
+        bytes[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let corners = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        for (corner, xyz) in corners.into_iter().enumerate() {
+            let base = 32 + corner * 32;
+            for (axis, value) in xyz.into_iter().enumerate() {
+                let offset = base + axis * 4;
+                bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            bytes[base + 20..base + 24].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: creates the session device and records BLAS/TLAS builds"]
+    fn the_rt_scene_export_path_uploads_builds_and_clears() {
+        // The ABI path without a JVM: `dx12CreateDevice` -> `dx12CreateCommandEncoder` ->
+        // `dx12BeginCommandList` -> `dx12RtUpdateSection` -> `dx12RtBuildScene` ->
+        // `dx12EndCommandList` -> `dx12Submit`/`dx12WaitForFence` -> `dx12RtStats`, then remove and
+        // clear. The bridge's direct-ByteBuffer marshalling is the only untested layer (JVM-only);
+        // everything below it is the exact code the export calls.
+        let _ = create_device().expect("device session");
+        let encoder = create_command_encoder().expect("command encoder");
+        begin_command_list(encoder, None).expect("begin list");
+        let bytes = synthetic_packed_section();
+        let upload = SectionUpload {
+            key: redstone_rt::scene::RtKey::new(1, 0),
+            cx: 0,
+            cy: 1,
+            cz: 2,
+            vertex_bytes: &bytes,
+            vertex_stride: 32,
+            vertex_count: (bytes.len() / 32) as i32,
+            index_bytes: &[0u8; 6],
+            index_count: 3,
+            index32: false,
+        };
+        assert!(rt_update_section(upload).expect("update section"));
+        assert!(rt_build_scene(encoder).expect("build scene"));
+        end_command_list(encoder).expect("end list");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the scene build submission must complete"
+        );
+        let stats = rt_stats();
+        println!("rt stats: {stats}");
+        assert!(stats.contains("sections=1"), "{stats}");
+        assert!(stats.contains("built=1"), "{stats}");
+        assert!(stats.contains("tris=2"), "{stats}");
+        assert!(stats.contains("tlas=yes"), "{stats}");
+        // Remove drops the node's layers; a second remove is a no-op; clear empties the scene.
+        assert!(rt_remove_section(1).expect("remove"));
+        assert!(!rt_remove_section(1).expect("second remove"));
+        rt_clear_scene().expect("clear");
+        assert_eq!(rt_stats(), "sections=0 built=0 tris=0 tlas=no");
+        destroy_command_encoder(encoder);
     }
 }

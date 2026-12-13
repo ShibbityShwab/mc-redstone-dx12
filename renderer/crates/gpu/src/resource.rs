@@ -407,6 +407,14 @@ pub enum TransitionError {
         /// Rejected target.
         target: ResourceUse,
     },
+    /// A transition targeted the acceleration-structure state.
+    ///
+    /// D3D12 only accepts `D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE` as a creation
+    /// state; transitioning into it is invalid (debug layer ERROR 526 and a failed `Close`).
+    AccelerationStructureTarget {
+        /// The state the resource reported before the rejected transition.
+        from: ResourceState,
+    },
 }
 
 impl fmt::Display for TransitionError {
@@ -431,6 +439,12 @@ impl fmt::Display for TransitionError {
                     target.name()
                 )
             }
+            Self::AccelerationStructureTarget { from } => write!(
+                f,
+                "cannot transition from {from} into the acceleration-structure state: it is a \
+                 creation-time state (create the buffer with \
+                 BufferUsage::RAYTRACING_ACCELERATION)"
+            ),
         }
     }
 }
@@ -725,6 +739,12 @@ impl TextureUsage {
 /// `dx12_device.cpp:1597-1601`) and `UAV` adds `ALLOW_UNORDERED_ACCESS` (`:1723-1726`). Every other
 /// bit is preserved in [`Self::raw`] and never interpreted — the oracle did the same, so a Java bit
 /// this port does not model cannot change how a buffer is created.
+///
+/// [`Self::RAYTRACING_ACCELERATION`] is a **Rust-side** bit with no Java caller: the W4 scene
+/// creates BLAS/TLAS storage, and D3D12 requires both `ALLOW_UNORDERED_ACCESS` and the
+/// `RAYTRACING_ACCELERATION_STRUCTURE` *creation* state (a transition into that state is invalid).
+/// The bit is deliberately outside the Java flag range the ABI forwards (1/2/8/32/1024), so a
+/// future Java usage flag cannot silently create an acceleration structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BufferUsage(u32);
 
@@ -740,6 +760,8 @@ impl BufferUsage {
     pub const VERTEX: u32 = 32;
     /// UAV bit (`kBufferUsageUav = 1024`, `dx12_device.h:675`).
     pub const UAV: u32 = 1024;
+    /// Rust-only: the buffer is a BLAS/TLAS, created in the AS state (`0x400000`).
+    pub const RAYTRACING_ACCELERATION: u32 = 2048;
 
     /// No usage flags.
     pub const NONE: Self = Self(0);
@@ -780,7 +802,26 @@ impl BufferUsage {
 
     /// `kBufferUsageUav`.
     pub const fn uav(self) -> bool {
-        self.contains(Self::UAV)
+        // An acceleration structure is a UAV resource in D3D12
+        // (`D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS` is required), so the flag derivation below
+        // treats both bits the same. `raw()` still reports exactly what the caller passed.
+        self.contains(Self::UAV) || self.contains(Self::RAYTRACING_ACCELERATION)
+    }
+
+    /// Whether this buffer is a BLAS/TLAS.
+    pub const fn raytracing(self) -> bool {
+        self.contains(Self::RAYTRACING_ACCELERATION)
+    }
+
+    /// The bits this layer interprets for creation.
+    pub const fn known_bits(self) -> u32 {
+        self.0
+            & (Self::MAP_READ
+                | Self::MAP_WRITE
+                | Self::COPY
+                | Self::VERTEX
+                | Self::UAV
+                | Self::RAYTRACING_ACCELERATION)
     }
 
     /// The heap the oracle picks for these bits (`pickBufferHeapType`).
@@ -1484,6 +1525,7 @@ pub struct Buffer {
     description: BufferDescription,
     usage: BufferUsage,
     heap: HeapKind,
+    initial_state: ResourceState,
     mapped_base: Option<*mut c_void>,
     debug_name: String,
 }
@@ -1499,6 +1541,17 @@ impl Buffer {
         if usage.uav() && heap != HeapKind::Default {
             return Err(ResourceError::UavRequiresDefaultHeap { heap });
         }
+        // D3D12 has exactly one creation-time acceleration-structure state; a transition into it
+        // is invalid (debug layer ERROR 526). `BufferUsage::RAYTRACING_ACCELERATION` therefore
+        // overrides the heap's default initial state. The declared size is the prebuild's
+        // `ResultDataMaxSizeInBytes`, which is **not** guaranteed to be 256-aligned (the real
+        // driver returns values like 5820); the 256-byte rule applies to the GPU virtual address,
+        // which the allocation width (`allocation_width`, 256-aligned) already guarantees.
+        let initial_state = if usage.raytracing() {
+            ResourceState::RAYTRACING_ACCELERATION_STRUCTURE
+        } else {
+            heap.initial_state()
+        };
         let desc = buffer_resource_desc(description, buffer_resource_flags(usage));
         let heap_properties = D3D12_HEAP_PROPERTIES {
             Type: heap.d3d12(),
@@ -1517,7 +1570,7 @@ impl Buffer {
                     &heap_properties,
                     D3D12_HEAP_FLAG_NONE,
                     &desc,
-                    heap.initial_state().d3d12(),
+                    initial_state.d3d12(),
                     None,
                     &mut resource,
                 )
@@ -1542,7 +1595,7 @@ impl Buffer {
             "[dx12-gpu] {debug_name} stride={} alloc={} initial=0x{:x}",
             description.stride().get(),
             description.allocation_width(),
-            heap.initial_state().bits()
+            initial_state.bits()
         );
         Ok(Self {
             id: ResourceId::next(),
@@ -1551,6 +1604,7 @@ impl Buffer {
             description,
             usage,
             heap,
+            initial_state,
             mapped_base: None,
             debug_name,
         })
@@ -1601,9 +1655,15 @@ impl Buffer {
         ResourceShape::Buffer
     }
 
-    /// The state a fresh buffer starts in (`initialStateFor(heapType)`).
+    /// The state this buffer was created in.
+    ///
+    /// Normally the heap's `initialStateFor` (COMMON for DEFAULT, GENERIC_READ for UPLOAD,
+    /// COPY_DEST for READBACK). A [`BufferUsage::RAYTRACING_ACCELERATION`] buffer is the one
+    /// exception: it is created in
+    /// [`ResourceState::RAYTRACING_ACCELERATION_STRUCTURE`], because D3D12 has no transition into
+    /// that state.
     pub const fn initial_state(&self) -> ResourceState {
-        self.heap.initial_state()
+        self.initial_state
     }
 
     /// `ID3D12Resource::GetGPUVirtualAddress`. UPLOAD buffers have one too; READBACK buffers
@@ -2700,6 +2760,13 @@ impl ResourceState {
         Self(Self::NON_PIXEL_SHADER_RESOURCE.0 | Self::PIXEL_SHADER_RESOURCE.0);
     /// `D3D12_RESOURCE_STATE_GENERIC_READ` (UPLOAD-heap initial state).
     pub const GENERIC_READ: Self = Self(2755);
+    /// `D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE` (4194304).
+    ///
+    /// This is a **creation-time** state only: D3D12 rejects a transition *into* it (debug layer
+    /// ERROR 526, and the command list then fails `Close` with `E_INVALIDARG`), while transitions
+    /// *out* of it are legal. It is created by [`BufferUsage::RAYTRACING_ACCELERATION`] and also
+    /// does not decay at the end of a command list, so an AS stays traversable across frames.
+    pub const RAYTRACING_ACCELERATION_STRUCTURE: Self = Self(0x0040_0000);
 
     /// The raw D3D12 bits.
     pub const fn bits(self) -> u32 {
@@ -2732,6 +2799,7 @@ impl ResourceState {
             2048 => "COPY_S",
             512 => "INDIRECT",
             2755 => "GENERIC_READ",
+            0x0040_0000 => "AS",
             _ => "COMBINED",
         }
     }
@@ -2741,7 +2809,16 @@ impl ResourceState {
     /// `RENDER_TARGET` and `DEPTH_WRITE` do not, which is why `endCommandList` must return them
     /// explicitly (`dx12_device.cpp:2713-2739`).
     pub const fn decays_to_common(self) -> bool {
-        !matches!(self.0, 4 | 16)
+        // RENDER_TARGET (4) and DEPTH_WRITE (16) are the only states the oracle restores
+        // explicitly. Acceleration-structure state is sticky: the BLAS/TLAS built in one frame is
+        // traversed by `DispatchRays` many frames later without a barrier, so treating it as
+        // decaying would force a (rejected) transition back into the AS state.
+        !matches!(self.0, 4 | 16 | 0x0040_0000)
+    }
+
+    /// Whether this is the ray-tracing acceleration-structure state.
+    pub const fn is_raytracing_acceleration(self) -> bool {
+        self.0 == Self::RAYTRACING_ACCELERATION_STRUCTURE.0
     }
 }
 
@@ -2776,6 +2853,9 @@ pub enum ResourceUse {
     CopySource,
     /// Copy destination: `COPY_DEST`.
     CopyDest,
+    /// Acceleration-structure state: creation-time only (see
+    /// [`ResourceState::RAYTRACING_ACCELERATION_STRUCTURE`]).
+    AccelerationStructure,
     /// Present: `PRESENT` (numeric 0, distinct from `COMMON` only by intent).
     Present,
 }
@@ -2795,6 +2875,7 @@ impl ResourceUse {
             Self::IndirectArgument => ResourceState::INDIRECT_ARGUMENT,
             Self::CopySource => ResourceState::COPY_SOURCE,
             Self::CopyDest => ResourceState::COPY_DEST,
+            Self::AccelerationStructure => ResourceState::RAYTRACING_ACCELERATION_STRUCTURE,
             Self::Present => ResourceState::COMMON,
         }
     }
@@ -2813,6 +2894,7 @@ impl ResourceUse {
             Self::IndirectArgument => "INDIRECT_ARGUMENT",
             Self::CopySource => "COPY_SOURCE",
             Self::CopyDest => "COPY_DEST",
+            Self::AccelerationStructure => "ACCELERATION_STRUCTURE",
             Self::Present => "PRESENT",
         }
     }
@@ -2848,6 +2930,10 @@ impl ResourceShape {
                 | ResourceUse::DepthWrite
                 | ResourceUse::DepthRead
                 | ResourceUse::Present => Err(TransitionError::BufferUse { target }),
+                // AS state is a legal *state* for a buffer (its creation state), so the shape
+                // check accepts it; `ResourceStateTracker::transition` rejects it as a transition
+                // target when the resource is not already in it.
+                ResourceUse::AccelerationStructure => Ok(()),
                 _ => Ok(()),
             },
             Self::ColorTexture => match target {
@@ -2855,7 +2941,10 @@ impl ResourceShape {
                 | ResourceUse::DepthRead
                 | ResourceUse::VertexOrConstant
                 | ResourceUse::Index
-                | ResourceUse::IndirectArgument => Err(TransitionError::ColorTextureUse { target }),
+                | ResourceUse::IndirectArgument
+                | ResourceUse::AccelerationStructure => {
+                    Err(TransitionError::ColorTextureUse { target })
+                }
                 _ => Ok(()),
             },
             Self::DepthTexture => match target {
@@ -2863,6 +2952,7 @@ impl ResourceShape {
                 | ResourceUse::VertexOrConstant
                 | ResourceUse::Index
                 | ResourceUse::IndirectArgument
+                | ResourceUse::AccelerationStructure
                 | ResourceUse::Present => Err(TransitionError::DepthTextureUse { target }),
                 _ => Ok(()),
             },
@@ -3113,6 +3203,19 @@ impl ResourceStateTracker {
         // not the barrier can be emitted.
         request.shape.check_use(request.target)?;
         let to = request.target.state();
+        // Acceleration-structure state exists only at creation: reject a transition into it from
+        // any other state before it can reach the command list (debug layer ERROR 526, then
+        // `Close` fails with E_INVALIDARG and the whole list is lost).
+        if to.is_raytracing_acceleration() {
+            let from = self
+                .states
+                .get(&request.resource)
+                .copied()
+                .unwrap_or(request.initial_state);
+            if !from.is_raytracing_acceleration() {
+                return Err(TransitionError::AccelerationStructureTarget { from });
+            }
+        }
         if !request.heap.allows_transition() {
             let from = request.initial_state;
             if from == to {
@@ -3531,6 +3634,50 @@ mod tests {
             TextureUsage::from_raw(TextureUsage::COPY_SRC).unknown_bits(),
             0
         );
+    }
+
+    #[test]
+    fn acceleration_structure_usage_is_a_default_heap_uav_with_the_as_initial_state() {
+        let as_usage = BufferUsage::from_raw(BufferUsage::RAYTRACING_ACCELERATION);
+        assert!(as_usage.raytracing());
+        assert!(as_usage.uav(), "an AS needs ALLOW_UNORDERED_ACCESS");
+        assert_eq!(as_usage.heap_kind(), HeapKind::Default);
+        assert_eq!(as_usage.raw(), 2048);
+        // `buffer_resource_flags` is the creation contract the AS path relies on.
+        assert!(
+            crate::resource::buffer_resource_flags(as_usage).0
+                & windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                    .0
+                != 0
+        );
+        // A plain DEFAULT buffer keeps COMMON; only the AS bit switches the creation state.
+        assert!(
+            !BufferUsage::from_raw(BufferUsage::UAV).raytracing(),
+            "the Java UAV bit never creates an AS"
+        );
+        // The AS bit is outside the Java-forwarded flag range, so a Java usage int cannot set it.
+        for java_bit in [
+            BufferUsage::MAP_READ,
+            BufferUsage::MAP_WRITE,
+            BufferUsage::COPY,
+            BufferUsage::VERTEX,
+            BufferUsage::UAV,
+        ] {
+            assert!(!BufferUsage::from_raw(java_bit).raytracing());
+        }
+        assert_eq!(crate::contracts::AS_BYTE_ALIGNMENT, 256);
+    }
+
+    #[test]
+    fn an_acceleration_structure_prebuild_size_is_rounded_up_only_in_the_allocation() {
+        // The real driver's `ResultDataMaxSizeInBytes` is not 256-aligned (measured: 5820 B for a
+        // two-triangle BLAS). The declared span stays exact; the D3D12 allocation width is rounded
+        // to the AS alignment, which is what makes the GPU virtual address AS-aligned.
+        let description = BufferDescription::for_buffer(1, 5_820).expect("description");
+        assert_eq!(description.size_bytes(), 5_820);
+        assert_eq!(description.allocation_width(), 5_888);
+        assert_eq!(crate::contracts::AS_BYTE_ALIGNMENT, 256);
+        assert_eq!(description.allocation_width() % 256, 0);
     }
 
     #[test]
@@ -4057,6 +4204,17 @@ mod tests {
         assert!(!ResourceState::RENDER_TARGET.decays_to_common());
         assert!(!ResourceState::DEPTH_WRITE.decays_to_common());
         assert!(ResourceState::UNORDERED_ACCESS.decays_to_common());
+        // AS state is sticky across command lists (a TLAS built this frame is traversed later).
+        assert!(!ResourceState::RAYTRACING_ACCELERATION_STRUCTURE.decays_to_common());
+        assert!(ResourceState::RAYTRACING_ACCELERATION_STRUCTURE.is_raytracing_acceleration());
+        assert_eq!(
+            ResourceState::RAYTRACING_ACCELERATION_STRUCTURE.bits(),
+            0x0040_0000
+        );
+        assert_eq!(
+            ResourceState::RAYTRACING_ACCELERATION_STRUCTURE.name(),
+            "AS"
+        );
     }
 
     #[test]
@@ -4087,6 +4245,9 @@ mod tests {
             buffer.check_use(Present),
             Err(TransitionError::BufferUse { .. })
         ));
+        // A buffer may be *in* AS state (its creation state); the tracker rejects transitions into
+        // it, which is a different question from the shape matrix.
+        assert!(buffer.check_use(AccelerationStructure).is_ok());
 
         let color = ResourceShape::ColorTexture;
         assert!(color.check_use(RenderTarget).is_ok());
@@ -4104,6 +4265,10 @@ mod tests {
             color.check_use(Index),
             Err(TransitionError::ColorTextureUse { .. })
         ));
+        assert!(matches!(
+            color.check_use(AccelerationStructure),
+            Err(TransitionError::ColorTextureUse { .. })
+        ));
 
         let depth = ResourceShape::DepthTexture;
         assert!(depth.check_use(DepthWrite).is_ok());
@@ -4116,6 +4281,10 @@ mod tests {
         ));
         assert!(matches!(
             depth.check_use(Present),
+            Err(TransitionError::DepthTextureUse { .. })
+        ));
+        assert!(matches!(
+            depth.check_use(AccelerationStructure),
             Err(TransitionError::DepthTextureUse { .. })
         ));
         // Every error renders a message naming the state.
@@ -4334,5 +4503,59 @@ mod tests {
         // Saturation instead of a wrap.
         assert_eq!(retire_required_fence(0, u64::MAX), u64::MAX);
         assert_eq!(FENCE_BLOCKED_BY_OPEN_LIST, u64::MAX);
+    }
+
+    /// The W4 AS contract on a real device: a DEFAULT-heap buffer created *in* the AS state (not
+    /// transitioned into it) and a TLAS SRV written into a shader-visible heap. The full
+    /// build/traverse path is proven by `redstone-rt`'s leased scene/mask probes; this probe
+    /// isolates the two W2 additions so a regression is attributable.
+    #[test]
+    #[ignore = "requires a D3D12 GPU and the factory GPU lease; never run under plain cargo test"]
+    fn acceleration_structure_buffer_and_srv_probe_require_a_lease() {
+        use crate::cmd::ValidationTail;
+        use crate::descriptor::DescriptorWriter;
+        use crate::device::device_smoke_test;
+        use crate::heap::{DescriptorHeap, DescriptorHeapType, HeapSlot};
+
+        let device = device_smoke_test().expect("device probe");
+        let mut validation = ValidationTail::open();
+        // A realistic prebuild size is *not* 256-aligned (the driver returns 5820 B for a
+        // two-triangle BLAS); the allocation is what gets rounded.
+        let description = BufferDescription::for_buffer(1, 5_820).expect("description");
+        let buffer = Buffer::create(
+            &device,
+            BufferUsage::from_raw(BufferUsage::RAYTRACING_ACCELERATION),
+            description,
+        )
+        .expect("AS buffer");
+        assert!(buffer.usage().raytracing());
+        assert_eq!(
+            buffer.initial_state(),
+            ResourceState::RAYTRACING_ACCELERATION_STRUCTURE
+        );
+        assert_eq!(buffer.size(), 5_820);
+        assert_eq!(buffer.description().allocation_width(), 5_888);
+
+        let heap = DescriptorHeap::create(&device, DescriptorHeapType::CbvSrvUav, 1, true)
+            .expect("descriptor heap");
+        let writer = DescriptorWriter::new(&device, &heap);
+        writer
+            .write_acceleration_structure_srv(HeapSlot::new(0), buffer.gpu_virtual_address())
+            .expect("TLAS SRV");
+        assert!(matches!(
+            writer.write_acceleration_structure_srv(HeapSlot::new(0), 0),
+            Err(crate::descriptor::DescriptorError::NullAccelerationStructure)
+        ));
+
+        let _ = device.drain_info_queue();
+        if let Some(tail) = validation.as_mut() {
+            tail.drain();
+            assert!(
+                tail.counts().is_clean(),
+                "AS probe validation: {}",
+                tail.counts().summary()
+            );
+        }
+        assert_eq!(device.removed_reason(), 0);
     }
 }

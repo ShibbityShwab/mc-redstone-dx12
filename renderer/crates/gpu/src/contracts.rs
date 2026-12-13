@@ -38,6 +38,15 @@ pub const BUFFER_ALLOCATION_ALIGNMENT: u64 = 256;
 /// `StartAddress` (raygen, miss, hit-group) must be 64-byte aligned.
 pub const SBT_TABLE_START_ALIGNMENT: u64 = 64;
 
+/// `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT`: a BLAS/TLAS
+/// resource must be created at a size that is a multiple of 256 B.
+///
+/// The D3D12 `CreateCommittedResource` call rounds the allocation up to
+/// [`BUFFER_ALLOCATION_ALIGNMENT`] anyway, but a *declared* size that is not
+/// 256-aligned under-allocates what the prebuild reported, so the AS creation
+/// path rejects it instead of handing the runtime a short buffer.
+pub const AS_BYTE_ALIGNMENT: u64 = 256;
+
 /// `D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT`: record strides must be a
 /// multiple of 32 bytes. A 32-byte stride is legal; a 32-byte-aligned *table
 /// start* is not.

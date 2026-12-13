@@ -210,6 +210,22 @@ pub enum DxrError {
         /// `ScratchDataSizeInBytes`.
         scratch: u64,
     },
+
+    /// The sun-mask probe (or a dispatch) needs a built TLAS.
+    #[error("no active TLAS to trace against (build the RT scene first)")]
+    NoActiveTlas,
+
+    /// The sun-mask probe's compact readback needs a 256-byte row.
+    #[error(
+        "sun-mask probe grid {grid} is unsupported: an R32_FLOAT row of {grid} texels is \
+         {row_bytes} B, but the single-copy readback path needs a 256-byte row (grid multiple of 64)"
+    )]
+    MaskGrid {
+        /// Requested grid width/height.
+        grid: u32,
+        /// The row byte count that would result.
+        row_bytes: u32,
+    },
 }
 
 impl DxrError {

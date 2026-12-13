@@ -153,6 +153,15 @@ fence, so it needs no `&Device` and can run from the render thread later.
 * Every transition is planned by `ResourceStateTracker`: same-state transitions are
   suppressed, UPLOAD/READBACK heaps are never transitioned (the S3 guard), and the
   end-of-list `COMMON` restore is emitted by `end` for every tracked resource.
+* **Acceleration-structure state (W4.1).** `ResourceState::RAYTRACING_ACCELERATION_STRUCTURE` is
+  creation-time only: `ResourceStateTracker::transition` rejects any request whose target is that
+  state and whose current/initial state is not (`TransitionError::AccelerationStructureTarget`).
+  The rejection exists because the D3D12 debug layer reports ERROR 526 for such a barrier and the
+  list then fails `Close` with `E_INVALIDARG`, losing the whole recording. Transitions *out* of AS
+  state are legal and tracked normally; `decays_to_common` is false for AS (the state is sticky
+  across command lists, which is what lets a TLAS built this frame be traversed next frame). A
+  `BufferUsage::RAYTRACING_ACCELERATION` buffer therefore starts in AS state and is never handed
+  to the tracker unless a pass explicitly moves it out.
 
 ## 6. Render passes: viewport ≠ scissor
 

@@ -37,13 +37,14 @@ use std::fmt;
 use thiserror::Error;
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-    D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_SHADER_RESOURCE_VIEW_DESC,
-    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D,
-    D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
+    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_GPU_DESCRIPTOR_HANDLE,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV, D3D12_SHADER_RESOURCE_VIEW_DESC,
+    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+    D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
     D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN};
 
 use redstone_diag::{Level, counter, diag, evidence};
 
@@ -115,6 +116,10 @@ pub enum DescriptorError {
         /// Byte the probe read back.
         actual: u8,
     },
+
+    /// An acceleration-structure SRV was requested with a null GPU address.
+    #[error("acceleration-structure SRV needs a non-zero GPU virtual address")]
+    NullAccelerationStructure,
 }
 
 impl DescriptorError {
@@ -132,7 +137,8 @@ impl DescriptorError {
             Self::Contract(_)
             | Self::NotShaderVisible { .. }
             | Self::MissingHeap { .. }
-            | Self::ProbeMismatch { .. } => None,
+            | Self::ProbeMismatch { .. }
+            | Self::NullAccelerationStructure => None,
         }
     }
 
@@ -145,7 +151,8 @@ impl DescriptorError {
             Self::Contract(_)
             | Self::NotShaderVisible { .. }
             | Self::MissingHeap { .. }
-            | Self::ProbeMismatch { .. } => false,
+            | Self::ProbeMismatch { .. }
+            | Self::NullAccelerationStructure => false,
         }
     }
 }
@@ -273,6 +280,24 @@ impl TextureView {
     }
 }
 
+/// The `D3D12_SHADER_RESOURCE_VIEW_DESC` of a ray-tracing acceleration-structure SRV.
+///
+/// Pure, so the format/dimension/mapping contract is unit-testable without a device. A TLAS SRV
+/// has `Format = UNKNOWN` and no resource argument: the acceleration structure's GPU virtual
+/// address lives in `Anonymous.RaytracingAccelerationStructure.Location`.
+pub fn acceleration_structure_srv_desc(location: u64) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+    D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_UNKNOWN,
+        ViewDimension: D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            RaytracingAccelerationStructure: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
+                Location: location,
+            },
+        },
+    }
+}
+
 /// Writes descriptors into one shader-visible CBV/SRV/UAV heap.
 ///
 /// Also the primitive the W2 `draw_state` push filler needs: it iterates
@@ -374,6 +399,35 @@ impl<'a> DescriptorWriter<'a> {
             )
         };
         counter!("gpu.descriptor.buffer_uav").inc();
+        Ok(())
+    }
+
+    /// Write a ray-tracing acceleration-structure SRV at `slot`.
+    ///
+    /// This is the one SRV whose resource argument is `null`: a TLAS SRV carries the acceleration
+    /// structure's GPU virtual address in the *view description*
+    /// (`D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE`), so it cannot be expressed with
+    /// the texture/buffer writers above even though it occupies an ordinary SRV slot.
+    pub fn write_acceleration_structure_srv(
+        &self,
+        slot: HeapSlot,
+        location: u64,
+    ) -> Result<(), DescriptorError> {
+        if location == 0 {
+            return Err(DescriptorError::NullAccelerationStructure);
+        }
+        let handle = self.cpu_handle(slot)?;
+        let description = acceleration_structure_srv_desc(location);
+        // SAFETY: a TLAS SRV has no resource argument (the address is in the description); `handle`
+        // is a live slot of this shader-visible CBV/SRV/UAV heap.
+        unsafe {
+            self.device.raw_device().CreateShaderResourceView(
+                None::<&ID3D12Resource>,
+                Some(&description),
+                handle,
+            )
+        };
+        counter!("gpu.descriptor.as_srv").inc();
         Ok(())
     }
 
@@ -1386,5 +1440,39 @@ mod tests {
             report.contains("gpu_work=0"),
             "the probe must submit no GPU work"
         );
+    }
+
+    #[test]
+    fn acceleration_structure_srv_is_a_tlas_srv_with_the_address_in_the_view() {
+        let location = 0x0000_1234_5678_9ABC;
+        let description = acceleration_structure_srv_desc(location);
+        assert_eq!(
+            description.Format,
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN
+        );
+        assert_eq!(
+            description.ViewDimension,
+            D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE
+        );
+        assert_eq!(
+            description.Shader4ComponentMapping,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+        );
+        // SAFETY: the constructor writes exactly this union arm.
+        let observed = unsafe {
+            description
+                .Anonymous
+                .RaytracingAccelerationStructure
+                .Location
+        };
+        assert_eq!(observed, location);
+    }
+
+    #[test]
+    fn a_null_acceleration_structure_address_is_a_typed_error() {
+        let error = DescriptorError::NullAccelerationStructure;
+        assert_eq!(error.hr(), None);
+        assert!(!error.is_device_lost());
+        assert!(error.to_string().contains("non-zero GPU virtual address"));
     }
 }

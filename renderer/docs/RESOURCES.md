@@ -101,6 +101,18 @@ buffer description (`CONTRACTS.md` §1). This layer adds the D3D12 mapping and h
 * **Uninterpreted bits.** Only MAP_READ/MAP_WRITE/UAV affect creation; every other Java bit is preserved
   in `BufferUsage::raw()` and has no effect, exactly like the oracle. (The oracle's own comments call
   bit 8 both `COPY_SRC` and `COPY_DST`; creation never branches on it, so it is `BufferUsage::COPY` here.)
+* **Acceleration structures (W4.1).** `BufferUsage::RAYTRACING_ACCELERATION` (`2048`) is a
+  **Rust-side** bit with no Java caller (it is outside the Java-forwarded 1/2/8/32/1024 range, so a
+  future Java flag cannot create an AS by accident). It forces the DEFAULT heap,
+  `ALLOW_UNORDERED_ACCESS`, and — the reason it exists — makes `Buffer::create` pass
+  `D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE` as the *initial* state. D3D12 has no way
+  to transition **into** that state (debug layer ERROR 526, and the command list then fails
+  `Close` with `E_INVALIDARG`); transitions **out** are legal, and the state is sticky across
+  command lists (a TLAS built this frame is traversed later), so `ResourceState::decays_to_common`
+  is `false` for it. `Buffer::initial_state()` reports the creation state, not the heap default.
+  The declared size is the prebuild's `ResultDataMaxSizeInBytes`, which is **not** 256-aligned
+  (measured: 5,820 B); the 256-byte AS alignment applies to the GPU virtual address, which the
+  256-aligned allocation width already guarantees.
 * **Map/unmap.** `validate_map_range` is the oracle's check set (`:1958-1965`): the access needs its
   usage bit, the heap must be host visible, and `offset + length` must fit the declared size
   (zero-length at the end is legal). `Buffer::map` returns a `MappedRange` that borrows the buffer
@@ -145,6 +157,7 @@ All four view descriptions are pure values with `to_d3d12()`; creation lives in
 | SRV buffer | `for_texel_buffer(GpuFormat, offset, length)`, `for_structured_buffer(StrideBytes, offset, length)` | texel element size from `footprint::DxgiFormat::block_size` (one format table for copies and views, `FOOTPRINT.md` §9); structured stride is the contract type |
 | UAV texture | `UavViewDescription::for_texture(desc, mip)` | requires the `UAV` usage bit; 2D/2DArray/3D; depth formats rejected without a TYPELESS resource |
 | UAV buffer | `for_structured_buffer(StrideBytes, offset, length)` | `Format = UNKNOWN`, `StructureByteStride = stride`, counter 0 |
+| TLAS SRV | `DescriptorWriter::write_acceleration_structure_srv(slot, location)` | `Format = UNKNOWN`, `D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE`, address in `RaytracingAccelerationStructure.Location` (the resource argument is `None`); a zero address is `DescriptorError::NullAccelerationStructure`. `acceleration_structure_srv_desc(location)` is the pure, unit-tested description. |
 | RTV | `RtvViewDescription::for_texture(desc, mip)` | `Texture2DArray` when `layers > 1` (the oracle's `makeRtvDesc`, `:3046-3064`), `MipSlice = mip`; depth formats and volumes rejected |
 | DSV | `DsvViewDescription::for_texture(desc, mip)` | `Texture2DArray` when `layers > 1`, depth aspect required |
 

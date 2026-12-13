@@ -603,7 +603,7 @@ fn read_f32(bytes: &[u8], offset: usize) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The captured first section dumped by the C++ oracle
@@ -611,7 +611,7 @@ mod tests {
     ///
     /// sha256 = 2dfe311279bb42f0630ab5c3dbb78e08f299f2abec7f5be50740c51d2f330328
     /// 1696 B = 29 face records (928 B) + 6 baked-quad entries (768 B).
-    const FIXTURE_HEX: &str = concat!(
+    pub(crate) const FIXTURE_HEX: &str = concat!(
         "1607ac00ff77ab2f336666337ce470ec60ec5ce40000000000000000000000001607ac00ff77ab2fffffffff50f060f0",
         "50f040f00100000000000000000000001607ac00ff77ab2fcccccccc40f050f060f050f0020000000000000000000000",
         "1607ac00ff77ab2f7a28287a70e87ce05ce060e80300000000000000000000001607ac00ff77ab2f99995b7a60f070f0",
@@ -705,6 +705,12 @@ mod tests {
             "fixture hex has an odd nibble"
         );
         bytes
+    }
+
+    /// The captured fixture bytes, for the W4.1 scene tests (which replay the same decode through
+    /// the upload contract). `cfg(test)` only: the shipped path never reads a capture.
+    pub(crate) fn fixture_section_bytes() -> Vec<u8> {
+        hex_bytes(FIXTURE_HEX)
     }
 
     fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {

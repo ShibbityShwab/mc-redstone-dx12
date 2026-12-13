@@ -10,9 +10,9 @@ use super::*;
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtBuildScene(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
+    env.with_env(|env| -> JniResult<jboolean> { crate::bridge::rt_build_scene(env, ctx) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -22,7 +22,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtClearScene(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rt_clear_scene(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -340,9 +340,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtReflectionStats(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRemoveSection(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _key: jlong,
+    key: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
+    env.with_env(|env| -> JniResult<jboolean> { crate::bridge::rt_remove_section(env, key) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -387,7 +387,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtStats(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_stats(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -397,20 +397,35 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtStats(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtUpdateSection(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _key: jlong,
-    _layer: jint,
-    _cx: jint,
-    _cy: jint,
-    _cz: jint,
-    _vertexBuffer: jobject,
-    _vertexStride: jint,
-    _vertexCount: jint,
-    _indexBuffer: jobject,
-    _indexCount: jint,
-    _index32: jboolean,
+    key: jlong,
+    layer: jint,
+    cx: jint,
+    cy: jint,
+    cz: jint,
+    vertexBuffer: jobject,
+    vertexStride: jint,
+    vertexCount: jint,
+    indexBuffer: jobject,
+    indexCount: jint,
+    index32: jboolean,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_update_section(
+            env,
+            key,
+            layer,
+            cx,
+            cy,
+            cz,
+            vertexBuffer,
+            vertexStride,
+            vertexCount,
+            indexBuffer,
+            indexCount,
+            index32,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Selects the lighting pipeline: 0 = legacy sun mask, 1 = RTGI radiance mode.

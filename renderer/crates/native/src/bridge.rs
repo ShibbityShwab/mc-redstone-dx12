@@ -18,6 +18,8 @@ use jni::sys::{
     jintArray, jlong, jlongArray, jobject, jstring,
 };
 
+use redstone_rt::scene::{RtKey, SectionUpload};
+
 use crate::state::{self, BridgeError, ColorPassRequest, DepthPassRequest, PushBindingRequest};
 
 /// The exception class the frozen JNI bridge used (`native/src/jni_bridge.cpp:27`).
@@ -1240,6 +1242,127 @@ pub(crate) fn dxr_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
     let line = state::dxr_smoke_test();
     redstone_diag::evidence(&line);
     Ok(env.new_string(line)?.into_raw())
+}
+
+// -- RT scene (W4.1) ---------------------------------------------------------
+
+/// `vertexStride * vertexCount` bounded by the direct buffer's capacity, like the frozen bridge
+/// (`jni_bridge_p68.cpp:48-51`).
+fn bounded_bytes(stride: jint, count: jint, capacity: usize) -> usize {
+    let product = i64::from(stride).saturating_mul(i64::from(count));
+    product.clamp(0, capacity as i64) as usize
+}
+
+/// `dx12RtUpdateSection`: hand the packed section bytes to the RT scene decoder.
+///
+/// The direct buffers are read-only during the call; `vertexStride` is the 32 B packed face
+/// record, `vertexCount` the Java-side upper bound (`Dx12RtScene.java:214-234`), and the index
+/// bytes are the shared placeholder the decoder never reads. Every rejection is a `false` with a
+/// logged reason, never an exception: this runs on a chunk-worker thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_update_section(
+    env: &mut Env<'_>,
+    key: jlong,
+    layer: jint,
+    cx: jint,
+    cy: jint,
+    cz: jint,
+    vertex_buffer: jobject,
+    vertex_stride: jint,
+    vertex_count: jint,
+    index_buffer: jobject,
+    index_count: jint,
+    index32: jboolean,
+) -> JniResult<jboolean> {
+    if vertex_buffer.is_null() || index_buffer.is_null() {
+        return Ok(JNI_FALSE);
+    }
+    // SAFETY: both objects are this export's arguments (live local references for the call); the
+    // ABI documents them as direct ByteBuffers (`Dx12RtScene.java:286`).
+    let vertex_buffer = unsafe { JByteBuffer::from_raw(env, vertex_buffer) };
+    let index_buffer = unsafe { JByteBuffer::from_raw(env, index_buffer) };
+    let (vertex_pointer, vertex_capacity) = match (
+        env.get_direct_buffer_address(&vertex_buffer),
+        env.get_direct_buffer_capacity(&vertex_buffer),
+    ) {
+        (Ok(pointer), Ok(capacity)) if !pointer.is_null() && capacity > 0 => (pointer, capacity),
+        _ => return Ok(JNI_FALSE),
+    };
+    let (index_pointer, index_capacity) = match (
+        env.get_direct_buffer_address(&index_buffer),
+        env.get_direct_buffer_capacity(&index_buffer),
+    ) {
+        (Ok(pointer), Ok(capacity)) if !pointer.is_null() && capacity > 0 => (pointer, capacity),
+        _ => return Ok(JNI_FALSE),
+    };
+    let vertex_bytes = bounded_bytes(vertex_stride, vertex_count, vertex_capacity);
+    // `jni` 0.22's `jboolean` is a real `bool` (jni-sys 0.4), so no `!= 0` conversion is needed.
+    let index_stride = if index32 { 4 } else { 2 };
+    let index_bytes = bounded_bytes(index_stride, index_count, index_capacity);
+    if vertex_bytes == 0 || index_bytes == 0 {
+        return Ok(JNI_FALSE);
+    }
+    // SAFETY: the direct-buffer mappings are valid for their capacities for the duration of the
+    // call; the slices are read-only and do not outlive it.
+    let vertex_bytes = unsafe { std::slice::from_raw_parts(vertex_pointer, vertex_bytes) };
+    let index_bytes = unsafe { std::slice::from_raw_parts(index_pointer, index_bytes) };
+    let upload = SectionUpload {
+        key: RtKey::new(key, layer),
+        cx,
+        cy,
+        cz,
+        vertex_bytes,
+        vertex_stride,
+        vertex_count,
+        index_bytes,
+        index_count,
+        index32,
+    };
+    match state::rt_update_section(upload) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtRemoveSection`: drop every layer of one section node.
+pub(crate) fn rt_remove_section(env: &mut Env<'_>, key: jlong) -> JniResult<jboolean> {
+    match state::rt_remove_section(key) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtClearScene`: clear the whole scene (void export, best-effort like the oracle).
+pub(crate) fn rt_clear_scene(_env: &mut Env<'_>) -> JniResult<()> {
+    if let Err(error) = state::rt_clear_scene() {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtBuildScene`: record this frame's BLAS/TLAS builds on the open list.
+pub(crate) fn rt_build_scene(env: &mut Env<'_>, ctx: jlong) -> JniResult<jboolean> {
+    match state::rt_build_scene(state::as_handle(ctx)) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtStats`: `sections=%d built=%d tris=%d tlas=%s`.
+pub(crate) fn rt_stats(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::rt_stats())?.into_raw())
 }
 
 // -- surfaces ----------------------------------------------------------------
