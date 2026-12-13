@@ -281,13 +281,28 @@ impl DxcRuntime {
 
     /// Compile `source` for `target` (the smoke passes [`super::TARGET_PROFILE`]).
     pub fn compile(&self, source: &str, target: &str) -> Result<CompiledLibrary, DxcError> {
+        self.compile_with_defines(source, target, &[])
+    }
+
+    /// Compile `source` for `target` with extra preprocessor arguments.
+    ///
+    /// The authored sun-cone library's sample count and cone angle are compile-time defines
+    /// (`RT_SUN_CONE_SAMPLES`, `RT_SUN_ANGLE_DEG`, the pattern macro); the runtime fallback path
+    /// must pass the same set the build-time artifact was compiled with so the two agree.
+    pub fn compile_with_defines(
+        &self,
+        source: &str,
+        target: &str,
+        defines: &[String],
+    ) -> Result<CompiledLibrary, DxcError> {
         let utils: IDxcUtils = self.create_instance(CLSID_DxcUtils, "IDxcUtils")?;
         let compiler: IDxcCompiler3 = self.create_instance(CLSID_DxcCompiler, "IDxcCompiler3")?;
         // `IDxcUtils` is not needed for an include-free in-memory compile, but creating it proves
         // the runtime is the real DXC and not a stub DLL that only exports the function.
         let _ = &utils;
 
-        let arguments = compile_arguments(target);
+        let mut arguments: Vec<&str> = compile_arguments(target).to_vec();
+        arguments.extend(defines.iter().map(String::as_str));
         let wide: Vec<Vec<u16>> = arguments.iter().map(|argument| wide(argument)).collect();
         let pcwstrs: Vec<PCWSTR> = wide.iter().map(|text| PCWSTR(text.as_ptr())).collect();
         let buffer = DxcBuffer {

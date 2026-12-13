@@ -202,7 +202,13 @@ pub(super) fn execute(device: &Device, dxil: &[u8]) -> Result<SmokeOutcome, DxrE
     }
 
     // -- RTPSO + SBT ------------------------------------------------------------------------
-    let pipeline = create_state_object(device5, dxil, root.raw())?;
+    let pipeline = create_state_object(
+        device5,
+        dxil,
+        root.raw(),
+        rtpso::PAYLOAD_BYTES,
+        rtpso::ATTRIBUTE_BYTES,
+    )?;
     let properties: ID3D12StateObjectProperties = pipeline
         .cast()
         .map_err(|error| GpuError::hresult("cast ID3D12StateObjectProperties", &error))?;
@@ -484,10 +490,12 @@ fn tlas_inputs(instance_address: u64) -> D3D12_BUILD_RAYTRACING_ACCELERATION_STR
 }
 
 /// Build the RTPSO from the compiled DXIL and the smoke root signature.
-fn create_state_object(
+pub(crate) fn create_state_object(
     device5: &ID3D12Device5,
     dxil: &[u8],
     root: &ID3D12RootSignature,
+    payload_bytes: u32,
+    attribute_bytes: u32,
 ) -> Result<ID3D12StateObject, DxrError> {
     let export_names: Vec<Vec<u16>> = rtpso::EXPORTS.iter().map(|name| wide(name)).collect();
     let associated_names: Vec<Vec<u16>> = rtpso::ASSOCIATED_EXPORTS
@@ -526,8 +534,8 @@ fn create_state_object(
         IntersectionShaderImport: PCWSTR(std::ptr::null()),
     };
     let shader_config = D3D12_RAYTRACING_SHADER_CONFIG {
-        MaxPayloadSizeInBytes: rtpso::PAYLOAD_BYTES,
-        MaxAttributeSizeInBytes: rtpso::ATTRIBUTE_BYTES,
+        MaxPayloadSizeInBytes: payload_bytes,
+        MaxAttributeSizeInBytes: attribute_bytes,
     };
     let pipeline_config = D3D12_RAYTRACING_PIPELINE_CONFIG {
         MaxTraceRecursionDepth: rtpso::MAX_TRACE_RECURSION,
@@ -589,7 +597,7 @@ fn subobject<T>(kind: D3D12_STATE_SUBOBJECT_TYPE, desc: &T) -> D3D12_STATE_SUBOB
 }
 
 /// Copy one export's 32-byte shader identifier.
-fn shader_identifier(
+pub(crate) fn shader_identifier(
     properties: &ID3D12StateObjectProperties,
     export: &'static str,
 ) -> Result<[u8; rtpso::IDENTIFIER_BYTES], DxrError> {
@@ -732,7 +740,7 @@ fn instance_desc_bytes(acceleration_structure: u64) -> [u8; INSTANCE_DESC_BYTES 
 }
 
 /// A NUL-terminated UTF-16 string.
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 

@@ -1,0 +1,278 @@
+//! Build-time DXC compilation of the ray-tracing shader artifacts (W4.2).
+//!
+//! `PORTING-MANIFEST-rt.md` §6 chose **build-time** DXC (`lib_6_3`, one artifact per define set)
+//! over the oracle's runtime `dxcompiler.dll` search. This script finds the machine's `dxc.exe`,
+//! compiles each catalogued RT source (the three C++-oracle libraries that are already authored,
+//! plus the two Rust-side snapshots that used to live in `redstone-rt`), and emits
+//! `$OUT_DIR/artifacts.rs` with `include_bytes!` references and the compiler's version string.
+//!
+//! # Define-set keys
+//!
+//! The authored sun-cone library is compiled for the **shipped profile**
+//! (`RT_SUN_CONE_SAMPLES=4`, `RT_SUN_ANGLE_DEG=0.2670`, dynamic pattern). Any other runtime
+//! configuration falls back to the in-process `dxcompiler.dll` compile
+//! (`redstone_rt::dxc`), which is retained as the diagnostic/live-tuning path. The artifact key is
+//! the canonical `(samples, angle_ten_thousandths, static_pattern)` triple in
+//! `redstone_shaders::artifacts::SunConeDefines`, and the key recorded here must be produced by
+//! the same canonicalisation the runtime uses (`new` below is mirrored by the generated constant).
+//!
+//! # Missing DXC is not a build failure
+//!
+//! Machines without DXC (CI, a bare checkout) must still build the workspace: this script emits an
+//! empty artifact table plus a `cargo:warning`, and every RT consumer then uses the runtime DXC
+//! fallback. A DXC that *is* found but fails to compile a source is a hard build error — that is a
+//! broken artifact, not a missing tool.
+//!
+//! # Discovery order
+//!
+//! 1. `DX12_DXC_EXE` (full path to `dxc.exe`),
+//! 2. `DX12_DXC_DIR` (`<dir>/dxc.exe`),
+//! 3. `<repo>/tools/dxc/bin/x64/dxc.exe` (the workspace package the oracle looks for),
+//! 4. `<repo>/../tools/dxc/bin/x64/dxc.exe` (the legacy layout beside the checkout),
+//! 5. the highest `%ProgramFiles(x86)%\Windows Kits\10\bin\*\x64\dxc.exe` (then `%ProgramFiles%`),
+//! 6. `dxc.exe` on `PATH`.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The DXC target profile every RT library uses.
+const TARGET: &str = "lib_6_3";
+
+/// One source to compile into an artifact.
+struct Spec {
+    /// Catalog id (`ShaderId::<name>`).
+    id: &'static str,
+    /// Absolute source path.
+    source: PathBuf,
+    /// Output file name inside `OUT_DIR`.
+    output: &'static str,
+    /// Define arguments (part of the artifact key).
+    defines: &'static [&'static str],
+    /// `Some((samples, angle_ten_thousandths, static_pattern))` for the authored sun-cone set.
+    sun_cone: Option<(u32, u32, bool)>,
+}
+
+fn main() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    // renderer/crates/shaders -> renderer/crates -> renderer -> repo root.
+    let repo = manifest
+        .ancestors()
+        .nth(3)
+        .expect("crate lives at renderer/crates/shaders")
+        .to_path_buf();
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DX12_DXC_EXE");
+    println!("cargo:rerun-if-env-changed=DX12_DXC_DIR");
+
+    let specs = [
+        Spec {
+            id: "DxrSmoke",
+            source: manifest.join("hlsl").join("dxr_smoke.hlsl"),
+            output: "dxr_smoke.dxil",
+            defines: &[],
+            sun_cone: None,
+        },
+        Spec {
+            id: "SunMaskProbe",
+            source: manifest.join("hlsl").join("sun_mask_probe.hlsl"),
+            output: "sun_mask_probe.dxil",
+            defines: &[],
+            sun_cone: None,
+        },
+        Spec {
+            id: "RtSunConeShadow",
+            source: repo
+                .join("native")
+                .join("shaders")
+                .join("rt_sun_cone_shadow.hlsl"),
+            output: "rt_sun_cone_shadow_shipped.dxil",
+            defines: &[
+                "-DRT_SUN_CONE_SAMPLES=4",
+                "-DRT_SUN_ANGLE_DEG=0.2670",
+                "-DRT_SUN_DYNAMIC_PATTERN=1",
+            ],
+            sun_cone: Some((4, 2670, false)),
+        },
+    ];
+    for spec in &specs {
+        println!("cargo:rerun-if-changed={}", spec.source.display());
+    }
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let generated = out_dir.join("artifacts.rs");
+    let Some(dxc) = discover_dxc(&repo) else {
+        fs::write(
+            &generated,
+            "// Built without dxc.exe: every RT consumer falls back to the runtime DXC loader.\n\
+             use crate::artifacts::BakedArtifact;\n\
+             pub const BAKED_DXC: &str = \"\";\n\
+             static ARTIFACTS: [BakedArtifact; 0] = [];\n\
+             pub fn baked() -> &'static [BakedArtifact] { &ARTIFACTS }\n",
+        )
+        .expect("write generated artifacts");
+        println!(
+            "cargo:warning=redstone-shaders: dxc.exe not found; RT shader artifacts are unavailable \
+             and the runtime DXC fallback will be used"
+        );
+        return;
+    };
+    let version = dxc_version(&dxc);
+    let mut entries = String::new();
+    for spec in &specs {
+        let output = out_dir.join(spec.output);
+        compile(&dxc, &spec.source, &output, spec.defines);
+        let key = match spec.sun_cone {
+            Some((samples, angle, static_pattern)) => format!(
+                "Some(crate::artifacts::SunConeDefines::from_ten_thousandths({samples}, {angle}, \
+                 {static_pattern}))"
+            ),
+            None => "None".to_owned(),
+        };
+        entries.push_str(&format!(
+            "    BakedArtifact {{\n        shader: ShaderId::{id},\n        sun_cone: {key},\n        \
+             bytes: include_bytes!(r\"{path}\"),\n        dxc: BAKED_DXC,\n    }},\n",
+            id = spec.id,
+            path = forward_slashes(&output),
+        ));
+    }
+    let source = format!(
+        "// Generated by renderer/crates/shaders/build.rs. Do not edit.\n\
+         use crate::artifacts::BakedArtifact;\n\
+         use crate::catalog::ShaderId;\n\
+         pub const BAKED_DXC: &str = {version:?};\n\
+         static ARTIFACTS: [BakedArtifact; {count}] = [\n{entries}];\n\
+         pub fn baked() -> &'static [BakedArtifact] {{ &ARTIFACTS }}\n",
+        count = specs.len(),
+    );
+    fs::write(&generated, source).expect("write generated artifacts");
+    println!("cargo:rustc-env=REDSTONE_DXC_BUILD={version}");
+}
+
+/// Compile one source and verify the DXIL container.
+fn compile(dxc: &Path, source: &Path, output: &Path, defines: &[&str]) {
+    let mut command = Command::new(dxc);
+    command.args(["-T", TARGET, "-O3", "-HV", "2018"]);
+    command.args(defines);
+    command.arg("-Fo").arg(output).arg(source);
+    let result = command
+        .output()
+        .unwrap_or_else(|error| panic!("failed to run {}: {error}", dxc.display()));
+    if !result.status.success() {
+        panic!(
+            "dxc failed for {} ({}):\n{}",
+            source.display(),
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let bytes = fs::read(output).unwrap_or_else(|error| {
+        panic!(
+            "dxc reported success but wrote no {}: {error}",
+            output.display()
+        )
+    });
+    assert!(
+        bytes.starts_with(b"DXBC"),
+        "dxc output for {} is not a DXIL container",
+        source.display()
+    );
+}
+
+/// The compiler's version line (first line of `--version`), or `"unknown"`.
+fn dxc_version(dxc: &Path) -> String {
+    let Ok(output) = Command::new(dxc).arg("--version").output() else {
+        return "unknown".to_owned();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+/// Locate `dxc.exe` in the documented order.
+fn discover_dxc(repo: &Path) -> Option<PathBuf> {
+    if let Some(path) = env_path("DX12_DXC_EXE") {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Some(dir) = env_path("DX12_DXC_DIR") {
+        let candidate = dir.join("dxc.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let candidates = [
+        repo.join("tools")
+            .join("dxc")
+            .join("bin")
+            .join("x64")
+            .join("dxc.exe"),
+        repo.parent()
+            .map(|parent| {
+                parent
+                    .join("tools")
+                    .join("dxc")
+                    .join("bin")
+                    .join("x64")
+                    .join("dxc.exe")
+            })
+            .unwrap_or_default(),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(candidate) = windows_kits_dxc() {
+        return Some(candidate);
+    }
+    // The loader search finds an `dxc.exe` on PATH; the command itself resolves it per call.
+    let probe = Command::new("dxc.exe").arg("--version").output();
+    probe.ok().map(|_| PathBuf::from("dxc.exe"))
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    let value = env::var_os(name)?;
+    (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+/// The highest `Windows Kits\10\bin\<version>\x64\dxc.exe`.
+fn windows_kits_dxc() -> Option<PathBuf> {
+    for variable in ["ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(root) = env::var_os(variable).map(PathBuf::from) else {
+            continue;
+        };
+        if root.as_os_str().is_empty() {
+            continue;
+        }
+        let bin = root.join("Windows Kits").join("10").join("bin");
+        let Ok(entries) = fs::read_dir(&bin) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        versions.sort();
+        versions.reverse();
+        for version in versions {
+            let candidate = version.join("x64").join("dxc.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// A path with forward slashes, safe inside an `include_bytes!` raw string on every host.
+fn forward_slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}

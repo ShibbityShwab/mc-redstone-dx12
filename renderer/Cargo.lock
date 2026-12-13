@@ -157,6 +157,7 @@ version = "0.1.0"
 dependencies = [
  "redstone-diag",
  "redstone-gpu",
+ "redstone-shaders",
  "thiserror",
  "windows",
 ]

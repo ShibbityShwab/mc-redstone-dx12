@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 redstone-diag = { path = "../diag" }
 redstone-gpu = { path = "../gpu" }
+redstone-shaders = { path = "../shaders" }
 thiserror.workspace = true
 # The DXR smoke path (W4.0) is the first device-facing module in this crate. It reuses the W2
 # device/resource/descriptor/command layers and only reaches for `windows` for the DXR-only

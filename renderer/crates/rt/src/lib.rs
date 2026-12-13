@@ -25,5 +25,6 @@ pub mod packed_vertex;
 // session; `scene` and `accel` are the port's `{scene,accel}` units (`PORTING-MANIFEST-rt.md` §2).
 pub mod accel;
 mod raw;
+pub mod rtpso;
 pub mod scene;
 pub mod sun_mask;

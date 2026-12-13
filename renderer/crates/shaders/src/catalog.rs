@@ -53,15 +53,22 @@ pub enum ShaderId {
     RtReflections,
     /// Neural radiance cache GI compute library (`nrc_gi.hlsl`), owned by W5.
     NrcGi,
+    /// DXR smoke-test library (the W4.0 self-test; was `redstone-rt/src/dxr/smoke.hlsl`).
+    DxrSmoke,
+    /// Synthetic sun-mask probe library (the W4.1 numeric self-test; was
+    /// `redstone-rt/src/sun_mask.hlsl`).
+    SunMaskProbe,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
         Self::NrcGi,
+        Self::DxrSmoke,
+        Self::SunMaskProbe,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -72,6 +79,8 @@ impl ShaderId {
             Self::RtLighting => "rt_lighting",
             Self::RtReflections => "rt_reflections",
             Self::NrcGi => "nrc_gi",
+            Self::DxrSmoke => "dxr_smoke",
+            Self::SunMaskProbe => "sun_mask_probe",
         }
     }
 }
@@ -120,6 +129,10 @@ impl TargetProfile {
 /// How a shader artifact is produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilePath {
+    /// Build-time DXC (`crates/shaders/build.rs` → `dxc.exe -T lib_6_3 -O3 -HV 2018`), one
+    /// artifact per define set. The runtime DXC loader remains as the diagnostic/live-tuning
+    /// fallback (`PORTING-MANIFEST-rt.md` §6).
+    BuildTimeDxc,
     /// Runtime DXC: `LoadLibraryExW(dxcompiler.dll)` + `DxcCreateInstance`
     /// (`dx12_rt_scene.cpp:334-505`, `nrc_gi.cpp:204-260`). Never linked.
     RuntimeDxc,
@@ -135,6 +148,7 @@ impl CompilePath {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::BuildTimeDxc => "build-time-dxc",
             Self::RuntimeDxc => "runtime-dxc",
             Self::RuntimeD3DCompile => "d3dcompile",
             Self::EmbeddedDxil => "embedded-dxil",
@@ -303,6 +317,10 @@ const RT_SUN_CONE_SHADOW_HLSL: &str =
 const RT_LIGHTING_HLSL: &str = include_str!("../../../../native/shaders/rt_lighting.hlsl");
 const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_reflections.hlsl");
 const NRC_GI_HLSL: &str = include_str!("../../../../native/shaders/nrc_gi.hlsl");
+/// The RT snapshots that used to live inside `redstone-rt`; W4.2 moved them here so every RT
+/// library is catalogued, embedded and compiled by one build path.
+const DXR_SMOKE_HLSL: &str = include_str!("../hlsl/dxr_smoke.hlsl");
+const SUN_MASK_PROBE_HLSL: &str = include_str!("../hlsl/sun_mask_probe.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -314,7 +332,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         source: RT_SUN_CONE_SHADOW_HLSL,
         entry: SUN_CONE_ENTRY,
         target: TargetProfile::Lib6_3,
-        compile_path: CompilePath::RuntimeDxc,
+        compile_path: CompilePath::BuildTimeDxc,
         defines: &[
             "RT_SUN_CONE_SAMPLES=<samples>",
             "RT_SUN_ANGLE_DEG=<degrees>",
@@ -324,11 +342,13 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/rt_sun_cone_hlsl.h"),
         cpp_sha256: Some("bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"),
         generator: Some("native/shaders/embed-hlsl.ps1"),
-        wave: "W1",
+        wave: "W4",
         owner: "redstone-rt::rtpso / redstone-rt::sun_mask (W4.2/W4.3)",
         notes: "The only RT library with an embedded-DXIL fallback in C++ \
                 (`rt_shadow_bytes.h`, hard point-sun shadows). The Rust port drops \
-                the fallback (PORTING-MANIFEST-rt.md §5) and keeps this source.",
+                the fallback (PORTING-MANIFEST-rt.md §5) and keeps this source. \
+                `build.rs` ships the `spp=4 angle=0.2670deg dynamic` artifact; every \
+                other define set compiles through the runtime DXC fallback.",
     },
     ShaderDesc {
         id: ShaderId::RtLighting,
@@ -393,6 +413,43 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         notes: "Owned by W5; W1 only catalogs and embeds the source. C++ compiles \
                 each entry separately with `-T cs_6_5 -E <entry>` (nrc_gi.cpp:268-311) \
                 and embeds a STALE copy — see `oracle_header_sync`.",
+    },
+    ShaderDesc {
+        id: ShaderId::DxrSmoke,
+        display_name: "DXR smoke-test library",
+        source_path: "renderer/crates/shaders/hlsl/dxr_smoke.hlsl",
+        source: DXR_SMOKE_HLSL,
+        entry: DXIL_LIBRARY_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: None,
+        cpp_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::dxr (W4.0)",
+        notes: "Moved out of `redstone-rt/src/dxr/smoke.hlsl` in W4.2 so the smoke test uses \
+                the same build-time catalogue as the shipped mask. The runtime DXC loader is the \
+                fallback when the build found no dxc.exe.",
+    },
+    ShaderDesc {
+        id: ShaderId::SunMaskProbe,
+        display_name: "Synthetic sun-mask probe library",
+        source_path: "renderer/crates/shaders/hlsl/sun_mask_probe.hlsl",
+        source: SUN_MASK_PROBE_HLSL,
+        entry: DXIL_LIBRARY_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: None,
+        cpp_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::sun_mask::probe (W4.1 numeric self-test)",
+        notes: "The W4.1 probe's kernel, moved here in W4.2. It is a test-only artifact: the \
+                shipped dispatch uses the authored `rt_sun_cone_shadow` library.",
     },
 ];
 
@@ -689,12 +746,16 @@ pub fn oracle_header_sync(id: ShaderId) -> HeaderSync {
     }
 }
 
-/// Number of authored `lib_6_3` RT libraries in [`ALL_SHADERS`].
+/// Number of C++-oracle `lib_6_3` RT libraries in [`ALL_SHADERS`].
+///
+/// This stays at [`CPP_RT_LIBRARY_COUNT`] (3) as the manifest's oracle-comparison gate. The two
+/// renderer-owned snapshots ([`ShaderId::DxrSmoke`], [`ShaderId::SunMaskProbe`]) are RT libraries
+/// too, but they have no C++ source of truth; count them via `ALL_SHADERS`/`baked_artifacts`.
 #[must_use]
 pub fn rt_library_count() -> usize {
     ALL_SHADERS
         .iter()
-        .filter(|shader| shader.target == TargetProfile::Lib6_3)
+        .filter(|shader| shader.target == TargetProfile::Lib6_3 && shader.cpp_header.is_some())
         .count()
 }
 
@@ -870,10 +931,16 @@ mod tests {
                 shader.id.slug(),
                 shader.source.len()
             );
-            // include_str! must resolve to the source_path the catalog claims.
+            // include_str! must resolve to the source_path the catalog claims, and a
+            // renderer-owned source must live under `renderer/crates/shaders/hlsl/`.
+            let expected_path = if shader.cpp_header.is_some() {
+                format!("native/shaders/{}.hlsl", shader.id.slug())
+            } else {
+                format!("renderer/crates/shaders/hlsl/{}.hlsl", shader.id.slug())
+            };
             assert_eq!(
                 shader.source_path,
-                format!("native/shaders/{}.hlsl", shader.id.slug()),
+                expected_path,
                 "{} source_path drifted from its slug",
                 shader.id.slug()
             );
@@ -895,7 +962,7 @@ mod tests {
                 TargetProfile::Lib6_3,
                 EntryKind::Library,
                 &["RayGen", "ClosestHit", "Miss"],
-                CompilePath::RuntimeDxc,
+                CompilePath::BuildTimeDxc,
             ),
             (
                 ShaderId::RtLighting,
@@ -926,6 +993,20 @@ mod tests {
                 ],
                 CompilePath::RuntimeDxc,
             ),
+            (
+                ShaderId::DxrSmoke,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["RayGen", "ClosestHit", "Miss"],
+                CompilePath::BuildTimeDxc,
+            ),
+            (
+                ShaderId::SunMaskProbe,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["RayGen", "ClosestHit", "Miss"],
+                CompilePath::BuildTimeDxc,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -940,7 +1021,7 @@ mod tests {
     fn rt_library_set_matches_the_cpp_oracle() {
         let libraries: Vec<&str> = ALL_SHADERS
             .iter()
-            .filter(|shader| shader.target == TargetProfile::Lib6_3)
+            .filter(|shader| shader.target == TargetProfile::Lib6_3 && shader.cpp_header.is_some())
             .map(|shader| shader.id.slug())
             .collect();
         assert_eq!(
@@ -1040,7 +1121,12 @@ mod tests {
     #[test]
     fn recorded_cpp_hashes_are_well_formed() {
         for shader in ALL_SHADERS {
-            let header = shader.cpp_header.expect("authored shader has a header");
+            let Some(header) = shader.cpp_header else {
+                // Renderer-owned sources (W4.2 snapshots) have no generated C++ header.
+                assert!(shader.cpp_sha256.is_none());
+                assert!(shader.generator.is_none());
+                continue;
+            };
             let recorded = shader.cpp_sha256.expect("authored shader records a hash");
             assert!(header.starts_with("native/src/"), "{}", header);
             assert_eq!(recorded.len(), 64, "{} sha256 length", shader.id.slug());
@@ -1100,7 +1186,7 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=4"));
+        assert!(first.contains("authored=6"));
         assert!(first.contains("pending=19"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {
@@ -1128,7 +1214,7 @@ mod tests {
         let line = provenance_line(ShaderId::RtSunConeShadow);
         assert!(line.contains("id=rt_sun_cone_shadow"));
         assert!(line.contains("target=lib_6_3"));
-        assert!(line.contains("compile=runtime-dxc"));
+        assert!(line.contains("compile=build-time-dxc"));
         assert!(line.contains("header=in-sync"));
         assert!(line.contains(&format!(
             "fnv1a64=0x{:016x}",

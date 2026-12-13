@@ -1,14 +1,16 @@
-# RT.md — W4 ray tracing: DXR smoke (W4.0) + scene/acceleration structures (W4.1)
+# RT.md — W4 ray tracing: DXR smoke (W4.0), scene/accel (W4.1), authored mask (W4.2/W4.3)
 
-Status: **W4.0 + W4.1 deliverables.** Implementation: `renderer/crates/rt/src/{dxr,scene,accel,
-sun_mask}/**` and `renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support),
-wired to the ABI by `renderer/crates/native/src/{bridge,state}.rs` and
-`renderer/crates/native/src/exports/w4.rs`. Contract sources: `PORTING-MANIFEST-rt.md`
-§0–§2, the frozen oracle `native/src/dx12_raytracing.cpp` (tag `cpp-reference-2026-12-13`) and
-`native/src/dx12_rt_scene.cpp` (section decode, BLAS/TLAS/SBT/dispatch/readback), plus the W2
-layers in `DEVICE.md`, `COMMAND.md`, `CONTRACTS.md` and `RESOURCES.md`.
+Status: **W4.0 + W4.1 + W4.2/W4.3 deliverables.** Implementation:
+`renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask}/**`,
+`renderer/crates/shaders/**` (the catalog + build-time DXC + `FrameUniforms`),
+`renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support), wired to the ABI by
+`renderer/crates/native/src/{bridge,state}.rs` and `renderer/crates/native/src/exports/w4.rs`.
+Contract sources: `PORTING-MANIFEST-rt.md` §0–§2/§2C/§2D/§6, the frozen oracle
+`native/src/dx12_raytracing.cpp` (tag `cpp-reference-2026-12-13`) and `native/src/dx12_rt_scene.cpp`
+(section decode, BLAS/TLAS/SBT/dispatch/readback), plus the W2 layers in `DEVICE.md`, `COMMAND.md`,
+`CONTRACTS.md` and `RESOURCES.md`.
 
-The crate now executes three real hardware paths:
+The crate now executes four real hardware paths:
 
 * **W4.0 DXR smoke** (`dx12RunDxrSmokeTest`): runtime DXC compile → BLAS → TLAS → RTPSO → SBT →
   `DispatchRays` → queue-fence wait → readback classified against an analytic model (§2–§7).
@@ -16,9 +18,13 @@ The crate now executes three real hardware paths:
   are decoded into BLAS geometry, and `dx12RtBuildScene` records up to 24 BLAS builds plus a
   4-slot-rotating TLAS (+ a separate water TLAS) on the caller's open list, with the oracle's
   retire tickets and evidence lines (§8).
-* **W4.1 sun-mask dispatch**: a synthetic sun-visibility kernel over the built TLAS, through DXC →
-  RTPSO → 64-byte SBT → `DispatchRays` → `copy_texture_to_buffer` readback (§9). The authored
-  `rt_sun_cone_shadow.hlsl` path is W4.3.
+* **W4.2 RTPSO catalog**: the RT libraries are compiled at build time by DXC, one artifact per
+  define set (`redstone-shaders::artifacts`), with the runtime DXC loader as the diagnostic
+  fallback; the mask pipeline's root signature/RTPSO/SBT/heap are `rt::rtpso` (§10).
+* **W4.3 authored sun-cone mask**: `dx12RtEnsurePipeline` → `dx12RtDispatch` records the real
+  `rt_sun_cone_shadow.hlsl` over the scene's active TLAS with the 336-byte `ShaderPackUniforms`
+  prefix, writes RGBA16F `.r/.g/.b`, and `dx12RtMaskStats` returns the oracle's five-band summary
+  plus PGM dumps (§11).
 
 No Minecraft client is involved: every GPU result in this document is an offscreen `cargo test`
 probe under a factory GPU lease.
@@ -53,15 +59,23 @@ probe under a factory GPU lease.
 | Sun-mask dispatch probe | `rt::sun_mask` | synthetic kernel (root constants + TLAS SRV + R32F UAV), RTPSO/SBT/DispatchRays/readback; analytic 2048/2048 split |
 | GPU probes | `rt/tests/{rt_scene_gpu,sun_mask_gpu}.rs`, `gpu` AS probe | leased device, debug layer + DRED, exact evidence-line assertions |
 
+**Real (W4.2/W4.3 deliverable):**
+
+| Piece | Where | Notes |
+|---|---|---|
+| Build-time shader catalog | `shaders/build.rs`, `artifacts.rs` | `dxc.exe -T lib_6_3 -O3 -HV 2018`, one artifact per define set, `include_bytes!` table with the compiler version; missing DXC → empty table + runtime fallback |
+| Define-set key | `shaders::SunConeDefines` | `(samples 1..=8, angle ten-thousandths, static pattern)`; the build ships `(4, 0.2670°, dynamic)`; any other value compiles at runtime with the same `-D` set |
+| Shared uniform contract | `shaders::uniforms::FrameUniforms` | 512-byte `ShaderPackUniforms`, 336-byte mask prefix, `UNIFORM_FRAMES=3`/`UNIFORM_SLOT_BYTES=1024`; size/offset tests |
+| Mask RTPSO | `rt::rtpso` | oracle's 4-parameter global root signature (`b0` CBV, `t0`/`t1`/`u0` tables), DXIL library + `HitGroup`, payload 4 B, attrs 8 B, 64-byte SBT, 3×3 descriptor ring, 8-deep retire ring |
+| Authored dispatch | `rt::sun_mask::dispatch` | real `rt_sun_cone_shadow.hlsl` over `AccelScene::active_tlas()`, RGBA16F `.r/.g/.b`, depth `t0` + uniforms `b0`, evidence lines |
+| Mask stats | `rt::sun_mask::mask_stats` | blocking `deviceWaitIdle` + raw `CopyTextureRegion` readback, five-band summary, `r/g/b/a` bands, two PGM dumps |
+| ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtEnsurePipeline`, `dx12RtDispatch`, `dx12RtMaskStats`, `dx12RtSetSunCone`, `dx12RtSetBuiltinMode` (199 exports kept) |
+| GPU probes | `rt/tests/sun_mask_gpu.rs`, `native` mask probe | authored pass with a synthetic scene: CPU ray model, hard/wide sun A/B, build-time vs runtime provenance, `ok #600`, stats + PGM, clean validation/DRED |
+
 **Deferred (in manifest order):**
 
-* **W4.2 `rtpso`** — the three shipped signatures (mask `b0/t0/t1/u0`, radiance, reflections),
-  the real HLSL artifacts through `redstone-shaders` (build-time DXC + define set), the
-  embedded-DXIL fallback decision.
-* **W4.3 `sun_mask`** — the authored `rt_sun_cone_shadow.hlsl`: depth unprojection, the 336-byte
-  `ShaderPackUniforms` prefix, `RT_SUN_CONE_SAMPLES`/`RT_SUN_ANGLE_DEG`, RGBA16F `.r/.g/.b`,
-  sky sentinel, 5-band stats + PGM. The JNI `dx12RtEnsurePipeline`/`dx12RtDispatch` stay stubs
-  until this lands; the probe proves the mechanics without them.
+* **W4.2 radiance/reflections signatures** — the mask's was built; `rt_lighting`/`rt_reflections`
+  get theirs in W4.4/W4.5 (same catalog/artifact path; only the artifact define sets are missing).
 * **W4.4 `radiance`**, **W4.5 `reflections`**, **W4.6 `glass`**, **W4.7 `gbuffer`**,
   **W4.8 `hand_denoise`**, **W4.10 `lights`**, **W4.11 remaining RT ABI wrappers**.
 * **W4.9 `dx12host` measure harness** — the probes live in crate integration tests because
@@ -444,9 +458,122 @@ swapped SBT or a wrong descriptor binding shows up as a count mismatch instead o
 lit". **Not wired yet:** `dx12RtEnsurePipeline`/`dx12RtDispatch` remain stubs because they take the
 real depth view + 336-byte `ShaderPackUniforms` and RGBA16F target; the authored kernel is W4.3.
 
-## 10. W2 gaps
+## 10. W4.2: the shader catalog and the authored mask pipeline
 
-**Closed by W4.1** (the first three W4.0 gaps): `BufferUsage::RAYTRACING_ACCELERATION` with the
+### 10.1 Build-time artifacts
+
+`renderer/crates/shaders/build.rs` compiles the RT libraries with the machine's `dxc.exe`
+(`DX12_DXC_EXE` → `DX12_DXC_DIR` → `<repo>/tools/dxc` → the legacy workspace layout → Windows Kits
+→ `PATH`) and emits `$OUT_DIR/artifacts.rs` with `include_bytes!` entries, the compiler's
+`--version` line and the define-set key. The authored sun-cone library is baked for the **shipped
+profile** (`RT_SUN_CONE_SAMPLES=4`, `RT_SUN_ANGLE_DEG=0.2670`, dynamic pattern = 10,488 B DXIL on
+DXC 1.10); the define-free snapshots `dxr_smoke` (moved from `redstone-rt`) and `sun_mask_probe`
+(the W4.1 numeric kernel) are baked too. A machine without DXC builds an empty table and every RT
+consumer uses the runtime `dxcompiler.dll` path; both paths are exercised by the GPU probe (below).
+
+`rt::rtpso::resolve(id, key)` is the single lookup: artifact hit → `build-time dxc <version> …
+sha256:<16>`; miss → runtime compile with the same `-D` arguments. The catalog's source SHA-256
+prefix and the exact artifact key both appear in the ready line.
+
+### 10.2 The mask pipeline (`rt::rtpso`)
+
+* **Root signature** — the oracle's four parameters (`dx12_rt_scene.cpp:620-668`), serialized
+  directly because W2 has no global-root-signature plan: `b0` root CBV, `t0` depth SRV table, `t1`
+  TLAS SRV table, `u0` RGBA16F UAV table, visibility ALL, no static samplers, flags NONE.
+* **State object** — `D3D12_DXIL_LIBRARY_DESC` (`RayGen`, `ClosestHit`, `Miss`), `HitGroup`,
+  shader config **payload 4 B / attributes 8 B** (the authored `ShadowPayload` is one float; the
+  W4.0 smoke's 8-byte payload is passed separately now), recursion depth 1, global root signature,
+  and the subobject-to-exports association.
+* **SBT** — one 64-byte record per export (`rtpso::SbtPlan`); the UPLOAD buffer is owned by the
+  pipeline.
+* **Descriptors** — 9 slots (3 ring sets × {depth, TLAS, output}); the set is chosen by
+  `CommandContext::current_slot() % 3`, the oracle's 3-frame ring, so a rewrite cannot land under
+  an in-flight `DispatchRays`.
+* **Live tuning** — `rt_sun_angle`/`rt_samples` are compile-time macros. A changed value rebuilds
+  the RTPSO and pushes the old one into an 8-deep retire ring (`RETIRE_DEPTH`), the oracle's
+  `gRetiredPipelines`.
+
+Measured ready lines (debug layer + DRED; `dll-diag.log`):
+
+```text
+rt-shadow RTPSO ready: shader=authored-hlsl spp=4 sunAngle=0.27deg DXIL=10488 B payload=4 B
+  rootSig=b0/t0/t1/u0 note=build-time dxc dxcompiler.dll: 1.10(5607-b6a4228f)(1.10.2611.19) …
+  sha256:bf0ea4ec027aed5a heap=9
+rt-shadow RTPSO ready: shader=authored-hlsl spp=4 sunAngle=8.00deg DXIL=10348 B payload=4 B
+  rootSig=b0/t0/t1/u0 note=runtime dxc 1.9 path="…\Windows Kits\10\bin\10.0.26100.0\x64\dxcompiler.dll"
+  defines=[-DRT_SUN_CONE_SAMPLES=4,-DRT_SUN_ANGLE_DEG=8.0000,-DRT_SUN_DYNAMIC_PATTERN=1]
+  sha256:bf0ea4ec027aed5a heap=9
+rt-shadow shader: sun-cone params changed (spp 4->2, sunAngle 0.27->1.50deg) — rebuilding RTPSO
+  (old state object retired, 1 in ring)
+```
+
+The 0.27° line is the build-time artifact; the 8.0° line is the runtime fallback with the exact
+same define set — this pair is the evidence that both shader sources are the same text.
+
+### 10.3 `ShaderPackUniforms`
+
+`redstone_shaders::uniforms::FrameUniforms` is the one layout (512 B): `Viewport@0`, `Time@16`,
+`CameraPosition@32`, `SunDirection@48`, `PassParams@64`, `Sky@80`, `SkyColor@96`,
+`SunsetColor@112`, `Misc@128`, `InvViewProj@144`, `ViewRotation@208`, `Options[6]@272`,
+`ViewProj@368`, `PrevViewProj@432`, `PrevCameraPosition@496`. The mask declares the 336-byte prefix
+(`Options[4]`); radiance/reflections will use the rest. `InvViewProj` is JOML column-major, so the
+HLSL's `mul(A, v)` is the column-vector form. Tests pin every offset, the 336/512 sizes and the
+ring constants (`UNIFORM_FRAMES=3`, `UNIFORM_SLOT_BYTES=1024`).
+
+## 11. W4.3: the authored sun-cone mask and `rtMaskStats`
+
+`rt::sun_mask::dispatch(device, context, pipeline, scene, depth, output, uniforms, uniform_offset,
+w, h)` records the shipped pass on the caller's open list:
+
+1. resolve `scene.active_tlas()` (no TLAS → typed rejection, one WARN at the ABI);
+2. write the ring set's descriptors: `t0` = depth SRV (`SrvViewDescription::for_texture`, depth
+   formats remapped to their colour form), `t1` = TLAS SRV (`write_acceleration_structure_srv`),
+   `u0` = RGBA16F UAV;
+3. transition depth → `NON_PIXEL_SHADER_RESOURCE` (the W2 `ShaderRead` superset) and output → UAV;
+4. bind the 4-parameter root signature, the CBV at `uniforms.va + uniform_offset`, the three
+   tables, the state object and the SBT; `DispatchRays(w, h, 1)`;
+5. transition the output back to `SHADER_RESOURCE` so the composite can sample it;
+6. log the first dispatch and every 600th (`rt-shadow ok #N`).
+
+`rt::sun_mask::mask_stats(device, texture, tag, label)` is the oracle's diagnostic readback:
+`deviceWaitIdle`, one raw `CopyTextureRegion` into a READBACK buffer with the D3D12 256-byte row
+pitch, half-float decode, and the summary line
+`<tag> WxH min=… mean=… max=… | shadowed(0)=…% lit(1)=…% penumbra=…% gradMean=… edge(>0.25)=…% |
+missProbe=…% ndlLit=… ndlDark=… -> penumbra present|HARD EDGES ONLY`, followed by the RGBA
+`r/g/b/a` band means and two `.pgm` dumps (`rt-shadow-mask.pgm` + `rt-shadow-mask-<label>.pgm` in
+`DX12_WORKSPACE`).
+
+GPU evidence (leased, offscreen; synthetic six-face box TLAS, constant-depth receiver plane from
+the real 336-byte uniform block, 64×64; sun `(1, 0.35, 0.15)`):
+
+```text
+scene: sections=1 built=1 tris=12 tlas=yes
+cpu model: shadowed=326/4096
+hard: mask-test 64x64 min=0.000 mean=0.920 max=1.000 | shadowed(0)=7.9% lit(1)=92.0%
+      penumbra=0.1% gradMean=0.4734 edge(>0.25)=2.148% | missProbe=100.0%
+      ndlLit=0.327 ndlDark=0.327 -> penumbra present
+wide: mask-test 64x64 min=0.000 mean=0.922 max=1.000 | shadowed(0)=5.3% lit(1)=89.7%
+      penumbra=5.0% gradMean=0.2277 edge(>0.25)=2.808% | missProbe=100.0%
+      ndlLit=0.327 ndlDark=0.327 -> penumbra present
+rt-shadow first dispatch: 64x64 depthView=0x… uav=0x… tlasSlot=0 built=1 tris=12
+      shader=authored spp=4 sunAngle=0.27deg
+rt-shadow ok #600: 64x64 tlasSlot=0 built=1 tris=12 shader=authored spp=4 sunAngle=0.27deg
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+The hard cone's 7.9% shadowed matches the CPU ray model (326/4096 = 7.96%) and its 0.1% penumbra
+is sub-pixel; the 8° cone moves 5.0% of the image into the penumbra band and leaves the mean within
+0.002 of the hard case, which is the physical behaviour the cone exists for. `missProbe=100%` and
+`ndlLit=ndlDark=0.327` prove the miss path and the reconstructed N·L both reach the mask. The
+ABI path (`dx12RtEnsurePipeline` twice, a live cone change, `dx12RtMaskStats` on a created RGBA16F
+texture) is `redstone-native`'s `the_mask_export_path_builds_the_authored_pipeline`; its readback
+summary is `mask-abi 64x64 min=0.000 mean=0.000 max=0.000 | … | wrote rt-shadow-mask.pgm
+| wrote rt-shadow-mask-test.pgm`.
+
+## 12. W2 gaps
+
+**Closed by W4.1/W4.2** (the first three W4.0 gaps): `BufferUsage::RAYTRACING_ACCELERATION` with the
 creation-time AS state, `DescriptorWriter::write_acceleration_structure_srv`, and AS-aware tracker
 rules (`ResourceState::RAYTRACING_ACCELERATION_STRUCTURE` sticky, transition-in rejected). The
 `ShaderTableLayout` re-export gap is also closed (`redstone_gpu` root re-exports the SBT contract
@@ -456,48 +583,50 @@ types). The GPU probe for the two W2 additions is
 
 **Still open:**
 
-1. **No global-root-signature builder.** `RootSignature::create_compute` serialises the mask
-   signature correctly (the plan is `b0` constants + one merged table), but the W2 vocabulary still
-   names this a compute signature. A `GlobalRootPlan` would be clearer for W4.2's three RTPSOs.
+1. **No global-root-signature builder.** `rt::rtpso` serialises the mask's four-parameter signature
+   with raw `D3D12SerializeRootSignature` (exact oracle parity: no static samplers, flags NONE). A
+   W2 `GlobalRootPlan` would remove that duplicated serialization for the radiance/reflections
+   signatures in W4.4/W4.5.
 2. **`dx12host` has no RT subcommand** (out of this task's write scope). The probes live in
    `crates/rt/tests`; a `--rt-scene-smoke` subcommand is a two-line call.
-3. **No mask-target helper.** `rtMaskStats` (five-band readback + PGM) is still a stub; the probe's
-   readback is its own single-band path. W4.3 owns the real one.
+3. **No public `readback_texture` helper.** `rt::sun_mask::mask_stats` uses raw
+   `CopyTextureRegion` for the 256-byte-pitch layout (the oracle's own path); a W2 full-frame
+   readback helper would let radiance/reflections share it.
 
-## 11. Next W4 step
+## 13. Next W4 step
 
-1. **W4.2 `rtpso`**: move `dxr/smoke.hlsl`, `sun_mask.hlsl` and the real RT libraries into
-   `redstone-shaders`' artifact catalog (manifest §6 build-time DXC), with the define set as the
-   artifact key and the source SHA-256 in the provenance line. The runtime DXC loader stays as the
-   fallback/diagnostic path.
-2. **W4.3 `sun_mask`**: the authored `rt_sun_cone_shadow.hlsl` + `dx12RtEnsurePipeline`/
-   `dx12RtDispatch`/`rtMaskStats`: depth SRV `t0` + TLAS `t1`, `b0` = the 336-byte uniform prefix,
-   `u0` = RGBA16F visibility, sky sentinel, 5-band stats + PGM. Use the probe's recording block and
-   the scene's TLAS slots.
-3. **W4.4/W4.5 radiance/reflections** reuse `scene.active_tlas()`/`active_water_tlas()` (the
-   manifest's narrow `TlasRef`) and the same SBT/dispatch/readback pattern.
+1. **W4.4 `radiance`** (`rt_lighting.hlsl`): add its artifacts to the build (`RT_LIGHT_MAX=8`,
+   `RT_SKY_DEPTH_EPS=3e-4` + the sun-cone defines), reuse `rt::rtpso`'s SBT/heap pattern with the
+   radiance root signature (depth `t0`, TLAS `t1`, optional water TLAS `t2`, G-buffer textures,
+   RGBA16F `u0`/`u1`), and wire `dx12RtDispatchRadiance`/`dx12RtRadianceStats`.
+2. **W4.5 `reflections`** (`rt_reflections.hlsl`): same path, `active_water_tlas` + scene colour
+   `t3` (the HLSL is the contract; the C++ comment naming t2 “water mask” is wrong).
+3. **W4.3 follow-ons**: `dx12RtSetSunCone` already accepts live values; the mask composite variants
+   and `ray regeneration` wiring are W5/Java-side, not this crate.
 4. **W4.9**: add `--rt-scene-smoke`/`--rt-mask-probe` to `renderer/tools/dx12host` so the factory
    `shader` tier runs the probes without `cargo test`.
 
-## 12. Verification (this task)
+## 14. Verification (this task)
 
 From `renderer/` (MSVC resolved like `scripts/build-renderer.ps1`):
 
 ```text
 cargo fmt --all -- --check                              # clean
 cargo check --workspace                                 # clean
-cargo test --workspace                                  # all pass; 12 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
+cargo test --workspace                                  # all pass; 14 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
 cargo clippy --workspace --all-targets -- -D warnings    # clean
 .\scripts\build-renderer.ps1                             # release DLL, 199 exports
 ```
 
-`redstone-rt` now runs 57 unit tests (packed-vertex, the DXR smoke contracts, the scene
-decode/upload/remove/palette rules, the accel instance images/stats and the sun-mask analytic
-model) and has four ignored probes: `dxr::tests::dxc_compiles_the_smoke_library_to_a_dxil_container`
-(CPU, needs DXC), `dxr_smoke_probe_requires_a_lease`, `rt_scene_build_probe_requires_a_lease`
-(`rt/tests/rt_scene_gpu.rs`) and `sun_mask_dispatch_probe_requires_a_lease`
-(`rt/tests/sun_mask_gpu.rs`). `redstone-gpu` adds
+`redstone-rt` now runs 62 unit tests (packed-vertex, the DXR smoke contracts, the scene
+decode/upload/remove/palette rules, the accel instance images/stats, the mask root-signature/SBT/
+define-key contracts and the sun-mask analytic model) and has five ignored probes:
+`dxr::tests::dxc_compiles_the_smoke_library_to_a_dxil_container` (CPU, needs DXC),
+`dxr_smoke_probe_requires_a_lease`, `rt_scene_build_probe_requires_a_lease`
+(`rt/tests/rt_scene_gpu.rs`), `authored_mask_dispatch_matches_the_scene` and
+`sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`). `redstone-shaders` adds
+the build-time artifact/define-key/layout tests. `redstone-gpu` adds
 `resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease`, and
-`redstone-native` adds `state::tests::the_rt_scene_export_path_uploads_builds_and_clears` (all GPU
-lease). The other ignored tests are the pre-existing W2 GPU probes.
-
+`redstone-native` adds `state::tests::the_rt_scene_export_path_uploads_builds_and_clears` and
+`state::tests::the_mask_export_path_builds_the_authored_pipeline` (all GPU lease). The other
+ignored tests are the pre-existing W2 GPU probes.

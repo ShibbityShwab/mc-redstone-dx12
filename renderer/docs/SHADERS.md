@@ -1,18 +1,20 @@
 # Shader catalog and embedding (`redstone-shaders`)
 
-Status: **W1 deliverable** (2026-12-13, branch `redstone-render`). This document is the contract for
+Status: **W1 deliverable, extended by W4.2** (2026-12-13, branch `redstone-render`). This document is the
+contract for
 `renderer/crates/shaders`; the C++ tree `native/` at tag `cpp-reference-2026-12-13` is the behavioural
 oracle and is read-only. Read alongside `renderer/README.md`,
 `renderer/docs/PORTING-MANIFEST-support.md` §4, `renderer/docs/PORTING-MANIFEST-rt.md` §6 and
 `renderer/docs/PORTING-MANIFEST-ffx.md` §10.
 
 The crate knows **which shaders exist, where their source lives, how each is compiled, and what content
-hash it has**. It embeds the authored HLSL and hashes it; it does **not** invoke DXC or `D3DCompile` in W1
-and it deliberately has no `build.rs`. Compilation is owned by the wave that consumes the artifact; the
-policy in §5 says how it will be wired.
+hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**: the RT libraries are
+compiled at build time by `dxc.exe` (`-T lib_6_3`, one artifact per define set) when the machine has one,
+and the runtime DXC loader stays as the diagnostic/live-tuning fallback (§5).
 
-Counts: **4 authored** shaders embedded, **19 pending** shaders catalogued (C++-only, no `.hlsl`), and
-**3 `lib_6_3` RT libraries**, matching the C++ oracle's three `CreateStateObject` calls.
+Counts: **6 authored** shaders embedded (4 from the frozen C++ tree + 2 renderer-owned RT snapshots),
+**19 pending** shaders catalogued (C++-only, no `.hlsl`), and **3 C++-oracle `lib_6_3` RT libraries**,
+matching the C++ oracle's three `CreateStateObject` calls.
 
 ---
 
@@ -45,12 +47,14 @@ does not exist. The W3 shader-pack bridge must hash each incoming source instead
 Each row is a `ShaderDesc` with `id`, `display_name`, `source_path`, embedded `source`, `entry`, `target`,
 `compile_path`, `defines`, `flags`, `cpp_header`, `cpp_sha256`, `generator`, `wave`, `owner` and `notes`.
 
-| `ShaderId` | Source (oracle, read-only) | Entry points (`EntryKind`) | Target | Compile | Rust owner |
+| `ShaderId` | Source | Entry points (`EntryKind`) | Target | Compile | Rust owner |
 |---|---|---|---|---|---|
-| `RtSunConeShadow` | `native/shaders/rt_sun_cone_shadow.hlsl` (15,044 B) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | runtime DXC | `redstone-rt::rtpso` / `sun_mask` (W4) |
-| `RtLighting` | `native/shaders/rt_lighting.hlsl` (12,060 B) | `RadianceRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | runtime DXC | `redstone-rt::radiance` (W4) |
-| `RtReflections` | `native/shaders/rt_reflections.hlsl` (4,993 B) | `ReflectionRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | runtime DXC | `redstone-rt::reflections` (W4) |
+| `RtSunConeShadow` | `native/shaders/rt_sun_cone_shadow.hlsl` (15,044 B) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (shipped profile) + runtime fallback | `redstone-rt::rtpso` / `sun_mask` (W4.2/W4.3) |
+| `RtLighting` | `native/shaders/rt_lighting.hlsl` (12,060 B) | `RadianceRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | runtime DXC (W4.4) | `redstone-rt::radiance` (W4.4) |
+| `RtReflections` | `native/shaders/rt_reflections.hlsl` (4,993 B) | `ReflectionRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | runtime DXC (W4.5) | `redstone-rt::reflections` (W4.5) |
 | `NrcGi` | `native/shaders/nrc_gi.hlsl` (51,534 B) | 7 compute entries, one compile each (PerEntry) | `cs_6_5` | runtime DXC | `redstone-ffx::radiance_cache` (W5) |
+| `DxrSmoke` | `renderer/crates/shaders/hlsl/dxr_smoke.hlsl` (2,195 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::dxr` (W4.0) |
+| `SunMaskProbe` | `renderer/crates/shaders/hlsl/sun_mask_probe.hlsl` (2,020 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::sun_mask::probe` (W4.1 numeric test) |
 
 `EntryKind::Library` means one DXIL library compile; the names are HLSL functions exported from the
 container. `HitGroup` is **not** an HLSL function: the C++ composes it from `ClosestHit` in
@@ -62,19 +66,21 @@ The NRC entries are `NrcClearCounters`, `NrcEmitGrid`, `NrcTraceSamples`, `NrcMe
 
 ### Probe output
 
-`manifest()` is the diagnostic inventory (deterministic; call it at startup and log it once). At W1 it
+`manifest()` is the diagnostic inventory (deterministic; call it at startup and log it once). At W4.2 it
 prints the following (abridged: the 19 pending rows are elided and the NOTES line is wrapped here):
 
 ```text
 redstone-shaders catalog v1
-authored=4 pending=19 rt_libraries=3 (C++ oracle builds 3)
+authored=6 pending=19 rt_libraries=3 (C++ oracle builds 3)
 
 AUTHORED (include_str!; native/shaders/*.hlsl stay read-only)
 id                     target   compile      entries                          fnv1a64            sha256[:16]      header
-rt_sun_cone_shadow     lib_6_3  runtime-dxc  RayGen,ClosestHit,Miss           0x97a7a89cdcc0e0ca bf0ea4ec027aed5a in-sync
+rt_sun_cone_shadow     lib_6_3  build-time-dxc RayGen,ClosestHit,Miss         0x97a7a89cdcc0e0ca bf0ea4ec027aed5a in-sync
 rt_lighting            lib_6_3  runtime-dxc  RadianceRayGen,ClosestHit,Miss   0x2c6c0ea6f925e54b 93a61e95f8a7fc56 in-sync
 rt_reflections         lib_6_3  runtime-dxc  ReflectionRayGen,ClosestHit,Miss 0xc5331fbec39feb4b a97c110555e21d90 in-sync
 nrc_gi                 cs_6_5   runtime-dxc  NrcClearCounters,+6 more         0xdabfb5285297405d ba30a88076ae4fbf STALE
+dxr_smoke              lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
+sun_mask_probe         lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
 
 PENDING (no authored .hlsl; catalogued by path/symbol, not embedded)
 ... (19 rows: one per shader, see `PENDING_SHADERS`)
@@ -181,8 +187,30 @@ Keep it for byte-parity until a differential run can prove dropping it changes n
 ## 5. Compile policy: runtime vs build time
 
 **W1 (this crate).** Catalog + embed + hash only. No compiler call, no `build.rs`, no generated bytes.
-`include_str!` makes Cargo track the `.hlsl` files (a shader edit rebuilds the crate and changes `hash(id)`),
-which is the one piece of build integration W1 needs.
+`include_str!` makes Cargo track the `.hlsl` files (a shader edit rebuilds the crate and changes `hash(id)`).
+
+**W4.2 (landed).** `crates/shaders/build.rs` finds `dxc.exe`, compiles the RT libraries at build time
+(`-T lib_6_3 -O3 -HV 2018`) into `$OUT_DIR/*.dxil`, and emits `artifacts.rs` with `include_bytes!` entries,
+the compiler's `--version` line and, for the sun-cone library, the define-set key. Discovery order:
+`DX12_DXC_EXE` → `DX12_DXC_DIR` → `<repo>/tools/dxc/bin/x64/dxc.exe` → the legacy workspace layout beside
+the checkout → the highest `Windows Kits\10\bin\*\x64\dxc.exe` → `dxc.exe` on `PATH`. A machine **without**
+DXC still builds (empty artifact table + one `cargo:warning`); every RT consumer then falls back to the
+runtime DXC loader. A DXC that is found but fails a compile is a hard build error (broken artifact, not a
+missing tool).
+
+**The define-set key is the shipped profile.** `redstone-shaders::SunConeDefines` canonicalises
+`(samples, angle_deg, static_pattern)` — angle in ten-thousandths so the `%.4f` oracle formatting is exact,
+samples clamped to `1..=8`. The build ships `(4, 0.2670°, dynamic)`; any other `rt_samples`/`rt_sun_angle`
+value misses the table and compiles in-process with the same `-D` arguments, so the two paths agree.
+`artifacts::find(id, key)` is the lookup; the RTPSO logs which path produced its DXIL.
+
+**The uniform block is shared, not duplicated.** `redstone_shaders::FrameUniforms` is the 512-byte
+`ShaderPackUniforms` block (Java `Dx12ShaderPackRenderer.UNIFORM_HEADER`): `Viewport@0`, `Time@16`,
+`CameraPosition@32`, `SunDirection@48`, `PassParams@64`, `Sky@80`, `SkyColor@96`, `SunsetColor@112`,
+`Misc@128`, `InvViewProj@144`, `ViewRotation@208`, `Options[6]@272`, `ViewProj@368`, `PrevViewProj@432`,
+`PrevCameraPosition@496`. The authored mask declares the **336-byte prefix** (`Options[4]`); radiance and
+reflections will use the full block. `UNIFORM_FRAMES=3` / `UNIFORM_SLOT_BYTES=1024` are the Java ring
+constants. Size/offset tests pin every field.
 
 **RT/NRC target decision (`PORTING-MANIFEST-rt.md` §6).** Compile at **build time** with
 `dxc.exe -T <target> -O3 -HV 2018` plus the define set above, one artifact per define set, instead of the
@@ -191,21 +219,21 @@ path (hard shadows for the mask, radiance/reflections off) — a failure mode th
 rewrite. Keep the source SHA-256 and log `sha256=<16 hex>` exactly as the C++ does
 (`dx12_rt_scene.cpp:701-705, 2639-2645, 3352`; `nrc_gi.cpp:1280`).
 
-Until that build step exists, the oracle's runtime DXC behaviour is the parity reference: same target, same
-flags, same define values, same "no fallback" rule for radiance/reflections.
+The oracle's runtime DXC behaviour remains the parity reference: same target, same flags, same define
+values, same "no fallback" rule for radiance/reflections.
 
 **No embedded-DXIL fallback in Rust.** The C++ mask has a hard-shadow fallback; the Rust contract is
-"compile fails → build fails", not a silent degradation. `rt_shadow_bytes.h` is listed only so it can be
-deleted.
+"compile fails → dispatch is skipped with a WARN line", not a silent degradation to different shadows.
+`rt_shadow_bytes.h` is listed only so it can be deleted.
 
 **SM 5.1 raster (paths A/B/C).** Keep `D3DCompile` parity in W3 for Java-produced HLSL; that text is
 runtime input, so it must be hashed (and logged once) per compiled variant. Do not pre-compile user shader
 packs. Blit/HUD/frame-gen literals move to authored `.hlsl` as part of W3 (see `PENDING_SHADERS`).
 
-**Where the compiler lives.** The consuming wave adds the compile entry point (`build.rs` or a
-`compile` module + `dxc.exe`) to this crate and keys artifacts on `(source, target, defines, flags)`;
-`redstone-passes`/`redstone-rt`/`redstone-ffx` must call the catalog accessors and never hardcode shader
-text. Unit tests in this crate stay compiler-free.
+**Where the compiler lives.** `crates/shaders/build.rs` (build-time) and `redstone-rt::dxr::dxc`
+(runtime fallback). `redstone-passes`/`redstone-rt`/`redstone-ffx` must call the catalog accessors and
+never hardcode shader text. Unit tests in this crate stay compiler-free (the build script's presence does
+not change that: a test binary built without DXC has an empty artifact table and still runs).
 
 ---
 
@@ -286,27 +314,29 @@ SHA-256. Neither replaces the compile-and-diff gate in `dx12host` (support manif
 
 ---
 
-## 9. Verification (W1 evidence)
+## 9. Verification (W1 + W4.2 evidence)
 
-No DXC, no GPU, no Minecraft. Run from `renderer/`:
+No GPU, no Minecraft. Run from `renderer/`:
 
 ```text
 cargo fmt --all                                                   # clean
-cargo test -p redstone-shaders                                    # 16 unit + 9 integration + 1 doctest, all pass
+cargo test -p redstone-shaders                                    # 24 unit + 9 integration + 1 doctest, all pass
 cargo clippy -p redstone-shaders --all-targets -- -D warnings     # clean
 ```
 
-and from the repo root: `cargo check --workspace --manifest-path renderer/Cargo.toml` (clean).
-
-`redstone-shaders` has **no dependencies** (`Cargo.toml` is unchanged from the W0 scaffold) and no
-`build.rs`.
+On a machine with DXC the build emits three DXIL artifacts (measured on 2026-12-13 with DXC 1.10:
+`dxr_smoke.dxil`, `sun_mask_probe.dxil`, `rt_sun_cone_shadow_shipped.dxil`), and the `artifacts::tests`
+check that the table is coherent in both the DXC-present and DXC-absent cases. `cargo check --workspace`
+stays clean.
 
 Test coverage: non-empty/mostly-plausible HLSL for every authored shader; exact entry/kind/profile/compile
-path table; RT library set == the C++ three; no duplicate ids/slugs/paths; pending entries complete and
-their C++ symbols still present; `defines` still carry the artifact-key values; recorded C++ SHA-256 length
-and hex; the catalog's C++ hash snapshot equals the generated header's recorded hash; RT trio headers in
-sync; FNV/SHA known-answer vectors; a pinned FNV snapshot for `rt_sun_cone_shadow`; manifest determinism and
-coverage. The tests construct no compiler and do not need `dxcompiler.dll`.
+path table (six rows, including the two renderer-owned snapshots); RT library set == the C++ three; no
+duplicate ids/slugs/paths; pending entries complete and their C++ symbols still present; `defines` still
+carry the artifact-key values; recorded C++ SHA-256 length and hex; the catalog's C++ hash snapshot equals
+the generated header's recorded hash; RT trio headers in sync; FNV/SHA known-answer vectors; a pinned FNV
+snapshot for `rt_sun_cone_shadow`; manifest determinism and coverage; the `(samples, angle, pattern)`
+define-key canonicalisation/clamping; and the 512-byte `FrameUniforms` layout (336-byte mask prefix, every
+byte offset, ring constants). The tests construct no compiler and do not need `dxcompiler.dll`.
 
 ---
 

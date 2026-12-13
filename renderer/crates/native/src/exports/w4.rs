@@ -109,16 +109,27 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseStatus(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatch(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _depthView: jlong,
-    _outTexture: jlong,
-    _uniformBuffer: jlong,
-    _uniformOffset: jint,
-    _width: jint,
-    _height: jint,
+    ctx: jlong,
+    depthView: jlong,
+    outTexture: jlong,
+    uniformBuffer: jlong,
+    uniformOffset: jint,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_dispatch(
+            env,
+            ctx,
+            depthView,
+            outTexture,
+            uniformBuffer,
+            uniformOffset,
+            width,
+            height,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Dispatches multi-light RTGI radiance (shadowed + unshadowed reference) from scene depth.
@@ -169,7 +180,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtEnsurePipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
+    env.with_env(|env| -> JniResult<jboolean> { crate::bridge::rt_ensure_pipeline(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -278,12 +289,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseStatu
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaskStats(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _texHandle: jlong,
-    _tag: jstring,
-    _label: jstring,
+    texHandle: jlong,
+    tag: jstring,
+    label: jstring,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jstring> {
+        crate::bridge::rt_mask_stats(env, texHandle, tag, label)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Material id at a world block position (0 = air/unknown).
@@ -363,9 +376,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetBuiltinMode(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
+    enabled: jboolean,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rt_set_builtin_mode(env, enabled) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -374,10 +387,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetBuiltinMode(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetSunCone(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _angleDeg: jfloat,
-    _samples: jint,
+    angleDeg: jfloat,
+    samples: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rt_set_sun_cone(env, angleDeg, samples) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

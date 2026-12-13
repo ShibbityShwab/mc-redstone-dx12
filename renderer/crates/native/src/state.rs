@@ -345,6 +345,11 @@ impl<T> HandleTable<T> {
             .filter(|slot| slot.value.is_some())
             .count()
     }
+
+    /// Iterate the live values (used by the mask-stats open-list guard).
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots.iter().filter_map(|slot| slot.value.as_ref())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -719,6 +724,19 @@ pub(crate) struct Session {
     /// GPU object; the render thread's `dx12RtBuildScene` records the BLAS/TLAS builds. The scene
     /// owns its AS buffers and retire tickets, so its GPU resources die with the session.
     pub(crate) rt: redstone_rt::accel::AccelScene,
+    /// The W4.3 authored sun-cone mask pipeline (RTPSO + SBT + private descriptor heap).
+    ///
+    /// `None` until `dx12RtEnsurePipeline`; rebuilt when `rt_sun_angle`/`rt_samples` change.
+    pub(crate) rt_mask: Option<redstone_rt::rtpso::MaskPipeline>,
+    /// Pipelines retired by a live `rt_sun_angle`/`rt_samples` change.
+    ///
+    /// The oracle keeps up to 8 (`kRetireDepth`) so an in-flight `DispatchRays` cannot reference a
+    /// freed state object; the oldest is dropped when the ring is full.
+    pub(crate) rt_mask_retired: Vec<redstone_rt::rtpso::MaskPipeline>,
+    /// The Java-side `rt_sun_angle` / `rt_samples` wanted values (applied by the next ensure).
+    pub(crate) rt_sun_cone: redstone_rt::rtpso::SunConeConfig,
+    /// `dx12RtSetBuiltinMode` (`false` when a shader pack owns the frame).
+    pub(crate) rt_builtin_mode: bool,
 }
 
 impl Session {
@@ -767,6 +785,10 @@ impl Session {
             hud: HudOverlayState::default(),
             retire: RetireQueue::new(),
             rt: redstone_rt::accel::AccelScene::new(),
+            rt_mask: None,
+            rt_mask_retired: Vec::new(),
+            rt_sun_cone: redstone_rt::rtpso::SunConeConfig::default(),
+            rt_builtin_mode: false,
         })
     }
 
@@ -1021,6 +1043,243 @@ impl Bridge {
         match &self.session {
             Some(session) => session.rt.stats().line(),
             None => "sections=0 built=0 tris=0 tlas=no".to_owned(),
+        }
+    }
+
+    /// `dx12RtSetSunCone`: record the wanted cone/sample count (applied by
+    /// [`Bridge::rt_ensure_pipeline`]).
+    fn rt_set_sun_cone(&mut self, angle_deg: f32, samples: i32) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        let next = redstone_rt::rtpso::SunConeConfig::clamped(angle_deg, samples);
+        if next == session.rt_sun_cone {
+            return Ok(());
+        }
+        session.rt_sun_cone = next;
+        evidence(format!(
+            "rt-shadow sun cone: rt_sun_angle={}deg rt_samples={} \
+             (penumbra half-width = distance * tan(angle))",
+            next.angle_text(),
+            next.samples
+        ));
+        Ok(())
+    }
+
+    /// `dx12RtSetBuiltinMode`: the Java driver's built-in-mode latch (`true` = no shader pack).
+    fn rt_set_builtin_mode(&mut self, enabled: bool) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        if session.rt_builtin_mode == enabled {
+            return Ok(());
+        }
+        session.rt_builtin_mode = enabled;
+        evidence(format!(
+            "rt-shadow builtin mode: enabled={} (shader pack {})",
+            if enabled { "true" } else { "false" },
+            if enabled { "off" } else { "on" }
+        ));
+        Ok(())
+    }
+
+    /// `dx12RtEnsurePipeline`: create the mask RTPSO, or rebuild it when the wanted cone changed.
+    ///
+    /// A live change retires the old pipeline instead of dropping it: a `DispatchRays` from a
+    /// previous frame may still reference its state object, so up to
+    /// [`redstone_rt::rtpso::RETIRE_DEPTH`] stay alive (the oracle's `gRetiredPipelines`).
+    fn rt_ensure_pipeline(&mut self) -> Result<bool, BridgeError> {
+        let session = self.ensure_session_mut()?;
+        let wanted = session.rt_sun_cone;
+        if let Some(existing) = &session.rt_mask {
+            if existing.config().same_shader(&wanted) {
+                return Ok(true);
+            }
+            let previous = existing.config();
+            let old = session.rt_mask.take().expect("checked above");
+            let old_spp = previous.samples;
+            let old_angle = previous.angle_text();
+            session.rt_mask_retired.push(old);
+            while session.rt_mask_retired.len() > redstone_rt::rtpso::RETIRE_DEPTH {
+                session.rt_mask_retired.remove(0);
+            }
+            evidence(format!(
+                "rt-shadow shader: sun-cone params changed (spp {old_spp}->{}, sunAngle \
+                 {old_angle}->{}deg) — rebuilding RTPSO (old state object retired, {} in ring)",
+                wanted.samples,
+                wanted.angle_text(),
+                session.rt_mask_retired.len()
+            ));
+        }
+        let Session { device, .. } = session;
+        match redstone_rt::rtpso::MaskPipeline::create(device, wanted) {
+            Ok(pipeline) => {
+                session.rt_mask = Some(pipeline);
+                Ok(true)
+            }
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtEnsurePipeline: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtDispatch`: record the authored sun-cone mask on the encoder's open list.
+    ///
+    /// `depth_view` is the Java `Dx12GpuTextureView` handle; its backing texture is the t0 source.
+    /// A failure logs and returns `false` (the driver counts a skipped dispatch), never throws.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_dispatch(
+        &mut self,
+        ctx: u64,
+        depth_view: u64,
+        out_texture: u64,
+        uniform_buffer: u64,
+        uniform_offset: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        let Some(pipeline) = session.rt_mask.as_ref() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtDispatch: RTPSO not ready (dx12RtEnsurePipeline has not succeeded)",
+            );
+            return Ok(false);
+        };
+        let depth_texture = match objects.get(depth_view)? {
+            Object::TextureView { texture, .. } => *texture,
+            Object::Texture(_) => depth_view,
+            other => {
+                return Err(BridgeError::WrongKind {
+                    handle: depth_view,
+                    expected: "texture view",
+                    actual: other.kind(),
+                });
+            }
+        };
+        let depth = match objects.get(depth_texture)? {
+            Object::Texture(texture) => texture,
+            other => {
+                return Err(BridgeError::WrongKind {
+                    handle: depth_texture,
+                    expected: "texture",
+                    actual: other.kind(),
+                });
+            }
+        };
+        let output = match objects.get(out_texture)? {
+            Object::Texture(texture) => texture,
+            other => {
+                return Err(BridgeError::WrongKind {
+                    handle: out_texture,
+                    expected: "texture",
+                    actual: other.kind(),
+                });
+            }
+        };
+        let uniforms = match objects.get(uniform_buffer)? {
+            Object::Buffer(buffer) => buffer,
+            other => {
+                return Err(BridgeError::WrongKind {
+                    handle: uniform_buffer,
+                    expected: "buffer",
+                    actual: other.kind(),
+                });
+            }
+        };
+        let encoder = encoders.get_mut(ctx)?;
+        match redstone_rt::sun_mask::dispatch(
+            &session.device,
+            &mut encoder.context,
+            pipeline,
+            &session.rt,
+            depth,
+            output,
+            uniforms,
+            uniform_offset,
+            width,
+            height,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtDispatch: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtMaskStats`: the blocking five-band readback of a mask texture.
+    ///
+    /// Returns `Ok(None)` (Java logs "mask readback unavailable") for every rejection: an invalid
+    /// handle, a texture of the wrong format, or a session with an open list (the readback waits on
+    /// the queue and would deadlock against its own recording).
+    fn rt_mask_stats(
+        &mut self,
+        texture: u64,
+        tag: &str,
+        label: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtMaskStats: no device session",
+            );
+            return Ok(None);
+        };
+        if encoders.values().any(|encoder| encoder.context.is_open()) {
+            redstone_diag::log(
+                Level::Warn,
+                "[dx12-native] dx12RtMaskStats: skipped while a command list is open (it would wait \
+                 on its own recording)",
+            );
+            return Ok(None);
+        }
+        let texture = match objects.get(texture)? {
+            Object::Texture(texture) => texture,
+            other => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtMaskStats: handle is a {}, not a texture",
+                        other.kind()
+                    ),
+                );
+                return Ok(None);
+            }
+        };
+        match redstone_rt::sun_mask::mask_stats(&session.device, texture, tag, label) {
+            Ok(report) => {
+                let mut summary = report.summary.clone();
+                for path in &report.pgm_paths {
+                    if let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) {
+                        summary.push_str(" | wrote ");
+                        summary.push_str(name);
+                    }
+                }
+                Ok(Some(summary))
+            }
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtMaskStats: {error}"),
+                );
+                Ok(None)
+            }
         }
     }
 
@@ -4544,6 +4803,54 @@ pub(crate) fn rt_stats() -> String {
         .unwrap_or_else(|_| "sections=0 built=0 tris=0 tlas=no".to_owned())
 }
 
+/// `dx12RtSetSunCone`: the Java-side `rt_sun_angle` / `rt_samples` values.
+pub(crate) fn rt_set_sun_cone(angle_deg: f32, samples: i32) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_set_sun_cone(angle_deg, samples))
+}
+
+/// `dx12RtSetBuiltinMode`: the driver's "no shader pack" latch.
+pub(crate) fn rt_set_builtin_mode(enabled: bool) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_set_builtin_mode(enabled))
+}
+
+/// `dx12RtEnsurePipeline`: build (or rebuild) the authored sun-cone mask pipeline.
+pub(crate) fn rt_ensure_pipeline() -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_ensure_pipeline())
+}
+
+/// `dx12RtDispatch`: record the mask dispatch on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch(
+    ctx: u64,
+    depth_view: u64,
+    out_texture: u64,
+    uniform_buffer: u64,
+    uniform_offset: u32,
+    width: u32,
+    height: u32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.rt_dispatch(
+            ctx,
+            depth_view,
+            out_texture,
+            uniform_buffer,
+            uniform_offset,
+            width,
+            height,
+        )
+    })
+}
+
+/// `dx12RtMaskStats`: one-shot mask readback (summary line, or `None` when unavailable).
+pub(crate) fn rt_mask_stats(
+    texture: u64,
+    tag: &str,
+    label: &str,
+) -> Result<Option<String>, BridgeError> {
+    with_bridge(|bridge| bridge.rt_mask_stats(texture, tag, label))
+}
+
 // -- timestamp query pools ----------------------------------------------------
 
 /// `dx12CreateQueryPool`: a generation-checked pool handle (real heap or tombstone).
@@ -5874,5 +6181,55 @@ mod tests {
         rt_clear_scene().expect("clear");
         assert_eq!(rt_stats(), "sections=0 built=0 tris=0 tlas=no");
         destroy_command_encoder(encoder);
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: creates the session device and the authored mask RTPSO"]
+    fn the_mask_export_path_builds_the_authored_pipeline() {
+        // The ABI path without a JVM: `dx12CreateDevice` -> `dx12RtSetSunCone` ->
+        // `dx12RtEnsurePipeline` (twice, then a live cone change) -> `dx12CreateTexture` ->
+        // `dx12RtMaskStats` -> an unknown-handle rejection. Proves the shipped RTPSO comes from
+        // the build-time artifact and the readback summary reaches the export unchanged.
+        let _ = create_device().expect("device session");
+        rt_set_sun_cone(0.267, 4).expect("set sun cone");
+        assert!(
+            rt_ensure_pipeline().expect("ensure pipeline"),
+            "the authored RTPSO must build from the catalog artifact"
+        );
+        assert!(
+            rt_ensure_pipeline().expect("ensure again"),
+            "same config is a no-op"
+        );
+
+        // A live rt_sun_angle/rt_samples change rebuilds the RTPSO (and retires the old one).
+        rt_set_sun_cone(1.5, 2).expect("change sun cone");
+        assert!(rt_ensure_pipeline().expect("rebuild pipeline"));
+
+        // RGBA16F 64x64, TEXTURE_BINDING|UAV: the Java mask target's shape.
+        let visibility = create_texture(36, 42, 64, 64, 1, 1).expect("visibility texture");
+        let summary = rt_mask_stats(visibility, "mask-abi", "test")
+            .expect("mask stats")
+            .expect("the readback must produce a summary");
+        println!("mask stats: {summary}");
+        for needle in ["min=", "mean=", "max=", "penumbra=", "missProbe=", "wrote "] {
+            assert!(summary.contains(needle), "missing {needle}: {summary}");
+        }
+        // An unknown handle is an error at this layer (the export turns it into `null`, not a
+        // throw). If a sibling test happens to hold an open list, the open-list guard returns
+        // `Ok(None)` first; that is also a rejection, so accept both shapes.
+        let rejection = rt_mask_stats(0, "mask-abi", "bad");
+        assert!(
+            rejection.map(|value| value.is_none()).unwrap_or(true),
+            "handle 0 must not produce a summary"
+        );
+
+        let log = std::fs::read_to_string(redstone_diag::log_path()).unwrap_or_default();
+        assert!(
+            log.contains("rt-shadow RTPSO ready: shader=authored-hlsl spp=4 sunAngle=0.27deg"),
+            "the ABI ensure must log the oracle's RTPSO line"
+        );
+        assert!(log.contains("rootSig=b0/t0/t1/u0"));
+        assert!(log.contains("rt-shadow sun cone: rt_sun_angle=1.50deg rt_samples=2"));
+        assert!(log.contains("sun-cone params changed"));
     }
 }

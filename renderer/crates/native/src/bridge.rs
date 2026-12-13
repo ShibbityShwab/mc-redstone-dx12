@@ -11,7 +11,7 @@
 
 use jni::Env;
 use jni::errors::Result as JniResult;
-use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray};
+use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray, JString};
 use jni::strings::JNIString;
 use jni::sys::{
     JNI_FALSE, JNI_TRUE, jboolean, jbyte, jbyteArray, jdouble, jfloat, jfloatArray, jint,
@@ -1363,6 +1363,107 @@ pub(crate) fn rt_build_scene(env: &mut Env<'_>, ctx: jlong) -> JniResult<jboolea
 /// `dx12RtStats`: `sections=%d built=%d tris=%d tlas=%s`.
 pub(crate) fn rt_stats(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::rt_stats())?.into_raw())
+}
+
+/// `dx12RtSetSunCone`: record the wanted cone half-angle (degrees) and samples per pixel.
+pub(crate) fn rt_set_sun_cone(
+    _env: &mut Env<'_>,
+    angle_deg: jfloat,
+    samples: jint,
+) -> JniResult<()> {
+    if let Err(error) = state::rt_set_sun_cone(angle_deg, samples) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtSetBuiltinMode`: the driver's built-in-mode latch (`true` = no shader pack).
+pub(crate) fn rt_set_builtin_mode(_env: &mut Env<'_>, enabled: jboolean) -> JniResult<()> {
+    if let Err(error) = state::rt_set_builtin_mode(enabled) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtEnsurePipeline`: create/rebuild the authored mask RTPSO; `false` on a compile/build
+/// failure (the driver then skips the frame's RT pass, exactly like the oracle's `rtEnsurePipeline`).
+pub(crate) fn rt_ensure_pipeline(env: &mut Env<'_>) -> JniResult<jboolean> {
+    match state::rt_ensure_pipeline() {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtDispatch`: record the sun-cone mask into the RGBA16F visibility texture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    depth_view: jlong,
+    out_texture: jlong,
+    uniform_buffer: jlong,
+    uniform_offset: jint,
+    width: jint,
+    height: jint,
+) -> JniResult<jboolean> {
+    if uniform_offset < 0 || width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtDispatch: uniformOffset={uniform_offset} width={width} height={height}"
+            ),
+        });
+        return Ok(JNI_FALSE);
+    }
+    match state::rt_dispatch(
+        state::as_handle(ctx),
+        state::as_handle(depth_view),
+        state::as_handle(out_texture),
+        state::as_handle(uniform_buffer),
+        uniform_offset as u32,
+        width as u32,
+        height as u32,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtMaskStats`: the blocking five-band readback; `null` when unavailable (Java logs it).
+pub(crate) fn rt_mask_stats(
+    env: &mut Env<'_>,
+    texture: jlong,
+    tag: jstring,
+    label: jstring,
+) -> JniResult<jstring> {
+    let tag = jstring_text(env, tag)?;
+    let label = jstring_text(env, label)?;
+    match state::rt_mask_stats(state::as_handle(texture), &tag, &label) {
+        Ok(Some(summary)) => Ok(env.new_string(summary)?.into_raw()),
+        Ok(None) => Ok(std::ptr::null_mut()),
+        Err(error) => {
+            report(error);
+            Ok(std::ptr::null_mut())
+        }
+    }
+}
+
+/// Copy a Java string argument (`""` for `null`).
+fn jstring_text(env: &mut Env<'_>, value: jstring) -> JniResult<String> {
+    if value.is_null() {
+        return Ok(String::new());
+    }
+    // SAFETY: `value` is this export's live argument for the call; `JString::from_raw` only wraps
+    // the local reference and does not take ownership.
+    let string = unsafe { JString::from_raw(env, value) };
+    string.try_to_string(env)
 }
 
 // -- surfaces ----------------------------------------------------------------

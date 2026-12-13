@@ -39,7 +39,7 @@ fn header_recorded_sha256(relative: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 4, "authored shader count");
+    assert_eq!(ALL_SHADERS.len(), 6, "authored shader count");
     assert_eq!(PENDING_SHADERS.len(), 19, "pending (C++-only) shader count");
     assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
     assert_eq!(
@@ -51,7 +51,9 @@ fn catalog_sizes_are_pinned() {
             "rt_sun_cone_shadow",
             "rt_lighting",
             "rt_reflections",
-            "nrc_gi"
+            "nrc_gi",
+            "dxr_smoke",
+            "sun_mask_probe"
         ]
     );
 }
@@ -96,7 +98,7 @@ fn stable_hash_snapshot_for_one_shader() {
 fn rt_library_count_matches_the_cpp_oracle() {
     let libraries: Vec<&str> = ALL_SHADERS
         .iter()
-        .filter(|shader| target(shader.id).as_str() == "lib_6_3")
+        .filter(|shader| target(shader.id).as_str() == "lib_6_3" && shader.cpp_header.is_some())
         .map(|shader| shader.id.slug())
         .collect();
     assert_eq!(
@@ -109,7 +111,7 @@ fn rt_library_count_matches_the_cpp_oracle() {
 }
 
 #[test]
-fn authored_catalog_paths_exist_in_the_frozen_cpp_tree() {
+fn authored_catalog_paths_exist() {
     let root = repo_root();
     for shader in ALL_SHADERS {
         assert!(
@@ -125,6 +127,16 @@ fn authored_catalog_paths_exist_in_the_frozen_cpp_tree() {
                 shader.id.slug()
             );
         }
+        // A renderer-owned source lives under the shaders crate, never the frozen tree.
+        if shader.cpp_header.is_none() {
+            assert!(
+                shader
+                    .source_path
+                    .starts_with("renderer/crates/shaders/hlsl/"),
+                "{}: renderer-owned source must live in the catalog crate",
+                shader.id.slug()
+            );
+        }
     }
 }
 
@@ -135,7 +147,14 @@ fn recorded_cpp_hash_snapshot_matches_the_generated_header() {
     // file: when an embed script is re-run, this test demands the catalog data and
     // the header's recorded hash be updated together instead of drifting.
     for shader in ALL_SHADERS {
-        let header = shader.cpp_header.expect("authored shader has a header");
+        let Some(header) = shader.cpp_header else {
+            assert!(
+                shader.cpp_sha256.is_none(),
+                "{} has a hash without a header",
+                shader.id.slug()
+            );
+            continue;
+        };
         assert_eq!(
             header_recorded_sha256(header),
             shader.cpp_sha256.expect("authored shader records a hash"),
@@ -200,7 +219,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=4 pending=19 rt_libraries=3"));
+    assert!(first.contains("authored=6 pending=19 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }

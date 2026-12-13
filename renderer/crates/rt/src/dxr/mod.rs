@@ -62,7 +62,7 @@ use redstone_gpu::pipeline::PipelineError;
 use redstone_gpu::resource::ResourceError;
 
 pub mod dxc;
-mod gpu;
+pub(crate) mod gpu;
 pub mod rtpso;
 
 pub use dxc::{DxcError, DxcLocation, DxcRuntime};
@@ -117,13 +117,11 @@ pub const RAY_ORIGIN: [f32; 3] = [0.0, 0.0, -1.0];
 /// `RayDesc::TMax`; the hit is at `t = 1`, so anything larger than 1 is a safe bound.
 pub const RAY_T_MAX: f32 = 1000.0;
 
-/// The smoke library source, compiled at runtime by DXC (`lib_6_3`).
-///
-/// The HLSL is embedded in `redstone-rt` for this milestone only: the W0/W1 port puts every RT
-/// library behind `redstone-shaders`' artifact catalog (`renderer/docs/PORTING-MANIFEST-rt.md`
-/// §6), which is outside this task's write scope. Moving it is a W4.2 deliverable — see
-/// `renderer/docs/RT.md` §9.
-const LIBRARY_SOURCE: &str = include_str!("smoke.hlsl");
+/// The smoke library's HLSL. W4.2 moved it into `redstone-shaders`; its build-time artifact
+/// (`lib_6_3`, define-free) is preferred, with the runtime DXC compile as the fallback.
+fn smoke_source() -> &'static str {
+    redstone_shaders::source(redstone_shaders::ShaderId::DxrSmoke)
+}
 
 /// A failure of the DXR smoke path.
 ///
@@ -225,6 +223,36 @@ pub enum DxrError {
         grid: u32,
         /// The row byte count that would result.
         row_bytes: u32,
+    },
+
+    /// The mask's global root signature failed to serialize.
+    #[error("mask root signature serialization failed: HRESULT 0x{hr:08X}{detail}")]
+    MaskRootSignature {
+        /// HRESULT.
+        hr: u32,
+        /// Serializer error text.
+        detail: String,
+    },
+
+    /// `CreateRootSignature` rejected the mask's serialized signature.
+    #[error("mask CreateRootSignature failed: HRESULT 0x{hr:08X}")]
+    MaskRootSignatureCreate {
+        /// HRESULT.
+        hr: u32,
+    },
+
+    /// A mask dispatch argument was missing or the wrong kind.
+    #[error("mask dispatch rejected: {reason}")]
+    MaskDispatch {
+        /// What was wrong (names the argument).
+        reason: String,
+    },
+
+    /// `rtMaskStats` was given a texture it cannot decode.
+    #[error("mask stats rejected: {reason}")]
+    MaskStats {
+        /// What was wrong (format/dimensions/handle).
+        reason: String,
     },
 }
 
@@ -413,26 +441,43 @@ fn run_smoke_inner(device: &Device) -> Result<DxrSmokeReport, DxrError> {
         SMOKE_GRID
     ));
 
-    let dxc = DxcRuntime::discover()?;
-    let library = dxc.compile(LIBRARY_SOURCE, TARGET_PROFILE)?;
+    let source = smoke_source();
+    let (dxil, dxc_path, dxc_version) =
+        match redstone_shaders::find_artifact(redstone_shaders::ShaderId::DxrSmoke, None) {
+            Some(artifact) => (
+                artifact.bytes.to_vec(),
+                "build-time artifact".to_owned(),
+                artifact.dxc.to_owned(),
+            ),
+            None => {
+                let dxc = DxcRuntime::discover()?;
+                let library = dxc.compile(source, TARGET_PROFILE)?;
+                (
+                    library.dxil.clone(),
+                    dxc.location().display().to_string(),
+                    dxc.version_text(),
+                )
+            }
+        };
     evidence(format!(
-        "[dx12-rt] DXR smoke shader: dxc={} path=\"{}\" target={} hlsl={}B dxil={}B",
-        dxc.version_text(),
-        dxc.location().display(),
+        "[dx12-rt] DXR smoke shader: dxc={} path=\"{}\" target={} source=sha256:{} hlsl={}B dxil={}B",
+        dxc_version,
+        dxc_path,
         TARGET_PROFILE,
-        LIBRARY_SOURCE.len(),
-        library.dxil.len()
+        &redstone_shaders::source_sha256(redstone_shaders::ShaderId::DxrSmoke)[..16],
+        source.len(),
+        dxil.len()
     ));
 
-    let outcome = gpu::execute(device, &library.dxil)?;
+    let outcome = gpu::execute(device, &dxil)?;
     let scan = classify(&outcome.words);
 
     let report = DxrSmokeReport {
         scan,
         fence_value: outcome.fence_value,
-        dxc_path: dxc.location().display().to_string(),
-        dxc_version: dxc.version_text(),
-        dxil_bytes: library.dxil.len(),
+        dxc_path,
+        dxc_version,
+        dxil_bytes: dxil.len(),
         sbt_bytes: rtpso::SBT_BYTES,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
     };
@@ -667,18 +712,18 @@ mod tests {
     fn the_shader_source_declares_the_contract_the_root_signature_binds() {
         // Reading the source is a CPU test on purpose: it fails when the HLSL and the root plan
         // drift apart, which is the descriptor-identity bug class (`AGENTS.md` §6).
-        assert!(LIBRARY_SOURCE.contains("register(t0)"), "TLAS must be t0");
-        assert!(LIBRARY_SOURCE.contains("register(u0)"), "output must be u0");
-        assert!(LIBRARY_SOURCE.contains("[shader(\"raygeneration\")]"));
-        assert!(LIBRARY_SOURCE.contains("[shader(\"closesthit\")]"));
-        assert!(LIBRARY_SOURCE.contains("[shader(\"miss\")]"));
-        assert!(LIBRARY_SOURCE.contains("void RayGen("));
-        assert!(LIBRARY_SOURCE.contains("void ClosestHit("));
-        assert!(LIBRARY_SOURCE.contains("void Miss("));
-        assert!(LIBRARY_SOURCE.contains("TraceRay("));
+        assert!(smoke_source().contains("register(t0)"), "TLAS must be t0");
+        assert!(smoke_source().contains("register(u0)"), "output must be u0");
+        assert!(smoke_source().contains("[shader(\"raygeneration\")]"));
+        assert!(smoke_source().contains("[shader(\"closesthit\")]"));
+        assert!(smoke_source().contains("[shader(\"miss\")]"));
+        assert!(smoke_source().contains("void RayGen("));
+        assert!(smoke_source().contains("void ClosestHit("));
+        assert!(smoke_source().contains("void Miss("));
+        assert!(smoke_source().contains("TraceRay("));
         // The two constants the CPU model reproduces must appear verbatim.
-        assert!(LIBRARY_SOURCE.contains("float3(0.0f, 0.0f, -1.0f)"));
-        assert!(LIBRARY_SOURCE.contains("float3(ndc.x, ndc.y, 1.0f)"));
+        assert!(smoke_source().contains("float3(0.0f, 0.0f, -1.0f)"));
+        assert!(smoke_source().contains("float3(ndc.x, ndc.y, 1.0f)"));
     }
 
     #[test]
@@ -709,7 +754,7 @@ mod tests {
         //   cargo test -p redstone-rt -- --ignored --nocapture dxc_compiles_the_smoke_library
         let dxc = DxcRuntime::discover().expect("dxcompiler.dll discovery");
         let library = dxc
-            .compile(LIBRARY_SOURCE, TARGET_PROFILE)
+            .compile(smoke_source(), TARGET_PROFILE)
             .expect("lib_6_3 compile");
         assert_eq!(&library.dxil[..4], b"DXBC");
         assert!(library.dxil.len() > 64, "suspiciously small DXIL container");
@@ -722,7 +767,7 @@ mod tests {
         println!(
             "dxil: {} bytes (hlsl {} bytes)",
             library.dxil.len(),
-            LIBRARY_SOURCE.len()
+            smoke_source().len()
         );
     }
 }
