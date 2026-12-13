@@ -2211,13 +2211,16 @@ def check_opt_nrc_veil(repo: Path, ctx: dict) -> dict:
 
 
 def offline_client_env(repo: Path, factory: str) -> dict:
-    """Factory client environment: prefer the offline replay lane when a captured
-    template exists (no Microsoft/Prism login), otherwise fall back to Prism."""
+    """Factory client environment: always use the offline replay lane.
+
+    There is no online/Prism fallback: factory evaluation never needs an account,
+    and a missing template is a refusal (provision one with `client template`).
+    Clean checkouts may set DX12_OFFLINE_TEMPLATE to the machine-local template.
+    """
     env = {"DX12_INSTANCE": factory, "DX12_WORKSPACE": str(repo), "DX12_DRED": "1"}
-    template = repo / "factory" / "offline-launch.json"
-    if template.exists():
-        env["DX12_OFFLINE"] = "1"
-        env["DX12_OFFLINE_TEMPLATE"] = str(template)
+    template = os.environ.get("DX12_OFFLINE_TEMPLATE") or str(repo / "factory" / "offline-launch.json")
+    env["DX12_OFFLINE"] = "1"
+    env["DX12_OFFLINE_TEMPLATE"] = str(template)
     return env
 
 

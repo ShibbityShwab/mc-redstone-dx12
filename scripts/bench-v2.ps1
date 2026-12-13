@@ -209,6 +209,12 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     Set-KeyFile $opt 'guiScale' "$guiScale" ':'
     Set-KeyFile $opt 'pauseOnLostFocus' 'false' ':'
     Set-KeyFile $opt 'maxFps' "$MaxFps" ':'
+    # Skip first-run/accessibility UI that costs launch time and gives no benchmark signal.
+    Set-KeyFile $opt 'onboardAccessibility' 'false' ':'
+    Set-KeyFile $opt 'tutorialStep' 'none' ':'
+    Set-KeyFile $opt 'narrator' '0' ':'
+    Set-KeyFile $opt 'skipMultiplayerWarning' 'true' ':'
+    Set-KeyFile $opt 'skipRealms32bitWarning' 'true' ':'
     # 26.4's vanilla AFK throttle ("inactivityFpsLimit":"afk" -> 30 fps after ~1 min
     # without input) silently caps long automated runs; with Frame Generation on it
     # shows up as rendered=30/presented=60. Force "minimized" for the run and restore
