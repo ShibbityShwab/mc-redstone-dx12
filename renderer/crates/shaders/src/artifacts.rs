@@ -143,6 +143,21 @@ pub fn find(shader: ShaderId, sun_cone: Option<SunConeDefines>) -> Option<&'stat
     })
 }
 
+/// The `-D` arguments a runtime compile must pass for `shader` to match its build-time artifact.
+///
+/// The sun-cone keys are shared by the mask and radiance libraries; radiance additionally bakes
+/// `RT_LIGHT_MAX=8` and `RT_SKY_DEPTH_EPS=3e-4` (`PORTING-MANIFEST-rt.md` §2C, `build.rs`).
+pub fn runtime_defines(shader: ShaderId, sun_cone: Option<SunConeDefines>) -> Vec<String> {
+    let mut arguments = sun_cone
+        .map(|key| key.define_arguments())
+        .unwrap_or_default();
+    if shader == ShaderId::RtLighting {
+        arguments.push("-DRT_LIGHT_MAX=8".to_owned());
+        arguments.push("-DRT_SKY_DEPTH_EPS=3e-4".to_owned());
+    }
+    arguments
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

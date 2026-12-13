@@ -137,20 +137,35 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatch(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _depthView: jlong,
-    _radianceTex: jlong,
-    _referenceTex: jlong,
-    _uniformBuffer: jlong,
-    _uniformOffset: jint,
-    _width: jint,
-    _height: jint,
-    _cameraX: jfloat,
-    _cameraY: jfloat,
-    _cameraZ: jfloat,
+    ctx: jlong,
+    depthView: jlong,
+    radianceTex: jlong,
+    referenceTex: jlong,
+    uniformBuffer: jlong,
+    uniformOffset: jint,
+    width: jint,
+    height: jint,
+    cameraX: jfloat,
+    cameraY: jfloat,
+    cameraZ: jfloat,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_dispatch_radiance(
+            env,
+            ctx,
+            depthView,
+            radianceTex,
+            referenceTex,
+            uniformBuffer,
+            uniformOffset,
+            width,
+            height,
+            cameraX,
+            cameraY,
+            cameraZ,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Dispatches water reflections (one ray per water pixel) into an RGBA16F UAV.
@@ -158,20 +173,35 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _depthView: jlong,
-    _outTex: jlong,
-    _sceneColorView: jlong,
-    _uniformBuffer: jlong,
-    _uniformOffset: jint,
-    _width: jint,
-    _height: jint,
-    _cameraX: jfloat,
-    _cameraY: jfloat,
-    _cameraZ: jfloat,
+    ctx: jlong,
+    depthView: jlong,
+    outTex: jlong,
+    sceneColorView: jlong,
+    uniformBuffer: jlong,
+    uniformOffset: jint,
+    width: jint,
+    height: jint,
+    cameraX: jfloat,
+    cameraY: jfloat,
+    cameraZ: jfloat,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_dispatch_reflections(
+            env,
+            ctx,
+            depthView,
+            outTex,
+            sceneColorView,
+            uniformBuffer,
+            uniformOffset,
+            width,
+            height,
+            cameraX,
+            cameraY,
+            cameraZ,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Creates the RT shadow RTPSO without recording any command.
@@ -327,12 +357,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialSections
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _texHandle: jlong,
-    _tag: jstring,
-    _label: jstring,
+    texHandle: jlong,
+    tag: jstring,
+    label: jstring,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jstring> {
+        crate::bridge::rt_radiance_stats(env, texHandle, tag, label)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // One-shot five-band readback of the reflection target.
@@ -340,12 +372,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtReflectionStats(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _texHandle: jlong,
-    _tag: jstring,
-    _label: jstring,
+    texHandle: jlong,
+    tag: jstring,
+    label: jstring,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jstring> {
+        crate::bridge::rt_reflection_stats(env, texHandle, tag, label)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Removes a section's BLAS from the RT scene.
@@ -446,9 +480,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtUpdateSection(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _mode: jint,
+    mode: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::rtx_lighting_configure(env, mode) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

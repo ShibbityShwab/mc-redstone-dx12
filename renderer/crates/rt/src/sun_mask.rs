@@ -33,7 +33,6 @@
 
 #![allow(unsafe_code)] // DXR-only COM calls; every `unsafe` block carries a SAFETY note.
 
-use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -51,10 +50,8 @@ use redstone_gpu::{Device, GpuError, GpuFormat};
 use redstone_shaders::ShaderId;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_DISPATCH_RAYS_DESC, D3D12_GPU_VIRTUAL_ADDRESS_RANGE,
-    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
-    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-    ID3D12GraphicsCommandList4, ID3D12Resource, ID3D12StateObject, ID3D12StateObjectProperties,
+    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE, ID3D12GraphicsCommandList4, ID3D12Resource,
+    ID3D12StateObject, ID3D12StateObjectProperties,
 };
 use windows::core::Interface;
 
@@ -62,13 +59,12 @@ use crate::accel::AccelScene;
 use crate::dxr::gpu::{create_state_object, shader_identifier};
 use crate::dxr::rtpso as sbt;
 use crate::dxr::{DxrError, TARGET_PROFILE};
-use crate::rtpso::{MaskPipeline, ROOT_DEPTH, ROOT_OUTPUT, ROOT_TLAS, ROOT_UNIFORMS};
+use crate::rtpso::{
+    MASK_DESCRIPTORS, MASK_ROOT_DEPTH, MASK_ROOT_OUTPUT, MASK_ROOT_TLAS, MASK_ROOT_UNIFORMS,
+    MaskPipeline, descriptor_set, heap_slot,
+};
 
-/// `GpuFormat` ordinal of `DXGI_FORMAT_R16G16B16A16_FLOAT`.
-pub const RGBA16F_ORDINAL: u32 = 42;
-
-/// `GpuFormat` ordinal of `DXGI_FORMAT_R16_FLOAT` (hand-denoised mask).
-pub const R16F_ORDINAL: u32 = 40;
+pub use crate::stats::{R16F_ORDINAL, RGBA16F_ORDINAL};
 
 /// `GpuFormat` ordinal of `DXGI_FORMAT_R32_FLOAT` (the probe's output texture).
 pub const R32F_ORDINAL: u32 = 44;
@@ -145,17 +141,17 @@ pub fn dispatch(
             ),
         });
     }
-    let set = MaskPipeline::descriptor_set(context);
+    let set = descriptor_set(context);
     {
         let writer = DescriptorWriter::new(device, pipeline.heap());
         let depth_view = SrvViewDescription::for_texture(depth.description(), 0, 1)?;
-        writer.write_texture_srv(MaskPipeline::heap_slot(set, 0), depth, &depth_view)?;
+        writer.write_texture_srv(heap_slot(set, 0, MASK_DESCRIPTORS), depth, &depth_view)?;
         writer.write_acceleration_structure_srv(
-            MaskPipeline::heap_slot(set, 1),
+            heap_slot(set, 1, MASK_DESCRIPTORS),
             tlas.gpu_virtual_address(),
         )?;
         let output_view = UavViewDescription::for_texture(output.description(), 0)?;
-        writer.write_texture_uav(MaskPipeline::heap_slot(set, 2), output, &output_view)?;
+        writer.write_texture_uav(heap_slot(set, 2, MASK_DESCRIPTORS), output, &output_view)?;
     }
 
     context.transition_texture(depth, ResourceUse::ShaderRead)?;
@@ -177,26 +173,26 @@ pub fn dispatch(
             list.SetDescriptorHeaps(&heaps);
             list.SetComputeRootSignature(pipeline.root());
             list.SetComputeRootConstantBufferView(
-                ROOT_UNIFORMS,
+                MASK_ROOT_UNIFORMS,
                 uniforms.gpu_virtual_address() + u64::from(uniform_offset),
             );
             list.SetComputeRootDescriptorTable(
-                ROOT_DEPTH,
+                MASK_ROOT_DEPTH,
                 pipeline
                     .heap()
-                    .gpu_handle(MaskPipeline::heap_slot(set, 0))?,
+                    .gpu_handle(heap_slot(set, 0, MASK_DESCRIPTORS))?,
             );
             list.SetComputeRootDescriptorTable(
-                ROOT_TLAS,
+                MASK_ROOT_TLAS,
                 pipeline
                     .heap()
-                    .gpu_handle(MaskPipeline::heap_slot(set, 1))?,
+                    .gpu_handle(heap_slot(set, 1, MASK_DESCRIPTORS))?,
             );
             list.SetComputeRootDescriptorTable(
-                ROOT_OUTPUT,
+                MASK_ROOT_OUTPUT,
                 pipeline
                     .heap()
-                    .gpu_handle(MaskPipeline::heap_slot(set, 2))?,
+                    .gpu_handle(heap_slot(set, 2, MASK_DESCRIPTORS))?,
             );
             list4.SetPipelineState1(pipeline.state());
         }
@@ -303,6 +299,12 @@ impl MaskStatsReport {
 /// raw `CopyTextureRegion` so the row pitch is the D3D12 256-byte pitch the oracle uses. Blocks on
 /// `wait_idle` and its own submit; returns a typed error string on any failure (the JNI export
 /// returns that text, it never throws).
+/// Read the mask texture back and compute the oracle's five-band summary.
+///
+/// `texture` must be `RGBA16F` (the visibility mask) or `R16F` (hand-denoised). The rows are read
+/// through [`crate::stats::read_rows`] (the D3D12 256-byte pitch, raw `CopyTextureRegion`), which
+/// blocks on `wait_idle` and its own submit. A typed error is returned on failure (the JNI export
+/// turns it into `null`, never a throw).
 pub fn mask_stats(
     device: &Device,
     texture: &Texture,
@@ -318,9 +320,9 @@ pub fn mask_stats(
         });
     }
     let ordinal = description.format().ordinal();
-    let components: u32 = if ordinal == RGBA16F_ORDINAL {
+    let components: u32 = if ordinal == crate::stats::RGBA16F_ORDINAL {
         4
-    } else if ordinal == R16F_ORDINAL {
+    } else if ordinal == crate::stats::R16F_ORDINAL {
         1
     } else {
         return Err(DxrError::MaskStats {
@@ -329,62 +331,9 @@ pub fn mask_stats(
             ),
         });
     };
-    let bpp = components * 2;
-    let row_bytes = u64::from(width) * u64::from(bpp);
-    let pitch = (row_bytes + 255) & !255;
-    let total = pitch * u64::from(height);
-
-    device.wait_idle(None)?;
-    let mut staging = Buffer::create(
-        device,
-        BufferUsage::READBACK,
-        BufferDescription::for_buffer(1, total)?,
-    )?;
-    let mut context = CommandContext::new(device, CommandSync::new())?;
-    context.begin(device)?;
-    context.transition_texture(texture, ResourceUse::CopySource)?;
-    {
-        let guard = ForeignDispatch::begin(&mut context);
-        let Some(list) = guard.command_list() else {
-            return Err(DxrError::MaskStats {
-                reason: "no open command list for the readback".to_owned(),
-            });
-        };
-        // SAFETY: the texture is live; `GetDesc` only reads its description.
-        let format = unsafe { texture.raw().GetDesc().Format };
-        let destination = D3D12_TEXTURE_COPY_LOCATION {
-            pResource: ManuallyDrop::new(Some(staging.raw().clone())),
-            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                    Offset: 0,
-                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: format,
-                        Width: width,
-                        Height: height,
-                        Depth: 1,
-                        RowPitch: pitch as u32,
-                    },
-                },
-            },
-        };
-        let source = D3D12_TEXTURE_COPY_LOCATION {
-            pResource: ManuallyDrop::new(Some(texture.raw().clone())),
-            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
-            },
-        };
-        // SAFETY: both resources are live; the destination footprint covers the staging buffer
-        // (`pitch * height`) and the source is the whole subresource 0.
-        unsafe { list.CopyTextureRegion(&destination, 0, 0, 0, &source, None) };
-    }
-    let ticket = context.submit(device)?;
-    context.wait_for_fence(device, ticket, None)?;
-    context.destroy(device)?;
-
-    let (mut report, pgm) =
-        classify_mask(&mut staging, width, height, components, pitch, tag, label)?;
+    let rows: Vec<u32> = (0..height).collect();
+    let decoded = crate::stats::read_rows(device, texture, &rows, components)?;
+    let (mut report, pgm) = classify_mask(&decoded, width, components, tag);
     if let Ok(paths) = write_pgm(&pgm, width, height, label) {
         report.pgm_paths = paths;
     }
@@ -392,34 +341,15 @@ pub fn mask_stats(
     Ok(report)
 }
 
-/// The decoded visibility data (kept for the PGM writer).
-struct DecodedMask {
-    /// 8-bit visibility, row-major `width * height`.
-    pgm: Vec<u8>,
-}
-
+/// Classify the decoded rows into the five-band summary and the PGM image.
 fn classify_mask(
-    staging: &mut Buffer,
+    decoded: &[crate::stats::PixelRow],
     width: u32,
-    height: u32,
     components: u32,
-    pitch: u64,
     tag: &str,
-    label: &str,
-) -> Result<(MaskStatsReport, Vec<u8>), DxrError> {
-    let _ = label;
-    let total = pitch * u64::from(height);
-    let mapped = staging.map(MapAccess::Read, 0, total)?;
-    let data = mapped.as_slice();
-    if data.len() < total as usize {
-        return Err(DxrError::ShortReadback {
-            bytes: data.len(),
-            expected: total as usize,
-        });
-    }
-    let mut decoded = DecodedMask {
-        pgm: vec![0u8; (width as usize) * (height as usize)],
-    };
+) -> (MaskStatsReport, Vec<u8>) {
+    let height = decoded.len() as u32;
+    let mut pgm = vec![0u8; (width as usize) * (height as usize)];
     let mut sum = 0.0f64;
     let mut min = f32::MAX;
     let mut max = f32::MIN;
@@ -432,11 +362,9 @@ fn classify_mask(
     let mut ndl_lit_n = 0u64;
     let mut ndl_dark_sum = 0.0f64;
     let mut ndl_dark_n = 0u64;
-    for y in 0..height as usize {
-        let row = &data[y * pitch as usize..];
-        for x in 0..width as usize {
-            let base = x * components as usize * 2;
-            let value = half_to_f32(read_u16(row, base)).clamp(0.0, 1.0);
+    for (y, row) in decoded.iter().enumerate() {
+        for (x, pixel) in row.iter().enumerate() {
+            let value = pixel[0].clamp(0.0, 1.0);
             sum += f64::from(value);
             min = min.min(value);
             max = max.max(value);
@@ -447,10 +375,10 @@ fn classify_mask(
             } else {
                 mid += 1;
             }
-            decoded.pgm[y * width as usize + x] = (value * 255.0).round() as u8;
+            pgm[y * width as usize + x] = (value * 255.0).round() as u8;
             if components >= 4 {
-                let probe = half_to_f32(read_u16(row, base + 2));
-                let ndl = half_to_f32(read_u16(row, base + 4));
+                let probe = pixel[1];
+                let ndl = pixel[2];
                 probe_seen += 1;
                 if probe > 0.5 {
                     probe_sum += 1.0;
@@ -472,9 +400,9 @@ fn classify_mask(
     let mut edgeish = 0u64;
     for y in 0..height as usize - 1 {
         for x in 0..width as usize - 1 {
-            let c = i32::from(decoded.pgm[y * width as usize + x]);
-            let gx = (i32::from(decoded.pgm[y * width as usize + x + 1]) - c).unsigned_abs();
-            let gy = (i32::from(decoded.pgm[(y + 1) * width as usize + x]) - c).unsigned_abs();
+            let c = i32::from(pgm[y * width as usize + x]);
+            let gx = (i32::from(pgm[y * width as usize + x + 1]) - c).unsigned_abs();
+            let gy = (i32::from(pgm[(y + 1) * width as usize + x]) - c).unsigned_abs();
             let gradient = 0.5 * f64::from(gx + gy) / 255.0;
             if gradient > 1.0 / 255.0 {
                 grad_sum += gradient;
@@ -522,7 +450,7 @@ fn classify_mask(
             "penumbra present"
         }
     );
-    Ok((
+    (
         MaskStatsReport {
             summary,
             mean: (sum / n) as f32,
@@ -531,10 +459,9 @@ fn classify_mask(
             miss_probe_percent: miss_probe as f32,
             pgm_paths: Vec::new(),
         },
-        decoded.pgm,
-    ))
+        pgm,
+    )
 }
-
 /// Write the two PGM dumps (`rt-shadow-mask.pgm` and a label-specific name).
 fn write_pgm(pgm: &[u8], width: u32, height: u32, label: &str) -> Result<Vec<PathBuf>, DxrError> {
     let Some(root) = workspace_root() else {
@@ -745,6 +672,7 @@ impl ProbePipeline {
             root.raw(),
             PROBE_PAYLOAD_BYTES,
             PROBE_ATTRIBUTE_BYTES,
+            sbt::RAYGEN,
         )?;
         let properties: ID3D12StateObjectProperties = state
             .cast()

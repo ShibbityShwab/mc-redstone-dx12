@@ -1,7 +1,7 @@
 # RT.md — W4 ray tracing: DXR smoke (W4.0), scene/accel (W4.1), authored mask (W4.2/W4.3)
 
-Status: **W4.0 + W4.1 + W4.2/W4.3 deliverables.** Implementation:
-`renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask}/**`,
+Status: **W4.0–W4.5 deliverables.** Implementation:
+`renderer/crates/rt/src/{dxr,scene,accel,rtpso,sun_mask,radiance,reflections,stats}/**`,
 `renderer/crates/shaders/**` (the catalog + build-time DXC + `FrameUniforms`),
 `renderer/crates/gpu/src/{resource,descriptor,cmd}.rs` (the W2 AS support), wired to the ABI by
 `renderer/crates/native/src/{bridge,state}.rs` and `renderer/crates/native/src/exports/w4.rs`.
@@ -25,6 +25,12 @@ The crate now executes four real hardware paths:
   `rt_sun_cone_shadow.hlsl` over the scene's active TLAS with the 336-byte `ShaderPackUniforms`
   prefix, writes RGBA16F `.r/.g/.b`, and `dx12RtMaskStats` returns the oracle's five-band summary
   plus PGM dumps (§11).
+* **W4.4 RTGI radiance**: `dx12RtDispatchRadiance` records `rt_lighting.hlsl` over the main TLAS
+  with the two RGBA16F targets (`u0` shadowed, `u1` unshadowed reference) and the empty light
+  tables; `dx12RtRadianceStats` returns the 5-band summary (§12).
+* **W4.5 water reflections**: `dx12RtDispatchReflections` traces the **water TLAS** first and then
+  the main TLAS for the reflection, sampling the `SceneColor` copy at `t3` exactly as the HLSL
+  declares it; `dx12RtReflectionStats` shares the 5-band reader (§13).
 
 No Minecraft client is involved: every GPU result in this document is an offscreen `cargo test`
 probe under a factory GPU lease.
@@ -72,12 +78,29 @@ probe under a factory GPU lease.
 | ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtEnsurePipeline`, `dx12RtDispatch`, `dx12RtMaskStats`, `dx12RtSetSunCone`, `dx12RtSetBuiltinMode` (199 exports kept) |
 | GPU probes | `rt/tests/sun_mask_gpu.rs`, `native` mask probe | authored pass with a synthetic scene: CPU ray model, hard/wide sun A/B, build-time vs runtime provenance, `ok #600`, stats + PGM, clean validation/DRED |
 
+**Real (W4.4/W4.5 deliverable):**
+
+| Piece | Where | Notes |
+|---|---|---|
+| Radiance artifacts | `shaders/build.rs` | `rt_lighting.hlsl` baked for `(spp=4, angle=0.2670°, dynamic)` **plus** `RT_LIGHT_MAX=8`/`RT_SKY_DEPTH_EPS=3e-4`; runtime fallback passes the same set |
+| Radiance pipeline | `rt::rtpso::RadiancePipeline` | oracle's 5 root parameters (`b0`, `t0`, `t1`, `u0,u1`, `t2,t3`), payload 4 B, 6 descriptors × 3 ring sets, zeroed light data/grid buffers (400 KiB) so the shader's unconditional grid read is safe |
+| Radiance dispatch | `rt::radiance` | main TLAS, depth `t0`, `u0/u1` targets, sky guard ported from the HLSL (3e-4, both targets zero for sky), `[rt-lighting]` first/600 evidence, skip cadence |
+| Reflection artifacts | `shaders/build.rs` | `rt_reflections.hlsl` baked define-free |
+| Reflection pipeline | `rt::rtpso::ReflectionPipeline` | oracle's 5 root parameters (`b0`, `t0`, `t1`, `t2,t3`, `u0`), payload 8 B, 5 descriptors × 3 ring sets |
+| Reflection dispatch | `rt::reflections` | primary ray against `active_water_tlas()`, reflection against `active_tlas()`, `SceneColor` at `t3` (ported from the HLSL, not the C++ comment), `[rt-reflection]` evidence, typed `NoWaterTlas` |
+| Shared stats | `rt::stats` | `read_rows` (raw 256-byte-pitch row copy + half decode) and `band_stats` (5 rows at 10/30/50/70/90%) used by both new exports; mask stats reuses `read_rows` |
+| ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtDispatchRadiance`, `dx12RtRadianceStats`, `dx12RtDispatchReflections`, `dx12RtReflectionStats`, `dx12RtxLightingConfigure` (199 exports kept) |
+| GPU probe | `rt/tests/radiance_gpu.rs` | one synthetic scene for both passes: CPU shadow model for radiance (reference ≥ radiance per pixel), water coverage + scene-colour hue for reflections, `NoWaterTlas` rejection, validation/DRED |
+
 **Deferred (in manifest order):**
 
-* **W4.2 radiance/reflections signatures** — the mask's was built; `rt_lighting`/`rt_reflections`
-  get theirs in W4.4/W4.5 (same catalog/artifact path; only the artifact define sets are missing).
-* **W4.4 `radiance`**, **W4.5 `reflections`**, **W4.6 `glass`**, **W4.7 `gbuffer`**,
-  **W4.8 `hand_denoise`**, **W4.10 `lights`**, **W4.11 remaining RT ABI wrappers**.
+* **W4.6 `glass`**, **W4.7 `gbuffer`**, **W4.8 `hand_denoise`**, **W4.10 `lights`**,
+  **W4.11 remaining RT ABI wrappers**.
+* **W4.10 light tables** — the radiance pass runs with `PassParams.w = 0` and zeroed
+  `LightData`/`LightGrid`; `dx12RtxLights*` are still stubs, so the block-light term is absent.
+* **Radiance/reflection measurement** — the GPU probe is a 64×64 synthetic scene; the harness
+  gates (`meanRaw=0.699/0.716 coverage=50.6%/52.2%`, reflection coverage at 857×482) need a
+  client run, which W4.9/`dx12host` will carry.
 * **W4.9 `dx12host` measure harness** — the probes live in crate integration tests because
   `renderer/tools/dx12host` was outside the write scope; a `--rt-scene-smoke` subcommand is a
   two-line call to `redstone_rt::accel` + `sun_mask`.
@@ -571,7 +594,81 @@ texture) is `redstone-native`'s `the_mask_export_path_builds_the_authored_pipeli
 summary is `mask-abi 64x64 min=0.000 mean=0.000 max=0.000 | … | wrote rt-shadow-mask.pgm
 | wrote rt-shadow-mask-test.pgm`.
 
-## 12. W2 gaps
+## 12. W4.4: RTGI radiance (`rt_lighting.hlsl`)
+
+`rt::radiance::dispatch` records the real pass on the caller's open list:
+
+1. latch check (`rt_lighting=1`, pushed by `dx12RtxLightingConfigure`; otherwise a skip line and
+   `false`, exactly like the oracle's `gLightingMode != 1`);
+2. `scene.active_tlas()` (no TLAS → typed rejection);
+3. descriptors: `t0` depth SRV, `t1` TLAS SRV, `u0`/`u1` the two RGBA16F UAVs, `t2` `LightData`
+   (structured, stride 16) and `t3` `LightGrid` (structured, stride 4);
+4. depth → `NON_PIXEL_SHADER_RESOURCE` (W2 `ShaderRead`), both targets → UAV;
+5. bind the oracle's 5 root parameters and `DispatchRays`; then both targets → `SHADER_RESOURCE`;
+6. log the first dispatch and every 600th (`[rt-lighting] radiance pass first dispatch: …`,
+   `[rt-lighting] radiance ok #N: …`); skips are `#1` then every 600.
+
+The light buffers are **zeroed** and `PassParams.w` (the Java light count) is 0 until W4.10: the
+shader still reads `LightGrid[cell]` unconditionally, so real buffers are bound rather than null
+descriptors. `RT_LIGHT_MAX=8` and `RT_SKY_DEPTH_EPS=3e-4` are part of the artifact key; the sky
+guard writes **zero to both targets** (unlike the mask's `(1,1,-1,1)` sentinel).
+
+GPU evidence (64×64 synthetic scene, box above a `y=0` receiver plane, sun `(0.6, 0.5, 0.2)`):
+
+```text
+[rt-lighting] radiance RTPSO ready: shader=authored-hlsl spp=4 sunAngle=0.27deg DXIL=… payload=4B
+  rootSig=b0/t0/t1/u0,u1/t2,t3 note=build-time dxc …
+[rt-lighting] radiance pass first dispatch: 64x64 tlasSlot=0 lights=0 gridStored=0 cellCap=24
+  shader=authored spp=4 sunAngle=0.27deg
+radiance: shadowed=26/320 (8.1%) cpu=6.9% maxLuma=1.011
+radiance stats: rt-lighting 64x64 5-band luminance/rgb/lit … y6:1.011/1.439/0.920/0.648 lit100% …
+  | maxLum=1.011 -> radiance present
+```
+
+`reference >= radiance` holds per pixel (the unshadowed target never loses light); the shadowed
+band's 8.1% matches the CPU ray/box model (6.9% over the whole grid, sampled rows weighted). The
+absolute values follow the oracle's relative model: `SunsetColor * Misc.z * N·L * visibility +
+SkyColor * (0.3 + 0.7·up²) * Misc.y`.
+
+## 13. W4.5: water reflections (`rt_reflections.hlsl`)
+
+`rt::reflections::dispatch`:
+
+1. `scene.active_tlas()` **and** `scene.active_water_tlas()`; a missing water TLAS is a typed
+   `NoWaterTlas` skip line (the layer-2 TLAS is built only when translucent water sections exist);
+2. descriptors: `t0` depth, `t1` main TLAS, `t2` **water TLAS**, `t3` `SceneColor` RGBA16F SRV,
+   `u0` output UAV — the descriptor names come from the HLSL, not the C++ comment at
+   `dx12_rt_scene.cpp:3210` ("water mask");
+3. depth + scene colour → `NON_PIXEL_SHADER_RESOURCE`, output → UAV → `SHADER_RESOURCE`;
+4. 5 root parameters, `DispatchRays`, `[rt-reflection] first dispatch ok: … tlasSlot=… waterSlot=…`
+   then `ok #N` every 600.
+
+The raygen builds its primary ray from the camera basis in `Options[0..3]` (right/up/forward,
+half-FOV tangents) and samples the world colour at `t3` through the `ViewProj` reprojection, both
+exactly as the HLSL does. The test's water quad is palette entry 6 of the SOLID section (the
+TRANSLUCENT upload references it through the cached palette), so the water TLAS contains only the
+quad while the main TLAS contains only the box.
+
+GPU evidence (same scene; camera `(8, 5, -2)`, `SceneColor` filled with `(0.2, 0.6, 0.9)`):
+
+```text
+[rt-reflection] RTPSO ready: shader=authored-hlsl DXIL=… payload=8B
+  rootSig=b0/t0/t1/t2,t3/u0 note=build-time dxc …
+[rt-reflection] first dispatch ok: 64x64 tlasSlot=0 waterSlot=0 payload=8B
+  (water TLAS primary ray + scene-colour probe)
+reflections: coverage=60.0% sceneColour=6 maxLuma=0.026
+reflection stats: rt-reflection 64x64 5-band … y32:0.014/0.010/0.015/0.020 lit89% | maxLum=0.026
+  -> radiance present
+no-water rejection: no active water TLAS yet (no translucent water geometry built)
+validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
+dred: armed breadcrumbs=0 pagefault=none
+```
+
+`coverage` counts `a > 0.01` (the Fresnel weight): 60% of pixels see water, the rest write `(0,0,0,0)`.
+`sceneColour=6` counts pixels whose reflection hue matches the `SceneColor` copy (`g/r = 3`), which
+proves the `t3` sample path rather than the sky fallback (`g/r = 1.5`).
+
+## 14. W2 gaps
 
 **Closed by W4.1/W4.2** (the first three W4.0 gaps): `BufferUsage::RAYTRACING_ACCELERATION` with the
 creation-time AS state, `DescriptorWriter::write_acceleration_structure_srv`, and AS-aware tracker
@@ -583,50 +680,61 @@ types). The GPU probe for the two W2 additions is
 
 **Still open:**
 
-1. **No global-root-signature builder.** `rt::rtpso` serialises the mask's four-parameter signature
-   with raw `D3D12SerializeRootSignature` (exact oracle parity: no static samplers, flags NONE). A
-   W2 `GlobalRootPlan` would remove that duplicated serialization for the radiance/reflections
-   signatures in W4.4/W4.5.
+1. **No global-root-signature builder.** `rt::rtpso` serialises all three signatures with raw
+   `D3D12SerializeRootSignature` (exact oracle parity: no static samplers, flags NONE), sharing one
+   parameter/range builder. A W2 `GlobalRootPlan` would remove that.
 2. **`dx12host` has no RT subcommand** (out of this task's write scope). The probes live in
    `crates/rt/tests`; a `--rt-scene-smoke` subcommand is a two-line call.
-3. **No public `readback_texture` helper.** `rt::sun_mask::mask_stats` uses raw
-   `CopyTextureRegion` for the 256-byte-pitch layout (the oracle's own path); a W2 full-frame
-   readback helper would let radiance/reflections share it.
+3. **No public `readback_texture` helper.** `rt::stats::read_rows` records the raw
+   `CopyTextureRegion` row copies the oracle uses; it is crate-internal because W2 has no public
+   texture-readback API.
+4. **Light tables are empty.** `dx12RtxLights*` are still stubs, so the radiance pass binds zeroed
+   `LightData`/`LightGrid` and `PassParams.w = 0`; the block-light term is absent until W4.10.
+5. **`InvViewProj` convention mismatch in the oracle (reported, ported as-is).**
+   `rt_sun_cone_shadow.hlsl:104` uses `mul(InvViewProj, float4(ndc, depth, 1))`,
+   `rt_lighting.hlsl:104` uses `mul(float4(ndc, depth, 1), InvViewProj)` (the transpose) and
+   `rt_reflections.hlsl` avoids `InvViewProj` entirely (camera basis). The port keeps the HLSL
+   arithmetic so the GPU result matches the oracle; if a future A/B shows radiance's world
+   reconstruction is wrong, fix the HLSL in the same change as the C++ oracle. The GPU probe
+   supplies a matrix that is valid for each shader's own convention.
 
-## 13. Next W4 step
+## 15. Next W4 step
 
-1. **W4.4 `radiance`** (`rt_lighting.hlsl`): add its artifacts to the build (`RT_LIGHT_MAX=8`,
-   `RT_SKY_DEPTH_EPS=3e-4` + the sun-cone defines), reuse `rt::rtpso`'s SBT/heap pattern with the
-   radiance root signature (depth `t0`, TLAS `t1`, optional water TLAS `t2`, G-buffer textures,
-   RGBA16F `u0`/`u1`), and wire `dx12RtDispatchRadiance`/`dx12RtRadianceStats`.
-2. **W4.5 `reflections`** (`rt_reflections.hlsl`): same path, `active_water_tlas` + scene colour
-   `t3` (the HLSL is the contract; the C++ comment naming t2 “water mask” is wrong).
-3. **W4.3 follow-ons**: `dx12RtSetSunCone` already accepts live values; the mask composite variants
-   and `ray regeneration` wiring are W5/Java-side, not this crate.
-4. **W4.9**: add `--rt-scene-smoke`/`--rt-mask-probe` to `renderer/tools/dx12host` so the factory
-   `shader` tier runs the probes without `cargo test`.
+1. **W4.6 `glass`** (`rt::glass`): the CPU coverage raster of collected world-space glass triangles
+   (`dx12_rt_scene.cpp:1118-1146`, `:3679-3771`) — clip, no depth test, column-vector transform,
+   `-1` on bad input. The glass triangles are collected by the scene decoder (GLASS layer), which
+   is not part of W4.1's layer set yet; that collection lands with W4.6.
+2. **W4.7 `gbuffer`**, then **W4.8 `hand_denoise`** on top of the radiance/visibility targets.
+3. **W4.10 `lights`**: implement `dx12RtxLightsConfigure/Set/Count`, fill `LightData`/`LightGrid`
+   per TLAS slot, and pass the Java light count through `PassParams.w`; then the radiance
+   block-light term is live and the harness gates (`meanRaw`/coverage) become meaningful.
+4. **W4.9**: add `--rt-scene-smoke`/`--rt-mask-probe`/`--rt-radiance-probe` to
+   `renderer/tools/dx12host` so the factory `shader` tier runs the probes without `cargo test`.
 
-## 14. Verification (this task)
+## 16. Verification (this task)
 
 From `renderer/` (MSVC resolved like `scripts/build-renderer.ps1`):
 
 ```text
 cargo fmt --all -- --check                              # clean
 cargo check --workspace                                 # clean
-cargo test --workspace                                  # all pass; 14 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
+cargo test --workspace                                  # all pass; 16 ignored GPU/DXC probes (+3 pre-existing ignored doctests)
 cargo clippy --workspace --all-targets -- -D warnings    # clean
 .\scripts\build-renderer.ps1                             # release DLL, 199 exports
 ```
 
-`redstone-rt` now runs 62 unit tests (packed-vertex, the DXR smoke contracts, the scene
-decode/upload/remove/palette rules, the accel instance images/stats, the mask root-signature/SBT/
-define-key contracts and the sun-mask analytic model) and has five ignored probes:
+`redstone-rt` now runs 70 unit tests (packed-vertex, the DXR smoke contracts, the scene
+decode/upload/remove/palette rules, the accel instance images/stats, the root-signature/SBT/
+define-key/payload/light-grid contracts, the sun-mask analytic model, the half/band-stat readers
+and the radiance/reflection HLSL binding contracts) and has six ignored probes:
 `dxr::tests::dxc_compiles_the_smoke_library_to_a_dxil_container` (CPU, needs DXC),
 `dxr_smoke_probe_requires_a_lease`, `rt_scene_build_probe_requires_a_lease`
 (`rt/tests/rt_scene_gpu.rs`), `authored_mask_dispatch_matches_the_scene` and
-`sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`). `redstone-shaders` adds
-the build-time artifact/define-key/layout tests. `redstone-gpu` adds
+`sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`), and
+`radiance_and_reflections_match_the_synthetic_scene` (`rt/tests/radiance_gpu.rs`).
+`redstone-shaders` adds the build-time artifact/define-key/layout tests. `redstone-gpu` adds
 `resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease`, and
 `redstone-native` adds `state::tests::the_rt_scene_export_path_uploads_builds_and_clears` and
-`state::tests::the_mask_export_path_builds_the_authored_pipeline` (all GPU lease). The other
-ignored tests are the pre-existing W2 GPU probes.
+`state::tests::the_mask_export_path_builds_the_authored_pipeline` and
+`state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats` (all GPU
+lease). The other ignored tests are the pre-existing W2 GPU probes.

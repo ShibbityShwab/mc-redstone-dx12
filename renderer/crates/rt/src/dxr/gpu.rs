@@ -208,6 +208,7 @@ pub(super) fn execute(device: &Device, dxil: &[u8]) -> Result<SmokeOutcome, DxrE
         root.raw(),
         rtpso::PAYLOAD_BYTES,
         rtpso::ATTRIBUTE_BYTES,
+        rtpso::RAYGEN,
     )?;
     let properties: ID3D12StateObjectProperties = pipeline
         .cast()
@@ -496,12 +497,17 @@ pub(crate) fn create_state_object(
     root: &ID3D12RootSignature,
     payload_bytes: u32,
     attribute_bytes: u32,
+    ray_gen: &'static str,
 ) -> Result<ID3D12StateObject, DxrError> {
-    let export_names: Vec<Vec<u16>> = rtpso::EXPORTS.iter().map(|name| wide(name)).collect();
-    let associated_names: Vec<Vec<u16>> = rtpso::ASSOCIATED_EXPORTS
-        .iter()
-        .map(|name| wide(name))
+    let export_names: Vec<Vec<u16>> = [ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS]
+        .into_iter()
+        .map(wide)
         .collect();
+    let associated_names: Vec<Vec<u16>> =
+        [ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS, rtpso::HIT_GROUP]
+            .into_iter()
+            .map(wide)
+            .collect();
     let hit_group_name = wide(rtpso::HIT_GROUP);
     let closest_hit_name = wide(rtpso::CLOSEST_HIT);
 

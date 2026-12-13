@@ -737,6 +737,14 @@ pub(crate) struct Session {
     pub(crate) rt_sun_cone: redstone_rt::rtpso::SunConeConfig,
     /// `dx12RtSetBuiltinMode` (`false` when a shader pack owns the frame).
     pub(crate) rt_builtin_mode: bool,
+    /// The W4.4 radiance pipeline (created lazily by `dx12RtDispatchRadiance`).
+    pub(crate) rt_radiance: Option<redstone_rt::rtpso::RadiancePipeline>,
+    /// Radiance pipelines retired by a live sun-cone change.
+    pub(crate) rt_radiance_retired: Vec<redstone_rt::rtpso::RadiancePipeline>,
+    /// The W4.5 reflection pipeline (created lazily by `dx12RtDispatchReflections`).
+    pub(crate) rt_reflections: Option<redstone_rt::rtpso::ReflectionPipeline>,
+    /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
+    pub(crate) rt_lighting_mode: bool,
 }
 
 impl Session {
@@ -789,6 +797,10 @@ impl Session {
             rt_mask_retired: Vec::new(),
             rt_sun_cone: redstone_rt::rtpso::SunConeConfig::default(),
             rt_builtin_mode: false,
+            rt_radiance: None,
+            rt_radiance_retired: Vec::new(),
+            rt_reflections: None,
+            rt_lighting_mode: false,
         })
     }
 
@@ -1278,6 +1290,209 @@ impl Bridge {
                     Level::Warn,
                     format!("[dx12-native] dx12RtMaskStats: {error}"),
                 );
+                Ok(None)
+            }
+        }
+    }
+
+    /// `dx12RtxLightingConfigure`: select the legacy mask (0) or RTGI radiance mode (1).
+    fn rt_set_lighting_mode(&mut self, enabled: bool) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        session.rt_lighting_mode = enabled;
+        redstone_rt::radiance::set_lighting_mode(enabled);
+        Ok(())
+    }
+
+    /// `dx12RtDispatchRadiance`: lazily ensure the RTPSO, then record the pass.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_dispatch_radiance(
+        &mut self,
+        ctx: u64,
+        depth_view: u64,
+        radiance_texture: u64,
+        reference_texture: u64,
+        uniform_buffer: u64,
+        uniform_offset: u32,
+        width: u32,
+        height: u32,
+        camera_x: f32,
+        camera_y: f32,
+        camera_z: f32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        if !ensure_radiance_pipeline(session)? {
+            return Ok(false);
+        }
+        let Some(pipeline) = session.rt_radiance.as_ref() else {
+            return Ok(false);
+        };
+        let depth_handle = texture_from_view_or_texture(objects, depth_view)?;
+        let depth = texture_object(objects, depth_handle, "dx12RtDispatchRadiance depth")?;
+        let radiance =
+            texture_object(objects, radiance_texture, "dx12RtDispatchRadiance radiance")?;
+        let reference = texture_object(
+            objects,
+            reference_texture,
+            "dx12RtDispatchRadiance reference",
+        )?;
+        let uniforms = buffer_object(objects, uniform_buffer, "dx12RtDispatchRadiance uniforms")?;
+        // The camera is the light-grid origin; the grid is empty until W4.10 fills it.
+        let _ = (camera_x, camera_y, camera_z);
+        let encoder = encoders.get_mut(ctx)?;
+        match redstone_rt::radiance::dispatch(
+            &session.device,
+            &mut encoder.context,
+            pipeline,
+            &session.rt,
+            depth,
+            radiance,
+            reference,
+            uniforms,
+            uniform_offset,
+            width,
+            height,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_rt::radiance::log_skip(&error.to_string());
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtDispatchRadiance: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtDispatchReflections`: lazily ensure the RTPSO, then record the water pass.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_dispatch_reflections(
+        &mut self,
+        ctx: u64,
+        depth_view: u64,
+        output_texture: u64,
+        scene_color_view: u64,
+        uniform_buffer: u64,
+        uniform_offset: u32,
+        width: u32,
+        height: u32,
+        camera_x: f32,
+        camera_y: f32,
+        camera_z: f32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        if !ensure_reflection_pipeline(session)? {
+            return Ok(false);
+        }
+        let Some(pipeline) = session.rt_reflections.as_ref() else {
+            return Ok(false);
+        };
+        let depth_handle = texture_from_view_or_texture(objects, depth_view)?;
+        let depth = texture_object(objects, depth_handle, "dx12RtDispatchReflections depth")?;
+        let output = texture_object(objects, output_texture, "dx12RtDispatchReflections output")?;
+        let color_handle = texture_from_view_or_texture(objects, scene_color_view)?;
+        let scene_color = texture_object(
+            objects,
+            color_handle,
+            "dx12RtDispatchReflections scene colour",
+        )?;
+        let uniforms = buffer_object(
+            objects,
+            uniform_buffer,
+            "dx12RtDispatchReflections uniforms",
+        )?;
+        // The camera coordinates are only used by the Java-side uniform writer.
+        let _ = (camera_x, camera_y, camera_z);
+        let encoder = encoders.get_mut(ctx)?;
+        match redstone_rt::reflections::dispatch(
+            &session.device,
+            &mut encoder.context,
+            pipeline,
+            &session.rt,
+            depth,
+            output,
+            scene_color,
+            uniforms,
+            uniform_offset,
+            width,
+            height,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_rt::reflections::log_skip(&error.to_string());
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtDispatchReflections: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtRadianceStats` / `dx12RtReflectionStats`: blocking five-band readback.
+    fn rt_band_stats(
+        &mut self,
+        texture: u64,
+        tag: &str,
+        label: &str,
+        what: &'static str,
+    ) -> Result<Option<String>, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] {what}: no device session"),
+            );
+            return Ok(None);
+        };
+        if encoders.values().any(|encoder| encoder.context.is_open()) {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] {what}: skipped while a command list is open"),
+            );
+            return Ok(None);
+        }
+        let texture = match objects.get(texture) {
+            Ok(Object::Texture(texture)) => texture,
+            Ok(other) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] {what}: handle is a {}, not a texture",
+                        other.kind()
+                    ),
+                );
+                return Ok(None);
+            }
+            Err(error) => {
+                redstone_diag::log(Level::Warn, format!("[dx12-native] {what}: {error}"));
+                return Ok(None);
+            }
+        };
+        match redstone_rt::stats::band_stats(&session.device, texture, tag, label) {
+            Ok(report) => {
+                redstone_diag::evidence(format!("{what}: {}", report.summary));
+                Ok(Some(report.summary))
+            }
+            Err(error) => {
+                redstone_diag::log(Level::Warn, format!("[dx12-native] {what}: {error}"));
                 Ok(None)
             }
         }
@@ -4851,6 +5066,95 @@ pub(crate) fn rt_mask_stats(
     with_bridge(|bridge| bridge.rt_mask_stats(texture, tag, label))
 }
 
+/// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
+pub(crate) fn rt_set_lighting_mode(enabled: bool) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_set_lighting_mode(enabled))
+}
+
+/// `dx12RtDispatchRadiance`: record the radiance pass on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_radiance(
+    ctx: u64,
+    depth_view: u64,
+    radiance_texture: u64,
+    reference_texture: u64,
+    uniform_buffer: u64,
+    uniform_offset: u32,
+    width: u32,
+    height: u32,
+    camera_x: f32,
+    camera_y: f32,
+    camera_z: f32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.rt_dispatch_radiance(
+            ctx,
+            depth_view,
+            radiance_texture,
+            reference_texture,
+            uniform_buffer,
+            uniform_offset,
+            width,
+            height,
+            camera_x,
+            camera_y,
+            camera_z,
+        )
+    })
+}
+
+/// `dx12RtRadianceStats`: five-band readback of an RGBA16F target.
+pub(crate) fn rt_radiance_stats(
+    texture: u64,
+    tag: &str,
+    label: &str,
+) -> Result<Option<String>, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.rt_band_stats(texture, tag, label, "[rt-lighting] radiance band stats")
+    })
+}
+
+/// `dx12RtDispatchReflections`: record the water-reflection pass on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_reflections(
+    ctx: u64,
+    depth_view: u64,
+    output_texture: u64,
+    scene_color_view: u64,
+    uniform_buffer: u64,
+    uniform_offset: u32,
+    width: u32,
+    height: u32,
+    camera_x: f32,
+    camera_y: f32,
+    camera_z: f32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.rt_dispatch_reflections(
+            ctx,
+            depth_view,
+            output_texture,
+            scene_color_view,
+            uniform_buffer,
+            uniform_offset,
+            width,
+            height,
+            camera_x,
+            camera_y,
+            camera_z,
+        )
+    })
+}
+
+/// `dx12RtReflectionStats`: five-band readback of the reflection target.
+pub(crate) fn rt_reflection_stats(
+    texture: u64,
+    tag: &str,
+    label: &str,
+) -> Result<Option<String>, BridgeError> {
+    with_bridge(|bridge| bridge.rt_band_stats(texture, tag, label, "[rt-reflection] band stats"))
+}
+
 // -- timestamp query pools ----------------------------------------------------
 
 /// `dx12CreateQueryPool`: a generation-checked pool handle (real heap or tombstone).
@@ -5528,6 +5832,140 @@ pub(crate) fn destroy_surface(handle: u64) {
             Level::Error,
             format!("[dx12-native] dx12DestroySurface failed: {error}"),
         ),
+    }
+}
+
+// -- RT pipeline helpers (W4.4/W4.5) -----------------------------------------
+
+/// Resolve a Java view-or-texture handle to the backing texture handle.
+fn texture_from_view_or_texture(
+    objects: &HandleTable<Object>,
+    handle: u64,
+) -> Result<u64, BridgeError> {
+    match objects.get(handle)? {
+        Object::TextureView { texture, .. } => Ok(*texture),
+        Object::Texture(_) => Ok(handle),
+        other => Err(BridgeError::WrongKind {
+            handle,
+            expected: "texture view",
+            actual: other.kind(),
+        }),
+    }
+}
+
+/// Resolve a handle that must be a texture, logging the actual kind on error.
+fn texture_object<'a>(
+    objects: &'a HandleTable<Object>,
+    handle: u64,
+    what: &'static str,
+) -> Result<&'a Texture, BridgeError> {
+    match objects.get(handle) {
+        Ok(Object::Texture(texture)) => Ok(texture),
+        Ok(other) => {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] {what}: handle is a {}, not a texture",
+                    other.kind()
+                ),
+            );
+            Err(BridgeError::WrongKind {
+                handle,
+                expected: "texture",
+                actual: other.kind(),
+            })
+        }
+        Err(error) => {
+            redstone_diag::log(Level::Warn, format!("[dx12-native] {what}: {error}"));
+            Err(error)
+        }
+    }
+}
+
+/// Resolve a handle that must be a buffer.
+fn buffer_object<'a>(
+    objects: &'a HandleTable<Object>,
+    handle: u64,
+    what: &'static str,
+) -> Result<&'a Buffer, BridgeError> {
+    match objects.get(handle) {
+        Ok(Object::Buffer(buffer)) => Ok(buffer),
+        Ok(other) => {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] {what}: handle is a {}, not a buffer",
+                    other.kind()
+                ),
+            );
+            Err(BridgeError::WrongKind {
+                handle,
+                expected: "buffer",
+                actual: other.kind(),
+            })
+        }
+        Err(error) => {
+            redstone_diag::log(Level::Warn, format!("[dx12-native] {what}: {error}"));
+            Err(error)
+        }
+    }
+}
+
+/// Create or refresh the radiance RTPSO (retiring the old one on a sun-cone change).
+fn ensure_radiance_pipeline(session: &mut Session) -> Result<bool, BridgeError> {
+    let wanted = session.rt_sun_cone;
+    if let Some(existing) = &session.rt_radiance {
+        if existing.config().same_shader(&wanted) {
+            return Ok(true);
+        }
+        let previous = existing.config();
+        let old = session.rt_radiance.take().expect("checked above");
+        redstone_diag::evidence(format!(
+            "[rt-lighting] shader: sun-cone params changed (spp {}->{}, sunAngle {}->{}deg) - \
+             rebuilding radiance RTPSO ({} in ring)",
+            previous.samples,
+            wanted.samples,
+            previous.angle_text(),
+            wanted.angle_text(),
+            session.rt_radiance_retired.len() + 1
+        ));
+        session.rt_radiance_retired.push(old);
+        while session.rt_radiance_retired.len() > redstone_rt::rtpso::RETIRE_DEPTH {
+            session.rt_radiance_retired.remove(0);
+        }
+    }
+    match redstone_rt::rtpso::RadiancePipeline::create(&session.device, wanted) {
+        Ok(pipeline) => {
+            session.rt_radiance = Some(pipeline);
+            Ok(true)
+        }
+        Err(error) => {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] radiance RTPSO: {error}"),
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Create the reflection RTPSO once.
+fn ensure_reflection_pipeline(session: &mut Session) -> Result<bool, BridgeError> {
+    if session.rt_reflections.is_some() {
+        return Ok(true);
+    }
+    match redstone_rt::rtpso::ReflectionPipeline::create(&session.device) {
+        Ok(pipeline) => {
+            session.rt_reflections = Some(pipeline);
+            Ok(true)
+        }
+        Err(error) => {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] reflection RTPSO: {error}"),
+            );
+            Ok(false)
+        }
     }
 }
 
@@ -6231,5 +6669,76 @@ mod tests {
         assert!(log.contains("rootSig=b0/t0/t1/u0"));
         assert!(log.contains("rt-shadow sun cone: rt_sun_angle=1.50deg rt_samples=2"));
         assert!(log.contains("sun-cone params changed"));
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: creates the session device and the radiance/reflection RTPSOs"]
+    fn the_radiance_and_reflection_export_path_creates_pipelines_and_stats() {
+        // ABI path without a JVM: `dx12CreateDevice` -> `dx12RtxLightingConfigure(1)` ->
+        // `dx12RtDispatchRadiance` / `dx12RtDispatchReflections` (pipeline creation runs first;
+        // with no scene TLAS the pass is skip-logged and the export returns false) ->
+        // `dx12RtRadianceStats` / `dx12RtReflectionStats` (5-band readback). Proves the exports,
+        // the ship artifact provenance and the skip/log contract at the ABI layer.
+        let _ = create_device().expect("device session");
+        rt_set_lighting_mode(true).expect("lighting mode");
+        let encoder = create_command_encoder().expect("command encoder");
+        begin_command_list(encoder, None).expect("begin");
+        let radiance = create_texture(36, 42, 64, 64, 1, 1).expect("radiance target");
+        let reference = create_texture(36, 42, 64, 64, 1, 1).expect("reference target");
+        let reflection = create_texture(36, 42, 64, 64, 1, 1).expect("reflection target");
+        let colour = create_texture(36, 42, 64, 64, 1, 1).expect("scene colour");
+        let depth = create_texture(4, 44, 64, 64, 1, 1).expect("depth texture");
+        let depth_view = create_texture_view(depth, 0, 1).expect("depth view");
+        let uniforms =
+            create_buffer(BufferUsage::UPLOAD.raw() as i32, 512).expect("uniform buffer");
+        // No TLAS yet: pipeline creation runs, then the pass is skip-logged (`false`).
+        assert!(
+            !rt_dispatch_radiance(
+                encoder, depth_view, radiance, reference, uniforms, 0, 64, 64, 8.0, 0.0, 8.0
+            )
+            .expect("radiance dispatch")
+        );
+        assert!(
+            !rt_dispatch_reflections(
+                encoder, depth_view, reflection, colour, uniforms, 0, 64, 64, 8.0, 5.0, -2.0
+            )
+            .expect("reflection dispatch")
+        );
+        end_command_list(encoder).expect("end list");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the skip-only submission must complete"
+        );
+        let radiance_summary = rt_radiance_stats(radiance, "rt-lighting", "abi")
+            .expect("radiance stats")
+            .expect("radiance summary");
+        println!("radiance stats: {radiance_summary}");
+        assert!(radiance_summary.contains("5-band"));
+        let reflection_summary = rt_reflection_stats(reflection, "rt-reflection", "abi")
+            .expect("reflection stats")
+            .expect("reflection summary");
+        println!("reflection stats: {reflection_summary}");
+        assert!(reflection_summary.contains("5-band"));
+        let rejection = rt_radiance_stats(0, "tag", "label");
+        assert!(
+            rejection.map(|value| value.is_none()).unwrap_or(true),
+            "handle 0 must not produce a summary"
+        );
+
+        let log = std::fs::read_to_string(redstone_diag::log_path()).unwrap_or_default();
+        for needle in [
+            "[rt-lighting] radiance RTPSO ready: shader=authored-hlsl",
+            "rootSig=b0/t0/t1/u0,u1/t2,t3",
+            "[rt-lighting] dispatch skipped #",
+            "[rt-lighting] radiance band stats:",
+            "[rt-reflection] RTPSO ready: shader=authored-hlsl",
+            "rootSig=b0/t0/t1/t2,t3/u0",
+            "[rt-reflection] dispatch skipped #",
+            "[rt-reflection] band stats:",
+        ] {
+            assert!(log.contains(needle), "dll-diag.log is missing {needle:?}");
+        }
+        destroy_command_encoder(encoder);
     }
 }

@@ -213,6 +213,10 @@ pub enum DxrError {
     #[error("no active TLAS to trace against (build the RT scene first)")]
     NoActiveTlas,
 
+    /// The reflection pass needs a built water TLAS (layer-2 sections).
+    #[error("no active water TLAS yet (no translucent water geometry built)")]
+    NoWaterTlas,
+
     /// The sun-mask probe's compact readback needs a 256-byte row.
     #[error(
         "sun-mask probe grid {grid} is unsupported: an R32_FLOAT row of {grid} texels is \

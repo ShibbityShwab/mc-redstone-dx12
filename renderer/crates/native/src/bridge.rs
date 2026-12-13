@@ -1455,6 +1455,146 @@ pub(crate) fn rt_mask_stats(
     }
 }
 
+/// `dx12RtxLightingConfigure`: 0 = legacy mask, 1 = RTGI radiance mode.
+pub(crate) fn rtx_lighting_configure(_env: &mut Env<'_>, mode: jint) -> JniResult<()> {
+    if let Err(error) = state::rt_set_lighting_mode(mode != 0) {
+        report(error);
+    }
+    Ok(())
+}
+
+/// `dx12RtDispatchRadiance`: record the radiance pass into the two RGBA16F targets.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_radiance(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    depth_view: jlong,
+    radiance_texture: jlong,
+    reference_texture: jlong,
+    uniform_buffer: jlong,
+    uniform_offset: jint,
+    width: jint,
+    height: jint,
+    camera_x: jfloat,
+    camera_y: jfloat,
+    camera_z: jfloat,
+) -> JniResult<jboolean> {
+    if uniform_offset < 0 || width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtDispatchRadiance: uniformOffset={uniform_offset} width={width} \
+                 height={height}"
+            ),
+        });
+        return Ok(JNI_FALSE);
+    }
+    match state::rt_dispatch_radiance(
+        state::as_handle(ctx),
+        state::as_handle(depth_view),
+        state::as_handle(radiance_texture),
+        state::as_handle(reference_texture),
+        state::as_handle(uniform_buffer),
+        uniform_offset as u32,
+        width as u32,
+        height as u32,
+        camera_x,
+        camera_y,
+        camera_z,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtRadianceStats`: the five-band radiance summary (null when unavailable).
+pub(crate) fn rt_radiance_stats(
+    env: &mut Env<'_>,
+    texture: jlong,
+    tag: jstring,
+    label: jstring,
+) -> JniResult<jstring> {
+    let tag = jstring_text(env, tag)?;
+    let label = jstring_text(env, label)?;
+    match state::rt_radiance_stats(state::as_handle(texture), &tag, &label) {
+        Ok(Some(summary)) => Ok(env.new_string(summary)?.into_raw()),
+        Ok(None) => Ok(std::ptr::null_mut()),
+        Err(error) => {
+            report(error);
+            Ok(std::ptr::null_mut())
+        }
+    }
+}
+
+/// `dx12RtDispatchReflections`: record the water-reflection pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_reflections(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    depth_view: jlong,
+    output_texture: jlong,
+    scene_color_view: jlong,
+    uniform_buffer: jlong,
+    uniform_offset: jint,
+    width: jint,
+    height: jint,
+    camera_x: jfloat,
+    camera_y: jfloat,
+    camera_z: jfloat,
+) -> JniResult<jboolean> {
+    if uniform_offset < 0 || width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtDispatchReflections: uniformOffset={uniform_offset} width={width} \
+                 height={height}"
+            ),
+        });
+        return Ok(JNI_FALSE);
+    }
+    match state::rt_dispatch_reflections(
+        state::as_handle(ctx),
+        state::as_handle(depth_view),
+        state::as_handle(output_texture),
+        state::as_handle(scene_color_view),
+        state::as_handle(uniform_buffer),
+        uniform_offset as u32,
+        width as u32,
+        height as u32,
+        camera_x,
+        camera_y,
+        camera_z,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12RtReflectionStats`: the five-band reflection summary (null when unavailable).
+pub(crate) fn rt_reflection_stats(
+    env: &mut Env<'_>,
+    texture: jlong,
+    tag: jstring,
+    label: jstring,
+) -> JniResult<jstring> {
+    let tag = jstring_text(env, tag)?;
+    let label = jstring_text(env, label)?;
+    match state::rt_reflection_stats(state::as_handle(texture), &tag, &label) {
+        Ok(Some(summary)) => Ok(env.new_string(summary)?.into_raw()),
+        Ok(None) => Ok(std::ptr::null_mut()),
+        Err(error) => {
+            report(error);
+            Ok(std::ptr::null_mut())
+        }
+    }
+}
+
 /// Copy a Java string argument (`""` for `null`).
 fn jstring_text(env: &mut Env<'_>, value: jstring) -> JniResult<String> {
     if value.is_null() {

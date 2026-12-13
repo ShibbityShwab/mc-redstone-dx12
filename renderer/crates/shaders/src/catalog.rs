@@ -357,7 +357,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         source: RT_LIGHTING_HLSL,
         entry: RADIANCE_ENTRY,
         target: TargetProfile::Lib6_3,
-        compile_path: CompilePath::RuntimeDxc,
+        compile_path: CompilePath::BuildTimeDxc,
         defines: &[
             "RT_SUN_CONE_SAMPLES=<samples>",
             "RT_SUN_ANGLE_DEG=<degrees>",
@@ -368,12 +368,14 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/rt_lighting_hlsl.h"),
         cpp_sha256: Some("93a61e95f8a7fc56d397c99daab462bf5e7775e52fe44fed82bcfe9cf1677385"),
         generator: Some("native/shaders/embed-hlsl.ps1"),
-        wave: "W1",
+        wave: "W4",
         owner: "redstone-rt::radiance (W4.4)",
-        notes: "No embedded-DXIL fallback: when DXC is missing the radiance pass \
-                stays off and the legacy mask keeps rendering \
-                (dx12_rt_scene.cpp:2453-2456). The 3e-4 sky epsilon is load-bearing \
-                (26.4 far-plane sky sits at ~1.44e-4).",
+        notes: "No embedded-DXIL fallback: a compile failure leaves the radiance pass \
+                off and the legacy mask keeps rendering (dx12_rt_scene.cpp:2453-2456). \
+                `build.rs` ships the `(spp=4, angle=0.2670deg, dynamic)` artifact with \
+                `RT_LIGHT_MAX=8`/`RT_SKY_DEPTH_EPS=3e-4`; other define sets use the runtime \
+                fallback. The 3e-4 sky epsilon is load-bearing (26.4 far-plane sky sits at \
+                ~1.44e-4).",
     },
     ShaderDesc {
         id: ShaderId::RtReflections,
@@ -382,18 +384,19 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         source: RT_REFLECTIONS_HLSL,
         entry: REFLECTION_ENTRY,
         target: TargetProfile::Lib6_3,
-        compile_path: CompilePath::RuntimeDxc,
+        compile_path: CompilePath::BuildTimeDxc,
         defines: &[],
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/rt_reflections_hlsl.h"),
         cpp_sha256: Some("a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496"),
         generator: Some("native/shaders/embed-hlsl.ps1"),
-        wave: "W1",
+        wave: "W4",
         owner: "redstone-rt::reflections (W4.5)",
         notes: "Declares `WaterScene` (a TLAS) at t2 and `SceneColor` at t3; the \
                 C++ comment at dx12_rt_scene.cpp:3210 says \"water mask\" and is \
-                wrong — port descriptor names from this HLSL, not the comment. No \
-                DXC fallback; the pass stays off without a compile.",
+                wrong — port descriptor names from this HLSL, not the comment. \
+                `build.rs` ships the define-free artifact; the runtime fallback covers \
+                a DXC-less build. The pass stays off without a compile.",
     },
     ShaderDesc {
         id: ShaderId::NrcGi,
@@ -969,14 +972,14 @@ mod tests {
                 TargetProfile::Lib6_3,
                 EntryKind::Library,
                 &["RadianceRayGen", "ClosestHit", "Miss"],
-                CompilePath::RuntimeDxc,
+                CompilePath::BuildTimeDxc,
             ),
             (
                 ShaderId::RtReflections,
                 TargetProfile::Lib6_3,
                 EntryKind::Library,
                 &["ReflectionRayGen", "ClosestHit", "Miss"],
-                CompilePath::RuntimeDxc,
+                CompilePath::BuildTimeDxc,
             ),
             (
                 ShaderId::NrcGi,

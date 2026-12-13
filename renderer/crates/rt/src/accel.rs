@@ -133,6 +133,8 @@ pub struct AccelStats {
     pub blas_builds: u64,
     /// Water TLAS active.
     pub water_tlas_ready: bool,
+    /// Active water TLAS slot, or `-1`.
+    pub water_tlas_slot: i32,
     /// Water TLAS build failures (non-fatal).
     pub water_tlas_failures: u64,
     /// Retired resource sets still held.
@@ -321,6 +323,7 @@ impl AccelScene {
             blas_failures: self.blas_failures,
             blas_builds: self.blas_builds,
             water_tlas_ready: self.water_tlas_active.is_some(),
+            water_tlas_slot: self.water_tlas_active.map_or(-1, |slot| slot as i32),
             water_tlas_failures: self.water_tlas_failures,
             pending_frees: self.pending.len(),
             decode_failures: u64::from(scene.rejected),

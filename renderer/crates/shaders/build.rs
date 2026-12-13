@@ -95,6 +95,29 @@ fn main() {
             ],
             sun_cone: Some((4, 2670, false)),
         },
+        Spec {
+            id: "RtLighting",
+            source: repo.join("native").join("shaders").join("rt_lighting.hlsl"),
+            output: "rt_lighting_shipped.dxil",
+            defines: &[
+                "-DRT_SUN_CONE_SAMPLES=4",
+                "-DRT_SUN_ANGLE_DEG=0.2670",
+                "-DRT_SUN_DYNAMIC_PATTERN=1",
+                "-DRT_LIGHT_MAX=8",
+                "-DRT_SKY_DEPTH_EPS=3e-4",
+            ],
+            sun_cone: Some((4, 2670, false)),
+        },
+        Spec {
+            id: "RtReflections",
+            source: repo
+                .join("native")
+                .join("shaders")
+                .join("rt_reflections.hlsl"),
+            output: "rt_reflections_shipped.dxil",
+            defines: &[],
+            sun_cone: None,
+        },
     ];
     for spec in &specs {
         println!("cargo:rerun-if-changed={}", spec.source.display());

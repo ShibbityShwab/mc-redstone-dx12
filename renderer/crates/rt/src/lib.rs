@@ -24,7 +24,10 @@ pub mod packed_vertex;
 // list helpers they share. The JNI bridge in `redstone-native` owns one `accel::AccelScene` per
 // session; `scene` and `accel` are the port's `{scene,accel}` units (`PORTING-MANIFEST-rt.md` §2).
 pub mod accel;
+pub mod radiance;
 mod raw;
+pub mod reflections;
 pub mod rtpso;
 pub mod scene;
+pub mod stats;
 pub mod sun_mask;
