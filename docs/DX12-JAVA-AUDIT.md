@@ -245,7 +245,7 @@ They are siblings — **not assignable**. Mixin's `@Shadow` resolution is exact-
 throws `InvalidMixinException: Shadow field widget … has a different type` when
 `OptionsList$HeaderEntry` is first transformed. That is *any* vanilla options list with headers
 (Video, Audio, Controls, Accessibility, Chat, Online). With `"required": true` in
-`gl4dx12.mixins.json` the client dies there.
+`redstonerender.mixins.json` the client dies there.
 
 It has not crashed yet only because `GuiSetScreenMixin` swaps the **Video** screen for
 `Dx12VideoSettingsScreen`, and the live session is on the title screen.
@@ -784,7 +784,7 @@ One caveat on that regex: `SectionRenderDispatcherProfMixin` and `LevelRendererP
 only prof mixins on classes that also carry a *debug* mixin; both classes are fine, but after the
 cleanup re-run `deploy-dx12.ps1` and confirm the printed `mixins kept: 11 dropped diagnostics: 21`.
 
-Also: **`gl4dx12.mixins.json` sets `"required": true` and `defaultRequire: 1`.** One stale
+Also: **`redstonerender.mixins.json` sets `"required": true` and `defaultRequire: 1`.** One stale
 descriptor = hard crash for everyone. For the 8 diagnostic mixins, `require = 0` on each
 `@Inject` would at least degrade instead of dying — but they should be deleted instead.
 

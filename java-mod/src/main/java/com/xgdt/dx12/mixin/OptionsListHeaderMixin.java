@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * {@code @Shadow}，因此任何带分类标题的原版选项列表（视频/声音/控制/辅助功能/聊天/在线）
  * 第一次加载 {@code HeaderEntry} 时都会抛
  * {@code InvalidMixinException: Shadow field widget ... has a different type}，
- * 而 {@code gl4dx12.mixins.json} 是 {@code "required": true} → 客户端直接崩。
+ * 而 {@code redstonerender.mixins.json} 是 {@code "required": true} → 客户端直接崩。
  *
  * <p>布局与原版 {@code HeaderEntry.extractContent} 完全等价：原版是
  * {@code screen.width/2 - widget.getWidth()/2}，对整宽列表（行宽 310）而言

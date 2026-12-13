@@ -105,7 +105,7 @@ AMD binaries are **not** committed. Fetch them from the FSR SDK 2.4.0 release
 ## Build
 
 ```powershell
-# Java mod (produces java-mod/build/libs/DirectXmod-<version>.jar)
+# Java mod (produces java-mod/build/libs/redstonerender-<version>.jar)
 cd java-mod
 $env:JAVA_HOME = "<path-to-jdk-25>"
 $env:GRADLE_USER_HOME = "<path-to-gradle-home>"

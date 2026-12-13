@@ -158,7 +158,7 @@ Two (max three) clients run at once. Each gets:
   (created on first use under `%APPDATA%\PrismLauncher\instances\`),
 * its **own copy of the test save** — `<instance>\.minecraft\saves\FrozenAB2`;
   two clients cannot share one world, Minecraft takes `session.lock`,
-* its **own `config\gl4dx12.properties`** — two processes must never race on one
+* its **own `config\redstonerender.properties`** — two processes must never race on one
   config file,
 * small windows (640×360, `guiScale=2`, `render_scale=50`), audio off,
   `pauseOnLostFocus:false`.

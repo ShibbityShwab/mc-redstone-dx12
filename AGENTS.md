@@ -61,7 +61,7 @@ Use this to pick **disjoint** file sets when running several agents at once.
 | Rust renderer | `renderer/crates/**`, `renderer/docs/**`, `scripts/build-renderer.ps1` | new native layer; C++ `native/` is frozen |
 | RT / denoise driver (Java) | `dx12/Dx12RtShadowDriver.java`, `Dx12RtScene.java`, `Dx12HudTarget.java`, `DlssFrameCapture.java` | one owner |
 | Config / UI | `config/Dx12Config.java`, `gui/Dx12SettingsScreen.java`, `gui/Dx12VideoSettingsScreen.java`, `Dx12Mod.java`, `lang/*.json` | UI work groups here |
-| Mixins | `mixin/*.java` + `resources/gl4dx12.mixins.json` | 33 mixins; every target must be `javap`-verified |
+| Mixins | `mixin/*.java` + `resources/redstonerender.mixins.json` | 33 mixins; every target must be `javap`-verified |
 | Native device layer | `native/src/dx12_device.{h,cpp}` | device, heaps, PSOs, barriers, copies |
 | Native passes | `dx12_surface.cpp`, `dx12_renderpass.cpp` (if present), `dx12_rt_scene.cpp`, `rt_gbuffer.*`, `rt_hand_denoise.*` | one owner per pass family |
 | AMD integrations | `fsr4_upscale.*`, `fsr_ray_regeneration.*`, `amd_fg.*`, `fsr_radiance_cache.*`, `nrc_gi.*`, `nrc_contract.*` | one owner per integration |

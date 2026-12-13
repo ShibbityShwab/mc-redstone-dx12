@@ -1375,7 +1375,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             Path newest = null;
             long best = -1L;
             try (DirectoryStream<Path> ds = Files.newDirectoryStream(gameDir.resolve("mods"),
-                "DirectXmod*.jar")) {
+                "redstonerender*.jar")) {
                 for (Path p : ds) {
                     long m = Files.getLastModifiedTime(p).toMillis();
                     if (m > best) {

@@ -193,6 +193,22 @@ function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep =
     [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
 }
 
+function Resolve-ConfigPath([string]$mcDir) {
+    # The mod reads config\redstonerender.properties. On an instance that still only
+    # has the pre-rebrand file, mirror it first (the mod performs the same one-time
+    # migration on launch) so the profile edit below lands in the file actually read.
+    $cfgDir = Join-Path $mcDir 'config'
+    $cfg = Join-Path $cfgDir 'redstonerender.properties'
+    if (-not (Test-Path -LiteralPath $cfg)) {
+        $legacy = Join-Path $cfgDir 'gl4dx12.properties'
+        if (Test-Path -LiteralPath $legacy) {
+            New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+            Copy-Item -LiteralPath $legacy -Destination $cfg -Force
+        }
+    }
+    return $cfg
+}
+
 function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$instance,
     [int]$parallel, [string]$scenarioPath, [string]$outDir) {
     # Forward slashes: Java Properties treats '\' as an escape, so Windows paths
@@ -368,7 +384,7 @@ if ($Mode -eq 'parallel' -and $Instances -gt 1) {
 # ---------------------------------------------------------------------------
 # Instance directory for each slot. Slot 1 is the Prism instance the deploy
 # script owns; slots 2-3 are full copies with their own game directory, their
-# own copy of the FrozenAB2 save and their own gl4dx12.properties.
+# own copy of the FrozenAB2 save and their own redstonerender.properties.
 # ---------------------------------------------------------------------------
 function Get-Slot([int]$n) {
     $id = if ($n -eq 1) { $primaryId } else { "$primaryId-p$n" }
@@ -483,7 +499,7 @@ if ($Mode -eq 'parallel') {
 if ($DryRun) {
     foreach ($s in $slots) {
         Log ("slot {0}: id={1} dir={2} cfg={3}" -f $s.N, $s.Id, $s.Dir,
-            (Join-Path $s.Mc 'config\gl4dx12.properties'))
+            (Join-Path $s.Mc 'config\redstonerender.properties'))
     }
     Log "dry run: no build, no launch"
     exit 0
@@ -509,7 +525,7 @@ if (-not $NoBuild) {
 }
 
 foreach ($s in $slots) {
-    $cfg = Join-Path $s.Mc 'config\gl4dx12.properties'
+    $cfg = Resolve-ConfigPath $s.Mc
     $rt = & $runTagFor $s
     Clear-Artifacts $rt
     Write-Profile $cfg $runProfile $rt $s.N $([int]($Mode -eq 'parallel')) $Scenarios $benchDir
@@ -585,7 +601,7 @@ function Restore-Shipped([string]$cfg) {
     Set-KeyFile $cfg 'dx12_bench' '0'
     Set-KeyFile $cfg 'bench_matrix' '0'
 }
-foreach ($s in $slots) { Restore-Shipped (Join-Path $s.Mc 'config\gl4dx12.properties') }
+foreach ($s in $slots) { Restore-Shipped (Resolve-ConfigPath $s.Mc) }
 foreach ($k in $script:origInactivity.Keys) {
     Set-KeyFile $k 'inactivityFpsLimit' $script:origInactivity[$k] ':'
 }

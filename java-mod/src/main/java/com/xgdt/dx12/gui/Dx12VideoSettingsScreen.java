@@ -124,7 +124,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private int doneW;
     private int doneH;
 
-    /** 左下角“DirectXmod 设置…”入口，打开 {@link Dx12SettingsScreen}。 */
+    /** 左下角“Redstone Render 设置…”入口，打开 {@link Dx12SettingsScreen}。 */
     private int settingsX;
     private int settingsY;
     private int settingsW;
@@ -555,7 +555,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         // 分组图标
         graphics.fill(x, y + 1, x + 10, y + 11, 0x593F8FD0);
         graphics.fill(x + 2, y + 3, x + 8, y + 9, ACCENT);
-        graphics.text(this.font, "DirectXmod", x + 15, y + 1, TEXT);
+        graphics.text(this.font, "Redstone Render", x + 15, y + 1, TEXT);
         graphics.text(this.font, "26.2", x + 15, y + 12, TEXT_DIM);
         y += 30;
 

@@ -681,8 +681,8 @@ public final class Dx12RtShadowDriver {
     private final StringBuilder maskSeriesDen = new StringBuilder();
     /**
      * Live {@code rt_sun_angle} polling (diagnostics only): enabled by
-     * {@code rt_sun_cone_live=1} in gl4dx12.properties. Lets a single launch A/B the sun cone
-     * (1.5 deg vs 0.267 deg) at the *same pose and sun angle*, which is the P0 proof.
+     * {@code rt_sun_cone_live=1} in redstonerender.properties. Lets a single launch A/B the
+     * sun cone (1.5 deg vs 0.267 deg) at the *same pose and sun angle*, which is the P0 proof.
      * -1 = off/undecided, 0 = never enabled, 1 = polling.
      */
     private int sunConeLive = 0;
@@ -2484,7 +2484,7 @@ public final class Dx12RtShadowDriver {
 
     /**
      * Diagnostics-only live {@code rt_sun_angle} / {@code rt_samples} polling, enabled by
-     * {@code rt_sun_cone_live=1} in gl4dx12.properties.
+     * {@code rt_sun_cone_live=1} in redstonerender.properties.
      *
      * <p>Why it exists: the P0 acceptance test is an A/B of the sun cone at the <b>same pose and
      * sun angle</b>. Relaunching cannot guarantee that (the world ticks and the player moves), so a
@@ -2513,7 +2513,7 @@ public final class Dx12RtShadowDriver {
                     return;
                 }
                 System.err.println(TAG + " live sun-cone polling enabled (rt_sun_cone_live=1):"
-                    + " write rt_sun_angle / rt_samples to gl4dx12.properties to A/B in one session");
+                    + " write rt_sun_angle / rt_samples to redstonerender.properties to A/B in one session");
                 System.err.flush();
             }
             Dx12Config c = Dx12Config.getInstance();
@@ -2544,7 +2544,7 @@ public final class Dx12RtShadowDriver {
                     System.err.flush();
                 }
             }
-            // Benchmark trigger: rt_mask_arm=1 in gl4dx12.properties re-arms the
+            // Benchmark trigger: rt_mask_arm=1 in redstonerender.properties re-arms the
             // steady-state mask series on demand, so a benchmark run gets a fresh
             // 5-sample series (and the radiance transfer readback) without
             // relaunching and without toggling a rendering path. Only a transition

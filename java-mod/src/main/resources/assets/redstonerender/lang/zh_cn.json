@@ -1,7 +1,7 @@
 {
-  "key.category.gl4dx12.main": "GL4DX12（D3D12）",
+  "key.category.gl4dx12.main": "Redstone Render（D3D12）",
   "key.gl4dx12.offline_render": "离线渲染（ITRP 时间累积）",
-  "key.gl4dx12.settings": "DirectXmod 设置界面",
+  "key.gl4dx12.settings": "Redstone Render 设置界面",
   "options.gl4dx12.render_scale": "渲染缩放",
   "options.gl4dx12.upscale_mode": "上采样滤镜",
   "options.gl4dx12.upscale_sharpness": "锐化强度",
@@ -13,8 +13,8 @@
   "options.gl4dx12.hdr": "HDR10 输出",
   "options.gl4dx12.hdr_paper_white": "HDR 纸白亮度",
 
-  "options.gl4dx12.title": "DirectXmod 设置",
-  "options.gl4dx12.open": "DirectXmod 设置…",
+  "options.gl4dx12.title": "Redstone Render 设置",
+  "options.gl4dx12.open": "Redstone Render 设置…",
   "options.gl4dx12.tip.restart": "需重启游戏后生效。",
   "options.gl4dx12.section.rendering": "渲染",
   "options.gl4dx12.section.rt": "光追太阳阴影",

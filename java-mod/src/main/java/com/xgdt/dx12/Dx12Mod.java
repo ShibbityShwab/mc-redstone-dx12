@@ -12,7 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * GL4DX12 - Fabric client entry point.
+ * Redstone Render - Fabric client entry point.
  *
  * The wgpu-based overlay renderer (Plan C) has been archived and removed.
  * The current architecture hooks into the vanilla GPU backend loop instead:
@@ -30,15 +30,17 @@ public class Dx12Mod implements ClientModInitializer {
     /** F10：ITRP 风格离线渲染（冻结时间 + 亚像素抖动 + 时间累积，自动保存截图）。 */
     private static KeyMapping offlineRenderKey;
 
-    /** F9：打开 DirectXmod 渲染器设置界面（与视频设置里的按钮同一个界面）。 */
+    /** F9：打开 Redstone Render 渲染器设置界面（与视频设置里的按钮同一个界面）。 */
     private static KeyMapping settingsKey;
 
     @Override
     public void onInitializeClient() {
-        LOGGER.info("GL4DX12 initializing");
+        LOGGER.info("Redstone Render initializing");
         LOGGER.info("DX12 backend is registered via PreferredGraphicsApiMixin; "
             + "creation is driven by the vanilla backend-selection loop");
         // Category.register() 每个 Identifier 只应调用一次，两个按键共用同一个分类。
+        // The namespace stays "gl4dx12": it forms the translation key
+        // key.category.gl4dx12.main, and renaming key prefixes is the later cleanup.
         KeyMapping.Category category = KeyMapping.Category.register(
             Identifier.fromNamespaceAndPath("gl4dx12", "main"));
         offlineRenderKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(

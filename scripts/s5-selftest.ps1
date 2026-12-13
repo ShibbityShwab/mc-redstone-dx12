@@ -32,7 +32,7 @@ try {
     Check 'options read missing' (Get-S5OptionsKey $opt 'nope') ''
     Check 'options restore' (Restore-S5Options $opt $bak) 'True'
     Check 'options restored value' (Get-S5OptionsKey $opt 'renderDistance') '16'
-    $props = Join-Path $tmp 'gl4dx12.properties'
+    $props = Join-Path $tmp 'redstonerender.properties'
     [IO.File]::WriteAllText($props, "render_scale=67`r`nrt_denoise=0`r`n", (New-Object Text.UTF8Encoding($false)))
     Check 'properties set =' (Set-S5KeyFile $props 'rt_denoise' '1') 'True'
     $txt = Get-S5FileText $props

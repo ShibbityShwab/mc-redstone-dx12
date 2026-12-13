@@ -258,7 +258,8 @@ foreach ($rd in $rdList) {
 Restore-S5Options $optionsPath $optionsBackup | Out-Null
 $optionsRestoredHash = if (Test-Path $optionsPath) { (Get-FileHash -LiteralPath $optionsPath -Algorithm SHA256).Hash } else { 'missing' }
 $newWorldHashAfter = if (Test-Path $newWorldLevel) { (Get-FileHash -LiteralPath $newWorldLevel -Algorithm SHA256).Hash } else { 'missing' }
-$cfgPath = Join-Path $mc 'config\gl4dx12.properties'
+$cfgPath = Join-Path $mc 'config\redstonerender.properties'
+if (-not (Test-Path -LiteralPath $cfgPath)) { $cfgPath = Join-Path $mc 'config\gl4dx12.properties' }
 $shippedKeys = [ordered]@{}
 if (Test-Path -LiteralPath $cfgPath) {
     $cfgText = Get-S5FileText $cfgPath

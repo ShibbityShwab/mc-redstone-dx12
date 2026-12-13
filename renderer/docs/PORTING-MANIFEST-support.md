@@ -167,7 +167,7 @@ chunked into 60-line literals (MSVC >16 KB literal limit, `embed-nrc.ps1:35-47`)
 | `Dx12ShaderCompiler`+`Dx12IntermediaryShaderModule` | GLSL→SPIR-V→HLSL, Y-flip/lightmap injections | HLSL text |
 | `shaderpack/*`+`Dx12ShaderPackRenderer` | zip/dir load, `pipeline.json` chain, uniform ring (`ShaderPack.java:21-78`; Renderer `:38-126`) | HLSL text + draws |
 | `Dx12LodRenderer`+`lod/*` | CPU heightfield/voxel meshing, optional GPU meshing (`Dx12LodRenderer.java:70-90, 2084-2092, 2752-2954`) | compute/graphics exports |
-| `Dx12Config`, settings screens, `lang/*` | 60+ keys, `config/gl4dx12.properties` (`Dx12Config.java:16-102`) | JNI setters |
+| `Dx12Config`, settings screens, `lang/*` | 60+ keys, `config/redstonerender.properties` (one-time migration from `gl4dx12.properties`; `Dx12Config.java:16-19`) | JNI setters |
 | `bench/Dx12BenchEntrypoint` | harness/1 matrix/parallel JSONL (`:41-100`) | 6 readback exports (§6) |
 
 Rule: no new renderer logic in Java. If a Rust change needs a Java edit, it is an ABI change and needs the ABI gate.

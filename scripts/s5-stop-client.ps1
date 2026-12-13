@@ -60,7 +60,8 @@ if ($RestoreOptions) {
 }
 
 # ---- restored DX12 profile (the bench's Restore-Shipped is the writer; verify it here)
-$cfgPath = Join-Path $mc 'config\gl4dx12.properties'
+$cfgPath = Join-Path $mc 'config\redstonerender.properties'
+if (-not (Test-Path -LiteralPath $cfgPath)) { $cfgPath = Join-Path $mc 'config\gl4dx12.properties' }
 $shipped = [ordered]@{}
 if (Test-Path -LiteralPath $cfgPath) {
     $text = Get-S5FileText $cfgPath

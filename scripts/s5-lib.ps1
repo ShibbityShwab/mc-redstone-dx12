@@ -338,7 +338,7 @@ function Restore-S5Options([string]$OptionsPath, [string]$BackupPath) {
 }
 
 function Get-S5KeyFile([string]$Path, [string]$Key) {
-    # Generic key reader for '=' files (gl4dx12.properties, instance.cfg) as well as
+    # Generic key reader for '=' files (redstonerender.properties, instance.cfg) as well as
     # ':' files (options.txt); the separator in the file itself is kept by the writer.
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     $lines = [IO.File]::ReadAllLines($Path)

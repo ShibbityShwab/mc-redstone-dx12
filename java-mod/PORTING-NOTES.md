@@ -1,7 +1,7 @@
 # DirectXmod 26.2 → 26.3 Java port
 
-Status: **compiling and packaging**. `gradlew build` produces `build/libs/DirectXmod-1.6.jar`
-(1,415,077 bytes, 117 classes + resources + `dx12_mc.dll`).
+Status: **compiling and packaging**. `gradlew build` produces `build/libs/redstonerender-<version>.jar`
+(pre-rebrand: `DirectXmod-1.6.jar`, 1,415,077 bytes, 117 classes + resources + `dx12_mc.dll`).
 
 ## Build configuration
 

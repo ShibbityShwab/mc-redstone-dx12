@@ -1,6 +1,6 @@
 # AMD FSR Frame Generation 4.0.2 — integration report (Minecraft 26.3 / D3D12)
 
-Status: **working and enabled** (`amd_fg=1` in `config/gl4dx12.properties`), verified on
+Status: **working and enabled** (`amd_fg=1` in `config/redstonerender.properties`), verified on
 RX 9070 XT + Adrenalin 26.11.2 + `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555.
 
 ## What was built

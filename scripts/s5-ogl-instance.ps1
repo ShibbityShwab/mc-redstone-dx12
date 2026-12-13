@@ -12,7 +12,7 @@
 # afterwards, so quick-play opens on the identical camera and sky.
 #
 # Actions:
-#   -Action prepare  create/refresh the copy, move DirectXmod*.jar out, set quick-play world
+#   -Action prepare  create/refresh the copy, move the Redstone Render jar out, set quick-play world
 #   -Action launch   kill Prism + any OGL client, launch the OGL instance, wait for world load
 #   -Action kill     stop the OGL client and Prism
 #   -Action status   report instance/process state
@@ -108,7 +108,8 @@ switch ($Action) {
         # payload is recoverable and it is provable the primary was untouched.
         New-Item -ItemType Directory -Force -Path $modBackup | Out-Null
         $moved = @()
-        Get-ChildItem (Join-Path $oglMc 'mods') -Filter 'DirectXmod*.jar' -ErrorAction SilentlyContinue |
+        Get-ChildItem (Join-Path $oglMc 'mods') -Filter '*.jar' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'redstonerender*.jar' -or $_.Name -like 'DirectXmod*.jar' } |
             ForEach-Object {
                 $dest = Join-Path $modBackup $_.Name
                 Move-Item -LiteralPath $_.FullName -Destination $dest -Force

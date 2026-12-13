@@ -1,7 +1,7 @@
 {
-  "key.category.gl4dx12.main": "GL4DX12 (D3D12)",
+  "key.category.gl4dx12.main": "Redstone Render (D3D12)",
   "key.gl4dx12.offline_render": "Offline Render (ITRP accumulation)",
-  "key.gl4dx12.settings": "DirectXmod Settings Screen",
+  "key.gl4dx12.settings": "Redstone Render Settings Screen",
   "options.gl4dx12.render_scale": "Render Scale",
   "options.gl4dx12.upscale_mode": "Upscaling Filter",
   "options.gl4dx12.upscale_sharpness": "Sharpness",
@@ -13,8 +13,8 @@
   "options.gl4dx12.hdr": "HDR10 Output",
   "options.gl4dx12.hdr_paper_white": "HDR Paper White",
 
-  "options.gl4dx12.title": "DirectXmod Settings",
-  "options.gl4dx12.open": "DirectXmod Settings...",
+  "options.gl4dx12.title": "Redstone Render Settings",
+  "options.gl4dx12.open": "Redstone Render Settings...",
   "options.gl4dx12.tip.restart": "Requires a restart to take effect.",
   "options.gl4dx12.section.rendering": "Rendering",
   "options.gl4dx12.section.rt": "Ray-Traced Sun Shadows",

@@ -150,7 +150,7 @@ this must be resolved before the albedo term can be defended.
   view-distance difference, which otherwise rejects grazing ground near the
   horizon. With `rt_nrc=0` the NRC stage is inert, so this cannot affect the
   shipped image.
-- `gl4dx12.properties` ends at `rt_nrc=0`, `nrc_live=0`, with the RT shadow
+- `gl4dx12.properties` (now `redstonerender.properties`) ends at `rt_nrc=0`, `nrc_live=0`, with the RT shadow
   config exactly as specified (`rt_shadows=1 rt_denoise=1
   rt_denoise_penumbra=0 rt_hand_denoise=1 rt_hand_denoise_strength=60
   rt_sun_angle=1.5 rt_samples=2`).

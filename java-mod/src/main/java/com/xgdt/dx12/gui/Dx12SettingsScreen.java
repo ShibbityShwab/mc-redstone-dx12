@@ -16,9 +16,9 @@ import net.minecraft.client.gui.screens.options.OptionsSubScreen;
 import net.minecraft.network.chat.Component;
 
 /**
- * DirectXmod 渲染器设置界面（游戏内）。
+ * Redstone Render 渲染器设置界面（游戏内）。
  *
- * <p>这个界面是 {@code config/gl4dx12.properties} 的图形前端：每一个控件都直接
+ * <p>这个界面是 {@code config/redstonerender.properties} 的图形前端：每一个控件都直接
  * 读写 {@link Dx12Config}，而 {@link Dx12Config} 的 setter 会把值写回内存字段
  * <b>并立即落盘</b>，所以改动不需要“Apply”，也不会因为崩溃而丢失。
  *
@@ -34,7 +34,7 @@ import net.minecraft.network.chat.Component;
  * </ul>
  *
  * <p>入口有两个（都能在游戏内到达）：视频设置界面左下角的
- * “DirectXmod 设置…” 按钮，以及按键绑定 {@code key.gl4dx12.settings}（默认 F9）。
+ * “Redstone Render 设置…” 按钮，以及按键绑定 {@code key.gl4dx12.settings}（默认 F9）。
  */
 public class Dx12SettingsScreen extends OptionsSubScreen {
     private static final Component TITLE = Component.translatable("options.gl4dx12.title");
@@ -236,7 +236,7 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
                 Dx12Native.dx12SetAmdFgInterpGatePx(px);
             }
         } catch (Throwable ignored) {
-            // 设置已经写进 config/gl4dx12.properties，下次启动仍然生效。
+            // 设置已经写进 config/redstonerender.properties，下次启动仍然生效。
         }
     }
 

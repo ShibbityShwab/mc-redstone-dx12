@@ -1,57 +1,113 @@
 import com.xgdt.dx12.config.Dx12Config;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
- * Config-compatibility gate for the removed {@code gbuffer} switch.
+ * Config-compatibility gate across the identity migration and the removed
+ * {@code gbuffer} switch.
  *
- * <p>Runs against a COPY of the real instance's gl4dx12.properties (which still
- * contains {@code gbuffer=0}). Proves three things:
+ * <p>Runs against a COPY of a pre-rebrand {@code config/gl4dx12.properties} (which
+ * still contains {@code gbuffer=0} and the shipped profile). Proves four things:
  * <ol>
- *   <li>the file loads cleanly with the legacy key present (no exception, values
- *       read back correctly);</li>
- *   <li>the key is discarded on the next save (one-release tolerance, then gone);</li>
- *   <li>the shipped values survive the round trip unchanged.</li>
+ *   <li>the mod creates {@code config/redstonerender.properties} from it;</li>
+ *   <li>the tolerated legacy {@code gbuffer} key is dropped from the NEW file on the
+ *       next save (one-release tolerance, then gone);</li>
+ *   <li>the legacy file is left byte-identical: the migration is a copy, not a move;</li>
+ *   <li>the shipped values load and survive the save round trip.</li>
  * </ol>
- * Run with the JVM's working directory set to the directory that contains
- * {@code config/gl4dx12.properties}.
+ *
+ * <p>Run with the JVM's working directory set to a scratch directory that contains
+ * {@code config/gl4dx12.properties} and does NOT contain
+ * {@code config/redstonerender.properties} (the gate refuses a dirty scratch dir):
+ * <pre>
+ *   java -cp &lt;classes + slf4j&gt; CfgCompatTest
+ * </pre>
  */
 public final class CfgCompatTest {
-    public static void main(String[] args) throws Exception {
-        Path p = Path.of("config", "gl4dx12.properties");
-        String before = Files.readString(p);
-        boolean legacyPresent = before.contains("gbuffer=");
-        System.out.println("legacy-key-present-before-save=" + legacyPresent);
+    private static int failures = 0;
 
+    private static void check(String name, boolean ok) {
+        System.out.println((ok ? "PASS " : "FAIL ") + name);
+        if (!ok) {
+            failures++;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path legacy = Path.of("config", "gl4dx12.properties");
+        Path migrated = Path.of("config", "redstonerender.properties");
+        if (!Files.isRegularFile(legacy)) {
+            System.out.println("CFG-COMPAT FAIL (missing " + legacy.toAbsolutePath() + ")");
+            System.exit(1);
+        }
+        if (Files.exists(migrated)) {
+            System.out.println("CFG-COMPAT FAIL (scratch dir already has "
+                + migrated.toAbsolutePath() + "; migration would be masked)");
+            System.exit(1);
+        }
+
+        byte[] legacyBefore = Files.readAllBytes(legacy);
+        String legacyTextBefore = new String(legacyBefore, StandardCharsets.UTF_8);
+        boolean legacyPresent = legacyTextBefore.contains("gbuffer=");
+        boolean shippedInInput = legacyTextBefore.contains("rt_hand_denoise=1");
+        System.out.println("legacy-key-present-before-save=" + legacyPresent);
+        System.out.println("shipped-profile-present-before-save=" + shippedInInput);
+
+        // First getInstance() triggers load(), which must migrate the legacy file.
         Dx12Config c = Dx12Config.getInstance();
-        System.out.println("loaded render_scale=" + c.getRenderScale()
-            + " hud_native=" + c.getHudNative()
-            + " rt_shadows=" + c.getRtShadows()
-            + " rt_samples=" + c.getRtSamples()
-            + " rt_sun_angle=" + c.getRtSunAngle()
-            + " rt_denoise=" + c.getRtDenoise()
-            + " rt_hand_denoise=" + c.getRtHandDenoise());
+        boolean newCreated = Files.exists(migrated);
+        boolean legacyUntouchedAfterLoad = Arrays.equals(legacyBefore, Files.readAllBytes(legacy));
+        int renderScale = c.getRenderScale();
+        int hudNative = c.getHudNative();
+        int rtShadows = c.getRtShadows();
+        int rtSamples = c.getRtSamples();
+        float rtSunAngle = c.getRtSunAngle();
+        int rtDenoise = c.getRtDenoise();
+        int rtHandDenoise = c.getRtHandDenoise();
+        int amdFg = c.getAmdFg();
+        int rtNrc = c.getRtNrc();
+        System.out.println("loaded render_scale=" + renderScale
+            + " hud_native=" + hudNative
+            + " rt_shadows=" + rtShadows
+            + " rt_samples=" + rtSamples
+            + " rt_sun_angle=" + rtSunAngle
+            + " rt_denoise=" + rtDenoise
+            + " rt_hand_denoise=" + rtHandDenoise
+            + " amd_fg=" + amdFg
+            + " rt_nrc=" + rtNrc);
+
+        check("new-file-created", newCreated);
+        check("legacy-untouched-after-load", legacyUntouchedAfterLoad);
+        check("shipped-values-load", shippedInInput
+            && renderScale == 67
+            && hudNative == 1
+            && rtShadows == 1
+            && rtSamples == 4
+            && Math.abs(rtSunAngle - 0.267f) < 1.0e-4f
+            && rtDenoise == 1
+            && rtHandDenoise == 1
+            && amdFg == 1
+            && rtNrc == 1);
 
         // Any public setter persists the whole Properties object (save() is
         // private), which is exactly what a normal settings change does. The
-        // value is re-written unchanged; the tolerated legacy key must disappear.
-        c.setRenderScale(c.getRenderScale());
-        String after = Files.readString(p);
-        boolean legacyAfter = after.contains("gbuffer=");
-        System.out.println("legacy-key-after-save=" + legacyAfter);
+        // tolerated legacy key must disappear from the new file, while the old
+        // file stays byte-identical (a copy, not a move).
+        c.setRenderScale(renderScale);
+        String migratedAfter = Files.readString(migrated, StandardCharsets.UTF_8);
+        boolean gbufferAfter = migratedAfter.contains("gbuffer=");
+        boolean legacyUntouchedAfterSave = Arrays.equals(legacyBefore, Files.readAllBytes(legacy));
+        System.out.println("legacy-key-after-save=" + gbufferAfter);
         System.out.println("after  render_scale=" + c.getRenderScale()
             + " rt_denoise=" + c.getRtDenoise()
             + " rt_hand_denoise=" + c.getRtHandDenoise());
+        check("gbuffer-dropped-from-new-file", !gbufferAfter);
+        check("legacy-untouched-after-save", legacyUntouchedAfterSave);
 
-        boolean pass = legacyPresent && !legacyAfter
-            && before.contains("rt_hand_denoise=1")
-            && c.getRenderScale() == 67
-            && c.getHudNative() == 1
-            && c.getRtShadows() == 1
-            && c.getRtSamples() == 4
-            && c.getRtDenoise() == 0
-            && c.getRtHandDenoise() == 1;
+        boolean pass = failures == 0;
         System.out.println(pass ? "CFG-COMPAT PASS" : "CFG-COMPAT FAIL");
         if (!pass) {
             System.exit(1);

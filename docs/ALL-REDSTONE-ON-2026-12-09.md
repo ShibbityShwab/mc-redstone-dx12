@@ -21,7 +21,7 @@ The four AMD features and their enabling keys:
 | FSR Frame Generation (4.0.2) | `amd_fg=1` — FI swapchain created at startup | **on** |
 | FSR Radiance Caching (0.9.0) | `rt_nrc=1` — NRC GI training + composite | **on** |
 
-Shipped via `scripts/bench.ps1` (`$profileKeys`), the live instance `gl4dx12.properties`, and the
+Shipped via `scripts/bench.ps1` (`$profileKeys`), the live instance `gl4dx12.properties` (now `redstonerender.properties`), and the
 committed baseline. Scenario files inherit the profile (their top-level `rt_denoise` pin was removed).
 
 ## 2. Activation evidence (mechanism, per feature, from `dll-diag.log`)
@@ -212,4 +212,3 @@ Measured values that constrain the open items:
 | NRC sky fix (far epsilon 3e-4) | deep-sky NRC-on **0.7630** == NRC-off **0.7630** (was 0.710, -7%); full image NRC-on 0.479 vs off 0.458 (geometry black-lift unchanged) |
 | NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels above it) -> 3e-4 chosen from measurement |
 | NRC sky fix threshold sweep | 1.7e-4 regressed to 0.689 (some sky/cloud pixels are above it) -> 3e-4 chosen from measurement, trade-off for surfaces beyond ~167 blocks documented |
-

@@ -1,7 +1,7 @@
 # NRC 0.9.0 in-engine convergence run — 2026-12-09
 
 Build: native `dx12_mc.dll` 01:46 (reset policy + LR schedule + per-frame metric sink),
-Java `DirectXmod-1.6.jar` 01:43. Session diag-log offset 3,464,662 (`dll-diag.log`).
+Java `DirectXmod-1.6.jar` 01:43 (the file is now `redstonerender-<version>.jar`). Session diag-log offset 3,464,662 (`dll-diag.log`).
 Scene: survival world, camera fixed at (38.1, 71.6, -58.7) for the whole run; sun rising
 (sunY -0.41 -> +0.47) => the target function is *moving* the entire time.
 

@@ -8,12 +8,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Simple config manager for GL4DX12 mod using Java Properties.
- * Stores settings in {game_dir}/config/gl4dx12.properties
+ * Simple config manager for the Redstone Render mod using Java Properties.
+ * Stores settings in {game_dir}/config/redstonerender.properties. A pre-rebrand
+ * config/gl4dx12.properties is copied once to the new name (and left untouched).
  */
 public class Dx12Config {
     private static final Logger LOGGER = LoggerFactory.getLogger("Dx12Config");
-    private static final String FILE_NAME = "config/gl4dx12.properties";
+    private static final String FILE_NAME = "config/redstonerender.properties";
+    /** Pre-rebrand file: migrated once by {@link #migrateLegacyConfig()}, never modified. */
+    private static final String LEGACY_FILE_NAME = "config/gl4dx12.properties";
 
     private static final String KEY_AA_MODE = "aa_mode";
     private static final String KEY_RENDER_SCALE = "render_scale";
@@ -132,6 +135,7 @@ public class Dx12Config {
     private static Dx12Config instance;
     private final Properties props = new Properties();
     private final Path configPath;
+    private final Path legacyConfigPath;
     
     private int aaMode = 1; // default: FXAA
     /** å†…éƒ¨æ¸²æŸ“åˆ†è¾¨çŽ‡ç™¾åˆ†æ¯”ï¼ˆ50..100ï¼‰ã€‚100 = åŽŸç”Ÿåˆ†è¾¨çŽ‡ã€‚ */
@@ -412,7 +416,9 @@ public class Dx12Config {
 
 
     private Dx12Config() {
-        configPath = Path.of(System.getProperty("user.dir"), FILE_NAME);
+        Path gameDir = Path.of(System.getProperty("user.dir"));
+        configPath = gameDir.resolve(FILE_NAME);
+        legacyConfigPath = gameDir.resolve(LEGACY_FILE_NAME);
         load();
     }
 
@@ -896,9 +902,9 @@ public class Dx12Config {
     public int getNrcResetCooldown() { return nrcResetCooldown; }
 
     // ------------------------------------------------------------------
-    // Setters used by the in-game DirectXmod settings screen. The NRC knobs
+    // Setters used by the in-game Redstone Render settings screen. The NRC knobs
     // above only had getters, so the UI could not persist them back to
-    // config/gl4dx12.properties. Every setter mirrors the clamp load() applies,
+    // config/redstonerender.properties. Every setter mirrors the clamp load() applies,
     // so a value written here is read back identically on the next launch.
     // ------------------------------------------------------------------
 
@@ -1022,11 +1028,61 @@ public class Dx12Config {
         save();
     }
 
+    /**
+     * One-time migration from the pre-rebrand properties file. The old file is
+     * copied byte-for-byte so comments, ordering, value escapes and every unknown
+     * key survive, and it is left untouched; only the new file is read and written
+     * from then on. Returns true when a migration happened this session.
+     */
+    private boolean migrateLegacyConfig() {
+        if (Files.exists(configPath) || !Files.exists(legacyConfigPath)) {
+            return false;
+        }
+        try {
+            Files.createDirectories(configPath.getParent());
+            Files.copy(legacyConfigPath, configPath);
+            return true;
+        } catch (FileAlreadyExistsException alreadyThere) {
+            // Another process created it between the check and the copy: already migrated.
+            return true;
+        } catch (IOException copyFailure) {
+            // Permission/AV failure is unlikely; fall back to a Properties rewrite,
+            // which keeps every key (comments are lost) so no setting is dropped.
+            try {
+                Files.deleteIfExists(configPath);
+            } catch (IOException ignored) {
+                // A partially written target is overwritten by the fallback below.
+            }
+            try (var is = Files.newInputStream(legacyConfigPath)) {
+                Properties legacy = new Properties();
+                legacy.load(is);
+                Files.createDirectories(configPath.getParent());
+                try (var os = Files.newOutputStream(configPath)) {
+                    legacy.store(os, "Redstone Render configuration (migrated from "
+                        + LEGACY_FILE_NAME + ")");
+                }
+                return true;
+            } catch (IOException fallbackFailure) {
+                LOGGER.warn("[dx12-wm] Config migration failed ({} -> {}): {}; "
+                    + "loading the old file read-only this session",
+                    LEGACY_FILE_NAME, FILE_NAME, fallbackFailure.getMessage());
+                return false;
+            }
+        }
+    }
+
     private void load() {
         try {
-            if (Files.exists(configPath)) {
-                try (var is = Files.newInputStream(configPath)) {
+            boolean migrated = migrateLegacyConfig();
+            Path source = Files.exists(configPath) ? configPath
+                : (Files.exists(legacyConfigPath) ? legacyConfigPath : null);
+            if (source != null) {
+                try (var is = Files.newInputStream(source)) {
                     props.load(is);
+                }
+                if (migrated) {
+                    LOGGER.info("[dx12-wm] Config migrated: {} -> {} (old file left in place)",
+                        LEGACY_FILE_NAME, FILE_NAME);
                 }
                 aaMode = parseInt(props.getProperty(KEY_AA_MODE, "1"), 1);
                 renderScale = parseInt(props.getProperty(KEY_RENDER_SCALE, "100"), 100);
@@ -1228,7 +1284,7 @@ public class Dx12Config {
         try {
             Files.createDirectories(configPath.getParent());
             try (var os = Files.newOutputStream(configPath)) {
-                props.store(os, "GL4DX12 Mod Configuration");
+                props.store(os, "Redstone Render configuration");
             }
         } catch (Exception e) {
             LOGGER.warn("[dx12-wm] Failed to save config: {}", e.getMessage());

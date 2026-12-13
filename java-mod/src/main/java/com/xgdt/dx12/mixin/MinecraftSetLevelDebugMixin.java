@@ -15,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * Possible causes:
  *   1. The login packet (ClientboundLoginPacket) is never received
  *   2. handleLogin() path is bypassed (e.g. direct level assignment)
- *   3. Mixin injection fails silently (check gl4dx12.mixins.json registration)
+ *   3. Mixin injection fails silently (check redstonerender.mixins.json registration)
  */
 @Mixin(Minecraft.class)
 public class MinecraftSetLevelDebugMixin {

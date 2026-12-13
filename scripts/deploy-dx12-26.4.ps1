@@ -103,10 +103,10 @@ if (-not $SkipBuild) {
     }
 }
 
-$baseJar = Get-ChildItem -LiteralPath $libs -Filter 'DirectXmod-*.jar' -ErrorAction SilentlyContinue |
+$baseJar = Get-ChildItem -LiteralPath $libs -Filter 'redstonerender-*.jar' -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notlike '*-ourDLL*' } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $baseJar) { throw "no DirectXmod-*.jar under $libs (run without -SkipBuild)" }
+if (-not $baseJar) { throw "no redstonerender-*.jar under $libs (run without -SkipBuild)" }
 $outJar = Join-Path $libs ($baseJar.BaseName + '-ourDLL.jar')
 Write-Dx12Step ("jar      : " + $baseJar.Name + " -> " + (Split-Path $outJar -Leaf))
 
@@ -128,7 +128,7 @@ try {
 
     # All 33 mixins were audited against the 26.4 client jar (methods, fields, descriptors,
     # injection handler arity), so none are stripped here.
-    $mx = $zip.Entries | Where-Object { $_.FullName -eq 'gl4dx12.mixins.json' }
+    $mx = $zip.Entries | Where-Object { $_.FullName -eq 'redstonerender.mixins.json' }
     if ($mx) {
         $rd = New-Object System.IO.StreamReader($mx.Open()); $mxJson = $rd.ReadToEnd(); $rd.Close()
         $mxObj = $mxJson | ConvertFrom-Json
@@ -189,7 +189,10 @@ if ($PidScoped) {
     Start-Sleep -Seconds 2
 }
 
-Get-ChildItem -LiteralPath $mods -Filter 'DirectXmod*' -ErrorAction SilentlyContinue |
+# Drop the previous build and any pre-rebrand jar: two jars would register the same
+# entrypoints under different mod ids, so the old identity must not survive an update.
+Get-ChildItem -LiteralPath $mods -Filter '*.jar' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like 'redstonerender*' -or $_.Name -like 'DirectXmod*' } |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 Copy-Item -LiteralPath $outJar -Destination $mods -Force
 
