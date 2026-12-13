@@ -1,0 +1,1143 @@
+//! Typed catalog of every shader the Redstone renderer knows about (W1).
+//!
+//! # Two tiers
+//!
+//! * [`ALL_SHADERS`] — **authored** HLSL that exists as a real `.hlsl` file in
+//!   the frozen C++ tree and is embedded here with [`include_str!`]. The
+//!   catalog exposes its source, entry points, profile, compile path and a
+//!   stable content hash. The files are read-only oracle inputs: this crate
+//!   never edits `native/`.
+//! * [`PENDING_SHADERS`] — shaders the C++ build compiles from C++ string
+//!   literals or ships as checked-in DXIL blobs. They have **no** `.hlsl`
+//!   source, so they are catalogued by name/path/symbol only: no text is
+//!   copied into Rust, and each entry carries the TODO that will retire it.
+//!
+//! # Source of truth
+//!
+//! The authored shader sources are `native/shaders/*.hlsl`, and the C++ build
+//! consumes generated copies:
+//!
+//! ```text
+//! native/shaders/rt_sun_cone_shadow.hlsl --embed-hlsl.ps1--> native/src/rt_sun_cone_hlsl.h
+//! native/shaders/rt_lighting.hlsl        --embed-hlsl.ps1--> native/src/rt_lighting_hlsl.h
+//! native/shaders/rt_reflections.hlsl     --embed-hlsl.ps1--> native/src/rt_reflections_hlsl.h
+//! native/shaders/nrc_gi.hlsl             --embed-nrc.ps1-->  native/src/nrc_gi_hlsl.h
+//! ```
+//!
+//! Each generated header records `source sha256 = <64 hex>`.
+//! [`oracle_header_sync`] recomputes that hash over the embedded source and
+//! reports whether the header is in sync — which catches the "stale generated
+//! header" failure the C++ build cannot (no build step re-runs the scripts;
+//! `native/CMakeLists.txt:58-97` only embeds what was committed).
+//!
+//! # Hash choice
+//!
+//! [`hash`] is FNV-1a 64 over newline-normalised source
+//! ([`crate::digest::fnv1a64`]). [`source_sha256`] is the oracle-compatible
+//! SHA-256 used for provenance comparison. Both run without DXC, a GPU, or any
+//! external crate.
+
+use crate::digest::{fnv1a64, normalize_newlines, sha256_hex};
+
+/// Stable identifier of an authored shader.
+///
+/// The variant order is the [`ALL_SHADERS`] table order. The slug is the stable
+/// diagnostic/string form (snake_case, same stem as the `.hlsl` file).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ShaderId {
+    /// Sun-cone soft-shadow visibility mask (`rt_sun_cone_shadow.hlsl`).
+    RtSunConeShadow,
+    /// Radiance / RTGI library (`rt_lighting.hlsl`).
+    RtLighting,
+    /// Water reflections library (`rt_reflections.hlsl`).
+    RtReflections,
+    /// Neural radiance cache GI compute library (`nrc_gi.hlsl`), owned by W5.
+    NrcGi,
+}
+
+impl ShaderId {
+    /// Every authored shader, in table order.
+    pub const ALL: [Self; 4] = [
+        Self::RtSunConeShadow,
+        Self::RtLighting,
+        Self::RtReflections,
+        Self::NrcGi,
+    ];
+
+    /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::RtSunConeShadow => "rt_sun_cone_shadow",
+            Self::RtLighting => "rt_lighting",
+            Self::RtReflections => "rt_reflections",
+            Self::NrcGi => "nrc_gi",
+        }
+    }
+}
+
+impl std::fmt::Display for ShaderId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.slug())
+    }
+}
+
+/// Shader model / target profile passed to the compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetProfile {
+    /// DXIL ray-tracing library, DXC `-T lib_6_3`.
+    Lib6_3,
+    /// DXBC vertex shader, `D3DCompile` target `vs_5_1`.
+    Vs5_1,
+    /// DXBC pixel shader, `D3DCompile` target `ps_5_1`.
+    Ps5_1,
+    /// DXBC compute shader, `D3DCompile` target `cs_5_1`.
+    Cs5_1,
+    /// DXIL compute shader, DXC `-T cs_6_5` (NRC only in the oracle).
+    Cs6_5,
+}
+
+impl TargetProfile {
+    /// The exact compiler target string (`"lib_6_3"`, `"ps_5_1"`, …).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lib6_3 => "lib_6_3",
+            Self::Vs5_1 => "vs_5_1",
+            Self::Ps5_1 => "ps_5_1",
+            Self::Cs5_1 => "cs_5_1",
+            Self::Cs6_5 => "cs_6_5",
+        }
+    }
+
+    /// `true` for SM 6.x DXIL targets, `false` for SM 5.1 DXBC targets.
+    #[must_use]
+    pub const fn is_dxil(self) -> bool {
+        matches!(self, Self::Lib6_3 | Self::Cs6_5)
+    }
+}
+
+/// How a shader artifact is produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompilePath {
+    /// Runtime DXC: `LoadLibraryExW(dxcompiler.dll)` + `DxcCreateInstance`
+    /// (`dx12_rt_scene.cpp:334-505`, `nrc_gi.cpp:204-260`). Never linked.
+    RuntimeDxc,
+    /// Runtime `D3DCompile` (`d3dcompiler_47.dll`) producing DXBC
+    /// (`dx12_device.cpp:3923-3939`) — path A/B/C of the support manifest.
+    RuntimeD3DCompile,
+    /// A checked-in DXIL blob with no committed generator (path E).
+    EmbeddedDxil,
+}
+
+impl CompilePath {
+    /// Short diagnostic label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RuntimeDxc => "runtime-dxc",
+            Self::RuntimeD3DCompile => "d3dcompile",
+            Self::EmbeddedDxil => "embedded-dxil",
+        }
+    }
+
+    /// `true` when the artifact is compiled at run time (DXC or D3DCompile).
+    #[must_use]
+    pub const fn is_runtime(self) -> bool {
+        matches!(self, Self::RuntimeDxc | Self::RuntimeD3DCompile)
+    }
+}
+
+/// How entry points are selected for one shader source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// One library compile; the names are exports of the DXIL container.
+    Library,
+    /// One compilation per name, selected by DXC `-E <name>` or the
+    /// `D3DCompile` entry argument.
+    PerEntry,
+}
+
+/// The entry points a shader artifact must contain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryPoint {
+    /// Library exports vs one compile per name.
+    pub kind: EntryKind,
+    /// HLSL function names, in the order the oracle exports/compiles them.
+    pub names: &'static [&'static str],
+}
+
+impl EntryPoint {
+    /// `true` when `name` is one of the declared entry points.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.contains(&name)
+    }
+}
+
+/// Relationship between an embedded source and its generated C++ header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderSync {
+    /// No generated C++ header is recorded for this source.
+    NotGenerated,
+    /// The header's `source sha256` equals the hash of the embedded source.
+    InSync,
+    /// The header records a different hash: it was generated from older source.
+    /// The C++ build keeps compiling the stale copy until the script is re-run.
+    Stale {
+        /// The SHA-256 recorded in the generated header.
+        recorded: &'static str,
+    },
+}
+
+/// One authored shader: source, contract and provenance.
+#[derive(Clone, Copy, Debug)]
+pub struct ShaderDesc {
+    /// Stable identifier.
+    pub id: ShaderId,
+    /// Human-readable name for the manifest / status lines.
+    pub display_name: &'static str,
+    /// Repo-relative source path (the readable source of truth).
+    pub source_path: &'static str,
+    /// Exact source text embedded at compile time (`include_str!`).
+    pub source: &'static str,
+    /// Entry points the artifact must contain.
+    pub entry: EntryPoint,
+    /// Compiler target profile.
+    pub target: TargetProfile,
+    /// Which compiler produces the artifact.
+    pub compile_path: CompilePath,
+    /// Preprocessor defines that are part of the artifact key. The oracle
+    /// passes these values at run time, so a build-time port must key its
+    /// artifacts on the whole set (`PORTING-MANIFEST-rt.md` §6).
+    pub defines: &'static [&'static str],
+    /// Compile flags the oracle requests (DXC spelling).
+    pub flags: &'static [&'static str],
+    /// Generated C++ header that mirrors this source, when one exists.
+    pub cpp_header: Option<&'static str>,
+    /// `source sha256` recorded in [`Self::cpp_header`].
+    pub cpp_sha256: Option<&'static str>,
+    /// Generation script, when this source is embedded into C++.
+    pub generator: Option<&'static str>,
+    /// Wave that owns the source/compile decision.
+    pub wave: &'static str,
+    /// Rust module that will consume the artifact.
+    pub owner: &'static str,
+    /// Oracle-only caveats worth keeping next to the data.
+    pub notes: &'static str,
+}
+
+/// One shader known to the oracle that has **no authored `.hlsl`** yet.
+///
+/// These are catalogued (name, path, C++ symbol, profile) so the porting work is
+/// visible and cannot silently drop a stage. Their text is deliberately not
+/// copied into Rust: the C++ literal/blob remains the source of truth until the
+/// owning wave moves it to a real `.hlsl`.
+#[derive(Clone, Copy, Debug)]
+pub struct PendingShader {
+    /// Stable snake_case slug (`"blit_ps"`).
+    pub slug: &'static str,
+    /// Human-readable name.
+    pub display_name: &'static str,
+    /// Repo-relative file that currently holds the text or blob.
+    pub source_of_truth: &'static str,
+    /// C++ symbol (and line when useful) that defines the text/blob.
+    pub definition: &'static str,
+    /// Entry points the C++ compile requests.
+    pub entry: EntryPoint,
+    /// Compiler target profile.
+    pub target: TargetProfile,
+    /// How the C++ build produces the artifact today.
+    pub compile_path: CompilePath,
+    /// The TODO that retires this entry (owner + required follow-up).
+    pub todo: &'static str,
+}
+
+const MAIN_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::PerEntry,
+    names: &["main"],
+};
+
+const SUN_CONE_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["RayGen", "ClosestHit", "Miss"],
+};
+
+const RADIANCE_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["RadianceRayGen", "ClosestHit", "Miss"],
+};
+
+const REFLECTION_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["ReflectionRayGen", "ClosestHit", "Miss"],
+};
+
+const NRC_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::PerEntry,
+    names: &[
+        "NrcClearCounters",
+        "NrcEmitGrid",
+        "NrcTraceSamples",
+        "NrcMetric",
+        "NrcCopyPredictions",
+        "NrcGiCalib",
+        "NrcGiModulate",
+    ],
+};
+
+const DXIL_LIBRARY_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["RayGen", "ClosestHit", "Miss"],
+};
+
+const DXIL_DEMO_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["RayGen", "ClosestHit", "AnyHit", "Miss"],
+};
+
+// The authored sources are embedded from the frozen C++ oracle tree. `src/` is
+// four levels below the repo root, which is why the path starts with `../../../../`.
+const RT_SUN_CONE_SHADOW_HLSL: &str =
+    include_str!("../../../../native/shaders/rt_sun_cone_shadow.hlsl");
+const RT_LIGHTING_HLSL: &str = include_str!("../../../../native/shaders/rt_lighting.hlsl");
+const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_reflections.hlsl");
+const NRC_GI_HLSL: &str = include_str!("../../../../native/shaders/nrc_gi.hlsl");
+
+/// Every **authored** shader, embedded and hashed. Table order equals
+/// [`ShaderId::ALL`].
+pub static ALL_SHADERS: &[ShaderDesc] = &[
+    ShaderDesc {
+        id: ShaderId::RtSunConeShadow,
+        display_name: "RT sun-cone shadow visibility mask",
+        source_path: "native/shaders/rt_sun_cone_shadow.hlsl",
+        source: RT_SUN_CONE_SHADOW_HLSL,
+        entry: SUN_CONE_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::RuntimeDxc,
+        defines: &[
+            "RT_SUN_CONE_SAMPLES=<samples>",
+            "RT_SUN_ANGLE_DEG=<degrees>",
+            "RT_SUN_STATIC_PATTERN / RT_SUN_DYNAMIC_PATTERN (exactly one)",
+        ],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: Some("native/src/rt_sun_cone_hlsl.h"),
+        cpp_sha256: Some("bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"),
+        generator: Some("native/shaders/embed-hlsl.ps1"),
+        wave: "W1",
+        owner: "redstone-rt::rtpso / redstone-rt::sun_mask (W4.2/W4.3)",
+        notes: "The only RT library with an embedded-DXIL fallback in C++ \
+                (`rt_shadow_bytes.h`, hard point-sun shadows). The Rust port drops \
+                the fallback (PORTING-MANIFEST-rt.md §5) and keeps this source.",
+    },
+    ShaderDesc {
+        id: ShaderId::RtLighting,
+        display_name: "RT radiance (RTGI) library",
+        source_path: "native/shaders/rt_lighting.hlsl",
+        source: RT_LIGHTING_HLSL,
+        entry: RADIANCE_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::RuntimeDxc,
+        defines: &[
+            "RT_SUN_CONE_SAMPLES=<samples>",
+            "RT_SUN_ANGLE_DEG=<degrees>",
+            "RT_LIGHT_MAX=8",
+            "RT_SKY_DEPTH_EPS=3e-4",
+        ],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: Some("native/src/rt_lighting_hlsl.h"),
+        cpp_sha256: Some("93a61e95f8a7fc56d397c99daab462bf5e7775e52fe44fed82bcfe9cf1677385"),
+        generator: Some("native/shaders/embed-hlsl.ps1"),
+        wave: "W1",
+        owner: "redstone-rt::radiance (W4.4)",
+        notes: "No embedded-DXIL fallback: when DXC is missing the radiance pass \
+                stays off and the legacy mask keeps rendering \
+                (dx12_rt_scene.cpp:2453-2456). The 3e-4 sky epsilon is load-bearing \
+                (26.4 far-plane sky sits at ~1.44e-4).",
+    },
+    ShaderDesc {
+        id: ShaderId::RtReflections,
+        display_name: "RT water reflections library",
+        source_path: "native/shaders/rt_reflections.hlsl",
+        source: RT_REFLECTIONS_HLSL,
+        entry: REFLECTION_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::RuntimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: Some("native/src/rt_reflections_hlsl.h"),
+        cpp_sha256: Some("a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496"),
+        generator: Some("native/shaders/embed-hlsl.ps1"),
+        wave: "W1",
+        owner: "redstone-rt::reflections (W4.5)",
+        notes: "Declares `WaterScene` (a TLAS) at t2 and `SceneColor` at t3; the \
+                C++ comment at dx12_rt_scene.cpp:3210 says \"water mask\" and is \
+                wrong — port descriptor names from this HLSL, not the comment. No \
+                DXC fallback; the pass stays off without a compile.",
+    },
+    ShaderDesc {
+        id: ShaderId::NrcGi,
+        display_name: "NRC GI compute library",
+        source_path: "native/shaders/nrc_gi.hlsl",
+        source: NRC_GI_HLSL,
+        entry: NRC_ENTRY,
+        target: TargetProfile::Cs6_5,
+        compile_path: CompilePath::RuntimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: Some("native/src/nrc_gi_hlsl.h"),
+        cpp_sha256: Some("eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e"),
+        generator: Some("native/shaders/embed-nrc.ps1"),
+        wave: "W5",
+        owner: "redstone-ffx::radiance_cache (W5)",
+        notes: "Owned by W5; W1 only catalogs and embeds the source. C++ compiles \
+                each entry separately with `-T cs_6_5 -E <entry>` (nrc_gi.cpp:268-311) \
+                and embeds a STALE copy — see `oracle_header_sync`.",
+    },
+];
+
+/// Every shader the oracle compiles/ships that has no authored `.hlsl` in this
+/// tree, catalogued by path/symbol only. Table order is diagnostic order.
+pub static PENDING_SHADERS: &[PendingShader] = &[
+    // --- Path C: blit / HUD / custom frame generation (dx12_blit_shaders.h) ---
+    PendingShader {
+        slug: "blit_vs",
+        display_name: "Blit / frame-generation full-screen vertex shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kBlitVS (dx12_blit_shaders.h:15); also compiled as `framegen_vs`",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Vs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::blit: move the literal to a real .hlsl in \
+               renderer/crates/shaders, then embed/hash it here.",
+    },
+    PendingShader {
+        slug: "blit_ps",
+        display_name: "SDR blit pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kBlitPS (dx12_blit_shaders.h:26)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::blit: authored .hlsl + catalog entry; keep the \
+               linear-sampler contract.",
+    },
+    PendingShader {
+        slug: "blit_sharpen_ps",
+        display_name: "SDR sharpened-upscale pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kBlitSharpenPS (dx12_blit_shaders.h:36)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::blit: 5-tap unsharp mask used when \
+               render_scale < 100; root constants b0.",
+    },
+    PendingShader {
+        slug: "blit_hud_ps",
+        display_name: "SDR premultiplied-alpha HUD overlay pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kBlitHudPS (dx12_blit_shaders.h:60)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::hud: must keep the (ONE, INV_SRC_ALPHA) over \
+               blend contract.",
+    },
+    PendingShader {
+        slug: "blit_hdr_ps",
+        display_name: "HDR10 (PQ) blit pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kHdrPrelude + kBlitHdrBody (dx12_device.cpp:6300)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::blit: the SDR->Rec.2020/PQ transfer function is \
+               golden-tested by native/tests/hdr_swapchain_harness.cpp; keep the \
+               same text when moving it to .hlsl.",
+    },
+    PendingShader {
+        slug: "blit_hdr_sharpen_ps",
+        display_name: "HDR10 (PQ) sharpened-upscale pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kHdrPrelude + kBlitHdrSharpenBody (dx12_device.cpp:6309)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::blit: sharpness applied before PQ encoding.",
+    },
+    PendingShader {
+        slug: "blit_hdr_hud_ps",
+        display_name: "HDR10 (PQ) premultiplied-alpha HUD overlay pixel shader",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kHdrPrelude + kBlitHdrHudBody (dx12_device.cpp:6311)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes::hud: unpremultiply -> PQ -> re-premultiply; \
+               opaque pixels are exact.",
+    },
+    PendingShader {
+        slug: "framegen_ps",
+        display_name: "Custom linear-interpolation frame generation (SDR)",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kFrameGenPS (dx12_blit_shaders.h:168)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes: custom frame-gen lerp, unrelated to AMD FSR FG. \
+               The C++ stage name is also `framegen_ps`; the HDR variant is \
+               selected by format at dx12_device.cpp:6707-6708.",
+    },
+    PendingShader {
+        slug: "framegen_hdr_ps",
+        display_name: "Custom linear-interpolation frame generation (HDR10)",
+        source_of_truth: "native/src/dx12_blit_shaders.h",
+        definition: "kFrameGenHdrPS (dx12_blit_shaders.h:183)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W3 redstone-passes: decode PQ -> blend in linear light -> re-encode; \
+               a straight PQ-code lerp darkens midtones.",
+    },
+    // --- Path B/D: compute shaders embedded in C++ sources ---
+    PendingShader {
+        slug: "rt_gbuffer_cs",
+        display_name: "G-buffer guide generation compute shader",
+        source_of_truth: "native/src/rt_gbuffer.cpp",
+        definition: "kGbufShader (rt_gbuffer.cpp:194), D3DCompile cs_5_1 at :556",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W4.7 redstone-rt::gbuffer: extract the literal to .hlsl, embed/hash \
+               here, then port the UAV/table contract (kUavBase=5).",
+    },
+    PendingShader {
+        slug: "rt_hand_denoise_spatial_cs",
+        display_name: "Hand denoiser spatial cross-bilateral compute shader",
+        source_of_truth: "native/src/rt_hand_denoise.cpp",
+        definition: "kSpatialShader (rt_hand_denoise.cpp:224) + kCbuffer prefix (:497)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W4.8 redstone-rt::hand_denoise: extract to .hlsl; 48-DWORD root \
+               constant block shared with the temporal pass.",
+    },
+    PendingShader {
+        slug: "rt_hand_denoise_temporal_cs",
+        display_name: "Hand denoiser temporal reprojection compute shader",
+        source_of_truth: "native/src/rt_hand_denoise.cpp",
+        definition: "kTemporalShader (rt_hand_denoise.cpp:293) + kCbuffer prefix (:497)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W4.8 redstone-rt::hand_denoise: extract to .hlsl; history drop is a \
+               shader flag, not a UAV clear.",
+    },
+    PendingShader {
+        slug: "rr_prepare_cs",
+        display_name: "Ray Regeneration legacy prepare compute shader",
+        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
+        definition: "kPrepareShader (fsr_ray_regeneration.cpp:728), D3DCompile at :1268",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W5 redstone-ffx::rayregen: the dominant-light-visibility (legacy) \
+               path; the shipped direct-diffuse path uses the G-buffer pair.",
+    },
+    PendingShader {
+        slug: "rr_gbuffer_prepare_cs",
+        display_name: "Ray Regeneration G-buffer prepare compute shader",
+        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
+        definition: "kGbPrepareShader (fsr_ray_regeneration.cpp:902), D3DCompile at :1161",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W5 redstone-ffx::rayregen: direct-diffuse prepare (RGBA16F \
+               radiance); owns its own descriptor range (the P2 bug class).",
+    },
+    PendingShader {
+        slug: "rr_gbuffer_resolve_cs",
+        display_name: "Ray Regeneration G-buffer resolve compute shader",
+        source_of_truth: "native/src/fsr_ray_regeneration.cpp",
+        definition: "kGbResolveShader (fsr_ray_regeneration.cpp:970), D3DCompile at :1161",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W5 redstone-ffx::rayregen: radiance -> visibility multiplier resolve \
+               (resolved/raw gate 0.93 ±0.03).",
+    },
+    PendingShader {
+        slug: "mv_cs",
+        display_name: "Shared capture motion-vector compute shader",
+        source_of_truth: "native/src/ngx_dlss_render.cpp",
+        definition: "kMvShader (ngx_dlss_render.cpp:294)",
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        todo: "W5 redstone-rt::frame_capture: the only depth/MV producer in the \
+               tree; keep it neutral (not DLSS-specific) when the capture layer \
+               is extracted.",
+    },
+    // --- Path E: checked-in DXIL blobs (no generator committed) ---
+    PendingShader {
+        slug: "rt_shadow_fallback_lib",
+        display_name: "Legacy hard-shadow DXIL fallback library",
+        source_of_truth: "native/src/rt_shadow_bytes.h",
+        definition: "g_rtShadowLib (rt_shadow_bytes.h:444)",
+        entry: DXIL_LIBRARY_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::EmbeddedDxil,
+        todo: "Drop, do not port (PORTING-MANIFEST-rt.md §5): hand-captured DXIL \
+               plus an `#if 0` asm dump, with no committed generator. The Rust \
+               build compiles rt_sun_cone_shadow.hlsl instead.",
+    },
+    PendingShader {
+        slug: "dxr_smoke_lib",
+        display_name: "DXR smoke-test DXIL library",
+        source_of_truth: "native/src/dxr_shader_bytes.h",
+        definition: "g_dxrSmokeLib (dxr_shader_bytes.h:141)",
+        entry: DXIL_LIBRARY_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::EmbeddedDxil,
+        todo: "Diagnostic only (native/src/dx12_raytracing.cpp:299). Replace with \
+               a dx12host compile from authored HLSL or drop; never hand-edit.",
+    },
+    PendingShader {
+        slug: "dxr_demo_lib",
+        display_name: "DXR demo DXIL library",
+        source_of_truth: "native/src/dxr_demo_bytes.h",
+        definition: "g_dxrDemoLib (dxr_demo_bytes.h:417)",
+        entry: DXIL_DEMO_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::EmbeddedDxil,
+        todo: "Diagnostic only (native/src/dx12_raytracing.cpp:887); has an AnyHit \
+               export. Replace with a dx12host compile from authored HLSL or drop.",
+    },
+];
+
+/// Number of `lib_6_3` state objects the C++ oracle builds
+/// (`dx12_rt_scene.cpp`: sun cone, radiance, reflections). NRC is `cs_6_5`, not
+/// an RT library.
+pub const CPP_RT_LIBRARY_COUNT: usize = 3;
+
+/// The catalog row for `id`.
+///
+/// # Panics
+///
+/// Panics if `id` has no row in [`ALL_SHADERS`], which is a table bug the unit
+/// tests catch (every [`ShaderId`] is present and the order matches).
+#[must_use]
+pub fn descriptor(id: ShaderId) -> &'static ShaderDesc {
+    ALL_SHADERS
+        .iter()
+        .find(|shader| shader.id == id)
+        .expect("redstone-shaders catalog is missing a ShaderId row")
+}
+
+/// Embedded HLSL source text of `id`.
+#[must_use]
+pub fn source(id: ShaderId) -> &'static str {
+    descriptor(id).source
+}
+
+/// Compiler target profile of `id`.
+#[must_use]
+pub fn target(id: ShaderId) -> TargetProfile {
+    descriptor(id).target
+}
+
+/// Entry points `id` must contain.
+#[must_use]
+pub fn entry(id: ShaderId) -> EntryPoint {
+    descriptor(id).entry
+}
+
+/// How `id`'s artifact is produced.
+#[must_use]
+pub fn compile_path(id: ShaderId) -> CompilePath {
+    descriptor(id).compile_path
+}
+
+/// Stable FNV-1a 64 content hash of `id`'s embedded source.
+///
+/// Computed over newline-normalised text so a CRLF checkout yields the same
+/// hash (see [`crate::digest::normalize_newlines`]).
+#[must_use]
+pub fn hash(id: ShaderId) -> u64 {
+    fnv1a64(normalize_newlines(source(id)).as_bytes())
+}
+
+/// SHA-256 (64 lower-case hex) of `id`'s embedded source, oracle-compatible.
+#[must_use]
+pub fn source_sha256(id: ShaderId) -> String {
+    sha256_hex(normalize_newlines(source(id)).as_bytes())
+}
+
+/// Whether `id`'s generated C++ header still matches the embedded source.
+#[must_use]
+pub fn oracle_header_sync(id: ShaderId) -> HeaderSync {
+    match descriptor(id).cpp_sha256 {
+        None => HeaderSync::NotGenerated,
+        Some(recorded) => {
+            if recorded == source_sha256(id).as_str() {
+                HeaderSync::InSync
+            } else {
+                HeaderSync::Stale { recorded }
+            }
+        }
+    }
+}
+
+/// Number of authored `lib_6_3` RT libraries in [`ALL_SHADERS`].
+#[must_use]
+pub fn rt_library_count() -> usize {
+    ALL_SHADERS
+        .iter()
+        .filter(|shader| shader.target == TargetProfile::Lib6_3)
+        .count()
+}
+
+/// One-line provenance record for `id`, suitable for `dll-diag.log`.
+///
+/// The C++ RT init lines carry `sha256=<16 hex>`; this is the Rust equivalent
+/// plus the catalog hash and the generated-header state.
+#[must_use]
+pub fn provenance_line(id: ShaderId) -> String {
+    let shader = descriptor(id);
+    let header = match oracle_header_sync(id) {
+        HeaderSync::NotGenerated => "header=none".to_owned(),
+        HeaderSync::InSync => "header=in-sync".to_owned(),
+        HeaderSync::Stale { recorded } => format!("header=STALE(recorded={recorded})"),
+    };
+    format!(
+        "redstone-shaders: id={} authored HLSL path={} bytes={} entries={} target={} compile={} sha256={} fnv1a64=0x{:016x} {header}",
+        id.slug(),
+        shader.source_path,
+        shader.source.len(),
+        shader.entry.names.join(","),
+        shader.target.as_str(),
+        shader.compile_path.as_str(),
+        source_sha256(id),
+        hash(id),
+    )
+}
+
+fn header_state_label(sync: HeaderSync) -> &'static str {
+    match sync {
+        HeaderSync::NotGenerated => "n/a",
+        HeaderSync::InSync => "in-sync",
+        HeaderSync::Stale { .. } => "STALE",
+    }
+}
+
+/// Compact entry list for the manifest table; `entry(id)` has the full list.
+fn entries_summary(entry: EntryPoint) -> String {
+    if entry.names.len() <= 3 {
+        entry.names.join(",")
+    } else {
+        format!("{},+{} more", entry.names[0], entry.names.len() - 1)
+    }
+}
+
+/// The C++ symbol part of a pending shader's `definition`.
+fn definition_symbol(definition: &str) -> &str {
+    definition.split(" (").next().unwrap_or(definition)
+}
+
+/// Multi-line, deterministic diagnostic manifest: every authored shader with
+/// its contract and provenance, every pending shader with its source of truth,
+/// and any generated-header divergence.
+///
+/// The tables are compact on purpose (one line per shader): full entry-point
+/// lists, defines and TODOs are on the [`ShaderDesc`]/[`PendingShader`] records.
+#[must_use]
+pub fn manifest() -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "redstone-shaders catalog v1");
+    let _ = writeln!(
+        out,
+        "authored={} pending={} rt_libraries={} (C++ oracle builds {})",
+        ALL_SHADERS.len(),
+        PENDING_SHADERS.len(),
+        rt_library_count(),
+        CPP_RT_LIBRARY_COUNT
+    );
+    out.push('\n');
+    out.push_str("AUTHORED (include_str!; native/shaders/*.hlsl stay read-only)\n");
+    let _ = writeln!(
+        out,
+        "{:<22} {:<8} {:<12} {:<32} {:<18} {:<16} header",
+        "id", "target", "compile", "entries", "fnv1a64", "sha256[:16]"
+    );
+    for shader in ALL_SHADERS {
+        let sha = source_sha256(shader.id);
+        let _ = writeln!(
+            out,
+            "{:<22} {:<8} {:<12} {:<32} 0x{:016x} {} {}",
+            shader.id.slug(),
+            shader.target.as_str(),
+            shader.compile_path.as_str(),
+            entries_summary(shader.entry),
+            hash(shader.id),
+            &sha[..16],
+            header_state_label(oracle_header_sync(shader.id))
+        );
+    }
+
+    out.push('\n');
+    out.push_str("PENDING (no authored .hlsl; catalogued by path/symbol, not embedded)\n");
+    let _ = writeln!(
+        out,
+        "{:<28} {:<8} {:<12} {:<26} {:<36} symbol",
+        "slug", "target", "compile", "entry", "source-of-truth"
+    );
+    for shader in PENDING_SHADERS {
+        let _ = writeln!(
+            out,
+            "{:<28} {:<8} {:<12} {:<26} {:<36} {}",
+            shader.slug,
+            shader.target.as_str(),
+            shader.compile_path.as_str(),
+            entries_summary(shader.entry),
+            shader.source_of_truth,
+            definition_symbol(shader.definition)
+        );
+    }
+
+    let stale: Vec<_> = ALL_SHADERS
+        .iter()
+        .filter(|shader| matches!(oracle_header_sync(shader.id), HeaderSync::Stale { .. }))
+        .collect();
+    if !stale.is_empty() {
+        out.push('\n');
+        out.push_str("NOTES\n");
+        for shader in stale {
+            if let HeaderSync::Stale { recorded } = oracle_header_sync(shader.id) {
+                let _ = writeln!(
+                    out,
+                    "- {}: generated header {} is STALE (recorded {}, source {}); re-run {}",
+                    shader.id.slug(),
+                    shader.cpp_header.unwrap_or("?"),
+                    &recorded[..16],
+                    &source_sha256(shader.id)[..16],
+                    shader.generator.unwrap_or("the embed script"),
+                );
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\n{} pending shaders have no authored .hlsl; each records its C++ source of \
+         truth + TODO in PENDING_SHADERS (renderer/docs/SHADERS.md).",
+        PENDING_SHADERS.len()
+    );
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn table_order_matches_shader_id_order() {
+        assert_eq!(ALL_SHADERS.len(), ShaderId::ALL.len());
+        for (shader, id) in ALL_SHADERS.iter().zip(ShaderId::ALL) {
+            assert_eq!(shader.id, id, "ALL_SHADERS order must match ShaderId::ALL");
+        }
+    }
+
+    #[test]
+    fn every_authored_shader_has_non_empty_source() {
+        for shader in ALL_SHADERS {
+            assert!(
+                !shader.source.is_empty(),
+                "{} embedded an empty source",
+                shader.id.slug()
+            );
+            assert!(
+                shader.source.contains("void "),
+                "{} does not look like HLSL (no function definition)",
+                shader.id.slug()
+            );
+            assert!(
+                shader.source.len() > 1024,
+                "{} is suspiciously small ({} B)",
+                shader.id.slug(),
+                shader.source.len()
+            );
+            // include_str! must resolve to the source_path the catalog claims.
+            assert_eq!(
+                shader.source_path,
+                format!("native/shaders/{}.hlsl", shader.id.slug()),
+                "{} source_path drifted from its slug",
+                shader.id.slug()
+            );
+        }
+    }
+
+    #[test]
+    fn expected_entries_and_profiles() {
+        type Row = (
+            ShaderId,
+            TargetProfile,
+            EntryKind,
+            &'static [&'static str],
+            CompilePath,
+        );
+        let expected: &[Row] = &[
+            (
+                ShaderId::RtSunConeShadow,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["RayGen", "ClosestHit", "Miss"],
+                CompilePath::RuntimeDxc,
+            ),
+            (
+                ShaderId::RtLighting,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["RadianceRayGen", "ClosestHit", "Miss"],
+                CompilePath::RuntimeDxc,
+            ),
+            (
+                ShaderId::RtReflections,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["ReflectionRayGen", "ClosestHit", "Miss"],
+                CompilePath::RuntimeDxc,
+            ),
+            (
+                ShaderId::NrcGi,
+                TargetProfile::Cs6_5,
+                EntryKind::PerEntry,
+                &[
+                    "NrcClearCounters",
+                    "NrcEmitGrid",
+                    "NrcTraceSamples",
+                    "NrcMetric",
+                    "NrcCopyPredictions",
+                    "NrcGiCalib",
+                    "NrcGiModulate",
+                ],
+                CompilePath::RuntimeDxc,
+            ),
+        ];
+        assert_eq!(expected.len(), ALL_SHADERS.len());
+        for &(id, profile, kind, names, compile) in expected {
+            assert_eq!(target(id), profile, "{} target", id.slug());
+            assert_eq!(compile_path(id), compile, "{} compile path", id.slug());
+            assert_eq!(entry(id).kind, kind, "{} entry kind", id.slug());
+            assert_eq!(entry(id).names, names, "{} entries", id.slug());
+        }
+    }
+
+    #[test]
+    fn rt_library_set_matches_the_cpp_oracle() {
+        let libraries: Vec<&str> = ALL_SHADERS
+            .iter()
+            .filter(|shader| shader.target == TargetProfile::Lib6_3)
+            .map(|shader| shader.id.slug())
+            .collect();
+        assert_eq!(
+            libraries,
+            ["rt_sun_cone_shadow", "rt_lighting", "rt_reflections"]
+        );
+        assert_eq!(libraries.len(), CPP_RT_LIBRARY_COUNT);
+        assert_eq!(rt_library_count(), CPP_RT_LIBRARY_COUNT);
+    }
+
+    #[test]
+    fn catalog_has_no_duplicate_ids_or_paths() {
+        let mut ids = HashSet::new();
+        let mut paths = HashSet::new();
+        for shader in ALL_SHADERS {
+            assert!(ids.insert(shader.id), "duplicate id {}", shader.id.slug());
+            assert!(
+                paths.insert(shader.source_path),
+                "duplicate source path {}",
+                shader.source_path
+            );
+        }
+        let mut slugs = HashSet::new();
+        for shader in PENDING_SHADERS {
+            assert!(
+                slugs.insert(shader.slug),
+                "duplicate pending slug {}",
+                shader.slug
+            );
+            // An authored shader and a pending shader must not share a slug.
+            assert!(
+                !ids.iter().any(|id| id.slug() == shader.slug),
+                "pending slug {} collides with an authored shader",
+                shader.slug
+            );
+        }
+    }
+
+    #[test]
+    fn pending_entries_are_complete() {
+        assert_eq!(
+            PENDING_SHADERS.len(),
+            9 + 7 + 3,
+            "expected 9 blit/framegen, 7 inline compute, 3 embedded DXIL entries"
+        );
+        for shader in PENDING_SHADERS {
+            assert!(!shader.slug.is_empty());
+            assert!(!shader.display_name.is_empty(), "{}", shader.slug);
+            assert!(!shader.source_of_truth.is_empty(), "{}", shader.slug);
+            assert!(
+                shader.source_of_truth.starts_with("native/src/"),
+                "{} source_of_truth should be a C++ path",
+                shader.slug
+            );
+            assert!(!shader.definition.is_empty(), "{}", shader.slug);
+            assert!(!shader.entry.names.is_empty(), "{}", shader.slug);
+            assert!(!shader.todo.is_empty(), "{}", shader.slug);
+            // A pending shader has no embedded text by definition.
+            let embedded = ALL_SHADERS
+                .iter()
+                .any(|authored| authored.source_path == shader.source_of_truth);
+            assert!(
+                !embedded,
+                "{} points at an embedded source; it belongs in ALL_SHADERS",
+                shader.slug
+            );
+        }
+    }
+
+    #[test]
+    fn defines_are_the_oracle_artifact_key() {
+        let lighting = descriptor(ShaderId::RtLighting);
+        assert!(lighting.defines.contains(&"RT_LIGHT_MAX=8"));
+        assert!(lighting.defines.contains(&"RT_SKY_DEPTH_EPS=3e-4"));
+        assert!(
+            lighting
+                .defines
+                .iter()
+                .any(|define| define.starts_with("RT_SUN_CONE_SAMPLES"))
+        );
+        assert!(
+            lighting
+                .defines
+                .iter()
+                .any(|define| define.starts_with("RT_SUN_ANGLE_DEG"))
+        );
+        let sun = descriptor(ShaderId::RtSunConeShadow);
+        assert!(
+            sun.defines
+                .iter()
+                .any(|define| define.contains("RT_SUN_STATIC_PATTERN")),
+            "sun cone must record the pattern macro as part of its artifact key"
+        );
+        assert!(descriptor(ShaderId::NrcGi).defines.is_empty());
+    }
+
+    #[test]
+    fn recorded_cpp_hashes_are_well_formed() {
+        for shader in ALL_SHADERS {
+            let header = shader.cpp_header.expect("authored shader has a header");
+            let recorded = shader.cpp_sha256.expect("authored shader records a hash");
+            assert!(header.starts_with("native/src/"), "{}", header);
+            assert_eq!(recorded.len(), 64, "{} sha256 length", shader.id.slug());
+            assert!(
+                recorded.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{} sha256 is not hex",
+                shader.id.slug()
+            );
+            assert!(shader.generator.is_some(), "{}", shader.id.slug());
+        }
+    }
+
+    #[test]
+    fn rt_authored_sources_match_their_generated_headers() {
+        // This is the stale-generated-header tripwire. If embed-hlsl.ps1 is re-run
+        // after an HLSL edit, these stay green; if the HLSL is edited without
+        // regenerating the header, the C++ oracle silently compiles old text and
+        // this test names the shader.
+        for id in [
+            ShaderId::RtSunConeShadow,
+            ShaderId::RtLighting,
+            ShaderId::RtReflections,
+        ] {
+            assert_eq!(
+                oracle_header_sync(id),
+                HeaderSync::InSync,
+                "{}: {} is stale; regenerate with {}",
+                id.slug(),
+                descriptor(id).cpp_header.unwrap_or("?"),
+                descriptor(id).generator.unwrap_or("the embed script"),
+            );
+        }
+        // NRC is W5-owned and its committed header is currently stale; the
+        // catalog reports that instead of pretending it is in sync. If this
+        // fails because embed-nrc.ps1 was re-run, update ShaderDesc::cpp_sha256
+        // for NrcGi and change the expectation below to HeaderSync::InSync.
+        assert_eq!(
+            oracle_header_sync(ShaderId::NrcGi),
+            HeaderSync::Stale {
+                recorded: "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e"
+            },
+            "nrc_gi header state changed: see the comment above"
+        );
+    }
+
+    #[test]
+    fn hash_is_deterministic_and_ids_differ() {
+        let mut hashes = HashSet::new();
+        for id in ShaderId::ALL {
+            assert_eq!(hash(id), hash(id));
+            assert!(hashes.insert(hash(id)), "hash collision for {}", id.slug());
+            assert_eq!(source_sha256(id), source_sha256(id));
+        }
+    }
+
+    #[test]
+    fn manifest_lists_every_shader_and_is_deterministic() {
+        let first = manifest();
+        assert_eq!(first, manifest());
+        assert!(first.contains("authored=4"));
+        assert!(first.contains("pending=19"));
+        assert!(first.contains("rt_libraries=3"));
+        for shader in ALL_SHADERS {
+            assert!(
+                first.contains(shader.id.slug()),
+                "manifest omits {}",
+                shader.id.slug()
+            );
+        }
+        for shader in PENDING_SHADERS {
+            assert!(
+                first.contains(shader.slug),
+                "manifest omits pending {}",
+                shader.slug
+            );
+        }
+        assert!(
+            first.contains("STALE"),
+            "manifest must surface the stale header"
+        );
+    }
+
+    #[test]
+    fn provenance_line_carries_hash_and_header_state() {
+        let line = provenance_line(ShaderId::RtSunConeShadow);
+        assert!(line.contains("id=rt_sun_cone_shadow"));
+        assert!(line.contains("target=lib_6_3"));
+        assert!(line.contains("compile=runtime-dxc"));
+        assert!(line.contains("header=in-sync"));
+        assert!(line.contains(&format!(
+            "fnv1a64=0x{:016x}",
+            hash(ShaderId::RtSunConeShadow)
+        )));
+        assert!(
+            line.contains(
+                "sha256=bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"
+            )
+        );
+    }
+}

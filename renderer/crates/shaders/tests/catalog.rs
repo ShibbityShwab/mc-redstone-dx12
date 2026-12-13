@@ -1,0 +1,210 @@
+//! Black-box contract tests for the W1 shader catalog.
+//!
+//! These run with `cargo test -p redstone-shaders`, no DXC, no GPU and no
+//! Minecraft. They pin the public API the later waves consume: the stable
+//! content hash, the RT-library set, the manifest, and that every catalogued
+//! C++ source of truth still exists in the frozen oracle tree.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use redstone_shaders::{
+    ALL_SHADERS, CPP_RT_LIBRARY_COUNT, PENDING_SHADERS, ShaderId, compile_path, entry, fnv1a64,
+    hash, manifest, normalize_newlines, rt_library_count, source, source_sha256, target,
+};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("crate lives at renderer/crates/shaders")
+        .to_path_buf()
+}
+
+fn read(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// The `// source sha256 = <64 hex>` line every generated `*_hlsl.h` carries.
+fn header_recorded_sha256(relative: &str) -> String {
+    let text = read(relative);
+    text.lines()
+        .find_map(|line| line.strip_prefix("// source sha256 = "))
+        .unwrap_or_else(|| panic!("{relative} has no `source sha256` record"))
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn catalog_sizes_are_pinned() {
+    assert_eq!(ALL_SHADERS.len(), 4, "authored shader count");
+    assert_eq!(PENDING_SHADERS.len(), 19, "pending (C++-only) shader count");
+    assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
+    assert_eq!(
+        ALL_SHADERS
+            .iter()
+            .map(|shader| shader.id.slug())
+            .collect::<Vec<_>>(),
+        [
+            "rt_sun_cone_shadow",
+            "rt_lighting",
+            "rt_reflections",
+            "nrc_gi"
+        ]
+    );
+}
+
+#[test]
+fn every_authored_shader_is_embedded_and_hashed() {
+    for shader in ALL_SHADERS {
+        assert!(
+            !source(shader.id).is_empty(),
+            "{} embedded no source",
+            shader.id.slug()
+        );
+        // The public hash is exactly FNV-1a over the newline-normalised source.
+        assert_eq!(
+            hash(shader.id),
+            fnv1a64(normalize_newlines(source(shader.id)).as_bytes()),
+            "{} hash definition drifted",
+            shader.id.slug()
+        );
+        assert_eq!(source_sha256(shader.id).len(), 64);
+        assert!(target(shader.id).is_dxil());
+        assert!(!target(shader.id).as_str().is_empty());
+        assert!(!entry(shader.id).names.is_empty());
+        assert!(!compile_path(shader.id).as_str().is_empty());
+    }
+}
+
+#[test]
+fn stable_hash_snapshot_for_one_shader() {
+    // Pinned snapshot: a changed value means the embedded HLSL text changed
+    // (or the hash algorithm / newline normalisation did). Updating the shader
+    // is allowed — update this constant in the same commit and say why.
+    assert_eq!(hash(ShaderId::RtSunConeShadow), 0x97a7_a89c_dcc0_e0ca);
+    assert_eq!(
+        source_sha256(ShaderId::RtSunConeShadow),
+        "bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d",
+        "must match native/src/rt_sun_cone_hlsl.h's recorded source sha256"
+    );
+}
+
+#[test]
+fn rt_library_count_matches_the_cpp_oracle() {
+    let libraries: Vec<&str> = ALL_SHADERS
+        .iter()
+        .filter(|shader| target(shader.id).as_str() == "lib_6_3")
+        .map(|shader| shader.id.slug())
+        .collect();
+    assert_eq!(
+        libraries,
+        ["rt_sun_cone_shadow", "rt_lighting", "rt_reflections"],
+        "dx12_rt_scene.cpp builds three lib_6_3 state objects"
+    );
+    assert_eq!(libraries.len(), CPP_RT_LIBRARY_COUNT);
+    assert_eq!(rt_library_count(), CPP_RT_LIBRARY_COUNT);
+}
+
+#[test]
+fn authored_catalog_paths_exist_in_the_frozen_cpp_tree() {
+    let root = repo_root();
+    for shader in ALL_SHADERS {
+        assert!(
+            root.join(shader.source_path).is_file(),
+            "{} missing {}",
+            shader.id.slug(),
+            shader.source_path
+        );
+        if let Some(header) = shader.cpp_header {
+            assert!(
+                root.join(header).is_file(),
+                "{} missing generated header {header}",
+                shader.id.slug()
+            );
+        }
+    }
+}
+
+#[test]
+fn recorded_cpp_hash_snapshot_matches_the_generated_header() {
+    // `ShaderDesc::cpp_sha256` is the hash the generated header *records*, and
+    // `oracle_header_sync` compares it against the embedded source. Pin it to the
+    // file: when an embed script is re-run, this test demands the catalog data and
+    // the header's recorded hash be updated together instead of drifting.
+    for shader in ALL_SHADERS {
+        let header = shader.cpp_header.expect("authored shader has a header");
+        assert_eq!(
+            header_recorded_sha256(header),
+            shader.cpp_sha256.expect("authored shader records a hash"),
+            "{}: catalog snapshot disagrees with {header}; update ShaderDesc::cpp_sha256",
+            shader.id.slug()
+        );
+    }
+}
+
+#[test]
+fn pending_shaders_name_a_real_cpp_source_of_truth() {
+    let root = repo_root();
+    for shader in PENDING_SHADERS {
+        let path = root.join(shader.source_of_truth);
+        assert!(
+            path.is_file(),
+            "{} missing {}",
+            shader.slug,
+            shader.source_of_truth
+        );
+        let text = read(shader.source_of_truth);
+        // `definition` is "<symbol> (<where>)" / "<a> + <b> (<where>)"; every
+        // C++ symbol in it must still be defined by that file.
+        let symbols = shader
+            .definition
+            .split(" (")
+            .next()
+            .unwrap_or_default()
+            .split(" + ");
+        for symbol in symbols {
+            assert!(
+                text.contains(symbol),
+                "{}: {} no longer contains `{symbol}`",
+                shader.slug,
+                shader.source_of_truth
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_shaders_do_not_duplicate_authored_sources() {
+    let authored: HashSet<&str> = ALL_SHADERS
+        .iter()
+        .map(|shader| shader.source_path)
+        .collect();
+    for shader in PENDING_SHADERS {
+        assert!(
+            !authored.contains(shader.source_of_truth),
+            "{} points at an embedded source; it belongs in ALL_SHADERS",
+            shader.slug
+        );
+    }
+    // Several pending shaders legitimately share one C++ file (one literal per
+    // shader), so the uniqueness key is the catalog slug, not the path.
+    let slugs: HashSet<&str> = PENDING_SHADERS.iter().map(|shader| shader.slug).collect();
+    assert_eq!(slugs.len(), PENDING_SHADERS.len(), "duplicate pending slug");
+}
+
+#[test]
+fn manifest_is_stable_and_covers_both_tiers() {
+    let first = manifest();
+    assert_eq!(first, manifest());
+    assert!(first.starts_with("redstone-shaders catalog v1\n"));
+    assert!(first.contains("authored=4 pending=19 rt_libraries=3"));
+    for shader in ALL_SHADERS {
+        assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
+    }
+    for shader in PENDING_SHADERS {
+        assert!(first.contains(shader.slug), "{}", shader.slug);
+    }
+}
