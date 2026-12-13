@@ -22,6 +22,26 @@
       "runId": null,
       "sha256": "2ba9a6254b4aaa303cb52d91ebe5345c1a0d448c01b8aad3f8196a336efa1ad7",
       "source": "docs/OPT-BOUNDS-2026-12-13.md"
+    },
+    {
+      "acceptedAt": "2026-12-13T03:19:01.065883Z",
+      "candidate": "667be5e4126f612208f37a80ea943d7e49104d73",
+      "checks": [
+        "opt.nrc.sky.identity",
+        "opt.nrc.veil.metric"
+      ],
+      "report": "factory/runs/RUN-20261213-101558-3dc7af/report.json",
+      "runId": "RUN-20261213-101558-3dc7af"
+    },
+    {
+      "acceptedAt": "2026-12-13T03:19:01.065883Z",
+      "candidate": "667be5e4126f612208f37a80ea943d7e49104d73",
+      "checks": [
+        "opt.nrc.sky.identity",
+        "opt.nrc.veil.metric"
+      ],
+      "report": "factory/runs/RUN-20261213-101558-3dc7af/report.json",
+      "runId": "RUN-20261213-101558-3dc7af"
     }
   ],
   "fingerprint": "opt:nrc-veil",
@@ -37,6 +57,18 @@
       "by": "lead",
       "event": "state:triaged->working",
       "note": "dispatched fixer branch=factory/case-0002-nrc-composite-translucent-camera-paralla tier=opt"
+    },
+    {
+      "at": "2026-12-13T03:19:01.065883Z",
+      "by": "factory",
+      "event": "state:working->review",
+      "note": "acceptance run RUN-20261213-101558-3dc7af"
+    },
+    {
+      "at": "2026-12-13T03:19:01.081807Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "verifier-k clean checkout 667be5e: opt RUN-20261213-101558-3dc7af verdict pass 136.6s; opt.nrc.sky.identity pass delta 0.0 (<=1e-3); opt.nrc.veil.metric pass dc=0.001359<=0.005 ac=0.004641<=0.005 coverage=0.000828<=0.05 p99=0.016102<=0.02; guard.client_watch 23 samples/0 stall, 0 device removals, world install sha eafb3de89ac8, save guard unchanged, provenance dirty=0. Bounds are research-backed (docs/OPT-BOUNDS-2026-12-13.md, owner-delegated)."
     }
   ],
   "id": "CASE-0002",
@@ -55,7 +87,7 @@
     "kind": "manual",
     "note": "docs/ARTIFACTS-2026-12-10.md A/B matrix; owner-observed"
   },
-  "status": "working",
+  "status": "done",
   "title": "NRC composite: translucent camera-parallaxed veil and sky darkening",
-  "updatedAt": "2026-12-13T03:12:45.791878Z"
+  "updatedAt": "2026-12-13T03:19:01.081807Z"
 }
