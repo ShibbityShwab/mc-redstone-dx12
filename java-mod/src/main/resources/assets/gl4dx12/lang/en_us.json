@@ -17,6 +17,8 @@
   "options.gl4dx12.lod_enabled": "Distant LOD",
   "options.gl4dx12.lod_distance": "LOD Render Distance",
   "options.gl4dx12.lod_quality": "LOD Mesh Quality",
+  "options.gl4dx12.hdr": "HDR10 Output",
+  "options.gl4dx12.hdr_paper_white": "HDR Paper White",
 
   "options.gl4dx12.title": "DirectXmod Settings",
   "options.gl4dx12.open": "DirectXmod Settings...",

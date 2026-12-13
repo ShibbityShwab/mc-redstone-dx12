@@ -8,6 +8,7 @@
 
 #include "dx12_device.h"
 #include "dx12_diag_log.h"
+#include "dx12_hdr.h"
 #include "ngx_dlss_render.h"
 #include "xess_render.h"
 #include "fsr4_upscale.h"
@@ -71,6 +72,8 @@ struct SwapChainBundle {
     ComPtr<IDXGISwapChain1> swapChain;
     bool composition = false;   // true = 由 CreateSwapChainForComposition 创建
     bool allowTearing = false;  // 仅 HWND + ALLOW_TEARING tier 为 true
+    DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;  // 实际创建的格式
+    bool hdr = false;           // true = R10G10B10A2 + PQ/P2020 已生效
     ComPtr<IDCompositionDevice> dcompDevice;
     ComPtr<IDCompositionTarget> dcompTarget;
     ComPtr<IDCompositionVisual> dcompVisual;
@@ -122,11 +125,12 @@ bool initComposition(HWND win, SwapChainBundle& b, std::string& err) {
 
 // 创建 composition swapchain 并把内容绑定到 visual 上。
 bool createCompositionSwapChain(IDXGIFactory2* factory2, ID3D12CommandQueue* queue,
-    UINT width, UINT height, SwapChainBundle& b, std::string& err) {
+    UINT width, UINT height, DXGI_FORMAT format, SwapChainBundle& b,
+    std::string& err) {
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.Width = width > 0 ? width : 1;
     sd.Height = height > 0 ? height : 1;
-    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.Format = format;
     sd.Stereo = FALSE;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -144,15 +148,40 @@ bool createCompositionSwapChain(IDXGIFactory2* factory2, ID3D12CommandQueue* que
     return true;
 }
 
+// 给刚创建的 swapchain 设置 DXGI 色彩空间。HDR 用 PQ/P2020（HDR10），SDR 用
+// 显式的 sRGB/P709（与旧版默认值相同，只是不再依赖默认值）。
+// 返回 false 表示 HDR 色彩空间不被呈现路径接受 —— 调用方必须回退到 SDR 的
+// 8-bit swapchain：一个 R10G10B10A2 背缓冲如果按 SDR 传递函数合成，画面会明显
+// 偏暗，比直接 SDR 更糟。
+bool finalizeSwapChainColorSpace(IDXGISwapChain1* sc1, DXGI_FORMAT format, bool hdr,
+    SwapChainBundle& b, std::string& err) {
+    ComPtr<IDXGISwapChain3> sc3;
+    if (FAILED(sc1->QueryInterface(IID_PPV_ARGS(&sc3)))) {
+        err = "swapchain is not IDXGISwapChain3";
+        return false;
+    }
+    std::string csErr;
+    if (!hdrApplyColorSpace(sc3.Get(), hdr, csErr)) {
+        err = csErr;
+        return false;
+    }
+    b.format = format;
+    b.hdr = hdr;
+    return true;
+}
+
 // 为窗口创建 swapchain：
 //   1) 首选 CreateSwapChainForHwnd：多 tier（FLIP_DISCARD±TEARING / FLIP_SEQUENTIAL）
 //      并重试 3 轮（E_ACCESSDENIED 多为瞬态）；
 //   2) 全部被拒时回退 CreateSwapChainForComposition + DirectComposition（不绑定 HWND）。
 // reuse 非空且已是 composition 模式时直接复用其 composition 对象重建——对同一 HWND
 // 重复 CreateTargetForHwnd 会返回 DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED。
+//
+// HDR10（format=R10G10B10A2_UNORM, hdr=true）：创建成功后尝试 PQ/P2020 色彩空间；
+// 被拒绝时释放并按 SDR 重新创建一次（见 finalizeSwapChainColorSpace 注释）。
 bool createSwapChainForWindow(IDXGIFactory4* factory, ID3D12CommandQueue* queue,
-    HWND win, UINT width, UINT height, const SwapChainBundle* reuse,
-    SwapChainBundle& out, std::string& err) {
+    HWND win, UINT width, UINT height, DXGI_FORMAT format, bool hdr,
+    const SwapChainBundle* reuse, SwapChainBundle& out, std::string& err) {
     static constexpr struct { DXGI_SWAP_EFFECT effect; UINT flags; const char* label; } kTiers[] = {
         { DXGI_SWAP_EFFECT_FLIP_DISCARD,    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, "FLIP_DISCARD+TEARING" },
         { DXGI_SWAP_EFFECT_FLIP_DISCARD,    0,                                  "FLIP_DISCARD"         },
@@ -166,7 +195,7 @@ bool createSwapChainForWindow(IDXGIFactory4* factory, ID3D12CommandQueue* queue,
         // 1x1 的 backbuffer 被 DWM 拉伸到整个窗口 → 纯灰屏。
         sd.Width = width > 0 ? width : 1;
         sd.Height = height > 0 ? height : 1;
-        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.Format = format;
         sd.Stereo = FALSE;
         sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -189,7 +218,8 @@ bool createSwapChainForWindow(IDXGIFactory4* factory, ID3D12CommandQueue* queue,
                     &out.swapChain);
                 if (SUCCEEDED(hr)) {
                     out.allowTearing = (tier.flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
-                    std::fprintf(stderr, "[dx12] swapchain OK (tier=%s pass=%d)\n", tier.label, pass);
+                    std::fprintf(stderr, "[dx12] swapchain OK (tier=%s pass=%d fmt=%d hdr=%d)\n",
+                        tier.label, pass, (int)format, (int)hdr);
                     break;
                 }
                 lastHr = hr;
@@ -201,34 +231,80 @@ bool createSwapChainForWindow(IDXGIFactory4* factory, ID3D12CommandQueue* queue,
         dbgLog("createSwapChainForWindow: composition surface -> recreate composition directly");
     }
 
-    if (out.swapChain) return true;
+    if (!out.swapChain) {
+        // DirectComposition 回退
+        if (win == nullptr) {
+            err = "swapchain creation failed: HWND invalid, cannot use composition fallback";
+            return false;
+        }
+        ComPtr<IDXGIFactory2> factory2;
+        if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory2)))) {
+            err = "swapchain creation failed (HWND tiers) and factory lacks IDXGIFactory2";
+            return false;
+        }
 
-    // DirectComposition 回退
-    if (win == nullptr) {
-        err = "swapchain creation failed: HWND invalid, cannot use composition fallback";
-        return false;
-    }
-    ComPtr<IDXGIFactory2> factory2;
-    if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory2)))) {
-        err = "swapchain creation failed (HWND tiers) and factory lacks IDXGIFactory2";
-        return false;
+        std::string cErr;
+        if (reuse && reuse->composition) {
+            out.dcompDevice = reuse->dcompDevice;
+            out.dcompTarget = reuse->dcompTarget;
+            out.dcompVisual = reuse->dcompVisual;
+            setCompositionContent(out.dcompVisual.Get(), out.dcompDevice.Get(), nullptr, cErr);
+        } else if (!initComposition(win, out, cErr)) {
+            err = "swapchain HWND tiers failed; composition fallback failed: " + cErr;
+            return false;
+        }
+        if (!createCompositionSwapChain(factory2.Get(), queue, width, height, format, out, cErr)) {
+            err = "swapchain HWND tiers failed; composition fallback failed: " + cErr;
+            return false;
+        }
+        std::fprintf(stderr, "[dx12] composition swapchain OK (%ux%u fmt=%d hdr=%d)\n",
+            width, height, (int)format, (int)hdr);
     }
 
-    std::string cErr;
-    if (reuse && reuse->composition) {
-        out.dcompDevice = reuse->dcompDevice;
-        out.dcompTarget = reuse->dcompTarget;
-        out.dcompVisual = reuse->dcompVisual;
-        setCompositionContent(out.dcompVisual.Get(), out.dcompDevice.Get(), nullptr, cErr);
-    } else if (!initComposition(win, out, cErr)) {
-        err = "swapchain HWND tiers failed; composition fallback failed: " + cErr;
-        return false;
+    // HDR10：设置色彩空间。失败时按 SDR 重建一次（递归深度最多 1）。
+    std::string csErr;
+    if (!finalizeSwapChainColorSpace(out.swapChain.Get(), format, hdr, out, csErr)) {
+        if (hdr) {
+            diagLogLine("[dx12-hdr] HDR colour space rejected (%s); recreating SDR swapchain",
+                csErr.c_str());
+            std::fprintf(stderr, "[dx12] HDR colour space rejected (%s), falling back to SDR\n",
+                csErr.c_str());
+            // 清除本次创建的 swapchain；composition 对象若已建立必须保留并复用
+            // （对同一 HWND 重复 CreateTargetForHwnd 会返回 WINDOW_ALREADY_COMPOSED）。
+            SwapChainBundle reuseForRetry;
+            const bool retryComposition = out.composition;
+            if (retryComposition) {
+                reuseForRetry.composition = true;
+                reuseForRetry.dcompDevice = out.dcompDevice;
+                reuseForRetry.dcompTarget = out.dcompTarget;
+                reuseForRetry.dcompVisual = out.dcompVisual;
+                if (out.dcompVisual && out.dcompDevice) {
+                    std::string uErr;
+                    setCompositionContent(out.dcompVisual.Get(), out.dcompDevice.Get(),
+                        nullptr, uErr);
+                }
+            } else {
+                // HWND 路径重试：清掉可能残留的 composition 标记与对象。
+                out.composition = false;
+                out.dcompDevice.Reset();
+                out.dcompTarget.Reset();
+                out.dcompVisual.Reset();
+            }
+            out.swapChain.Reset();
+            out.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            out.hdr = false;
+            const SwapChainBundle* retryReuse = retryComposition
+                ? &reuseForRetry
+                : (reuse && !reuse->composition ? reuse : nullptr);
+            return createSwapChainForWindow(factory, queue, win, width, height,
+                DXGI_FORMAT_R8G8B8A8_UNORM, false, retryReuse, out, err);
+        }
+        // SDR 色彩空间设置失败不是致命错误：旧版从不显式设置，继续即可。
+        diagLogLine("[dx12-hdr] SDR colour space not set (%s); continuing (pre-HDR behaviour)",
+            csErr.c_str());
+        out.format = format;
+        out.hdr = false;
     }
-    if (!createCompositionSwapChain(factory2.Get(), queue, width, height, out, cErr)) {
-        err = "swapchain HWND tiers failed; composition fallback failed: " + cErr;
-        return false;
-    }
-    std::fprintf(stderr, "[dx12] composition swapchain OK (%ux%u)\n", width, height);
     return true;
 }
 
@@ -345,9 +421,8 @@ Dx12Surface* createSurface(uintptr_t hwnd, std::string& err) {
         (void*)ctx.adapter.Get());
     std::fflush(stderr);
 
-    // P3.1 诊断：打印 SwapChain 格式，确认不是深度/单通道格式
-    dbgLog("configureSurface: swapchain format=DXGI_FORMAT_R8G8B8A8_UNORM (scFmt=%d)",
-        (int)DXGI_FORMAT_R8G8B8A8_UNORM);
+    // P3.1 诊断：打印 SwapChain 格式，确认不是深度/单通道格式（HDR10 时是 10-bit）
+    // 实际格式在下方按 HDR 探测结果决定。此处的旧日志已改为创建后打印。
 
     // P33：诊断——打印 HWND 值，帮助排查 E_ACCESSDENIED 问题。
     std::fprintf(stderr, "[dx12] dx12CreateSurface: hwnd=0x%llx queue=0x%p\n",
@@ -365,13 +440,25 @@ Dx12Surface* createSurface(uintptr_t hwnd, std::string& err) {
         }
     }
 
+    // HDR10：选择 swapchain 格式（R10G10B10A2 + PQ/P2020 或 R8G8B8A8 SDR）。
+    // 决策依据是窗口所在显示器当前的色彩空间（hdr=auto 时），见 dx12_hdr.h。
+    bool wantHdr = false;
+    std::string hdrNote;
+    DXGI_FORMAT scFormat = hdrChooseSwapChainFormat(win, &wantHdr, hdrNote);
+    if (win == nullptr) {
+        // 无窗口（自检/隐藏 surface）：不启用 HDR，避免在没有呈现目标时选 10-bit。
+        scFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+        wantHdr = false;
+        hdrNote = "no window: SDR swapchain";
+    }
+
     // P33：CreateSwapChainForHwnd 在部分环境（Issue #11：NVIDIA 独显 + Intel 核显
     // 笔记本，所有 tier 返回 E_ACCESSDENIED 0x80070005）会被拒绝。先多 tier + 重试，
     // 仍失败则回退 CreateSwapChainForComposition + DirectComposition（不绑定 HWND）。
     SwapChainBundle bundle;
     std::string scErr;
     if (!createSwapChainForWindow(factory.Get(), ctx.queue.Get(), win,
-            initW, initH, nullptr, bundle, scErr)) {
+            initW, initH, scFormat, wantHdr, nullptr, bundle, scErr)) {
         // 打印调试层消息辅助诊断
         if (ctx.infoQueue) {
             UINT64 n = ctx.infoQueue->GetNumStoredMessages();
@@ -405,8 +492,17 @@ Dx12Surface* createSurface(uintptr_t hwnd, std::string& err) {
     s->dcompDevice = bundle.dcompDevice;
     s->dcompTarget = bundle.dcompTarget;
     s->dcompVisual = bundle.dcompVisual;
+    s->format = bundle.format;
+    s->hdr = bundle.hdr;
     // P65：记录实际创建是否带 ALLOW_TEARING（composition swapchain 不支持 tearing）。
     s->allowTearing = bundle.allowTearing;
+    if (s->hdr) {
+        diagLogLine("[dx12-hdr] surface created: fmt=%d hdr=1 (R10G10B10A2 PQ/P2020) "
+                    "bbCount=%u", (int)s->format, (unsigned)kSurfaceBufferCount);
+    } else {
+        diagLogLine("[dx12-hdr] surface created: fmt=%d hdr=0 (SDR R8G8B8A8); %s",
+            (int)s->format, hdrNote.c_str());
+    }
     // 注意：不在此处 setActiveSurface！surface 必须在 configureSurface 完成后
     // 才设为 active，否则渲染线程会在 backBuffers 为空时尝试 acquire 导致无限循环。
     return s;
@@ -444,9 +540,24 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
     }
     s->presentMode = presentMode;
 
+    // HDR10：swapchain 的格式与色彩空间只能在创建时决定，改动必须重建。
+    // 每次 configure 重新探测一次显示状态（dx12_hdr 内部 2s 缓存），因此用户在
+    // Windows 里开关 HDR 后，下一次 configure（窗口尺寸变化等）就会生效。
+    bool wantHdr = false;
+    std::string hdrNote;
+    const DXGI_FORMAT wantFormat = s->hwnd
+        ? hdrChooseSwapChainFormat(reinterpret_cast<HWND>(s->hwnd), &wantHdr, hdrNote)
+        : DXGI_FORMAT_R8G8B8A8_UNORM;
+    const bool formatChanged = (wantFormat != s->format);
+    if (formatChanged) {
+        diagLogLine("[dx12-hdr] surface format change %d -> %d (hdr=%d): recreating swapchain",
+            (int)s->format, (int)wantFormat, (int)wantHdr);
+        s->presentMode = presentMode;
+    }
+
     // 新尺寸与当前 swapchain 一致时，无需 ResizeBuffers（避免已重建的 swapchain
-    // 被错误尺寸锁死后再调 ResizeBuffers 仍报 INVALID_CALL）。
-    if ((UINT)width == s->width && (UINT)height == s->height) {
+    // 被错误尺寸锁死后再调 ResizeBuffers 仍报 INVALID_CALL）。格式变化时仍必须重建。
+    if (!formatChanged && (UINT)width == s->width && (UINT)height == s->height) {
         dbgLog("configureSurface: size unchanged %dx%d, skip ResizeBuffers", width, height);
         return true;
     }
@@ -480,9 +591,9 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
             dbgLog("configureSurface: unbind composition content failed: %s", uErr.c_str());
         }
     }
-    // 使用 swap chain 创建时的格式，而非 s->format（后者可能因内存损坏/误用而变为无效值，
-    // 导致 ResizeBuffers 以 0x887A0001 (DXGI_ERROR_INVALID_CALL) 失败）。
-    const DXGI_FORMAT scFmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // 使用 swap chain 实际的创建格式（SDR = R8G8B8A8_UNORM，HDR10 = R10G10B10A2）。
+    // ResizeBuffers 的格式必须与创建时一致，否则返回 DXGI_ERROR_INVALID_CALL。
+    const DXGI_FORMAT scFmt = s->format;
     // composition swapchain 不支持 ALLOW_TEARING，ResizeBuffers 必须传 0。
     const UINT scFlags = s->compositionMode ? 0 : DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     // D3D12 flip-model 硬性要求：ResizeBuffers 前必须释放对旧 back buffer 的所有引用，
@@ -504,9 +615,21 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
     // 于是回退到 FFX 自己创建 FI swapchain（ForHwnd 变体），实测完全可用。
     // -------------------------------------------------------------------
     bool fgTookOver = false;
+    // HDR10：FG 现在支持 HDR（FI swapchain = R10G10B10A2 + PQ，context 带
+    // FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE，dispatch 用 PQ 传输函数）。
+    // 唯一的例外是 FI swapchain 拒绝了 PQ 色彩空间（amdFgHdrUnsupported）——
+    // 那时退回普通 HDR swapchain，不再重试。
+    if (amdFgConfiguredOn() && amdFgHdrUnsupported()) {
+        static bool sLoggedHdrFgRejected = false;
+        if (!sLoggedHdrFgRejected) {
+            sLoggedHdrFgRejected = true;
+            diagLogLine("[dx12-hdr] HDR10: FG disabled after FI swapchain rejected PQ "
+                        "(plain HDR swapchain; see [dx12-fg] for the HRESULT)");
+        }
+    }
     // 尺寸变化：FI swapchain 按新尺寸重建（比在它上面 ResizeBuffers 可靠得多；
     // 重建代价 ~0.1-0.2s，只发生在窗口尺寸真正改变时）。
-    if (amdFgConfiguredOn() && s->fgWrapped
+    if (amdFgConfiguredOn() && !amdFgHdrUnsupported() && s->fgWrapped
         && ((UINT)width != s->width || (UINT)height != s->height)) {
         diagLogLine("[dx12-fg] surface resize %ux%u -> %dx%d: rebuilding FI swapchain",
             s->width, s->height, width, height);
@@ -516,7 +639,7 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         s->backBuffers.clear();
         s->rtvHandles.clear();
     }
-    if (amdFgConfiguredOn() && !s->fgWrapped) {
+    if (amdFgConfiguredOn() && !amdFgHdrUnsupported() && !s->fgWrapped) {
         std::string fgErr;
         if (s->hwnd == 0) {
             diagLogLine("[dx12-fg] surface has no HWND: FG unavailable (plain present)");
@@ -581,7 +704,7 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
                         std::string rErr;
                         if (!createSwapChainForWindow(ownFactory.Get(), ctx.queue.Get(),
                                 reinterpret_cast<HWND>(s->hwnd), (UINT)width, (UINT)height,
-                                nullptr, bundle, rErr)) {
+                                s->format, s->hdr, nullptr, bundle, rErr)) {
                             err = "swapchain recreate after FG failure: " + rErr;
                             return false;
                         }
@@ -594,6 +717,8 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
                         s->dcompTarget = bundle.dcompTarget;
                         s->dcompVisual = bundle.dcompVisual;
                         s->allowTearing = bundle.allowTearing;
+                        s->format = bundle.format;
+                        s->hdr = bundle.hdr;
                         diagLogLine("[dx12-fg] FG unavailable, plain swapchain recreated: %s",
                             fgErr.c_str());
                     }
@@ -610,7 +735,12 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
     if (!fgTookOver) {
     // deviceWaitIdle 完成后 DWM 合成器可能仍在异步持有 backbuffer 引用（flip model
     // + 窗口/全屏切换时常见竞态）。多次重试 + 递增等待，最多等 ~1s。
-    for (int retry = 0; retry < 10; ++retry) {
+    // 格式变化时 ResizeBuffers 不可能改变格式，直接进入重建分支。
+    if (formatChanged) {
+        hr = DXGI_ERROR_INVALID_CALL;
+        dbgLog("configureSurface: skipping ResizeBuffers (format change)");
+    }
+    for (int retry = 0; !formatChanged && retry < 10; ++retry) {
         if (retry > 0) {
             int waitMs = (1 << retry);  // 2,4,8,16,32,64,128,256,512 ms
             dbgLog("configureSurface: retry %d after %dms", retry, waitMs);
@@ -637,7 +767,8 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
             s->fgWrapped = false;
             diagLogLine("[dx12-fg] swapchain recreate: FG torn down (plain swapchain next)");
         }
-        dbgLog("configureSurface: ResizeBuffers FAILED after 10 retries, falling back to recreate");
+        dbgLog("configureSurface: %s, falling back to recreate",
+            formatChanged ? "swapchain format changed" : "ResizeBuffers FAILED after 10 retries");
         // 先 Present 释放任何残留的 acquired backbuffer
         if (s->currentImageIndex >= 0) {
             s->swapChain->Present(0, 0);
@@ -671,7 +802,8 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         std::string rErr;
         if (!createSwapChainForWindow(factory.Get(), ctx.queue.Get(),
                 reinterpret_cast<HWND>(s->hwnd), (UINT)width, (UINT)height,
-                s->compositionMode ? &reuse : nullptr, bundle, rErr)) {
+                wantFormat, wantHdr, s->compositionMode ? &reuse : nullptr,
+                bundle, rErr)) {
             err = rErr + " (recreate)";
             return false;
         }
@@ -684,8 +816,10 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         s->dcompTarget = bundle.dcompTarget;
         s->dcompVisual = bundle.dcompVisual;
         s->allowTearing = bundle.allowTearing;
-        dbgLog("configureSurface: recreated swapchain %dx%d (composition=%d)",
-            width, height, (int)s->compositionMode);
+        s->format = bundle.format;
+        s->hdr = bundle.hdr;
+        dbgLog("configureSurface: recreated swapchain %dx%d (composition=%d fmt=%d hdr=%d)",
+            width, height, (int)s->compositionMode, (int)s->format, (int)s->hdr);
     }
     }  // !fgTookOver
 
@@ -941,7 +1075,9 @@ bool fsrPresentBlit(CommandContext* ctx, Dx12Surface* s, ID3D12Resource* srTex,
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = s->rtvHandles[(size_t)s->currentImageIndex];
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     cmd->SetGraphicsRootSignature(bp->rootSig.Get());
-    cmd->SetPipelineState(bp->pso.Get());
+    // HDR10：s->hdr 时用 PQ 转换变体（RTV 为 R10G10B10A2），并写入 b1 纸白参数。
+    cmd->SetPipelineState(s->hdr ? bp->psoHdr.Get() : bp->pso.Get());
+    if (s->hdr) setBlitHdrParams(cmd);
     // 超分输出已是全分辨率，不能再叠加 CAS 锐化（会二次锐化并破坏时间稳定性）。
     if (!blitBindRawTextureSRV(ctx, srTex, cmd, err)) return false;
     cmd->IASetVertexBuffers(0, 1, &bp->vbView);
@@ -1429,7 +1565,14 @@ static bool blitSurfaceReal(CommandContext* ctx, Dx12Surface* s, Dx12Object* src
             && fsr4SrTex == nullptr
             && upscaleMode == 1 && upscaleSharpness > 0.0f;
         cmd->SetGraphicsRootSignature(bp->rootSig.Get());
-        cmd->SetPipelineState(sharpen ? bp->psoSharpen.Get() : bp->pso.Get());
+        // HDR10：s->hdr 时换用 PQ/R2020 变体（RTV = R10G10B10A2_UNORM），并写 b1。
+        // 锐化 + HDR 组合用 psoHdrSharpen（b0 仍是锐化参数，b1 是纸白）。
+        if (s->hdr) {
+            cmd->SetPipelineState(sharpen ? bp->psoHdrSharpen.Get() : bp->psoHdr.Get());
+            setBlitHdrParams(cmd);
+        } else {
+            cmd->SetPipelineState(sharpen ? bp->psoSharpen.Get() : bp->pso.Get());
+        }
         if (sharpen) {
             const D3D12_RESOURCE_DESC srcDesc = srcTex->resource->GetDesc();
             float params[4] = {
@@ -1547,7 +1690,9 @@ static bool blitSurfaceReal(CommandContext* ctx, Dx12Surface* s, Dx12Object* src
                 hudBound = blitBindSourceTexture(ctx, hudTex, cmd, hudErr);
             }
             if (hudBound) {
-                cmd->SetPipelineState(bp->psoHud.Get());
+                // HDR10：HUD 是 SDR 预乘 alpha 纹理，psoHdrHud 解预乘 -> PQ -> 再乘 alpha。
+                cmd->SetPipelineState(s->hdr ? bp->psoHdrHud.Get() : bp->psoHud.Get());
+                if (s->hdr) setBlitHdrParams(cmd);
                 cmd->DrawIndexedInstanced(6, 1, 0, 0, 0);
                 const UINT64 n = ++gHudCompositeOk;
                 if (n <= 3 || (n % 600) == 0) {
@@ -1571,7 +1716,7 @@ static bool blitSurfaceReal(CommandContext* ctx, Dx12Surface* s, Dx12Object* src
 
         // AMD FSR Frame Generation：把本帧的深度 / 运动矢量 / 相机 / frameID 喂给
         // FG（记录进本帧命令列表，随后的 Present 由 FI swapchain 负责插值）。
-        // frameID 每帧严格 +1（见 amd_fg.cpp）。
+        // frameID 每帧严格 +1（见 amd_fg.cpp）。HDR 下走 PQ 路径（见 amd_fg.cpp）。
         if (amdFgConfiguredOn() && amdFgIsActive()) {
             std::string amdFgErr;
             amdFgPrepare(ctx, s, amdFgErr);
@@ -1579,7 +1724,8 @@ static bool blitSurfaceReal(CommandContext* ctx, Dx12Surface* s, Dx12Object* src
 
         // DLSS-G：真实 backbuffer 已绘制完成（此时仍是 RENDER_TARGET）。
         // 复制到保留纹理后求值生成帧，并把待呈现条目交给渲染线程。
-        {
+        // HDR10：DLSS-G 的资源固定 R8G8B8A8_UNORM，无法承载 10-bit PQ 背缓冲。
+        if (!s->hdr) {
             std::string fgErr;
             ngxDlssAfterBlit(ctx, s, fgErr);
         }
@@ -1765,6 +1911,8 @@ bool readbackSurfacePixels(Dx12Surface* s, std::string& err) {
     ID3D12Resource* bb = s->backBuffers[(size_t)idx].Get();
     D3D12_RESOURCE_DESC bd = bb->GetDesc();
     UINT w = (UINT)bd.Width, h = bd.Height;
+    // R8G8B8A8 与 R10G10B10A2 都是 4 字节/texel，行距计算一致；footprint 的
+    // Format 必须等于资源格式，否则 CopyTextureRegion 直接失败。
     UINT64 rowBytes = (UINT64)w * 4;
     UINT64 pitch = (rowBytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
         & ~(UINT64)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
@@ -1824,7 +1972,7 @@ bool readbackSurfacePixels(Dx12Surface* s, std::string& err) {
     dst.pResource = staging.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Offset = 0;
-    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dst.PlacedFootprint.Footprint.Format = bd.Format;
     dst.PlacedFootprint.Footprint.Width = w;
     dst.PlacedFootprint.Footprint.Height = h;
     dst.PlacedFootprint.Footprint.Depth = 1;
@@ -1849,17 +1997,34 @@ bool readbackSurfacePixels(Dx12Surface* s, std::string& err) {
     void* ptr = nullptr;
     if (FAILED(staging->Map(0, nullptr, &ptr))) { err = "staging Map failed"; return false; }
     const uint8_t* base = (const uint8_t*)ptr;
+    const bool hdrTexels = (bd.Format == kHdrSwapChainFormat);
     int xs[3] = { 0, (int)w / 2, (int)w - 1 };
     int ys[3] = { 0, (int)h / 2, (int)h - 1 };
     for (int yi = 0; yi < 3; ++yi) {
         for (int xi = 0; xi < 3; ++xi) {
             const uint8_t* p = base + (UINT64)ys[yi] * pitch + (UINT64)xs[xi] * 4;
-            dbgLog("readback[%ux%u] (%d,%d) = RGBA(%3d,%3d,%3d,%3d)",
-                w, h, xs[xi], ys[yi], p[0], p[1], p[2], p[3]);
+            uint8_t c[4] = {0, 0, 0, 0};
+            hdrDecodeTexelToSdr8(p, bd.Format, c);
+            dbgLog("readback[%ux%u]%s (%d,%d) = RGBA(%3d,%3d,%3d,%3d)",
+                w, h, hdrTexels ? " [HDR10 PQ->SDR]" : "",
+                xs[xi], ys[yi], c[0], c[1], c[2], c[3]);
         }
     }
     // P6 可视化：整帧 dump 成 BMP + ASCII 缩略图，直接看 backbuffer 实际画面。
-    dbgDumpPixelsToFile(base, w, h, pitch, "backbuf");
+    // HDR10 时先按 PQ->SDR 解码成 8-bit RGBA，dump 与 SDR 会话可直接比较。
+    if (hdrTexels) {
+        std::vector<uint8_t> ldr((size_t)w * (size_t)h * 4);
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* srow = base + (UINT64)y * pitch;
+            uint8_t* drow = ldr.data() + (size_t)y * (size_t)w * 4;
+            for (UINT x = 0; x < w; ++x) {
+                hdrDecodeTexelToSdr8(srow + (UINT64)x * 4, bd.Format, drow + (size_t)x * 4);
+            }
+        }
+        dbgDumpPixelsToFile(ldr.data(), w, h, (UINT64)w * 4, "backbuf");
+    } else {
+        dbgDumpPixelsToFile(base, w, h, pitch, "backbuf");
+    }
     staging->Unmap(0, nullptr);
     return true;
 }

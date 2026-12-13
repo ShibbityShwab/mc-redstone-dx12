@@ -14,6 +14,7 @@
 
 #include "dx12_device.h"
 #include "dx12_diag_log.h"
+#include "dx12_hdr.h"
 #include "dx12_rt_scene.h"
 #include "rtx_materials_gpu.h"
 #include "rtx_lights.h"
@@ -115,6 +116,19 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetUpscaleParams(
     JNIEnv*, jclass, jint mode, jfloat sharpness) {
     setBlitUpscaleParams((int)mode, (float)sharpness);
     dbgLogInfo("dx12SetUpscaleParams: mode=%d sharpness=%.2f", (int)mode, (float)sharpness);
+}
+
+// HDR10 呈现（dx12_hdr.h）：mode 0=off / 1=auto / 2=force，paperWhiteNits 为
+// SDR 白在 HDR 容器里的绝对亮度（默认 203 nits）。必须在第一个 surface 创建前
+// 推送（Dx12Backend.pushHdrConfig）；DLL 可能比 Java 旧 → 调用方 try/catch。
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHdrConfig(
+    JNIEnv*, jclass, jint mode, jint paperWhiteNits) {
+    dx12mc::hdrSetConfig((int)mode, (int)paperWhiteNits);
+}
+
+JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetHdrStatus(
+    JNIEnv* env, jclass) {
+    return env->NewStringUTF(dx12mc::hdrStatusText().c_str());
 }
 
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetFrameGenParams(
@@ -618,7 +632,7 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
     dst.pResource = staging.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Offset = 0;
-    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dst.PlacedFootprint.Footprint.Format = bd.Format;
     dst.PlacedFootprint.Footprint.Width = w;
     dst.PlacedFootprint.Footprint.Height = h;
     dst.PlacedFootprint.Footprint.Depth = 1;
@@ -642,6 +656,7 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
         return nullptr;
     }
     const uint8_t* base = (const uint8_t*)ptr;
+    const bool hdrTexels = (bd.Format == kHdrSwapChainFormat);
     int xs[3] = { 0, (int)w / 2, (int)w - 1 };
     int ys[3] = { 0, (int)h / 2, (int)h - 1 };
     jintArray arr = env->NewIntArray(36);  // 9 pixels × 4 components
@@ -652,20 +667,26 @@ JNIEXPORT jintArray JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfa
         for (int yi = 0; yi < 3; ++yi) {
             for (int xi = 0; xi < 3; ++xi) {
                 const uint8_t* p = base + (UINT64)ys[yi] * pitch + (UINT64)xs[xi] * 4;
+                uint8_t c[4] = {0, 0, 0, 0};
+                hdrDecodeTexelToSdr8(p, bd.Format, c);
                 int idx2 = (yi * 3 + xi) * 4;
-                pixels[idx2 + 0] = p[0];   // R
-                pixels[idx2 + 1] = p[1];   // G
-                pixels[idx2 + 2] = p[2];   // B
-                pixels[idx2 + 3] = p[3];   // A
+                pixels[idx2 + 0] = c[0];   // R
+                pixels[idx2 + 1] = c[1];   // G
+                pixels[idx2 + 2] = c[2];   // B
+                pixels[idx2 + 3] = c[3];   // A
             }
         }
         env->ReleaseIntArrayElements(arr, pixels, 0);
-        std::fprintf(stderr, "[dx12-java] readback %dx%d center=(%d,%d)=(%d,%d,%d,%d) corners=%d black=%d\n",
-            w, h, xs[1], ys[1],
-            base[ys[1]*pitch+xs[1]*4], base[ys[1]*pitch+xs[1]*4+1],
-            base[ys[1]*pitch+xs[1]*4+2], base[ys[1]*pitch+xs[1]*4+3],
-            (base[0]!=0||base[1]!=0||base[2]!=0) ? 1 : 0,
-            (base[0]==0&&base[1]==0&&base[2]==0&&base[3]==0) ? 1 : 0);
+        uint8_t centre[4] = {0, 0, 0, 0};
+        hdrDecodeTexelToSdr8(base + (UINT64)ys[1] * pitch + (UINT64)xs[1] * 4,
+            bd.Format, centre);
+        uint8_t corner[4] = {0, 0, 0, 0};
+        hdrDecodeTexelToSdr8(base, bd.Format, corner);
+        std::fprintf(stderr, "[dx12-java] readback %dx%d%s center=(%d,%d)=(%d,%d,%d,%d) corners=%d black=%d\n",
+            w, h, hdrTexels ? " [HDR10 PQ->SDR]" : "", xs[1], ys[1],
+            centre[0], centre[1], centre[2], centre[3],
+            (!corner[0] || !corner[1] || !corner[2]) ? 1 : 0,
+            (!corner[0] && !corner[1] && !corner[2] && !corner[3]) ? 1 : 0);
     }
     staging->Unmap(0, nullptr);
     return arr;
@@ -695,7 +716,8 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToP
     ID3D12Resource* bb = s->backBuffers[(size_t)idx].Get();
     const D3D12_RESOURCE_DESC bd = bb->GetDesc();
     const UINT w = (UINT)bd.Width, h = bd.Height;
-    if (bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM && bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+    if (bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM && bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+        && bd.Format != kHdrSwapChainFormat) {
         return JNI_FALSE;
     }
     static ComPtr<ID3D12Resource> staging;
@@ -742,7 +764,7 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToP
     dst.pResource = staging.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Offset = 0;
-    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dst.PlacedFootprint.Footprint.Format = bd.Format;
     dst.PlacedFootprint.Footprint.Width = w;
     dst.PlacedFootprint.Footprint.Height = h;
     dst.PlacedFootprint.Footprint.Depth = 1;
@@ -769,14 +791,24 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToP
         std::fprintf(f, "P6\n%u %u\n255\n", w, h);
         const uint8_t* base = (const uint8_t*)ptr;
         std::vector<uint8_t> row((size_t)w * 3);
+        const bool hdrTexels = (bd.Format == kHdrSwapChainFormat);
         for (UINT y = 0; y < h; ++y) {
             const uint8_t* srow = base + (UINT64)y * pitch;
             for (UINT x = 0; x < w; ++x) {
                 const uint8_t* px = srow + (UINT64)x * 4;
-                // BGRA and RGBA both land here: swap the first two channels for BGRA.
-                row[(size_t)x * 3 + 0] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[2] : px[0];
-                row[(size_t)x * 3 + 1] = px[1];
-                row[(size_t)x * 3 + 2] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[0] : px[2];
+                if (hdrTexels) {
+                    // HDR10 背缓冲是 PQ 码；解码回 SDR，PPM 与 SDR 会话可直接比较。
+                    uint8_t c[4] = {0, 0, 0, 0};
+                    hdrDecodeTexelToSdr8(px, bd.Format, c);
+                    row[(size_t)x * 3 + 0] = c[0];
+                    row[(size_t)x * 3 + 1] = c[1];
+                    row[(size_t)x * 3 + 2] = c[2];
+                } else {
+                    // BGRA and RGBA both land here: swap the first two channels for BGRA.
+                    row[(size_t)x * 3 + 0] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[2] : px[0];
+                    row[(size_t)x * 3 + 1] = px[1];
+                    row[(size_t)x * 3 + 2] = bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? px[0] : px[2];
+                }
             }
             std::fwrite(row.data(), 1, row.size(), f);
         }

@@ -101,6 +101,22 @@ public class Dx12Config {
     private static final String KEY_NRC_RESET_COOLDOWN = "nrc_reset_cooldown";
     private static final String KEY_AMD_FG = "amd_fg";
     private static final String KEY_FG_INTERP_GATE_PX = "fg_interp_gate_px";
+    /**
+     * HDR10 presentation ({@code hdr}): 0 = off (SDR R8G8B8A8 swapchain, shipped
+     * default), 1 = auto (HDR10 iff the window's monitor currently reports a
+     * PQ/scRGB colour space, i.e. Windows "Use HDR" is on), 2 = force (HDR10
+     * even when the monitor reports SDR; for probes / HDR displays whose Windows
+     * toggle is off). The swapchain format is fixed at creation, so a change
+     * takes effect on the next surface configure/rebuild.
+     */
+    private static final String KEY_HDR = "hdr";
+    /**
+     * Absolute luminance of SDR white in the HDR10 signal, nits (default 203,
+     * the reference white Windows uses for SDR content on an HDR desktop).
+     * The world is still SDR-authored, so this is the only luminance anchor;
+     * it does not create highlight headroom.
+     */
+    private static final String KEY_HDR_PAPER_WHITE = "hdr_paper_white_nits";
 
     /** LOD è·ç¦»æ»‘å—çš„ä¸‹é™ï¼ˆåŒºå—ï¼‰ã€‚ */
     public static final int LOD_DISTANCE_MIN = 32;
@@ -373,6 +389,11 @@ public class Dx12Config {
      * 用来消除"移动很快时生成帧上的阴影/边缘鬼影"；0 = 关闭（默认，与既有行为一致）。
      */
     private int fgInterpGatePx = 0;
+
+    /** HDR10 presentation mode: 0 = off (shipped), 1 = auto, 2 = force. See {@link #KEY_HDR}. */
+    private int hdr = 0;
+    /** SDR white in the HDR10 signal, nits (203 = Windows SDR reference white). */
+    private int hdrPaperWhiteNits = 203;
 
 
     private Dx12Config() {
@@ -674,6 +695,38 @@ public class Dx12Config {
         this.fgInterpGatePx = Math.max(0, Math.min(512, px));
         props.setProperty(KEY_FG_INTERP_GATE_PX, String.valueOf(this.fgInterpGatePx));
         save();
+    }
+
+    /**
+     * HDR10 presentation mode: 0 = off (shipped default), 1 = auto (only when
+     * Windows HDR is on for the window's monitor), 2 = force.
+     */
+    public int getHdr() { return hdr; }
+
+    public void setHdr(int mode) {
+        this.hdr = Math.max(0, Math.min(2, mode));
+        props.setProperty(KEY_HDR, String.valueOf(this.hdr));
+        save();
+        // Push immediately: the native side re-decides the swapchain format on the
+        // next configure/rebuild, and the settings screen re-opens the world.
+        try {
+            com.xgdt.dx12.dx12.Dx12Backend.pushHdrConfig();
+        } catch (Throwable ignored) {
+            // backend not initialised yet; Dx12Backend.createDevice pushes it later
+        }
+    }
+
+    /** SDR white luminance for HDR10 output, nits (80..2000, default 203). */
+    public int getHdrPaperWhiteNits() { return hdrPaperWhiteNits; }
+
+    public void setHdrPaperWhiteNits(int nits) {
+        this.hdrPaperWhiteNits = Math.max(80, Math.min(2000, nits));
+        props.setProperty(KEY_HDR_PAPER_WHITE, String.valueOf(this.hdrPaperWhiteNits));
+        save();
+        try {
+            com.xgdt.dx12.dx12.Dx12Backend.pushHdrConfig();
+        } catch (Throwable ignored) {
+        }
     }
 
     public void setRtDenoisePenumbra(int tenths) {
@@ -1042,6 +1095,10 @@ public class Dx12Config {
                 amdFg = parseInt(props.getProperty(KEY_AMD_FG, "0"), 0) == 1 ? 1 : 0;
                 fgInterpGatePx = Math.max(0, Math.min(512,
                     parseInt(props.getProperty(KEY_FG_INTERP_GATE_PX, "0"), 0)));
+                hdr = Math.max(0, Math.min(2,
+                    parseInt(props.getProperty(KEY_HDR, "0"), 0)));
+                hdrPaperWhiteNits = Math.max(80, Math.min(2000,
+                    parseInt(props.getProperty(KEY_HDR_PAPER_WHITE, "203"), 203)));
                 LOGGER.info("[dx12-wm] Config loaded: aa_mode={} render_scale={} upscale_mode={} frame_gen={} ngx={} dlss_sr={} dlss_quality={} dlss_fg={} xess_sr={} xess_quality={} lod={} lod_distance={} lod_quality={} lod_cache={} hud_native={} rt_shadows={} rt_shadow_strength={} rt_denoise={} rt_denoise_penumbra={} rt_hand_denoise={} rt_hand_denoise_strength={} rt_sun_angle={} rt_samples={} rt_nrc={} nrc_res_div={} nrc_train_samples={} nrc_train_every={} nrc_holdout={} nrc_debug_view={} nrc_gain={} nrc_albedo={} nrc_roughness={} nrc_learning_rate={} nrc_lr_halflife={} nrc_bbox_snap={} nrc_reset_bbox={} amd_fg={} fg_interp_gate_px={}",
                     aaMode, renderScale, upscaleMode, frameGen,
                     ngxAppId.isEmpty() && ngxProjectId.isEmpty() ? "builtin" : "configured",
@@ -1058,6 +1115,9 @@ public class Dx12Config {
                     + "nrc_mask_normal={} nrc_display_gamma={} nrc_albedo_prior={}",
                     nrcDebugView, nrcGain, nrcGiFrac, nrcMaskDepth, nrcMaskNormal,
                     nrcDisplayGamma, nrcAlbedoPrior);
+                LOGGER.info("[dx12-wm] HDR10: hdr={} hdr_paper_white_nits={} "
+                    + "(0=off, 1=auto, 2=force; paper white is SDR white in nits)",
+                    hdr, hdrPaperWhiteNits);
             } else {
                 LOGGER.info("[dx12-wm] No config file found, using defaults");
                 props.setProperty(KEY_AA_MODE, String.valueOf(aaMode));
@@ -1118,6 +1178,8 @@ public class Dx12Config {
                 props.setProperty(KEY_RT_SAMPLES, String.valueOf(rtSamples));
                 props.setProperty(KEY_AMD_FG, String.valueOf(amdFg));
                 props.setProperty(KEY_FG_INTERP_GATE_PX, String.valueOf(fgInterpGatePx));
+                props.setProperty(KEY_HDR, String.valueOf(hdr));
+                props.setProperty(KEY_HDR_PAPER_WHITE, String.valueOf(hdrPaperWhiteNits));
                 save(); // save defaults
             }
         } catch (Exception e) {

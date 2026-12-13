@@ -1,5 +1,7 @@
 #include "dx12_device.h"
 #include "dx12_diag_log.h"
+#include "dx12_hdr.h"
+#include "dx12_blit_shaders.h"
 #include "dx12_rt_scene.h"
 #include "ngx_dlss.h"
 #include "ngx_dlss_render.h"
@@ -6105,63 +6107,12 @@ std::string enumerateAdaptersJson() {
 // ---------------------------------------------------------------------------
 namespace {
 
-// VS: 把 2D 位置直接作为 SV_Position 输出；texcoord 透传给 PS。
-static const char kBlitVS[] =
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "VS_OUT main(float2 pos : POSITION, float2 tc : TEXCOORD0) {\n"
-    "    VS_OUT o;\n"
-    "    o.pos = float4(pos, 0.0f, 1.0f);\n"
-    "    o.tc = tc;\n"
-    "    return o;\n"
-    "}\n";
-
-// PS: 对源纹理线性采样，输出到 backbuffer；GPU 光栅器自动处理格式转换。
-// 注意：'sampler' 是 HLSL 保留字，不能作变量名；PS 单独编译，须自带 VS_OUT 定义。
-static const char kBlitPS[] =
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "Texture2D<float4> srcTex : register(t0, space0);\n"
-    "SamplerState blitSampler : register(s0, space0);\n"
-    "float4 main(VS_OUT IN) : SV_Target {\n"
-    "    return srcTex.Sample(blitSampler, IN.tc);\n"
-    "}\n";
-
-// PS: 锐化上采样（渲染缩放 < 100% 时使用）。以源像素尺寸做 5 抽头 unsharp mask，
-// 抵消双线性放大带来的模糊。参数由根常量 b0 提供。
-static const char kBlitSharpenPS[] =
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "Texture2D<float4> srcTex : register(t0, space0);\n"
-    "SamplerState blitSampler : register(s0, space0);\n"
-    "cbuffer BlitParams : register(b0, space0) {\n"
-    "    float sharpness;\n"
-    "    float2 texelSize;\n"
-    "    float pad;\n"
-    "};\n"
-    "float4 main(VS_OUT IN) : SV_Target {\n"
-    "    float4 c = srcTex.Sample(blitSampler, IN.tc);\n"
-    "    float3 n = srcTex.Sample(blitSampler, IN.tc + float2(0.0, -texelSize.y)).rgb;\n"
-    "    float3 s = srcTex.Sample(blitSampler, IN.tc + float2(0.0,  texelSize.y)).rgb;\n"
-    "    float3 e = srcTex.Sample(blitSampler, IN.tc + float2( texelSize.x, 0.0)).rgb;\n"
-    "    float3 w = srcTex.Sample(blitSampler, IN.tc + float2(-texelSize.x, 0.0)).rgb;\n"
-    "    float3 blur = (n + s + e + w) * 0.25;\n"
-    "    float3 diff = clamp((c.rgb - blur) * sharpness, -0.15, 0.15);\n"
-    "    return float4(saturate(c.rgb + diff), c.a);\n"
-    "}\n";
-
 // 上采样全局配置（由 Java 侧 dx12SetUpscaleParams 写入，渲染线程读取）。
 static int gBlitUpscaleMode = 0;
 static float gBlitUpscaleSharpness = 0.0f;
 
-// HUD-after-upscale：GUI 目标以透明黑清空，GUI 元素按 SRC_ALPHA/INV_SRC_ALPHA
-// 混合写入，因此目标里的 RGB 已经是「预乘 alpha」颜色。覆盖到 swapchain 时
-// 直接输出，并用 (ONE, INV_SRC_ALPHA) 做 over 合成；若改用 SrcAlpha 会把
-// alpha 乘两次，文字/图标出现暗边。
-static const char kBlitHudPS[] =
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "Texture2D<float4> srcTex : register(t0, space0);\n"
-    "SamplerState blitSampler : register(s0, space0);\n"
-    "float4 main(VS_OUT IN) : SV_Target {\n"
-    "    return srcTex.Sample(blitSampler, IN.tc);\n"
-    "}\n";
+// blit / HUD / HDR10 的 HLSL 源在 dx12_blit_shaders.h（off-box harness 也编译它，
+// 保证测试跑的就是出货着色器）。
 
 }  // namespace
 
@@ -6197,7 +6148,7 @@ void initBlitPipeline(std::string& err) {
         table.NumDescriptorRanges = 1;
         table.pDescriptorRanges = ranges;
 
-        D3D12_ROOT_PARAMETER params[2] = {};
+        D3D12_ROOT_PARAMETER params[3] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[0].DescriptorTable = table;
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -6208,6 +6159,14 @@ void initBlitPipeline(std::string& err) {
         params[1].Constants.RegisterSpace = 0;
         params[1].Constants.Num32BitValues = 4;
         params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+        // b1：HDR10 参数（paperWhiteNits, displayPeakNits, hdrEnabled, pad）。
+        // 只有 HDR PS 变体声明它；SDR 变体不受影响。
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[2].Constants.ShaderRegister = 1;
+        params[2].Constants.RegisterSpace = 0;
+        params[2].Constants.Num32BitValues = 4;
+        params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
         D3D12_STATIC_SAMPLER_DESC staticSam{};
         staticSam.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -6225,7 +6184,7 @@ void initBlitPipeline(std::string& err) {
         staticSam.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
         D3D12_ROOT_SIGNATURE_DESC rsDesc{};
-        rsDesc.NumParameters = 2;
+        rsDesc.NumParameters = 3;
         rsDesc.pParameters = params;
         rsDesc.NumStaticSamplers = 1;
         rsDesc.pStaticSamplers = &staticSam;
@@ -6246,7 +6205,8 @@ void initBlitPipeline(std::string& err) {
         }
     }
 
-    // 编译 VS / PS（双线性 + 锐化 + HUD 覆盖三个 PS 变体）
+    // 编译 VS / PS（双线性 + 锐化 + HUD 覆盖三个 SDR 变体，
+    // 以及同样三个 HDR10 变体：PQ 输出到 R10G10B10A2_UNORM）
     ComPtr<ID3DBlob> vsBlob, psBlob, sharpenBlob, hudBlob;
     std::vector<uint8_t> vsBytes(kBlitVS, kBlitVS + sizeof(kBlitVS));
     std::vector<uint8_t> psBytes(kBlitPS, kBlitPS + sizeof(kBlitPS));
@@ -6257,11 +6217,32 @@ void initBlitPipeline(std::string& err) {
     if (!compileShaderBytecode(sharpenBytes, "blit_sharpen_ps", "ps_5_1", sharpenBlob, err)) return;
     if (!compileShaderBytecode(hudBytes, "blit_hud_ps", "ps_5_1", hudBlob, err)) return;
 
-    // 创建 PSO（同一份状态，仅 PS / 混合状态不同）
+    const std::string prelude(kHdrPrelude);
+    const std::string hdrSrc = prelude + kBlitHdrBody;
+    const std::string hdrSharpenSrc = prelude + kBlitHdrSharpenBody;
+    const std::string hdrHudSrc = prelude + kBlitHdrHudBody;
+    auto toBytes = [](const std::string& s) {
+        return std::vector<uint8_t>(s.data(), s.data() + s.size() + 1);
+    };
+    std::vector<uint8_t> hdrBytes = toBytes(hdrSrc);
+    std::vector<uint8_t> hdrSharpenBytes = toBytes(hdrSharpenSrc);
+    std::vector<uint8_t> hdrHudBytes = toBytes(hdrHudSrc);
+    ComPtr<ID3DBlob> hdrBlob, hdrSharpenBlob, hdrHudBlob;
+    if (!compileShaderBytecode(hdrBytes, "blit_hdr_ps", "ps_5_1", hdrBlob, err)) return;
+    if (!compileShaderBytecode(hdrSharpenBytes, "blit_hdr_sharpen_ps", "ps_5_1",
+            hdrSharpenBlob, err)) return;
+    if (!compileShaderBytecode(hdrHudBytes, "blit_hdr_hud_ps", "ps_5_1",
+            hdrHudBlob, err)) return;
+
+    // 创建 PSO（同一份状态，仅 PS / 混合状态 / RTV 格式不同）
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12PipelineState> psoSharpen;
     ComPtr<ID3D12PipelineState> psoHud;
+    ComPtr<ID3D12PipelineState> psoHdr;
+    ComPtr<ID3D12PipelineState> psoHdrSharpen;
+    ComPtr<ID3D12PipelineState> psoHdrHud;
     auto createBlitPso = [&](ID3DBlob* ps, const char* label, bool blend,
+                             DXGI_FORMAT rtvFormat,
                              ComPtr<ID3D12PipelineState>& out) -> bool {
         D3D12_INPUT_ELEMENT_DESC ie[2] = {};
         ie[0].SemanticName = "POSITION";
@@ -6321,7 +6302,7 @@ void initBlitPipeline(std::string& err) {
         psoDesc.InputLayout = { ie, 2 };
         psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         psoDesc.NumRenderTargets = 1;
-        psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;  // 匹配 backbuffer
+        psoDesc.RTVFormats[0] = rtvFormat;   // SDR = R8G8B8A8_UNORM, HDR10 = R10G10B10A2_UNORM
         psoDesc.DSVFormat = DXGI_FORMAT_UNKNOWN;
         psoDesc.SampleDesc.Count = 1;
         psoDesc.SampleMask = UINT_MAX;   // P25 fix：漏设 SampleMask → 0 → sample-mask 测试
@@ -6340,9 +6321,16 @@ void initBlitPipeline(std::string& err) {
         }
         return true;
     };
-    if (!createBlitPso(psBlob.Get(), "linear", false, pso)) return;
-    if (!createBlitPso(sharpenBlob.Get(), "sharpen", false, psoSharpen)) return;
-    if (!createBlitPso(hudBlob.Get(), "hud", true, psoHud)) return;
+    if (!createBlitPso(psBlob.Get(), "linear", false, DXGI_FORMAT_R8G8B8A8_UNORM, pso)) return;
+    if (!createBlitPso(sharpenBlob.Get(), "sharpen", false, DXGI_FORMAT_R8G8B8A8_UNORM,
+            psoSharpen)) return;
+    if (!createBlitPso(hudBlob.Get(), "hud", true, DXGI_FORMAT_R8G8B8A8_UNORM, psoHud)) return;
+    if (!createBlitPso(hdrBlob.Get(), "hdr", false, DXGI_FORMAT_R10G10B10A2_UNORM,
+            psoHdr)) return;
+    if (!createBlitPso(hdrSharpenBlob.Get(), "hdr-sharpen", false,
+            DXGI_FORMAT_R10G10B10A2_UNORM, psoHdrSharpen)) return;
+    if (!createBlitPso(hdrHudBlob.Get(), "hdr-hud", true,
+            DXGI_FORMAT_R10G10B10A2_UNORM, psoHdrHud)) return;
 
     // 顶点缓冲：4 顶点，R32G32(position) + R32G32(texcoord)，upload heap
     {
@@ -6411,10 +6399,27 @@ void initBlitPipeline(std::string& err) {
     bp->pso = pso;
     bp->psoSharpen = psoSharpen;
     bp->psoHud = psoHud;
+    bp->psoHdr = psoHdr;
+    bp->psoHdrSharpen = psoHdrSharpen;
+    bp->psoHdrHud = psoHdrHud;
     gCtx.blitPipeline = std::move(bp);
-    dbgLog("initBlitPipeline: done rootSig=%p pso=%p psoSharpen=%p psoHud=%p",
+    dbgLog("initBlitPipeline: done rootSig=%p pso=%p psoSharpen=%p psoHud=%p "
+           "psoHdr=%p psoHdrSharpen=%p psoHdrHud=%p",
         (void*)rootSig.Get(), (void*)pso.Get(), (void*)psoSharpen.Get(),
-        (void*)psoHud.Get());
+        (void*)psoHud.Get(), (void*)psoHdr.Get(), (void*)psoHdrSharpen.Get(),
+        (void*)psoHdrHud.Get());
+}
+
+void setBlitHdrParams(ID3D12GraphicsCommandList* cmd) {
+    if (!cmd) return;
+    const float params[4] = {
+        (float)hdrPaperWhiteNits(),
+        hdrDisplayPeakNits(),
+        hdrRequested() ? 1.0f : 0.0f,
+        0.0f,
+    };
+    // 根参数 2 = b1（见 initBlitPipeline 的根签名）。
+    cmd->SetGraphicsRoot32BitConstants(2, 4, params, 0);
 }
 
 const BlitPipeline* getBlitPipeline() {
@@ -6509,27 +6514,14 @@ bool blitBindRawTextureSRV(CommandContext* ctx, ID3D12Resource* res,
 //   3. present 新 backbuffer
 namespace {
 
-// 插值 PS：t0 = 上一真实帧，t1 = 当前真实帧；b0.x = 向当前帧靠拢的比例。
-static const char kFrameGenPS[] =
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "Texture2D<float4> prevTex : register(t0, space0);\n"
-    "Texture2D<float4> curTex : register(t1, space0);\n"
-    "SamplerState fgSampler : register(s0, space0);\n"
-    "cbuffer FrameGenParams : register(b0, space0) {\n"
-    "    float weight;\n"
-    "    float3 pad;\n"
-    "};\n"
-    "float4 main(VS_OUT IN) : SV_Target {\n"
-    "    float4 a = prevTex.Sample(fgSampler, IN.tc);\n"
-    "    float4 b = curTex.Sample(fgSampler, IN.tc);\n"
-    "    return float4(lerp(a.rgb, b.rgb, weight), 1.0f);\n"
-    "}\n";
+// frame-gen PS 源在 dx12_blit_shaders.h（harness 也编译它）。
 
 struct FrameGenResources {
     bool ready = false;
     UINT width = 0;
     UINT height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    DXGI_FORMAT psoFormat = DXGI_FORMAT_UNKNOWN;       // pipeline 绑定的 RTV 格式（SDR/HDR 不同）
     ComPtr<ID3D12Resource> histTex[2];                 // 历史真实帧（backbuffer 尺寸）
     ComPtr<ID3D12DescriptorHeap> srvHeap;              // 2 个 SRV 槽位（shader visible）
     D3D12_CPU_DESCRIPTOR_HANDLE srvCpu[2]{};
@@ -6628,11 +6620,16 @@ bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
     }
 
     // VS 复用 blit 的顶点输入布局（POSITION + TEXCOORD，即 kBlitVS）。
+    // HDR10：backbuffer 是 10-bit PQ 时用线性光混合的变体（kFrameGenHdrPS）。
+    const bool hdrTarget = (rtFormat == DXGI_FORMAT_R10G10B10A2_UNORM);
+    const char* fgPsSrc = hdrTarget ? kFrameGenHdrPS : kFrameGenPS;
     std::vector<uint8_t> vsBytes(kBlitVS, kBlitVS + sizeof(kBlitVS));
-    std::vector<uint8_t> psBytes(kFrameGenPS, kFrameGenPS + sizeof(kFrameGenPS));
+    std::vector<uint8_t> psBytes(fgPsSrc, fgPsSrc + std::strlen(fgPsSrc) + 1);
     ComPtr<ID3DBlob> vsBlob, psBlob;
     if (!compileShaderBytecode(vsBytes, "framegen_vs", "vs_5_1", vsBlob, err)) return false;
     if (!compileShaderBytecode(psBytes, "framegen_ps", "ps_5_1", psBlob, err)) return false;
+    dbgLogInfo("frameGen: pipeline rtFmt=%d (%s blend)", (int)rtFormat,
+        hdrTarget ? "PQ linear-light" : "display-space");
 
     D3D12_INPUT_ELEMENT_DESC ie[2] = {};
     ie[0].SemanticName = "POSITION";
@@ -6698,6 +6695,7 @@ bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
         err = "frameGen: CreateGraphicsPipelineState hr=0x" + hrText(hr);
         return false;
     }
+    gFrameGen.psoFormat = rtFormat;
     return true;
 }
 
@@ -6761,7 +6759,7 @@ bool fgEnsure(Dx12Surface* s, std::string& err) {
     gCtx.device->CreateShaderResourceView(gFrameGen.histTex[0].Get(), &sd, gFrameGen.srvCpu[0]);
     gCtx.device->CreateShaderResourceView(gFrameGen.histTex[1].Get(), &sd, gFrameGen.srvCpu[1]);
 
-    if (!gFrameGen.pso) {
+    if (!gFrameGen.pso || gFrameGen.psoFormat != s->format) {
         if (!fgCreatePipeline(s->format, err)) { fgReleaseHistory(); return false; }
     }
     if (!gFrameGen.ctx) {
@@ -7057,7 +7055,11 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         // 此时 backbuffer 已交给 DXGI，不能再被自研插值路径读取或覆盖。
         std::vector<int> dlssPresented;
         bool dlssHandledPresent = false;
-        if (s) {
+        // HDR10：DLSS-G 的保留/生成纹理固定为 R8G8B8A8_UNORM（NativeBackbufferFormat
+        // 也是 8-bit），无法与 R10G10B10A2 的 PQ 背缓冲对接 → HDR 下跳过。
+        // 原生侧在 surface 配置阶段也会关闭 DLSS-G；这里再挡一次，防止游戏中途
+        // 切换 HDR 后旧的 pending 帧仍走 8-bit 拷贝。
+        if (s && !s->hdr) {
             std::string dlssErr;
             if (ngxDlssPresentGeneratedFrames(s, ctx, dlssPresented, dlssErr)) {
                 dlssHandledPresent = true;

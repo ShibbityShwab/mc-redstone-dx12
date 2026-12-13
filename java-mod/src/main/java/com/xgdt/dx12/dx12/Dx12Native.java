@@ -1002,6 +1002,23 @@ public final class Dx12Native {
     public static native void dx12SetUpscaleParams(int mode, float sharpness);
 
     /**
+     * HDR10 presentation config (Rec.2020 + SMPTE ST 2084 PQ swapchain).
+     *
+     * <p>Must be pushed before the first surface is created: the native side fixes the
+     * swapchain format and DXGI colour space when it creates the swapchain.
+     *
+     * @param mode            0 = off (SDR R8G8B8A8 swapchain, shipped default),
+     *                        1 = auto (HDR10 only when the window's monitor currently reports
+     *                        a PQ/scRGB colour space, i.e. Windows HDR is on),
+     *                        2 = force (HDR10 even when the monitor reports SDR; probe/testing)
+     * @param paperWhiteNits  absolute luminance of SDR white in the HDR10 signal (default 203)
+     */
+    public static native void dx12SetHdrConfig(int mode, int paperWhiteNits);
+
+    /** One-line native HDR status: mode, display colour space, peak luminance, paper white. */
+    public static native String dx12GetHdrStatus();
+
+    /**
      * å¸§ç”Ÿæˆå‚æ•°æŽ¨é€ï¼ˆè‡ªç ”å¸§é—´çº¿æ€§æ’å€¼ï¼Œéž NVIDIA DLSS-Gï¼‰ã€‚
      *
      * @param mode   0 = å…³é—­ï¼Œ1 = å¼€å¯ï¼ˆæ¯ä¸ªçœŸå®žå¸§åŽé¢å¤– present ä¸€å¸§æ’å€¼å¸§ï¼‰

@@ -58,6 +58,7 @@ include_directories("${CMAKE_SOURCE_DIR}/third_party/fsr4")
 add_library(dx12_mc SHARED
     src/dx12_diag_log.cpp
     src/dx12_descriptor_allocator.cpp
+    src/dx12_hdr.cpp
     src/dx12_device.cpp
     src/ngx_dlss.cpp
     src/ngx_dlss_render.cpp

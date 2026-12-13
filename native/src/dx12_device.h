@@ -723,6 +723,11 @@ struct BlitPipeline {
     ComPtr<ID3D12PipelineState> pso;           // 纯双线性采样（noDepth, noBlend, noCull）
     ComPtr<ID3D12PipelineState> psoSharpen;    // CAS 锐化上采样
     ComPtr<ID3D12PipelineState> psoHud;        // HUD-after-upscale：预乘 alpha 混合覆盖
+    // HDR10：同样的三个变体，RTV = R10G10B10A2_UNORM，PS 把 SDR(sRGB) 源转换
+    // 为 Rec.2020 + PQ（纸白由 hdr_paper_white_nits 决定）。仅在 s->hdr 时使用。
+    ComPtr<ID3D12PipelineState> psoHdr;
+    ComPtr<ID3D12PipelineState> psoHdrSharpen;
+    ComPtr<ID3D12PipelineState> psoHdrHud;
     ComPtr<ID3D12Resource> vertBuf;            // 4 vertices, R32G32 + R32G32
     ComPtr<ID3D12Resource> idxBuf;             // 6 indices, R16_UINT
     D3D12_VERTEX_BUFFER_VIEW vbView{};
@@ -744,6 +749,9 @@ void getFrameGenParams(int& mode, float& weight);
 // 懒初始化 blit 管线（线程安全：第一次调用创建，后续直接返回）。
 void initBlitPipeline(std::string& err);
 const BlitPipeline* getBlitPipeline();
+// HDR10：把纸白/峰值写进 blit 根签名的 b1（根参数 2）。只有 s->hdr 的绘制需要；
+// 未调用时 b1 为 0，但 SDR PSO 不声明 b1，因此无副作用。
+void setBlitHdrParams(ID3D12GraphicsCommandList* cmd);
 // P22: 在 srvHeap 为 srcTex 分配 SRV 槽位并设置根描述符表（srvGpu 已绑定）。
 // 调用方无需关心 srvHeap 内部细节。
 bool blitBindSourceTexture(CommandContext* ctx, Dx12Object* srcTex,
@@ -831,6 +839,10 @@ struct Dx12Surface {
     UINT width = 1;
     UINT height = 1;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // HDR10（Rec.2020 + PQ）呈现：true 时 swapchain 为 R10G10B10A2_UNORM 且已
+    // SetColorSpace1(G2084/P2020)，blit 使用 PQ 转换的 PSO。由 dx12_hdr 的
+    // 显示探测在创建/重建 swapchain 时决定；false 时整条路径与旧版逐字节一致。
+    bool hdr = false;
     int presentMode = 2;               // 默认 FIFO
     int currentImageIndex = -1;        // 最近 acquire 的 back buffer
     // P6 诊断：最近一次 blit 写入的 back buffer 下标。present 后 currentImageIndex

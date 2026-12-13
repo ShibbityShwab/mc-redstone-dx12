@@ -86,6 +86,7 @@
 
 #include "amd_fg.h"
 #include "dx12_diag_log.h"
+#include "dx12_hdr.h"
 #include "ngx_dlss_render.h"
 #include "fsr_ray_regeneration.h"   // RtDenoiseMotionInfo / rtDenoiseLastMotion（仅诊断）
 
@@ -544,6 +545,17 @@ UINT gDisplayW = 0, gDisplayH = 0;
 UINT gMaxRenderW = 0, gMaxRenderH = 0;
 uint32_t gCreateFlags = 0;
 
+// HDR10/PQ FG 状态。
+//   gHdrActive     FI swapchain 是 R10G10B10A2 + PQ/P2020（context/dispatch/callback 读取）
+//   gHdrMaxNits    FFX dispatch 的 minMaxLuminance[1]（PQ -> 线性光时的峰值）
+//   gHdrSwapchainRejected  FI swapchain 拒绝了 PQ 色彩空间 → 本进程不再尝试 HDR FG
+// 由 amdFgCreateSwapchainForHwnd / amdFgEnsureContext 从 Dx12Surface::hdr 设置。
+std::atomic<bool> gHdrActive{false};
+float gHdrMaxNits = 1000.0f;
+std::atomic<bool> gHdrSwapchainRejected{false};
+// 当前 FG context 的 backbuffer 格式（SDR/HDR context 不能复用）。
+uint32_t gFgBackBufferFormat = 0;
+
 // æ¯å¸§
 UINT64 gFrameId = 0;             // ä¸¥æ ¼ +1
 UINT64 gLastConfiguredId = 0;
@@ -750,6 +762,10 @@ const char* hudRouteNameOf(int r) {
 }
 
 // DX12_FG_HUD 只解析一次；默认 callback（修好之后的正解），off 保留旧行为做对照。
+// HDR10：ui 路径把 SDR HUD 资源交给 FFX 直接合成，FFX 的 UI pass 没有 SDR->PQ
+// 转换（ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 只接受
+// 资源的 premul/双缓冲标志），会把 HUD 写成"PQ 空间里的 SDR 值"→ 明显偏暗。
+// 因此 HDR 下强制走 callback 路径（callback 用 psoHdrHud 做 PQ 转换）。
 int hudRoute() {
     static const int sRoute = []() {
         wchar_t b[32] = {};
@@ -761,6 +777,15 @@ int hudRoute() {
         else if (v == "callback") r = kHudRouteCallback;
         return r;
     }();
+    if (sRoute == kHudRouteUi && gHdrActive.load()) {
+        static bool sLoggedHdrUi = false;
+        if (!sLoggedHdrUi) {
+            sLoggedHdrUi = true;
+            dbgLog("HDR10: HUD route 'ui' -> 'callback' (FFX UI composition has no "
+                   "SDR->PQ conversion; callback path composites PQ correctly)");
+        }
+        return kHudRouteCallback;
+    }
     return sRoute;
 }
 
@@ -1134,7 +1159,13 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
         } else if (gHudShadowCopies > 0 && gHudShadow[gHudShadowLast]) {
             initBlitPipeline(err);
             const BlitPipeline* bp = getBlitPipeline();
-            if (bp && bp->rootSig && bp->psoHud && bp->vbView.BufferLocation
+            // HDR10：回调里的 HUD 覆盖必须用 PQ 变体（源是 SDR 预乘 alpha 影子，
+            // 目标是 10-bit PQ 背缓冲）；SDR 保持原来的 psoHud。
+            const bool hdrCb = gHdrActive.load();
+            ID3D12PipelineState* hudPso = hdrCb
+                ? (bp ? bp->psoHdrHud.Get() : nullptr)
+                : (bp ? bp->psoHud.Get() : nullptr);
+            if (bp && bp->rootSig && hudPso && bp->vbView.BufferLocation
                 && bp->ibView.BufferLocation) {
                 const D3D12_RESOURCE_DESC dd = dst->GetDesc();
                 const UINT rtvSlot = gFgRtvNext % kFgRtvCount;
@@ -1142,7 +1173,8 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
                 rtv = gFgRtvHeap->GetCPUDescriptorHandleForHeapStart();
                 rtv.ptr += (SIZE_T)rtvSlot * gFgRtvInc;
                 deviceContextForJni().device->CreateRenderTargetView(dst, nullptr, rtv);
-                FG_DIAG(call, (int)p->isGeneratedFrame, "RTV created for dst (slot=%u)", rtvSlot);
+                FG_DIAG(call, (int)p->isGeneratedFrame, "RTV created for dst (slot=%u, hdr=%d)",
+                    rtvSlot, (int)hdrCb);
 
                 D3D12_VIEWPORT vp{0.0f, 0.0f, (FLOAT)dd.Width, (FLOAT)dd.Height, 0.0f, 1.0f};
                 D3D12_RECT rc{0, 0, (LONG)dd.Width, (LONG)dd.Height};
@@ -1152,9 +1184,10 @@ ffxReturnCode_t presentCallback(ffxCallbackDescFrameGenerationPresent* p, void*)
                 ID3D12DescriptorHeap* heaps[] = { gHudSrvHeap.Get() };
                 cmd->SetDescriptorHeaps(1, heaps);
                 cmd->SetGraphicsRootSignature(bp->rootSig.Get());
-                cmd->SetPipelineState(bp->psoHud.Get());
+                cmd->SetPipelineState(hudPso);
                 float consts[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 cmd->SetGraphicsRoot32BitConstants(1, 4, consts, 0);
+                if (hdrCb) setBlitHdrParams(cmd);
                 const UINT srvInc = deviceContextForJni().device->GetDescriptorHandleIncrementSize(
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 D3D12_GPU_DESCRIPTOR_HANDLE srvGpu =
@@ -1211,9 +1244,27 @@ ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* /
     }
 
     params->numGeneratedFrames = 1;
-    params->backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
-    params->minMaxLuminance[0] = 0.0f;
-    params->minMaxLuminance[1] = 1.0f;
+    // HDR10：PQ 传输函数 + 峰值亮度，FFX 用它把 PQ 码转换回线性光做插值。
+    // 不设这两个字段时 FFX 按 SRGB 处理 10-bit PQ 数据 → 颜色/亮度错误。
+    if (gHdrActive.load()) {
+        params->backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ;
+        params->minMaxLuminance[0] = 0.0f;
+        params->minMaxLuminance[1] = gHdrMaxNits > 0.0f ? gHdrMaxNits : 1000.0f;
+    } else {
+        params->backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+        params->minMaxLuminance[0] = 0.0f;
+        params->minMaxLuminance[1] = 1.0f;
+    }
+    {
+        static int sLoggedTf = -1;
+        const int tf = (int)params->backbufferTransferFunction;
+        if (tf != sLoggedTf) {
+            sLoggedTf = tf;
+            dbgLog("framegenCallback: transferFunction=%s minMaxLuminance=[%.0f,%.0f] nits",
+                gHdrActive.load() ? "PQ (HDR10)" : "SRGB",
+                (double)params->minMaxLuminance[0], (double)params->minMaxLuminance[1]);
+        }
+    }
     if (params->generationRect.width == 0 || params->generationRect.height == 0) {
         params->generationRect.left = 0;
         params->generationRect.top = 0;
@@ -1315,6 +1366,8 @@ float amdFgInterpGatePx() { return fgInterpGatePx(); }
 
 
 bool amdFgIsActive() { return gActive.load(); }
+
+bool amdFgHdrUnsupported() { return gHdrSwapchainRejected.load(); }
 
 bool amdFgInterpolating() { return gInterpolating.load(); }
 
@@ -1449,6 +1502,18 @@ bool amdFgWrapSwapchainImpl(Dx12Surface* s, ID3D12CommandQueue* gameQueue,
 
 bool amdFgWrapSwapchain(Dx12Surface* s, ID3D12CommandQueue* gameQueue, std::string& err) {
     if (!amdFgConfiguredOn()) return false;
+    // HDR10：wrap 变体会在我们已有的 swapchain 之上再建一个 FFX 自己的
+    // swapchain（色彩空间不会继承），且本机 wrap provider 本来就不可用。
+    // 直接走 ForHwnd 路径（它按 s->hdr 建 10-bit + PQ）。
+    if (s && s->hdr) {
+        err = "wrap path not used under HDR (ForHwnd path carries the PQ colour space)";
+        static bool sLoggedHdrWrap = false;
+        if (!sLoggedHdrWrap) {
+            sLoggedHdrWrap = true;
+            dbgLog("HDR10: wrap path skipped (%s)", err.c_str());
+        }
+        return false;
+    }
     // -------------------------------------------------------------------
     // 默认**不尝试** wrap：本机（FG 4.0.2.4555 + Adrenalin 26.11.2 + RX 9070 XT）实测
     // ffxCreateContextDescFrameGenerationSwapChainWrapDX12 å¯¹ HWND / composition
@@ -1525,7 +1590,10 @@ bool amdFgCreateSwapchainForHwnd(Dx12Surface* s, IDXGIFactory* factory,
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.Width = width;
     sd.Height = height;
-    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // HDR10：FI swapchain 必须是 R10G10B10A2，并把 PQ/P2020 色彩空间设上；
+    // FFX 的 FG context / dispatch 也必须声明 PQ（见 buildCreateFlags 与
+    // frameGenCallback）。SDR 时保持原来的 RGBA8。
+    sd.Format = s->hdr ? kHdrSwapChainFormat : DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.Stereo = FALSE;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -1616,9 +1684,38 @@ bool amdFgCreateSwapchainForHwnd(Dx12Surface* s, IDXGIFactory* factory,
         dbgLog("FI swapchain created in %.1f ms: sc=%p ctx=%p bbCount=%u fmt=%d effect=%d",
             ms, (void*)d->inout, (void*)sc, gsd.BufferCount, (int)gsd.Format,
             (int)gsd.SwapEffect);
+        s->format = gsd.Format;
     } else {
+        s->format = sd.Format;
         dbgLog("FI swapchain created in %.1f ms: sc=%p ctx=%p", ms, (void*)d->inout,
             (void*)sc);
+    }
+    s->hdr = (s->format == kHdrSwapChainFormat);
+    gHdrActive.store(s->hdr);
+    // PQ -> 线性光转换的峰值：面板峰值与纸白取大者，保证内容本身不会被截断
+    // （内容最亮 = 纸白；面板可能比纸白暗）。
+    gHdrMaxNits = std::max(hdrDisplayPeakNits(), (float)hdrPaperWhiteNits());
+    if (!(gHdrMaxNits > 0.0f)) gHdrMaxNits = 1000.0f;
+    if (s->hdr) {
+        // FFX 创建的 swapchain 不会替我们设色彩空间：不设 PQ 的话 10-bit 背缓冲
+        // 会被当作 SDR 传递函数合成（画面明显偏暗）。
+        std::string csErr;
+        if (!hdrApplyColorSpace(sc3.Get(), true, csErr)) {
+            dbgLog("FI swapchain PQ colour space FAILED: %s -> HDR FG unavailable "
+                   "(plain HDR swapchain will be used)", csErr.c_str());
+            gApi.destroyContext(&sc, nullptr);
+            gScContext = nullptr;
+            gWrappedSc = nullptr;
+            gOwnsSwapchain = false;
+            s->swapChain.Reset();
+            s->fgWrapped = false;
+            gHdrActive.store(false);
+            gHdrSwapchainRejected.store(true);
+            err = "FI swapchain PQ colour space rejected: " + csErr;
+            return false;
+        }
+        diagLogLine("[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 "
+                    "(frame generation HDR ready, peak=%.0f nits)", gHdrMaxNits);
     }
     return true;
 }
@@ -1628,8 +1725,10 @@ bool amdFgOwnsSwapchain() { return gOwnsSwapchain; }
 bool amdFgEnsureContextForSurface(Dx12Surface* s, std::string& err) {
     if (!s) { err = "no surface"; return false; }
     if (s->width == 0 || s->height == 0) { err = "zero surface size"; return false; }
-    return amdFgEnsureContext(s->width, s->height, s->width, s->height,
-        FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, err);
+    // HDR10：display/backbuffer 格式跟随 surface（R10G10B10A2 + PQ 或 RGBA8）。
+    const uint32_t fmt = ffxApiGetSurfaceFormatDX12(
+        s->hdr ? kHdrSwapChainFormat : DXGI_FORMAT_R8G8B8A8_UNORM);
+    return amdFgEnsureContext(s->width, s->height, s->width, s->height, fmt, err);
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,15 +1757,22 @@ void destroyContextsLocked() {
     gWrappedSc = nullptr;
     gOwnsSwapchain = false;
     gActive = false;
+    // HDR FG 状态随 context 一起失效；gHdrSwapchainRejected 是会话级 latch，保留。
+    gHdrActive.store(false);
+    gFgBackBufferFormat = 0;
 }
 
-uint32_t buildCreateFlags() {
+uint32_t buildCreateFlags(uint32_t backBufferFormat) {
+    const bool hdr = (backBufferFormat == FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM);
     uint32_t flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;   // 反向 Z（[1..0]）
+    if (hdr) flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
     wchar_t buf[32] = {};
     const DWORD n = GetEnvironmentVariableW(L"DX12_FG_FLAGS", buf, 32);
     if (n > 0 && n < 32) {
         const unsigned long v = wcstoul(buf, nullptr, 0);
         flags = (uint32_t)v;
+        // HDR 位是正确性要求，不接受环境变量覆盖掉它。
+        if (hdr) flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
         dbgLog("create flags forced by DX12_FG_FLAGS=0x%x", (unsigned)flags);
         return flags;
     }
@@ -1697,7 +1803,8 @@ bool amdFgEnsureContext(UINT displayW, UINT displayH, UINT maxRenderW, UINT maxR
     FgDescs* d = ensureDescs();
     if (!d) { err = "out of memory (FgDescs)"; return false; }
     if (gFgContext && displayW == gDisplayW && displayH == gDisplayH
-        && maxRenderW <= gMaxRenderW && maxRenderH <= gMaxRenderH) {
+        && maxRenderW <= gMaxRenderW && maxRenderH <= gMaxRenderH
+        && backBufferFormat == gFgBackBufferFormat) {
         gActive = true;
         return true;
     }
@@ -1712,7 +1819,13 @@ bool amdFgEnsureContext(UINT displayW, UINT displayH, UINT maxRenderW, UINT maxR
     ID3D12Device* device = deviceContextForJni().device.Get();
     if (!device) { err = "no device"; gInitFailed = true; gInitError = err; return false; }
 
-    gCreateFlags = buildCreateFlags();
+    gCreateFlags = buildCreateFlags(backBufferFormat);
+    // 即使 context 先于 swapchain 创建（wrap/探针策略 2），格式也决定了 HDR 状态。
+    gHdrActive.store(backBufferFormat == FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM);
+    if (gHdrActive.load()) {
+        const float peak = std::max(hdrDisplayPeakNits(), (float)hdrPaperWhiteNits());
+        gHdrMaxNits = peak > 0.0f ? peak : 1000.0f;
+    }
 
     d->version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
     d->version.header.pNext = nullptr;
@@ -1757,6 +1870,7 @@ bool amdFgEnsureContext(UINT displayW, UINT displayH, UINT maxRenderW, UINT maxR
         return false;
     }
     gFgContext = fg;
+    gFgBackBufferFormat = backBufferFormat;
     gDisplayW = displayW;
     gDisplayH = displayH;
     gMaxRenderW = d->create.maxRenderSize.width;
@@ -2455,10 +2569,11 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
     if (FAILED(factory.As(&factory2))) { dbgLog("probe FAIL factory2"); return 14; }
 
     ComPtr<IDXGISwapChain4> swapchain;
+    const bool probeHdr = (strategy == 6);
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.Width = kDisplayW;
     sd.Height = kDisplayH;
-    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.Format = probeHdr ? kHdrSwapChainFormat : DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.Stereo = FALSE;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -2518,23 +2633,45 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
         if (FAILED(sc1.As(&swapchain))) { dbgLog("probe FAIL swapchain4(comp)"); return 16; }
         dcompVisual->SetContent(swapchain.Get());
         dcompDev->Commit();
-    } else if (strategy != 5) {
+    } else if (strategy != 5 && strategy != 6) {
         ComPtr<IDXGISwapChain1> sc1;
         hr = factory2->CreateSwapChainForHwnd(dc.queue.Get(), hwnd, &sd, nullptr, nullptr, &sc1);
         if (FAILED(hr)) { dbgLog("probe FAIL CreateSwapChainForHwnd hr=0x%08x", (unsigned)hr); return 16; }
         if (FAILED(sc1.As(&swapchain))) { dbgLog("probe FAIL swapchain4(hwnd)"); return 16; }
     }
-    dbgLog("probe swapchain created mode=%s %ux%u (strategy=%d, ours=%d)", modeName,
-        kDisplayW, kDisplayH, strategy, swapchain ? 1 : 0);
+    dbgLog("probe swapchain created mode=%s %ux%u (strategy=%d, ours=%d, hdr=%d)", modeName,
+        kDisplayW, kDisplayH, strategy, swapchain ? 1 : 0, (int)probeHdr);
 
     // ---- 用真实路径包装（同一个函数，与实际游戏完全一致）----
+    const uint32_t probeCtxFmt = probeHdr
+        ? FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM
+        : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
     Dx12Surface probeSurface;
     probeSurface.width = kDisplayW;
     probeSurface.height = kDisplayH;
-    probeSurface.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    probeSurface.format = sd.Format;
+    probeSurface.hdr = probeHdr;
     probeSurface.presentMode = 2;
     ComPtr<IDXGISwapChain3> sc3;
-    if (strategy == 5) {
+    if (strategy == 6) {
+        // HDR10 FG：走生产路径（amdFgCreateSwapchainForHwnd）—— 它按 s->hdr 用
+        // R10G10B10A2 创建 FI swapchain 并设置 PQ/P2020 色彩空间。
+        probeSurface.hwnd = (uintptr_t)hwnd;
+        amdFgSetConfig(true);
+        std::string hdrErr;
+        if (!amdFgCreateSwapchainForHwnd(&probeSurface, factory.Get(), dc.queue.Get(),
+                kDisplayW, kDisplayH, hdrErr)) {
+            dbgLog("probe: HDR FI swapchain FAILED (%s)", hdrErr.c_str());
+            return 20;
+        }
+        dbgLog("probe: HDR FI swapchain via production path: fmt=%d hdr=%d fgWrapped=%d",
+            (int)probeSurface.format, (int)probeSurface.hdr, (int)probeSurface.fgWrapped);
+        if (!amdFgEnsureContext(kDisplayW, kDisplayH, kRenderW, kRenderH,
+                probeCtxFmt, err)) {
+            dbgLog("probe: HDR CONTEXT FAILED (%s)", err.c_str());
+            return 23;
+        }
+    } else if (strategy == 5) {
         // 由 FFX 自己创建 FrameInterpolationSwapChain（ForHwnd 变体）。
         FgDescs* d = ensureDescs();
         if (!d) { dbgLog("probe FAIL ensureDescs"); return 17; }
@@ -2573,7 +2710,7 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
         probeSurface.hwnd = (uintptr_t)hwnd;
         amdFgSetConfig(true);
         if (!amdFgEnsureContext(kDisplayW, kDisplayH, kRenderW, kRenderH,
-                FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, err)) {
+                probeCtxFmt, err)) {
             dbgLog("probe: CONTEXT FAILED after ForHwnd (%s)", err.c_str());
             return 23;
         }
@@ -2590,7 +2727,7 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
     std::string wrapErr;
     if (strategy == 2) {
         if (!amdFgEnsureContext(kDisplayW, kDisplayH, kRenderW, kRenderH,
-                FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, err)) {
+                probeCtxFmt, err)) {
             dbgLog("probe: CONTEXT-BEFORE-WRAP FAILED (%s)", err.c_str());
             return 23;
         }
@@ -2641,7 +2778,7 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
 
     // ---- FG context ----
     if (!amdFgEnsureContext(kDisplayW, kDisplayH, kRenderW, kRenderH,
-            FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, err)) {
+            probeCtxFmt, err)) {
         dbgLog("probe: CONTEXT FAILED (%s)", err.c_str());
         return 23;
     }
@@ -2666,6 +2803,14 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
     gProbeInputs.mv = mv.resource.Get();
     gProbeInputs.renderW = kRenderW;
     gProbeInputs.renderH = kRenderH;
+
+    // 探针也要走一次 HUD shadow copy：否则 presentCallback 里的 HUD 合成
+    // （HDR 下是 psoHdrHud + PQ）永远不会被触发，hudDraws 恒为 0。
+    // Dx12Object 只是资源句柄的包装；这里用栈对象指向探针的 HUD 纹理。
+    Dx12Object probeHudObj;
+    probeHudObj.kind = Dx12Object::Kind::Texture;
+    probeHudObj.resource = hud.resource;
+    probeHudObj.dxgiFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 
     // HUD 纹理内容：左上角一块不透明绿色，其余全透明（验证 UI 合成是否上屏）。
     {
@@ -2714,6 +2859,10 @@ int probeRun(bool compositionMode, int frameCount, int strategy) {
         transitionTo(enc, backBuffers[idx].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
             D3D12_RESOURCE_STATE_PRESENT);
         amdFgPrepare(enc, &probeSurface, err);
+        {
+            std::string hudErr;
+            amdFgHudShadowCopy(enc, &probeHudObj, hudErr);
+        }
         if (!endCommandList(enc, err)) { dbgLog("probe FAIL end(f%d): %s", i, err.c_str()); return 26; }
         submitCommandList(enc, err);
         const HRESULT phr = probeSurface.swapChain->Present(1, 0);

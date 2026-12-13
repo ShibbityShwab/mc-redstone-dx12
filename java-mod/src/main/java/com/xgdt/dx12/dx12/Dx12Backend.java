@@ -102,6 +102,10 @@ public class Dx12Backend implements GpuBackend {
         // GL/Vulkan fallback. Self-tests run against the live device; only a
         // failure closes it and rethrows so the game can fall back.
         try {
+            // HDR10 presentation config (hdr / hdr_paper_white_nits). Must reach the native
+            // side before the first swapchain is created: the format (R10G10B10A2 + PQ/P2020
+            // vs R8G8B8A8 SDR) is fixed at swapchain creation.
+            pushHdrConfig();
             // 26.3 no longer passes the vanilla ShaderSource into createDevice; Dx12Device picks
             // it up from the first compilePipeline() call the frontend device receives.
             Dx12Device device = new Dx12Device((ShaderSource) null);
@@ -167,6 +171,45 @@ public class Dx12Backend implements GpuBackend {
     public static void pushUpscaleParams() {
         Dx12Config cfg = Dx12Config.getInstance();
         Dx12Native.dx12SetUpscaleParams(cfg.getUpscaleMode(), cfg.getUpscaleSharpness() / 100.0f);
+    }
+
+    /**
+     * Push the HDR10 presentation config ({@code hdr}, {@code hdr_paper_white_nits}).
+     *
+     * <p>Must run before the first surface/swapchain is created: the native side picks the
+     * swapchain format and DXGI colour space once, when the swapchain is created
+     * ({@code R10G10B10A2_UNORM} + PQ/P2020 for HDR10 vs {@code R8G8B8A8_UNORM} + sRGB for SDR).
+     * {@code hdr=0} (the shipped default) is a no-op that pushes the switch and leaves the
+     * presentation path byte-identical to the pre-HDR build.
+     *
+     * <p>The actual on/off decision still depends on the display: {@code hdr=1} means "auto"
+     * (only when the monitor's current DXGI colour space is PQ/scRGB, i.e. Windows HDR is on);
+     * {@code hdr=2} forces the HDR10 swapchain and is meant for probes / HDR displays whose
+     * Windows toggle is off.
+     */
+    public static void pushHdrConfig() {
+        Dx12Config cfg = Dx12Config.getInstance();
+        try {
+            Dx12Native.dx12SetHdrConfig(cfg.getHdr(), cfg.getHdrPaperWhiteNits());
+        } catch (Throwable t) {
+            // An older DLL has no dx12SetHdrConfig symbol: never let that stop the backend.
+            LOGGER.warn("[dx12] HDR config push failed: {}", t.toString());
+            return;
+        }
+        LOGGER.info("[dx12] HDR config: hdr={} paper_white={} nits",
+            cfg.getHdr(), cfg.getHdrPaperWhiteNits());
+    }
+
+    /** Native HDR status line (display colour space, peak luminance, active mode). */
+    public static String getHdrStatus() {
+        if (!Dx12Native.isLoaded()) {
+            return "";
+        }
+        try {
+            return Dx12Native.dx12GetHdrStatus();
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     /**
