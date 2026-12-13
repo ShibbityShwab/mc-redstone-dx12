@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use redstone_diag::evidence;
 use redstone_ffx::api::FFX_UPSCALER_VERSION;
+use redstone_ffx::capture::{CAPTURE_FLOAT_COUNT, FrameCapture};
 use redstone_ffx::loader::{probe_redstone_dlls, provider_id_text};
 use redstone_ffx::upscale::{CameraParams, Fsr4Runtime, UpscaleInputs};
 use redstone_gpu::{Device, DeviceConfig, GpuFormat, Texture, TextureDescription, TextureUsage};
@@ -194,6 +195,33 @@ fn sample(px: &[u8], x: u32, y: u32) -> [u8; 4] {
     [px[offset], px[offset + 1], px[offset + 2], px[offset + 3]]
 }
 
+fn camera_block() -> Vec<f32> {
+    let mut data = vec![0.0f32; CAPTURE_FLOAT_COUNT];
+    let identity = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    for block in 0..5 {
+        data[block * 16..block * 16 + 16].copy_from_slice(&identity);
+    }
+    data[80] = 8.0;
+    data[81] = 70.0;
+    data[82] = 8.0;
+    data[83] = 0.0;
+    data[84] = 1.0;
+    data[85] = 0.0;
+    data[86] = 1.0;
+    data[87] = 0.0;
+    data[88] = 0.0;
+    data[89] = 0.0;
+    data[90] = 0.0;
+    data[91] = -1.0;
+    data[92] = 0.05;
+    data[93] = 1024.0;
+    data[94] = 1.221_730_5;
+    data[95] = RENDER_W as f32 / RENDER_H as f32;
+    data
+}
+
 #[test]
 #[ignore = "GPU lease required: creates an FSR4 context and dispatches a synthetic frame"]
 fn fsr4_context_and_synthetic_dispatch() {
@@ -255,7 +283,6 @@ fn fsr4_context_and_synthetic_dispatch() {
 
     let color = texture(&device, gpu_format(6), RENDER_W, RENDER_H);
     let depth = texture(&device, gpu_format(44), RENDER_W, RENDER_H);
-    let motion = texture(&device, gpu_format(41), RENDER_W, RENDER_H);
     let output = texture(&device, gpu_format(6), OUT_W, OUT_H);
 
     // SAFETY: POD creation calls; the returned COM objects own their references.
@@ -279,7 +306,7 @@ fn fsr4_context_and_synthetic_dispatch() {
 
     let heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        NumDescriptors: 4,
+        NumDescriptors: 3,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         NodeMask: 0,
     };
@@ -287,7 +314,7 @@ fn fsr4_context_and_synthetic_dispatch() {
     // ClearUnorderedAccessViewFloat must come from a non-shader-visible one (debug layer id 646).
     let cpu_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        NumDescriptors: 4,
+        NumDescriptors: 3,
         Flags: Default::default(),
         NodeMask: 0,
     };
@@ -332,7 +359,7 @@ fn fsr4_context_and_synthetic_dispatch() {
     // the default full-resource UAV view. The view is created in both heaps: the shader-visible
     // one supplies the GPU handle, the CPU-only one the CPU handle ClearUAV requires.
     unsafe {
-        for (index, resource) in [&color, &depth, &motion, &output].into_iter().enumerate() {
+        for (index, resource) in [&color, &depth, &output].into_iter().enumerate() {
             device.raw_device().CreateUnorderedAccessView(
                 resource.raw(),
                 None,
@@ -348,7 +375,7 @@ fn fsr4_context_and_synthetic_dispatch() {
         }
     }
 
-    for resource in [&color, &depth, &motion, &output] {
+    for resource in [&color, &depth, &output] {
         record_transition(
             &list,
             resource.raw(),
@@ -360,29 +387,53 @@ fn fsr4_context_and_synthetic_dispatch() {
     // Constant inputs: colour 0.25/0.50/0.75, reverse-Z depth 0.5, zero motion vectors.
     let color_clear = [0.25f32, 0.50, 0.75, 1.0];
     let depth_clear = [0.5f32, 0.0, 0.0, 0.0];
-    let motion_clear = [0.0f32; 4];
     let black_clear = [0.0f32; 4];
     // SAFETY: the heap is bound and every descriptor points at a live texture in UAV state.
     unsafe {
         list.ClearUnorderedAccessViewFloat(gpu_at(0), cpu_at(0), color.raw(), &color_clear, &[]);
         list.ClearUnorderedAccessViewFloat(gpu_at(1), cpu_at(1), depth.raw(), &depth_clear, &[]);
-        list.ClearUnorderedAccessViewFloat(gpu_at(2), cpu_at(2), motion.raw(), &motion_clear, &[]);
-        list.ClearUnorderedAccessViewFloat(gpu_at(3), cpu_at(3), output.raw(), &black_clear, &[]);
+        list.ClearUnorderedAccessViewFloat(gpu_at(2), cpu_at(2), output.raw(), &black_clear, &[]);
     }
-    for resource in [&color, &depth, &motion] {
-        record_transition(
+    record_transition(
+        &list,
+        color.raw(),
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    );
+    // The capture pass takes the game depth in COMMON and writes its own depth/MV SRVs.
+    record_transition(
+        &list,
+        depth.raw(),
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_COMMON,
+    );
+
+    let mut capture = FrameCapture::default();
+    capture.begin_frame(true);
+    capture
+        .capture(
+            &device,
             &list,
-            resource.raw(),
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
-    }
+            0,
+            depth.raw(),
+            (OUT_W, OUT_H),
+            &camera_block(),
+        )
+        .expect("synthetic frame capture");
+    let frame_id = capture.frame_id();
+    let view = capture
+        .captured(0, frame_id)
+        .expect("captured depth/MV inputs");
+    evidence(format!(
+        "[dx12-capture] synthetic frame ok: {} slot=0 frame={frame_id}",
+        capture.summary()
+    ));
 
     let inputs = UpscaleInputs {
         command_list: &list,
         color: color.raw(),
-        depth: depth.raw(),
-        motion_vectors: motion.raw(),
+        depth: view.depth.raw(),
+        motion_vectors: view.mv.raw(),
         output: output.raw(),
         render_size: (RENDER_W, RENDER_H),
         upscale_size: (OUT_W, OUT_H),

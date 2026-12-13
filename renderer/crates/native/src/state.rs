@@ -49,18 +49,21 @@ use redstone_gpu::{
     DepthAttachment, DescriptorError, Device, DeviceConfig, DrawBinding, DrawHeap, GpuError,
     GpuFormat, GraphicsPipeline, MapAccess, PipelineCache, PipelineError, RING_SLOTS,
     ResourceError, RootSignatureCache, Sampler, SamplerDescription, SamplerHeap, Texture,
-    TextureDescription, TextureView,
+    TextureDescription, TextureUsage, TextureView,
 };
 use redstone_gpu::{
-    ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceUse, Surface, SurfaceConfig,
-    SurfaceError,
+    ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceState, ResourceUse, Surface,
+    SurfaceConfig, SurfaceError,
 };
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use redstone_ffx::FfxError;
+use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
 
 use crate::blit::{self, BlitPipelines, BlitVariant};
@@ -90,6 +93,382 @@ pub(crate) struct Fsr4PresentInputs {
     pub(crate) render_width: u32,
     pub(crate) render_height: u32,
     pub(crate) pushes: u64,
+}
+
+/// FSR4 path counters shared by the blit and present fallbacks.
+#[derive(Debug, Default)]
+pub(crate) struct Fsr4PathState {
+    /// Successful blit-path dispatches (the oracle's `gFsrBlitPathSuccesses`).
+    pub(crate) blit_successes: u64,
+    /// Successful present fallback dispatches.
+    pub(crate) present_successes: u64,
+    /// Capture frame id of the last dispatch, so one frame never dispatches twice.
+    pub(crate) last_dispatch_frame: u64,
+    /// Last distinct skip reason (log once per reason).
+    pub(crate) last_skip: Option<String>,
+    /// The present fallback has completed at least one frame (the oracle's
+    /// `fsr4PresentPathClaimed`).
+    pub(crate) present_path_used: bool,
+    /// One-shot evidence for the present-path skip/defer.
+    pub(crate) present_deferred_logged: bool,
+}
+
+/// Three display-sized FSR4 outputs, one per W2 command-ring slot.
+#[derive(Default)]
+pub(crate) struct Fsr4OutputRing {
+    textures: [Option<Texture>; 3],
+    width: u32,
+    height: u32,
+    format: Option<GpuFormat>,
+}
+
+impl Fsr4OutputRing {
+    fn ensure(
+        &mut self,
+        device: &Device,
+        width: u32,
+        height: u32,
+        format: GpuFormat,
+    ) -> Result<(), BridgeError> {
+        if self.width == width
+            && self.height == height
+            && self.format == Some(format)
+            && self.textures.iter().all(Option::is_some)
+        {
+            return Ok(());
+        }
+        device
+            .wait_idle(Some(DEFAULT_WAIT_TIMEOUT))
+            .map_err(|source| BridgeError::Device { source })?;
+        let usage = TextureUsage::NONE.with(TextureUsage::TEXTURE_BINDING | TextureUsage::UAV);
+        let description = TextureDescription::texture_2d(format, width, height)
+            .and_then(|description| description.with_usage(usage))
+            .map_err(|source| BridgeError::Resource {
+                kind: "create FSR4 output",
+                source,
+            })?;
+        for slot in 0..self.textures.len() {
+            self.textures[slot] =
+                Some(Texture::create(device, &description).map_err(|source| {
+                    BridgeError::Resource {
+                        kind: "create FSR4 output",
+                        source,
+                    }
+                })?);
+        }
+        self.width = width;
+        self.height = height;
+        self.format = Some(format);
+        evidence(format!(
+            "[dx12-fsr] output ring ready: 3x {}x{} fmt={} (allocated after device idle)",
+            width,
+            height,
+            format.ordinal()
+        ));
+        Ok(())
+    }
+
+    fn get(&self, slot: usize) -> Option<&Texture> {
+        self.textures.get(slot)?.as_ref()
+    }
+}
+
+fn fsr4_skip(path: &mut Fsr4PathState, reason: String) {
+    if path.last_skip.as_deref() != Some(&reason) {
+        evidence(format!("[dx12-fsr] blit-path skipped: {reason}"));
+        path.last_skip = Some(reason);
+    }
+}
+
+/// Record the FSR4 blit path into the caller's open list.
+///
+/// Returns `true` only when the output was upscaled, copied/blitted into the back buffer, and the
+/// HUD overlay was composited after it. Any failure returns `false` **without** committing the
+/// latch, so `blit_surface` falls back to the bilinear path for that frame.
+#[allow(clippy::too_many_arguments)]
+fn fsr4_blit_path(
+    session: &mut Session,
+    fsr4: &mut redstone_ffx::upscale::Fsr4Runtime,
+    path: &mut Fsr4PathState,
+    encoder: &mut CommandEncoder,
+    objects: &HandleTable<Object>,
+    source: &Texture,
+    surface_width: u32,
+    surface_height: u32,
+    surface_format: DXGI_FORMAT,
+    back_buffer: &ID3D12Resource,
+    rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    depth_hint: Option<&Texture>,
+    compose_hud: bool,
+    present_path: bool,
+) -> bool {
+    if !fsr4.is_active() {
+        return false;
+    }
+    let frame_id = session.capture.frame_id();
+    if frame_id == 0 || path.last_dispatch_frame == frame_id {
+        return false;
+    }
+    let slot = encoder.context.current_slot();
+    let mut view = session.capture.captured(slot, frame_id);
+    if view.is_none() {
+        let Some(depth_hint) = depth_hint else {
+            fsr4_skip(
+                path,
+                "no captured depth/MV and no present depth hint".to_owned(),
+            );
+            return false;
+        };
+        let device = &session.device;
+        let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+        let Some(list) = guard.command_list() else {
+            return false;
+        };
+        let captured = session.capture.capture_depth_only(
+            device,
+            list,
+            slot,
+            depth_hint.raw(),
+            (surface_width, surface_height),
+        );
+        drop(guard);
+        if let Err(error) = captured {
+            fsr4_skip(path, format!("depth-only capture failed: {error}"));
+            return false;
+        }
+        view = session.capture.captured(slot, frame_id);
+    }
+    let (frame, depth_raw, mv_raw) = {
+        let Some(view) = view else {
+            fsr4_skip(
+                path,
+                "capture vanished after depth-only fallback".to_owned(),
+            );
+            return false;
+        };
+        // The borrow ends with this block; the capture slot owns the textures for the whole frame
+        // (it is recreated only after a device wait, before this call).
+        (
+            view.frame,
+            view.depth.raw() as *const ID3D12Resource,
+            view.mv.raw() as *const ID3D12Resource,
+        )
+    };
+    let color_format = source.dxgi_format().0 as u32;
+    let render = frame.render;
+    let out = (surface_width, surface_height);
+
+    // Prepare before recording any barrier: a recreate requires device idle + context shutdown.
+    let mut prepared =
+        fsr4.prepare_dispatch(session.device.raw_device(), render, out, color_format);
+    if matches!(prepared, Err(FfxError::ContextRecreateRequired { .. })) {
+        if let Err(error) = session.device.wait_idle(Some(DEFAULT_WAIT_TIMEOUT)) {
+            fsr4_skip(
+                path,
+                format!("device idle before context recreate: {error}"),
+            );
+            return false;
+        }
+        fsr4.shutdown();
+        prepared = fsr4.prepare_dispatch(session.device.raw_device(), render, out, color_format);
+    }
+    if let Err(error) = prepared {
+        fsr4_skip(path, format!("context not ready: {error}"));
+        return false;
+    }
+    if let Err(error) = session.fsr4_outputs.ensure(
+        &session.device,
+        surface_width,
+        surface_height,
+        source.description().format(),
+    ) {
+        fsr4_skip(path, format!("output ring: {error}"));
+        return false;
+    }
+    let output_raw =
+        session.fsr4_outputs.get(slot).expect("ring ensured").raw() as *const ID3D12Resource;
+    // SAFETY: both pointers came from capture/output textures owned by this session for the whole
+    // frame (recreation happens only after a device wait, before this call); the borrows are
+    // scoped to the recording below and no owner is dropped.
+    let (depth, motion_vectors, output) = unsafe { (&*depth_raw, &*mv_raw, &*output_raw) };
+
+    let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+    let Some(list) = guard.command_list() else {
+        return false;
+    };
+    // The game colour/depth are COMMON at the blit; capture leaves depth/MV as NON_PIXEL SRVs.
+    surface_raw::transition(
+        list,
+        source.raw(),
+        ResourceState::COMMON,
+        ResourceState::NON_PIXEL_SHADER_RESOURCE,
+    );
+    surface_raw::transition(
+        list,
+        output,
+        ResourceState::COMMON,
+        ResourceState::UNORDERED_ACCESS,
+    );
+    let inputs = UpscaleInputs {
+        command_list: list,
+        color: source.raw(),
+        depth,
+        motion_vectors,
+        output,
+        render_size: render,
+        upscale_size: out,
+        jitter: frame.camera.jitter,
+        reset: frame.synthetic_mv,
+        camera: CameraParams {
+            near: frame.camera.near,
+            far: frame.camera.far,
+            fov_y: frame.camera.fov_y,
+        },
+        color_format,
+    };
+    let dispatched = fsr4.dispatch(session.device.raw_device(), &inputs);
+    // Always restore the actual states before returning, success or failure.
+    surface_raw::transition(
+        list,
+        output,
+        ResourceState::UNORDERED_ACCESS,
+        ResourceState::COMMON,
+    );
+    surface_raw::transition(
+        list,
+        source.raw(),
+        ResourceState::NON_PIXEL_SHADER_RESOURCE,
+        ResourceState::COMMON,
+    );
+    drop(guard);
+    let stats = match dispatched {
+        Ok(stats) => stats,
+        Err(error) => {
+            fsr4_skip(path, format!("dispatch failed: {error}"));
+            return false;
+        }
+    };
+
+    let output_matches = session.fsr4_outputs.get(slot).is_some_and(|output| {
+        output.width() == surface_width
+            && output.height() == surface_height
+            && output.dxgi_format().0 == surface_format.0
+    });
+    if output_matches {
+        {
+            let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+            let Some(list) = guard.command_list() else {
+                return false;
+            };
+            surface_raw::transition(
+                list,
+                output,
+                ResourceState::COMMON,
+                ResourceState::COPY_SOURCE,
+            );
+        }
+        let output = session.fsr4_outputs.get(slot).expect("ring ensured");
+        if let Err(error) = surface_raw::copy_to_back_buffer(
+            &mut encoder.context,
+            back_buffer,
+            output,
+            surface_width,
+            surface_height,
+        ) {
+            fsr4_skip(path, format!("output copy failed: {error}"));
+            return false;
+        }
+        {
+            let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+            let Some(list) = guard.command_list() else {
+                return false;
+            };
+            surface_raw::transition(
+                list,
+                output.raw(),
+                ResourceState::COPY_SOURCE,
+                ResourceState::COMMON,
+            );
+        }
+    } else {
+        let pipeline = match session.blit.pipeline_for(
+            &session.device,
+            &mut session.pipeline_cache,
+            &mut session.roots,
+            surface_format,
+            BlitVariant::Present,
+        ) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                fsr4_skip(path, format!("FSR4 blit pipeline: {error}"));
+                return false;
+            }
+        };
+        let output = session.fsr4_outputs.get(slot).expect("ring ensured");
+        let back_buffer_view = blit::ScaledBackBuffer {
+            back_buffer,
+            rtv,
+            width: surface_width,
+            height: surface_height,
+        };
+        if let Err(error) = blit::record_scaled_blit(
+            &mut encoder.context,
+            &session.device,
+            &mut session.srv_heap,
+            &pipeline,
+            output,
+            &back_buffer_view,
+        ) {
+            fsr4_skip(path, format!("FSR4 scaled blit: {error}"));
+            return false;
+        }
+    }
+
+    if compose_hud {
+        let back_buffer_view = blit::ScaledBackBuffer {
+            back_buffer,
+            rtv,
+            width: surface_width,
+            height: surface_height,
+        };
+        // HUD-after-upscale: the FSR output is in the back buffer, composite the native GUI on
+        // top. (`hud_native=1` only; no-op without a pushed overlay.)
+        session.compose_hud_overlay(
+            objects,
+            &mut encoder.context,
+            &back_buffer_view,
+            surface_format,
+            "fsr4",
+        );
+    }
+
+    let (counter, label) = if present_path {
+        (&mut path.present_successes, "present")
+    } else {
+        (&mut path.blit_successes, "blit")
+    };
+    *counter = counter.saturating_add(1);
+    path.last_dispatch_frame = frame_id;
+    path.last_skip = None;
+    if *counter <= 3 || *counter % 600 == 0 {
+        evidence(format!(
+            "[dx12-fsr] {label}-path dispatch ok #{}: src={}x{} out={}x{} inputs=depth=REAL \
+             mv={} slot={slot} reset={} ({:.2} ms)",
+            *counter,
+            render.0,
+            render.1,
+            out.0,
+            out.1,
+            if frame.synthetic_mv {
+                "SYNTHETIC"
+            } else {
+                "REAL"
+            },
+            u8::from(stats.reset),
+            stats.millis
+        ));
+    }
+    true
 }
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
@@ -782,6 +1161,10 @@ pub(crate) struct Session {
     pub(crate) rt_depth: Option<u64>,
     /// W4.10 block-light store (`dx12RtxLightsConfigure/Set/Count`), consumed by the radiance pass.
     pub(crate) lights: redstone_rt::lights::LightStore,
+    /// W5.2 shared frame capture (98-float camera block → R32F depth + R16G16F camera MVs).
+    pub(crate) capture: redstone_ffx::capture::FrameCapture,
+    /// W5.2 display-resolution FSR4 outputs (one per command-list slot).
+    pub(crate) fsr4_outputs: Fsr4OutputRing,
     /// Last stored light count that produced a `[dx12-rtx] lights buffer` evidence line.
     pub(crate) last_light_count: usize,
 }
@@ -844,6 +1227,8 @@ impl Session {
             hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
             rt_depth: None,
             lights: redstone_rt::lights::LightStore::new(),
+            capture: redstone_ffx::capture::FrameCapture::default(),
+            fsr4_outputs: Fsr4OutputRing::default(),
             last_light_count: usize::MAX,
         })
     }
@@ -974,14 +1359,18 @@ pub(crate) struct Bridge {
     /// `dx12Fsr4SetConfig` before the device exists, and `dx12Fsr4IsActive` must answer `false`
     /// without creating a device.
     fsr4: redstone_ffx::upscale::Fsr4Runtime,
+    /// W5.2 blit/present path counters and latches.
+    fsr4_path: Fsr4PathState,
     /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
     upscale_params: UpscaleParams,
     /// The `dx12Fsr4SetPresentInputs` push (recorded; present dispatch still deferred).
     fsr4_present_inputs: Fsr4PresentInputs,
     /// One-shot evidence that `dx12Fsr4IsAvailable` was called without a device.
     fsr4_no_device_logged: bool,
-    /// One-shot evidence that the present path is deferred (never per frame).
-    fsr4_present_deferred_logged: bool,
+    /// First successful capture line.
+    capture_logged: bool,
+    /// Last distinct capture failure, so a persistent gap logs once.
+    capture_last_error: Option<String>,
 }
 
 // SAFETY: every access to a `Bridge` (and therefore to its COM interfaces, the mapped buffer
@@ -1114,19 +1503,19 @@ impl Bridge {
         if changed {
             evidence(format!(
                 "[dx12-fsr] present inputs pushed: depth=0x{:016X} mv=0x{:016X} render={}x{} \
-                 (recorded; present-path dispatch is deferred until the Rust capture layer lands)",
+                 (recorded; used as the depth-only fallback when no frame capture exists)",
                 next.depth, next.motion_vectors, next.render_width, next.render_height
             ));
         }
         self.fsr4_present_inputs = next;
     }
 
-    /// `dx12Fsr4Present`: the present-path upscale is not wired yet; say so once, never crash.
+    /// `dx12Fsr4Present`: the present-path fallback for a frame without `dx12BlitSurface`.
     ///
-    /// The export is `(ctx, surface, colorTex, depthTex, mvTex, renderW, renderH) -> boolean`.
-    /// Until the Rust frame-capture layer and the blit upscale-source handoff exist, claiming
-    /// success here would be a false "FSR4 is upscaling the frame" signal, so this returns
-    /// `false` (Java keeps the normal present path) and records the exact gap once.
+    /// Java 26.4 skips this hook when the blit path already owns FSR4, so it normally returns
+    /// `false` with the oracle's "already upscaled by blit path this process" latch. A frame that
+    /// never blit (the rare present-only path) acquires the back buffer and runs the same
+    /// capture → FSR4 → output-copy sequence as the blit path.
     #[allow(clippy::too_many_arguments)]
     fn fsr4_present(
         &mut self,
@@ -1138,22 +1527,126 @@ impl Bridge {
         render_width: i32,
         render_height: i32,
     ) -> bool {
-        if !self.fsr4_present_deferred_logged {
-            self.fsr4_present_deferred_logged = true;
-            let reason = if self.fsr4.is_active() {
-                "Rust blit/present upscale-source handoff not wired (W5.2)"
-            } else {
-                "FSR4 is not active (no context or config disabled)"
-            };
+        if self.fsr4_path.blit_successes > 0 {
+            if !self.fsr4_path.present_deferred_logged {
+                self.fsr4_path.present_deferred_logged = true;
+                evidence(
+                    "[dx12-fsr] present-path skipped: already upscaled by blit path this process",
+                );
+            }
+            return false;
+        }
+        if !self.fsr4.is_active() {
+            if !self.fsr4_path.present_deferred_logged {
+                self.fsr4_path.present_deferred_logged = true;
+                evidence("[dx12-fsr] present-path skipped: FSR4 is not active");
+            }
+            return false;
+        }
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            surfaces,
+            fsr4,
+            fsr4_path,
+            fsr4_present_inputs,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        let Ok(encoder) = encoders.get_mut(ctx) else {
+            return false;
+        };
+        if !encoder.context.is_open() {
+            return false;
+        }
+        let Ok(color) = objects.get(color).and_then(|object| match object {
+            Object::Texture(texture) => Ok(texture),
+            other => Err(BridgeError::WrongKind {
+                handle: color,
+                expected: "texture",
+                actual: other.kind(),
+            }),
+        }) else {
+            return false;
+        };
+        let Ok(surface_ref) = surfaces.get_mut(surface) else {
+            return false;
+        };
+        if surface_ref.acquired_index().is_none() {
+            if let Err(error) = surface_ref.acquire(&session.device, Some(DEFAULT_WAIT_TIMEOUT)) {
+                fsr4_skip(fsr4_path, format!("present-path acquire failed: {error}"));
+                return false;
+            }
+            evidence("[dx12-fsr] present-path: lazy acquire (no blit this frame)");
+        }
+        let Some(index) = surface_ref.acquired_index() else {
+            return false;
+        };
+        let Some(back_buffer) = surface_ref.back_buffer(index) else {
+            return false;
+        };
+        let Some(rtv) = surface_ref.rtv_handle(index) else {
+            return false;
+        };
+        let (surface_width, surface_height, surface_format) = (
+            surface_ref.width(),
+            surface_ref.height(),
+            surface_ref.format().dxgi(),
+        );
+        let depth_hint = if depth != 0 {
+            objects.get(depth).ok().and_then(|object| match object {
+                Object::Texture(texture) => Some(texture),
+                _ => None,
+            })
+        } else if fsr4_present_inputs.depth != 0 {
+            objects
+                .get(fsr4_present_inputs.depth)
+                .ok()
+                .and_then(|object| match object {
+                    Object::Texture(texture) => Some(texture),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        let dispatched = fsr4_blit_path(
+            session,
+            fsr4,
+            fsr4_path,
+            encoder,
+            objects,
+            color,
+            surface_width,
+            surface_height,
+            surface_format,
+            back_buffer,
+            rtv,
+            depth_hint,
+            false,
+            true,
+        );
+        if dispatched {
+            fsr4_path.present_path_used = true;
             evidence(format!(
-                "[dx12-fsr] present path deferred: ctx=0x{ctx:016X} surface=0x{surface:016X} \
-                 color=0x{color:016X} depth=0x{depth:016X} mv=0x{motion_vectors:016X} \
-                 render={}x{} reason={reason}",
+                "[dx12-fsr] present-path dispatch ok #{}: render={}x{} out={}x{} depth_hint={} \
+                 backbuffer={index}",
+                fsr4_path.present_successes,
                 render_width.max(0),
-                render_height.max(0)
+                render_height.max(0),
+                surface_width,
+                surface_height,
+                if depth_hint.is_some() {
+                    "REAL"
+                } else {
+                    "SYNTHETIC"
+                }
             ));
         }
-        false
+        let _ = motion_vectors;
+        dispatched
     }
 
     /// `dx12SetUpscaleParams`: record mode/sharpness honestly (the CAS pass itself is deferred).
@@ -1170,6 +1663,101 @@ impl Bridge {
             ));
             self.upscale_params = next;
         }
+    }
+
+    // -- shared frame capture (W5.2 JNI aliases) ---------------------------
+
+    /// `dx12DlssBeginFrame`: bump the capture frame id and clear this frame's validity.
+    fn dlss_begin_frame(&mut self, active: bool, not_rendering_game_frames: bool) {
+        if let Some(session) = self.session.as_mut() {
+            session.capture.begin_frame(active);
+        }
+        if !active {
+            self.fsr4.reset();
+        }
+        let _ = not_rendering_game_frames;
+    }
+
+    /// `dx12DlssCaptureFrame`: run the shared MV/depth compute pass on the open game list.
+    fn dlss_capture_frame(&mut self, ctx: u64, surface: u64, depth: u64, data: &[f32]) -> bool {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            surfaces,
+            capture_logged,
+            capture_last_error,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        let Ok(encoder) = encoders.get_mut(ctx) else {
+            return false;
+        };
+        if !encoder.context.is_open() {
+            return false;
+        }
+        let Some(depth) = objects.get(depth).ok().and_then(|object| match object {
+            Object::Texture(texture) => Some(texture),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let Some(surface) = surfaces.get(surface).ok() else {
+            return false;
+        };
+        let out = (surface.width(), surface.height());
+        if out.0 == 0 || out.1 == 0 {
+            return false;
+        }
+        let slot = encoder.context.current_slot();
+        let device = &session.device;
+        let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
+        let Some(list) = guard.command_list() else {
+            return false;
+        };
+        let result = session
+            .capture
+            .capture(device, list, slot, depth.raw(), out, data);
+        drop(guard);
+        match result {
+            Ok(()) => {
+                if !*capture_logged {
+                    *capture_logged = true;
+                    let view = session.capture.captured(slot, session.capture.frame_id());
+                    evidence(format!(
+                        "[dx12-capture] first frame ok: {} slot={slot} out={}x{}",
+                        view.as_ref().map_or("(missing)", |view| {
+                            if view.frame.synthetic_mv {
+                                "depth=REAL mv=SYNTHETIC"
+                            } else {
+                                "depth=REAL mv=REAL"
+                            }
+                        }),
+                        out.0,
+                        out.1
+                    ));
+                }
+                true
+            }
+            Err(error) => {
+                let text = error.to_string();
+                if capture_last_error.as_deref() != Some(&text) {
+                    *capture_last_error = Some(text.clone());
+                    evidence(format!("[dx12-capture] skipped: {text}"));
+                }
+                false
+            }
+        }
+    }
+
+    /// `dx12DlssReset`: drop capture history and the FSR temporal history.
+    fn dlss_reset(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.capture.reset();
+        }
+        self.fsr4.reset();
     }
 
     // -- RT scene (W4.1) ---------------------------------------------------
@@ -4417,6 +5005,9 @@ impl Bridge {
             encoders,
             objects,
             surfaces,
+            fsr4,
+            fsr4_path,
+            fsr4_present_inputs,
             ..
         } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
@@ -4503,6 +5094,37 @@ impl Bridge {
         let source_height = source.height();
         let source_format = source.dxgi_format();
         let target_format = surface_format.dxgi();
+        // FSR4 owns the world upscale on the blit path (26.4's primary path). It uses the shared
+        // capture when this frame has one, else the Java-pushed main-depth hint.
+        let depth_hint = if fsr4_present_inputs.depth == 0 {
+            None
+        } else {
+            objects
+                .get(fsr4_present_inputs.depth)
+                .ok()
+                .and_then(|object| match object {
+                    Object::Texture(texture) => Some(texture),
+                    _ => None,
+                })
+        };
+        if fsr4_blit_path(
+            session,
+            fsr4,
+            fsr4_path,
+            encoder,
+            objects,
+            source,
+            surface_width,
+            surface_height,
+            target_format,
+            &back_buffer,
+            rtv,
+            depth_hint,
+            true,
+            false,
+        ) {
+            return Ok(());
+        }
         let same_shape = source_width == surface_width
             && source_height == surface_height
             && source_format.0 == target_format.0;
@@ -5648,6 +6270,27 @@ pub(crate) fn fsr4_present(
 pub(crate) fn set_upscale_params(mode: i32, sharpness: f32) {
     let _ = with_bridge(|bridge| {
         bridge.set_upscale_params(mode, sharpness);
+        Ok(())
+    });
+}
+
+/// `dx12DlssBeginFrame` (ABI v1 name; neutral frame-capture semantics).
+pub(crate) fn dlss_begin_frame(active: bool, not_rendering_game_frames: bool) {
+    let _ = with_bridge(|bridge| {
+        bridge.dlss_begin_frame(active, not_rendering_game_frames);
+        Ok(())
+    });
+}
+
+/// `dx12DlssCaptureFrame`: one shared depth/MV capture on the caller's open list.
+pub(crate) fn dlss_capture_frame(ctx: u64, surface: u64, depth: u64, data: &[f32]) -> bool {
+    with_bridge(|bridge| Ok(bridge.dlss_capture_frame(ctx, surface, depth, data))).unwrap_or(false)
+}
+
+/// `dx12DlssReset`: clear capture + FSR temporal history.
+pub(crate) fn dlss_reset() {
+    let _ = with_bridge(|bridge| {
+        bridge.dlss_reset();
         Ok(())
     });
 }
@@ -7819,5 +8462,142 @@ mod tests {
             bridge.fsr4_present_inputs.pushes, 2,
             "identical pushes are still counted"
         );
+    }
+
+    fn probe_window() -> HWND {
+        use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::HBRUSH;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, RegisterClassW, WNDCLASSW,
+            WS_OVERLAPPEDWINDOW,
+        };
+
+        unsafe extern "system" fn probe_wndproc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }
+            .expect("GetModuleHandleW")
+            .into();
+        let class_name = windows::core::w!("RedstoneNativeFsr4Probe");
+        let class = WNDCLASSW {
+            style: windows::Win32::UI::WindowsAndMessaging::WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(probe_wndproc),
+            hInstance: instance,
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = unsafe { RegisterClassW(&class) };
+        unsafe {
+            CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Redstone native FSR4 probe"),
+                WS_OVERLAPPEDWINDOW,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                128,
+                128,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .expect("CreateWindowExW")
+        }
+    }
+
+    fn destroy_probe_window(window: HWND) {
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        let _ = unsafe { DestroyWindow(window) };
+    }
+
+    fn probe_camera_block() -> Vec<f32> {
+        let mut data = vec![0.0f32; redstone_ffx::capture::CAPTURE_FLOAT_COUNT];
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        for block in 0..5 {
+            data[block * 16..block * 16 + 16].copy_from_slice(&identity);
+        }
+        data[83] = 0.0;
+        data[84] = 1.0;
+        data[86] = 1.0;
+        data[89] = 0.0;
+        data[91] = -1.0;
+        data[92] = 0.05;
+        data[93] = 1024.0;
+        data[94] = 1.221_730_5;
+        data[95] = 857.0 / 482.0;
+        data
+    }
+
+    /// The production command layer restores render-pass attachments to COMMON in
+    /// `endRenderPass`; the probe clears without a pass, so do the same transition explicitly.
+    fn restore_common(encoder: u64, texture: u64) {
+        with_bridge(|bridge| {
+            let Bridge {
+                encoders, objects, ..
+            } = bridge;
+            let encoder = require_encoder_mut(encoders, objects, encoder)?;
+            let texture = as_texture(objects.get(texture)?, texture)?;
+            encoder
+                .context
+                .transition_texture(texture, ResourceUse::Common)
+                .map_err(|source| BridgeError::Command {
+                    kind: "probe restore common",
+                    source,
+                })
+        })
+        .expect("restore common");
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: native blit path with capture + FSR4 + back-buffer readback"]
+    fn the_native_blit_path_upscales_a_synthetic_frame() {
+        let _ = create_device().expect("device");
+        assert!(fsr4_is_available(), "FSR4 context");
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 1280, 720, 0).expect("configure");
+        acquire_surface(surface).expect("acquire");
+        let color = create_texture(4 | 8, 6, 857, 482, 1, 1).expect("color");
+        let depth = create_texture(4 | 8, 44, 857, 482, 1, 1).expect("depth");
+        let encoder = create_command_encoder().expect("encoder");
+        begin_command_list(encoder, None).expect("begin");
+        clear_color_texture(encoder, color, [0.25, 0.50, 0.75, 1.0]).expect("clear color");
+        clear_color_texture(encoder, depth, [0.5, 0.0, 0.0, 0.0]).expect("clear depth");
+        restore_common(encoder, color);
+        restore_common(encoder, depth);
+        dlss_begin_frame(true, false);
+        assert!(
+            dlss_capture_frame(encoder, surface, depth, &probe_camera_block()),
+            "capture"
+        );
+        blit_surface(encoder, surface, color).expect("blit");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence"),
+            "submission completed"
+        );
+        let pixels = readback_surface_pixels(surface).expect("readback");
+        let center = &pixels[16..20];
+        evidence(format!(
+            "[dx12-fsr] native blit probe center={center:?} (3x3 RGBA)"
+        ));
+        assert!(
+            center[0] + center[1] + center[2] > 6,
+            "FSR4 native blit left the centre black: {center:?}"
+        );
+        present_surface(surface).expect("present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
     }
 }

@@ -350,6 +350,22 @@ impl Fsr4Runtime {
         self.needs_reset = true;
     }
 
+    /// Ensure a context can serve this dispatch **before** the caller records transitions.
+    ///
+    /// Returns `Ok(true)` when a context was created, `Ok(false)` when it was reused. A
+    /// [`FfxError::ContextRecreateRequired`] tells the caller to wait for device idle,
+    /// [`Self::shutdown`], and retry (the native blit path does exactly that).
+    pub fn prepare_dispatch(
+        &mut self,
+        device: &ID3D12Device,
+        render: (u32, u32),
+        upscale: (u32, u32),
+        color_format: u32,
+    ) -> Result<bool, FfxError> {
+        let flags = choose_create_flags(color_format, read_create_flag_inputs());
+        self.ensure_context(device, render, upscale, flags)
+    }
+
     /// Load the signed runtime on first use, so a direct `dispatch` (without the JNI
     /// `dx12Fsr4IsAvailable` probe) behaves like the oracle's `ensureLibrary` call.
     fn ensure_library(&mut self, device: &ID3D12Device) -> Result<(), FfxError> {

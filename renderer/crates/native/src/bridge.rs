@@ -81,6 +81,35 @@ pub(crate) fn fsr4_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::fsr4_status())?.into_raw())
 }
 
+/// `dx12DlssCaptureFrame`: read the 98-float camera block and run the shared capture pass.
+pub(crate) fn dlss_capture_frame(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    surface: jlong,
+    depth: jlong,
+    data: jfloatArray,
+) -> JniResult<jboolean> {
+    let values = match read_floats(env, data, "dx12DlssCaptureFrame data") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    Ok(
+        if state::dlss_capture_frame(
+            state::as_handle(ctx),
+            state::as_handle(surface),
+            state::as_handle(depth),
+            &values,
+        ) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        },
+    )
+}
+
 /// `dx12GetTimestampNow`: the documented W3 tombstone value (`0`), never an exception.
 ///
 /// The oracle ran a temporary query heap + one-shot submission here. That is a debug-path GPU

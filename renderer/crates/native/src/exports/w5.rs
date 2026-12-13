@@ -31,11 +31,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgReset(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssBeginFrame(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _active: jboolean,
-    _notRenderingGameFrames: jboolean,
+    active: jboolean,
+    notRenderingGameFrames: jboolean,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::dlss_begin_frame(active, notRenderingGameFrames);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Captures depth + a 98-float camera block and generates motion vectors in the shared capture path.
@@ -44,13 +47,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssBeginFrame(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssCaptureFrame(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _surface: jlong,
-    _depthTex: jlong,
-    _data: jfloatArray,
+    ctx: jlong,
+    surface: jlong,
+    depthTex: jlong,
+    data: jfloatArray,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::dlss_capture_frame(env, ctx, surface, depthTex, data)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Resets DLSS temporal history and the AMD FG history on scene/size/config changes.
@@ -60,8 +65,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssReset(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::dlss_reset();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // True when the FSR4 context exists and its config is enabled.
