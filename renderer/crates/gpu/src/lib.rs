@@ -31,12 +31,20 @@
 //! device-lost state machine with per-back-buffer fence rotation. It creates the swapchain and
 //! back buffers but records no passes; the HUD/blit handoff contracts are in
 //! `renderer/docs/SURFACE.md`.
+//!
+//! The W2 command/pipeline core is [`cmd`] and [`pipeline`]: the three-slot command ring with
+//! per-slot fence tickets, the deferred-delete machine, state-tracked copies/clears/render passes,
+//! and the root-signature/PSO machinery keyed by `CreateInfo` identity plus the draw descriptor
+//! ring. That layer records GPU work (it owns the first `ExecuteCommandLists`); the ownership,
+//! ring and deferred-delete contract is `renderer/docs/COMMAND.md` and the pipeline/rebind
+//! contract is `renderer/docs/PIPELINE.md`.
 
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(dead_code)]
 
 pub mod adapter;
+pub mod cmd;
 pub mod contracts;
 pub mod descriptor;
 pub mod device;
@@ -44,11 +52,20 @@ pub mod error;
 pub mod fence;
 pub mod footprint;
 pub mod heap;
+pub mod pipeline;
 pub mod resource;
 pub mod surface;
 pub mod swapchain;
 
 pub use adapter::{AdapterEntry, AdapterInfo, AdapterList, AdapterLuid, AdapterSelection};
+pub use cmd::{
+    COMMAND_WAIT_TIMEOUT, COPY_SCRATCH_ALIGNMENT, COPY_SCRATCH_BLOCK_BYTES, ColorAttachment,
+    CommandContext, CommandError, CommandStats, CommandSync, ComputeBinding, DepthAttachment,
+    DrawState, FenceTicket, ForeignDispatch, RING_SLOTS, RetireQueue, RetireStats, Retired,
+    SUBMIT_LOG_INTERVAL, ValidationCounts, ValidationMessage, ValidationSeverity, ValidationTail,
+    classify_validation_message, color_clear_matches_hint, optimized_color_clear, ring_slot,
+    subresource_index,
+};
 pub use descriptor::{
     CbvSrvUavHeap, DescriptorError, DescriptorWriter, FrameViewAllocator, FrameViewKey,
     FrameViewPlan, FrameViewStats, Sampler, SamplerHeap, TextureView, ViewKind,
@@ -65,6 +82,14 @@ pub use fence::{DEFAULT_WAIT_TIMEOUT, Fence, FenceValues};
 pub use heap::{
     DescriptorHeap, DescriptorHeapType, FrameSlotSpace, HeapBudget, HeapError, HeapSlot,
     PushAllocation, PushRing, PushRingConfig, PushTableLayout, PushWrite, SlotAllocator,
+};
+pub use pipeline::{
+    BindingClass, BindingKind, BlendState, ColorTargetDescription, ComputePipeline,
+    ComputePipelineDesc, ComputeRootPlan, DepthConvention, DepthState, DrawBinding, DrawHeap,
+    GraphicsPipeline, GraphicsPipelineDesc, IdentityCache, IdentityCacheStats, PipelineCache,
+    PipelineError, PipelineKey, PrimitiveTopology, RootLayout, RootSignature, RootSignatureCache,
+    RootSignatureKey, RootSignaturePlan, ShaderBinding, StaticSamplerPreset, VertexElement,
+    corrected_vertex_strides,
 };
 pub use resource::{
     Barrier, BarrierKind, BarrierQueue, BarrierStats, Buffer, BufferUsage, ClearHint, GpuFormat,

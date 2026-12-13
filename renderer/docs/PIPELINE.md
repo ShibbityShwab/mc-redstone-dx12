@@ -1,0 +1,228 @@
+# PIPELINE.md — W2 D3D12 pipelines
+
+Status: **W2 deliverable** (root signatures, PSO builders, the `CreateInfo`-identity cache,
+the draw descriptor ring, the rebind guard). Implementation:
+`renderer/crates/gpu/src/pipeline.rs` (pipeline objects) and `renderer/crates/gpu/src/cmd.rs`
+(recording: `set_pipeline`, `push_descriptors`, `dispatch_compute`, `ForeignDispatch`).
+Contract sources: `renderer/docs/PORTING-MANIFEST-core.md` C8 + C9, §3, §4;
+`renderer/docs/CONTRACTS.md` §4/§5/§6; `renderer/docs/RESOURCES.md`;
+`renderer/docs/COMMAND.md`; and the frozen oracle `native/src/dx12_device.cpp` (tag
+`cpp-reference-2026-12-13`): 3851-3922 (enum maps), 4078-4894 (graphics pipeline),
+4911-5031 (compute pipeline), 5145-5155 (`rebindOwnDrawState`), 5157-5637 (set/push/draw).
+
+The one-sentence contract: **a pipeline is identified by its captured `CreateInfo`, its vertex
+stride comes from its input layout, its root signature is derived from its binding table, and
+the descriptor heap after a foreign dispatch is our own again before the next draw.**
+
+## 1. API map
+
+| Item | Module | Oracle |
+|---|---|---|
+| `PrimitiveTopology` (+ `d3d12`, `topology_type`) | `pipeline` | `toTopologyType` 3900, `toPrimitiveTopology` 3911 |
+| `blend_factor`, `blend_op`, `comparison`, `is_blendable_format` | `pipeline` | 3851-4044 |
+| `dxgi_texel_bytes`, `corrected_vertex_strides` | `pipeline` | `ordinalByteSize` 4414-4480 |
+| `BlendState`, `ColorTargetDescription`, `VertexElement`, `ShaderBinding`, `BindingKind`, `BindingClass`, `StaticSamplerPreset` | `pipeline` | `PipelineDesc` 625-658 |
+| `DepthConvention`, `DepthState` | `pipeline` | creation-time depth hint 1677, compare map 3885 |
+| `GraphicsPipelineDesc` (+ builder) | `pipeline` | captured `CreateInfo` |
+| `RootSignaturePlan`, `ComputeRootPlan`, `RootLayout` | `pipeline` | 4102-4312, 4926-4973 |
+| `RootSignature::{create_graphics, create_compute}`, `RootSignatureCache` | `pipeline` | `D3D12SerializeRootSignature` + `CreateRootSignature` |
+| `PipelineKey`, `IdentityCache<V>`, `PipelineCache`, `IdentityCacheStats` | `pipeline` | the Java-side identity cache (`J:Dx12Device.java` 117-137, 328-401) |
+| `GraphicsPipeline`, `ComputePipeline`, `ComputePipelineDesc` | `pipeline` | `Dx12Pipeline` / `Dx12ComputePipeline` (`h` 606-690) |
+| `DrawHeap` (shader-visible push ring), `PushRingConfig` | `pipeline` + `heap` | per-frame draw heap 2685-2689, 5250-5558 |
+| `DrawBinding`, `ComputeBinding` | `pipeline` / `cmd` | `DrawBinding` 801-837, `ComputeBinding` 693-698 |
+| `CommandContext::{set_pipeline, set_vertex_buffer, set_index_buffer, push_descriptors, dispatch_compute, draw_*}` | `cmd` | 5157-5775 |
+| `ForeignDispatch` guard, `DrawState`, `rebind_own_draw_state` | `cmd` | 5145-5155 |
+
+## 2. Identity: the PSO cache is keyed by `CreateInfo`, never by name or pointer
+
+`PipelineKey::of(&GraphicsPipelineDesc)` digests every field that reaches the PSO — VS/PS
+bytecode, colour targets and blend, depth state, topology, vertex elements, shader bindings,
+reflected extra registers — and **not** `name`. Two independent 64-bit FNV passes make the
+digest; the map is `digest → [entries]` and each entry keeps its full descriptor, so a lookup
+re-compares the descriptor before reporting a hit. Consequences:
+
+* two `CreateInfo`s that differ only by name are the same pipeline (no duplicate PSO);
+* two that differ in one binding, format, topology or blend are different pipelines;
+* a digest collision costs one comparison and is counted (`IdentityCacheStats::digest_collisions`),
+  it cannot return the wrong pipeline;
+* `IdentityCache::remove(desc)` / `clear()` are the eviction surface; every removal is counted.
+
+The historical incident this closes is the name-keyed cache that built `CHECK_WATER_MASK`
+twice with different binding tables: `setUniform(9)` went out of range and the water mask was
+replaced by the block atlas (`CONTRACTS.md` §4, `AGENTS.md` §6).
+
+Name is still useful: `GraphicsPipelineDesc::with_name` writes the `ID3D12Object` debug name
+(PSO + root signature) so a debug-layer message is attributable without a pointer.
+
+## 3. Vertex stride comes from the input layout
+
+`VertexElement` has `location`, `binding`, `format`, `offset`, `step_rate`, `semantic` — and
+**no stride**. `corrected_vertex_strides` computes `max(offset + byte_size(format))` and
+assigns that stride to every input slot present in the layout (the oracle's behaviour,
+4412-4480), and `GraphicsPipeline::vertex_stride(slot)` is what `set_vertex_buffer` reads.
+The client's `getVertexSize()` value is not accepted anywhere in this API; binding a vertex
+buffer without a pipeline is a typed error (`CommandError::NoPipeline`).
+
+`VertexElement::semantic_split()` moves a trailing numeric suffix into `SemanticIndex`
+(`"TEXCOORD2"` → `("TEXCOORD", 2)`), because D3D12 requires the number in the index field.
+
+## 4. Root signatures: one plan, two consumers
+
+`RootSignaturePlan` (graphics) is ordered exactly like the oracle's:
+
+```
+[root CBV 0..cbv_count)             descriptor table: SRV            descriptor table: UAV
+ CBV root descriptors               one 1-descriptor range per       one 1-descriptor range per
+ (SetGraphicsRootConstantBufferView) SRV register, APPEND offsets      UAV register, APPEND offsets
+                                    + reflected extras at the tail    + reflected extras at the tail
+```
+
+`RootSignaturePlan::layout()` returns the root-parameter indices a recording call needs
+(`cbv_count`, `srv_table`, `uav_table`, `root_constants`), so no consumer hard-codes an index.
+Static samplers are derived from the binding kind (texture → point/wrap, sampled image →
+linear/clamp, voxel LOD → point-mip-linear/clamp, 3D noise → linear/wrap), matching
+4146-4174.
+
+`ComputeRootPlan` is `[0] = b0 <const_count × 32-bit values>` (omitted at 0) plus one merged
+SRV-then-UAV table. `const_count` goes through `contracts::RootConstantLayout`, so the
+64-DWORD budget is rejected before `CreateRootSignature` can return an unlabelled
+`E_INVALIDARG` (`CONTRACTS.md` §5). `srv + uav` is capped at the oracle's 60.
+
+`RootSignatureCache` keys signatures by the plan (`RootSignatureKey::Graphics(plan)` /
+`::Compute(plan)`), so pipelines that share parameters share one `ID3D12RootSignature`.
+Serialisation uses `D3D12SerializeRootSignature(V1_0)`; the error blob is carried in
+`PipelineError::RootSignatureSerialization` so an `E_INVALIDARG` is diagnosable.
+
+## 5. The ERROR 690 pair
+
+The oracle appends one 1-descriptor SRV/UAV range per *reflected* register the binding table
+does not declare, and writes a NULL descriptor at the matching table slot on every push. Doing
+only one half is worse than the original warning (it points at another draw's descriptor).
+
+Here both halves move in lockstep by construction:
+
+* the ranges are `GraphicsPipelineDesc::extra_srv_registers` / `extra_uav_registers`, appended
+  by `RootSignaturePlan::graphics` after the declared registers;
+* the NULL tail is `heap::PushTableLayout::new(srv, uav, extra_srv, extra_uav)`, whose
+  `writes()` plan is the ordered filler (`Srv*`, `NullSrv*`, `Uav*`, `NullUav*`) and whose
+  `total()` **includes** the tail, so a ring reservation cannot forget it;
+* `push_descriptors` writes the NULL tail at `layout.null_srv_start()` / `null_uav_start()` and
+  binds the tables after the tail.
+
+`GraphicsPipeline::extra_srv_registers()` / `extra_uav_registers()` expose the counts for
+callers that need the oracle's "return an invalid handle for subpass-only pipelines" policy;
+that policy is a frontend decision and is not baked into the Rust type.
+
+Shader reflection itself (DXBC → registers) belongs to `redstone-shaders`; this layer consumes
+the finished lists, which is why a pipeline can be built in a CPU test without a DXC pass.
+
+## 6. Descriptor heap binding and `pushDescriptors`
+
+`DrawHeap` wraps a shader-visible `CBV_SRV_UAV` heap (the shipped 622,592-slot ring:
+4 sections × (131,072 sync + 24,576 worker)) and a `PushRing` behind a mutex:
+
+* `begin_frame(fence_value)` selects the section (`fence_value % 4`);
+* `reserve(&PushTableLayout)` bump-allocates inside the section and reports the oracle's
+  `next/need/cap/section/fence` profile when a reservation would cross it (never a silent
+  wrap);
+* `cpu_handle(slot)` / `gpu_handle(slot)` are absolute ring slots.
+
+A `CommandContext` creates one lazily at its first `push_descriptors` (most one-shot contexts
+never draw) and a higher layer may share one with `set_draw_heap` — the W6 render thread will,
+exactly like the oracle's single process-wide `gCtx.drawHeap`.
+
+`push_descriptors`:
+
+1. requires a bound pipeline and validates the binding list against the pipeline's captured
+   table — same length, and every index the same `BindingClass` (a mismatch is
+   `BindingCountMismatch`/`BindingClassMismatch`, not a silently shifted table);
+2. builds the `PushTableLayout` from the real counts plus the pipeline's reflected extras,
+   reserves it, and writes descriptors with `DescriptorWriter` (`copy_from` for texture SRVs,
+   `write_buffer_srv`/`write_buffer_uav` for texel/structured buffers, `write_null_srv`/`uav`
+   for the tail);
+3. transitions exactly what it binds (CBV → `VERTEX_AND_CONSTANT_BUFFER`, SRV textures →
+   `SHADER_RESOURCE`, UAV → `UNORDERED_ACCESS`) — a sampled texture left in `COMMON` is
+   undefined behaviour and was a full black screen;
+4. binds the SRV/UAV tables at the reservation's **real GPU offset** (binding the heap start
+   made every frame read frame 0's descriptors → black screen);
+5. inserts one UAV barrier per storage buffer before the draw.
+
+## 7. `rebindOwnDrawState` is structural
+
+`ffxDispatch` leaves the provider's root signature and descriptor heap bound; the historical
+symptom was `DEVICE_HUNG` with wild UAV writes (`AGENTS.md` §6). The oracle centralised the
+restore in `rebindOwnDrawState` and told call sites not to copy it. In Rust:
+
+```rust
+let guard = ForeignDispatch::begin(ctx);   // borrows the draw state, snapshots the list
+// ... provider call with guard.command_list() ...
+drop(guard);                               // invalidates on drop, including on early return
+```
+
+`Drop` runs `DrawState::invalidate()`: the cached `(root signature, PSO, topology)`, the
+current pipeline and the "our heap is bound" flag are cleared, and the counter
+`gpu.cmd.rebind` increments. The plain `CommandContext::rebind_own_draw_state()` remains for
+paths that cannot hold a guard.
+
+`set_pipeline`'s fast path compares the full `(root signature, PSO, topology)` triple. The
+oracle's PSO-pointer-only cache is exactly the bug: the same PSO re-bound after a foreign
+dispatch kept the foreign root signature.
+
+## 8. Compute dispatches
+
+`ComputePipeline::create(device, &desc, &mut roots)` builds the root signature (shared via
+`RootSignatureCache`), the PSO, and — when it has bindings — its own shader-visible heap of
+`3 × (srv + uav)` slots (`COMPUTE_RING_SLOTS`, the oracle's `kComputeRing`).
+
+`CommandContext::dispatch_compute(..)`:
+
+* validates `srv`/`uav` counts against the plan and the constant count against the declared
+  block and the 64-DWORD budget;
+* validates each `ComputeBinding` (`count > 0`, `stride > 0`, view inside the buffer);
+* writes slot `ring_slot % 3`'s SRVs then UAVs, transitions their buffers, binds the merged
+  table at that slot's GPU handle, sets root constants, dispatches;
+* inserts a UAV barrier per UAV buffer (UAV writes must be visible to later reads in the same
+  list) and then invalidates the draw-state cache because the compute root signature and heap
+  are now bound.
+
+## 9. W3 consumers
+
+| Consumer | Uses |
+|---|---|
+| `passes::blit` | `GraphicsPipelineDesc` with a full-screen triangle/quad layout, `DrawHeap` + `push_descriptors` for the source SRV and the `b0` CBV, `begin_render_pass` with the back-buffer RTV |
+| `passes::hud_composite` | `push_descriptors` for the HUD texture SRV + sampler preset, the same draw heap section as the frame |
+| `passes::item_atlas` | `begin_render_pass(render_area = Some(slot))` (full-attachment viewport, slot scissor) and `clear_color_region` |
+| `passes::lod` | `ComputePipeline` + `dispatch_compute` for GPU mesh generation, then `set_vertex_buffer` with the pipeline-derived stride |
+| `redstone-ffx::*` (W5) | `ForeignDispatch` around every provider dispatch, then `set_pipeline` + `push_descriptors` again |
+| `redstone-rt` (W4) | `RootSignatureCache` sharing for the G-buffer/hand-denoise plans; `RootConstants<N>` for their 48-DWORD blocks |
+
+## 10. Verification (this task)
+
+CPU tests in `pipeline::tests` (no device): enum maps (topology/blend/compare/blendable
+formats/texel sizes), semantic splitting, stride correction and slot validation, root-plan
+layout (CBV→SRV→UAV table indices), reflected-extra tail pairing with `PushTableLayout`,
+duplicate-register rejection, the 64-DWORD compute budget and the 60-binding cap, descriptor
+validation, render-target-count semantics, **pipeline identity by `CreateInfo`** (name-free,
+every PSO-visible field separates), cache hit/miss/collision/eviction accounting, and root
+signature key equality. `cmd::tests` covers the recording half (ring rotation, fences, deferred
+deletes, copies, viewport/scissor, clear kinds).
+
+The two lease-gated probes (`#[ignore]`) are
+`pipeline::tests::root_signature_creation_requires_a_lease` (creates a graphics and a compute
+root signature against a real device and checks the cache returns the same object) and
+`cmd::tests::command_smoke_probe_requires_a_lease` (the full submit/readback probe). Neither
+was executed in this task — see `COMMAND.md` §8 for the exact lease commands.
+
+## 11. Deviations and open items
+
+| Item | Decision |
+|---|---|
+| Shader compilation/reflection | Not in this module: `redstone-shaders` owns DXC/D3DCompile and DXBC reflection. The builders consume finished bytecode + explicit reflected-register lists (`PORTING-MANIFEST-core.md` §7 edge) |
+| Depth variant DSV format | The oracle hard-codes `D32_FLOAT` for the `withDepth` variant; here the declared `DepthState::format` is used. The product profile is D32, so shipped behaviour is identical, and a D24 pass can no longer create a PSO/DSV format mismatch |
+| Two PSO variants | Preserved, including the "no colour attachments → reuse the depth variant" rule (a PSO with neither RTV nor DSV is illegal). `GraphicsPipeline::without_depth_is_distinct()` reports which case applies |
+| "Skip policy" for reflected-only pipelines | Not enforced here. `extra_srv/extra_uav` non-empty is reported; returning an invalid handle is the W3 frontend's decision (the oracle returned null so the client would not draw) |
+| Blend on a non-blendable format | Disabled per target with a warning + counter instead of failing PSO creation (the 26.4 OIT/depth-bounds case) |
+| `setPipeline` fast path | Keyed on `(root signature, PSO, topology)` instead of the PSO pointer alone |
+| `pushDescriptors` binding order | Count/class validated against the captured table; the oracle silently used the draw order as the table order |
+| Draw heap ownership | Per-context and lazily created in W2; shareable through `CommandContext::set_draw_heap`. The process-wide shared ring is the W6 async-thread decision |
+| Root signature V1_1 / descriptor-range offsets | The oracle's V1_0 serialisation with APPEND offsets is preserved; nothing needs `DescriptorRange` offsets until W4's RTPSO (`ShaderTableLayout` covers that separately) |
