@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 next | blit/HUD/JNI integration first, then DXR/RT and FSR4/FG/RR/NRC |
+| W3 / W4 / W5 | W3 in progress | JNI device/resource bridge green; command encoder/surface/blit next; then DXR/RT and FSR4/FG/RR/NRC |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -66,7 +66,8 @@ reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, h
 packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java
 AMD-only settings surface; `6a182ad` jar notices; `dc2c242` AGENTS context diet; `2187817` canonical
 STATUS; `5d63c25` W2 device; `d6b774d` Redstone Render rebrand; `4819bf4` W2 resources; `3c3ca8d` W2
-swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipeline.
+swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipeline; `47a3b93` W3 JNI
+device/resource bridge.
 
 Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -81,6 +82,9 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 - Command smoke (leased): 2 lists / 2 submits / 8 barriers / 3 copies / 1 optimized clear, readback
   `uploaded=0x7F cleared=0x00`, fence waited; **validation clean (0 error / 0 warning)**. It caught and
   fixed the WARNING 820 clear-hint mismatch.
+- JNI bridge (leased, temp JVM): `dx12CreateDevice` on the RX 9070 XT, caps/timestamp, a real
+  texture/buffer/sampler/view with generation-checked handles, map write/read and destroy; **21/21 checks,
+  0 failures**, export diff still 199/199.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -137,9 +141,10 @@ Evidence (no Minecraft launch; GPU probes ran under a factory lease, otherwise C
 
 ## 6. Where to look next
 
-- **W3 JNI/device-surface wiring next**: expose W2 device/surface/pipeline/command through the Java-called
-  JNI exports, deploy the Rust DLL into the factory instance, and reach the first in-client load under a
-  client lease. Then blit/HUD/composite and the first golden-frame comparison. Read
+- **W3 JNI wiring next**: command encoder/submit/fence and surface configure/acquire/present/blit
+  exports, then deploy the Rust DLL into the factory instance and reach the first in-client load under a
+  client lease. Then HUD/composite and the first golden-frame comparison. Read
+  [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
 - **Then W3-W5** in wave order: passes -> DXR/RT -> FFX (upscale, FG, RR, NRC); each wave has a row in
