@@ -175,7 +175,7 @@ A change is not done until you can show all three:
    ```
 
 Leave the client **running in-world**, config restored, and write your findings to
-`docs/STATUS-26.4-d3d12.md` (or a new dated doc) with the evidence inline.
+`docs/STATUS.md` (or a new dated doc) with the evidence inline.
 
 ---
 

@@ -10,7 +10,7 @@ whose renderer is swappable. See [Architecture](#architecture) for why that is n
 > **Rewrite in progress (2026-12-13):** the native renderer is being rewritten in Rust under `renderer/`.
 > The C++ tree in `native/` is frozen at tag `cpp-reference-2026-12-13`; this README describes that
 > baseline until the Rust renderer reaches parity. The authoritative product definition is
-> `docs/PRODUCT.md`.
+> `docs/PRODUCT.md`; current state and open issues are in `docs/STATUS.md`.
 
 > **Status: experimental.** It runs, renders and is usable, but several defects are open (see
 > [Known issues](#known-issues)). Not affiliated with Mojang, Microsoft, NVIDIA or AMD.
@@ -52,7 +52,7 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 
 | Feature | State | Evidence |
 |---|---|---|
-| D3D12 backend for 26.4 | ✅ | 173 JNI natives, in-world at ~120 fps |
+| D3D12 backend for 26.4 | ✅ | 199 JNI exports (197 Java natives), in-world at ~120 fps |
 | FSR 4 upscaling (4.1.2) | ✅ | `src=857x482 out=1280x720` (67% render scale) |
 | DXR sun shadows | ✅ | authored HLSL, sun cone 0.267° (physical), `ratio=1.00` vs denoiser `angularRadius` |
 | Hand denoiser | ✅ | 0.1658 → 0.0376 noise with Ray Regeneration |

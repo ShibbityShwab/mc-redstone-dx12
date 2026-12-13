@@ -1,5 +1,7 @@
 # STATUS — Minecraft 26.4 on DirectX 12
 
+> **HISTORICAL - superseded by docs/STATUS.md.** Snapshot of the pre-Rust C++ renderer, 2026-12-09; kept as evidence, not current.
+
 Last verified: 2026-12-09 21:30 local (evening program - see section 8). Client `Minecraft* 26.4`, DX12 backend, FSR 4 + RT shadows.
 This revision **re-verified the three reported "26.4 regressions" against measurements** and fixed
 what was actually broken in the backend. Two of the three turned out to be measurement artifacts of

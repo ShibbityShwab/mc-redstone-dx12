@@ -257,7 +257,7 @@ Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency 
 
 ## 11. Evidence index
 
-* Architecture/current state: `README.md`, `AGENTS.md`, `docs/STATUS-26.4-d3d12.md`
+* Architecture/current state: `README.md`, `AGENTS.md`, `docs/STATUS.md`
 * Product constraints: `docs/STRATEGY-REALMS-AMD-REMIX-LOOK.md`, `docs/RTX-REMIX-FEASIBILITY-2026-12-10.md`
 * Remix gap: `docs/REMIX-ARCHITECTURE-PORT.md`
 * Rust porting contracts: `renderer/README.md`, `renderer/docs/PORTING-MANIFEST.md`,

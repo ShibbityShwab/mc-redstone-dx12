@@ -13,7 +13,7 @@ presented frame `fails=0`, no freeze / TDR / crash. The shipped profile does **n
 
 ---
 
-## 1. Symptom (as recorded in `docs/STATUS-26.4-d3d12.md` §5)
+## 1. Symptom (as recorded in `docs/archive/STATUS-26.4-2026-12-09.md` §5)
 
 `amd_fg=1` + `hud_native=1` on 26.4: FI swapchain, FG context, configure #1..#3, prepare and the
 interpolation dispatch all succeed, then the process freezes on the first **generated** frame's

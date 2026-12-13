@@ -114,4 +114,4 @@ methods in `Dx12Native`; all 173 are exported. The verified backup was never ove
 
 ## Verification (staged)
 
-See `STATUS-26.4-d3d12.md` for the log lines.
+See `docs/archive/STATUS-26.4-2026-12-09.md` for the log lines.

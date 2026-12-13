@@ -1,0 +1,139 @@
+# STATUS - Redstone Render
+
+Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
+[PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
+
+Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is not merged to `main`.
+
+## 1. Current truth
+
+| Item | Value | Evidence |
+|---|---|---|
+| Branch / head | `redstone-render` @ `dc2c242` when written; 9 commits ahead of the freeze tag (the branch advances) | `git log` |
+| Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
+| Oracle role | `native/` + `java-mod/` are reference only; deployable for A/B, no new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
+| Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
+| Last verified baseline | 9/9 rows, run tag `hdr-default`, 2026-12-13T04:44Z | [baseline-matrix.jsonl](../bench/baseline-matrix.jsonl) |
+| Open default decision | all-on shipped profile vs the owner-observed clean profile (below) | [PRODUCT.md](PRODUCT.md) §4, §10 |
+
+**Shipped defaults** (owner decisions 2026-12-09 all-on, 2026-12-13 HDR10 auto; do not change without the
+owner):
+
+```
+render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
+rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1  dx12_bench=0
+hdr=1            hdr_paper_white_nits=203        # auto: HDR10 when Windows HDR is on, SDR otherwise
+```
+
+**Last verified baseline** (measured 2026-12-13, factory world seed 20261213, RX 9070 XT, 1280x720, HDR10 active):
+
+| Metric | Value |
+|---|---|
+| rows / captures | 9/9 rows, 9 PNGs, health 10 and alive |
+| fps | **mean 79.1**, range 75.2-85.5 |
+| shadow masks | raw 0.35-1.00, resolved 0.35-0.98 |
+| build | DLL `8036c52a...`, jar `6ee413c2...`, Java 25.0.5.1 |
+| profile | all-on, `hdr=1`, render_scale 67 (effective config recorded in every row) |
+| method | per-row median of 3 core matrices, re-recorded for HDR ([BENCHMARK-WORLD-2026-12-13.md](BENCHMARK-WORLD-2026-12-13.md)) |
+
+Measured vs quoted: **79.1 fps mean is measured** (file above; each row carries one harness scene-setup
+warning, `player unsafe` with health 10 and alive, and no row failed). **~74.3 all-on / ~119.5 all-off are
+quoted** from the 2026-12-09 series
+([ALL-REDSTONE-ON-2026-12-09.md](ALL-REDSTONE-ON-2026-12-09.md) §3): different world, pre-HDR,
+pre-async-FG, measured at the 120 fps cap. The HDR report quotes 78.2 (70.9-85.1) for a same-build run;
+the committed file is authoritative ([HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10).
+
+**Open conflict (do not resolve by picking a side).** AGENTS §4 ships all-on. The 2026-12-10 owner A/B
+chose a playable clean profile: `render_scale=100`, `amd_fg=1`, `rt_denoise=0`, `rt_nrc=0`, because NRC
+showed a translucent camera-parallaxed veil/glare and RR showed pop-in
+([ARTIFACTS-2026-12-10.md](archive/ARTIFACTS-2026-12-10.md)). CASE-0002 (NRC veil) and CASE-0004 (RR+FG
+cost) have since been factory-accepted with measured evidence, but the default-preset choice has not been
+re-adjudicated by the owner, and PRODUCT §4.2 requires the shipped preset to have no known artifacts. The
+benchmark baseline is all-on; the clean profile is a user-facing configuration, not a baseline.
+
+## 2. Rust rewrite progress
+
+| Wave | Status | Scope |
+|---|---|---|
+| W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
+| W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
+| W2 | next / starting | device, queues, heaps, PSO cache, barriers, copies, swapchain, surface (72 exports) |
+| W3 / W4 / W5 | not started | raster/HUD/blit/LOD; DXR/BLAS/TLAS/SBT/G-buffer/denoise; FSR4/FG/RR/NRC |
+| W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
+
+Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
+reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
+packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java
+AMD-only settings surface (DLSS/XeSS controls removed).
+
+Evidence (all CPU-side; no Minecraft launch, GPU lease or client tier):
+
+- ABI: **197 Java natives / 199 `Java_*` exports**, 2 orphan exports, 50 declared-but-uncalled, 9
+  oracle-only non-JNI entry points; the Rust DLL matches **199/199** (`missing=0 extra=0`) and a temp-JVM
+  smoke resolves **197/197** natives; `gen_abi.py --check` is the gate ([ABI.md](../renderer/docs/ABI.md)).
+- Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
+  reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
+  ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
+- Tests: **125** Rust tests (124 `#[test]` + 1 doctest; diag 36, gpu 53, rt 10, shaders 25), `cargo fmt`
+  clean, `clippy -D warnings` clean per documented crate runs, `cargo check --workspace` clean.
+- DIAG: append-only file sink, levels, counters, validation sink, device-lost/DRED line formats
+  ([DIAG.md](../renderer/docs/DIAG.md)).
+- FOOTPRINT: 74-format table and upload/readback plans; the C++ D32 mis-sizes are rejected
+  ([FOOTPRINT.md](../renderer/docs/FOOTPRINT.md)).
+- VERTEX-DECODE: 26.4 packed face decode pinned to a 1696-byte captured section (SHA-256 in the test);
+  the old float3 interpretation is documented as the regression
+  ([VERTEX-DECODE.md](../renderer/docs/VERTEX-DECODE.md)).
+- SHADERS: catalog with hashes; the NRC header is stale by 311 lines (W5)
+  ([SHADERS.md](../renderer/docs/SHADERS.md)).
+
+## 3. Known issues / open evidence
+
+| Issue | Current state | Evidence |
+|---|---|---|
+| NRC composite veil/glare (CASE-0002) | factory-accepted 2026-12-13: sky delta 0.0, veil DC 0.00136, AC 0.00464, coverage 0.083%, p99 0.0161, all inside the research-backed bounds; owner visual sign-off still pending | CASE-0002, RUN-20261213-101558-3dc7af |
+| RR pop-in (owner-observed) | still open; rotation/history candidates listed, no fix recorded in the case ledger; needs an owner re-test on the current build | [ARTIFACTS-2026-12-10.md](archive/ARTIFACTS-2026-12-10.md) |
+| RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
+| Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
+| C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
+| No in-client Rust smoke | the Rust `dx12_mc.dll` has never loaded in Minecraft; the ABI proof is source + temp-JVM only | [ABI.md](../renderer/docs/ABI.md) |
+| Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
+| Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
+
+## 4. Factory state
+
+- Cases: **14 total = 13 done + 1 cancelled** (CASE-0008 DEVICE_HUNG was cancelled as a harness defect:
+  the only reproduction was an unsafe scenario, and safe campaigns plus an unsafe retry were clean). No
+  open/working/review cases; owner queue entries are done but owner-visible (CASE-0002, CASE-0004).
+- Latest runs: unit `RUN-20261213-123853-80e11c` **pass 15/15** (previous unit `RUN-20261213-123047-7c47d1`
+  pass; opt, shader, smoke and core runs also pass).
+- Benchmark lane: one harness, `scripts/bench.ps1` (spec [HARNESS.md](HARNESS.md)); a fixed-seed factory
+  world is installed from a hash-verified template before every client run and the user save is untouched;
+  the committed baseline is the per-row median of three core matrices.
+- Workspace: cleanup reported **11.72 GB -> 1.16 GB** at the 2026-12-13 consolidation (not committed as a
+  report); measured now **1.47 GB** (0.46 `.gradle`, 0.57 `renderer/`), under PRODUCT's ~1.5 GB target.
+- Owner gates unchanged: shipped defaults, visual quality, dependencies/SDKs, merge to `main`. Automation
+  has not merged to `main`; the factory lane alone is ready for owner review
+  ([PROMOTION-2026-12-13.md](PROMOTION-2026-12-13.md), [factory/STATUS.md](../factory/STATUS.md)).
+
+## 5. Open owner decisions
+
+| Decision | State / options | Impact |
+|---|---|---|
+| Final public name | working name "Redstone Render" adopted; a neutral alternative remains possible before release | public identity, not code |
+| v1 scope | default: Rust parity with the current feature set and stability first; new RTX-look features after parity | cutover gate |
+| AMD DLL distribution | bundle the signed FSR 2.4 DLLs with notices, or keep requiring the SDK download | install friction vs licence/notices |
+| Shipped all-on vs clean default | all-on (current) vs `render_scale=100` + FG, RR/NRC off (owner-observed clean) | ships an artifact or loses features; PRODUCT §4.2 |
+
+## 6. Where to look next
+
+- **W2 device layer next**: `redstone-gpu` device/queues/heaps/PSO cache/barriers/copies/swapchain/surface.
+  Read [PORTING-MANIFEST-core.md](../renderer/docs/PORTING-MANIFEST-core.md) with
+  [CONTRACTS.md](../renderer/docs/CONTRACTS.md); W2 owns 72 exports and the first client-load smoke.
+- **Then W3-W5** in wave order: passes -> DXR/RT -> FFX (upscale, FG, RR, NRC); each wave has a row in
+  [PORTING-MANIFEST.md](../renderer/docs/PORTING-MANIFEST.md) and an acceptance test.
+- **Gates, not adjectives**: unit tier is the inner loop (~10 s); GPU/client tiers are serialized through
+  the factory lease; serious gates are a differential C++/Rust capture, the 10-minute soak and the ABI
+  export diff. Product framing and the full plan: [PRODUCT.md](PRODUCT.md) §7, §9.
+
+Evidence rule: measured numbers name their artifact; quoted numbers name the dated report. Do not edit
+`native/` or `java-mod/` without an explicit task.

@@ -810,7 +810,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     /**
      * Samplers a pipeline may legitimately leave unbound, for which ANY live view is an acceptable
      * neutral placeholder because the effect that reads them is disabled on this backend anyway
-     * (26.4's depth-bounds / OIT chain is skipped: STATUS-26.4-d3d12.md §3).
+     * (26.4's depth-bounds / OIT chain is skipped: docs/archive/STATUS-26.4-2026-12-09.md §3).
      *
      * <p>{@code WaterMaskSampler} is deliberately NOT here. It is a real input (a depth mask), and
      * substituting the block atlas painted atlas texels into the water discard test — that was the
