@@ -1,7 +1,8 @@
 # Shader catalog and embedding (`redstone-shaders`)
 
-Status: **W1 deliverable, extended by W4.2 and the W5.4 NRC resync** (2026-12-13, branch
-`redstone-render`). This document is the contract for
+Status: **W1 deliverable, extended by W4.2 and the W5.4 NRC resync, with the W5.5 NRC
+provider/context/buffer-contract milestone landed** (2026-12-13, branch `redstone-render`). This
+document is the contract for
 `renderer/crates/shaders`; the C++ tree `native/` at tag `cpp-reference-2026-12-13` is the behavioural
 oracle and is read-only. Read alongside `renderer/README.md`,
 `renderer/docs/PORTING-MANIFEST-support.md` §4, `renderer/docs/PORTING-MANIFEST-rt.md` §6 and
@@ -16,9 +17,10 @@ Counts: **9 authored** shaders embedded (3 RT libraries + NRC + 2 renderer-owned
 compute guide/denoise passes), **19 pending** shaders catalogued (C++-only, no `.hlsl`), and **3
 C++-oracle `lib_6_3` RT libraries**, matching the C++ oracle's three `CreateStateObject` calls.
 Eight of the nine are baked at build time (the three RT libraries + the two snapshots + the three
-`cs_6_0` compute passes); **`nrc_gi` is `source-only`** in W5.4 — pinned, embedded and hashed, but
-not compiled by `build.rs` yet (its seven `cs_6_5` entry points need per-entry artifacts, the next
-NRC step).
+`cs_6_0` compute passes); **`nrc_gi` is `source-only`** — pinned, embedded and hashed, but not
+compiled by `build.rs` yet (its seven `cs_6_5` entry points need per-entry artifacts, the next NRC
+step and the only thing between the verified W5.5 provider/44-12-4-contract/inference path and the
+live A–D frame loop).
 
 ---
 
@@ -248,7 +250,10 @@ hashed, but this build produces **no** artifact for it. NRC's seven entry points
 functions compiled one per entry by the oracle's runtime DXC loader (`nrc_gi.cpp:268-311`), and the
 build-time artifact table is one-artifact-per-source. The Rust NRC stage must add per-entry
 artifacts; until then the pinned `renderer/crates/shaders/hlsl/nrc_gi.hlsl` is the single source of
-truth and `nrc_gi` reports `compile=source-only` with header state `STALE`.
+truth and `nrc_gi` reports `compile=source-only` with header state `STALE`. W5.5 (provider, worker
+context prewarm, 44/12/4 `BufferContract` and one SEH-guarded inference dispatch, GPU-verified) did
+not change this line: the seven entries are still uncompiled because they are per-entry artifacts,
+not one artifact per source (`FFX.md` §9.4).
 
 **RT/NRC target decision (`PORTING-MANIFEST-rt.md` §6).** Compile at **build time** with
 `dxc.exe -T <target> -O3 -HV 2018` plus the define set above, one artifact per define set, instead of the
@@ -391,8 +396,9 @@ byte offset, ring constants). The tests construct no compiler and do not need `d
    byte-for-byte at `renderer/crates/shaders/hlsl/nrc_gi.hlsl`. W5.4 pinned it (SHA-256 `ba30a880…`),
    recorded the stale header's declared hash (`eba62f2b…`) and embedded-body hash (`a3d64df8…`), and
    measured the delta at **25 lines** (not ~311). Regenerating `native/src/nrc_gi_hlsl.h` is a
-   C++-owner action; the Rust tree does not consume the stale header. The next step is the NRC
-   context/44-12-4 buffer contract/inference dispatch.
+   C++-owner action; the Rust tree does not consume the stale header. W5.5 landed the NRC context,
+   the 44-12-4 buffer contract and the synthetic inference dispatch; the next step is the seven
+   per-entry `cs_6_5` DXIL artifacts (stages A–D).
 2. **Blit/HUD/frame-gen and inline compute have no `.hlsl`.** Text lives in C++ literals; W3/W4/W5 own the
    extraction. Until then the catalog can prove *which* literal (path + symbol) but cannot hash the text.
 3. **Fallback DXIL blobs have no committed generator.** `rt_shadow_bytes.h` is to be dropped; the DXR

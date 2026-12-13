@@ -1,7 +1,8 @@
 //! AMD FidelityFX SDK 2.4 integration (W5): FSR4 upscaling, Frame Generation, Ray Regeneration,
 //! Radiance Caching. The SDK is loaded at runtime from app-local signed DLLs; never vendor binaries.
 //!
-//! W5.1 (this milestone) implements the `ffx-sys`-style foundation plus FSR4:
+//! W5.1 implements the `ffx-sys`-style foundation plus FSR4; W5.2-W5.5 add the capture/blit
+//! handoff, Frame Generation, Ray Regeneration and Radiance Caching:
 //!
 //! * [`api`] — the hand-written C ABI (`repr(C)` structs, version/flags/return codes,
 //!   `ffxApiGetResourceDX12`), layout-tested against the SDK headers;
@@ -15,6 +16,12 @@
 //! * [`rayregen`] — Ray Regeneration (denoiser 1.2.1): the signal/config contract, the denoiser
 //!   context, the `ffxDispatchDescDenoiser` chain through the SEH guard, honest status text, and
 //!   the synthetic prepare/dispatch/readback GPU probe (`fsr_ray_regeneration.cpp:529-2125`);
+//! * [`contract`] — the documented FFX **buffer** contract: the 44 B / 12 B / 2 x u32 Radiance
+//!   Caching record layouts, the one constructor for an FFX-visible buffer (explicit stride,
+//!   `Height == 1` handling, read-back assertions) and its typed rejections;
+//! * [`radiance_cache`] — Radiance Caching (NRC 0.9.0): the config contract, the worker-thread
+//!   context prewarm, the five provider buffers, honest status, and the synthetic
+//!   context/contract/inference/readback probe (`nrc_gi.cpp`, `fsr_radiance_cache.cpp`);
 //! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
 //!
 //! The Rust frame-capture layer (depth + camera motion vectors) is W2 work that has not landed,
@@ -26,10 +33,13 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod api;
+mod barrier;
 pub mod capture;
+pub mod contract;
 pub mod framegen;
 pub mod guarded;
 pub mod loader;
+pub mod radiance_cache;
 pub mod rayregen;
 pub mod upscale;
 
@@ -95,9 +105,24 @@ pub enum FfxError {
          R32_FLOAT / *_FLOAT"
     )]
     DepthGuide { role: &'static str, format: u32 },
+    /// An FFX buffer description was rejected by [`contract::BufferContract`]: a zero/one stride,
+    /// a resource whose D3D12 `Width` is not the contract allocation, or a description that did
+    /// not take the rewritten stride/size (`PORTING-MANIFEST-ffx.md` §7, the stride-1 trap).
+    ///
+    /// This is always raised **before** `ffxDispatch`: a false-positive dispatch with a wrong
+    /// stride does not return an FFX error code, it silently corrupts memory and eventually
+    /// removes the device.
+    #[error("FFX buffer contract rejected for '{name}': {reason}")]
+    BufferContract { name: &'static str, reason: String },
     /// A larger context is required; the caller must wait for the GPU to idle and recreate it.
     #[error("FSR4 context recreate required: {reason}")]
     ContextRecreateRequired { reason: String },
+    /// Radiance Caching is not ready yet: the context worker is still compiling (or produced no
+    /// context). While the worker is still compiling `ensure` returns `Ok(false)` (no error); this
+    /// variant means the configuration cannot become ready, and the native wrapper logs it once and
+    /// answers `false` (Java keeps retrying until it latches the stage off).
+    #[error("NRC is not ready: {reason}")]
+    NrcNotReady { reason: String },
     /// The runtime latched off after a failed create/dispatch.
     #[error("FSR4 is disabled: {reason}")]
     Disabled { reason: String },

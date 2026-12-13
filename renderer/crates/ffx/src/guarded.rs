@@ -115,15 +115,34 @@ pub unsafe fn create_guarded(
     library: &FfxLibrary,
     desc: *mut FfxApiHeader,
 ) -> Result<FfxContext, FfxError> {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { create_guarded_raw(library.create_context_pointer(), desc) }
+}
+
+/// Run a raw `ffxCreateContext` pointer under the SEH shim.
+///
+/// The Radiance Caching context is created on a **worker thread** (the first create in a process
+/// compiles the provider's kernels and costs ~20 s), where borrowing the [`FfxLibrary`] would
+/// require sharing it across threads. The resolved function pointer is a plain `Copy` value from
+/// the same loaded module, so the worker only needs the pointer.
+///
+/// # Safety
+///
+/// `create` must be the live `ffxCreateContext` resolved from the loaded loader DLL, and `desc`
+/// must point at a live `repr(C)` descriptor chain whose pointers outlive the call. On success the
+/// SDK contract requires that chain to stay valid until `ffxDestroyContext`.
+pub(crate) unsafe fn create_guarded_raw(
+    create: PfnFfxCreateContext,
+    desc: *mut FfxApiHeader,
+) -> Result<FfxContext, FfxError> {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (library, desc);
+        let _ = (create, desc);
         return Err(FfxError::NotLoaded);
     }
 
     #[cfg(target_os = "windows")]
     {
-        let create = library.create_context_pointer();
         let mut context: FfxContext = std::ptr::null_mut();
         // `catch_unwind` cannot catch an SEH exception; it is here so a panic in a descriptor
         // builder cannot cross the provider boundary. The shim handles the provider's fault.

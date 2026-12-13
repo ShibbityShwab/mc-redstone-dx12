@@ -34,14 +34,15 @@ use windows::core::{Interface, PCWSTR};
 use crate::FfxError;
 use crate::api::{
     self, ConfigureDescGlobalDebug, CreateBackendDx12Desc, CreateContextDescDenoiser,
-    CreateContextDescUpscale, CreateContextDescUpscaleVersion,
+    CreateContextDescRadianceCache, CreateContextDescUpscale, CreateContextDescUpscaleVersion,
     FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG, FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
     FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
-    FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
-    FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION, FFX_API_QUERY_DESC_TYPE_GET_VERSIONS,
-    FFX_API_RETURN_OK, FFX_DENOISER_SIGNAL_NONE, FFX_DENOISER_VERSION, FFX_UPSCALER_VERSION,
-    FfxApiHeader, FfxContext, PfnFfxConfigure, PfnFfxCreateContext, PfnFfxDestroyContext,
-    PfnFfxDispatch, PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION,
+    FFX_API_QUERY_DESC_TYPE_GET_VERSIONS, FFX_API_RETURN_OK, FFX_DENOISER_SIGNAL_NONE,
+    FFX_DENOISER_VERSION, FFX_RADIANCECACHE_VERSION, FFX_UPSCALER_VERSION, FfxApiHeader,
+    FfxContext, PfnFfxConfigure, PfnFfxCreateContext, PfnFfxDestroyContext, PfnFfxDispatch,
+    PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
 };
 use crate::guarded;
 
@@ -316,6 +317,36 @@ impl FfxLibrary {
         ));
         evidence(format!(
             "[rt-denoise] ffx-api resolved (createContext/destroyContext/query/dispatch{})",
+            if library.configure.is_some() {
+                "/configure"
+            } else {
+                ""
+            }
+        ));
+        Ok(library)
+    }
+
+    /// Load the loader DLL and preload the Radiance Caching provider
+    /// (`amd_fidelityfx_radiancecache_dx12.dll`, expected provider version 0.9.0).
+    ///
+    /// This is the provider+loader pair the frozen host loads side by side
+    /// (`nrc_gi.cpp:719-721`). `ffxConfigure` is optional, exactly like the oracle: it is only
+    /// used to route the provider's messages ("Hello, NRC Create Context!") into the diagnostic
+    /// sink before the context exists.
+    pub fn load_radiancecache() -> Result<Self, FfxError> {
+        let library = Self::load_for(&RADIANCECACHE_DLL)?;
+        let provider_path = library
+            .provider
+            .as_ref()
+            .map_or("(not preloaded)", |module| module.path.as_str());
+        evidence(format!(
+            "[dx12-nrc] radiance-cache module preloaded: '{provider_path}' (expected provider {} \
+             / FFX_RADIANCECACHE_VERSION=0x{:08x})",
+            api::radiance_cache_version_text(FFX_RADIANCECACHE_VERSION),
+            FFX_RADIANCECACHE_VERSION
+        ));
+        evidence(format!(
+            "[dx12-nrc] ffx-api resolved (createContext/destroyContext/query/dispatch{})",
             if library.configure.is_some() {
                 "/configure"
             } else {
@@ -711,6 +742,32 @@ impl FfxLibrary {
         })
     }
 
+    /// `ffxCreateContext(ffxCreateContextDescRadianceCache)` for NRC 0.9.0.
+    ///
+    /// The descriptor chain is heap-allocated and owned by the returned context: `ffx_api.h:131`
+    /// requires "pointers passed in desc must remain live until ffxDestroyContext". Creation is
+    /// guarded because a provider fault must become a typed error (the same rule as every other
+    /// context in this crate).
+    ///
+    /// `flags` is **0** in production: the frozen host ran both backends on this GPU and did not
+    /// force WMMA (`nrc_gi.cpp:752`). The capacity arguments are baked into the provider's
+    /// internal budgets and cannot change for the context's lifetime.
+    pub fn create_radiance_cache_context(
+        &self,
+        device: &ID3D12Device,
+        max_inference_samples: u32,
+        max_training_samples: u32,
+        flags: u32,
+    ) -> Result<RadianceCacheContext, FfxError> {
+        create_radiance_cache_context_raw(
+            self.create_context_pointer(),
+            device,
+            max_inference_samples,
+            max_training_samples,
+            flags,
+        )
+    }
+
     /// Route one effect's provider messages into the diagnostic sink
     /// (`ffxConfigureDescGlobalDebug`, `effect_id` is e.g. [`FFX_API_EFFECT_ID_DENOISER`]).
     pub fn configure_global_debug(&self, effect_id: u64) -> Result<(), FfxError> {
@@ -748,6 +805,11 @@ impl FfxLibrary {
 
     /// Destroy a typed denoiser context (the retained descriptor chain drops afterwards).
     pub fn destroy_denoiser_context(&self, context: &mut DenoiserContext) {
+        self.destroy_context(&mut context.raw);
+    }
+
+    /// Destroy a typed radiance-cache context (the retained descriptor chain drops afterwards).
+    pub fn destroy_radiance_cache_context(&self, context: &mut RadianceCacheContext) {
         self.destroy_context(&mut context.raw);
     }
 
@@ -793,6 +855,110 @@ impl DenoiserContext {
 struct DenoiserContextDescs {
     denoiser: CreateContextDescDenoiser,
     backend: CreateBackendDx12Desc,
+}
+
+/// One Radiance Caching (NRC 0.9.0) context created by
+/// [`FfxLibrary::create_radiance_cache_context`] or by the worker-thread variant
+/// [`create_radiance_cache_context_raw`].
+///
+/// The context owns the heap descriptor chain for its whole lifetime (`ffx_api.h:131`). It is not
+/// `Send` on its own because it holds raw pointers; the runtime that creates it on a worker thread
+/// wraps the delivery in a documented `unsafe impl Send` (the provider handle is only used after
+/// the receiving thread takes ownership, exactly like the frozen host's worker create).
+pub struct RadianceCacheContext {
+    raw: FfxContext,
+    _descs: Box<RadianceCacheContextDescs>,
+    /// One COM reference to the device the context was created on: the retained backend
+    /// descriptor holds a raw `ID3D12Device*`, and `ffx_api.h:131` keeps every create-descriptor
+    /// pointer live until `ffxDestroyContext`. Holding the reference here means the pointer cannot
+    /// dangle when the creating worker thread exits.
+    _device: ID3D12Device,
+    pub max_inference_samples: u32,
+    pub max_training_samples: u32,
+    pub flags: u32,
+}
+
+impl RadianceCacheContext {
+    pub fn raw(&self) -> FfxContext {
+        self.raw
+    }
+
+    /// The provider bakes its dispatch budgets in at create time, so a render size that needs more
+    /// records than either capacity cannot be served by this context
+    /// (`nrc_gi.cpp:1054-1063`).
+    pub fn covers(&self, inference: u32, training: u32) -> bool {
+        self.max_inference_samples >= inference && self.max_training_samples >= training
+    }
+}
+
+struct RadianceCacheContextDescs {
+    radiance_cache: CreateContextDescRadianceCache,
+    backend: CreateBackendDx12Desc,
+}
+
+/// Build the NRC 0.9.0 descriptor chain and create the context under the SEH guard.
+///
+/// Split from [`FfxLibrary::create_radiance_cache_context`] because the first create in a process
+/// compiles the provider's unrolled kernels and costs ~20 s (`nrc_gi.cpp:942-977`): the runtime
+/// runs it on a worker thread, which only has the resolved `ffxCreateContext` pointer and the raw
+/// `ID3D12Device` address, not a borrow of the library.
+pub(crate) fn create_radiance_cache_context_raw(
+    create: PfnFfxCreateContext,
+    device: &ID3D12Device,
+    max_inference_samples: u32,
+    max_training_samples: u32,
+    flags: u32,
+) -> Result<RadianceCacheContext, FfxError> {
+    if max_inference_samples == 0 || max_training_samples == 0 {
+        return Err(FfxError::Argument {
+            message: "ffxCreateContext: NRC sample counts must be non-zero".to_owned(),
+        });
+    }
+    let device_ref = device.clone();
+    let mut descs = Box::new(RadianceCacheContextDescs {
+        radiance_cache: CreateContextDescRadianceCache {
+            header: FfxApiHeader {
+                r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE,
+                next: ptr::null_mut(),
+            },
+            flags,
+            version: FFX_RADIANCECACHE_VERSION,
+            max_inference_sample_count: max_inference_samples,
+            max_training_sample_count: max_training_samples,
+        },
+        backend: CreateBackendDx12Desc {
+            header: FfxApiHeader {
+                r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12,
+                next: ptr::null_mut(),
+            },
+            device: Interface::as_raw(&device_ref),
+        },
+    });
+    // Compute the child pointer after the Box allocation: the descs never move again.
+    let backend = &mut descs.backend as *mut CreateBackendDx12Desc as *mut FfxApiHeader;
+    descs.radiance_cache.header.next = backend;
+    let started = std::time::Instant::now();
+    // SAFETY: `descs` is heap-allocated, fully initialised and owned by the returned context; the
+    // guarded create turns a provider fault into `ContextCreateCrashed`.
+    let raw = unsafe { guarded::create_guarded_raw(create, &mut descs.radiance_cache.header) }?;
+    evidence(format!(
+        "[dx12-nrc] ffxCreateContext -> OK (rc=0) in {:.1} ms maxInferenceSamples={} \
+         maxTrainingSamples={} version=0x{:08x} ({}) flags=0x{:x} (no WMMA force)",
+        started.elapsed().as_secs_f64() * 1000.0,
+        max_inference_samples,
+        max_training_samples,
+        FFX_RADIANCECACHE_VERSION,
+        api::radiance_cache_version_text(FFX_RADIANCECACHE_VERSION),
+        flags
+    ));
+    Ok(RadianceCacheContext {
+        raw,
+        _descs: descs,
+        _device: device_ref,
+        max_inference_samples,
+        max_training_samples,
+        flags,
+    })
 }
 
 impl UpscaleContext {

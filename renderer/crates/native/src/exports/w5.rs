@@ -204,34 +204,62 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFsr4Status(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jint,
-    _resDiv: jint,
-    _trainSamples: jint,
-    _trainEvery: jint,
-    _holdout: jint,
-    _debugView: jint,
-    _gain: jfloat,
-    _albedo: jfloat,
-    _roughness: jfloat,
-    _learningRate: jfloat,
-    _lrHalfLife: jint,
-    _lrFloor: jfloat,
-    _bboxSnap: jfloat,
-    _resetBbox: jfloat,
-    _resetCamera: jfloat,
-    _resetSun: jfloat,
-    _resetCooldown: jint,
-    _giFraction: jfloat,
-    _giMaskDepth: jfloat,
-    _giMaskNormal: jfloat,
-    _displayGamma: jfloat,
-    _albedoPrior: jfloat,
+    enabled: jint,
+    resDiv: jint,
+    trainSamples: jint,
+    trainEvery: jint,
+    holdout: jint,
+    debugView: jint,
+    gain: jfloat,
+    albedo: jfloat,
+    roughness: jfloat,
+    learningRate: jfloat,
+    lrHalfLife: jint,
+    lrFloor: jfloat,
+    bboxSnap: jfloat,
+    resetBbox: jfloat,
+    resetCamera: jfloat,
+    resetSun: jfloat,
+    resetCooldown: jint,
+    giFraction: jfloat,
+    giMaskDepth: jfloat,
+    giMaskNormal: jfloat,
+    displayGamma: jfloat,
+    albedoPrior: jfloat,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::nrc_configure(redstone_ffx::radiance_cache::NrcConfig::from_jni(
+            enabled,
+            resDiv,
+            trainSamples,
+            trainEvery,
+            holdout,
+            debugView,
+            gain,
+            albedo,
+            roughness,
+            learningRate,
+            lrHalfLife,
+            lrFloor,
+            bboxSnap,
+            resetBbox,
+            resetCamera,
+            resetSun,
+            resetCooldown,
+            giFraction,
+            giMaskDepth,
+            giMaskNormal,
+            displayGamma,
+            albedoPrior,
+        ));
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Non-blocking float[33] NRC diagnostics (counters, error, GI composite accounting).
+// note: returns null until the stage A-D readback exists (the Java caller already handles null as
+// "no fresh readback"); the provider/context/contract state is in dx12NrcStatus instead.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcDiag(
     mut env: EnvUnowned<'_>,
@@ -246,14 +274,24 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcDiag(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcEnsure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _width: jint,
-    _height: jint,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::nrc_ensure(width, height) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records one whole NRC frame: inputs, traced targets, inference/training, predicted radiance and GI composite terms.
+// note: DEFERRED in this milestone. The provider, context, worker prewarm and the 44/12/4 buffer
+// contract are implemented and GPU-verified; stages A-D, the caller-owned predTex/giTex UAV writes
+// and the TLAS/depth accessors are the next step. Returns false with one evidence line so Java
+// falls back honestly (no false active state, no silent no-op success).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcFrame(
     mut env: EnvUnowned<'_>,
@@ -267,11 +305,19 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcFrame(
     _width: jint,
     _height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::nrc_frame_deferred() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Current NRC indirect-gain blend knob.
+// note: 0.0 until the Stage-D2 composite exists; Java multiplies the composite term by this knob,
+// so 0 means "leave the frame untouched" rather than replaying a stale gain.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcIndirectGain(
     mut env: EnvUnowned<'_>,
@@ -286,11 +332,17 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcIndirectGain(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcPrewarm(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _width: jint,
-    _height: jint,
+    width: jint,
+    height: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::nrc_prewarm(width, height) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Shuts NRC down and releases its context.
@@ -299,8 +351,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcShutdown(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::nrc_shutdown();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // One-line NRC status text.
@@ -309,7 +364,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcStatus(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::nrc_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

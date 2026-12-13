@@ -36,14 +36,11 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_DESC,
     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
     D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_READBACK, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE,
-    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-    D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-    D3D12_RESOURCE_BARRIER_TYPE_UAV, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
-    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
-    D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_TRANSITION_BARRIER,
-    D3D12_RESOURCE_UAV_BARRIER, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_HEAP_TYPE_READBACK, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON,
+    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12CommandAllocator, ID3D12CommandList,
     ID3D12DescriptorHeap, ID3D12Device, ID3D12GraphicsCommandList, ID3D12PipelineState,
@@ -68,6 +65,7 @@ use crate::api::{
     FfxApiDimensions2D, FfxApiFloatBounds, FfxApiFloatCoords2D, FfxApiFloatCoords3D, FfxApiHeader,
     FfxApiMatrix4x4, FfxApiResource, denoiser_version_text,
 };
+use crate::barrier::{record_transition, record_uav_barrier};
 use crate::loader::{
     DenoiserContext, FfxLibrary, ProviderVersion, VersionInfo, provider_id_text, versions_text,
 };
@@ -1848,94 +1846,6 @@ pub fn half_to_f32(bits: u16) -> f32 {
         (1.0 + (mantissa as f32) / 1024.0) * scale
     };
     if sign == 1 { -value } else { value }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Barrier helpers
-// ---------------------------------------------------------------------------------------------
-
-/// One `D3D12_RESOURCE_BARRIER` that owns the COM reference it holds for the call.
-///
-/// The `windows` bindings store `pResource` as `ManuallyDrop<Option<ID3D12Resource>>`; cloning the
-/// interface would add one reference per barrier and leak it, so this wrapper recovers and drops
-/// exactly that reference after the recording call.
-struct OwnedBarrier {
-    barrier: D3D12_RESOURCE_BARRIER,
-}
-
-impl OwnedBarrier {
-    fn transition(
-        resource: &ID3D12Resource,
-        before: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
-        after: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
-    ) -> Self {
-        let transition = D3D12_RESOURCE_TRANSITION_BARRIER {
-            pResource: ManuallyDrop::new(Some(resource.clone())),
-            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-            StateBefore: before,
-            StateAfter: after,
-        };
-        Self {
-            barrier: D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    Transition: ManuallyDrop::new(transition),
-                },
-            },
-        }
-    }
-
-    fn uav(resource: &ID3D12Resource) -> Self {
-        Self {
-            barrier: D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                        pResource: ManuallyDrop::new(Some(resource.clone())),
-                    }),
-                },
-            },
-        }
-    }
-
-    fn as_slice(&self) -> &[D3D12_RESOURCE_BARRIER] {
-        std::slice::from_ref(&self.barrier)
-    }
-}
-
-impl Drop for OwnedBarrier {
-    fn drop(&mut self) {
-        // SAFETY: the union variant is the one constructed above; each owns exactly one AddRef.
-        unsafe {
-            if self.barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION {
-                let transition =
-                    ManuallyDrop::into_inner(ptr::read(&self.barrier.Anonymous.Transition));
-                drop(ManuallyDrop::into_inner(transition.pResource));
-            } else {
-                let uav = ManuallyDrop::into_inner(ptr::read(&self.barrier.Anonymous.UAV));
-                drop(ManuallyDrop::into_inner(uav.pResource));
-            }
-        }
-    }
-}
-
-fn record_transition(
-    list: &ID3D12GraphicsCommandList,
-    resource: &ID3D12Resource,
-    before: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
-    after: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
-) {
-    let barrier = OwnedBarrier::transition(resource, before, after);
-    // SAFETY: the list is open; the barrier owns its reference until this function returns.
-    unsafe { list.ResourceBarrier(barrier.as_slice()) };
-}
-
-fn record_uav_barrier(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource) {
-    let barrier = OwnedBarrier::uav(resource);
-    // SAFETY: as above.
-    unsafe { list.ResourceBarrier(barrier.as_slice()) };
 }
 
 #[cfg(test)]

@@ -634,6 +634,89 @@ pub const fn is_depth_aspect_format(dxgi_format: u32) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Radiance Caching / NRC (`radiancecache/include/ffx_radiancecache.h`, NRC 0.9.0)
+// ---------------------------------------------------------------------------------------------
+
+/// `FFX_API_EFFECT_ID_RADIANCECACHE` (`ffx_api.h:167`).
+pub const FFX_API_EFFECT_ID_RADIANCECACHE: u64 = 0x0006_0000;
+
+// `FFX_API_MAKE_EFFECT_SUB_ID(FFX_API_EFFECT_ID_RADIANCECACHE = 0x00060000, n)`.
+pub const FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE: u64 = 0x0006_0002;
+pub const FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE: u64 = 0x0006_0004;
+pub const FFX_API_DEBUG_DISPATCH_DESC_TYPE_RADIANCECACHE: u64 = 0x0006_0005;
+
+/// `FFX_RADIANCECACHE_VERSION_MAJOR/MINOR/PATCH = 0/9/0`
+/// (`ffx_radiancecache.h:31-36`), i.e. `make_version(0, 9, 0)` = `0x00009000`.
+pub const FFX_RADIANCECACHE_VERSION: u32 = 0x0000_9000;
+
+/// `ffxApiCreateContextRadianceCacheFlags` (`ffx_radiancecache.h:41-45`).
+///
+/// `TRY_FORCE_WMMA` is **not** used by this port: the frozen host ran both backends on this GPU and
+/// forcing WMMA turns a working SSE/default context into an `ErrorParameter` on a device whose
+/// WaveMMA tier is 0 (`nrc_gi.cpp:752`).
+pub const FFX_RADIANCE_CACHE_CONTEXT_TRY_FORCE_WMMA: u32 = 1 << 0;
+
+/// `ffxApiDispatchRadianceCacheFlags` (`ffx_radiancecache.h:66-80`).
+pub const FFX_RADIANCE_CACHE_DISPATCH_INFERENCE: u32 = 1 << 0;
+pub const FFX_RADIANCE_CACHE_DISPATCH_TRAINING: u32 = 1 << 1;
+pub const FFX_RADIANCE_CACHE_CLEAR_INFERENCE_COUNTER: u32 = 1 << 2;
+pub const FFX_RADIANCE_CACHE_CLEAR_TRAINING_COUNTER: u32 = 1 << 3;
+pub const FFX_RADIANCE_CACHE_CLEAR_ALL_COUNTERS: u32 =
+    FFX_RADIANCE_CACHE_CLEAR_INFERENCE_COUNTER | FFX_RADIANCE_CACHE_CLEAR_TRAINING_COUNTER;
+pub const FFX_RADIANCE_CACHE_RESET: u32 = 1 << 4;
+pub const FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE: u32 = 1 << 5;
+pub const FFX_RADIANCE_CACHE_OVERRIDE_WEIGHT_SMOOTHING: u32 = 1 << 6;
+
+/// `ffxCreateContextDescRadianceCache` (`ffx_radiancecache.h:52-59`).
+///
+/// `maxInferenceSampleCount`/`maxTrainingSampleCount` are baked into the provider's dispatch
+/// budgets at `ffxCreateContext` time and never change for the lifetime of the context.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CreateContextDescRadianceCache {
+    pub header: FfxApiHeader,
+    pub flags: u32,
+    /// Must be [`FFX_RADIANCECACHE_VERSION`].
+    pub version: u32,
+    pub max_inference_sample_count: u32,
+    pub max_training_sample_count: u32,
+}
+
+/// The anonymous `overrides` block of `ffxDispatchDescRadianceCache`
+/// (`ffx_radiancecache.h:95-100`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RadianceCacheOverrides {
+    pub learning_rate: f32,
+    pub weight_smoothing: f32,
+}
+
+/// `ffxDispatchDescRadianceCache` (`ffx_radiancecache.h:85-101`).
+///
+/// Every resource is a **buffer**: its `description.stride` must be set from the documented
+/// per-record layout (44 B in, 12 B out, 4 B counters), never left at the `desc.Height` value that
+/// `ffxApiGetResourceDX12` produces (`crate::contract`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescRadianceCache {
+    pub header: FfxApiHeader,
+    pub command_list: *mut c_void,
+    pub prediction_inputs: FfxApiResource,
+    pub prediction_outputs: FfxApiResource,
+    pub train_inputs: FfxApiResource,
+    pub train_targets: FfxApiResource,
+    pub sample_counters: FfxApiResource,
+    pub flags: u32,
+    pub overrides: RadianceCacheOverrides,
+}
+
+/// Human text for the packed NRC version (`major.minor.patch`); `0.9.0` for SDK 2.4.0.
+#[must_use]
+pub fn radiance_cache_version_text(version: u32) -> String {
+    version_text(version)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Frame Generation (`ffx_framegeneration.h`, SDK 4.0.2)
 // ---------------------------------------------------------------------------------------------
 
@@ -1131,6 +1214,62 @@ mod tests {
         assert_eq!(FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, 1 << 3);
         assert_eq!(FFX_DENOISER_DISPATCH_RESET, 1 << 0);
         assert_eq!(FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO, 1 << 1);
+    }
+
+    #[test]
+    fn the_radiance_cache_desc_types_and_version_match_the_sdk_macros() {
+        // `FFX_API_MAKE_EFFECT_SUB_ID(FFX_API_EFFECT_ID_RADIANCECACHE = 0x00060000, n)`.
+        assert_eq!(FFX_API_EFFECT_ID_RADIANCECACHE, 0x0006_0000);
+        assert_eq!(FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE, 0x0006_0002);
+        assert_eq!(FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE, 0x0006_0004);
+        assert_eq!(FFX_API_DEBUG_DISPATCH_DESC_TYPE_RADIANCECACHE, 0x0006_0005);
+        // FFX_RADIANCECACHE_MAKE_VERSION(0, 9, 0).
+        assert_eq!(FFX_RADIANCECACHE_VERSION, 0x0000_9000);
+        assert_eq!(
+            radiance_cache_version_text(FFX_RADIANCECACHE_VERSION),
+            "0.9.0"
+        );
+        assert_eq!(FFX_RADIANCE_CACHE_CONTEXT_TRY_FORCE_WMMA, 1 << 0);
+        assert_eq!(FFX_RADIANCE_CACHE_DISPATCH_INFERENCE, 1 << 0);
+        assert_eq!(FFX_RADIANCE_CACHE_DISPATCH_TRAINING, 1 << 1);
+        assert_eq!(FFX_RADIANCE_CACHE_CLEAR_INFERENCE_COUNTER, 1 << 2);
+        assert_eq!(FFX_RADIANCE_CACHE_CLEAR_TRAINING_COUNTER, 1 << 3);
+        assert_eq!(FFX_RADIANCE_CACHE_CLEAR_ALL_COUNTERS, 0b1100);
+        assert_eq!(FFX_RADIANCE_CACHE_RESET, 1 << 4);
+        assert_eq!(FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE, 1 << 5);
+        assert_eq!(FFX_RADIANCE_CACHE_OVERRIDE_WEIGHT_SMOOTHING, 1 << 6);
+    }
+
+    #[test]
+    fn the_radiance_cache_structs_match_the_sdk_c_layout() {
+        // x64 values from `ffx_radiancecache.h` compiled for the 2.4 SDK: a mismatch means the
+        // provider reads the wrong bytes for a buffer handle, which is the stride-1 class of bug.
+        assert_eq!(size_of::<CreateContextDescRadianceCache>(), 32);
+        assert_eq!(offset_of!(CreateContextDescRadianceCache, flags), 16);
+        assert_eq!(offset_of!(CreateContextDescRadianceCache, version), 20);
+        assert_eq!(
+            offset_of!(CreateContextDescRadianceCache, max_inference_sample_count),
+            24
+        );
+        assert_eq!(
+            offset_of!(CreateContextDescRadianceCache, max_training_sample_count),
+            28
+        );
+        assert_eq!(size_of::<RadianceCacheOverrides>(), 8);
+        // header 16 + commandList 8 + 5 x FfxApiResource 48 + flags 4 + overrides 8 = 276,
+        // rounded to the pointer alignment of the embedded resources (8) = 280.
+        assert_eq!(size_of::<DispatchDescRadianceCache>(), 280);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, command_list), 16);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, prediction_inputs), 24);
+        assert_eq!(
+            offset_of!(DispatchDescRadianceCache, prediction_outputs),
+            72
+        );
+        assert_eq!(offset_of!(DispatchDescRadianceCache, train_inputs), 120);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, train_targets), 168);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, sample_counters), 216);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, flags), 264);
+        assert_eq!(offset_of!(DispatchDescRadianceCache, overrides), 268);
     }
 
     #[test]

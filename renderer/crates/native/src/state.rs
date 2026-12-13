@@ -67,6 +67,7 @@ use redstone_ffx::FfxError;
 use redstone_ffx::framegen::{
     CameraBasis, FramegenRuntime, PrepareInputs, PresentCallback, SwapChainRequest,
 };
+use redstone_ffx::radiance_cache::{NrcConfig, NrcRuntime};
 use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
 
@@ -1787,6 +1788,20 @@ pub(crate) struct Bridge {
     /// The synthetic smoke test is the only path that creates a context in this milestone; it
     /// destroys that context before returning, so it cannot flip `is_active` for the live path.
     rayregen: redstone_ffx::rayregen::RayRegenRuntime,
+    /// W5 Radiance Caching runtime: config, NRC 0.9.0 provider/context, worker prewarm and the
+    /// five contract-bound provider buffers.
+    ///
+    /// Independent of [`Session`] for the same reason as FSR4/FG/RR: Java pushes
+    /// `dx12NrcConfigure` before the window/device exists (`Dx12RtShadowDriver`), and
+    /// `dx12NrcStatus` must answer honestly without one. `dx12NrcPrewarm`/`dx12NrcEnsure` do need
+    /// the session device and refuse without it.
+    radiance_cache: NrcRuntime,
+    /// One-shot evidence that `dx12NrcPrewarm`/`dx12NrcEnsure` ran without a device.
+    radiance_cache_no_device_logged: bool,
+    /// Last distinct `dx12NrcEnsure` failure, so a persistent error logs once, not per frame.
+    radiance_cache_ensure_error: Option<String>,
+    /// One-shot evidence that `dx12NrcFrame` is deferred in this milestone.
+    radiance_cache_frame_logged: bool,
     /// The surface currently presenting through the FFX-created FI swapchain.
     ///
     /// Only one surface can own the (single) FG swapchain/context pair. Cleared when the surface is
@@ -1983,6 +1998,119 @@ impl Bridge {
             }
             Err(error) => format!("RayRegen smoke: FAIL {error}"),
         }
+    }
+
+    // -- Radiance Caching (W5) ---------------------------------------------
+
+    /// `dx12NrcConfigure`: clamp the 22-value Java push and log a change.
+    ///
+    /// No device is needed: Java pushes the config when the NRC stage activates, which can precede
+    /// the first frame's device work. Returns whether anything changed.
+    fn nrc_set_config(&mut self, config: NrcConfig) -> bool {
+        self.radiance_cache.set_config(config)
+    }
+
+    /// `dx12NrcPrewarm`: start the worker context create (the first one costs ~20 s of driver
+    /// shader compile). Returns "started", never "ready".
+    fn nrc_prewarm(&mut self, width: i32, height: i32) -> bool {
+        let render = (
+            u32::try_from(width).unwrap_or(0),
+            u32::try_from(height).unwrap_or(0),
+        );
+        let Some(session) = self.session.as_ref() else {
+            if !self.radiance_cache_no_device_logged {
+                self.radiance_cache_no_device_logged = true;
+                evidence(
+                    "[dx12-nrc-gi] dx12NrcPrewarm called before dx12CreateDevice: no context \
+                     worker started",
+                );
+            }
+            return false;
+        };
+        self.radiance_cache
+            .prewarm(session.device.raw_device(), render)
+    }
+
+    /// `dx12NrcEnsure`: allocate the five provider buffers and bind the 44/12/4 contract.
+    ///
+    /// `false` while the worker context is still compiling; a typed failure is logged once and also
+    /// returns `false` (Java retries and eventually latches the stage off). It never claims the
+    /// deferred A–D frame path is ready.
+    fn nrc_ensure(&mut self, width: i32, height: i32) -> bool {
+        let render = (
+            u32::try_from(width).unwrap_or(0),
+            u32::try_from(height).unwrap_or(0),
+        );
+        let Some(session) = self.session.as_ref() else {
+            if !self.radiance_cache_no_device_logged {
+                self.radiance_cache_no_device_logged = true;
+                evidence(
+                    "[dx12-nrc-gi] dx12NrcEnsure called before dx12CreateDevice: no buffers \
+                     allocated",
+                );
+            }
+            return false;
+        };
+        match self
+            .radiance_cache
+            .ensure(session.device.raw_device(), render)
+        {
+            Ok(ready) => {
+                if ready {
+                    // The provider side is ready; the frame path is a later milestone. Say so once.
+                    if !self.radiance_cache_frame_logged {
+                        self.radiance_cache_frame_logged = true;
+                        evidence(
+                            "[dx12-nrc-gi] provider/context/contract ready; dx12NrcFrame stays \
+                             deferred in this milestone (stages A-D and the caller textures are \
+                             not implemented), so the Java side will latch NRC off on the first \
+                             frame",
+                        );
+                    }
+                }
+                ready
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if self.radiance_cache_ensure_error.as_deref() != Some(message.as_str()) {
+                    evidence(format!("[dx12-nrc-gi] ensure failed: {message}"));
+                    self.radiance_cache_ensure_error = Some(message);
+                }
+                false
+            }
+        }
+    }
+
+    /// `dx12NrcStatus`: poll a finished worker create, then report one honest line.
+    fn nrc_status(&mut self) -> String {
+        self.radiance_cache.poll();
+        self.radiance_cache.status_text()
+    }
+
+    /// `dx12NrcShutdown`: release the context after the GPU drains.
+    fn nrc_shutdown(&mut self) {
+        if let Some(session) = self.session.as_ref() {
+            // ffxDestroyContext must not run while the provider still has GPU work in flight.
+            let _ = session.device.wait_idle(Some(Duration::from_secs(30)));
+        }
+        self.radiance_cache.shutdown();
+        self.radiance_cache_frame_logged = false;
+        self.radiance_cache_ensure_error = None;
+    }
+
+    /// `dx12NrcFrame` is deferred: log the exact missing stage once and return `false`.
+    fn nrc_frame_deferred(&mut self) -> bool {
+        if !self.radiance_cache_frame_logged {
+            self.radiance_cache_frame_logged = true;
+            evidence(
+                "[dx12-nrc-gi] dx12NrcFrame: DEFERRED - the live path needs stages A-D (the seven \
+                 nrc_gi.hlsl compute kernels compiled to DXIL), the caller-owned predTex/giTex \
+                 UAV writes and the shared TLAS/depth accessors. The provider, context, worker \
+                 prewarm and the 44/12/4 contract are implemented and verified by \
+                 radiance_cache_gpu; this export returns false so the caller falls back honestly.",
+            );
+        }
+        false
     }
 
     /// `dx12Fsr4Present`: the present-path fallback for a frame without `dx12BlitSurface`.
@@ -7050,6 +7178,45 @@ pub(crate) fn rt_denoise_smoke_test() -> String {
         .unwrap_or_else(|_| "RayRegen smoke: bridge unavailable".to_owned())
 }
 
+// -- Radiance Caching (W5) ----------------------------------------------------
+
+/// `dx12NrcConfigure`: store/clamp the Java push; no device, no context, no GPU work.
+pub(crate) fn nrc_configure(config: NrcConfig) {
+    let _ = with_bridge(|bridge| {
+        bridge.nrc_set_config(config);
+        Ok(())
+    });
+}
+
+/// `dx12NrcPrewarm`: start the worker context create; `false` without a device or when disabled.
+pub(crate) fn nrc_prewarm(width: i32, height: i32) -> bool {
+    with_bridge(|bridge| Ok(bridge.nrc_prewarm(width, height))).unwrap_or(false)
+}
+
+/// `dx12NrcEnsure`: allocate the provider buffers + bind the contract; `false` while compiling.
+pub(crate) fn nrc_ensure(width: i32, height: i32) -> bool {
+    with_bridge(|bridge| Ok(bridge.nrc_ensure(width, height))).unwrap_or(false)
+}
+
+/// `dx12NrcStatus`: one line, never a false "ready" (the frame path is explicitly deferred).
+pub(crate) fn nrc_status() -> String {
+    with_bridge(|bridge| Ok(bridge.nrc_status()))
+        .unwrap_or_else(|_| "NrcCache: bridge unavailable".to_owned())
+}
+
+/// `dx12NrcShutdown`: drain the device, destroy the context, keep the signed DLLs loaded.
+pub(crate) fn nrc_shutdown() {
+    let _ = with_bridge(|bridge| {
+        bridge.nrc_shutdown();
+        Ok(())
+    });
+}
+
+/// `dx12NrcFrame`: deferred in this milestone; always `false`, with one evidence line.
+pub(crate) fn nrc_frame_deferred() -> bool {
+    with_bridge(|bridge| Ok(bridge.nrc_frame_deferred())).unwrap_or(false)
+}
+
 /// `dx12Fsr4SetConfig`: store/clamp the Java config; the runtime logs changes.
 pub(crate) fn fsr4_set_config(enabled: bool, quality: i32) {
     let _ = with_bridge(|bridge| {
@@ -9333,6 +9500,105 @@ mod tests {
             "{}",
             bridge.rt_denoise_status()
         );
+    }
+
+    #[test]
+    fn nrc_without_a_device_is_not_ready_and_never_creates_one() {
+        let mut bridge = Bridge::default();
+        assert!(bridge.session.is_none());
+        let status = bridge.nrc_status();
+        assert!(status.starts_with("NrcCache: not initialized"), "{status}");
+        assert!(!status.contains("ready"), "{status}");
+        assert!(!status.contains("active"), "{status}");
+
+        // Java pushes the config before the device/window exists; it must be recorded, not
+        // rejected, and must not create a session.
+        bridge.nrc_set_config(NrcConfig {
+            enabled: true,
+            ..NrcConfig::default()
+        });
+        assert!(bridge.session.is_none());
+        assert!(
+            bridge.radiance_cache.config().enabled,
+            "the push is recorded even without a device"
+        );
+        assert!(bridge.nrc_status().starts_with("NrcCache: not initialized"));
+
+        // Prewarm/ensure need the session device: refuse honestly instead of creating one.
+        assert!(!bridge.nrc_prewarm(640, 360));
+        assert!(!bridge.nrc_ensure(640, 360));
+        assert!(bridge.session.is_none());
+        assert!(!bridge.radiance_cache.prewarm_pending());
+        // The deferred frame path answers false and cannot flip readiness.
+        assert!(!bridge.nrc_frame_deferred());
+        assert!(!bridge.radiance_cache.is_ready());
+        // Shutdown without a device or context is a no-op that still leaves an honest status.
+        bridge.nrc_shutdown();
+        let status = bridge.nrc_status();
+        assert!(!status.contains("ready"), "{status}");
+    }
+
+    #[test]
+    #[ignore = "GPU lease: creates the radiance-cache context (~20 s) and binds the five provider buffers"]
+    fn nrc_prewarm_ensure_bind_contract_and_shutdown_on_the_session_device() {
+        let mut bridge = Bridge::default();
+        bridge.ensure_session().expect("D3D12 session");
+        bridge.nrc_set_config(NrcConfig {
+            enabled: true,
+            ..NrcConfig::default()
+        });
+        assert!(
+            bridge.nrc_prewarm(640, 360),
+            "prewarm must start a worker for an enabled config with a size"
+        );
+        assert!(bridge.radiance_cache.prewarm_pending());
+        // The status while compiling must say so, not claim readiness.
+        let compiling = bridge.nrc_status();
+        assert!(
+            compiling.contains("compiling") || compiling.contains("context ready"),
+            "unexpected compiling status: {compiling}"
+        );
+        assert!(!compiling.contains("provider/context/contract ready"));
+
+        // Poll until the worker create + buffer allocation are done (the first create compiles the
+        // provider's kernels; the frozen host measured ~20 s and this GPU measured ~18 s).
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let mut ready = false;
+        while std::time::Instant::now() < deadline {
+            if bridge.nrc_ensure(640, 360) {
+                ready = true;
+                break;
+            }
+            if bridge.radiance_cache.last_error().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        assert!(
+            ready,
+            "NRC never became ready: {} ({:?})",
+            bridge.nrc_status(),
+            bridge.radiance_cache.last_error()
+        );
+        let status = bridge.nrc_status();
+        assert!(
+            status.contains("provider/context/contract ready"),
+            "{status}"
+        );
+        assert!(status.contains("A-D deferred"), "{status}");
+        assert!(status.contains("grid=320x180(57600)"), "{status}");
+        // 640x360 resDiv 2 -> 57,600 grid; capacity 57,600*5/2 + 256 + 2048 = 146,304 (128-aligned).
+        assert_eq!(bridge.radiance_cache.capacities(), (146_304, 2_048));
+        // The frame path is deferred: false, and the runtime stays provider-ready (no false
+        // "active" claim exists, but readiness must not be retracted by a frame refusal).
+        assert!(!bridge.nrc_frame_deferred());
+        assert!(bridge.radiance_cache.is_ready());
+
+        bridge.nrc_shutdown();
+        assert!(!bridge.radiance_cache.is_ready());
+        let status = bridge.nrc_status();
+        assert!(!status.contains("ready"), "{status}");
+        assert!(status.contains("no context"), "{status}");
     }
 
     #[test]

@@ -384,8 +384,11 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **FFX (W5)**: the FSR4 runtime/availability/status/config surface is wired (§11);
   the capture + blit handoff and the present fallback landed in W5.2, Frame Generation's
   provider/swapchain/context/`PrepareV2`/present-callback HUD landed in W5.3 (§12), and Ray
-  Regeneration's provider/config/status/smoke-test landed in W5.4 (§13). The `dx12Nrc*` entry
-  points remain ABI v1 stubs. The AMD-only NGX/XeSS stubs are untouched.
+  Regeneration's provider/config/status/smoke-test landed in W5.4 (§13). Radiance Caching's
+  provider/context/worker-prewarm/44-12-4-contract landed in W5.5 (§14): `dx12NrcConfigure`,
+  `dx12NrcPrewarm`, `dx12NrcEnsure`, `dx12NrcStatus` and `dx12NrcShutdown` are wired honestly;
+  `dx12NrcFrame` is deferred and returns `false`, and `dx12NrcDiag`/`dx12NrcIndirectGain` stay
+  `null`/`0.0` until the live stages land. The AMD-only NGX/XeSS stubs are untouched.
 
 ### 4.4 Wired surface layer
 
@@ -1838,3 +1841,39 @@ Signatures are unchanged; the built DLL still exports exactly the 199 `Java_*` n
 
 Not exercised: the three exports through a real JVM (no client was launched in this task); the
 state-layer functions they call are unit-tested and the probe function they call is GPU-verified.
+
+## 14. W5.5 Radiance Caching JNI wiring (this task)
+
+`Bridge` owns one `redstone_ffx::radiance_cache::NrcRuntime` next to the FSR4/FG/RR runtimes,
+outside `Session` for the same reason: `dx12NrcConfigure` is pushed from `Dx12RtShadowDriver` when
+the NRC stage activates, and `dx12NrcStatus` must answer without creating a device. Unlike the
+config push, `dx12NrcPrewarm`/`dx12NrcEnsure` need the session device and refuse without it.
+
+| Export | Behaviour in this milestone |
+|---|---|
+| `dx12NrcConfigure(22 args)` | Maps the Java argument order into `NrcConfig` (`enabled`, resDiv, train samples/every, holdout, debugView, gain, albedo, roughness, learning rate/half-life/floor, bbox snap, reset thresholds/cooldown, giFraction, mask depth/normal, display gamma, albedo prior), clamps exactly like `nrcGiConfigure`, and logs one `[dx12-nrc-gi] config …` line on a change. No device, no context, no GPU work. |
+| `dx12NrcPrewarm(width, height)` | Loads the signed provider+loader, plans capacity (`5/2` grid headroom + holdout + train, rounded to 128) and starts the context create on a named worker thread. Returns `true` = **started**, never "ready". Without a session device it logs once and returns `false`. |
+| `dx12NrcEnsure(width, height)` | Polls the worker; `false` while it compiles; once the context exists it checks the render size against the create-time capacity, allocates the five provider buffers and binds the 44/12/4 `BufferContract`, then `true`. A typed failure is logged once and returns `false` (Java retries and eventually latches the stage off). |
+| `dx12NrcStatus()` | Polls a finished worker, then the runtime's one-line status. States: `not initialized`, `unavailable: …`, `context create failed: …`, `context compiling on a worker thread (… s elapsed …)`, `context ready, buffers pending`, and `provider/context/contract ready … \| frame stages A-D deferred: dx12NrcFrame returns false`. A fresh bridge never says ready. |
+| `dx12NrcShutdown()` | Waits for device idle (bounded 30 s), destroys the context, drops the provider buffers, keeps the signed DLL loaded (`PORTING-MANIFEST-ffx.md` §8). Clears the "frame deferred" log latch so a fresh enable logs again. |
+| `dx12NrcFrame(...)` | **Deferred**: returns `false` and logs once the exact missing stage (seven per-entry `cs_6_5` DXIL artifacts, caller-owned `predTex`/`giTex` writes, TLAS/depth accessors). Java's `noteNrcFailure` then falls back to rendering without GI for the session. |
+| `dx12NrcDiag()` / `dx12NrcIndirectGain()` | `null` / `0.0` until the live stages exist: Java already treats `null` as "no fresh readback", and a 0 composite gain means "leave the frame untouched" rather than replaying a stale gain. |
+
+Evidence (GPU lease `bc79ad83f05d4e898a26d76e7a8c42d6`, owner `w5-nrc`, RX 9070 XT, debug layer on):
+
+* `cargo test -p redstone-native --lib nrc_without_a_device_is_not_ready_and_never_creates_one` —
+  `1 passed`: a fresh bridge reports `not initialized`, the config push creates no device, prewarm
+  and ensure refuse without a session, and the deferred frame path returns `false`.
+* `cargo test -p redstone-native --lib nrc_prewarm_ensure_bind_contract_and_shutdown -- --ignored
+  --nocapture` — `1 passed` on the factory GPU: real session device, worker create in 17.7 s on the
+  first (cold-shader-cache) run (the same worker takes ~67 ms with the driver cache warm),
+  capacity `146,304/2,048` for `640x360`, five `[dx12-nrc] nrc: buffer … -> OK` lines, status
+  `provider/context/contract ready … A-D deferred`, then a clean destroy and `not ready` status.
+* `cargo test -p redstone-ffx --test radiance_cache_gpu -- --ignored --nocapture` — `1 passed`:
+  provider `0.9.0` (`id=0xaad1a2ce00009000`), context `flags=0x0`, 49,152/49,152 output words
+  (old stride-1 law 4,098), deterministic, guard clean, finite, counters `[16384,0]`,
+  `deviceRemoved=0`, `validationErrors=0` (`FFX.md` §8.5).
+
+Not exercised: the five wired exports through a real JVM (no client was launched in this task); the
+state-layer functions they call are unit-tested and the provider/contract path they use is
+GPU-verified.

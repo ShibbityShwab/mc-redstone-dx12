@@ -86,6 +86,12 @@ pub(crate) fn rt_denoise_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::rt_denoise_status())?.into_raw())
 }
 
+/// `dx12NrcStatus`: Radiance Caching's one-line status, non-null in every state and never a false
+/// "ready" (the frame path is explicitly deferred; see `renderer/docs/FFX.md` §9.4).
+pub(crate) fn nrc_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::nrc_status())?.into_raw())
+}
+
 /// `dx12RtDenoiseSmokeTest`: run the offscreen synthetic denoiser probe (blocking; evidence line
 /// in `dll-diag.log`). Returns the PASS/WEAK/FAIL summary, never a Java exception.
 pub(crate) fn rt_denoise_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
