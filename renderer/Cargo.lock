@@ -142,6 +142,7 @@ dependencies = [
  "jni",
  "redstone-diag",
  "redstone-gpu",
+ "redstone-rt",
  "thiserror",
  "windows",
 ]
@@ -153,6 +154,12 @@ version = "0.1.0"
 [[package]]
 name = "redstone-rt"
 version = "0.1.0"
+dependencies = [
+ "redstone-diag",
+ "redstone-gpu",
+ "thiserror",
+ "windows",
+]
 
 [[package]]
 name = "redstone-shaders"

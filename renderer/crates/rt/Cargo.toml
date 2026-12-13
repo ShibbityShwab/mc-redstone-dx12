@@ -4,3 +4,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dependencies]
+redstone-diag = { path = "../diag" }
+redstone-gpu = { path = "../gpu" }
+thiserror.workspace = true
+# The DXR smoke path (W4.0) is the first device-facing module in this crate. It reuses the W2
+# device/resource/descriptor/command layers and only reaches for `windows` for the DXR-only
+# objects and the runtime DXC load (`renderer/docs/RT.md` §4/§5).
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",              # HMODULE / FARPROC / HRESULT
+    "Win32_Graphics_Direct3D_Dxc",   # IDxcCompiler3/IDxcUtils/IDxcResult (implies Direct3D)
+    "Win32_Graphics_Direct3D12",     # ID3D12Device5 / GraphicsCommandList4 / state objects
+    "Win32_Graphics_Dxgi_Common",    # DXGI_FORMAT for the BLAS triangle geometry
+    "Win32_System_LibraryLoader",    # LoadLibraryW / GetProcAddress / module directory
+] }

@@ -1230,17 +1230,16 @@ pub(crate) fn destroy_resource(handle: jlong) {
     state::destroy_resource(state::as_handle(handle));
 }
 
-/// `dx12RunDxrSmokeTest`: the DXR scene is W4, so the export reports that instead of failing.
+/// `dx12RunDxrSmokeTest`: run the W4.0 DXR smoke path and return its one-line result.
 ///
-/// Java logs the returned string (`Dx12Device` constructor line 157) and never inspects it, so a
-/// clear "not wired yet" line is the honest ABI v1 behaviour; it becomes real when `redstone-rt`
-/// lands.
-pub(crate) const DXR_SMOKE_TEST_W4_NOTICE: &str = "DXR smoke test: not wired in W3 (Rust redstone-rt is W4) - BLAS/TLAS/RTPSO/DispatchRays/\
-     readback pending";
-
-/// `dx12RunDxrSmokeTest` string form.
+/// The frozen ABI returns a bare `String` that Java only logs (`Dx12Device.java:157`), so a
+/// missing device/DXC/DXR tier is a `DXR smoke: FAIL …` line, never an exception: throwing here
+/// would abort the device constructor. The same line is written to `dll-diag.log` so the GPU
+/// probe and the in-game log carry identical evidence (`renderer/docs/RT.md` §6).
 pub(crate) fn dxr_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
-    Ok(env.new_string(DXR_SMOKE_TEST_W4_NOTICE)?.into_raw())
+    let line = state::dxr_smoke_test();
+    redstone_diag::evidence(&line);
+    Ok(env.new_string(line)?.into_raw())
 }
 
 // -- surfaces ----------------------------------------------------------------
@@ -1388,8 +1387,14 @@ mod tests {
     }
 
     #[test]
-    fn the_dxr_notice_names_the_wave_that_owns_the_feature() {
-        assert!(DXR_SMOKE_TEST_W4_NOTICE.contains("W4"));
-        assert!(DXR_SMOKE_TEST_W4_NOTICE.contains("redstone-rt"));
+    fn a_missing_session_reports_a_skip_line_instead_of_panicking() {
+        // The DXR smoke export must be callable before `dx12CreateDevice` (the ABI's string
+        // contract): no session is a descriptive line, not an exception and not an empty string.
+        // The bridge is only locked for the lookup, so this test cannot create a GPU device.
+        let line = state::dxr_smoke_test();
+        assert!(
+            line.starts_with("DXR smoke: "),
+            "the export must always return a DXR smoke line, got {line:?}"
+        );
     }
 }

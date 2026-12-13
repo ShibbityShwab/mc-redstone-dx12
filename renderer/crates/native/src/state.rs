@@ -938,6 +938,29 @@ impl Bridge {
             .map_or(0, |session| session.device.timestamp_frequency())
     }
 
+    // -- ray tracing -------------------------------------------------------
+
+    /// `dx12RunDxrSmokeTest`: the W4.0 DXR smoke milestone on the session device.
+    ///
+    /// The export returns a string and never throws — the oracle's contract, because Java logs it
+    /// from the `Dx12Device` constructor and a throw there would abort device creation. A missing
+    /// session, DXC or DXR tier therefore becomes a `DXR smoke: FAIL …` line, exactly like the
+    /// oracle's `DXR smoke: skipped (no ID3D12Device5 / raytracing tier 0)`.
+    ///
+    /// `redstone_rt::dxr::run_smoke` creates its own command context and two-slot descriptor heap,
+    /// so this call cannot disturb an in-flight frame's recording state or evict the session's
+    /// persistent descriptors.
+    fn run_dxr_smoke(&self) -> String {
+        let Some(session) = self.session.as_ref() else {
+            return "DXR smoke: skipped (no device session; dx12CreateDevice has not run)"
+                .to_owned();
+        };
+        match redstone_rt::dxr::run_smoke(&session.device) {
+            Ok(report) => report.line(),
+            Err(error) => error.report_line(),
+        }
+    }
+
     // -- timestamp query pools ---------------------------------------------
 
     /// `dx12CreateQueryPool`: register a real D3D12 timestamp heap, or a CPU tombstone fallback.
@@ -4398,6 +4421,15 @@ pub(crate) fn timestamp_frequency() -> u64 {
     with_bridge(|bridge| Ok(bridge.timestamp_frequency())).unwrap_or_default()
 }
 
+/// `dx12RunDxrSmokeTest`: the W4 DXR smoke path, rendered as the one line Java logs.
+///
+/// Never throws and never returns an empty string: every outcome is a `DXR smoke: …` line, so
+/// the browser-visible log is the mechanism evidence even when the path cannot run.
+pub(crate) fn dxr_smoke_test() -> String {
+    with_bridge(|bridge| Ok(bridge.run_dxr_smoke()))
+        .unwrap_or_else(|error| format!("DXR smoke: FAIL session access failed: {error}"))
+}
+
 // -- timestamp query pools ----------------------------------------------------
 
 /// `dx12CreateQueryPool`: a generation-checked pool handle (real heap or tombstone).
@@ -5642,5 +5674,21 @@ mod tests {
         assert_eq!(clamp_hud_extent(-1), 0);
         assert_eq!(clamp_hud_extent(0), 0);
         assert_eq!(clamp_hud_extent(1280), 1280);
+    }
+
+    #[test]
+    #[ignore = "GPU lease required: creates the session device and dispatches real rays"]
+    fn the_session_dxr_smoke_export_path_returns_a_pass_line() {
+        // The ABI path without a JVM: `dx12CreateDevice` then `dx12RunDxrSmokeTest` (the bridge
+        // only wraps this string in `env.new_string`). Proves the session device — not just a
+        // standalone probe device — runs the W4.0 path, and pins the returned line's contract.
+        let device_line = create_device().expect("device session");
+        assert!(device_line.contains("D3D_FEATURE_LEVEL_"), "{device_line}");
+        let line = dxr_smoke_test();
+        println!("{line}");
+        assert!(line.starts_with("DXR smoke: hit="), "{line}");
+        assert!(line.contains("event=PASS"), "{line}");
+        assert!(line.contains("hit=2048"), "{line}");
+        assert!(line.contains("miss=2048"), "{line}");
     }
 }

@@ -32,7 +32,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Session | one `Device`/queue/fence per process in `OnceLock<Mutex<Bridge>>`; SRV/UAV + sampler heaps and the oracle's single draw descriptor ring created with it |
 | Handles | `(generation << 32) \| (slot + 1)`; slot + generation + kind validated on every use; `0` = absent |
 | Errors | typed `BridgeError` → `java.lang.IllegalStateException` (oracle's `throwJava`); every export panic-safe through `EnvUnowned::with_env` |
-| Device exports | `dx12CreateDevice`, `dx12GetCapabilities`, `dx12GetTimestampFrequency`, `dx12RunDxrSmokeTest` (W4 notice) |
+| Device exports | `dx12CreateDevice`, `dx12GetCapabilities`, `dx12GetTimestampFrequency`, `dx12RunDxrSmokeTest` (real DXR path from W4.0, `RT.md`) |
 | Resource exports | `dx12CreateTexture`, `dx12CreateBuffer`, `dx12CreateSampler`, `dx12CreateTextureView`, `dx12MapBuffer`, `dx12UnmapBuffer`, `dx12DestroyResource` |
 | Command exports | `dx12CreateCommandEncoder`, `dx12DestroyCommandEncoder`, `dx12BeginCommandList`, `dx12BeginCommandListWithWait`, `dx12EndCommandList`, `dx12Submit`, `dx12GetFenceValue`, `dx12WaitForFence`, `dx12IsListOpen`, `dx12CopyBuffer`, `dx12WriteToTexture`, `dx12CopyBufferToTexture`, `dx12CopyTextureToBuffer`, `dx12CopyTextureToTexture` |
 | Command model | each encoder is a W2 `CommandContext` (3-slot allocator/list ring, one open list); one process-wide `CommandSync` (open-list count + highest submitted queue-fence value) and one deferred-delete queue live in the session |
@@ -42,6 +42,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | HUD overlay | `dx12SetHudOverlay(tex, w, h)` stores the **generation-checked** handle of Java's native-resolution GUI colour target in the session (`HudOverlayState`, the oracle's `gHudTex`/`gHudW`/`gHudH`); `0` clears it, a stale/wrong-kind push disables it with one evidence line, and destroying that texture clears it. After the world blit (copy **or** scaled) the same open list composites the overlay full-screen with the oracle's premultiplied-alpha `ONE`/`INV_SRC_ALPHA` PSO (`BlitVariant::Hud`, one per back-buffer format) before the `COMMON`/present handoff — the `hud_native=1` path (§6.7) |
 | Submit/present handoff | `dx12Submit` records the queue-fence ticket on the active surface's acquired back buffer (`Surface::note_submitted`, the oracle's `submitCommandList` write), so a reacquire can wait for in-flight GPU work; `dx12PresentSurface` flushes the deferred-delete queue after the present fence |
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
+| Ray tracing (added W4.0) | `dx12RunDxrSmokeTest` runs `redstone_rt::dxr`: runtime DXC `lib_6_3` compile, one-quad BLAS, one-instance TLAS, RTPSO + 64-byte-start SBT, `DispatchRays` 64×64, queue-fence wait and a classified readback; returns **and** logs `DXR smoke: hit=… miss=…`. A missing device/DXR tier/DXC is a `DXR smoke: FAIL …` line, never a throw. Contract, GPU evidence and the W2 gaps: `RT.md` |
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
@@ -311,14 +312,14 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 
 ## 4. Implemented vs stub exports
 
-### 4.1 Wired in W3
+### 4.1 Wired in W3 (plus the W4.0 DXR smoke)
 
 | Export | Java caller | Behaviour |
 |---|---|---|
 | `dx12CreateDevice` | `Dx12Device` ctor | creates/reuses the session, runs the resource self-test, returns `"<adapter> (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (…)"` |
 | `dx12GetCapabilities` | `Dx12Device` ctor | W2 `DeviceCaps::capabilities()`; the oracle's zero line before a device |
 | `dx12GetTimestampFrequency` | `Dx12Device` ctor | `Queue::timestamp_frequency()`; `0` before a device |
-| `dx12RunDxrSmokeTest` | `Dx12Device` ctor (logs only) | `"DXR smoke test: not wired in W3 (Rust redstone-rt is W4) - … pending"` |
+| `dx12RunDxrSmokeTest` | `Dx12Device` ctor (logs only) | `redstone_rt::dxr::run_smoke(session.device)`: real BLAS/TLAS → RTPSO → SBT → `DispatchRays` → readback, compiled at runtime by DXC; returns `DXR smoke: hit=… miss=…` (or `DXR smoke: FAIL …`; no device session is a descriptive `skipped` line). The same line goes to `dll-diag.log`. Contract: `RT.md` |
 | `dx12CreateTexture` | `Dx12GpuTexture` ctor | `TextureDescription::from_java` + `Texture::create` |
 | `dx12CreateBuffer` | `Dx12GpuBuffer` ctor | `BufferDescription::for_buffer(1, size)` + `Buffer::create` |
 | `dx12CreateSampler` | `Dx12GpuSampler` ctor | `SamplerDescription::from_java` + `SamplerHeap::create_sampler` |
@@ -364,7 +365,11 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Async renderer (W6/dead)**: `dx12InitAsyncRenderer`, the `dx12Async*` bundle/executor
   subsystem; `Dx12AsyncContext.init()` falls back to serial recording on `0` handles, which the W3
   session returns.
-* **RT/FFX (W4/W5)** and the AMD-only NGX/XeSS stubs: untouched.
+* **RT beyond the W4.0 smoke**: every other `dx12Rt*`/`dx12Rtx*` export is still an ABI v1 stub
+  (the scene upload, sun mask, radiance, reflections, G-buffer, hand denoise and glass ports are
+  W4.1–W4.11, `PORTING-MANIFEST-rt.md` §9). Only `dx12RunDxrSmokeTest` is wired, through
+  `redstone_rt::dxr` (`RT.md`).
+* **FFX (W5)** and the AMD-only NGX/XeSS stubs: untouched.
 
 ### 4.4 Wired surface layer
 
@@ -1235,7 +1240,7 @@ no Minecraft client was launched. The same DLL then passed the whole no-regressi
 | 7 | `EnsureDevice` creates draw/RTV/DSV heaps too | creates the SRV/UAV + sampler heaps and the oracle's 622,592-slot draw ring; per-frame RTV/DSV heaps stay with their owners (`RESOURCES.md` §6) | the draw ring is needed by `dx12SetPipeline`/`dx12PushDescriptors`, so it moved into the session with the pipeline layer; the per-context/per-surface RTV/DSV heaps remain where their lifetime is |
 | 8 | `mapBuffer(read=false, write=false)` maps and returns a pointer | `InvalidArgument` | the Java `MappedView` contract always sets one direction; a request with neither is a caller bug |
 | 9 | `destroyObject(nullptr)`/`unmapBuffer(nullptr)` are silent | same (silent/warn), never throw | Java cleanup paths |
-| 10 | `dx12RunDxrSmokeTest` runs the DXR scene | returns a W4 notice | the DXR scene is `redstone-rt` (W4); Java only logs the line (`Dx12Device.java:157`) |
+| 10 | `dx12RunDxrSmokeTest` runs the oracle's 64×64 DXR scene from a precompiled embedded DXIL blob and falls back to the blob when DXC is missing | runs a real 64×64 DXR scene whose library is compiled at runtime by DXC (`lib_6_3`) and reports `hit=2048 miss=2048`; a missing DXC is `DXR smoke: FAIL …`, with **no** embedded-DXIL fallback | the W4.0 smoke is `redstone-rt`'s first hardware path (`RT.md` §3/§5). The oracle's fallback existed to keep a shipped feature alive; this line's job is to prove the authored path ran. The ABI shape is unchanged: a bare string Java only logs (`Dx12Device.java:157`) |
 | 11 | C++ globals are destroyed at DLL unload, so `destroyDevice` runs and the validation inventory is written | the `OnceLock` session is never dropped (Rust statics have no destructor on `FreeLibrary`/process exit) | there is no device-teardown export in ABI v1. A debug-layer run therefore misses `[val-session] end (inventory written)` and gets the layer's process-exit live-object inventory instead (§5); add an explicit teardown export (or a JVM shutdown hook) when W6 owns the lifecycle |
 | 12 | `copyTextureToBuffer` compact per-row footprint (S5 residual: `RowPitch`/`Offset` not 256/512 aligned) | preserved bit-identically because the Java readback allocation is compact; the once-warned bridge line carries the numbers | the measured debug layer on this runtime does **not** flag the footprint, so the session stays clean; fixing it properly needs the padded readback contract on the Java side (`COMMAND.md` §5) |
 | 13 | `dx12GetFenceValue`/`dx12WaitForFence` ignore `ctx` | both validate the encoder handle first, then use the device queue fence | the fence is device-global (the oracle's reason for ignoring `ctx`), but a stale/wrong-kind handle is a Java bug; failing fast is the registry contract and cannot change the waited value |

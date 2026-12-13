@@ -8,7 +8,15 @@
 //!   rejection rules. Reading that stream as a float3 vertex array is the bug
 //!   that put `Y ~ ±1e8` into the BLAS (AGENTS.md §6). Contract and evidence:
 //!   `renderer/docs/VERTEX-DECODE.md`.
+//!
+//! The first device-facing unit is [`dxr`] (W4.0): a real BLAS/TLAS → RTPSO →
+//! `DispatchRays` → readback path behind `dx12RunDxrSmokeTest`, with the runtime
+//! DXC compile, the 64-byte SBT-start contract and the W2 command layer reused
+//! where it exists. Milestone contract, GPU evidence and the deferred scene work
+//! are in `renderer/docs/RT.md`.
 
+#![deny(unsafe_code)]
 #![allow(dead_code)]
 
+pub mod dxr;
 pub mod packed_vertex;

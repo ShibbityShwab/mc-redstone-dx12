@@ -12,6 +12,10 @@ crate-type = ["cdylib"]
 jni.workspace = true
 redstone-diag = { path = "../diag" }
 redstone-gpu = { path = "../gpu" }
+# W4.0: `dx12RunDxrSmokeTest` runs `redstone-rt`'s real DXR path (runtime DXC compile +
+# BLAS/TLAS/RTPSO/SBT/dispatch/readback). The RT crate owns the DXR objects; this crate keeps the
+# JNI marshalling and the session device.
+redstone-rt = { path = "../rt" }
 thiserror.workspace = true
 # The swapchain back buffer is an `ID3D12Resource` owned by `redstone-gpu::Surface`, not a
 # `Texture`, so the surface exports record their clear/copy/readback commands on the raw
