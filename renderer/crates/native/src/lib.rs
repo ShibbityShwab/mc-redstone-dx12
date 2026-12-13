@@ -17,6 +17,7 @@
 
 pub(crate) mod bridge;
 pub(crate) mod graphics;
+pub(crate) mod query_raw;
 // The generated export surface carries `#[unsafe(no_mangle)]`, which the crate-level
 // `deny(unsafe_code)` would otherwise reject. The allowance is scoped to the JNI boundary only;
 // every hand-written module below (`state`, `bridge`) keeps its own narrow allow + SAFETY notes.

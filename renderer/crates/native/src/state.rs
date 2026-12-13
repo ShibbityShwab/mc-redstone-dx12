@@ -60,6 +60,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::graphics::{self, PipelineBuildError};
+use crate::query_raw;
 use crate::surface_raw;
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
@@ -379,6 +380,12 @@ impl Object {
 /// One registered command encoder: the W2 [`CommandContext`] behind a `jlong` handle.
 pub(crate) struct CommandEncoder {
     context: CommandContext,
+    /// Timestamp writes recorded into the current list, waiting for this encoder's submit.
+    ///
+    /// A query slot only becomes resolvable after its `EndQuery` reached `ExecuteCommandLists`;
+    /// the bridge marks these slots on the pool after a real submit and drops the list entries
+    /// when the encoder is destroyed without submitting (§1.4).
+    query_writes: Vec<(u64, u32)>,
 }
 
 impl CommandEncoder {
@@ -394,6 +401,64 @@ impl CommandEncoder {
 /// identity. Destroying the last handle evicts the cache entry so the PSO is released.
 pub(crate) struct PipelineEntry {
     pub(crate) pipeline: Arc<GraphicsPipeline>,
+}
+
+/// One registered timestamp query pool.
+///
+/// W2 has no query-heap type (`renderer/docs/JNI-BRIDGE.md` §7.2 gap 11), so the bridge owns the
+/// D3D12 objects directly in [`query_raw`]. A pool is either a **real** timestamp heap plus its
+/// READBACK buffer, or a **CPU tombstone** created when no device exists or heap/readback creation
+/// failed. The tombstone is the crash unblock: `dx12CreateQueryPool` always returns a non-zero
+/// handle for a positive size, `dx12WriteTimestamp` records only a CPU counter, and every read
+/// returns `0` (`[dx12-native] query pool (W3 tombstone: timestamps return 0)`).
+pub(crate) struct QueryPool {
+    kind: QueryPoolKind,
+    /// Timestamp slots (`dx12CreateQueryPool(size)`).
+    size: u32,
+    /// Writes accepted by `dx12WriteTimestamp` (evidence for the tombstone path; real writes also
+    /// count so a destroy line can show the pool was used).
+    writes: u64,
+}
+
+/// The two timestamp backends a registered pool can have.
+enum QueryPoolKind {
+    /// A real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap with its READBACK buffer.
+    Real(query_raw::QueryHeap),
+    /// No GPU recording: writes are counted, reads return `0`.
+    Tombstone,
+}
+
+impl QueryPool {
+    /// Number of timestamp slots.
+    pub(crate) const fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// Whether this pool is the CPU tombstone (no GPU timestamps).
+    pub(crate) const fn is_tombstone(&self) -> bool {
+        matches!(self.kind, QueryPoolKind::Tombstone)
+    }
+
+    /// The real heap, or `None` for the tombstone.
+    fn real_mut(&mut self) -> Option<&mut query_raw::QueryHeap> {
+        match &mut self.kind {
+            QueryPoolKind::Real(heap) => Some(heap),
+            QueryPoolKind::Tombstone => None,
+        }
+    }
+
+    /// Count one accepted `dx12WriteTimestamp` call.
+    fn record_write(&mut self) {
+        self.writes = self.writes.saturating_add(1);
+    }
+
+    /// One-line backend description for debug/evidence lines.
+    fn description(&self) -> String {
+        match &self.kind {
+            QueryPoolKind::Real(heap) => heap.summary(),
+            QueryPoolKind::Tombstone => "W3 tombstone (reads return 0)".to_owned(),
+        }
+    }
 }
 
 /// Whether a resource destroyed right now must be deferred.
@@ -414,6 +479,9 @@ pub(crate) enum DeferredObject {
         handle: u64,
         pipeline: Arc<GraphicsPipeline>,
     },
+    /// A timestamp query pool: an open/in-flight list may still contain `EndQuery` references to
+    /// the heap, so it is released only after the queue fence covers them.
+    QueryPool { handle: u64, pool: QueryPool },
 }
 
 // ---------------------------------------------------------------------------
@@ -581,6 +649,8 @@ pub(crate) struct Bridge {
     session: Option<Session>,
     objects: HandleTable<Object>,
     encoders: HandleTable<CommandEncoder>,
+    /// Timestamp query pools (`dx12CreateQueryPool` … `dx12DestroyQueryPool`).
+    queries: HandleTable<QueryPool>,
     /// Graphics pipelines created by `dx12CreateGraphicsPipeline`.
     pipelines: HandleTable<PipelineEntry>,
     /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
@@ -649,6 +719,217 @@ impl Bridge {
         self.session
             .as_ref()
             .map_or(0, |session| session.device.timestamp_frequency())
+    }
+
+    // -- timestamp query pools ---------------------------------------------
+
+    /// `dx12CreateQueryPool`: register a real D3D12 timestamp heap, or a CPU tombstone fallback.
+    ///
+    /// The oracle required `ensureDevice()` and returned `nullptr` when `CreateQueryHeap` failed,
+    /// which is what crashed 26.4's `TimerQuery` during `Minecraft.<init>`
+    /// (`Dx12GpuQueryPool` throws on a zero handle). The tombstone deliberately does not need a
+    /// device and is the fallback for every failure, so **a positive size always yields a
+    /// non-zero handle**; only a non-positive size is the Java-side bug that throws.
+    fn create_query_pool(&mut self, size: i32) -> Result<u64, BridgeError> {
+        let size = u32::try_from(size).map_err(|_| BridgeError::Argument {
+            message: format!("dx12CreateQueryPool size must be positive (got {size})"),
+        })?;
+        if size == 0 {
+            return Err(BridgeError::Argument {
+                message: "dx12CreateQueryPool size must be positive (got 0)".to_owned(),
+            });
+        }
+        let (kind, mode) = match self.session.as_ref() {
+            Some(session) => match query_raw::QueryHeap::create(&session.device, size) {
+                Ok(heap) => {
+                    log_query_real_once(&heap.summary());
+                    (QueryPoolKind::Real(heap), "real")
+                }
+                Err(error) => {
+                    evidence(format!(
+                        "[dx12-native] query pool: real D3D12 timestamp heap unavailable \
+                         ({error}); using the W3 CPU tombstone"
+                    ));
+                    log_query_tombstone_once();
+                    (QueryPoolKind::Tombstone, "tombstone")
+                }
+            },
+            None => {
+                // No session yet: the tombstone is a pure CPU object, so it is legal (and
+                // crash-safe) to serve this export before `dx12CreateDevice`.
+                log_query_tombstone_once();
+                (QueryPoolKind::Tombstone, "tombstone")
+            }
+        };
+        let handle = self.queries.insert(QueryPool {
+            kind,
+            size,
+            writes: 0,
+        });
+        diag!(
+            Level::Debug,
+            "[dx12-native] createQueryPool ok handle=0x{handle:016X} size={size} mode={mode}"
+        );
+        counter!("native.query_pool.created").inc();
+        Ok(handle)
+    }
+
+    /// `dx12WriteTimestamp`: record `EndQuery(TIMESTAMP)` into the encoder's open list, or count
+    /// the write on a tombstone pool.
+    ///
+    /// A real pool needs a live encoder with an open list (the oracle's contract). A tombstone
+    /// records nothing on the GPU, so it deliberately does not validate `ctx` — that is what
+    /// keeps the export usable with no device and keeps a stray handle from crashing init.
+    fn write_timestamp(&mut self, ctx: u64, pool: u64, index: i32) -> Result<(), BridgeError> {
+        let Bridge {
+            encoders,
+            objects,
+            queries,
+            ..
+        } = self;
+        let index = u32::try_from(index).map_err(|_| BridgeError::Argument {
+            message: format!("dx12WriteTimestamp index must not be negative (got {index})"),
+        })?;
+        let entry = queries.get_mut(pool)?;
+        if index >= entry.size() {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "dx12WriteTimestamp index {index} is out of range for a query pool of {} \
+                     slot(s)",
+                    entry.size()
+                ),
+            });
+        }
+        match &mut entry.kind {
+            QueryPoolKind::Real(heap) => {
+                let encoder = require_encoder_mut(encoders, objects, ctx)?;
+                if !encoder.context.is_open() {
+                    return Err(BridgeError::Command {
+                        kind: "writeTimestamp",
+                        source: CommandError::NoOpenList {
+                            op: "writeTimestamp",
+                        },
+                    });
+                }
+                heap.write(&mut encoder.context, index)?;
+                // Remember the slot until this encoder submits; a read of a written-but-abandoned
+                // slot must stay `0` instead of resolving a query that was never performed.
+                encoder.query_writes.push((pool, index));
+            }
+            QueryPoolKind::Tombstone => {}
+        }
+        entry.record_write();
+        diag!(
+            Level::Debug,
+            "[dx12-native] writeTimestamp ok pool=0x{pool:016X} index={index} mode={}",
+            if entry.is_tombstone() {
+                "tombstone"
+            } else {
+                "real"
+            }
+        );
+        Ok(())
+    }
+
+    /// `dx12ReadQueryValues`: resolve a range of timestamps, or return zeros for a tombstone.
+    ///
+    /// A GPU readback failure (device lost, fence timeout, map failure) is logged and degrades to
+    /// zeros instead of throwing: this export is on the debug profiler's path inside
+    /// `TimerQuery.getStatus`, and a timing read must never abort a frame. Argument errors
+    /// (negative/out-of-range) still throw, because Java's `Dx12GpuQueryPool.ensureRange` is the
+    /// only writer of those values.
+    fn read_query_values(
+        &mut self,
+        pool: u64,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<i64>, BridgeError> {
+        let (size, tombstone) = {
+            let entry = self.queries.get(pool)?;
+            (entry.size(), entry.is_tombstone())
+        };
+        let start = u32::try_from(start).map_err(|_| BridgeError::Argument {
+            message: format!("dx12ReadQueryValues start must not be negative (got {start})"),
+        })?;
+        let count = u32::try_from(count).map_err(|_| BridgeError::Argument {
+            message: format!("dx12ReadQueryValues count must not be negative (got {count})"),
+        })?;
+        let end = u64::from(start) + u64::from(count);
+        if end > u64::from(size) {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "dx12ReadQueryValues range {start}..{end} exceeds pool size {size}"
+                ),
+            });
+        }
+        if count == 0 || tombstone {
+            return Ok(vec![0; count as usize]);
+        }
+        let Bridge {
+            session, queries, ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let entry = queries.get_mut(pool)?;
+        let Some(heap) = entry.real_mut() else {
+            return Ok(vec![0; count as usize]);
+        };
+        match heap.read(&session.device, &session.sync, start, count) {
+            Ok(values) => Ok(values),
+            Err(error) => {
+                log_query_read_failure_once(&error);
+                Ok(vec![0; count as usize])
+            }
+        }
+    }
+
+    /// `dx12ReadQueryValue`: the one-value form of [`Self::read_query_values`].
+    fn read_query_value(&mut self, pool: u64, index: i32) -> Result<i64, BridgeError> {
+        Ok(self
+            .read_query_values(pool, index, 1)?
+            .first()
+            .copied()
+            .unwrap_or(0))
+    }
+
+    /// `dx12DestroyQueryPool`: validate the handle and release the heap/readback (deferred while
+    /// the GPU may still reference the heap).
+    fn destroy_query_pool(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let pool = self.queries.take(handle)?;
+        let defer = match self.session.as_ref() {
+            Some(session) => should_defer_release(
+                session.sync.open_lists(),
+                session.sync.queue_fence_value(),
+                session.device.fence().get_completed(),
+            ),
+            None => false,
+        };
+        if defer {
+            let session = self.session.as_mut().ok_or(BridgeError::NotInitialized)?;
+            let required_fence = {
+                let Session { sync, retire, .. } = session;
+                retire.retire(DeferredObject::QueryPool { handle, pool }, sync)
+            };
+            diag!(
+                Level::Debug,
+                "[dx12-native] destroy query pool deferred handle=0x{handle:016X} until queue \
+                 fence {required_fence} (open lists or GPU work in flight)"
+            );
+            return Ok(());
+        }
+        self.release_query_pool(handle, pool)
+    }
+
+    /// Release one destroyed query pool (immediately, or from the deferred queue).
+    fn release_query_pool(&mut self, handle: u64, pool: QueryPool) -> Result<(), BridgeError> {
+        diag!(
+            Level::Debug,
+            "[dx12-native] destroy query pool handle=0x{handle:016X} {} writes={}",
+            pool.description(),
+            pool.writes
+        );
+        counter!("native.query_pool.destroyed").inc();
+        drop(pool);
+        Ok(())
     }
 
     // `dx12GetDeviceHandle` / `dx12GetQueueHandle` are **not** wired: returning the raw COM
@@ -939,6 +1220,7 @@ impl Bridge {
                 counter!("native.pipeline.destroyed").inc();
                 Ok(())
             }
+            DeferredObject::QueryPool { handle, pool } => self.release_query_pool(handle, pool),
         }
     }
 
@@ -1075,7 +1357,10 @@ impl Bridge {
         // root descriptor tables `dx12PushDescriptors` (W6) writes and `dx12SetPipeline` binds
         // belong to the same heap.
         context.set_draw_heap(Arc::clone(&session.draw_heap));
-        let handle = encoders.insert(CommandEncoder { context });
+        let handle = encoders.insert(CommandEncoder {
+            context,
+            query_writes: Vec::new(),
+        });
         diag!(
             Level::Debug,
             "[dx12-native] createCommandEncoder ok handle=0x{handle:016X} ring={RING_SLOTS} \
@@ -1177,24 +1462,40 @@ impl Bridge {
     /// waits for `dx12GetFenceValue` + 1 through `dx12WaitForFence`, exactly like the frozen C++
     /// DLL (`native/src/jni_bridge_p3.cpp:79-114`).
     fn submit_command_list(&mut self, handle: u64) -> Result<u64, BridgeError> {
-        let value =
-            {
-                let Bridge {
-                    session,
-                    encoders,
-                    objects,
-                    ..
-                } = self;
-                let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
-                let encoder = require_encoder_mut(encoders, objects, handle)?;
-                let ticket = encoder.context.submit(&session.device).map_err(|source| {
-                    BridgeError::Command {
+        let (value, executed) = {
+            let Bridge {
+                session,
+                encoders,
+                objects,
+                ..
+            } = self;
+            let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let encoder = require_encoder_mut(encoders, objects, handle)?;
+            let was_open = encoder.context.is_open();
+            match encoder.context.submit(&session.device) {
+                Ok(ticket) => {
+                    if !was_open {
+                        // The list was already closed: W2 skips `ExecuteCommandLists`, so
+                        // these timestamp writes were never performed and must stay
+                        // unresolvable.
+                        encoder.query_writes.clear();
+                    }
+                    (ticket.value(), was_open)
+                }
+                Err(source) => {
+                    // The submission is in an unknown state; dropping the pending writes keeps
+                    // a later read from claiming they were performed.
+                    encoder.query_writes.clear();
+                    return Err(BridgeError::Command {
                         kind: "submit command list",
                         source,
-                    }
-                })?;
-                ticket.value()
-            };
+                    });
+                }
+            }
+        };
+        if executed {
+            self.mark_query_writes_submitted(handle);
+        }
         // The oracle records this submit's queue-fence value on the active surface's current
         // back buffer (`submitCommandList`, `dx12_device.cpp:2816-2824`), which is what makes
         // `acquire` wait only when the buffer it is about to reuse is still in flight.
@@ -1211,6 +1512,36 @@ impl Bridge {
         );
         counter!("native.command_encoder.submits").inc();
         Ok(value)
+    }
+
+    /// Mark the encoder's recorded timestamp slots as submitted on their pools.
+    ///
+    /// Only a submit that really executed the list reaches here (see `submit_command_list`), so a
+    /// later resolve cannot reference a query whose `EndQuery` never reached the queue. A pool
+    /// destroyed between the write and the submit is skipped: its handle is already stale and a
+    /// read of it throws before any resolve.
+    fn mark_query_writes_submitted(&mut self, encoder: u64) {
+        let writes = match self.encoders.get_mut(encoder) {
+            Ok(entry) => std::mem::take(&mut entry.query_writes),
+            Err(_) => return,
+        };
+        if writes.is_empty() {
+            return;
+        }
+        let mut marked = 0usize;
+        for (pool, index) in writes {
+            if let Ok(entry) = self.queries.get_mut(pool) {
+                if let QueryPoolKind::Real(heap) = &mut entry.kind {
+                    heap.mark_submitted(index);
+                    marked += 1;
+                }
+            }
+        }
+        diag!(
+            Level::Debug,
+            "[dx12-native] submit: marked {marked} timestamp slot(s) submitted for encoder \
+             0x{encoder:016X}"
+        );
     }
 
     /// Record `value` as the acquire fence of the active surface's acquired back buffer.
@@ -3527,6 +3858,44 @@ fn warn_fullscreen_blit_once(shape: &str) {
     ));
 }
 
+/// The one-shot line that marks the CPU tombstone backend (the crash-unblock evidence).
+fn log_query_tombstone_once() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence("[dx12-native] query pool (W3 tombstone: timestamps return 0)");
+}
+
+/// The one-shot line that marks a real D3D12 timestamp heap.
+fn log_query_real_once(summary: &str) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-native] query pool ({summary}): real D3D12 GPU timestamp values; \
+         dx12GetTimestampNow stays a W3 tombstone (0)"
+    ));
+    counter!("native.query_pool.real").inc();
+}
+
+/// Log the first GPU readback failure once; every failure still returns zeros.
+fn log_query_read_failure_once(error: &BridgeError) {
+    counter!("native.query_pool.read_failed").inc();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    redstone_diag::log(
+        Level::Warn,
+        format!(
+            "[dx12-native] query pool readback failed ({error}); returning zeros (the profiler \
+             path must not abort a frame)"
+        ),
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Global access
 // ---------------------------------------------------------------------------
@@ -3569,6 +3938,69 @@ pub(crate) fn capabilities() -> String {
 /// `dx12GetTimestampFrequency`.
 pub(crate) fn timestamp_frequency() -> u64 {
     with_bridge(|bridge| Ok(bridge.timestamp_frequency())).unwrap_or_default()
+}
+
+// -- timestamp query pools ----------------------------------------------------
+
+/// `dx12CreateQueryPool`: a generation-checked pool handle (real heap or tombstone).
+pub(crate) fn create_query_pool(size: i32) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.create_query_pool(size))
+}
+
+/// `dx12DestroyQueryPool`. Best-effort like the other destroy exports: an unknown/stale handle is
+/// a warning, never a throw (Java's `close()` path).
+pub(crate) fn destroy_query_pool(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    match with_bridge(|bridge| bridge.destroy_query_pool(handle)) {
+        Ok(()) => {}
+        Err(error) if error.is_handle_noise() => redstone_diag::log(
+            Level::Warn,
+            format!("[dx12-native] dx12DestroyQueryPool ignored: {error}"),
+        ),
+        Err(error) => redstone_diag::log(
+            Level::Error,
+            format!("[dx12-native] dx12DestroyQueryPool failed: {error}"),
+        ),
+    }
+}
+
+/// `dx12WriteTimestamp`: record the GPU timestamp (real pool) or count it (tombstone).
+pub(crate) fn write_timestamp(ctx: u64, pool: u64, index: i32) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.write_timestamp(ctx, pool, index))
+}
+
+/// `dx12ReadQueryValue`: one timestamp, `0` for a tombstone/no-op path.
+pub(crate) fn read_query_value(pool: u64, index: i32) -> Result<i64, BridgeError> {
+    with_bridge(|bridge| bridge.read_query_value(pool, index))
+}
+
+/// `dx12ReadQueryValues`: a timestamp range, zeros when the pool is a tombstone.
+pub(crate) fn read_query_values(
+    pool: u64,
+    start: i32,
+    count: i32,
+) -> Result<Vec<i64>, BridgeError> {
+    with_bridge(|bridge| bridge.read_query_values(pool, start, count))
+}
+
+/// `dx12GetTimestampNow`: the W3 tombstone (`0`).
+///
+/// The oracle ran a one-shot query on a temporary heap. That is a real GPU submission on a debug
+/// path; W2 has no query API to make it a no-temporary-heap operation, and the only consumer is
+/// `Dx12Device.getTimestampCalibrationOffset` (which then sees `gpuNanos = 0`, the documented
+/// fallback). The query-pool exports themselves are real when a heap is available.
+pub(crate) fn timestamp_now() -> i64 {
+    counter!("native.query_pool.timestamp_now").inc();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        evidence(
+            "[dx12-native] getTimestampNow (W3 tombstone: returns 0; query-pool timestamps are \
+             real D3D12 values when a heap is available)",
+        );
+    }
+    0
 }
 
 /// `dx12CreateTexture`.
@@ -4263,6 +4695,85 @@ mod tests {
         assert_eq!(bridge.capabilities(), ZERO_CAPABILITIES);
         assert_eq!(bridge.timestamp_frequency(), 0);
         assert!(matches!(bridge.session(), Err(BridgeError::NotInitialized)));
+    }
+
+    #[test]
+    fn a_tombstone_query_pool_is_generation_checked_and_no_op_safe() {
+        let mut bridge = Bridge::default();
+        let pool = bridge
+            .create_query_pool(6)
+            .expect("a no-device query pool must still return a handle");
+        assert_ne!(pool, 0, "the 26.4 TimerQuery crash was a zero handle");
+
+        let entry = bridge.queries.get(pool).expect("registered pool");
+        assert_eq!(entry.size(), 6);
+        assert!(entry.is_tombstone(), "no session means the tombstone path");
+
+        // A tombstone write records no GPU work, so it must not need a device/encoder.
+        bridge
+            .write_timestamp(0, pool, 5)
+            .expect("tombstone write with a zero ctx");
+        assert_eq!(bridge.queries.get(pool).expect("pool").writes, 1);
+        assert_eq!(bridge.read_query_value(pool, 5).expect("read"), 0);
+        assert_eq!(
+            bridge.read_query_values(pool, 0, 6).expect("range"),
+            vec![0; 6]
+        );
+        assert_eq!(
+            bridge.read_query_values(pool, 3, 0).expect("empty range"),
+            Vec::<i64>::new()
+        );
+
+        // Argument errors still throw; Java's ensureRange is the only writer of these values.
+        assert!(matches!(
+            bridge.write_timestamp(0, pool, -1),
+            Err(BridgeError::Argument { .. })
+        ));
+        assert!(matches!(
+            bridge.write_timestamp(0, pool, 6),
+            Err(BridgeError::Argument { .. })
+        ));
+        assert!(matches!(
+            bridge.read_query_values(pool, 0, 7),
+            Err(BridgeError::Argument { .. })
+        ));
+        assert!(matches!(
+            bridge.read_query_values(pool, 1, -1),
+            Err(BridgeError::Argument { .. })
+        ));
+        assert!(matches!(
+            bridge.create_query_pool(0),
+            Err(BridgeError::Argument { .. })
+        ));
+        assert!(matches!(
+            bridge.create_query_pool(-2),
+            Err(BridgeError::Argument { .. })
+        ));
+
+        // Destroy validates the handle, and a destroyed pool is stale rather than reusable.
+        bridge.destroy_query_pool(pool).expect("destroy");
+        assert!(matches!(
+            bridge.read_query_value(pool, 0),
+            Err(BridgeError::StaleHandle { .. })
+        ));
+        assert!(matches!(
+            bridge.destroy_query_pool(pool),
+            Err(BridgeError::StaleHandle { .. })
+        ));
+
+        // A fresh pool reuses the slot with a bumped generation (the registry contract).
+        let second = bridge.create_query_pool(2).expect("second pool");
+        assert_eq!(
+            unpack_handle(second).map(|(_, generation)| generation),
+            Some(FIRST_GENERATION + 1)
+        );
+        bridge.destroy_query_pool(second).expect("destroy second");
+    }
+
+    #[test]
+    fn a_device_free_query_pool_keeps_timestamp_now_as_the_documented_zero() {
+        assert_eq!(timestamp_now(), 0);
+        assert_eq!(timestamp_now(), 0);
     }
 
     #[test]

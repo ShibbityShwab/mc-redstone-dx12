@@ -4,7 +4,7 @@ Status: **W3 deliverable** (real JNI bridge on top of the W2 renderer: device, r
 command-encoder subset, the surface/swapchain layer, the graphics-pipeline compiler/binder and the
 render-pass / clear / draw recording layer).
 Implementation:
-`renderer/crates/native/src/{state.rs,bridge.rs,graphics.rs,surface_raw.rs}` plus the wired bodies in
+`renderer/crates/native/src/{state.rs,bridge.rs,graphics.rs,surface_raw.rs,query_raw.rs}` plus the wired bodies in
 `renderer/crates/native/src/exports/{w2.rs,w3.rs,w4.rs}`. Contract sources:
 `renderer/docs/ABI.md`, `renderer/docs/DEVICE.md`, `renderer/docs/RESOURCES.md`,
 `renderer/docs/COMMAND.md`, `renderer/docs/PIPELINE.md`,
@@ -17,7 +17,10 @@ adds the render-pass / clear / draw exports the game's render loop records with 
 layer is a second generation-checked registry of W2 `CommandContext`s, the pipeline layer is a
 fourth registry of W2 `GraphicsPipeline`s, and the render-pass layer records through W2's
 `begin_render_pass`/`clear_*`/`set_*`/`push_descriptors`/`draw_*` on the encoder's open list.
-The symbol set is unchanged (**199/199** `Java_*` exports; `gen_abi.py --verify-dll`).
+Timestamp query pools are a fifth registry (§1.4): a real D3D12 timestamp heap when the session can
+create one, a CPU tombstone otherwise, so 26.4's `TimerQuery` no longer crashes `Minecraft.<init>`
+on a zero handle. The symbol set is unchanged (**199/199** `Java_*` exports;
+`gen_abi.py --verify-dll`).
 
 ## 0. Summary
 
@@ -37,8 +40,9 @@ The symbol set is unchanged (**199/199** `Java_*` exports; `gen_abi.py --verify-
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
-| Evidence | five temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **43/43**, the W3.3 pipeline harness **47/47**, and the W3.4 render-pass harness **197/197** checks (rendered pixels + clean validation), all with a clean validation session (§5/§6.4) |
-| Remaining for the visible frame | the async renderer, timestamps, the HDR push and the fullscreen blit/FSR path; the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
+| Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
+| Evidence | six temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **43/43**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, and the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone checks (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5) |
+| Remaining for the visible frame | the async renderer, `dx12GetTimestampNow` (documented `0` tombstone), the HDR push and the fullscreen blit/FSR path; the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -74,8 +78,8 @@ Java  Dx12Native.dx12CreateGraphicsPipeline(ByteBuffer)
                   └─ registry handle → Bridge::pipelines: HandleTable<PipelineEntry>
 ```
 
-* `static BRIDGE: OnceLock<Mutex<Bridge>>` holds `Option<Session>` and the four handle tables
-  (resources, command encoders, surfaces, graphics pipelines). Creation is lazy: any export that
+* `static BRIDGE: OnceLock<Mutex<Bridge>>` holds `Option<Session>` and the five handle tables
+  (resources, command encoders, timestamp query pools, surfaces, graphics pipelines). Creation is lazy: any export that
   needs GPU state calls `ensure_session()` first, exactly like the oracle's
   `ensureDevice()` gate in `createTexture`/`createBuffer`/… The device is created **once**; later
   `dx12CreateDevice` calls reuse it and re-run the probe (`session=reused` in the log).
@@ -179,6 +183,18 @@ identity digest are in the same line so a debug-layer message is attributable wi
 handle. The `raster=` field is the **W2 descriptor's** state (`fill/cull/winding`), not the parsed
 bytes: it is the create line's evidence that the ABI's `cullEnabled`/`polygonMode` reached the
 `D3D12_RASTERIZER_DESC` (§7.2 gap 1, closed).
+
+## 1.4 Timestamp query pools
+
+| Aspect | W3.6 bridge behaviour |
+|---|---|
+| Registry | a fifth `HandleTable<QueryPool>` (`dx12CreateQueryPool`); `0` is absent and a destroyed handle is stale. The pool table is separate from the resource table, so a resource handle passed as a pool is rejected as unregistered |
+| Create | the session's `Device` creates a `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap (`Count = size`) plus a READBACK buffer of `size * 8` bytes, both owned by the entry. With **no device**, or on any heap/readback failure, the entry is a **CPU tombstone** instead: a positive size always returns a non-zero handle (the crash fix); a non-positive size throws `IllegalStateException`, the oracle's contract |
+| Write | real: resolves the encoder, requires an open list, and records `EndQuery(TIMESTAMP, index)` through W2's public `ForeignDispatch` raw-list guard (the same access `surface_raw` uses); the guard invalidates the draw-state cache, which is why `TimerQuery` is the only in-tree writer (it writes at the frame boundaries). Tombstone: counts the write and touches no GPU state — a zero `ctx` is deliberately accepted |
+| Read | validates `start/count` against `size`; only slots this bridge wrote **and whose list was submitted** are resolved, grouped into contiguous runs, so a read across unwritten/abandoned slots returns `0` instead of debug-layer ERROR 1319. Each run is a one-shot direct list (`ResolveQueryData` → READBACK buffer → execute → signal + 5 s fence wait → map); the fence value is folded into `CommandSync` so Java's `dx12GetFenceValue() + 1` token cannot be satisfied early. A GPU readback failure is logged once and degrades to zeros — a profiler read never aborts a frame |
+| Destroy | validates the handle and drops the heap/readback; while a list is open or the queue fence is behind, the entry is deferred through the session's `RetireQueue<DeferredObject>`, exactly like resources and pipelines |
+| `dx12GetTimestampNow` | documented W3 tombstone: returns `0` with one evidence line. The oracle created a temporary heap, recorded one `EndQuery` and resolved it in a one-shot submission; reproducing that per call needs a W2 query API to avoid a temporary heap in the frame path (§7.2 gap 11). The only consumer, `Dx12Device.getTimestampCalibrationOffset`, then computes `gpuNanos = 0` (a defined but uncalibrated offset, not a crash); no 26.4 init path calls it |
+| Evidence | `[dx12-native] query pool (real heap size=6 readback=48B): real D3D12 GPU timestamp values; dx12GetTimestampNow stays a W3 tombstone (0)` on the real path, or `[dx12-native] query pool (W3 tombstone: timestamps return 0)` on the fallback (one line per process, §5) |
 
 ## 2. Handle model
 
@@ -314,8 +330,8 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 
 ### 4.3 Still stubs (unchanged, ABI v1)
 
-* **Timestamp queries**: `dx12WriteTimestamp`, `dx12CreateQueryPool`, `dx12DestroyQueryPool`,
-  `dx12GetTimestampNow`, `dx12ReadQueryValue*` — W2 has no query-heap type yet.
+* **`dx12GetTimestampNow`**: returns the documented W3 tombstone `0` (§1.4). The query-pool
+  exports themselves are wired (§4.7) on a real heap or the CPU tombstone.
 * **Indirect draws**: `dx12DrawIndexedIndirect` / `dx12DrawIndirect` return `false` with a one-shot
   reason line; W2 has no `ExecuteIndirect` recording API (§7.2 gap 7). The LOD/GPU-driven path is
   the only caller and is not on the title-screen path.
@@ -408,9 +424,26 @@ Semantics this layer reproduces (each one is a hazard from `AGENTS.md` §6):
   stays the W5 FFX contract (`COMMAND.md` §7).
 * **Deferred frees.** Nothing here destroys a resource; the destroy paths stay in §4.1/§4.5.
 
+### 4.7 Wired timestamp query pools (W3.6)
+
+`dx12CreateQueryPool`, `dx12DestroyQueryPool`, `dx12WriteTimestamp`, `dx12ReadQueryValue` and
+`dx12ReadQueryValues` are wired to the fifth registry (§1.4): a real
+`D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap plus a READBACK buffer when the session can create them, or
+the CPU tombstone when it cannot. `dx12GetTimestampNow` stays `0` (§1.4).
+
+This is the 26.4 `Minecraft.<init>` crash fix. `TimerQuery`'s constructor calls
+`GpuDevice.createTimestampQueryPool(6)` → `new Dx12GpuQueryPool(6)` → `dx12CreateQueryPool(6)` and
+throws `IllegalStateException("dx12CreateQueryPool returned a null handle")` on `0`; the stub
+returned `0`, so the game died during init. A positive size now always yields a handle, and the
+profiler's `writeTimestamp` / `getValues(rotation * 2, 2)` calls are either real GPU queries or
+tombstone no-ops — never an exception. The debug-layer-clean path is proved by `QueryHarness` (§5):
+the real run reads two timestamps that advance between submissions (`start=1400701520576`,
+`end=1400701536096`, frequency 100 MHz), and the validation window reports
+`corruption=0 errors=0 warnings=0`.
+
 ## 5. Temp-JVM evidence (no Minecraft, real GPU)
 
-Five harnesses (git-ignored temp path `renderer/.tmp/jni-harness/`) load `Dx12Native` from
+Six harnesses (git-ignored temp path `renderer/.tmp/jni-harness/`) load `Dx12Native` from
 `java-mod/build/classes/java/main` and the DLL as a classpath resource (the adapter's own
 extraction path), so no game or Prism instance is involved:
 
@@ -442,7 +475,12 @@ extraction path), so no game or Prism instance is involved:
   reads the pixels back after every pass: clear+triangle, a clear-only pass, sub-rect and clamped
   scissors, a GUI-shaped VB+IB+CBV+SRV indexed draw with two CBV ring offsets, the P31 Y-flip cull
   measurement, depth LOAD/CLEAR/reset, region clears, a mip-slice attachment and the failure
-  contracts — 197 checks. §6.4 has the flow, the exact run command and the evidence.
+  contracts — 243 checks. §6.4 has the flow, the exact run command and the evidence.
+* `QueryHarness.java` (W3.6) constructs the real `Dx12GpuQueryPool` (the `TimerQuery` /
+  `Minecraft.<init>` crash site), records two timestamps into two submitted lists, reads them back
+  through both `Dx12Native` and the adapter wrapper, and exercises the argument/generation
+  contracts — 25 checks. Its `QueryHarness tombstone` mode never calls `dx12CreateDevice`: it
+  proves a non-zero handle, zero-valued reads and a write that needs no GPU — 13 checks, no lease.
 
 ```powershell
 # from the repo root
@@ -456,13 +494,16 @@ $env:DX12_LOG_VERBOSE = "1"
 & "<jdk25>\bin\java.exe" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>" AdapterHarness
 & "<jdk25>\bin\java.exe" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>" PipelineHarness
 & "<jdk25>\bin\java.exe" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>" RenderPassHarness
+& "<jdk25>\bin\java.exe" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>" QueryHarness
+& "<jdk25>\bin\java.exe" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>" QueryHarness tombstone
 # SDL natives: lwjgl-sdl-natives-windows + lwjgl-natives-windows jars are appended to the classpath.
 # The host's short-name TEMP breaks LWJGL's extract-path probe, so pass a plain tmpdir explicitly.
 & "<jdk25>\bin\java.exe" "-Djava.io.tmpdir=<harness>\tmp" -cp "<harness>\classes;<harness>\resource-root;<java-mod classes>;<compile-cp>;<lwjgl-sdl-natives.jar>;<lwjgl-natives.jar>" SurfaceHarness
 python factory/cli.py lease release --kind gpu --id <leaseId>
 ```
 
-Final runs (DLL 779264 bytes sha256 `6ae1523a65698e30`, AMD Radeon RX 9070 XT, 2026-12-13):
+Final runs (DLL 1191424 bytes sha256 `da668055b401d624`, AMD Radeon RX 9070 XT, 2026-12-13;
+`DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1`, `DX12_WORKSPACE=<harness>\run`):
 
 ```text
 [harness] probe=AMD Radeon RX 9070 XT (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (map write/read verified); …
@@ -487,6 +528,37 @@ Final runs (DLL 779264 bytes sha256 `6ae1523a65698e30`, AMD Radeon RX 9070 XT, 2
           errors=0 warnings=0 clean=true
 [harness] checks=45 failures=0
 [harness] HARNESS OK
+```
+
+Timestamp query harness, real heap (same DLL/run environment):
+
+```text
+[query] mode=real D3D12 heap
+[query] Dx12GpuQueryPool handle=0x100000001 size=6
+[query] ok: Dx12GpuQueryPool construction (the Minecraft.<init> crash site)
+[query] gpu timestamps start=1438371411864 end=1438371423865 frequency=100000000
+[query] ok: write/read range is stable and monotonic
+[query] ok: Dx12GpuQueryPool.getValues (TimerQuery.getStatus path)
+[query] ok: create/read/destroy contract with generation checks
+[query] checks=25 failures=0
+[query] HARNESS OK
+[t=    113.7ms] [dx12-native] query pool (real heap size=6 readback=48B): real D3D12 GPU timestamp
+              values; dx12GetTimestampNow stays a W3 tombstone (0)
+[t=    118.1ms] [dx12-native] submit: marked 1 timestamp slot(s) submitted for encoder 0x…0001
+[t=    120.2ms] [dx12-native] readQueryValues ok start=0 count=1 fence=2
+[t=    120.8ms] [dx12-native] readQueryValues ok start=5 count=1 fence=3
+```
+
+Timestamp query harness, tombstone (no device, no GPU lease):
+
+```text
+[query] mode=tombstone (no GPU)
+[query] tombstone pool=0x100000001
+[query] exception ok: read after destroy -> java.lang.IllegalStateException: resource handle
+          0x0000000100000001 is stale: the object was destroyed and the slot reused
+[query] ok: tombstone create/write/read/destroy is exception-free
+[query] checks=13 failures=0
+[query] HARNESS OK
 ```
 
 ```text
@@ -785,8 +857,9 @@ are delivered. What remains on the visible-frame path, in priority order:
    render-scale + HUD-overlay path is what the shipped profile (`render_scale=67`, `hud_native=1`)
    needs on top of this wave.
 3. **HDR push**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
-4. **Timestamps and the async renderer bundle**: W2 has no query heap, and `Dx12AsyncContext`
-   already falls back to serial recording on the `0` handles `dx12InitAsyncRenderer` returns.
+4. **The async renderer bundle**: `Dx12AsyncContext` already falls back to serial recording on the
+   `0` handles `dx12InitAsyncRenderer` returns. Timestamp query pools are delivered (§4.7/§6.5);
+   only `dx12GetTimestampNow` remains a documented `0` tombstone.
 
 ### 6.4 Render-pass / draw harness — delivered (W3.4)
 
@@ -898,6 +971,29 @@ reads `raster=solid/none/ccw` and its cull-on depth pipeline `raster=solid/back/
 `a7f2292b65ed4c2e9d1e1c84bfee7694` (`--owner w2-raster`) was released after the runs; no
 client/game was launched.
 
+### 6.5 Timestamp query pools — delivered (W3.6)
+
+`renderer/.tmp/jni-harness/QueryHarness.java` is the runnable form of the `Minecraft.<init>` /
+`TimerQuery` sequence and of the pool contract, on the real `Dx12GpuQueryPool` class:
+
+1. `dx12CreateDevice` + `dx12GetTimestampFrequency` (100,000,000 Hz on the RX 9070 XT).
+2. `new Dx12GpuQueryPool(6)` — the exact class/call that threw `dx12CreateQueryPool returned a null
+   handle` during init; the handle is non-zero (`0x100000001`) on both the real and tombstone paths.
+3. `dx12BeginCommandList` + `dx12WriteTimestamp(ctx, pool, 0)` + `dx12Submit` + `dx12WaitForFence`,
+   then the same for index 5 in a second submission. `dx12Submit` is the export that closes the
+   list (Java never calls `dx12EndCommandList` before it on the frame path).
+4. `dx12ReadQueryValue` 0 and 5 → two non-zero GPU ticks that advance between submissions
+    (`1438371411864` → `1438371423865`, 120.0 µs at 100 MHz); `dx12ReadQueryValues(0, 6)` agrees at
+   both indices and returns `0` for the four never-written slots (the ERROR-1319 guard, §1.4).
+   `Dx12GpuQueryPool.getValues(0, 2)` — the `TimerQuery.getStatus` call — returns the same values.
+5. Argument/generation contracts: size `-1`, index `6`, range `6..7`, negative start and a stale
+   pool after destroy throw `IllegalStateException`; a double destroy is warn-only.
+6. `QueryHarness tombstone` repeats 2–5 with **no `dx12CreateDevice` call**: non-zero handle,
+   zero-valued reads, write accepted with `ctx = 0`, destroy/stale checks — 13 checks, no GPU.
+
+Run command and evidence are §5; the debug-layer window for the real run is
+`corruption=0 errors=0 warnings=0` (the process-exit live-object inventory is the known §7 #11).
+
 ## 7. Deviations from the frozen oracle
 
 | # | Oracle | Rust W3 | Why |
@@ -931,6 +1027,8 @@ client/game was launched.
 | 27 | `setScissor` passed the GL-style rect through (`D3D12_RECT{x, y, x+w, y+h}`) | the rect is clamped like the D3D12 runtime (`max(0, x/y)`, extent recomputed) and an empty result is skipped with one warning | `ScissorRect` is `u32`-only and rejects zero extent; clamping reproduces the runtime's own clipping for negative/oversized rects, and the empty case cannot be expressed (§7.2 gap 8) |
 | 28 | `setVertexBuffer` used Java's `stride` unless the pipeline override existed | the ABI's `stride` is logged only; W2 always derives it from the bound pipeline's input layout | the P25 contract (`PIPELINE.md` §3): Java's `getVertexSize()` was wrong, and W2 has no stride argument on purpose |
 | 29 | a negative draw/count argument was cast to `UINT` and wrapped | rejected by field name (`vertexCount`/`indexCount`/`instanceCount`/`firstVertex`/`firstInstance`), the export returns `false` | the oracle's wrap produced a ~4-billion-instance draw (GPU hang); a named rejection is diagnosable and cannot hang the device |
+| 30 | `dx12CreateQueryPool` required `ensureDevice()` + a real `CreateQueryHeap`; any failure returned `nullptr` and Java threw | a positive size always returns a registry handle: a real timestamp heap when the device can create one, otherwise the CPU tombstone (non-zero handle, writes counted, reads `0`). A non-positive size still throws | the oracle's zero-handle failure is exactly what crashed 26.4 `TimerQuery` during `Minecraft.<init>`; the fallback keeps the export non-fatal while the normal path remains a real GPU query heap |
+| 31 | `dx12GetTimestampNow` ran a temporary heap + one-shot `EndQuery`/resolve and returned a real GPU tick | returns `0` (`getTimestampCalibrationOffset` then computes `gpuNanos = 0`) | a per-call temporary heap needs a W2 query API (§7.2 gap 11); the only consumer is the profiler calibration, and real ticks are available through the wired query-pool exports |
 
 The exception *class* matches (`java.lang.IllegalStateException`); only cases 1 (device failure)
 and the handle-validation cases differ from "return 0 silently". Case 20 is the pipeline half of
@@ -1049,14 +1147,21 @@ that same policy: malformed data throws, environment failures keep the oracle's 
     coupling (root parameter indexes and table slots), so they agree in practice, but W2 now fails
     loudly (`BindingCountMismatch`/`BindingClassMismatch`) instead of shifting a slot. Fix: a
     single binding-table source on the Java side.
+11. **No query-heap type or `EndQuery`/`ResolveQueryData` recording API.** The bridge creates the
+    `ID3D12QueryHeap` and readback buffer through `Device::raw_device()`, records `EndQuery` through
+    the public `ForeignDispatch` list guard (invalidating the draw-state cache), and resolves through
+    its own one-shot list (`query_raw.rs`). Fix: W2 `QueryHeap` + `CommandContext::end_query` /
+    `resolve_query_data` (and `Device::timestamp_now()`), so the bridge needs no raw D3D12 and a
+    timestamp write no longer invalidates the draw state.
 
 ## 8. Regeneration hazard
 
 `renderer/tools/abi/gen_abi.py` regenerates `exports/w2.rs` … `exports/w6.rs` from
 `abi_manifest.json`; running it without flags **replaces the W3-wired bodies with stubs**. The
-wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`; after a
-regeneration, re-point the **53** export bodies in §4.1/§4.2/§4.4/§4.5/§4.6 (11 device/resource +
-14 command + 9 surface + 2 blit/readback + 3 pipeline + 14 render-pass/draw) at
+wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`/`query_raw.rs`; after
+a regeneration, re-point the **59** export bodies in §4.1/§4.2/§4.4/§4.5/§4.6/§4.7
+(11 device/resource + 14 command + 9 surface + 2 blit/readback + 3 pipeline + 14 render-pass/draw +
+6 timestamp/query) at
 `crate::bridge::*` (the only changed lines are the function bodies/parameter names). `--check` and
 `--verify-dll` are unaffected — they validate the symbol contract, which this wave does not change.
 
@@ -1066,7 +1171,7 @@ From the repo root unless noted. `cargo` commands run in `renderer/`.
 
 ```text
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
-  cargo exit: 0; dx12_mc.dll 1149440 bytes sha256=ed280f2f5a1c8d9a
+  cargo exit: 0; dx12_mc.dll 1185280 bytes sha256=d983b5c787a35bbe
 python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0
 python renderer/tools/abi/gen_abi.py --check
@@ -1074,8 +1179,9 @@ python renderer/tools/abi/gen_abi.py --check
 cargo fmt --all -- --check                    # no diff
 cargo test --workspace                        # all pass; 5 GPU/lease-gated tests ignored
                                               #   (+3 ignored doc-tests)
-cargo test -p redstone-native                 # 35 passed (12 graphics::tests + 21 state::tests +
-                                              #   2 bridge tests; includes the render-pass decoding)
+cargo test -p redstone-native                 # 37 passed (12 graphics::tests + 23 state::tests +
+                                              #   2 bridge tests; includes the render-pass decoding
+                                              #   and the tombstone query-pool contract)
 cargo clippy --workspace --all-targets -- -D warnings   # clean
 cargo check --workspace                       # clean
 ```
@@ -1092,6 +1198,10 @@ render-pass decoding tests: `(0,0,W,H)` → no render area / a sub-rect → scis
 rect → the full attachment, the D3D12-like scissor clamp (negative origin, oversized extent, empty
 result), the empty clear region as the oracle's no-op, the push-descriptor ordinal table
 (`0/1/3/4/7/2/5/6`, unknown rejected), the positive structure stride, and the negative draw counts.
+W3.6 adds `a_tombstone_query_pool_is_generation_checked_and_no_op_safe` (a no-device pool returns a
+non-zero handle, counts a write with `ctx = 0`, reads `0`, rejects size/index/range, and is stale
+after destroy with a generation-bumped slot reuse) and
+`a_device_free_query_pool_keeps_timestamp_now_as_the_documented_zero`.
 
 `graphics::tests::*` (12 tests, no device and no compiler) cover the packed layout round trip
 (colour/blend/depth/topology/cull/polygon/elements/semantics/bindings), the corrected stride from
@@ -1107,11 +1217,15 @@ and a cull-off descriptor has a different identity digest from a cull-on one. `r
 `pipeline::tests` add the D3D12 mapping, the preserved solid/cull-back/CCW default, and the
 rasterizer's presence in `CreateInfo` identity (`PIPELINE.md` §10).
 
-GPU evidence: §6.4's `RenderPassHarness` run — `checks=243 failures=0`, validation
-`corruption=0 errors=0 warnings=0`, DLL 1,149,440 bytes sha256 `ed280f2f5a1c8d9a`, GPU lease
-`a7f2292b65ed4c2e9d1e1c84bfee7694` released after the runs. The no-regression peer
-`PipelineHarness` passed 47/47 (compile/bind/destroy) on the same DLL, with the same clean
-validation window; its create lines read `raster=solid/none/ccw` and `raster=solid/back/ccw`. The
+GPU evidence (all on DLL 1,191,424 bytes sha256 `da668055b401d624`, AMD Radeon RX 9070 XT,
+`DX12_DEBUG_LAYER=1`): W3.6 `QueryHarness` 25/25 (real heap: `start=1438371411864`,
+`end=1438371423865`, frequency 100 MHz, `TimerQuery`'s `Dx12GpuQueryPool(6)` construction and
+`getValues(0,2)`), validation `corruption=0 errors=0 warnings=0`; `QueryHarness tombstone` 13/13
+with no device and no lease. No-regression on the same DLL: `JniHarness` 45/45, `AdapterHarness`
+261/261, `PipelineHarness` 47/47 and `RenderPassHarness` 243/243, each with a clean validation
+window (`corruption=0 errors=0 warnings=0`); the create lines read `raster=solid/none/ccw` and
+`raster=solid/back/ccw`. GPU lease `02b3be08989743a3986fd2fa0eb9d9db` (`--owner w3-query`) was
+released after the runs; no Minecraft client was launched. The
 debug layer's process-exit live-object inventory (all `id=0`) is the known §7 #11 gap (no
 `destroyDevice` export), not a leak: each harness's own validation window (device creation →
 teardown) is clean.
@@ -1141,3 +1255,7 @@ in dependency order:
 8. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
    `dx12CreateSurface` applies Java's `hdr=` mode (today only `DX12_HDR` reaches the surface,
    §7.1 gap 3 and §7 #19).
+9. **W2 query-heap API (§7.2 gap 11)**: a W2 `QueryHeap` + `CommandContext::end_query` /
+   `resolve_query_data` replaces `query_raw.rs`'s raw D3D12 + `ForeignDispatch`, stops timestamp
+   writes from invalidating the draw-state cache, and lets `dx12GetTimestampNow` return a real tick
+   without a temporary heap per call.

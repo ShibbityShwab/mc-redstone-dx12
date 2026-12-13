@@ -74,6 +74,129 @@ pub(crate) fn timestamp_frequency() -> jlong {
     state::timestamp_frequency() as jlong
 }
 
+/// `dx12GetTimestampNow`: the documented W3 tombstone value (`0`), never an exception.
+///
+/// The oracle ran a temporary query heap + one-shot submission here. That is a debug-path GPU
+/// submission the bridge intentionally does not reproduce until W2 owns a query API; the only
+/// consumer (`Dx12Device.getTimestampCalibrationOffset`) then computes `gpuNanos = 0`.
+pub(crate) fn timestamp_now() -> jlong {
+    state::timestamp_now() as jlong
+}
+
+// -- timestamp query pools ---------------------------------------------------
+
+/// `dx12CreateQueryPool`: a non-zero registry handle for a positive size.
+///
+/// A real D3D12 timestamp heap is used when the session can create one; otherwise the export
+/// returns a CPU tombstone handle (writes are counted, reads return `0`). A non-positive size is
+/// a Java bug and throws `IllegalStateException`, exactly like the oracle's
+/// `createQueryPool: size must be positive` path.
+pub(crate) fn create_query_pool(env: &mut Env<'_>, size: jint) -> JniResult<jlong> {
+    match state::create_query_pool(size) {
+        Ok(handle) => Ok(handle as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12DestroyQueryPool`: best-effort, never throws (Java `close()` path).
+pub(crate) fn destroy_query_pool(pool: jlong) {
+    state::destroy_query_pool(state::as_handle(pool));
+}
+
+/// `dx12WriteTimestamp`: real `EndQuery` or a tombstone counter; malformed arguments throw.
+pub(crate) fn write_timestamp(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    pool: jlong,
+    index: jint,
+) -> JniResult<()> {
+    match state::write_timestamp(state::as_handle(ctx), state::as_handle(pool), index) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(())
+        }
+    }
+}
+
+/// `dx12ReadQueryValue`: one timestamp, `0` for a tombstone or a failed readback.
+pub(crate) fn read_query_value(env: &mut Env<'_>, pool: jlong, index: jint) -> JniResult<jlong> {
+    match state::read_query_value(state::as_handle(pool), index) {
+        Ok(value) => Ok(value as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12ReadQueryValues`: fill the caller's `long[]` with the resolved range.
+///
+/// `count` is authoritative (the ABI's array rule): the array must have at least `count` slots,
+/// but may be longer because Java reuses scratch allocations. A zero count is a no-op even when
+/// `out` is null (`new long[0]` is a legal Java array, and `getValues(i, 0)` reaches here).
+pub(crate) fn read_query_values(
+    env: &mut Env<'_>,
+    pool: jlong,
+    start: jint,
+    count: jint,
+    out: jlongArray,
+) -> JniResult<()> {
+    let values = match state::read_query_values(state::as_handle(pool), start, count) {
+        Ok(values) => values,
+        Err(error) => {
+            fail(env, error)?;
+            return Ok(());
+        }
+    };
+    if values.is_empty() {
+        return Ok(());
+    }
+    if out.is_null() {
+        fail(
+            env,
+            BridgeError::Argument {
+                message: "dx12ReadQueryValues: out array is null".to_owned(),
+            },
+        )?;
+        return Ok(());
+    }
+    // SAFETY: `out` is this export's array argument, a live local reference for the call; no
+    // other wrapper owns it.
+    let array = unsafe { JLongArray::from_raw(env, out) };
+    let length = match array.len(env) {
+        Ok(length) => length,
+        Err(error) => {
+            fail(
+                env,
+                BridgeError::Argument {
+                    message: format!(
+                        "dx12ReadQueryValues: out array length is unreadable ({error})"
+                    ),
+                },
+            )?;
+            return Ok(());
+        }
+    };
+    if length < values.len() {
+        fail(
+            env,
+            BridgeError::Argument {
+                message: format!(
+                    "dx12ReadQueryValues: out array has {length} slot(s) but count is {}",
+                    values.len()
+                ),
+            },
+        )?;
+        return Ok(());
+    }
+    array.set_region(env, 0, &values)?;
+    Ok(())
+}
+
 /// `dx12CreateTexture`.
 pub(crate) fn create_texture(
     env: &mut Env<'_>,

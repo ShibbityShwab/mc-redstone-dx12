@@ -395,9 +395,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateHiddenWindow
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateQueryPool(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _size: jint,
+    size: jint,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::create_query_pool(env, size) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -525,10 +525,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyPipeline(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyQueryPool(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _pool: jlong,
+    pool: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_query_pool(pool);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys any Dx12Object* created by the create* methods.
@@ -776,7 +779,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampNow(
     _class: JClass<'_>,
     _ctx: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> { Ok(crate::bridge::timestamp_now()) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -880,10 +883,10 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12PushDescriptors(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValue(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _pool: jlong,
-    _index: jint,
+    pool: jlong,
+    index: jint,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::read_query_value(env, pool, index) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -892,13 +895,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValue(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValues(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _pool: jlong,
-    _start: jint,
-    _count: jint,
-    _out: jlongArray,
+    pool: jlong,
+    start: jint,
+    count: jint,
+    out: jlongArray,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::read_query_values(env, pool, start, count, out)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Pushes HDR10 mode and paper-white nits; must precede surface creation because it fixes the swapchain format/colour space.
@@ -1035,11 +1040,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12WaitForFence(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteTimestamp(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _pool: jlong,
-    _index: jint,
+    ctx: jlong,
+    pool: jlong,
+    index: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
+    env.with_env(|env| -> JniResult<()> { crate::bridge::write_timestamp(env, ctx, pool, index) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
