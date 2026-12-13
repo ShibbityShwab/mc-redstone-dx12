@@ -116,6 +116,7 @@ $env:GRADLE_USER_HOME= "<gradle-home>"
 render_scale=67  hud_native=1  rt_shadows=1  rt_samples=4  rt_sun_angle=0.267
   # render_scale 100 % = FSR 4 Native AA (1:1); 67 % = Quality 1.5x; 50 % = Performance 2.0x.
 rt_denoise=1     rt_hand_denoise=1  amd_fg=1  rt_nrc=1  dx12_bench=0
+hdr=1            hdr_paper_white_nits=203   # HDR10 auto (SDR when Windows HDR is off); hdr=0 opts out
 ```
 
 The old `gbuffer` switch was **removed** on 2026-12-09 (it had no shipped-profile consumer; measured

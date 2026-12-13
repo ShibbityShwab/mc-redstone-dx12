@@ -102,8 +102,8 @@ public class Dx12Config {
     private static final String KEY_AMD_FG = "amd_fg";
     private static final String KEY_FG_INTERP_GATE_PX = "fg_interp_gate_px";
     /**
-     * HDR10 presentation ({@code hdr}): 0 = off (SDR R8G8B8A8 swapchain, shipped
-     * default), 1 = auto (HDR10 iff the window's monitor currently reports a
+     * HDR10 presentation ({@code hdr}): 0 = off (SDR R8G8B8A8 swapchain), 1 = auto
+     * (shipped default: HDR10 iff the window's monitor currently reports a
      * PQ/scRGB colour space, i.e. Windows "Use HDR" is on), 2 = force (HDR10
      * even when the monitor reports SDR; for probes / HDR displays whose Windows
      * toggle is off). The swapchain format is fixed at creation, so a change
@@ -390,8 +390,8 @@ public class Dx12Config {
      */
     private int fgInterpGatePx = 0;
 
-    /** HDR10 presentation mode: 0 = off (shipped), 1 = auto, 2 = force. See {@link #KEY_HDR}. */
-    private int hdr = 0;
+    /** HDR10 presentation mode: 1 = auto (shipped), 0 = off, 2 = force. See {@link #KEY_HDR}. */
+    private int hdr = 1;
     /** SDR white in the HDR10 signal, nits (203 = Windows SDR reference white). */
     private int hdrPaperWhiteNits = 203;
 
@@ -1096,7 +1096,7 @@ public class Dx12Config {
                 fgInterpGatePx = Math.max(0, Math.min(512,
                     parseInt(props.getProperty(KEY_FG_INTERP_GATE_PX, "0"), 0)));
                 hdr = Math.max(0, Math.min(2,
-                    parseInt(props.getProperty(KEY_HDR, "0"), 0)));
+                    parseInt(props.getProperty(KEY_HDR, "1"), 1)));
                 hdrPaperWhiteNits = Math.max(80, Math.min(2000,
                     parseInt(props.getProperty(KEY_HDR_PAPER_WHITE, "203"), 203)));
                 LOGGER.info("[dx12-wm] Config loaded: aa_mode={} render_scale={} upscale_mode={} frame_gen={} ngx={} dlss_sr={} dlss_quality={} dlss_fg={} xess_sr={} xess_quality={} lod={} lod_distance={} lod_quality={} lod_cache={} hud_native={} rt_shadows={} rt_shadow_strength={} rt_denoise={} rt_denoise_penumbra={} rt_hand_denoise={} rt_hand_denoise_strength={} rt_sun_angle={} rt_samples={} rt_nrc={} nrc_res_div={} nrc_train_samples={} nrc_train_every={} nrc_holdout={} nrc_debug_view={} nrc_gain={} nrc_albedo={} nrc_roughness={} nrc_learning_rate={} nrc_lr_halflife={} nrc_bbox_snap={} nrc_reset_bbox={} amd_fg={} fg_interp_gate_px={}",
