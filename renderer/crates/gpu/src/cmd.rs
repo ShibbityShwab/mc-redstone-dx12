@@ -82,6 +82,7 @@ use crate::contracts::{
 use crate::descriptor::{DescriptorError, DescriptorWriter, FrameViewAllocator};
 use crate::device::Device;
 use crate::error::GpuError;
+use crate::fence::FenceValues;
 use crate::footprint::{
     BufferToTextureRequest, DxgiFormat, FootprintError, ReadbackPlan, TextureToBufferRequest,
     UploadPlan,
@@ -439,10 +440,25 @@ pub struct CommandSync {
 struct SyncState {
     open_lists: u32,
     queue_fence_value: u64,
+    /// The device queue fence's own counter, attached by [`CommandContext::new`].
+    ///
+    /// [`Self::queue_fence_value`] is the local counter the context group has observed. A
+    /// submission from a context with a *different* [`CommandSync`] (the DXR smoke probe, the
+    /// W4 pass helpers, a Java helper encoder) advances the device fence without touching this
+    /// group, so the local value alone is not the process-wide value the oracle's
+    /// `gCtx.queueFenceValue` was. Mirroring the attached counter makes the JNI
+    /// `dx12GetFenceValue` + 1 token describe *this* submission instead of an already-completed
+    /// one (the intermittent `buffer copy readback mismatch at 1`).
+    device_counter: Option<Arc<FenceValues>>,
 }
 
 impl CommandSync {
-    /// A fresh process-wide state (no open list, queue fence at 0).
+    /// A fresh sync group (no open list, local queue fence at 0).
+    ///
+    /// [`CommandContext::new`] attaches the device fence's counter to the sync it receives, after
+    /// which [`Self::queue_fence_value`] also covers submissions made by contexts with a
+    /// different sync. A bare `CommandSync::new()` with no context (CPU-only tests) keeps the
+    /// local-counter behaviour.
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SyncState::default())),
@@ -461,8 +477,30 @@ impl CommandSync {
     }
 
     /// The highest queue-fence value handed out so far.
+    ///
+    /// When a device counter is attached this is the maximum of the values this sync group has
+    /// recorded and the device fence's latest handed-out value, i.e. the same process-wide number
+    /// the frozen oracle's `gCtx.queueFenceValue` exposed. Before attachment (a bare
+    /// `CommandSync::new()` in a CPU-only test) it is just the local counter.
     pub fn queue_fence_value(&self) -> u64 {
-        self.lock().queue_fence_value
+        let state = self.lock();
+        match &state.device_counter {
+            Some(counter) => state.queue_fence_value.max(counter.current()),
+            None => state.queue_fence_value,
+        }
+    }
+
+    /// Mirror `counter` (the device queue fence's authoritative value source).
+    ///
+    /// Called by [`CommandContext::new`]; attaching the same counter twice is a no-op. A second,
+    /// different counter is ignored (one process owns one device queue). Only the *fence value*
+    /// is shared: the open-list count stays per sync group, because it only needs to cover the
+    /// lists this group retires against.
+    pub fn attach_device_counter(&self, counter: Arc<FenceValues>) {
+        let mut state = self.lock();
+        if state.device_counter.is_none() {
+            state.device_counter = Some(counter);
+        }
     }
 
     /// Record a completed `Signal` value; the counter never moves backwards.
@@ -1271,6 +1309,12 @@ pub struct CommandContext {
 impl CommandContext {
     /// Create the ring (three allocators + three lists + the queue-fence clone).
     pub fn new(device: &Device, sync: CommandSync) -> Result<Self, CommandError> {
+        // The session's `dx12GetFenceValue` token is `queue_fence_value() + 1`; make that value
+        // follow the device fence even when another context (the DXR smoke probe, a pass helper)
+        // submitted through its own `CommandSync` since this session's last submit. Without this
+        // attachment the token can already be complete before this context's list executes, so
+        // `awaitCompletion` returns early and the Java self-test reads a zeroed READBACK buffer.
+        sync.attach_device_counter(device.fence().values());
         let ring = CommandRing::create(device)?;
         // The queue fence is cloned as a raw interface so `flush_deletes` can read the completed
         // value without holding a `&Device` (the oracle reads `gCtx.queueFence` directly).
@@ -3882,6 +3926,37 @@ mod tests {
         assert_eq!(sync.update_queue_fence(7), 7);
         assert_eq!(sync.update_queue_fence(3), 7);
         assert_eq!(sync.update_queue_fence(9), 9);
+    }
+
+    /// Regression for the intermittent Java `buffer copy readback mismatch at 1`: the session's
+    /// fence token must follow submissions made through a *different* `CommandSync` (the DXR
+    /// smoke probe, which signals the device fence once before the Java self-test records).
+    #[test]
+    fn command_sync_mirrors_the_attached_device_fence_counter() {
+        let counter = Arc::new(FenceValues::new(0));
+        let sync = CommandSync::new();
+        assert_eq!(sync.queue_fence_value(), 0, "a bare sync starts at 0");
+
+        sync.attach_device_counter(Arc::clone(&counter));
+        assert_eq!(sync.queue_fence_value(), 0);
+        // An out-of-band submission advances only the device counter, like the DXR smoke probe
+        // submitting through its own `CommandSync`.
+        assert_eq!(counter.advance(), 1);
+        assert_eq!(
+            sync.queue_fence_value(),
+            1,
+            "the session view must see a submission its own context did not make"
+        );
+
+        // The local record still participates and the value never moves backwards.
+        assert_eq!(sync.update_queue_fence(3), 3);
+        assert_eq!(sync.queue_fence_value(), 3);
+        assert_eq!(counter.advance(), 2);
+        assert_eq!(sync.queue_fence_value(), 3);
+        assert_eq!(counter.advance(), 3);
+        assert_eq!(sync.queue_fence_value(), 3);
+        assert_eq!(counter.advance(), 4);
+        assert_eq!(sync.queue_fence_value(), 4);
     }
 
     #[test]

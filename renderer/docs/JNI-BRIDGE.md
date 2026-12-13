@@ -35,7 +35,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Device exports | `dx12CreateDevice`, `dx12GetCapabilities`, `dx12GetTimestampFrequency`, `dx12RunDxrSmokeTest` (real DXR path from W4.0, `RT.md`) |
 | Resource exports | `dx12CreateTexture`, `dx12CreateBuffer`, `dx12CreateSampler`, `dx12CreateTextureView`, `dx12MapBuffer`, `dx12UnmapBuffer`, `dx12DestroyResource` |
 | Command exports | `dx12CreateCommandEncoder`, `dx12DestroyCommandEncoder`, `dx12BeginCommandList`, `dx12BeginCommandListWithWait`, `dx12EndCommandList`, `dx12Submit`, `dx12GetFenceValue`, `dx12WaitForFence`, `dx12IsListOpen`, `dx12CopyBuffer`, `dx12WriteToTexture`, `dx12CopyBufferToTexture`, `dx12CopyTextureToBuffer`, `dx12CopyTextureToTexture` |
-| Command model | each encoder is a W2 `CommandContext` (3-slot allocator/list ring, one open list); one process-wide `CommandSync` (open-list count + highest submitted queue-fence value) and one deferred-delete queue live in the session |
+| Command model | each encoder is a W2 `CommandContext` (3-slot allocator/list ring, one open list); one session `CommandSync` (open-list count + highest submitted queue-fence value) and one deferred-delete queue live in the session. The session sync mirrors the **device** queue fence (`CommandContext::new` attaches the fence's `Arc<FenceValues>`), so a submit made by a context with its own sync (the DXR smoke probe, `redstone_rt::stats`/`sun_mask` helpers) is still visible to the JNI fence token |
 | Teardown | encoder destroy waits its last submission, closes a stray list, and drains the deferred queue when the whole queue is provably idle; `dx12DestroyResource` defers while a list is open or the GPU is behind |
 | Surfaces | a third generation-checked `HandleTable<Surface>`; `dx12CreateSurface` uses the window client rect and `HdrConfig::from_env(0, 203)`, `configure`/`acquire`/`present` map to the W2 state machine, and a successful configure sets the oracle's `gActiveSurface` |
 | Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a same-size/same-format source is a `CopyTextureRegion`; **any other size/format is the fullscreen sampling blit** (`blit.rs`: lazily compiled fullscreen-triangle VS + one of six PS variants, `LinearClamp` static sampler, top-left UV) into the acquired back buffer — the `render_scale != 100` present path. The variants are the oracle's `pso`/`psoSharpen`/`psoHdr`/`psoHdrSharpen`/`psoHud`/`psoHdrHud` set (W5.8): HDR10 sRGB→PQ/Rec.2020 at the pushed paper white, CAS sharpening on the non-upscaler path, and the PQ HUD overlay. The exact-size fast path is bypassed when HDR or CAS is active (§7 #18) |
@@ -117,11 +117,11 @@ process-global). A second `dx12CreateDevice` does not create a second device.
 | Aspect | W3 bridge behaviour |
 |---|---|
 | Registry | encoders are their own `HandleTable<CommandEncoder>`, so a resource handle passed as `ctx` is `WrongKind` ("a texture, not a command encoder"), not "stale" |
-| Creation | `CommandContext::new` (three allocators + three lists + queue-fence clone); the session's `CommandSync` is cloned into it, so the oracle's process-wide open-list count and queue-fence value are shared by every encoder |
+| Creation | `CommandContext::new` (three allocators + three lists + queue-fence clone); the session's `CommandSync` is cloned into it, so the oracle's process-wide open-list count is shared by every encoder, and the device fence's counter is attached to the sync so its queue-fence value also covers private-sync contexts |
 | Begin | `begin` is idempotent; the ring slot is `submits % 3`; it waits that slot's last submitted fence with the W2 5 s bound (`COMMAND.md` §3) and resets allocator + list |
 | End | end-of-list `COMMON` restores, copy-scratch retirement, `list.Close()`, open-list count −1 |
 | Submit | close → `ExecuteCommandLists` → `Fence::signal_next` → `sync.update_queue_fence`; **never waits**, returns the new queue-fence value (the oracle's `submitCommandList`, `dx12_device.cpp:2766-2834`) |
-| Fence token | Java's `createFence` reads `dx12GetFenceValue` (the global queue fence, exactly the oracle's `currentQueueFenceValue`) and waits `value + 1` through `dx12WaitForFence`, which waits the device queue fence. A timeout is `false`, never an exception (`jni_bridge_p3.cpp:90-114`); a `timeoutNs = 0` poll is answered from `GetCompletedValue` with no wait event (vanilla's staged-buffer recycle polls every frame — the oracle's P60 fast path) |
+| Fence token | Java's `createFence` reads `dx12GetFenceValue` (the global queue fence, exactly the oracle's `currentQueueFenceValue`) and waits `value + 1` through `dx12WaitForFence`, which waits the device queue fence. A timeout is `false`, never an exception (`jni_bridge_p3.cpp:90-114`); a `timeoutNs = 0` poll is answered from `GetCompletedValue` with no wait event (vanilla's staged-buffer recycle polls every frame — the oracle's P60 fast path). **The "global" value must include submits the session did not make:** `CommandSync::queue_fence_value()` returns `max(local, attached device counter)`, because the DXR smoke probe submits on a private `CommandSync` inside `Dx12Device`'s constructor. Before that attachment the Java self-test's token could be an already-completed value (the probe's `fence=1` while the session sync still read `0`), so `awaitCompletion` returned before the self-test's own list ran and the readback raced the copy (`buffer copy readback mismatch at 1`, 2026-12-13). Regression: `crates/gpu/tests/self_test_command_layer_gpu.rs` |
 | Teardown | `destroy` waits the context's last ticket, closes a stray open list, drains the context's own queue; the bridge then drains the **session** deferred queue only when `open_lists == 0 && fence completed >= queue fence` (the oracle's `flushPendingDeletes(force=true)` precondition), otherwise it flushes what the fence covers |
 
 `Begin`/`End`/`Submit`/`IsListOpen` and every recording export validate the `ctx` handle first, so
@@ -2025,6 +2025,24 @@ Probe: `state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_va
 covers same-encoder, same-encoder **with an inner pass on another encoder/target** (the clobbering
 case), and cross-encoder, with the real game depth (fmt=51) and colour (fmt=6): every ordering
 reports `error_lines=0`.
+
+### 16.3c W5.8c: the last 14 SDR 527s — RR radiance diagnostics
+
+After 16.3b, a valid all-on SDR run had 14 ERROR 527s left, all on `dx12-tex#4030..#4033 857x482
+fmt=43 usage=0x20` (ring 0/1): `Before COMMON|PRESENT` vs a preceding
+`NON_PIXEL|PIXEL_SHADER_RESOURCE`. Resource/owner: `redstone-ffx::rayregen::GbufSlot::create`
+(live G-buffer route) makes **two RGBA16F UAV-only textures per slot** (`signal_rad`,
+`denoised_rad`, the four consecutive `fmt=43 usage=0x20` names). Barrier:
+`RayRegenRuntime::readback_radiance_stats` → `read_rgba16_pair`, a **private diagnostic command
+list** that hard-coded `COMMON -> COPY_SOURCE` and restored `COPY_SOURCE ->
+SHADER_RESOURCE`. The live W2 tracker (restored to `COMMON` by the game list's end-of-list restore)
+never saw that `SHADER_RESOURCE`, so the **second** and later polls mismatched (2 errors per poll).
+
+Fix: restore to `COMMON` (the tracker's between-frame state) instead of `SHADER_RESOURCE`. The
+diagnostic list is not part of the game context, so "through the tracker" means leaving the resource
+in the state the tracker holds, not recording the transition in it. The live probe now polls twice;
+before the fix it reported `dx12-tex#12/#13 640x360 fmt=43 usage=0x20` 527s and `validationErrors`
+> 0, after it `validationErrors=0` / `[val-totals] final total=0` with identical radiance numbers.
 
 ### 16.4 Evidence
 

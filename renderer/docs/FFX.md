@@ -1030,6 +1030,29 @@ sky sentinel resolves to exactly 1.0, all 230,400 output texels are finite, radi
 0 errors/corruptions; DRED reports no removal. **This is not the in-game gate**: the game's
 content produces `resolved/raw = 0.93 ±0.03`; accept it with the client command below.
 
+#### RR diagnostics readback: the last 527s on `fmt=43 usage=0x20` (W5.8c)
+
+After the capture/blit fix, a valid all-on SDR run still had **14** ERROR 527s, all on
+`dx12-tex#4030..#4033 857x482 fmt=43 usage=0x20` (ring 0/1): `Before COMMON|PRESENT` vs a preceding
+`NON_PIXEL|PIXEL_SHADER_RESOURCE`. Those four are the **Ray Regeneration live G-buffer radiance
+slots**: `rayregen::GbufSlot::create` makes two per slot (`signal_rad`, `denoised_rad`, RGBA16F
+ordinal 43, render size, UAV-only usage 0x20) — 2 slots × 2 textures, created consecutively.
+
+Owner/barrier: `RayRegenRuntime::readback_radiance_stats` (the periodic `dx12RtDenoiseRadianceStats`
+diagnostic) → `read_rgba16_pair`, which records its copy on a **private diagnostic command list**:
+`COMMON -> COPY_SOURCE`, copy, then `COPY_SOURCE -> NON_PIXEL|PIXEL_SHADER_RESOURCE`. The live
+dispatch's last transitions leave both textures in `SHADER_RESOURCE` in the **game context's** W2
+tracker, which is restored to `COMMON` by the end-of-list restore. The readback's final
+`-> SHADER_RESOURCE` was invisible to that tracker, so the **next** poll's `COMMON -> COPY_SOURCE`
+already mismatched (2 errors per poll, 14 = 7 polls).
+
+Fix: the readback now restores to `COMMON` — the state the live-path tracker believes between
+frames — so consecutive polls are consistent. The first poll was always valid; the second exposed
+the ordering. The probe now polls **twice** (`run_live_gbuffer_probe`), which reproduced
+`dx12-tex#12/#13 640x360 fmt=43 usage=0x20` 527s before the fix and reports
+`validationErrors=0`, `total=0` after it, with `meanRaw=0.3835 meanDen=0.3827 ratio(means)=0.998`
+unchanged (the readback is diagnostics-only; no render/pixel path changes).
+
 The JNI path was exercised separately on the same GPU
 (`cargo test -p redstone-native --lib ray_regen_live_bridge -- --ignored --nocapture` → **1
 passed**): three `dx12RtDenoiseDispatch` frames plus one `dx12RtDenoiseRadianceDispatch` frame on
@@ -1612,8 +1635,8 @@ python tools/abi/gen_abi.py --check
 The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The **W5.8b build** (tracker rule) produced a 2,653,696-byte
-`dx12_mc.dll`, `sha256(39262723b5620cb5f11f0d9b3bd9b41489dc172315a170486fb5e12cdc5653b7)`; exports are unchanged
+route is the one the probe asserts. The **W5.8c build** (RR readback restore) produced a
+2,653,696-byte `dx12_mc.dll`, `sha256(4195005110ff0754cf23ec6863663c68894976d78f112f3b07fe347b6c89e193)`; exports are unchanged
 at 199 (`missing=0 extra=0`), so the JNI ABI is
 untouched. The first NRC context create measured **17.96 s** on the RX 9070 XT; with the driver's
 shader cache warm the same probe takes ~0.1 s (67.1 ms create). A cold probe run is ~18 s, not

@@ -82,6 +82,22 @@ Device ──owns──> queue fence (ID3D12Fence) ──cloned raw──> Comma
    `slot.last_fence = value` → `FenceTicket`.
 6. `wait_for_fence(device, ticket, timeout)` → `Fence::wait` with `COMMAND_WAIT_TIMEOUT`
    default; the completed value is inclusive.
+7. **The token's source is the device counter, not only this sync group's submits.**
+   `CommandContext::new` attaches the device queue fence's `Arc<FenceValues>` to its
+   `CommandSync`; `CommandSync::queue_fence_value()` is the maximum of the values this group
+   recorded and the device fence's latest handed-out value. The oracle had one process-wide
+   `gCtx.queueFenceValue`, so a submit from a context with its own `CommandSync` (the DXR smoke
+   probe in `Dx12Device`'s constructor, `redstone_rt::stats`/`sun_mask` helpers) still has to be
+   visible to Java's `dx12GetFenceValue() + 1` token. Without the attachment the session's
+   value could stay behind the device fence: the token was already complete, `awaitCompletion`
+   returned before the self-test's own list executed, and the Java command-layer self-test
+   intermittently read a zeroed READBACK buffer (`buffer copy readback mismatch at 1`, 2026-12-13
+   23:02/23:17/23:25 — the passing 23:27 run was the same code winning the race).
+   Regression: `crates/gpu/tests/self_test_command_layer_gpu.rs` reproduces the out-of-band
+   submit first, then asserts the Java token equals the self-test submission's own signal and
+   exercises the exact 256-byte buffer write→copy→readback and the 8x8 RGBA8 texture
+   write→copy→readback 25 times. `cmd::tests::command_sync_mirrors_the_attached_device_fence_counter`
+   pins the pure counter rule.
 
 `FenceTicket` values are never reused, are monotonic, and are what the W2 surface records per
 back buffer (the oracle writes `surfaceFences[currentImageIndex] = queueFenceValue` at
@@ -245,7 +261,13 @@ $env:DX12_WORKSPACE = (Get-Location).Path
 cd renderer
 cargo test -p redstone-gpu -- --ignored command_smoke
 cargo test -p redstone-gpu -- --ignored root_signature_creation
+cargo test -p redstone-gpu --test self_test_command_layer_gpu -- --ignored --nocapture
 ```
+
+`self_test_command_layer_gpu` is the Java command-layer self-test's offscreen twin: it first
+submits through a context with its own `CommandSync` (the DXR smoke probe), then exercises the
+256-byte buffer write→copy→readback and the 8x8 RGBA8 texture write→copy→readback 25 times,
+asserting each Java `createFence` token equals its own submission's fence value (§3 rule 7).
 
 Expected evidence (`dll-diag.log` plus stdout):
 

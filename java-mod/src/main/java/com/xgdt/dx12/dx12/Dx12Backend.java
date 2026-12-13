@@ -389,24 +389,28 @@ public class Dx12Backend implements GpuBackend {
             // Buffer readback: every byte must survive the copy.
             try (GpuBufferSlice.MappedView view = dst.map(0, size, true, false)) {
                 ByteBuffer read = view.data();
+                // One complete line, not a chain of print/printf calls: Minecraft's stderr
+                // capture has been observed to keep only the tail of a multi-call partial line,
+                // which is how the 23:02/23:17/23:25 failures lost the mismatch neighbors.
                 System.err.println("[dx12-java] self-test: reading dst readback, size=" + size
+                    + " src.size=" + src.size() + " dst.size=" + dst.size()
+                    + " src.handle=0x" + Long.toHexString(((Dx12GpuBuffer) src).handle())
+                    + " dst.handle=0x" + Long.toHexString(((Dx12GpuBuffer) dst).handle())
                     + " dst.usage=" + Integer.toBinaryString(dst.usage()));
                 System.err.flush();
                 for (int i = 0; i < size; ++i) {
                     int actual = read.get(i) & 0xFF;
                     int expected = i & 0xFF;
                     if (actual != expected) {
-                        // Dump surrounding bytes for diagnosis
-                        System.err.printf("[dx12-java] mismatch at %d: expected=0x%02X actual=0x%02X",
-                            i, expected, actual);
                         int start = Math.max(0, i - 8);
                         int end = Math.min(size, i + 8);
-                        System.err.print(" neighbors=[");
-                        for (int j = start; j < end; j++) {
-                            if (j > start) System.err.print(',');
-                            System.err.printf("0x%02X", read.get(j) & 0xFF);
-                        }
-                        System.err.println("]");
+                        System.err.println(String.format(Locale.ROOT,
+                            "[dx12-java] buffer copy readback mismatch at %d: expected=0x%02X "
+                                + "actual=0x%02X actual[%d..%d]=[%s] expected[%d..%d]=[%s] "
+                                + "dstOffset=0 copyBytes=%d dst.size=%d dst.handle=0x%X",
+                            i, expected, actual, start, end, hexDump(read, start, end),
+                            start, end, expectedRange(start, end), size, dst.size(),
+                            ((Dx12GpuBuffer) dst).handle()));
                         System.err.flush();
                         throw new IllegalStateException("buffer copy readback mismatch at " + i);
                     }
@@ -422,6 +426,14 @@ public class Dx12Backend implements GpuBackend {
                     for (int col = 0; col < texSize; ++col) {
                         int expected = (row * texSize + col) * 4 & 0xFF;  // texData first channel
                         if ((read.get(row * rowPitch + col * 4) & 0xFF) != expected) {
+                            System.err.println("[dx12-java] texture readback mismatch at (" + col
+                                + "," + row + "): expected=0x" + Integer.toHexString(expected)
+                                + " actual=0x"
+                                + Integer.toHexString(read.get(row * rowPitch + col * 4) & 0xFF)
+                                + " tex=" + texSize + "x" + texSize + " rowPitch=" + rowPitch
+                                + " texDst.size=" + texDst.size()
+                                + " texDst.handle=0x" + Long.toHexString(((Dx12GpuBuffer) texDst).handle()));
+                            System.err.flush();
                             throw new IllegalStateException(
                                 "texture readback mismatch at (" + col + "," + row + ")");
                         }
@@ -436,6 +448,28 @@ public class Dx12Backend implements GpuBackend {
             src.close();
         }
         LOGGER.info("[dx12] Command layer self-test OK (submit/fence/copy/readback via JNI)");
+    }
+
+    private static String hexDump(ByteBuffer data, int start, int end) {
+        StringBuilder out = new StringBuilder((end - start) * 5);
+        for (int i = start; i < end; ++i) {
+            if (i > start) {
+                out.append(',');
+            }
+            out.append(String.format(Locale.ROOT, "0x%02X", data.get(i) & 0xFF));
+        }
+        return out.toString();
+    }
+
+    private static String expectedRange(int start, int end) {
+        StringBuilder out = new StringBuilder((end - start) * 5);
+        for (int i = start; i < end; ++i) {
+            if (i > start) {
+                out.append(',');
+            }
+            out.append(String.format(Locale.ROOT, "0x%02X", i & 0xFF));
+        }
+        return out.toString();
     }
 
     /**

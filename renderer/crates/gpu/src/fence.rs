@@ -18,9 +18,17 @@
 //! A `Fence` owns the COM object and refcounts it; it does not own the device or the queue.
 //! Waiting creates and closes one Win32 event per call, matching the oracle's
 //! `waitForQueueFenceValue` (it does not share `gCtx.queueFenceEvent`).
+//!
+//! The counter is handed out as an `Arc<FenceValues>` so every command context can mirror the
+//! device's latest signalled value into its [`CommandSync`](crate::cmd::CommandSync). The
+//! oracle's `gCtx.queueFenceValue` was process-wide, so a submission from *any* context (the
+//! DXR smoke probe, a pass helper with its own sync, the Java encoder) must be visible to
+//! `dx12GetFenceValue`/`dx12WaitForFence`; a per-`CommandSync` counter alone cannot provide
+//! that.
 
 #![allow(unsafe_code)] // D3D12/kernel32 calls; every `unsafe` block has a safety comment.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -78,7 +86,7 @@ impl FenceValues {
 #[derive(Debug)]
 pub struct Fence {
     raw: ID3D12Fence,
-    values: FenceValues,
+    values: Arc<FenceValues>,
 }
 
 impl Fence {
@@ -91,13 +99,22 @@ impl Fence {
     pub(crate) fn from_raw(raw: ID3D12Fence, initial_value: u64) -> Self {
         Self {
             raw,
-            values: FenceValues::new(initial_value),
+            values: Arc::new(FenceValues::new(initial_value)),
         }
     }
 
     /// The raw fence, for W2 command submission and query code.
     pub fn raw(&self) -> &ID3D12Fence {
         &self.raw
+    }
+
+    /// The shared monotonic counter this fence signs with.
+    ///
+    /// The device owns one counter for its queue fence; a [`CommandSync`](crate::cmd::CommandSync)
+    /// that represents the session's queue-fence view attaches the same `Arc`, so a submission
+    /// from a context with its own sync still advances the value every JNI fence token reads.
+    pub fn values(&self) -> Arc<FenceValues> {
+        Arc::clone(&self.values)
     }
 
     /// The fence's completed value.
