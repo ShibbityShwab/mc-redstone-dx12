@@ -4108,12 +4108,17 @@ pub(crate) fn fence_value(handle: u64) -> Result<u64, BridgeError> {
 }
 
 /// `dx12WaitForFence`: `Ok(false)` is a timeout, never an exception.
+///
+/// A negative `timeoutNs` is the Java `awaitCompletion(-1)` / "wait indefinitely" form. The
+/// frozen oracle receives it as an unsigned cast (a huge ns value) and clamps the Win32 wait to
+/// ~49.7 days; we preserve that by mapping any negative value to `u64::MAX` instead of rejecting
+/// it. Rejecting it aborts `MappableRingBuffer.currentBuffer` on the first GUI frame.
 pub(crate) fn wait_for_fence(
     handle: u64,
     value: u64,
     timeout_ns: i64,
 ) -> Result<bool, BridgeError> {
-    let timeout_ns = non_negative_u64("timeoutNs", timeout_ns)?;
+    let timeout_ns = if timeout_ns < 0 { u64::MAX } else { timeout_ns as u64 };
     with_bridge(|bridge| bridge.wait_for_fence(handle, value, timeout_ns))
 }
 
