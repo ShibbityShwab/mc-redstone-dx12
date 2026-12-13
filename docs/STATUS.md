@@ -58,7 +58,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W0 | complete | C++ freeze, ABI v1 stubs (199 exports), porting manifest, hazard contracts, packed-vertex decode |
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
-| W3 / W4 / W5 | W3 baseline / W4 in progress | in-world Rust frame at 67 with scaled blit + HUD; Rust baseline 116.9 fps; real DXR smoke (2048/2048); RT scene + FSR/FFX next |
+| W3 / W4 / W5 | W3 baseline / W4 in progress | in-world Rust frame at 67 with scaled blit + HUD; Rust baseline 116.9 fps; real RT scene/accel + mask probe; authored mask and FSR/FFX next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
@@ -70,7 +70,8 @@ swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipe
 device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge; `a52e930` W3 graphics
 pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2` query pool;
 `be2f64a` first Rust-rendered frame; `8707d67` fullscreen scaled blit; `8d4f983` HUD overlay composite;
-`536035a` bench `-DllPath` + first Rust baseline; `446d990` W4 real DXR smoke.
+`536035a` bench `-DllPath` + first Rust baseline; `446d990` W4 real DXR smoke; `bfa80c2` W4 RT scene/accel
++ W2 AS support + mask probe.
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
@@ -114,6 +115,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   with a readback classification and a queue-fence wait; DXC 1.9 (Windows Kits) and the workspace
   `DX12_DXC_DIR` override both compiled (`dxil=5452/5456 B`), **validation 0/0**, DRED breadcrumbs 0.
   `dx12RunDxrSmokeTest` is no longer a stub. Scene upload/RTPSO variants/mask/denoise are W4.1-W4.8.
+- W4.1 real scene (2026-12-13, leased GPU): `dx12RtUpdateSection`/`Clear`/`BuildScene` decode a synthetic
+  packed 26.4 section into **BLAS/TLAS** (`sections=1 built=1 tris=2 tlas=yes`; multi-section
+  `sections=31 built=32` over the 24/frame cap), rotate 4 TLAS slots, keep water in a separate TLAS, and
+  dispatch the mask probe over the built TLAS: **lit=2048 / shadowed=2048 / unexpected=0**, validation
+  clean, DRED clean. The W2 AS-state resource/SRV/tracker gaps are closed. Authored mask/radiance still
+  need the shader catalog and 336-byte uniform contract.
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
@@ -139,7 +146,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | scaled world + HUD render in-world at `render_scale=67`; DXR smoke is real but the RT scene, sun mask, denoise, FSR/CAS, HDR10 SDR→PQ and FFX are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
+| Rust visual parity incomplete | scaled world + HUD render in-world at 67; RT scene/accel and a mask probe are real, but the authored sun mask, denoise, FSR/CAS, HDR10 SDR→PQ and FFX are still open | [first-rust-frame-scale67-2026-12-13.png](evidence/first-rust-frame-scale67-2026-12-13.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
@@ -171,9 +178,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W4 RT scene next**: port the acceleration-structure build (packed 26.4 vertices), scene upload/retire
-  queues, the three RTPSOs, the sun mask, radiance/reflections and the denoise path. The smoke test is
-  green; the first pose-matched C++/Rust comparison follows once RT and FSR are present. Read
+- **W4.2/W4.3 shader catalog + authored mask next**: move the RT libraries into `redstone-shaders` with
+  build-time DXC and define-set keys, then wire `dx12RtEnsurePipeline`/`dx12RtDispatch`/`rtMaskStats` to the
+  scene TLAS with the real 336-byte uniform contract. Then radiance/reflections and hand denoise; the first
+  pose-matched C++/Rust comparison follows once RT and FSR are present. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
