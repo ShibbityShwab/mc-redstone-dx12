@@ -18,6 +18,12 @@ thiserror.workspace = true
 # command list (`surface_raw.rs`; W2 has no back-buffer-shaped clear/copy API yet).
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",              # HWND, RECT
+    "Win32_Graphics_Direct3D",       # ID3DBlob / D3D_SHADER_INPUT_TYPE / ID3DInclude
+    # D3DCompile + D3DReflect from d3dcompiler_47.dll: the ABI takes HLSL source text, so the
+    # JNI sink for dx12CreateGraphicsPipeline owns the compile step (the oracle did the same;
+    # `redstone-shaders` only catalogs/embeds sources).
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",     # ID3D11ShaderReflection (DXBC reflection for the 690 pair)
     "Win32_Graphics_Direct3D12",     # barriers, copies, clear, command lists
     "Win32_Graphics_Dxgi_Common",    # DXGI_FORMAT for the copy footprint
     "Win32_UI_WindowsAndMessaging",  # GetClientRect for the oracle's initial size

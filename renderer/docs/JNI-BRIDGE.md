@@ -1,25 +1,29 @@
-# JNI-BRIDGE.md — W3 device/resource/command JNI session and handle registry
+# JNI-BRIDGE.md — W3 device/resource/command/pipeline JNI session and handle registry
 
 Status: **W3 deliverable** (real JNI bridge on top of the W2 renderer: device, resources and the
-command-encoder subset, and the surface/swapchain layer). Implementation:
-`renderer/crates/native/src/{state.rs,bridge.rs,surface_raw.rs}` plus the wired bodies in
+command-encoder subset, the surface/swapchain layer and the graphics-pipeline compiler/binder).
+Implementation:
+`renderer/crates/native/src/{state.rs,bridge.rs,graphics.rs,surface_raw.rs}` plus the wired bodies in
 `renderer/crates/native/src/exports/{w2.rs,w3.rs,w4.rs}`. Contract sources:
 `renderer/docs/ABI.md`, `renderer/docs/DEVICE.md`, `renderer/docs/RESOURCES.md`,
-`renderer/docs/COMMAND.md`, `renderer/docs/PORTING-MANIFEST-support.md` §3/§5/§6, and the frozen oracle
-`native/src/{jni_bridge.cpp,dx12_device.cpp}` (tag `cpp-reference-2026-12-13`).
+`renderer/docs/COMMAND.md`, `renderer/docs/PIPELINE.md`,
+`renderer/docs/PORTING-MANIFEST-support.md` §3/§5/§6, and the frozen oracle
+`native/src/{jni_bridge.cpp,jni_bridge_p4.cpp,dx12_device.cpp}` (tag `cpp-reference-2026-12-13`).
 
 This wave replaces the W0 stubs that Java's `Dx12Device` constructor,
 `Dx12Backend.selfTestJavaResources` and `Dx12Backend.selfTestCommandLayer` touch. The command
-layer is a second generation-checked registry of W2 `CommandContext`s; the copy/upload/fence
-exports are real, the clear/render-pass/draw exports stay ABI v1 stubs (they belong to the
-pipeline and surface owners). The symbol set is unchanged (**199/199** `Java_*` exports;
-`gen_abi.py --verify-dll`).
+layer is a second generation-checked registry of W2 `CommandContext`s and the pipeline layer is a
+fourth registry of W2 `GraphicsPipeline`s; the copy/upload/fence exports are real, and
+`dx12CreateGraphicsPipeline` now compiles the ABI's HLSL with `D3DCompile` and builds the root
+signature + both PSO variants through W2. The clear/render-pass/draw exports stay ABI v1 stubs
+(they belong to the pipeline-recording and surface owners). The symbol set is unchanged
+(**199/199** `Java_*` exports; `gen_abi.py --verify-dll`).
 
 ## 0. Summary
 
 | Item | W3 delivery |
 |---|---|
-| Session | one `Device`/queue/fence per process in `OnceLock<Mutex<Bridge>>`; SRV/UAV + sampler heaps created with it |
+| Session | one `Device`/queue/fence per process in `OnceLock<Mutex<Bridge>>`; SRV/UAV + sampler heaps and the oracle's single draw descriptor ring created with it |
 | Handles | `(generation << 32) \| (slot + 1)`; slot + generation + kind validated on every use; `0` = absent |
 | Errors | typed `BridgeError` → `java.lang.IllegalStateException` (oracle's `throwJava`); every export panic-safe through `EnvUnowned::with_env` |
 | Device exports | `dx12CreateDevice`, `dx12GetCapabilities`, `dx12GetTimestampFrequency`, `dx12RunDxrSmokeTest` (W4 notice) |
@@ -31,8 +35,9 @@ pipeline and surface owners). The symbol set is unchanged (**199/199** `Java_*` 
 | Blit | `dx12BlitSurface(ctx, surface, 0)` records the oracle's null-source **black** clear (`[0,0,0,1]`, `dx12_surface.cpp:1407-1415`); a non-null source is a same-size/same-format `CopyTextureRegion`; any other source is a clear plus a one-time W5 fullscreen-blit TODO (no upscaling is claimed) |
 | Submit/present handoff | `dx12Submit` records the queue-fence ticket on the active surface's acquired back buffer (`Surface::note_submitted`, the oracle's `submitCommandList` write), so a reacquire can wait for in-flight GPU work; `dx12PresentSurface` flushes the deferred-delete queue after the present fence |
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
-| Evidence | three temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, and real `Dx12GpuSurface` surface **43/43** checks, all with a clean validation session (§5) |
-| Remaining for the Java self-test chain | `selfTestSurface` is covered; clears/render passes/draws and the async renderer remain (§6) |
+| Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
+| Evidence | four temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **43/43**, and the W3.3 pipeline harness **47/47** checks, all with a clean validation session (§5) |
+| Remaining for the Java self-test chain | `selfTestSurface` and the pipeline compile/bind path are covered; clears/render passes/draws and the async renderer remain (§6) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -47,6 +52,8 @@ Java  Dx12Native.dx12CreateDevice()
                   │    ├─ Device::create(DeviceConfig::from_env())   device+queue+fence
                   │    ├─ CbvSrvUavHeap::create(&device)             262,144 shader-visible slots
                   │    ├─ SamplerHeap::create(&device)               2,048 slots
+                  │    ├─ DrawHeap::oracle(&device)                  622,592-slot push ring
+                  │    ├─ RootSignatureCache / PipelineCache         the oracle's gCtx caches
                   │    ├─ CommandSync::new()                         open-list count + queue fence
                   │    └─ RetireQueue<DeferredObject>::new()         deferred deletes
                   └─ Bridge::resource_self_test()                     the oracle's probe
@@ -54,20 +61,32 @@ Java  Dx12Native.dx12CreateDevice()
 Java  Dx12Native.dx12CreateCommandEncoder()
         └─ state::create_command_encoder()
              └─ CommandContext::new(&device, session.sync.clone())
+                  └─ set_draw_heap(session.draw_heap)             bound at every list begin
                   └─ registry handle → Bridge::encoders: HandleTable<CommandEncoder>
+
+Java  Dx12Native.dx12CreateGraphicsPipeline(ByteBuffer)
+        └─ state::create_graphics_pipeline(bytes)
+             ├─ graphics::parse_desc                        packed desc → ParsedDesc
+             ├─ graphics::compile_stage ×2                  D3DCompile vs_5_1 / ps_5_1
+             ├─ graphics::reflect_extra_registers           D3DReflect → 690 SRV/UAV tail
+             └─ PipelineCache::get_or_create(&device, &desc, &mut roots)
+                  └─ registry handle → Bridge::pipelines: HandleTable<PipelineEntry>
 ```
 
-* `static BRIDGE: OnceLock<Mutex<Bridge>>` holds `Option<Session>` and the two handle tables
-  (resources, command encoders and surfaces). Creation is lazy: any export that needs GPU state calls
-  `ensure_session()` first, exactly like the oracle's
+* `static BRIDGE: OnceLock<Mutex<Bridge>>` holds `Option<Session>` and the four handle tables
+  (resources, command encoders, surfaces, graphics pipelines). Creation is lazy: any export that
+  needs GPU state calls `ensure_session()` first, exactly like the oracle's
   `ensureDevice()` gate in `createTexture`/`createBuffer`/… The device is created **once**; later
   `dx12CreateDevice` calls reuse it and re-run the probe (`session=reused` in the log).
 * `DeviceConfig::from_env()` keeps the W2 switches (`DX12_DEBUG_LAYER`, `DX12_DEBUG_GPU_VALIDATION`,
   `DX12_DRED`); Java pushes no device config, matching the oracle.
-* The session creates the two heaps the resource subset needs. RTV/DSV heaps, the push ring and the
-  pipeline caches belong to the W2 command/pipeline layer (`RESOURCES.md` §6) and are deliberately
-  absent until those exports are wired. A **surface** owns its own persistent 2048-slot RTV heap
-  and its own present/drain fence (W2 `Surface`), so no process-wide RTV heap is created here.
+* The session creates the two resource heaps, the oracle's process-wide draw descriptor ring
+  (`DrawHeap::oracle`, 4 × (131,072 sync + 24,576 worker) = 622,592 shader-visible slots) and the
+  W2 `RootSignatureCache`/`PipelineCache`. The ring matches the oracle's `gCtx.drawHeap`
+  (`dx12_device.cpp:1368`, bound at every list begin at `:2696-2697`); every encoder is created
+  with it, so `dx12SetPipeline`/`dx12PushDescriptors` record into the same heap.
+  A **surface** owns its own persistent 2048-slot RTV heap and its own present/drain fence
+  (W2 `Surface`), so no process-wide RTV heap is created here.
 * `Session` owns the `Device`; `Device` owns the direct queue and queue fence. The bridge never calls
   `wait_idle` on its own; GPU work only happens through the command exports below.
   The one exception is the diagnostic readback, which waits the device idle and runs a one-shot
@@ -76,9 +95,9 @@ Java  Dx12Native.dx12CreateCommandEncoder()
   failed `Device` is dropped (ending any validation session it started). `BridgeError::Device`
   carries the typed `GpuError` to Java.
 * `unsafe impl Send for Bridge` is the single auto-trait exception, with a SAFETY note in
-  `state.rs`: all COM access (resources, command contexts, queues and fences) happens under
-  `Mutex<Bridge>`, and the only raw pointer (`mapped_base`) is the mapping the ABI already hands
-  to Java.
+  `state.rs`: all COM access (resources, command contexts, pipelines, root signatures, queues and
+  fences) happens under `Mutex<Bridge>`, and the only raw pointer (`mapped_base`) is the mapping
+  the ABI already hands to Java.
 
 Exactly one device per process is the W2 contract (`DEVICE.md` §8: the validation session is
 process-global). A second `dx12CreateDevice` does not create a second device.
@@ -119,6 +138,45 @@ clear value is the oracle's shipped `float black[4] = {0,0,0,1}`; the Java metho
 `clearToRed` and the `DIAG_CLEAR_BACKBUFFER_TO_GREEN` diagnostic are both compiled-out/misnamed
 scaffolding in the frozen tree (`dx12_surface.cpp:31`, `:1410`).
 
+## 1.3 Graphics pipelines
+
+| Aspect | W3.3 bridge behaviour |
+|---|---|
+| Registry | a fourth `HandleTable<PipelineEntry>`; every entry owns an `Arc<W2 GraphicsPipeline>` (the cache holds the second reference). A texture/encoder/surface passed as a pipeline is `WrongKind` ("… is a texture, not a graphics pipeline") |
+| Descriptor | `graphics::parse_desc` decodes the **writer's** layout (`Dx12Device.buildNativeDesc`, `dx12_device.cpp` frozen reader `jni_bridge_p4.cpp:45-164`): VS/PS HLSL source, colour targets/blend, depth state, topology, cull/polygon, input layout + semantic names, binding table. Every length/count/ordinal is range-checked at its byte offset (§7 #24) |
+| Compile | `D3DCompile` from `d3dcompiler_47.dll` via `windows::Win32::Graphics::Direct3D::Fxc`: entry `main`, targets `vs_5_1`/`ps_5_1`, flags `0`/`0` — the oracle's exact call (`createGraphicsPipeline`, `dx12_device.cpp:4097-4100`, `compileShaderBytecode` 3923-3940). The ABI carries HLSL source text, so the compile step belongs to this boundary; `redstone-shaders` only catalogs/embeds sources |
+| Reflection | `D3DReflect` + `ID3D11ShaderReflection` on both DXBC blobs; SRV/UAV registers the Java binding table does not declare are appended via `GraphicsPipelineDesc::with_extra_registers` (the ERROR 690 pair's first half, `PIPELINE.md` §5). A reflected-only pipeline returns `0` with the oracle's SKIP-POLICY line: this backend has no subpass/input-attachment binding path (§7.2 gap 2) |
+| Build | `PipelineCache::get_or_create(&device, &desc, &mut roots)`: `RootSignaturePlan::graphics` (one shared root signature per plan) + the with-depth/without-depth PSO pair + corrected vertex strides + `CreateInfo` identity. `PIPELINE.md` §2/§3/§4 own those semantics; the bridge only fills the descriptor |
+| Depth variants | the desc's `hasDepth` selects a `DepthState`; W2 creates `withDepth` from the declared format and `withoutDepth` with `DSVFormat=UNKNOWN`/depth off when the pipeline has colour attachments (otherwise it reuses the depth PSO, oracle 4878-4886) |
+| Handle | the returned `jlong` is the registry handle, not the PSO pointer; two creates of an identical `CreateInfo` return two handles that share one W2 `Arc<GraphicsPipeline>` (same PSO pointers, evidence §5) |
+| Set | `dx12SetPipeline(ctx, pipeline, hasDepth)` resolves the pipeline handle, then the encoder, then `CommandContext::set_pipeline(&pipeline, hasDepth)`: sets the root signature, the selected PSO and `IASetPrimitiveTopology`, and stores the pipeline for `set_vertex_buffer`'s derived stride. W2's fast path compares `(root signature, PSO, topology)`, never the PSO pointer alone |
+| Destroy | evicts the pipeline's `CreateInfo` from `PipelineCache` (so a later create builds a fresh PSO) and drops the handle's `Arc`; while a list is open or the queue fence is behind, the `Arc` is deferred through the session's `RetireQueue<DeferredObject>` and released by the teardown/flush, so a PSO cannot be freed out from under an in-flight list |
+| Errors | a malformed descriptor/ordinal throws `IllegalStateException` with the field name and byte offset; a `D3DCompile` or `CreateGraphicsPipelineState` failure logs and returns `0`, which `Dx12Device.compilePipeline` treats as "pipeline skipped for this session, non-fatal" (the 26.4 depth-bounds/OIT optional pipelines rely on that) |
+
+**The Javadoc and the writer disagree.** The `Dx12Native.dx12CreateGraphicsPipeline` Javadoc
+(`Dx12Native.java:881-912`) ends the layout at the input elements and the binding entries; the
+actual packer (`Dx12Device.buildNativeDesc`, `Dx12Device.java:824-831`) writes a
+`semanticCount` + per-name `i32 len; u8[len]` block **between** the input elements and the binding
+entries, and the frozen reader consumes it (`native/src/jni_bridge_p4.cpp:119-141`). The Rust
+parser follows the writers, not the Javadoc: the semantic names are what make the D3D12 input
+elements (`SemanticName`/`SemanticIndex`) correct. Java pads the list up to the vertex format's
+element count with `TEXCOORDn`, so the parser tolerates more names than elements (extras are
+ignored) and fewer (missing names fall back to `TEXCOORD<location>`).
+
+The create line is one evidence row per pipeline (mechanism, §5):
+
+```text
+[dx12-native] createGraphicsPipeline ok handle=0x… pso=0x… withDepth=0x… withoutDepth=0x…
+              distinct=1 topo=TRIANGLES(4) cull=0 poly=0 rt=[RGBA8_UNORM/maskF] depth=none
+              inputs=2 bindings=[b0,t1] extra_srv=[] extra_uav=[] vs=624B ps=920B
+              name="dx12Graphics key=…:…"
+```
+
+`pso=` is the variant matching the descriptor's depth state; both variant pointers and the W2
+identity digest are in the same line so a debug-layer message is attributable without the Java
+handle. The descriptor's `cullEnabled`/`polygonMode` are parsed and logged but **not yet applied**
+(§7.2 gap 1) — W2's `CreateInfo` carries no rasterizer state.
+
 ## 2. Handle model
 
 `jlong` handles are opaque, but they are not raw pointers anymore:
@@ -138,13 +196,24 @@ handle = (generation << 32) | (slot_index + 1)      generation starts at 1, slot
 
 The resource registry stores `Object::{Texture, Buffer, Sampler, TextureView}`; the command
 registry stores `CommandEncoder` (a W2 `CommandContext`); the surface registry stores `Surface` (a
-W2 HWND-bound swapchain). The three tables share the same handle layout and generation rules, and
-a failed lookup consults the others so the error names the actual kind (a texture in a `ctx`
-position says "a texture, not a command encoder"; a texture in a surface position says "a texture,
-not a surface"). A texture view keeps its `TextureView` (descriptor slot + handles) and releases
-the slot back to the SRV heap on destroy; a sampler releases its sampler-heap slot. Java's
+W2 HWND-bound swapchain); the pipeline registry stores `PipelineEntry` (an `Arc` of a W2
+`GraphicsPipeline`). The four tables share the same handle layout and generation rules, and a
+failed lookup consults the others so the error names the actual kind (a texture in a `ctx` position
+says "a texture, not a command encoder"; a texture in a surface position says "a texture, not a
+surface"; a texture in a pipeline position says "a texture, not a graphics pipeline"). A texture
+view keeps its `TextureView` (descriptor slot + handles) and releases the slot back to the SRV heap
+on destroy; a sampler releases its sampler-heap slot. Java's
 view-count discipline (`Dx12GpuTexture.addViews/removeViews`) is still what keeps the texture alive
 while views exist.
+
+**Known limitation (pre-existing, W3.1 design):** the four tables share one handle value space, so
+`(generation, slot)` values can coincide across kinds (the first object and the first encoder are
+both `0x0000000100000001`). An export that receives a handle from the *wrong* table therefore
+resolves to a live object of the queried kind when the values coincide; the kind-naming diagnostic
+above is best-effort (it fires when the queried table has no live slot of that value, which is the
+common call-site-swap case). Java does not mix handles by design; a robust fix is a kind tag in the
+handle index field (or one process-wide table), which is a W6 lifecycle decision, not a W3.3
+change.
 
 **Generation check is the point.** On the W3 harness run the self-test consumed generation 1 of
 slots 0–3, so the first Java-created texture was `0x0000000200000001` (slot 0, generation 2) and a
@@ -187,6 +256,17 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * `dx12WaitForFence` distinguishes a **timeout** (`GpuError::FenceTimeout` → `false`) from a real
   error (`WaitFailed`, device lost, … → `IllegalStateException`). Java's `GpuFence.awaitCompletion`
   uses `timeout = 0` as a poll and relies on `false`, not on an exception.
+* `dx12CreateGraphicsPipeline` splits its failures along the Java caller's contract: a **malformed
+  descriptor** (null/non-direct buffer, truncation, unknown length/count/ordinal, duplicate
+  register) is `BridgeError::PipelineDesc` → `IllegalStateException` with the field name and byte
+  offset; a **shader or PSO failure** logs and returns `0`, because
+  `Dx12Device.compilePipeline` handles a zero handle as "pipeline skipped, non-fatal" and the 26.4
+  optional pipelines depend on that path. A deterministic `PipelineError` data variant (empty
+  bytecode, bad vertex format, duplicate register) is still thrown.
+* `dx12SetPipeline` is **fail-soft** (`false`, error logged): unknown/stale/wrong-kind `ctx` or
+  `pipeline`, no open list, or a W2 `CommandError`. `Dx12RenderPassBackend.applyPipeline` treats
+  `false` as "skip this pass" and tries the alternate PSO variant; throwing there would abort a
+  frame mid-record. This mirrors the oracle, which also returned `false` for every failure.
 * Device-lost: `Buffer::map` returns a plain HRESULT (the buffer does not own the device), so
   `Bridge::map_buffer_ptr` calls `Device::report_device_lost("mapBuffer", hr)` and appends the
   returned `[dx12-device] DEVICE LOST …` line to the Java message — the `DEVICE.md` §5 rule.
@@ -234,9 +314,10 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Clears / render pass (W2 `cmd`)**: `dx12ClearColorTexture*`, `dx12ClearDepthTexture*`,
   `dx12BeginRenderPass`, `dx12EndRenderPass`, `dx12WriteTimestamp`,
   `dx12CreateQueryPool`, `dx12GetTimestampNow`, `dx12ReadQueryValue*`.
-* **Pipeline layer (W2 `pipeline`)**: `dx12CreateGraphicsPipeline`, `dx12SetPipeline`,
-  `dx12PushDescriptors`, `dx12SetVertexBuffer`, `dx12SetIndexBuffer`, `dx12SetScissor`,
-  `dx12Draw*`, `dx12DestroyPipeline`.
+* **Pipeline recording (W2 `pipeline`/`cmd`)**: `dx12PushDescriptors`, `dx12SetVertexBuffer`,
+  `dx12SetIndexBuffer`, `dx12SetScissor`, `dx12Draw*`. Creation, binding and destruction are wired
+  (§4.5); these need the per-context `DrawHeap` reservation lifetime and a render pass to draw
+  into, which the clear/render-pass owner brings.
 * **Texture readback / dump / active colour**: `dx12ReadbackTexturePixels` (the surface sibling
   `dx12ReadbackSurfacePixels` is wired, §4.4), `dx12DumpTextureToFile`, `dx12DumpSurfaceToPpm`,
   `dx12GetActiveColorTexture`.
@@ -270,9 +351,17 @@ The clear/copy/readback recording lives in `surface_raw.rs`; the handle validati
 bookkeeping and deferred-release rules live in `state.rs` (the same shape as the resource/command
 layers).
 
+### 4.5 Wired graphics-pipeline layer (W3.3)
+
+| Export | Java caller | Behaviour |
+|---|---|---|
+| `dx12CreateGraphicsPipeline` | `Dx12Device.compilePipeline` (every `RenderPipeline`), `Dx12LodRenderer`, `Dx12ShaderPackRenderer` | `graphics::parse_desc` → `D3DCompile` VS/PS → `D3DReflect` extras → `PipelineCache::get_or_create` (root signature + PSO pair) → pipeline handle; malformed desc throws, compile/PSO failure returns `0` |
+| `dx12SetPipeline` | `Dx12RenderPassBackend.applyPipeline`, `Dx12LodRenderer`, `Dx12RtShadowDriver`, `Dx12ShaderPackRenderer` | resolves `ctx` + pipeline, then `CommandContext::set_pipeline(&pipeline, hasDepth)` (root signature, selected PSO, `IASetPrimitiveTopology`, draw-state cache); `false` on any failure |
+| `dx12DestroyPipeline` | `Dx12CompiledRenderPipeline.close`, `Dx12Device.clearPipelineCache`, `Dx12RtShadowDriver`/`Dx12ShaderPackRenderer` teardown | evicts the `CreateInfo` from `PipelineCache`, then releases the `Arc` immediately or through the session retire queue while a list is open / the GPU is behind; best-effort, never throws |
+
 ## 5. Temp-JVM evidence (no Minecraft, real GPU)
 
-Three harnesses (git-ignored temp path `renderer/.tmp/jni-harness/`) load `Dx12Native` from
+Four harnesses (git-ignored temp path `renderer/.tmp/jni-harness/`) load `Dx12Native` from
 `java-mod/build/classes/java/main` and the DLL as a classpath resource (the adapter's own
 extraction path), so no game or Prism instance is involved:
 
@@ -292,6 +381,14 @@ extraction path), so no game or Prism instance is involved:
   640×480 source through `blitFromTexture` (the game's per-frame copy path) and a 320×240 source
   (the documented clear fallback), reading the back buffer after each frame with
   `dx12ReadbackSurfacePixels`.
+* `PipelineHarness.java` (W3.3) packs the `dx12CreateGraphicsPipeline` descriptor with the same
+  little-endian writer `Dx12Device.buildNativeDesc` uses and drives the real `Dx12Native` class:
+  a GUI-shaped pipeline (colour target, blend off, no depth, 2 vertex elements, CBV + SRV/sampler
+  entries) and a depth-tested `SV_VertexID` fullscreen-triangle pipeline, the same descriptor twice
+  (identity cache), malformed descriptors (throw) vs a rejected HLSL / undeclared-SRV shader
+  (return `0`), `dx12CreateCommandEncoder` + `dx12SetPipeline` for every variant, and
+  `dx12DestroyPipeline` immediate/deferred/double. Assertions additionally read `dll-diag.log`
+  (§5 mechanism lines) and the validation sink (§5's `[val-session]` window).
 
 ```powershell
 # from the repo root
@@ -372,6 +469,10 @@ created and released by `surface_raw.rs`, not the frame's command context):
 [surface] HARNESS OK
 ```
 
+The same harness was re-run on the W3.3 pipeline DLL (sha256 `a6bf3aaaab7fe443`) as the
+no-regression pass: `checks=43 failures=0`, validation clean (`corruption=0 errors=0 warnings=0`);
+its process-exit inventory is all `sev=WARNING id=0` like the other runs.
+
 `dll-diag.log` mechanism lines for the same run (workspace = repo root):
 
 ```text
@@ -412,6 +513,96 @@ back-buffer clears (`warnings=0`), matching `SURFACE.md` §10; no clear value ha
 If a future validator does flag it, the message is `id=820` and the harness already tolerates that
 exact id while failing on every other warning/error.
 
+Pipeline harness run (W3.3, DLL 1,025,024 bytes sha256 `a6bf3aaaab7fe443`, AMD Radeon RX 9070 XT,
+2026-12-13, `DX12_DEBUG_LAYER=1`, `DX12_LOG_VERBOSE=1`; no Minecraft/client). `PipelineHarness`
+drives the real `Dx12Native` class and packs the descriptor exactly like
+`Dx12Device.buildNativeDesc`:
+
+```text
+[pipeline] pid=6112
+[pipeline] probe=AMD Radeon RX 9070 XT (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (…)
+[pipeline] gui=0x100000001
+[pipeline] depth=0x100000002
+[pipeline] guiAgain=0x100000003
+[pipeline] exception ok: null descriptor ByteBuffer -> java.lang.IllegalStateException:
+           invalid argument: dx12CreateGraphicsPipeline: descriptor ByteBuffer is null
+[pipeline] exception ok: non-direct descriptor ByteBuffer -> java.lang.IllegalStateException:
+           invalid argument: dx12CreateGraphicsPipeline: descriptor is not a direct ByteBuffer
+           (Null pointer in GetDirectBufferAddress result)
+[pipeline] exception ok: truncated descriptor -> java.lang.IllegalStateException:
+           dx12CreateGraphicsPipeline: descriptor at byte 0: vsLen is 1000 but only 4 byte(s) follow
+[pipeline] exception ok: unknown colour format -> java.lang.IllegalStateException:
+           dx12CreateGraphicsPipeline: descriptor at byte 470: colorTarget[0].format ordinal 999 is
+           invalid: GpuFormat ordinal 999 is outside 0..=55
+[pipeline] exception ok: unknown topology -> java.lang.IllegalStateException:
+           dx12CreateGraphicsPipeline: descriptor at byte 483: topology is 99, expected a
+           PrimitiveTopology ordinal 0..=7
+[pipeline] exception ok: unknown binding kind -> java.lang.IllegalStateException:
+           dx12CreateGraphicsPipeline: descriptor at byte 579: entry[1].type is 9, expected a
+           BindingKind ordinal 0..=7 (0=CBV, 1=SRV+sampler, 2=texel SRV, 3=sampled image,
+           4=voxel LOD, 5=UAV, 6=structured SRV, 7=3D noise)
+[pipeline] compile-failure handle=0x0
+[pipeline] reflected-only handle=0x0
+[pipeline] submit fence=0
+[pipeline] stale encoder bind returned false
+[pipeline] destroyed guiAgain while a list is open (deferred)
+[pipeline] destroy paths exercised (immediate + deferred + double)
+[pipeline] GUI PSO identity: 0x1BB0FA22280 vs 0x1BB0FA22280
+[pipeline] validation: layer=on sink=…\dll-diag-validation.log sessionBegin=true corruption=0
+           errors=0 warnings=0 clean=true
+[pipeline] checks=47 failures=0
+[pipeline] HARNESS OK
+```
+
+`dll-diag.log` mechanism lines for the same run (the GUI pipeline's HLSL uses `POSITION`/`TEXCOORD0`
+inputs, a `b0` cbuffer, `t1`/`s1` texture+sampler and one RGBA8 target with no depth; the depth
+pipeline is an `SV_VertexID` fullscreen triangle with D32 `GREATER_EQUAL` depth and cull on):
+
+```text
+[dx12-native] session created: adapter="AMD Radeon RX 9070 XT" FL=12_2 queue=direct
+              srv_heap=262144 slots sampler_heap=2048 slots draw_heap=622592 slots
+[dx12-native] createGraphicsPipeline ok handle=0x0000000100000001 pso=0x1BB0FA22280
+              withDepth=0x1BB0FA208A0 withoutDepth=0x1BB0FA22280 distinct=1 topo=TRIANGLES(4)
+              cull=0 poly=0 rt=[RGBA8_UNORM/maskF] depth=none inputs=2 bindings=[b0,t1]
+              extra_srv=[] extra_uav=[] vs=624B ps=920B name="dx12Graphics key=…:…"
+[dx12-native] createGraphicsPipeline ok handle=0x0000000100000002 pso=0x1BB0FA4A530
+              withDepth=0x1BB0FA4A530 withoutDepth=0x1BB0FA4B7F0 distinct=1 topo=TRIANGLES(4)
+              cull=1 poly=0 rt=[RGBA8_UNORM/maskF] depth=D32_FLOAT/write=1/cmp5 inputs=0
+              bindings=[] extra_srv=[] extra_uav=[] vs=668B ps=488B name="dx12Graphics key=…:…"
+[dx12-native] createGraphicsPipeline ok handle=0x0000000100000003 … (same PSO pointers/digest
+              as handle …0001; the full line is in dll-diag.log)
+[dx12-native] setPipeline ok ctx=0x0000000100000001 pipeline=0x0000000100000001
+              pso=0x1BB0FA22280 hasDepth=0 topo=TRIANGLES fastPath=0
+[dx12-native] setPipeline ok ctx=0x0000000100000001 pipeline=0x0000000100000002
+              pso=0x1BB0FA4A530 hasDepth=1 topo=TRIANGLES fastPath=0
+[dx12-native] setPipeline ok … pipeline=0x…0002 pso=0x1BB0FA4A530 hasDepth=1 fastPath=1
+[dx12-native] setPipeline ok … pipeline=0x…0001 pso=0x1BB0FA208A0 hasDepth=1 fastPath=1
+[dx12-native] setPipeline ok … pipeline=0x…0001 pso=0x1BB0FA22280 hasDepth=0 fastPath=1
+[dx12-native] createGraphicsPipeline failed: vertex shader (D3DCompile vs_5_1) hr=0x80004005:
+              … error X3000: unrecognized identifier 'this'; (returns 0; the Java frontend skips
+              this pipeline)
+[dx12-native] createGraphicsPipeline SKIP-POLICY extra_srv=[0] extra_uav=[] (bindings=0): the
+              shader uses registers the Java binding table does not declare; this backend has no
+              subpass/input-attachment binding path, returning 0 so the frontend skips the pipeline
+              (oracle finishGraphicsPipeline)
+[dx12-native] destroy deferred pipeline handle=0x0000000100000003 until queue fence
+              18446744073709551615 (open lists or GPU work in flight) evicted=1
+[dx12-native] destroy pipeline handle=0x0000000100000003 (deferred release)
+[dx12-native] drainPendingDeletes: released=1 (GPU idle)
+[dx12-native] destroy pipeline handle=0x0000000100000001 evicted=0
+[dx12-native] destroy pipeline handle=0x0000000100000002 evicted=1
+```
+
+The two GUI create lines carry the **same** `pso=`/`withDepth=`/`withoutDepth=` pointers
+(`0x1BB0FA22280` / `0x1BB0FA208A0` / `0x1BB0FA22280`) and the same W2 identity digest, which is the
+`CreateInfo` identity cache doing its job (a second PSO would have a new pointer). The GUI pipeline's
+`pso=` is the without-depth variant (`hasDepth=0`) while its `withDepth` variant is a distinct PSO
+with `DSVFormat=UNKNOWN` — the §7.2 gap 1 comment applies to both. `fastPath=1` on the third bind
+proves W2's `(root signature, PSO, topology)` fast path was hit by the repeated identical bind, and
+the fifth bind re-selected the GUI without-depth PSO after the depth pipeline, i.e. the fast path
+does not suppress a needed root-signature/PSO change. The deferred destroy line shows the
+open-list sentinel (`u64::MAX`) and the teardown drain releasing exactly that one pipeline.
+
 `dll-diag.log` (workspace = repo root) mechanism lines, JniHarness run:
 
 ```text
@@ -447,15 +638,18 @@ The same command path through the real Java adapter (`AdapterHarness`), includin
 [t=    320.4ms] [dx12-native] destroy buffer handle=0x0000000100000005 name="dx12-buf#5 524288B usage=0x12 heap=upload"
 ```
 
-**Validation.** Both runs are clean over the whole recording/submit/teardown window:
+**Validation.** Every run is clean over the whole recording/submit/teardown window:
 `corruption=0 error=0 warning=0` (the harness reads the validation sink from its own
 `[val-session] begin pid=…` line). After the JVM leaves `main`, the debug layer writes its
 **process-exit live-object inventory** (`Process is terminating …`, `Live Producer/Live Object`
-lines, all `sev=WARNING id=0`): 46 lines for the direct run, 42 for the adapter run and 46 for the
-surface run (the surface teardown releases its swapchain/back buffers before this inventory, and
-reports `idle=true`). Those are the objects the ABI v1 has no way to destroy — §7 #11 (no
-`destroyDevice` export) — not messages about any recorded command; the oracle's C++ DLL avoided
-them only by running `destroyDevice` in DllMain.
+lines, all `sev=WARNING id=0`): on the pipeline DLL (sha256 `a6bf3aaaab7fe443`) that is 39–54
+objects depending on the harness (pipeline 39, `JniHarness` 47, `AdapterHarness` 43, surface 54;
+the surface teardown releases its swapchain/back buffers before this inventory and reports
+`idle=true`); the
+pre-pipeline DLL measured 46/42/46 for the same three harnesses, so the shift is the session's new
+draw ring + PSO/root-signature objects. Those are the objects the ABI v1 has no way to destroy —
+§7 #11 (no `destroyDevice` export) — not messages about any recorded command; the oracle's C++ DLL
+avoided them only by running `destroyDevice` in DllMain.
 
 The harness also covers the ABI-boundary mip clamp, the re-map after a rejected map request, a
 zero-timeout poll that must return `false` instead of throwing, and a deferred destroy of the
@@ -463,15 +657,17 @@ zero-timeout poll that must return `false` instead of throwing, and a deferred d
 then drains.
 
 Leases used and released: `502647cdc7fe4bdbbcbf4ee6994fe711`, `d5e715bb2676414f86f7786b20a27f00`
-(command harnesses) and `18ad98bbc97d4671b8b267492331e031` (surface harness). No client/game was
-launched.
+(command harnesses), `18ad98bbc97d4671b8b267492331e031` (surface harness) and
+`8801f953a8234a29ab4681a52290b095` (W3.3 pipeline harness; the same DLL was then re-run through
+`JniHarness` 45/45, `AdapterHarness` 261/261 and `SurfaceHarness` 43/43 as the no-regression
+pass). No client/game was launched.
 
 ## 6. Remaining calls for the Java self-test chain
 
 `Dx12Device`, `Dx12Backend.selfTestJavaResources` and the
 `Dx12CommandEncoderBackend`/`Dx12TransientMemory` command path and `Dx12Backend.selfTestSurface`
-are covered (§4.1/§4.2/§4.4, §5). What remains before the game's own render loop can run on the
-Rust DLL:
+are covered (§4.1/§4.2/§4.4/§4.5, §5). What remains before the game's own render loop can run on
+the Rust DLL:
 
 ### 6.1 `selfTestSurface` — delivered (W3.3)
 
@@ -493,14 +689,42 @@ HWND and the real `Dx12GpuSurface`:
 `dx12BlitSurface` is the first `redstone-passes` (W3) export. `dx12GetDeviceHandle`/
 `dx12GetQueueHandle` are only needed once FFX (W5) attaches.
 
-### 6.2 Game-loop calls still stubbed
+### 6.2 Graphics-pipeline compile/bind — delivered (W3.3)
+
+The chain every `Dx12Device.compilePipeline` call takes is the §5 `PipelineHarness` run through the
+real `Dx12Native` class:
+
+1. `dx12CreateGraphicsPipeline(desc)` for a GUI-shaped pipeline (2 vertex elements with
+   `POSITION`/`TEXCOORD0`, one RGBA8 target with `writeMask=0xF`, no depth, one CBV + one
+   SRV+static-sampler entry) → non-zero handle; `D3DCompile` `vs_5_1`/`ps_5_1` succeed and the PSOs
+   are created.
+2. The same for a depth-tested pipeline (`D32_FLOAT`, write on, `GREATER_EQUAL`, cull on, no input
+   elements, `SV_VertexID` triangle) → non-zero handle.
+3. The same descriptor twice → two handles sharing one cached `Arc<GraphicsPipeline>` (identical
+   PSO pointers, §5).
+4. A malformed descriptor (null/non-direct/truncated/unknown format/topology/binding kind) throws
+   `IllegalStateException` with the field name and byte offset; a compiler-rejected HLSL returns
+   `0` with the `D3DCompile` error line; a PS that statically uses an undeclared `t0` returns `0`
+   with the SKIP-POLICY line.
+5. `dx12SetPipeline(ctx, gui, false)` / `(ctx, depth, true)` / the repeated identical bind (fast
+   path) / `(ctx, gui, true)` / `(ctx, gui, false)` all bind their variant and root signature on
+   the open list; a zero/texture/stale pipeline handle returns `false` without touching the list.
+6. `dx12DestroyPipeline` immediate (idle), deferred (open list → `RetireQueue` → teardown drain),
+   and double destroy (warn-only) all behave; a stale handle is rejected (§2).
+
+No draw is recorded: the pipeline is bound and the list is submitted empty. The actual
+`dx12Draw*`/`dx12PushDescriptors` chain is the next block.
+
+### 6.3 Game-loop calls still stubbed
 
 `dx12ClearColorTexture`(+`Region`), `dx12ClearDepthTexture`(+`Region`), `dx12BeginRenderPass`,
-`dx12EndRenderPass`, `dx12SetScissor`, `dx12SetPipeline`, `dx12SetVertexBuffer`,
-`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed`/`*Indirect`, the
-timestamp query pool exports, and the async renderer bundle. The W2 recording APIs behind them
-already exist (`COMMAND.md` §6/§7, `PIPELINE.md`); wiring them needs the per-context
-`FrameViewAllocator`/`DrawHeap` lifetime work that the surface/pipeline waves own.
+`dx12EndRenderPass`, `dx12SetScissor`, `dx12SetVertexBuffer`, `dx12SetIndexBuffer`,
+`dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed`/`*Indirect`, the timestamp query pool exports,
+and the async renderer bundle. The W2 recording APIs behind them already exist (`COMMAND.md`
+§6/§7, `PIPELINE.md`); wiring them needs the per-context `FrameViewAllocator`/`DrawHeap`
+reservation lifetime and a render pass to draw into. Pipeline creation, bind and destroy are wired
+(§4.5); a draw with no render pass is exactly the combination the oracle rejects, so this block
+waits for the clear/render-pass owner.
 
 Also still stubbed and on the game-loop path: the **fullscreen blit / FSR upscaling** behind a
 non-null `dx12BlitSurface` source whose size or format differs from the back buffer (§7.1 gap 4),
@@ -516,7 +740,7 @@ and `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
 | 4 | SRV mip range is `max(0, baseMip)`/`max(1, mipLevels)`, out-of-chain accepted | the range is clamped into the chain, once-warned | the typed `SrvViewDescription` rejects out-of-range mips; the ABI boundary must not fail where C++ succeeded |
 | 5 | SRV created in a CPU-only mirror heap **and** the shader-visible heap | shader-visible heap only | the mirror existed only as a `CopyDescriptorsSimple` source for `pushDescriptors` (`RESOURCES.md` §7); the bridge has no push path yet. `CbvSrvUavHeap::create_with_cpu_mirror` is the switch when W3 draw state lands |
 | 6 | `destroyObject` enqueues a deferred delete keyed by the queue fence | same mechanism, in the bridge: the session owns a W2 `RetireQueue` over the registry entries and releases when `open_lists == 0` and `completed >= queue_fence_value`; an object destroyed while a list is open gets the oracle's sentinel and is back-filled at flush | `RESOURCES.md` §9; `Destroy` cannot throw, so a *stale* handle is still a warn-only no-op unlike the oracle's UB on a dangling pointer |
-| 7 | `EnsureDevice` creates draw/RTV/DSV heaps too | only the SRV/UAV + sampler heaps the resource subset uses | command/pipeline/surface layers own the rest (`RESOURCES.md` §6); creating unused 16k-slot heaps would hide their ownership |
+| 7 | `EnsureDevice` creates draw/RTV/DSV heaps too | creates the SRV/UAV + sampler heaps and the oracle's 622,592-slot draw ring; per-frame RTV/DSV heaps stay with their owners (`RESOURCES.md` §6) | the draw ring is needed by `dx12SetPipeline`/`dx12PushDescriptors`, so it moved into the session with the pipeline layer; the per-context/per-surface RTV/DSV heaps remain where their lifetime is |
 | 8 | `mapBuffer(read=false, write=false)` maps and returns a pointer | `InvalidArgument` | the Java `MappedView` contract always sets one direction; a request with neither is a caller bug |
 | 9 | `destroyObject(nullptr)`/`unmapBuffer(nullptr)` are silent | same (silent/warn), never throw | Java cleanup paths |
 | 10 | `dx12RunDxrSmokeTest` runs the DXR scene | returns a W4 notice | the DXR scene is `redstone-rt` (W4); Java only logs the line (`Dx12Device.java:157`) |
@@ -529,9 +753,15 @@ and `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
 | 17 | `readbackSurfacePixels` decodes HDR10 PQ→SDR (`hdrDecodeTexelToSdr8`) | 10-bit channels are scaled to 8-bit, **no PQ decode** | the PQ transfer function belongs to HDR presentation (W5/W6); the diagnostic samples only need "black vs not black", and no colour-accurate HDR claim is made |
 | 18 | a non-null blit is a fullscreen shader draw (bilinear/CAS + FSR/DLSS/XeSS), so a smaller source is upscaled | same-size/same-format source → `CopyTextureRegion`; any other size/format → black clear + one-time W5 TODO log | `CopyTextureRegion` cannot scale and the shader blit is not ported; claiming upscaling without it is exactly the overstatement `AGENTS.md` §9 forbids |
 | 19 | Java's `hdr=` mode reaches native through `dx12SetHdrConfig` before the first surface | that export is still an ABI v1 stub, so `dx12CreateSurface` resolves `HdrConfig::from_env(0, 203)` (SDR unless `DX12_HDR` overrides) | the W2 HDR decision exists but the push/status ABI is a separate W2 integration item; the surface layer must still create a working SDR swapchain until then |
+| 20 | `createGraphicsPipeline` prints to stderr and returns `nullptr` for **every** failure, including a truncated packed buffer | a malformed descriptor throws `IllegalStateException` with the field name and byte offset; a `D3DCompile`/`CreateGraphicsPipelineState` failure logs and returns `0` | the Java packer is the only writer of the buffer, so a zero handle would hide a packing bug. A compile/PSO failure is *not* a packing bug: Java handles `0` as "pipeline skipped, non-fatal" (the 26.4 optional pipelines need that path) |
+| 21 | a pipeline handle is a raw `Dx12Pipeline*`; `destroyPipeline` deletes it immediately | a generation-checked registry handle around `Arc<W2 GraphicsPipeline>`; destroy evicts the `CreateInfo` and defers the `Arc` release through the session retire queue while a list is open or the queue fence is behind | `PORTING-MANIFEST-support.md` §3 (generation-checked handles) plus the same no-release-under-in-flight-work rule the resources use; the oracle could only rely on Java's teardown ordering |
+| 22 | `setPipeline` returns false for a null pipeline / closed list; a dangling pointer is UB | also returns false (never throws) for an unknown/stale/wrong-kind pipeline handle; the error names the actual kind | `Dx12RenderPassBackend.applyPipeline` is mid-frame when this runs: a `false` skips the pass (and tries the alternate PSO variant), while a throw would abort the frame |
+| 23 | a reflected-only pipeline (undeclared SRV/UAV, the ERROR 690 case) builds the `withDepth` PSO, then returns an invalid handle under the skip policy | logs the SKIP-POLICY line and returns `0` **without** building a PSO | the PSO has no consumer (the frontend contract is `handle == 0 -> do not draw`); building it would leak it into the identity cache and could add the debug layer's WARNING 680 that the oracle's single-variant build avoided |
+| 24 | out-of-range blend-factor / blend-op / compare-op ordinals silently map to defaults; unknown topology maps to a triangle list | every ordinal is range-checked and rejected with its field name, value and byte offset | the values come from Java enums; an out-of-range one is a packer/version bug, and a silent default is a visual bug with no trace |
 
 The exception *class* matches (`java.lang.IllegalStateException`); only cases 1 (device failure)
-and the handle-validation cases differ from "return 0 silently".
+and the handle-validation cases differ from "return 0 silently". Case 20 is the pipeline half of
+that same policy: malformed data throws, environment failures keep the oracle's zero-handle path.
 
 ### 7.1 W2 surface gaps this wave had to work around
 
@@ -577,15 +807,60 @@ and the handle-validation cases differ from "return 0 silently".
    case) and otherwise mirrors the oracle's index fallback. Fix: expose
    `Surface::wait_present_fences`.
 
+### 7.2 W2 pipeline gaps this wave had to work around
+
+1. **`CreateInfo` has no rasterizer state.** `GraphicsPipelineDesc` carries colour/blend, depth,
+   topology, vertex layout and bindings — but no cull mode, fill mode or front-face winding. W2's
+   `build_graphics_pipeline` hard-codes `FillMode = SOLID`, `CullMode = BACK`,
+   `FrontCounterClockwise = TRUE` (`renderer/crates/gpu/src/pipeline.rs:2076-2088`), while the ABI
+   descriptor carries `cullEnabled` and `polygonMode`. The bridge parses, validates and logs both,
+   but the PSO ignores them. This is the one gap with a visible consequence: Java's P31 fix forces
+   `cull = false` for every `flipY` GUI pipeline (`Dx12Device.buildNativeDesc`), because the shader
+   Y-flip reverses the winding; a GUI quad drawn through this PSO would be culled. Fix: add
+   `RasterizerState { fill, cull, front_counter_clockwise }` (or the oracle's `toD3d12` mappings,
+   `dx12_device.cpp:4570-4581`) to `GraphicsPipelineDesc` and thread it into
+   `create_graphics_pso`.
+2. **No "reflected-only" build policy.** The oracle builds only the `withDepth` PSO for a
+   reflected-only pipeline and then returns an invalid handle (`finishGraphicsPipeline`); W2's
+   `get_or_create` always builds both variants (unless there are no RTVs). The bridge therefore
+   skips the build entirely for the 690 case (§7 #23). A build option (e.g.
+   `GraphicsPipelineDesc::without_depth_variant(false)`) would let W2 express the oracle's policy
+   without the bridge bypassing the cache.
+3. **No-depth pipelines' `withDepth` variant uses `DSVFormat = UNKNOWN`.** The oracle's
+   `withDepth` PSO always declares `D32_FLOAT` ("always created; DSV=D32_FLOAT", `dx12_device.cpp`
+   header note), even when the pipeline has no depth state, so a runtime `hasDepth = true` bind on
+   a no-depth pipeline still matches a D32 DSV. W2 derives the DSV format from the declared
+   `DepthState` (`PIPELINE.md` §11), so a no-depth pipeline's two variants are both
+   `DSVFormat = UNKNOWN` PSOs. No 26.4 caller reaches the difference —
+   `Dx12RenderPassBackend.applyPipeline` only asks for `hasDepth = true` when
+   `pipelineHasDepth` — but the oracle's fallback bind would. Fix: make the `withDepth` variant's
+   DSV format explicit in `CreateInfo`, defaulting to the declared depth format or `D32_FLOAT`.
+4. **`IdentityCache` eviction is descriptor-only.** `remove(&desc)` drops the cache's `Arc`, but a
+   second live registry handle may still own the same pipeline. The bridge evicts on every destroy
+   and keeps the other handle valid through its own `Arc`; a later create rebuilds a PSO that the
+   still-live handle could have shared. Fix: a refcount-aware
+   `PipelineCache::release(&Arc<GraphicsPipeline>)` (or a weak cache), so the last handle's release
+   is what evicts.
+5. **`DrawState::heaps_bound` is private.** The bridge binds the process-wide draw ring at encoder
+   creation (`set_draw_heap`; `begin` binds it), which is the oracle's list-begin
+   `SetDescriptorHeaps`. There is no bridge-side way to assert "our heap is bound" before a draw;
+   `dx12PushDescriptors` (next block) will be the first consumer that wants that check. Fix: a
+   public `CommandContext::bind_draw_heap()` / `draw_state().heaps_bound()`.
+6. **Compile/reflect ownership.** `PIPELINE.md` §11 assigns D3DCompile and DXBC reflection to
+   `redstone-shaders`, but that crate is catalog/embed/hash only and the ABI hands **HLSL source
+   text** to the JNI export, so this wave compiles in-process through `windows`
+   (`Win32_Graphics_Direct3D_Fxc` + `Win32_Graphics_Direct3D11`). When `redstone-shaders` grows a
+   compiler, the bridge should call it so there is one compile path and one cache.
+
 ## 8. Regeneration hazard
 
 `renderer/tools/abi/gen_abi.py` regenerates `exports/w2.rs` … `exports/w6.rs` from
 `abi_manifest.json`; running it without flags **replaces the W3-wired bodies with stubs**. The
-wired semantics live in `state.rs`/`bridge.rs`/`surface_raw.rs`; after a regeneration, re-point the
-**36** export bodies in §4.1/§4.2/§4.4 (11 device/resource + 14 command + 9 surface + 2
-blit/readback) at `crate::bridge::*` (the only changed lines are the function bodies/parameter
-names). `--check` and `--verify-dll` are unaffected — they validate the symbol contract, which this
-wave does not change.
+wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`; after a
+regeneration, re-point the **39** export bodies in §4.1/§4.2/§4.4/§4.5 (11 device/resource + 14
+command + 9 surface + 2 blit/readback + 3 pipeline) at `crate::bridge::*` (the only changed lines
+are the function bodies/parameter names). `--check` and `--verify-dll` are unaffected — they
+validate the symbol contract, which this wave does not change.
 
 ## 9. Verification (this task)
 
@@ -593,18 +868,16 @@ From the repo root unless noted. `cargo` commands run in `renderer/`.
 
 ```text
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
-  cargo exit: 0; dx12_mc.dll 894464 bytes sha256=f3f03ce8cb76eaa3
+  cargo exit: 0; dx12_mc.dll 1025024 bytes sha256=a6bf3aaaab7fe443
 python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0
 python renderer/tools/abi/gen_abi.py --check
   OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
 cargo fmt --all -- --check                    # no diff
-cargo test --workspace                        # all pass; 8 GPU/lease-gated tests ignored
-cargo test -p redstone-native                 # 16 passed (handle table, clamp, zero caps,
-                                              #   deferred-release predicate, two-handle split, args,
-                                              #   surface present-mode ordinals, readback pitch,
-                                              #   3x3 RGBA sampling, HDR10 texel scaling, surface
-                                              #   wrong-kind lookup)
+cargo test --workspace                        # all pass; 5 GPU/lease-gated tests ignored
+                                              #   (+3 ignored doc-tests)
+cargo test -p redstone-native                 # 28 passed (11 graphics::tests + 15 state::tests +
+                                              #   2 bridge tests; includes the pipeline classifier)
 cargo clippy --workspace --all-targets -- -D warnings   # clean
 cargo check --workspace                       # clean
 ```
@@ -616,14 +889,28 @@ predicate (open list **or** GPU behind the queue fence), `get_mut_and_ref` (one 
 handle, reversed order, same-object rejection, stale rejection), the negative-argument errors, the
 surface present-mode ordinals (`[0, 2, 3]`), the 256-byte readback row pitch, the row-major 3×3
 RGBA sample layout, the HDR10 10-bit channel scaling (no PQ decode), and the surface wrong-kind
-lookup fallback.
+lookup fallback, plus the pipeline error classifier (data error vs D3D12 failure).
 
-GPU evidence: §5's SurfaceHarness run — `checks=43 failures=0`, validation
-`corruption=0 error=0 warning=0`, DLL 894464 bytes sha256 `f3f03ce8cb76eaa3`, GPU lease
-`18ad98bbc97d4671b8b267492331e031` released after the run. The debug layer's process-exit
-live-object inventory (46 objects, all `id=0`) is the known §7 #11 gap (no `destroyDevice` export),
-not a surface leak: the harness's own validation window (device creation → surface destroy) is
-clean, and the surface teardown reports `idle=true`.
+`graphics::tests::*` (11 tests, no device and no compiler) cover the packed layout round trip
+(colour/blend/depth/topology/cull/polygon/elements/semantics/bindings), the corrected stride from
+the layout (`max(offset + element size)`), the `TEXCOORD0` → `(TEXCOORD, 0)` split, `-1` unused
+colour slots and a missing depth state, the tolerated forward-compat tail, truncation errors that
+name the field and its byte offset, negative/zero/oversized lengths, too many colour targets,
+unknown topology/polygon/write-mask/blend/compare/MSAA-ish ordinals, unknown colour/vertex/depth
+formats, invalid UTF-8 semantic names, duplicate and out-of-range shader registers, the W2
+descriptor's reflected extra SRV/UAV registers (§5's 690 pair), and the compact evidence-line
+summaries.
+
+GPU evidence: §5's `PipelineHarness` run — `checks=47 failures=0`, validation
+`corruption=0 error=0 warnings=0`, DLL 1025024 bytes sha256 `a6bf3aaaab7fe443`, GPU lease
+`8801f953a8234a29ab4681a52290b095` released after the run. The no-regression pass re-ran the three
+existing harnesses on the same DLL: `JniHarness` 45/45 (command layer, deferred deletes, handle
+errors), `AdapterHarness` 261/261 (real Java adapter classes) and `SurfaceHarness` 43/43 (SDL
+HWND, blit/present/readback), all validation-clean. The debug layer's process-exit live-object
+inventory (39 objects for the pipeline run, 47 for `JniHarness`, 43 for `AdapterHarness`, 54 for
+`SurfaceHarness`, all `id=0`) is the known §7 #11 gap (no `destroyDevice`
+export), not a leak: each harness's own validation window (device creation → teardown) is clean,
+and the surface teardown reports `idle=true`.
 
 ## 10. Next W3 steps
 
@@ -633,20 +920,24 @@ clean, and the surface teardown reports `idle=true`.
 2. **Clears / render passes**: wire `dx12Clear*`, `dx12Begin/EndRenderPass`, `dx12SetScissor` on
    `CommandContext::{clear_color_optimized, clear_depth, begin/end_render_pass}`; the per-context
    `FrameViewAllocator` and the `TextureDescription` clear hint already exist.
-3. **Draw/pipeline**: `dx12CreateGraphicsPipeline`/`dx12SetPipeline`/`dx12PushDescriptors` with the
-   draw ring; the SRV heap then needs `create_with_cpu_mirror` if `pushDescriptors` copies
-   descriptors instead of writing them in place.
-4. **Raw handle accessors**: add `Device::raw_device_handle`/`Queue::raw_handle` (or re-export the
+3. **Rasterizer state first (§7.2 gap 1)**: the GUI/`flipY` pipelines need `cull=false`, so add
+   `cull`/`fill`/front-face to `GraphicsPipelineDesc` before any GUI draw is attempted. Until then
+   the pipeline compiles and binds but a Y-flipped quad would be culled.
+4. **Draw path**: `dx12PushDescriptors`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`/`dx12Draw*` on
+   the bound pipeline and the session draw ring (already created/bound); the SRV heap then needs
+   `create_with_cpu_mirror` if `pushDescriptors` copies descriptors instead of writing them in
+   place.
+5. **Raw handle accessors**: add `Device::raw_device_handle`/`Queue::raw_handle` (or re-export the
    `Interface` trait) to wire `dx12GetDeviceHandle`/`dx12GetQueueHandle` for W5 FFX.
-5. **Stride path**: a stride-carrying buffer export or a contract record for FFX buffers before W5
+6. **Stride path**: a stride-carrying buffer export or a contract record for FFX buffers before W5
    (`CONTRACTS.md` §1).
-6. **Threading**: the W2 async renderer, if ported, will call exports from a second thread; the
+7. **Threading**: the W2 async renderer, if ported, will call exports from a second thread; the
    bridge mutex already serializes, but `dx12MapBuffer`'s ByteBuffer crosses threads by design and
    must keep the ABI's "valid until unmap" rule.
-7. **Teardown**: ABI v1 has no "destroy device" export, so the process-wide session lives until
+8. **Teardown**: ABI v1 has no "destroy device" export, so the process-wide session lives until
    process exit and its `Device::Drop` (InfoQueue callback unregister + validation-session end)
    never runs. W6 needs either a new export or a JVM shutdown hook to close the validation
    inventory deterministically on debug-layer runs.
-8. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
+9. **HDR push/status**: wire `dx12SetHdrConfig`/`dx12GetHdrStatus` to the W2 `HdrConfig` so
    `dx12CreateSurface` applies Java's `hdr=` mode (today only `DX12_HDR` reaches the surface,
    §7.1 gap 3 and §7 #19).

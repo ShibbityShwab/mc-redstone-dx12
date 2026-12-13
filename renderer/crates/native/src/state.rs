@@ -35,7 +35,7 @@
 #![allow(unsafe_code)] // the Send marker for the COM session and the self-test's mapped writes
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use redstone_diag::{Level, counter, diag, evidence};
@@ -44,8 +44,9 @@ use redstone_gpu::contracts::{BufferDescription, ContractError};
 use redstone_gpu::device::feature_level_text;
 use redstone_gpu::{
     Buffer, BufferUsage, CbvSrvUavHeap, DEFAULT_WAIT_TIMEOUT, DescriptorError, Device,
-    DeviceConfig, GpuError, MapAccess, RING_SLOTS, ResourceError, Sampler, SamplerDescription,
-    SamplerHeap, Texture, TextureDescription, TextureView,
+    DeviceConfig, DrawHeap, GpuError, GraphicsPipeline, MapAccess, PipelineCache, PipelineError,
+    RING_SLOTS, ResourceError, RootSignatureCache, Sampler, SamplerDescription, SamplerHeap,
+    Texture, TextureDescription, TextureView,
 };
 use redstone_gpu::{
     ConfigureOutcome, HdrConfig, PresentMode, PresentStatus, ResourceUse, Surface, SurfaceConfig,
@@ -57,6 +58,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use crate::graphics::{self, PipelineBuildError};
 use crate::surface_raw;
 
 /// The stride a `dx12CreateBuffer` buffer is declared with.
@@ -141,6 +143,19 @@ pub(crate) enum BridgeError {
         kind: &'static str,
         #[source]
         source: SurfaceError,
+    },
+    /// The packed graphics-pipeline descriptor is malformed (a Java packing bug, not a GPU one).
+    #[error("dx12CreateGraphicsPipeline: {source}")]
+    PipelineDesc {
+        #[source]
+        source: PipelineBuildError,
+    },
+    /// A W2 pipeline-layer operation failed.
+    #[error("{kind}: {source}")]
+    Pipeline {
+        kind: &'static str,
+        #[source]
+        source: PipelineError,
     },
     /// The device was lost; `report` is the `[dx12-device] DEVICE LOST …` line.
     #[error("device lost: {report}")]
@@ -360,6 +375,15 @@ impl CommandEncoder {
     }
 }
 
+/// One registered graphics pipeline: the W2 object behind a `jlong` handle.
+///
+/// The handle owns an `Arc<GraphicsPipeline>`; the session's `PipelineCache` holds another
+/// reference, which is what makes `dx12CreateGraphicsPipeline` idempotent by `CreateInfo`
+/// identity. Destroying the last handle evicts the cache entry so the PSO is released.
+pub(crate) struct PipelineEntry {
+    pub(crate) pipeline: Arc<GraphicsPipeline>,
+}
+
 /// Whether a resource destroyed right now must be deferred.
 ///
 /// Two conditions can keep a destroyed object alive on the GPU: an open list may have recorded
@@ -370,9 +394,14 @@ fn should_defer_release(open_lists: u32, queue_fence_value: u64, completed: u64)
 }
 
 /// A destroyed object waiting for the GPU: the handle is kept only for the evidence line.
-pub(crate) struct DeferredObject {
-    handle: u64,
-    object: Object,
+pub(crate) enum DeferredObject {
+    /// A texture/buffer/sampler/texture-view (released through the registry path).
+    Resource { handle: u64, object: Object },
+    /// A graphics pipeline (the PSO may still be referenced by an open or in-flight list).
+    Pipeline {
+        handle: u64,
+        pipeline: Arc<GraphicsPipeline>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +414,15 @@ pub(crate) struct Session {
     pub(crate) device: Device,
     pub(crate) srv_heap: CbvSrvUavHeap,
     pub(crate) sampler_heap: SamplerHeap,
+    /// The oracle's single process-wide draw descriptor ring (`gCtx.drawHeap`).
+    ///
+    /// `CommandContext::begin` binds it when a context holds it, so `dx12SetPipeline` runs with
+    /// our shader-visible heap current (the oracle binds it at list begin, 2696-2697).
+    pub(crate) draw_heap: Arc<DrawHeap>,
+    /// Root signatures shared by every pipeline built from the same plan.
+    pub(crate) roots: RootSignatureCache,
+    /// Graphics pipelines keyed by `CreateInfo` identity (`PIPELINE.md` §2).
+    pub(crate) pipeline_cache: PipelineCache,
     /// Open-list count + highest submitted queue-fence value, cloned by every encoder.
     pub(crate) sync: CommandSync,
     /// Objects destroyed while the GPU may still reference them.
@@ -412,19 +450,30 @@ impl Session {
                 kind: "create sampler heap",
                 source,
             })?;
+        let draw_heap =
+            Arc::new(
+                DrawHeap::oracle(&device).map_err(|source| BridgeError::Pipeline {
+                    kind: "create draw descriptor ring",
+                    source,
+                })?,
+            );
         evidence(format!(
             "[dx12-native] session created: adapter=\"{}\" FL={} queue=direct srv_heap={} \
-             slots sampler_heap={} slots",
+             slots sampler_heap={} slots draw_heap={} slots",
             device.adapter_info().name,
             feature_level_text(device.caps().feature_level),
             srv_heap.capacity(),
-            sampler_heap.capacity()
+            sampler_heap.capacity(),
+            draw_heap.slots()
         ));
         counter!("native.session.created").inc();
         Ok(Self {
             device,
             srv_heap,
             sampler_heap,
+            draw_heap,
+            roots: RootSignatureCache::new(),
+            pipeline_cache: PipelineCache::new(),
             sync: CommandSync::new(),
             retire: RetireQueue::new(),
         })
@@ -441,6 +490,8 @@ pub(crate) struct Bridge {
     session: Option<Session>,
     objects: HandleTable<Object>,
     encoders: HandleTable<CommandEncoder>,
+    /// Graphics pipelines created by `dx12CreateGraphicsPipeline`.
+    pipelines: HandleTable<PipelineEntry>,
     /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
     surfaces: HandleTable<Surface>,
     /// The oracle's `gActiveSurface`: set by a successful `configure`, cleared by `destroy`.
@@ -452,13 +503,13 @@ pub(crate) struct Bridge {
 }
 
 // SAFETY: every access to a `Bridge` (and therefore to its COM interfaces, the mapped buffer
-// pointers they own, the command contexts and the handle tables) goes through `Mutex<Bridge>`,
-// which is the only owner of the value. D3D12 objects are free-threaded for creation, use and
-// release; the one raw pointer field (`Buffer::mapped_base`) is only read under that same lock,
-// except for the memory a `dx12MapBuffer` returns to Java, whose lifetime the ABI already makes
-// the caller's responsibility (`renderer/docs/ABI.md`, ByteBuffer note). The auto-trait is
-// absent only because `windows` interfaces wrap a `NonNull`; serializing access restores the
-// guarantee.
+// pointers they own, the command contexts, the pipeline/root-signature caches and the handle
+// tables) goes through `Mutex<Bridge>`, which is the only owner of the value. D3D12 objects are
+// free-threaded for creation, use and release; the one raw pointer field (`Buffer::mapped_base`)
+// is only read under that same lock, except for the memory a `dx12MapBuffer` returns to Java,
+// whose lifetime the ABI already makes the caller's responsibility (`renderer/docs/ABI.md`,
+// ByteBuffer note). The auto-trait is absent only because `windows` interfaces wrap a
+// `NonNull`; serializing access restores the guarantee.
 unsafe impl Send for Bridge {}
 
 impl Bridge {
@@ -769,7 +820,7 @@ impl Bridge {
             let session = self.session.as_mut().ok_or(BridgeError::NotInitialized)?;
             let required_fence = {
                 let Session { sync, retire, .. } = session;
-                retire.retire(DeferredObject { handle, object }, sync)
+                retire.retire(DeferredObject::Resource { handle, object }, sync)
             };
             diag!(
                 Level::Debug,
@@ -780,6 +831,24 @@ impl Bridge {
             return Ok(());
         }
         self.release_object(handle, object)
+    }
+
+    /// Release one queued deletion (immediately, or from the deferred queue).
+    fn release_deferred(&mut self, deferred: DeferredObject) -> Result<(), BridgeError> {
+        match deferred {
+            DeferredObject::Resource { handle, object } => self.release_object(handle, object),
+            DeferredObject::Pipeline { handle, pipeline } => {
+                // Dropping the last `Arc` releases the PSOs and the root signature. The cache entry
+                // was evicted when the handle was destroyed, so this is the only remaining owner.
+                drop(pipeline);
+                diag!(
+                    Level::Debug,
+                    "[dx12-native] destroy pipeline handle=0x{handle:016X} (deferred release)"
+                );
+                counter!("native.pipeline.destroyed").inc();
+                Ok(())
+            }
+        }
     }
 
     /// Release one destroyed registry object (immediately, or from the deferred queue).
@@ -851,7 +920,7 @@ impl Bridge {
         let count = released.len();
         for deferred in released {
             counter!("native.destroy.flushed").inc();
-            if let Err(error) = self.release_object(deferred.handle, deferred.object) {
+            if let Err(error) = self.release_deferred(deferred) {
                 diag!(
                     Level::Warn,
                     "[dx12-native] deferred release failed: {error}"
@@ -879,7 +948,7 @@ impl Bridge {
         let count = drained.len();
         for deferred in drained {
             counter!("native.destroy.flushed").inc();
-            if let Err(error) = self.release_object(deferred.handle, deferred.object) {
+            if let Err(error) = self.release_deferred(deferred) {
                 diag!(
                     Level::Warn,
                     "[dx12-native] deferred release failed: {error}"
@@ -903,13 +972,18 @@ impl Bridge {
             session, encoders, ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
-        let context =
+        let mut context =
             CommandContext::new(&session.device, session.sync.clone()).map_err(|source| {
                 BridgeError::Command {
                     kind: "create command encoder",
                     source,
                 }
             })?;
+        // The oracle creates one process-wide draw ring and binds it at every list begin
+        // (`dx12_device.cpp:1368`, `:2696-2697`); every encoder records into that ring, so the
+        // root descriptor tables `dx12PushDescriptors` (W6) writes and `dx12SetPipeline` binds
+        // belong to the same heap.
+        context.set_draw_heap(Arc::clone(&session.draw_heap));
         let handle = encoders.insert(CommandEncoder { context });
         diag!(
             Level::Debug,
@@ -1137,6 +1211,225 @@ impl Bridge {
         };
         self.flush_deletes();
         Ok(completed)
+    }
+
+    // -- graphics pipelines ------------------------------------------------
+
+    /// `dx12CreateGraphicsPipeline`: parse → compile → reflect → W2 build → registry handle.
+    ///
+    /// Failure policy (the Java caller's contract):
+    ///
+    /// * a malformed descriptor throws (`BridgeError::PipelineDesc`) — the packer is the only
+    ///   writer, so a silent zero handle would hide the packing bug;
+    /// * a `D3DCompile` or `CreateGraphicsPipelineState` failure logs and returns `0`, which is
+    ///   exactly what `Dx12Device.compilePipeline` handles as "pipeline skipped, non-fatal"
+    ///   (the 26.4 depth-bounds/OIT optional pipelines rely on it);
+    /// * a reflected-only pipeline (undeclared SRV/UAV, the ERROR 690 case) is skipped with the
+    ///   oracle's policy line: this backend has no subpass/input-attachment binding path.
+    fn create_graphics_pipeline(&mut self, bytes: &[u8]) -> Result<u64, BridgeError> {
+        let parsed =
+            graphics::parse_desc(bytes).map_err(|source| BridgeError::PipelineDesc { source })?;
+        self.ensure_session()?;
+
+        let vs_bytecode = match graphics::compile_stage("vertex", &parsed.vs_source, "vs_5_1") {
+            Ok(bytecode) => bytecode,
+            Err(error) => {
+                report_pipeline_build_error(&error);
+                return Ok(0);
+            }
+        };
+        let ps_bytecode = match graphics::compile_stage("fragment", &parsed.ps_source, "ps_5_1") {
+            Ok(bytecode) => bytecode,
+            Err(error) => {
+                report_pipeline_build_error(&error);
+                return Ok(0);
+            }
+        };
+
+        let extras =
+            graphics::reflect_extra_registers(&vs_bytecode, &ps_bytecode, &parsed.bindings);
+        if !extras.srv.is_empty() || !extras.uav.is_empty() {
+            // The oracle's SKIP-POLICY: a shader that statically uses an SRV/UAV register the
+            // binding table does not declare (26.4's subpassInput/input-attachment pipelines)
+            // cannot be fed by this backend. Returning 0 keeps the frontend contract
+            // "handle == 0 -> do not draw" instead of drawing NULL descriptors over the frame.
+            evidence(format!(
+                "[dx12-native] createGraphicsPipeline SKIP-POLICY extra_srv={:?} extra_uav={:?} \
+                 (bindings={}): the shader uses registers the Java binding table does not declare; \
+                 this backend has no subpass/input-attachment binding path, returning 0 so the \
+                 frontend skips the pipeline (oracle finishGraphicsPipeline)",
+                extras.srv,
+                extras.uav,
+                parsed.bindings.len()
+            ));
+            counter!("native.pipeline.skipped_reflected").inc();
+            return Ok(0);
+        }
+        if !extras.missing_cbv.is_empty() || !extras.missing_sampler.is_empty() {
+            // The oracle only logged these (a root CBV address / static sampler must come from
+            // the Java binding table); PSO creation will report the mismatch if it matters.
+            diag!(
+                Level::Warn,
+                "[dx12-native] createGraphicsPipeline: shader uses CBV/sampler registers the \
+                 binding table does not declare: cbv={:?} sampler={:?}",
+                extras.missing_cbv,
+                extras.missing_sampler
+            );
+        }
+
+        let desc = graphics::graphics_pipeline_desc(&parsed, vs_bytecode, ps_bytecode, &extras);
+        let Bridge {
+            session, pipelines, ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        let Session {
+            device,
+            roots,
+            pipeline_cache,
+            ..
+        } = session;
+        let pipeline = match pipeline_cache.get_or_create(device, &desc, roots) {
+            Ok(pipeline) => pipeline,
+            Err(error) if is_pipeline_data_error(&error) => {
+                return Err(BridgeError::Pipeline {
+                    kind: "create graphics pipeline",
+                    source: error,
+                });
+            }
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Error,
+                    format!(
+                        "[dx12-native] createGraphicsPipeline FAILED topology={} cull={} \
+                         polygon={} rt={} depth={} inputs={} bindings={} vs={}B ps={}B: {error} \
+                         (returns 0; the Java frontend skips this pipeline)",
+                        graphics::topology_label(parsed.topology),
+                        u8::from(parsed.cull_enabled),
+                        parsed.polygon_mode,
+                        graphics::color_target_summary(&parsed),
+                        graphics::depth_summary(&parsed),
+                        parsed.vertex_elements.len(),
+                        parsed.bindings.len(),
+                        desc.vs_bytecode().len(),
+                        desc.ps_bytecode().len()
+                    ),
+                );
+                counter!("native.pipeline.create_failed").inc();
+                return Ok(0);
+            }
+        };
+        let handle = pipelines.insert(PipelineEntry {
+            pipeline: Arc::clone(&pipeline),
+        });
+        evidence(format!(
+            "[dx12-native] createGraphicsPipeline ok handle=0x{handle:016X} pso=0x{:X} \
+             withDepth=0x{:X} withoutDepth=0x{:X} distinct={} topo={}({}) cull={} poly={} rt={} \
+             depth={} inputs={} bindings={} extra_srv={:?} extra_uav={:?} vs={}B ps={}B name=\"{}\"",
+            pipeline.pso_identity(parsed.depth.is_some()) as usize,
+            pipeline.pso_identity(true) as usize,
+            pipeline.pso_identity(false) as usize,
+            u8::from(pipeline.without_depth_is_distinct()),
+            graphics::topology_label(parsed.topology),
+            parsed.topology.ordinal(),
+            u8::from(parsed.cull_enabled),
+            parsed.polygon_mode,
+            graphics::color_target_summary(&parsed),
+            graphics::depth_summary(&parsed),
+            parsed.vertex_elements.len(),
+            graphics::binding_summary(&parsed.bindings),
+            extras.srv,
+            extras.uav,
+            desc.vs_bytecode().len(),
+            desc.ps_bytecode().len(),
+            desc.name().unwrap_or("dx12Graphics")
+        ));
+        counter!("native.pipeline.created").inc();
+        Ok(handle)
+    }
+
+    /// `dx12SetPipeline`: bind the matching PSO variant, its root signature and the draw state.
+    fn set_pipeline(
+        &mut self,
+        ctx: u64,
+        pipeline: u64,
+        has_depth: bool,
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            surfaces,
+            pipelines,
+            ..
+        } = self;
+        if session.is_none() {
+            return Err(BridgeError::NotInitialized);
+        }
+        // Resolve both handles before touching the command list, so a stale pipeline does not
+        // half-bind a state.
+        let entry = pipelines
+            .get(pipeline)
+            .map_err(|error| pipeline_lookup_error(objects, encoders, surfaces, pipeline, error))?;
+        let encoder = require_encoder_mut(encoders, objects, ctx)?;
+        encoder
+            .context
+            .set_pipeline(&entry.pipeline, has_depth)
+            .map_err(|source| BridgeError::Command {
+                kind: "setPipeline",
+                source,
+            })?;
+        let fast_paths = encoder.context.stats().pipeline_fast_paths;
+        diag!(
+            Level::Debug,
+            "[dx12-native] setPipeline ok ctx=0x{ctx:016X} pipeline=0x{pipeline:016X} pso=0x{:X} \
+             hasDepth={} topo={} fastPath={fast_paths}",
+            entry.pipeline.pso_identity(has_depth) as usize,
+            u8::from(has_depth),
+            graphics::topology_label(entry.pipeline.topology())
+        );
+        Ok(())
+    }
+
+    /// `dx12DestroyPipeline`: evict the cache entry and release (or defer) the handle's `Arc`.
+    fn destroy_pipeline(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let PipelineEntry { pipeline } = self.pipelines.take(handle)?;
+        // The Java pipeline object is gone: a later `dx12CreateGraphicsPipeline` with the same
+        // `CreateInfo` must build a fresh PSO instead of returning one the caller destroyed.
+        let description = Arc::clone(pipeline.description());
+        let session = match self.session.as_mut() {
+            Some(session) => session,
+            None => {
+                drop(pipeline);
+                return Ok(());
+            }
+        };
+        let evicted = session.pipeline_cache.remove(&description);
+        let defer = should_defer_release(
+            session.sync.open_lists(),
+            session.sync.queue_fence_value(),
+            session.device.fence().get_completed(),
+        );
+        if defer {
+            let required_fence = {
+                let Session { sync, retire, .. } = session;
+                retire.retire(DeferredObject::Pipeline { handle, pipeline }, sync)
+            };
+            diag!(
+                Level::Debug,
+                "[dx12-native] destroy deferred pipeline handle=0x{handle:016X} until queue fence \
+                 {required_fence} (open lists or GPU work in flight) evicted={evicted}"
+            );
+            counter!("native.pipeline.destroy_deferred").inc();
+            return Ok(());
+        }
+        // No list can reference the PSO and the GPU is at the queue fence: release now.
+        drop(pipeline);
+        diag!(
+            Level::Debug,
+            "[dx12-native] destroy pipeline handle=0x{handle:016X} evicted={evicted}"
+        );
+        counter!("native.pipeline.destroyed").inc();
+        Ok(())
     }
 
     // -- command recording -------------------------------------------------
@@ -1461,6 +1754,7 @@ impl Bridge {
             objects,
             encoders,
             active_surface,
+            ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
@@ -2043,6 +2337,72 @@ fn encoder_lookup_error(
         },
         Err(_) => fallback,
     }
+}
+
+/// Turn a failed pipeline lookup into the most specific error available.
+///
+/// A pipeline handle that names a texture/encoder/surface is a kind bug, not a stale handle;
+/// the message says which kind it actually is so a Java call-site swap is visible.
+fn pipeline_lookup_error(
+    objects: &HandleTable<Object>,
+    encoders: &HandleTable<CommandEncoder>,
+    surfaces: &HandleTable<Surface>,
+    handle: u64,
+    fallback: BridgeError,
+) -> BridgeError {
+    if let Ok(object) = objects.get(handle) {
+        return BridgeError::WrongKind {
+            handle,
+            expected: "graphics pipeline",
+            actual: object.kind(),
+        };
+    }
+    if encoders.get(handle).is_ok() {
+        return BridgeError::WrongKind {
+            handle,
+            expected: "graphics pipeline",
+            actual: "command encoder",
+        };
+    }
+    if surfaces.get(handle).is_ok() {
+        return BridgeError::WrongKind {
+            handle,
+            expected: "graphics pipeline",
+            actual: "surface",
+        };
+    }
+    fallback
+}
+
+/// Whether a W2 pipeline error is a deterministic data error (throw) rather than a D3D12/runtime
+/// failure (log and return 0, so the Java frontend skips the pipeline non-fatally).
+fn is_pipeline_data_error(error: &PipelineError) -> bool {
+    if error.is_device_lost() {
+        return false;
+    }
+    matches!(
+        error,
+        PipelineError::EmptyShaderBytecode { .. }
+            | PipelineError::TooManyColorTargets { .. }
+            | PipelineError::VertexSlotOutOfRange { .. }
+            | PipelineError::VertexFormat { .. }
+            | PipelineError::DuplicateRegister { .. }
+            | PipelineError::DepthFormat { .. }
+            | PipelineError::Resource(_)
+            | PipelineError::Contract(_)
+    )
+}
+
+/// Log a shader-compile failure and count it; the fixed contract is "return 0, do not throw".
+fn report_pipeline_build_error(error: &PipelineBuildError) {
+    redstone_diag::log(
+        Level::Error,
+        format!(
+            "[dx12-native] createGraphicsPipeline failed: {error} (returns 0; the Java frontend \
+             skips this pipeline)"
+        ),
+    );
+    counter!("native.pipeline.compile_failed").inc();
 }
 
 fn require_encoder<'a>(
@@ -2630,6 +2990,39 @@ pub(crate) fn destroy_resource(handle: u64) {
     }
 }
 
+// -- graphics pipelines -------------------------------------------------------
+
+/// `dx12CreateGraphicsPipeline`: a registry handle, or `Err` for a malformed descriptor /
+/// deterministic pipeline data error. Compile and PSO failures return `0` with the error logged
+/// (the ABI's "invalid pipeline, skip it" contract).
+pub(crate) fn create_graphics_pipeline(bytes: &[u8]) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.create_graphics_pipeline(bytes))
+}
+
+/// `dx12SetPipeline`: binds the variant and the draw state; a failure is the caller's `false`.
+pub(crate) fn set_pipeline(ctx: u64, pipeline: u64, has_depth: bool) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.set_pipeline(ctx, pipeline, has_depth))
+}
+
+/// `dx12DestroyPipeline`. Best-effort like `dx12DestroyResource`: Java's `close()` must never
+/// throw, so an unknown/stale handle is a warning and a deferred release is fine.
+pub(crate) fn destroy_pipeline(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    match with_bridge(|bridge| bridge.destroy_pipeline(handle)) {
+        Ok(()) => {}
+        Err(error) if error.is_handle_noise() => redstone_diag::log(
+            Level::Warn,
+            format!("[dx12-native] dx12DestroyPipeline ignored: {error}"),
+        ),
+        Err(error) => redstone_diag::log(
+            Level::Error,
+            format!("[dx12-native] dx12DestroyPipeline failed: {error}"),
+        ),
+    }
+}
+
 // -- surfaces ----------------------------------------------------------------
 
 /// `dx12CreateSurface`: returns `0` with a logged error instead of throwing.
@@ -2960,5 +3353,40 @@ mod tests {
         };
         assert!(matches!(error, BridgeError::UnknownHandle { handle: 0 }));
         assert_eq!(surfaces.live(), 0);
+    }
+
+    #[test]
+    fn pipeline_errors_separate_data_bugs_from_d3d12_failures() {
+        // Data errors are thrown as IllegalStateException: the Java packer/descriptor is wrong.
+        assert!(is_pipeline_data_error(&PipelineError::VertexFormat {
+            index: 0,
+            ordinal: 99
+        }));
+        assert!(is_pipeline_data_error(&PipelineError::DepthFormat {
+            ordinal: 6
+        }));
+        assert!(is_pipeline_data_error(&PipelineError::DuplicateRegister {
+            kind: "SRV",
+            register: 3
+        }));
+        // A rejected PSO is an environment failure: the ABI contract is "return 0, skip it".
+        assert!(!is_pipeline_data_error(
+            &PipelineError::GraphicsPipelineState {
+                variant: "withDepth",
+                hr: 0x8007_0057,
+                key: "k".to_owned()
+            }
+        ));
+        // A malformed descriptor carries the export name and the field's byte offset.
+        let error = BridgeError::PipelineDesc {
+            source: crate::graphics::PipelineBuildError::Desc {
+                offset: 12,
+                message: "vsLen is -7".to_owned(),
+            },
+        };
+        assert_eq!(
+            error.to_string(),
+            "dx12CreateGraphicsPipeline: descriptor at byte 12: vsLen is -7"
+        );
     }
 }

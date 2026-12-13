@@ -11,7 +11,7 @@
 
 use jni::Env;
 use jni::errors::Result as JniResult;
-use jni::objects::JIntArray;
+use jni::objects::{JByteBuffer, JIntArray};
 use jni::strings::JNIString;
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jintArray, jlong, jobject, jstring};
 
@@ -159,6 +159,88 @@ pub(crate) fn create_command_encoder(env: &mut Env<'_>) -> JniResult<jlong> {
 /// `dx12DestroyCommandEncoder`: best-effort, never throws (Java `close()` paths).
 pub(crate) fn destroy_command_encoder(handle: jlong) {
     state::destroy_command_encoder(state::as_handle(handle));
+}
+
+// -- graphics pipelines ------------------------------------------------------
+
+/// `dx12CreateGraphicsPipeline`: parse the packed descriptor, compile and build.
+///
+/// A malformed descriptor throws `IllegalStateException` with the byte offset of the offending
+/// field; a shader/PSO failure logs and returns `0`, which `Dx12Device.compilePipeline` treats as
+/// "pipeline skipped for this session, non-fatal" (the 26.4 optional pipelines rely on it).
+pub(crate) fn create_graphics_pipeline(env: &mut Env<'_>, desc: jobject) -> JniResult<jlong> {
+    if desc.is_null() {
+        fail(
+            env,
+            BridgeError::Argument {
+                message: "dx12CreateGraphicsPipeline: descriptor ByteBuffer is null".to_owned(),
+            },
+        )?;
+        return Ok(0);
+    }
+    // SAFETY: `desc` is this export's `jobject` argument, a live local reference for the call.
+    let buffer = unsafe { JByteBuffer::from_raw(env, desc) };
+    let pointer = match env.get_direct_buffer_address(&buffer) {
+        Ok(pointer) => pointer,
+        Err(error) => {
+            fail(
+                env,
+                BridgeError::Argument {
+                    message: format!(
+                        "dx12CreateGraphicsPipeline: descriptor is not a direct ByteBuffer ({error})"
+                    ),
+                },
+            )?;
+            return Ok(0);
+        }
+    };
+    let capacity = match env.get_direct_buffer_capacity(&buffer) {
+        Ok(capacity) => capacity,
+        Err(error) => {
+            fail(
+                env,
+                BridgeError::Argument {
+                    message: format!(
+                        "dx12CreateGraphicsPipeline: descriptor capacity is unreadable ({error})"
+                    ),
+                },
+            )?;
+            return Ok(0);
+        }
+    };
+    // SAFETY: `pointer`/`capacity` describe the direct buffer's memory, which the JVM keeps alive
+    // for the duration of this call (the argument is reachable from the caller's frame). The
+    // slice is read-only and does not outlive the call.
+    let bytes = unsafe { std::slice::from_raw_parts(pointer, capacity) };
+    match state::create_graphics_pipeline(bytes) {
+        Ok(handle) => Ok(handle as jlong),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12DestroyPipeline`: best-effort, never throws (the Java `close()` path).
+pub(crate) fn destroy_pipeline(pipeline: jlong) {
+    state::destroy_pipeline(state::as_handle(pipeline));
+}
+
+/// `dx12SetPipeline`: `false` (with a logged error) instead of throwing, because the Java render
+/// pass treats a failed bind as "skip this pass" and must not die mid-frame.
+pub(crate) fn set_pipeline(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    pipeline: jlong,
+    has_depth: bool,
+) -> JniResult<jboolean> {
+    match state::set_pipeline(state::as_handle(ctx), state::as_handle(pipeline), has_depth) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
 }
 
 /// `dx12BeginCommandList` / `dx12BeginCommandListWithWait`.

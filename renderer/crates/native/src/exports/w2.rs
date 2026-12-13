@@ -346,9 +346,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateDevice(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _desc: jobject,
+    desc: jobject,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|env| -> JniResult<jlong> { crate::bridge::create_graphics_pipeline(env, desc) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -486,10 +486,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyHiddenWindo
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyPipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _pipeline: jlong,
+    pipeline: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_pipeline(pipeline);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys a query pool.
@@ -869,12 +872,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetIndexBuffer(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetPipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _pipeline: jlong,
-    _hasDepth: jboolean,
+    ctx: jlong,
+    pipeline: jlong,
+    hasDepth: jboolean,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::set_pipeline(env, ctx, pipeline, hasDepth != JNI_FALSE)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Sets the scissor rect of the open pass.
