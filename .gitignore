@@ -53,3 +53,8 @@ factory/OWNER-QUEUE.md
 factory/tmp/
 factory/env.local.json
 __pycache__/
+
+# Rust renderer build outputs (renderer/)
+renderer/target/
+renderer/out/
+renderer/.tmp/

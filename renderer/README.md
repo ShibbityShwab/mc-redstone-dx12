@@ -1,0 +1,52 @@
+# Redstone Render — native renderer (Rust)
+
+This directory is the **new native renderer**. The C++ tree in `../native/` is frozen at tag
+`cpp-reference-2026-12-13` and is used only as the behavioural oracle; do not add features there.
+
+## Contract
+
+* The Java mod loads a DLL named `dx12_mc.dll` and binds the JNI symbols of
+  `com.xgdt.dx12.dx12.Dx12Native`. The Rust cdylib exports the same symbol set (ABI v1), so the Java
+  adapter does not need to change to try the Rust build.
+* The product target is **AMD RDNA4 + AMD FidelityFX SDK 2.4 "Redstone" only**. No NVIDIA/NGX/DLSS/
+  DLSS-G/Reflex, no Intel XeSS, no non-RDNA fallback renderer.
+* Every JNI export body is wrapped in `catch_unwind`: a Rust panic escaping an `extern "system"`
+  function aborts the process (Rust 1.81+).
+* `unsafe` is allowed only in `redstone-native` (JNI boundary) and the `ffx-sys` layer. Everything else
+  is `#![forbid(unsafe_code)]` wherever practical; the porting manifest records exceptions.
+* D3D12 contracts that historically bit this project are types, not comments: stride/format contracts,
+  SBT alignment, reversed-Z sky sentinels, descriptor-range builders and must-call rebind wrappers.
+
+## Workspace map
+
+| Crate | Responsibility | Wave |
+|---|---|---|
+| `redstone-abi` | JNI ABI inventory, boundary records, symbol contract | W0 |
+| `redstone-diag` | file-sink logging, counters, validation/DRED reporting | W0/W1 |
+| `redstone-shaders` | HLSL compile/embed (DXC), shader hash manifest | W0/W1 |
+| `redstone-gpu` | device, queues, heaps, PSO cache, barriers, copies, swapchain | W2 |
+| `redstone-passes` | raster, HUD, blit, LOD, shader-pack bridge | W3 |
+| `redstone-rt` | BLAS/TLAS, SBT, sun shadows, G-buffer, hand denoise, motion | W4 |
+| `redstone-ffx` | FSR4, Frame Generation, Ray Regeneration, Radiance Caching (+ `ffx-sys`) | W5 |
+| `redstone-native` | the `dx12_mc.dll` cdylib; JNI exports; no rendering logic | W0+ |
+| `dx12host` | offscreen GPU self-tests / shader harness | W0+ |
+
+## Build
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\scripts\build-renderer.ps1
+# output: renderer/out/dx12_mc.dll (+ target/release/redstone_native.pdb)
+```
+
+The build script resolves the MSVC environment through `scripts/common.ps1` (same resolution order as
+the C++ build), uses a repo-local TMP, and copies the cdylib to `dx12_mc.dll`.
+
+## Rules for agents
+
+1. Work only inside the crate/module assigned by the porting manifest (`renderer/docs/PORTING-MANIFEST.md`).
+2. Do not edit `../native/`, the Java mod, or another crate without an explicit task scope.
+3. `cargo check -p <crate>` must pass before handing off; `cargo clippy -p <crate> -- -D warnings` for
+   finished modules.
+4. Keep the C++ oracle runnable: the old DLL can still be deployed for A/B evidence until W7.
+5. No NVIDIA/Intel code paths, no new SDKs, no `todo!()` in shipped paths.
+

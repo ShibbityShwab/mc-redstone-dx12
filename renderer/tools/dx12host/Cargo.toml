@@ -1,0 +1,14 @@
+[package]
+name = "dx12host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dx12host"
+path = "src/main.rs"
+
+[dependencies]
+redstone-diag = { path = "../../crates/diag" }
+
