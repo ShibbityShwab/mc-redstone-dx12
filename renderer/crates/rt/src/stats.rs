@@ -26,7 +26,11 @@ use windows::Win32::Graphics::Direct3D12::{
 use crate::dxr::DxrError;
 
 /// `GpuFormat` ordinal of `DXGI_FORMAT_R16G16B16A16_FLOAT`.
-pub const RGBA16F_ORDINAL: u32 = 42;
+///
+/// Java's `GpuFormat` has both `RGB16_FLOAT` (42, texture path approximated to RGBA16F) and
+/// `RGBA16_FLOAT` (43). The game's RT mask/radiance targets use the latter; using 42 only
+/// worked in synthetic probes that created the target with the approximated ordinal.
+pub const RGBA16F_ORDINAL: u32 = 43;
 
 /// `GpuFormat` ordinal of `DXGI_FORMAT_R16_FLOAT`.
 pub const R16F_ORDINAL: u32 = 40;
@@ -458,5 +462,14 @@ mod tests {
         assert_eq!(band_rows(1), [0, 0, 0, 0, 0]);
         assert_eq!(band_rows(10), [1, 3, 5, 7, 9]);
         assert_eq!(band_rows(64), [6, 19, 32, 44, 57]);
+    }
+
+    #[test]
+    fn mask_and_denoise_format_ordinals_match_java_gpuformat() {
+        // Java GpuFormat: R16_FLOAT=40, RGB16_FLOAT=42 (texture path approximated to RGBA16F),
+        // RGBA16_FLOAT=43, R32_FLOAT=44. The game's RT mask is the 43 slot.
+        assert_eq!(R16F_ORDINAL, 40);
+        assert_eq!(RGBA16F_ORDINAL, 43);
+        assert_eq!(R32F_ORDINAL, 44);
     }
 }
