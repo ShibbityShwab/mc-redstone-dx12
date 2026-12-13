@@ -81,6 +81,11 @@ pub(crate) fn fsr4_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::fsr4_status())?.into_raw())
 }
 
+/// `dx12GetAmdFgStatus`: the one-line FG status (never throws, never empty).
+pub(crate) fn amd_fg_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::amd_fg_status())?.into_raw())
+}
+
 /// `dx12DlssCaptureFrame`: read the 98-float camera block and run the shared capture pass.
 pub(crate) fn dlss_capture_frame(
     env: &mut Env<'_>,

@@ -1,15 +1,18 @@
-# FFX — AMD FidelityFX SDK 2.4 runtime, shared capture and FSR4 (W5.2)
+# FFX — AMD FidelityFX SDK 2.4 runtime, shared capture, FSR4 and Frame Generation (W5.3)
 
-Status: **runtime + frame capture + FSR4 blit/present handoff delivered; in-game client run pending
-the lead's acceptance launch.** This document is the contract for `redstone-ffx`'s
-`api`/`loader`/`guarded`/`capture`/`upscale` modules and the FSR4 JNI wiring in
+Status: **runtime + frame capture + FSR4 blit/present handoff + the FG provider/swapchain/context
+foundation delivered; in-game client run pending the lead's acceptance launch and the FG
+live-surface handoff (§9.2).** This document is the contract for `redstone-ffx`'s
+`api`/`loader`/`guarded`/`capture`/`upscale`/`framegen` modules and the FSR4/FG JNI wiring in
 `redstone-native`. The authoritative porting contract remains `PORTING-MANIFEST-ffx.md`
-(sections 0-1, 5, 7-14).
+(sections 0-2, 5, 7-14).
 
 No Minecraft client was launched for this milestone. GPU evidence is the offscreen probe
 `cargo test -p redstone-ffx --test fsr4_gpu -- --ignored` (capture + FSR4) and
-`capture_gpu.rs` (depth/MV readback), under a factory GPU lease on the RX 9070 XT; the exact lines
-are in §7. The remaining in-game gap is **verification**, not missing code.
+`capture_gpu.rs` (depth/MV readback) plus, for W5.3, `framegen_gpu.rs` (ForHwnd FI swapchain +
+FG context + `PrepareV2` + presents), under a factory GPU lease on the RX 9070 XT; the exact lines
+are in §8. The remaining in-game gap is **verification and the live-surface handoff**, not the
+provider binding.
 
 ## 1. What is implemented
 
@@ -33,7 +36,12 @@ are in §7. The remaining in-game gap is **verification**, not missing code.
 | `rebindOwnDrawState` after each provider dispatch | **done** | `ForeignDispatch` guard drop invalidates the W2 draw state (no gpu edit needed) |
 | Context recreate under device idle | **done (code)** | `ContextRecreateRequired` → `wait_idle` + `shutdown` + retry; not exercised above 1920x1080 |
 | HUD-after-upscale ordering | **done** | output copy/blit, then `compose_hud_overlay(..., "fsr4")`; present fallback does not composite |
-| FG / Ray Regeneration / NRC provider wiring | **deferred (later W5)** | loader knows their DLLs; entry points not bound |
+| FG provider load + effect/provider versions (`dx12SetAmdFg*`, status) | **done** | `[dx12-fg] available framegeneration versions (2): 4.0.2[...], 3.1.6[...]`; `[dx12-ffx] ffx-api resolved … framegen='…'` |
+| FG ForHwnd-first FrameInterpolation swapchain + FG context | **done (offscreen)** | `FI swapchain created in 38.8 ms: buffers=4 fmt=28 effect=FLIP_DISCARD`; `context created … provider='4.0.2'` |
+| FG `Configure` + `PrepareV2` per frame + present | **done (offscreen)** | `prepare #1 … depth=REAL mv=REAL … -> OK`; 8 presents, `prepareFail=0`, validation-clean |
+| FG interpolation callback / frame uplift | **deferred** | `frameGenerationEnabled=false` until the live-surface step; `generated=0` is reported honestly |
+| FG HUD present-callback + shadow ring decision | **done (decision)** | `framegen::hud::{want_present_callback, composites_hud, ShadowRing}` + tests; the live draw is the deferred surface work (§9.2) |
+| Ray Regeneration / NRC provider wiring | **deferred (later W5)** | loader knows their DLLs; entry points not bound |
 
 ## 2. Crate layout
 
@@ -51,9 +59,14 @@ are in §7. The remaining in-game gap is **verification**, not missing code.
   fallback. The JNI names stay `dx12Dlss*` for ABI v1, but the module is AMD-neutral.
 * `src/upscale.rs` — `Fsr4Config`, env/default policy, create flags, context state machine,
   dispatch descriptor construction, status text, reset latch, shutdown.
+* `src/framegen.rs` — `FramegenConfig` (config latch + `DX12_AMD_FG`/`DX12_FG_INTERP_GATE_PX`
+  overrides), the provider/effect version probe, the ForHwnd-first FrameInterpolation swapchain
+  and FG context (`amd_fg.cpp:1586-1934`), the per-frame `Configure` + `PrepareV2` descriptor
+  (`:2048-2417`), honest counters/status, and the `hud` decision scaffolding.
 * `shaders/mv_cs.hlsl` — the only shader in the crate; ported from the frozen `kMvShader`.
 * `shim/ffx_guard.cpp` — the only C++ in the crate (`__try/__except`).
-* `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` — lease-gated capture and capture+FSR4 probes.
+* `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` / `tests/framegen_gpu.rs` — lease-gated capture,
+  capture+FSR4, and FG swapchain/context/`PrepareV2` probes.
 
 `redstone-native` owns one `redstone_ffx::upscale::Fsr4Runtime` in `Bridge` (not in `Session`, so
 `dx12Fsr4SetConfig` works before a device and `dx12Fsr4IsActive` cannot create one). The JNI layer
@@ -87,6 +100,14 @@ four required exports (`ffxCreateContext`, `ffxDestroyContext`, `ffxQuery`, `ffx
 resolved at load; `ffxConfigure` is optional and logged. HMODULEs are never freed: AMD's backend
 keeps worker threads and unloading during shutdown has crashed the host
 (`fsr4_upscale.cpp:1276-1277`).
+
+`FfxLibrary::load()` wraps `load_for(&UPSCALER_DLL)`; `load_framegen()` is the same loader with
+`amd_fidelityfx_framegeneration_dx12.dll` preloaded and `ffxConfigure` **required** (the FG host
+configures callbacks and the interpolation rect every frame, so a DLL without configure is
+unusable). `query_versions(device)` asks for the upscale descriptor type;
+`query_versions_for(create_desc_type, device)` asks for any effect — FG queries
+`FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION` and
+`…FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12`, which are *two independent providers*.
 
 `FfxError::DllNotFound` includes every candidate tried and the environment-variable hint, so a
 deployment failure is one readable log line instead of an exception.
@@ -243,15 +264,142 @@ If the next run shows `begin active=true` but no `called`, Java's `captureWorldD
 before JNI (`frameActive`/`matricesReady`/shared encoder/surface/depth/camera); that is a Java-side
 contract, not a native early return.
 
-## 6. SEH shim
+## 6. Frame Generation runtime
+
+`redstone-ffx/src/framegen.rs` ports the frozen `amd_fg.*` state machine without the parts that
+belong to the live surface. The hard rules from the oracle are encoded in types, not comments:
+
+* `ffxCreateContextDescFrameGenerationSwapChainForHwndDX12` + the swapchain version desc is the
+  **only** creation path. The wrap path is absent: on FG 4.0.2.4555 + Adrenalin 26.11.2 the wrap
+  provider returns `FFX_API_RETURN_ERROR_RUNTIME_ERROR` and takes the process down on failure
+  (`amd_fg.cpp:1526-1549`); a silent wrap-then-fallback would hide which model is live.
+* `frameID` increments by exactly one per prepare and a gap logs a warning (`:2056-2062`); the
+  per-frame `reset` decision is a single latch shared by configure and prepare.
+* `ffxDispatch(PrepareV2)` goes through the SEH shim; the caller owns the depth/MV transitions and
+  the own-draw-state rebind (`ForeignDispatch` in the JNI path).
+* No FFX call is ever made from inside a future present callback: the callback samples a private
+  HUD shadow ring (below), never `GetBuffer`/the swapchain.
+
+### 6.1 Config, gate and create flags
+
+`dx12SetAmdFgConfig(enabled)` stores Java's latch; `effective_enabled()` is
+`config || DX12_AMD_FG` (`amdFgSetConfig:1346-1356`). Turning it off destroys both contexts
+immediately, so the present path becomes identical to `amd_fg=0`. `dx12SetAmdFgInterpGatePx`
+clamps to `0..=512`, ignores negatives/NaN, and `DX12_FG_INTERP_GATE_PX` (when `>= 0`) overrides
+the Java value at use (`fgInterpGatePx:209-214`). `dx12SetFrameGenParams` is recorded and logged
+once: the legacy CPU interpolator is explicitly **not** ported (`PORTING-MANIFEST-core.md` C14).
+
+`build_create_flags(back_buffer_format, inputs)` reproduces `buildCreateFlags:1774-1808`:
+`DEPTH_INVERTED` always, `ASYNC_WORKLOAD_SUPPORT` on by default (`DX12_FG_ASYNC=0` removes it),
+`HIGH_DYNAMIC_RANGE` forced for a `R10G10B10A2` back buffer (and kept even when
+`DX12_FG_FLAGS` overrides the rest), optional `DEBUG_CHECKING`, and the `DX12_FG_*` MV/depth
+knobs. The shipped SDR flags are `0x9` (`depth-inverted|async`).
+
+### 6.2 Provider and status
+
+`FramegenRuntime::probe(device)` loads `amd_fidelityfx_framegeneration_dx12.dll` and queries
+`ffxQuery(GetVersions)` for the effect and swapchain descriptor types, logging one line per
+effect. `status_text()` reports, in order: a live context (provider id, display/maxRender, format,
+flags, frameID and counters, `interpolation=off` while the callback is not wired), an attached
+swapchain without a context, a loaded provider without a swapchain, a typed failure
+(`unavailable: …`), or `not initialised`. `is_active()` is
+`effective_enabled() && swapchain.is_some() && context.is_some()` — a config push, a loaded DLL or
+a queried version never claims activity.
+
+### 6.3 FrameInterpolation swapchain (ForHwnd-first)
+
+`create_swapchain(device, factory, queue, request)` builds `DXGI_SWAP_CHAIN_DESC1` from
+`SwapChainRequest` (size, DXGI format, buffer count 4, `FLIP_DISCARD`, `STRETCH`, flags) and issues
+the `ForHwnd` desc with the `FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION` (4.0.0) chained behind it,
+exactly like `amdFgCreateSwapchainForHwnd:1643-1657`. FFX writes an `IDXGISwapChain4*` with one
+transferred reference; the runtime owns it and releases it only **after** the swapchain context is
+destroyed. The real `GetDesc1` buffer count/format is re-read and logged; recreating destroys the
+old FG context first, then the swapchain context, then the swapchain.
+
+The create call is SEH-guarded (`guarded::create_guarded`): the provider has a crash record on
+create failure, and a guarded create turns that into `FfxError::ContextCreateCrashed` plus a
+fallback instead of a lost client. The descriptor chain is heap-owned by the context state until
+destroy (SDK contract).
+
+### 6.4 FG context
+
+`ensure_context(device, display, max_render, back_buffer_format)` mirrors
+`amdFgEnsureContext:1812-1934`: create desc → version (`FFX_FRAMEGENERATION_VERSION`, 4.0.2) →
+backend DX12; reuse while the display/format match and `maxRender` covers the request; recreate
+otherwise (the caller must be at a GPU-idle point — the oracle's `deviceWaitIdle` before recreate,
+`:1824-1829`). `ERROR_PARAMETER` latches the runtime off until a config/size change (manifest §13
+R5). The first create compiles driver shaders: measured **4.6 s cold / 0.31 s warm** on the RX
+9070 XT, which is why the production call site must be surface configure, never frame 1. The
+provider version is queried on the created context and logged.
+
+### 6.5 Per-frame `Configure` + `PrepareV2`
+
+`prepare(&PrepareInputs)` is `amdFgPrepare:2048-2417` minus the interpolation callback:
+
+| Field | Value |
+|---|---|
+| `frameID` | strict `+1`; a gap logs `WARNING frameID gap` |
+| frame time | measured `Instant` delta clamped to `0.5..250 ms` (or the caller's value) |
+| `ffxConfigureDescFrameGeneration` | swapchain = the FFX-created one, `generationRect` = display, `allowAsyncWorkloads` from the create bit, `frameGenerationEnabled=false` until the callback lands |
+| `ffxDispatchDescFrameGenerationPrepareV2` | `renderSize`, jitter (sign −1 default, `DX12_FG_JITTER_SIGN`), `motionVectorScale=1` (`DX12_FG_MV_SCALE`), camera near/far/fov sanitised, camera basis, depth/MV as `COMPUTE_READ` FFX resources |
+| `reset` | caller pulse OR the runtime latch (config change/first frame/last failure) |
+
+`PrepareStats` reports `dispatched` (depth+MV existed), `reset`, frame id and counters; a frame
+without capture still configures the swapchain for the frame ID and reports `dispatched=false`
+(the oracle's `frameGenerationEnabled=false` path). `note_presented()` counts what actually
+reached the swapchain so `rendered/presented` cannot be inflated by submits. The configure and
+dispatch both return typed errors; a failure increments `prepareFail` and logs once per distinct
+message.
+
+**Deferred:** `frameGenerationEnabled` stays false, so `generated` stays 0. Enabling it requires
+the `frameGenerationCallback` (query the interpolation texture on the swapchain context, set
+`numGeneratedFrames=1`, dispatch `ffxDispatchDescFrameGeneration` into it) and the present callback
+that copies `currentBackBuffer → outputSwapChainBuffer` — both listed as the live-surface step in
+§9.2. The interpolation-texture query itself is implemented
+(`query_interpolation_texture()`) and the probe confirms the texture exists
+(`resource=… state=0x2`).
+
+### 6.6 HUD / present-callback decision scaffolding
+
+`framegen::hud` ports the *decision*, not the draw:
+
+* `route_from_env(DX12_FG_HUD)` → `callback` (default), `ui`, or `blit`/`off`;
+  `effective_route` forces `callback` under HDR10 because FFX's UI-composition pass has no SDR→PQ
+  conversion (`amd_fg.cpp:773-798`);
+* `want_present_callback(route, hdr, callback_failed)` — the callback must be registered on every
+  frame of the callback route because the swapchain only delegates the frame copy when it exists;
+* `composites_hud(...)` with `HudArming { armed, failed }` reproduces
+  `amdFgCompositesHud:1386-1397`: the blit stops drawing the HUD only after a first successful
+  compose, and any failure is a permanent fallback (a frame without a HUD is worse than a HUD
+  inside the interpolation);
+* `ShadowRing` (4 slots) reproduces `amdFgHudShadowCopy:2005-2042`: the game queue copies the HUD
+  into the next slot, the present callback samples the last completed slot. **Never `GetBuffer` in
+  the callback** — that hang was proven with the standalone probe (S4, `amd_fg.cpp:1097-1105`).
+
+### 6.7 JNI wiring
+
+`redstone-native::Bridge` holds one `FramegenRuntime` outside `Session` (Java pushes
+`dx12SetAmdFgConfig` before the device exists; it must never create a device). `dx12SetAmdFgConfig`
+stores the latch and probes the provider when a device already exists; `dx12GetAmdFgStatus` probes
+once after `dx12CreateDevice` if needed and returns
+`status_text() + " | " + stats_line()` like `jni_bridge_amd_fg.cpp:44-48`;
+`dx12AmdFgIsActive` is `false` without a live swapchain/context; `dx12AmdFgReset` sets the reset
+latch (also called from `dx12DlssReset`); `dx12SetFrameGenParams` records the legacy mode/weight
+and logs that it has no GPU effect. No surface is attached in this milestone, so the status line
+says exactly that instead of claiming interpolation.
+
+## 7. SEH shim
 
 Rust cannot express `__try/__except`; `shim/ffx_guard.cpp` is built by `cc` from `build.rs` and
-linked as a static library. It exports exactly one C symbol, `ffx_dispatch_guarded`, called only by
-`guarded.rs`. It is not an ABI export: the cdylib still exports **199** `Java_*` symbols
-(`gen_abi.py --verify-dll`). The wrapper also runs the call under `catch_unwind` so a future
-descriptor-builder panic cannot cross the FFX boundary.
+linked as a static library. It exports two C symbols, `ffx_dispatch_guarded` and
+`ffx_create_guarded`, called only by `guarded.rs`. It is not an ABI export: the cdylib still
+exports **199** `Java_*` symbols (`gen_abi.py --verify-dll`). The dispatch wrapper also runs the
+call under `catch_unwind` so a future descriptor-builder panic cannot cross the FFX boundary. The
+create guard exists for the FG swapchain/context create: the wrap provider has a proven
+crash-on-failure record, and a guarded create reports `ContextCreateCrashed` and falls back to plain
+present.
 
-## 7. GPU evidence (W5.2 capture + FSR4 probe)
+## 8. GPU evidence (W5.2 capture + FSR4, W5.3 Frame Generation)
 
 Lease: factory GPU lease `23a1735180eb416591b0d17bcd43b48f`, owner `w5-capture`, on the AMD Radeon
 RX 9070 XT (`vid=0x1002 did=0x7550`, RDNA4). Command (PowerShell, repo root):
@@ -333,13 +481,57 @@ live-object inventory; ABI v1 has no destroy-device export). This exercises the 
 `dx12BlitSurface` → capture → FSR4 → output ring → back-buffer copy → HUD slot, not just the
 library-level dispatch.
 
-## 8. Implemented vs deferred, and the exact W2 gaps
+### 8.1 W5.3 Frame Generation probe
+
+Lease: factory GPU lease `17cc39978daf4939aa01335fecc11fcf`, owner `w5-fg`, on the AMD Radeon
+RX 9070 XT. Command (PowerShell, repo root):
+
+```powershell
+$env:DX12_FSR4_DLL_DIR = "$env:APPDATA\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod"
+$env:DX12_DEBUG_LAYER = "1"
+$env:DX12_DRED = "1"
+cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture
+```
+
+The probe loads the signed loader + framegen provider, queries both effects' versions, creates the
+FI swapchain over a hidden HWND (**ForHwnd, no wrap attempt**), creates the FG context, then runs
+8 frames of clear → `Configure` → `PrepareV2` (real R32F depth + R16G16F MVs) → fence wait →
+`Present`. Mechanism lines (`renderer/target/debug/build/redstone-ffx/<hash>/out/dll-diag.log`):
+
+```text
+[dx12-ffx] ffx-api resolved: loader='…\amd_fidelityfx_dx12.dll' framegen='…\amd_fidelityfx_framegeneration_dx12.dll' exports=createContext/destroyContext/query/dispatch/configure
+[dx12-fg] available framegeneration versions (2): 4.0.2[id=0xf600000001000002], 3.1.6[id=0xf600000000c01006]
+[dx12-fg] available framegen-swapchain versions (2): 4.0.0[id=0xf65cdd1201000000], 3.1.7[id=0xf65cdd1200c01007]
+[dx12-fg] ForHwnd swapchain desc: 1280x720 fmt=28 buffers=4 scaling=0 flags=0x0 (ForHwnd-first; wrap path not attempted)
+[dx12-fg] FI swapchain created in 39.7 ms: ctx=0x… buffers=4 fmt=28 effect=FLIP_DISCARD
+[dx12-fg] gpu probe FI swapchain desc: buffers=4 fmt=28 effect=4 scaling=0 alpha=0 flags=0x0
+[dx12-fg] context create begin: display=1280x720 maxRender=857x482 fmt=28 flags=0x9 (depth-inverted|async) version=0x01000002 …
+[dx12-fg] provider='4.0.2' id=0xf600000001000002
+[dx12-fg] context created in 320.9 ms: ctx=0x… display=1280x720 maxRender=857x482 flags=0x9
+[dx12-fg] prepare #1 frameID=1 render=857x482 depth=REAL mv=REAL jitter=(-0.37,0.21) mvScale=1.000 reset=1 dt=16.7ms -> OK (1.18 ms)
+[dx12-fg] gpu probe: interpolation texture available (resource=0x… state=0x2)
+[dx12-fg] gpu probe stats: rendered=8 generated=0 presented=8 presents=8 prepareOk=8 prepareFail=0 active=1 interpolation=off
+[dx12-fg] gpu probe status: AMD FG: ready provider='4.0.2' (id=0xf600000001000002) display=1280x720 maxRender=857x482 fmt=28 flags=0x9 frameID=8 rendered=8 generated=0 presented=8 prepareOk=8 prepareFail=0 enabled=1 active=1 interpolation=off (live-surface handoff pending)
+[dx12-fg] gpu probe device health: removed_reason=0x00000000 debug_layer=true dred=true
+[dx12-fg] gpu probe validation: debug_layer=1 error_lines=0 sink='…\dll-diag-validation.log'
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=28 + FG context + 8 PrepareV2 presents provider='4.0.2'
+```
+
+`cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture` → **1 passed**; device
+removal reason 0, validation `error_lines=0`. The **first** context create of the process took
+**4.63 s** (driver shader compile) and the second run **0.31 s** — exactly the oracle's
+"0.08-4.6 s, prewarm, never in frame 1" warning. `generated=0` is the honest result: the
+interpolation callback is not wired, so no generated frame exists.
+
+## 9. Implemented vs deferred, and the exact W2 gaps
+
+### 9.1 Deferred in this milestone
 
 Deferred in this milestone, with the blocker:
 
 1. **In-game acceptance**: the native blit path is offscreen-verified with a real swapchain and
    validation-clean, but no Minecraft client was launched in this task. The acceptance gate is the
-   lead's factory-client run (§9) showing `[dx12-fsr] blit-path dispatch ok #…` and no double
+   lead's factory-client run (§10) showing `[dx12-fsr] blit-path dispatch ok #…` and no double
    dispatch.
 2. **Crate placement deviation**: manifest §5 names `redstone-rt::frame_capture`; this task's write
    scope put `capture.rs` in `redstone-ffx` instead. The six JNI aliases are kept and the module is
@@ -359,9 +551,11 @@ Deferred in this milestone, with the blocker:
    ABI-v1 stubs; FSR4 does not need them.
 7. **Upscale params/CAS**: `dx12SetUpscaleParams` records mode/sharpness (clamped) and logs; the CAS
    pass and FSR4 sharpening are not wired.
-8. **FG / RR / NRC**: the loader is data-driven for their DLLs and the probe loads all five, but
-   their entry points/contexts/dispatches are not wired. `dx12AmdFg*`/`dx12Nrc*`/`dx12RtDenoise*`
-   remain ABI v1 stubs.
+8. **FG live surface**: the provider, FI swapchain, context and `PrepareV2` are wired and
+   offscreen-proven (§8.1), but no surface owns the FFX-created swapchain yet, so
+   `dx12AmdFgIsActive` is honestly `false` in game and `frameGenerationEnabled` stays off. The
+   exact changes are listed in §9.2. `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs; RR/NRC are
+   later W5 work.
 9. **Recreate/resize paths**: context recreate (1920x1080 → 4K) and output-ring resize are
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
 10. **HDR**: the output ring uses the colour-target format and a same-format copy or the scaled blit
@@ -375,15 +569,61 @@ Deferred in this milestone, with the blocker:
 change was needed. The production runtime depends on `redstone-gpu` for `Texture`/`Device`/guard;
 the GPU probes use the same path.
 
-## 9. Next W5 step
+### 9.2 Exact surface changes needed for the FG live-surface step
+
+The offscreen probe proves the provider path; connecting it to the game surface is a bounded,
+well-defined change set:
+
+1. **`redstone-gpu::Surface` must own an externally created swapchain.**
+   `Surface::configure`/`recreate_swapchain` currently call `SwapChain::create` (the surface creates
+   its own `IDXGISwapChain3`). Add `Surface::adopt_swapchain(swapchain: com::IDXGISwapChain4,
+   tier)` that rebuilds the back-buffer/ RTV/fence arrays from the FFX swapchain's real
+   `BufferCount` (4), keeps `allow_tearing = false`, skips `CreateSwapChainForHwnd`, and marks
+   `owned_externally = true` so `teardown`/`Drop` release buffers and COM before the FFX context is
+   destroyed (the JNI side must destroy the context first, like `amdFgShutdown`).
+2. **`Session::configure_surface`** (after the resize wait, before the first frame of the size):
+   when `framegen.effective_enabled()`, derive the adapter's `IDXGIFactory4`
+   (`device.raw_adapter().GetParent()`), call
+   `FramegenRuntime::create_swapchain(device, factory, queue, SwapChainRequest { hwnd, size,
+   format: surface format, buffer_count: 4 })`, then `ensure_context(display=(w,h),
+   max_render=(render w,h), back_buffer_format=ffx surface format)`; on any failure fall back to the
+   normal swapchain and log once (manifest §13 R3). HDR10 additionally needs the PQ colour space
+   applied to the FFX swapchain (`SetColorSpace1`, gpu `HdrOutput` path) before the context create.
+3. **`Session::acquire/present/readback`** must use the adopted swapchain
+   (`GetCurrentBackBufferIndex`/`GetBuffer`/`Present`) and never pass tearing flags. `present` must
+   call `framegen.note_presented()` after a successful `Present`, and `destroy_surface` must call
+   `framegen.shutdown()` before releasing the FFX swapchain.
+4. **`blit_surface` per frame** (input colour is the FSR4 output, after the output copy): look up
+   this frame's capture (`capture.captured(slot, frame_id)`), build `PrepareInputs` from
+   `CameraCapture` (position/up/right/forward, near/far/fov, jitter) and
+   the capture render size, transition the capture depth/MV to `NON_PIXEL_SHADER_RESOURCE`, call
+   `framegen.prepare(...)` inside `redstone_gpu::cmd::ForeignDispatch` (rebind after the provider
+   dispatch), and restore the transitions. Without a capture frame, `PrepareInputs` with `None`
+   depth/MV keeps the configure but presents real frames only.
+5. **Interpolation callback + HUD** (`redstone-passes`/W5): register
+   `ffxConfigureDescFrameGeneration.presentCallback` (copy `currentBackBuffer` →
+   `outputSwapChainBuffer`, then draw the premultiplied HUD from the shadow ring; never
+   `GetBuffer`) and `frameGenerationCallback` (query
+   `ffxQueryDescFrameGenerationSwapChainInterpolationTextureDX12` on the swapchain context, set
+   `numGeneratedFrames=1`, dispatch `ffxDispatchDescFrameGeneration` into it), set
+   `frameGenerationEnabled=true`, and implement `amdFgHudShadowCopy`'s copy on the game queue. The
+   decision layer (`framegen::hud`) is ready; only the draw/record code is missing.
+6. **Java**: no ABI or call-order change. `Dx12Backend.pushAmdFgConfig()` already runs before
+   surface creation, `Dx12GpuSurface` already presents through the native surface handle, and
+   `hud_native=1` is already the shipped profile. The config key remains `amd_fg=0` by default, so
+   this is opt-in until the owner accepts the defaults.
+
+## 10. Next W5 step
 
 1. **In-game acceptance (lead)**: run the factory client at `render_scale=67` with this DLL and
    verify `[dx12-fsr] blit-path dispatch ok #1: src=WxH out=WxH inputs=depth=REAL mv=REAL`,
    exactly one dispatch per frame, HUD above the world, validation/DRED clean, no `DEVICE_HUNG`.
 2. **Motion policy + capture placement (W6)**: port `rt_motion_policy` and decide whether to move
    `capture.rs` into `redstone-rt` as the manifest names it.
-3. **Frame Generation**: only after the FSR4 blit gate is green (FG consumes FSR4 output as input
-   colour). Then RR/NRC.
+3. **FG live surface (W5.3b)**: §9.2 items 1-5, then the same client gate with `amd_fg=1`:
+   `uplift = presented/rendered = 2.00x ±0.02`, `prepareFail=0`,
+   `hudCbPresents == hudCbCopies == hudCbHudDraws == presented`, `fails=0`, no freeze/TDR over
+   ≥140 s. Then RR/NRC.
 
 Exact factory-client command for the lead (repo root, client lease + hold first, then copy the
 new DLL and set the render scale):
@@ -403,19 +643,20 @@ The acceptance gate is the manifest §11 FSR4 line:
 `[dx12-fsr] blit-path dispatch ok … src=WxH out=WxH`, exactly one dispatch per frame, real captured
 depth+camera MVs, output size equal to the surface size, and validation/DRED clean.
 
-## 10. Verification commands
+## 11. Verification commands
 
 From `renderer/` unless noted:
 
 ```text
 cargo fmt --all -- --check
-cargo test -p redstone-ffx --lib                    # 24 tests
-cargo test -p redstone-native                        # 51 passed, 6 GPU-ignored
+cargo test -p redstone-ffx --lib                    # 38 tests
+cargo test -p redstone-native                        # 53 passed, 6 GPU-ignored
 cargo test --workspace                               # all pass (GPU tests ignored)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace
 cargo test -p redstone-ffx --test capture_gpu -- --ignored --nocapture   # GPU lease
 cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU lease + DLL dir
+cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
 powershell -NoProfile -ExecutionPolicy Bypass -File ..\scripts\build-renderer.ps1
 python tools/abi/gen_abi.py --verify-dll out/dx12_mc.dll
   expected=199 actual=199 missing=0 extra=0

@@ -1,16 +1,19 @@
-//! The one SEH-guarded `ffxDispatch` call.
+//! The two SEH-guarded provider calls (`ffxDispatch`, `ffxCreateContext`).
 //!
 //! AMD's `ffxDispatch` can raise an access violation inside D3D12Core when it is handed an
 //! invalid resource or state (the frozen host hit this with the game's `D32_FLOAT` depth,
 //! `fsr4_upscale.cpp:827-841`). Rust has no `__try`, so the only C++ in this crate is
 //! `shim/ffx_guard.cpp`, which returns [`SEH_CRASHED`] after `EXCEPTION_EXECUTE_HANDLER`.
 //!
-//! Every FSR4 dispatch goes through [`dispatch_guarded`]; the raw function pointer is not public.
+//! Every FSR4/FG dispatch goes through [`dispatch_guarded`] and every FFX context create goes
+//! through [`create_guarded`]; the raw function pointers are not public.
 
 #![allow(unsafe_code)] // the extern shim + catch_unwind around it
 
 use crate::FfxError;
-use crate::api::{FFX_API_RETURN_OK, FfxApiHeader, FfxContext, PfnFfxDispatch};
+use crate::api::{
+    FFX_API_RETURN_OK, FfxApiHeader, FfxContext, PfnFfxCreateContext, PfnFfxDispatch,
+};
 use crate::loader::FfxLibrary;
 
 /// The shim's sentinel for "the provider raised and SEH swallowed it".
@@ -23,6 +26,13 @@ unsafe extern "C" {
         dispatch: PfnFfxDispatch,
         context: *mut FfxContext,
         desc: *const FfxApiHeader,
+    ) -> u32;
+
+    /// `shim/ffx_guard.cpp` — calls `create(context, desc, nullptr)` under `__try/__except`.
+    fn ffx_create_guarded(
+        create: PfnFfxCreateContext,
+        context: *mut FfxContext,
+        desc: *mut FfxApiHeader,
     ) -> u32;
 }
 
@@ -64,6 +74,52 @@ pub unsafe fn dispatch_guarded(
             FFX_API_RETURN_OK => Ok(()),
             SEH_CRASHED => Err(FfxError::DispatchCrashed),
             code => Err(FfxError::Dispatch {
+                code,
+                text: crate::api::return_code_text(code),
+            }),
+        }
+    }
+}
+
+/// Run `ffxCreateContext` under the SEH shim.
+///
+/// The FG swapchain-wrap provider crashes the process when it fails, so the create is guarded for
+/// the same reason the dispatch is: a provider fault must become a typed error and a fallback to
+/// plain present, never a lost client.
+///
+/// # Safety
+///
+/// `desc` must point at a live `repr(C)` descriptor chain. If the call succeeds, the SDK contract
+/// requires that chain (and every pointer in it) to stay valid until `ffxDestroyContext`.
+pub unsafe fn create_guarded(
+    library: &FfxLibrary,
+    desc: *mut FfxApiHeader,
+) -> Result<FfxContext, FfxError> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (library, desc);
+        return Err(FfxError::NotLoaded);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let create = library.create_context_pointer();
+        let mut context: FfxContext = std::ptr::null_mut();
+        // `catch_unwind` cannot catch an SEH exception; it is here so a panic in a descriptor
+        // builder cannot cross the provider boundary. The shim handles the provider's fault.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the caller supplies a live descriptor; the shim catches native faults.
+            unsafe { ffx_create_guarded(create, &mut context, desc) }
+        }));
+        let code = outcome.map_err(|_| FfxError::SehGuardPanic)?;
+        match code {
+            FFX_API_RETURN_OK if !context.is_null() => Ok(context),
+            SEH_CRASHED => Err(FfxError::ContextCreateCrashed),
+            FFX_API_RETURN_OK => Err(FfxError::ContextCreate {
+                code,
+                text: "OK but a null context",
+            }),
+            code => Err(FfxError::ContextCreate {
                 code,
                 text: crate::api::return_code_text(code),
             }),

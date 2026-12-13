@@ -17,9 +17,14 @@ windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D12",
+    # The FG provider creates its own IDXGISwapChain4 over an HWND (ForHwnd path).
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    # The lease-gated FG probe creates a hidden window (WNDCLASSW/CreateWindowExW).
+    "Win32_Graphics_Gdi",
     "Win32_System_Environment",
     "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]

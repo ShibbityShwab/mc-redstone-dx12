@@ -1393,6 +1393,12 @@ pub(crate) struct Bridge {
     /// `dx12Fsr4SetConfig` before the device exists, and `dx12Fsr4IsActive` must answer `false`
     /// without creating a device.
     fsr4: redstone_ffx::upscale::Fsr4Runtime,
+    /// W5.3 Frame Generation runtime: config/gate latch, provider probe, status.
+    ///
+    /// Like [`Self::fsr4`] it lives outside [`Session`] so `dx12SetAmdFgConfig` works before the
+    /// device exists. No live FI swapchain is attached in this milestone, so `is_active()` stays
+    /// `false` until the surface integration lands (docs/FFX.md §9.2).
+    framegen: redstone_ffx::framegen::FramegenRuntime,
     /// W5.2 blit/present path counters and latches.
     fsr4_path: Fsr4PathState,
     /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
@@ -1703,6 +1709,70 @@ impl Bridge {
         }
     }
 
+    // -- Frame Generation (W5.3) ------------------------------------------
+
+    /// `dx12SetAmdFgConfig`: the config latch + provider probe (`amd_fg.cpp:1346-1356`).
+    ///
+    /// Java pushes this before the surface exists. The provider is probed here only if a device
+    /// already exists; otherwise the probe happens on the first status query after
+    /// `dx12CreateDevice`. No FG context is created: the oracle creates the swapchain first.
+    fn amd_fg_set_config(&mut self, enabled: bool) {
+        self.framegen.set_config(enabled);
+        if self.framegen.effective_enabled() {
+            match self.session.as_ref() {
+                Some(session) => {
+                    self.framegen.probe(session.device.raw_device());
+                }
+                None => {
+                    evidence(
+                        "[dx12-fg] amd_fg=1 pushed before the D3D12 device; the provider probe is \
+                         deferred to the first status query after dx12CreateDevice",
+                    );
+                }
+            }
+        }
+    }
+
+    /// `dx12SetAmdFgInterpGatePx`: clamp 0..=512; the env override is applied at use.
+    fn amd_fg_set_interp_gate_px(&mut self, px: i32) {
+        self.framegen.set_interp_gate_px(px as f32);
+    }
+
+    /// `dx12SetFrameGenParams`: the legacy CPU interpolator is not ported (manifest-core C14);
+    /// record the push and say so once.
+    fn amd_fg_set_legacy_params(&mut self, mode: i32, weight: f32) {
+        self.framegen.set_legacy_frame_gen_params(mode, weight);
+    }
+
+    /// `dx12AmdFgIsActive`: true only with a live FI swapchain **and** FG context.
+    fn amd_fg_is_active(&self) -> bool {
+        self.framegen.is_active()
+    }
+
+    /// `dx12AmdFgReset`: next prepare resets the FG history.
+    fn amd_fg_reset(&mut self) {
+        self.framegen.reset();
+    }
+
+    /// `dx12GetAmdFgStatus`: the oracle's `amdFgStatusText() + " | " + amdFgStatsLine()`.
+    ///
+    /// With `amd_fg` enabled and a device present this loads the signed DLL once and logs the
+    /// provider/effect versions, which is the JNI-level "provider/status" evidence.
+    fn amd_fg_status(&mut self) -> String {
+        if self.framegen.effective_enabled() {
+            if let Some(session) = self.session.as_ref() {
+                self.framegen.probe(session.device.raw_device());
+            }
+        }
+        let mut line = self.framegen.status_text();
+        let stats = self.framegen.stats_line();
+        if !stats.is_empty() {
+            line.push_str(" | ");
+            line.push_str(&stats);
+        }
+        line
+    }
+
     // -- shared frame capture (W5.2 JNI aliases) ---------------------------
 
     /// `dx12DlssBeginFrame`: bump the capture frame id and clear this frame's validity.
@@ -1876,6 +1946,9 @@ impl Bridge {
             session.capture.reset();
         }
         self.fsr4.reset();
+        // The oracle's dx12DlssReset also resets the FG history (`jni_bridge_p5.cpp`), because a
+        // scene cut invalidates both temporal filters.
+        self.framegen.reset();
     }
 
     // -- RT scene (W4.1) ---------------------------------------------------
@@ -6384,6 +6457,51 @@ pub(crate) fn fsr4_present(
     .unwrap_or(false)
 }
 
+// -- Frame Generation (W5.3) --------------------------------------------------
+
+/// `dx12SetAmdFgConfig`: store the Java latch; probe the provider when a device already exists.
+pub(crate) fn amd_fg_set_config(enabled: bool) {
+    let _ = with_bridge(|bridge| {
+        bridge.amd_fg_set_config(enabled);
+        Ok(())
+    });
+}
+
+/// `dx12SetAmdFgInterpGatePx`: the config latch the motion gate reads (env override at use).
+pub(crate) fn amd_fg_set_interp_gate_px(px: i32) {
+    let _ = with_bridge(|bridge| {
+        bridge.amd_fg_set_interp_gate_px(px);
+        Ok(())
+    });
+}
+
+/// `dx12SetFrameGenParams`: record the legacy push; AMD FG supersedes it.
+pub(crate) fn amd_fg_set_legacy_params(mode: i32, weight: f32) {
+    let _ = with_bridge(|bridge| {
+        bridge.amd_fg_set_legacy_params(mode, weight);
+        Ok(())
+    });
+}
+
+/// `dx12AmdFgIsActive`: `false` until a live FI swapchain and FG context exist.
+pub(crate) fn amd_fg_is_active() -> bool {
+    with_bridge(|bridge| Ok(bridge.amd_fg_is_active())).unwrap_or(false)
+}
+
+/// `dx12AmdFgReset`: ask the next prepare to reset the FG history.
+pub(crate) fn amd_fg_reset() {
+    let _ = with_bridge(|bridge| {
+        bridge.amd_fg_reset();
+        Ok(())
+    });
+}
+
+/// `dx12GetAmdFgStatus`: one non-empty line in every state (never throws).
+pub(crate) fn amd_fg_status() -> String {
+    with_bridge(|bridge| Ok(bridge.amd_fg_status()))
+        .unwrap_or_else(|_| "AMD FG: bridge unavailable".to_owned())
+}
+
 /// `dx12SetUpscaleParams`: record the blit upscale push (the CAS pass remains deferred).
 pub(crate) fn set_upscale_params(mode: i32, sharpness: f32) {
     let _ = with_bridge(|bridge| {
@@ -8538,6 +8656,56 @@ mod tests {
 
         // The present path is deferred, not falsely successful.
         assert!(!bridge.fsr4_present(1, 2, 3, 4, 5, 857, 482));
+    }
+
+    #[test]
+    fn amd_fg_without_a_swapchain_is_inactive_and_never_creates_a_device() {
+        // The JNI config push must survive with no device (Java pushes before surface creation),
+        // and every activation answer must stay false: no swapchain means not active.
+        let mut bridge = Bridge::default();
+        assert!(!bridge.amd_fg_is_active(), "default amd_fg is 0");
+        bridge.amd_fg_set_config(true);
+        assert!(bridge.framegen.effective_enabled(), "the latch is on");
+        assert!(
+            !bridge.amd_fg_is_active(),
+            "a config push must never claim a live FG swapchain"
+        );
+        assert!(
+            bridge.session.is_none(),
+            "the JNI config/status path must not create a D3D12 device"
+        );
+        let status = bridge.amd_fg_status();
+        assert!(
+            status.contains("not initialised") || status.contains("unavailable"),
+            "{status}"
+        );
+        assert!(!status.contains("ready"), "{status}");
+        assert!(!status.contains("active=1"), "{status}");
+        // Turning it off is the oracle's immediate shutdown path and is idempotent.
+        bridge.amd_fg_set_config(false);
+        assert!(!bridge.framegen.effective_enabled());
+        assert!(!bridge.amd_fg_is_active());
+        bridge.amd_fg_set_config(false);
+        assert!(!bridge.amd_fg_is_active());
+    }
+
+    #[test]
+    fn amd_fg_gate_and_legacy_params_are_recorded_honestly() {
+        let mut bridge = Bridge::default();
+        bridge.amd_fg_set_interp_gate_px(12);
+        assert_eq!(bridge.framegen.config().interp_gate_px, 12.0);
+        bridge.amd_fg_set_interp_gate_px(-5);
+        assert_eq!(
+            bridge.framegen.config().interp_gate_px,
+            12.0,
+            "a negative JNI gate is ignored, exactly like amdFgSetInterpGatePx"
+        );
+        bridge.amd_fg_set_legacy_params(1, 0.5);
+        assert_eq!(bridge.framegen.legacy_params(), Some((1, 0.5)));
+        assert!(
+            !bridge.amd_fg_is_active(),
+            "the legacy CPU interpolator is not an AMD FG context"
+        );
     }
 
     #[test]

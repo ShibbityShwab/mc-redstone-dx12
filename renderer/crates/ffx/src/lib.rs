@@ -9,6 +9,9 @@
 //!   order, leaked HMODULEs, `ffxQuery(GetVersions)` / provider-version probes;
 //! * [`upscale`] — the FSR4 config/context/output-ring state machine and the dispatch descriptor
 //!   port (`fsr4_upscale.cpp:614-996`), with FSR4 activation gated on a live context;
+//! * [`framegen`] — the Frame Generation config/status latch, the ForHwnd-first
+//!   FrameInterpolation swapchain + FG context (`amd_fg.cpp:1586-1934`), the `PrepareV2`
+//!   per-frame descriptor (`:2048-2417`) and the HUD/present-callback decision scaffolding;
 //! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
 //!
 //! The Rust frame-capture layer (depth + camera motion vectors) is W2 work that has not landed,
@@ -21,6 +24,7 @@
 
 pub mod api;
 pub mod capture;
+pub mod framegen;
 pub mod guarded;
 pub mod loader;
 pub mod upscale;
@@ -53,9 +57,20 @@ pub enum FfxError {
         code: u32,
         text: &'static str,
     },
-    /// `ffxCreateContext` failed. `no provider` means the upscaler DLL was not found/usable.
+    /// A Win32/DXGI call returned a failing HRESULT (swapchain create/GetBuffer/Present).
+    #[error("{call} failed: HRESULT 0x{code:08X}")]
+    Hresult { call: &'static str, code: u32 },
+    /// `ffxCreateContext` failed. `no provider` means the effect's provider DLL was not found or
+    /// is unusable (upscaler or framegen, whichever the library was loaded for).
     #[error("ffxCreateContext failed: {text} ({code})")]
     ContextCreate { code: u32, text: &'static str },
+    /// `ffxCreateContext` raised a native exception and the SEH shim caught it.
+    ///
+    /// The frozen host proved this is reachable: the FG swapchain-wrap provider crashes the
+    /// process when it fails (`amd_fg.cpp:1526-1549`). A guarded create turns that into a
+    /// disabled feature instead of a lost client.
+    #[error("ffxCreateContext raised a native exception (SEH)")]
+    ContextCreateCrashed,
     /// `ffxDispatch` returned a non-OK code (not a native exception).
     #[error("ffxDispatch failed: {text} ({code})")]
     Dispatch { code: u32, text: &'static str },

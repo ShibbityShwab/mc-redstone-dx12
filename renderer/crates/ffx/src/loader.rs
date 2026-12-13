@@ -254,10 +254,15 @@ pub fn probe_redstone_dlls() -> Vec<(&'static str, Result<String, FfxError>)> {
 // ffx-api loader + entry points
 // ---------------------------------------------------------------------------------------------
 
-/// The resolved ffx-api loader and its preloaded upscaler module.
+/// The resolved ffx-api loader and its one preloaded provider module.
 pub struct FfxLibrary {
     pub loader: Module,
-    pub upscaler: Option<Module>,
+    /// The effect provider this library was created for (`upscaler` or `framegen`). Preloading it
+    /// pins provider resolution to the signed binary we found; the loader DLL would otherwise
+    /// search its own directory.
+    pub provider: Option<Module>,
+    /// The spec the provider was loaded from (for log lines and error text).
+    pub provider_spec: &'static DllSpec,
     pub configure: Option<PfnFfxConfigure>,
     create_context: PfnFfxCreateContext,
     destroy_context: PfnFfxDestroyContext,
@@ -271,6 +276,27 @@ impl FfxLibrary {
     /// A missing upscaler is not a load failure: `ffxCreateContext` reports
     /// `FFX_API_RETURN_NO_PROVIDER` and the runtime records an honest unavailable state.
     pub fn load() -> Result<Self, FfxError> {
+        Self::load_for(&UPSCALER_DLL)
+    }
+
+    /// Load the same loader for Frame Generation and preload its provider.
+    ///
+    /// `ffxConfigure` is **required** here (unlike the upscaler): the FG host configures callbacks
+    /// and the interpolation rect every frame (`amd_fg.cpp:2164-2213`), so a DLL without it is
+    /// unusable and must fail at load instead of in the first frame.
+    pub fn load_framegen() -> Result<Self, FfxError> {
+        let library = Self::load_for(&FRAMEGEN_DLL)?;
+        if library.configure.is_none() {
+            return Err(FfxError::MissingExport {
+                dll: library.loader.file_name,
+                export: "ffxConfigure",
+            });
+        }
+        Ok(library)
+    }
+
+    /// Load the loader DLL and one effect provider through the data-driven search order.
+    pub fn load_for(provider_spec: &'static DllSpec) -> Result<Self, FfxError> {
         let loader = Module::load(&LOADER_DLL)?;
         let create_context: PfnFfxCreateContext = loader.export("ffxCreateContext")?;
         let destroy_context: PfnFfxDestroyContext = loader.export("ffxDestroyContext")?;
@@ -278,33 +304,52 @@ impl FfxLibrary {
         let dispatch: PfnFfxDispatch = loader.export("ffxDispatch")?;
         let configure: Option<PfnFfxConfigure> = loader.export("ffxConfigure").ok();
 
-        let upscaler = match Module::load(&UPSCALER_DLL) {
+        let provider = match Module::load(provider_spec) {
             Ok(module) => Some(module),
             Err(error) => {
                 evidence(format!(
-                    "[dx12-fsr] upscaler module not preloaded: {error}; ffxCreateContext will \
-                     search the loader's own directory"
+                    "[dx12-ffx] {} module not preloaded: {error}; ffxCreateContext will search \
+                     the loader's own directory",
+                    provider_spec.key
                 ));
                 None
             }
         };
 
-        evidence(format!(
-            "[dx12-fsr] ffx-api resolved: loader='{}' upscaler='{}' exports=createContext/\
-             destroyContext/query/dispatch{}",
-            loader.path,
-            upscaler
-                .as_ref()
-                .map_or("(not preloaded)", |module| module.path.as_str()),
-            if configure.is_some() {
-                "/configure"
-            } else {
-                ""
-            }
-        ));
+        let provider_path = provider
+            .as_ref()
+            .map_or("(not preloaded)", |module| module.path.as_str());
+        if provider_spec.key == UPSCALER_DLL.key {
+            // Keep the W5.2 evidence line byte-for-byte (FFX.md §7 quotes it).
+            evidence(format!(
+                "[dx12-fsr] ffx-api resolved: loader='{}' upscaler='{}' exports=createContext/\
+                 destroyContext/query/dispatch{}",
+                loader.path,
+                provider_path,
+                if configure.is_some() {
+                    "/configure"
+                } else {
+                    ""
+                }
+            ));
+        } else {
+            evidence(format!(
+                "[dx12-ffx] ffx-api resolved: loader='{}' {provider}='{}' exports=createContext/\
+                 destroyContext/query/dispatch{}",
+                loader.path,
+                provider_path,
+                if configure.is_some() {
+                    "/configure"
+                } else {
+                    ""
+                },
+                provider = provider_spec.key
+            ));
+        }
         Ok(Self {
             loader,
-            upscaler,
+            provider,
+            provider_spec,
             configure,
             create_context,
             destroy_context,
@@ -318,13 +363,26 @@ impl FfxLibrary {
     /// The count call fills `outputCount`; the second call receives arrays whose names are
     /// pointers into provider memory, so every name is copied before returning.
     pub fn query_versions(&self, device: &ID3D12Device) -> Result<Vec<VersionInfo>, FfxError> {
+        self.query_versions_for(FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, device)
+    }
+
+    /// `ffxQuery(GetVersions)` for a specific create-descriptor type.
+    ///
+    /// Frame Generation has two independent providers: the effect
+    /// (`FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION`) and the swapchain
+    /// (`…SWAPCHAIN_FOR_HWND_DX12`). Both are queried by their own desc type.
+    pub fn query_versions_for(
+        &self,
+        create_desc_type: u64,
+        device: &ID3D12Device,
+    ) -> Result<Vec<VersionInfo>, FfxError> {
         let mut count = 0u64;
         let mut descriptor = QueryDescGetVersions {
             header: FfxApiHeader {
                 r#type: FFX_API_QUERY_DESC_TYPE_GET_VERSIONS,
                 next: ptr::null_mut(),
             },
-            create_desc_type: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
+            create_desc_type,
             // `ID3D12Device` is a transparent wrapper; the provider needs the raw COM pointer,
             // not the address of the Rust wrapper (that mistake is an immediate AV).
             device: Interface::as_raw(device),
@@ -390,6 +448,72 @@ impl FfxLibrary {
             id: descriptor.version_id,
             name: copy_c_string(descriptor.version_name),
         })
+    }
+
+    /// The raw `ffxCreateContext` pointer, for [`crate::guarded::create_guarded`].
+    pub(crate) fn create_context_pointer(&self) -> PfnFfxCreateContext {
+        self.create_context
+    }
+
+    /// `ffxConfigure` on a context (or on the global state when `context` is null).
+    pub(crate) fn configure(
+        &self,
+        context: FfxContext,
+        desc: *const FfxApiHeader,
+    ) -> Result<(), FfxError> {
+        let Some(configure) = self.configure else {
+            return Err(FfxError::MissingExport {
+                dll: self.loader.file_name,
+                export: "ffxConfigure",
+            });
+        };
+        // SAFETY: `desc` points at a live `repr(C)` descriptor supplied by the caller; the SDK
+        // dereferences `context` only as an opaque handle.
+        let code = unsafe {
+            if context.is_null() {
+                // Global configure (`ffxConfigureDescGlobalDebug`): the SDK wants a null context
+                // pointer, not a pointer to a null handle.
+                configure(ptr::null_mut(), desc)
+            } else {
+                let mut handle = context;
+                configure(&mut handle, desc)
+            }
+        };
+        if code == FFX_API_RETURN_OK {
+            Ok(())
+        } else {
+            Err(FfxError::Api {
+                call: "ffxConfigure",
+                code,
+                text: api::return_code_text(code),
+            })
+        }
+    }
+
+    /// `ffxQuery` on a live context.
+    pub(crate) fn query_context(
+        &self,
+        context: FfxContext,
+        desc: *mut FfxApiHeader,
+    ) -> Result<(), FfxError> {
+        if context.is_null() {
+            return Err(FfxError::Argument {
+                message: "ffxQuery needs a live context".to_owned(),
+            });
+        }
+        let mut handle = context;
+        // SAFETY: `desc` points at a live `repr(C)` query descriptor; the handle came from
+        // `ffxCreateContext` on this library.
+        let code = unsafe { (self.query)(&mut handle, desc) };
+        if code == FFX_API_RETURN_OK {
+            Ok(())
+        } else {
+            Err(FfxError::Api {
+                call: "ffxQuery",
+                code,
+                text: api::return_code_text(code),
+            })
+        }
     }
 
     /// `ffxCreateContext` for the FSR4 upscaler.
@@ -722,6 +846,40 @@ mod tests {
             "the alias order matches fsr4_upscale.cpp:298-299"
         );
         assert_eq!(list.len(), 2, "one system candidate per file name");
+    }
+
+    #[test]
+    fn the_framegen_search_order_prefers_its_own_env_then_the_fsr4_dir() {
+        // `deploy-dx12-26.4.ps1` copies all five signed DLLs into one directory, so DX12_FG_DLL_DIR
+        // is the dedicated override and DX12_FSR4_DLL_DIR the shared fallback (manifest §8).
+        let env = env_map(&[
+            ("DX12_FG_DLL_DIR", "C:\\fg\\"),
+            ("DX12_FSR4_DLL_DIR", "C:\\fsr4"),
+        ]);
+        let list = candidates(&FRAMEGEN_DLL, &env, None);
+        assert_eq!(
+            list,
+            vec![
+                Candidate {
+                    file_name: "amd_fidelityfx_framegeneration_dx12.dll",
+                    path: "C:\\fg\\amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
+                    kind: CandidateKind::Env("DX12_FG_DLL_DIR"),
+                    absolute: true,
+                },
+                Candidate {
+                    file_name: "amd_fidelityfx_framegeneration_dx12.dll",
+                    path: "C:\\fsr4\\amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
+                    kind: CandidateKind::Env("DX12_FSR4_DLL_DIR"),
+                    absolute: true,
+                },
+                Candidate {
+                    file_name: "amd_fidelityfx_framegeneration_dx12.dll",
+                    path: "amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
+                    kind: CandidateKind::SystemPath,
+                    absolute: false,
+                },
+            ]
+        );
     }
 
     #[test]

@@ -1656,7 +1656,70 @@ Release DLL: `renderer/out/dx12_mc.dll`, 2,066,944 bytes, sha256 `2b001d71bf1951
 Delivered and offscreen-verified: shared capture, the 3-slot output ring, exactly-one-per-frame
 latch, `ForeignDispatch` rebind, back-buffer copy, and the validation-clean native blit path. Pending
 the lead's in-game acceptance run: the same sequence inside Minecraft (in-world HUD/overlay, HDR,
-resize/recreate). Still deferred: FG/RR/NRC provider calls, CAS/FSR4 sharpening, motion policy, the
-present fallback's dedicated encoder and HUD composite, and HDR10 measurement. No Minecraft client
-was launched in this task; no in-game `[dx12-fsr] blit-path dispatch ok` line is claimed until the
-lead runs the factory client.
+resize/recreate). Still deferred: RR/NRC provider calls, CAS/FSR4 sharpening, motion policy, the
+present fallback's dedicated encoder and HUD composite, HDR10 measurement, and the FG live-surface
+handoff (the FG provider/swapchain/context/`PrepareV2` wiring landed in W5.3, §12). No Minecraft
+client was launched in this task; no in-game `[dx12-fsr] blit-path dispatch ok` line is claimed until
+the lead runs the factory client.
+
+## 12. W5.3 Frame Generation JNI wiring (this task)
+
+`redstone-native` owns one `redstone_ffx::framegen::FramegenRuntime` next to the FSR4 runtime,
+outside `Session`: Java pushes `dx12SetAmdFgConfig` from `Dx12Backend`'s constructor **before** any
+surface exists, and the bridge must not create a device for a config push. No FFX-created
+FrameInterpolation swapchain is attached to a `Surface` yet, so `dx12AmdFgIsActive` answers `false`
+in game by design and the status line says `interpolation=off`. The FFX runtime contract, the
+ForHwnd swapchain probe and the exact live-surface change list are in `renderer/docs/FFX.md` §6 and
+§9.2.
+
+### 12.1 Wired exports
+
+| Export | Java caller | Behaviour |
+|---|---|---|
+| `dx12SetAmdFgConfig(enabled)` | `Dx12Backend.pushAmdFgConfig()` before surface creation | Stores the latch (`enabled || DX12_AMD_FG`). When a device already exists (e.g. a live settings change) it loads `amd_fidelityfx_framegeneration_dx12.dll` through the existing loader once and logs the effect + swapchain provider versions; before `dx12CreateDevice` it defers the probe. Turning it off destroys both FG contexts immediately, so the present path equals `amd_fg=0`. Never throws. |
+| `dx12SetAmdFgInterpGatePx(px)` | `Dx12Backend.pushAmdFgConfig()` | Clamps `0..=512`, ignores negative/NaN, logs on change; `DX12_FG_INTERP_GATE_PX` still overrides at use. |
+| `dx12AmdFgIsActive()` | `Dx12Backend` status getter | `effective_enabled() && swapchain.is_some() && context.is_some()`. A config push, a loaded DLL or a version list alone is never "active". |
+| `dx12AmdFgReset()` | `Dx12Backend` / level reset | Sets the FG reset latch consumed by the next `PrepareV2`. |
+| `dx12GetAmdFgStatus()` | settings status | `status_text() + " \| " + stats_line()` like the oracle's JNI. Non-empty in every state: `not initialised` / `unavailable: <error>` / `provider loaded; no swapchain` / `FI swapchain attached; FG context not created` / `ready provider='4.0.2' (id=0x…) … rendered=… generated=0 … interpolation=off`. |
+| `dx12SetFrameGenParams(mode, weight)` | `Dx12Backend.pushFrameGenConfig()` | Legacy CPU interpolation is explicitly **not** ported (`PORTING-MANIFEST-core.md` C14): the push is recorded, logged once (first change), and has no GPU effect. |
+| `dx12DlssReset()` (extended) | `DlssFrameCapture` level/size reset | Now also resets the FG history, matching the oracle's shared reset role. |
+
+### 12.2 State honesty rules
+
+* `dx12AmdFgIsActive` is `false` with no session, no swapchain or no context; the unit tests
+  `state::tests::amd_fg_without_a_swapchain_is_inactive_and_never_creates_a_device` and
+  `…_gate_and_legacy_params_are_recorded_honestly` pin both.
+* `dx12GetAmdFgStatus` may load the provider (once, with a device) but never creates a device,
+  swapchain or context.
+* `generated` stays `0` and the status line says `interpolation=off` until the present callback and
+  `ffxDispatchDescFrameGeneration` callback are wired; no uplift is claimed.
+* `DX12_AMD_FG` and `DX12_FG_INTERP_GATE_PX` keep the oracle's override order; the config latch is
+  Java's `amd_fg`.
+
+### 12.3 Verification (recorded 2026-12-13)
+
+```text
+cargo test -p redstone-ffx --lib        # 38 passed (14 new: FG ABI layout, config/gate, HUD decision, FG search order)
+cargo test -p redstone-native           # 53 passed, 6 GPU-lease tests ignored (2 new FG tests)
+cargo test --workspace                  # all pass (GPU probes ignored)
+cargo clippy --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all -- --check              # clean
+python renderer/tools/abi/gen_abi.py --check
+  OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
+```
+
+GPU probe (factory GPU lease `17cc39978daf4939aa01335fecc11fcf`, owner `w5-fg`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`):
+
+```text
+cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture   # 1 passed
+[dx12-fg] available framegeneration versions (2): 4.0.2[id=0xf600000001000002], 3.1.6[id=0xf600000000c01006]
+[dx12-fg] available framegen-swapchain versions (2): 4.0.0[id=0xf65cdd1201000000], 3.1.7[id=0xf65cdd1200c01007]
+[dx12-fg] FI swapchain created in 39.7 ms: ctx=0x… buffers=4 fmt=28 effect=FLIP_DISCARD
+[dx12-fg] context created in 320.9 ms: ctx=0x… display=1280x720 maxRender=857x482 flags=0x9
+[dx12-fg] prepare #1 frameID=1 render=857x482 depth=REAL mv=REAL … reset=1 dt=16.7ms -> OK
+[dx12-fg] gpu probe stats: rendered=8 generated=0 presented=8 presents=8 prepareOk=8 prepareFail=0 active=1 interpolation=off
+[dx12-fg] gpu probe device health: removed_reason=0x00000000 debug_layer=true dred=true
+[dx12-fg] gpu probe validation: debug_layer=1 error_lines=0
+[dx12-fg] gpu probe PASS: ForHwnd FI swapchain 1280x720 fmt=28 + FG context + 8 PrepareV2 presents provider='4.0.2'
+```

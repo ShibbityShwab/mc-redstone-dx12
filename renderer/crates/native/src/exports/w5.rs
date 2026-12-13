@@ -10,8 +10,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgIsActive(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::state::amd_fg_is_active() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Asks AMD Frame Generation to reset its temporal history on the next frame.
@@ -21,8 +27,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgReset(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::amd_fg_reset();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Starts the per-frame depth/camera capture that feeds DLSS and the AMD temporal paths.
@@ -175,7 +184,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetAmdFgStatus(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::amd_fg_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -309,10 +318,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcStatus(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgConfig(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
+    enabled: jboolean,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::amd_fg_set_config(enabled != JNI_FALSE);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Sets the camera-motion gate in pixels above which no interpolated frame is generated.
@@ -320,10 +332,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgConfig(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgInterpGatePx(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _px: jint,
+    px: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::amd_fg_set_interp_gate_px(px);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Legacy CPU-free frame-interpolation knobs (mode, weight); superseded by AMD FG.
@@ -331,9 +346,12 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgInterpGate
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetFrameGenParams(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _mode: jint,
-    _weight: jfloat,
+    mode: jint,
+    weight: jfloat,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::amd_fg_set_legacy_params(mode, weight);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
