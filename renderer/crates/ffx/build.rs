@@ -16,5 +16,9 @@ fn main() {
         .cpp(true)
         .file("shim/ffx_guard.cpp")
         .warnings(false)
+        // The shim is a tiny SEH boundary, not code we debug. Do not add /Z7: on this MSVC
+        // toolchain the debug-info path makes c1xx fail to launch (D8050) when cargo is driven
+        // outside the release build script, which breaks `cargo clippy`/`cargo test`.
+        .debug(false)
         .compile("ffx_guard");
 }
