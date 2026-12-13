@@ -1780,6 +1780,13 @@ pub(crate) struct Bridge {
     /// device exists. Once a surface adopts the FFX-created FI swapchain, `is_active()` is true
     /// and every blit prepares the next interpolated frame (`docs/FFX.md` §6.5).
     framegen: redstone_ffx::framegen::FramegenRuntime,
+    /// W5 Ray Regeneration runtime: config, denoiser library/context, provider/status.
+    ///
+    /// Independent of [`Session`] for the same reason as FSR4/FG: `dx12RtDenoiseConfigure` is
+    /// pushed before a device exists, and `dx12RtDenoiseStatus` must answer honestly without one.
+    /// The synthetic smoke test is the only path that creates a context in this milestone; it
+    /// destroys that context before returning, so it cannot flip `is_active` for the live path.
+    rayregen: redstone_ffx::rayregen::RayRegenRuntime,
     /// The surface currently presenting through the FFX-created FI swapchain.
     ///
     /// Only one surface can own the (single) FG swapchain/context pair. Cleared when the surface is
@@ -1942,6 +1949,40 @@ impl Bridge {
             ));
         }
         self.fsr4_present_inputs = next;
+    }
+
+    // -- Ray Regeneration (W5) ---------------------------------------------
+
+    /// `dx12RtDenoiseConfigure`: record the clamped config and reset history on a change.
+    fn rt_denoise_set_config(&mut self, enabled: bool, signal: i32, penumbra_tenths: i32) {
+        self.rayregen.set_config(enabled, signal, penumbra_tenths);
+    }
+
+    /// `dx12RtDenoiseStatus`: one line, never claiming a context that does not exist.
+    fn rt_denoise_status(&self) -> String {
+        self.rayregen.status_text()
+    }
+
+    /// `dx12RtDenoiseSmokeTest`: run the synthetic prepare/dispatch/readback probe.
+    ///
+    /// Mirrors the frozen host's offscreen self-test (`rtDenoiseSmokeTest`), except that it does
+    /// **not** create a device implicitly: the probe runs on the existing session device and
+    /// returns an honest "not run" line otherwise. Its context is destroyed before returning.
+    fn rt_denoise_smoke_test(&mut self) -> String {
+        let Bridge {
+            session, rayregen, ..
+        } = self;
+        let Some(session) = session.as_ref() else {
+            return "RayRegen smoke: not run (no D3D12 device; call dx12CreateDevice first)"
+                .to_owned();
+        };
+        match redstone_ffx::rayregen::run_synthetic_probe(&session.device) {
+            Ok(summary) => {
+                rayregen.record_synthetic_probe(&summary);
+                format!("RayRegen smoke: {}", summary.summary_line())
+            }
+            Err(error) => format!("RayRegen smoke: FAIL {error}"),
+        }
     }
 
     /// `dx12Fsr4Present`: the present-path fallback for a frame without `dx12BlitSurface`.
@@ -6989,6 +7030,26 @@ pub(crate) fn fsr4_status() -> String {
         .unwrap_or_else(|_| "FSR4: bridge unavailable".to_owned())
 }
 
+/// `dx12RtDenoiseConfigure`: push the Java Ray Regeneration config.
+pub(crate) fn rt_denoise_configure(enabled: bool, signal: i32, penumbra_tenths: i32) {
+    let _ = with_bridge(|bridge| {
+        bridge.rt_denoise_set_config(enabled, signal, penumbra_tenths);
+        Ok(())
+    });
+}
+
+/// `dx12RtDenoiseStatus`: the runtime's one-line status (never empty, never a false "ready").
+pub(crate) fn rt_denoise_status() -> String {
+    with_bridge(|bridge| Ok(bridge.rt_denoise_status()))
+        .unwrap_or_else(|_| "RayRegen: bridge unavailable".to_owned())
+}
+
+/// `dx12RtDenoiseSmokeTest`: run the offscreen synthetic denoiser probe on the session device.
+pub(crate) fn rt_denoise_smoke_test() -> String {
+    with_bridge(|bridge| Ok(bridge.rt_denoise_smoke_test()))
+        .unwrap_or_else(|_| "RayRegen smoke: bridge unavailable".to_owned())
+}
+
 /// `dx12Fsr4SetConfig`: store/clamp the Java config; the runtime logs changes.
 pub(crate) fn fsr4_set_config(enabled: bool, quality: i32) {
     let _ = with_bridge(|bridge| {
@@ -9221,6 +9282,57 @@ mod tests {
 
         // The present path is deferred, not falsely successful.
         assert!(!bridge.fsr4_present(1, 2, 3, 4, 5, 857, 482));
+    }
+
+    #[test]
+    fn ray_regen_without_a_device_is_inactive_and_never_creates_one() {
+        let mut bridge = Bridge::default();
+        assert!(bridge.session.is_none());
+        let status = bridge.rt_denoise_status();
+        assert!(
+            status.starts_with("RayRegen: not initialized"),
+            "an unprobed runtime must not claim readiness: {status}"
+        );
+        assert!(!status.contains("ready"), "{status}");
+        // Java pushes the config before the device exists; that must be recorded, not rejected
+        // and not turned into an implicit device/context.
+        bridge.rt_denoise_set_config(true, 2, 25);
+        assert!(
+            bridge.session.is_none(),
+            "dx12RtDenoiseConfigure must not create a D3D12 device"
+        );
+        assert!(!status.contains("ready"));
+        assert!(bridge.rt_denoise_status().contains("not initialized"));
+        // The smoke test is an offscreen probe; without a session it refuses honestly instead of
+        // silently creating a device (unlike the frozen host's ensureDevice call).
+        let smoke = bridge.rt_denoise_smoke_test();
+        assert!(smoke.contains("not run"), "{smoke}");
+        assert!(bridge.session.is_none());
+        // No context exists, so the live-path `is_active` answer stays false even when enabled.
+        assert!(!bridge.rayregen.is_active());
+    }
+
+    #[test]
+    #[ignore = "GPU lease: creates a denoiser context and runs 16 synthetic dispatches"]
+    fn ray_regen_smoke_test_runs_on_the_session_device_and_releases_its_context() {
+        let mut bridge = Bridge::default();
+        assert!(bridge.rt_denoise_smoke_test().contains("not run"));
+        bridge.ensure_session().expect("D3D12 session");
+        let line = bridge.rt_denoise_smoke_test();
+        assert!(line.starts_with("RayRegen smoke: PASS"), "{line}");
+        assert!(
+            bridge.rayregen.provider().is_some(),
+            "the probe must record the provider it created"
+        );
+        assert!(
+            !bridge.rayregen.is_active(),
+            "a synthetic probe must not leave a live context or a false active claim"
+        );
+        assert!(
+            bridge.rt_denoise_status().contains("last synthetic probe"),
+            "{}",
+            bridge.rt_denoise_status()
+        );
     }
 
     #[test]

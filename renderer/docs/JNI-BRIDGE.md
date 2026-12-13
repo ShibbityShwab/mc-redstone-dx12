@@ -373,14 +373,19 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **RT beyond W4.10**: `dx12RtGlassMask` is wired and now non-empty when the scene has glass-classified
   translucency (the material store classifies it on either upload order, `RT.md` §18).
   `dx12RtGbufferConfigure/Frame/Status`, `dx12RtHandDenoiseConfigure/Dispatch/Status` and the
-  material/light exports are wired. The remaining RT stubs are the FSR Ray Regeneration family
-  (`dx12RtDenoiseConfigure`, `dx12RtDenoiseDispatch`, `dx12RtDenoiseRadianceDispatch`,
-  `dx12RtDenoiseRadianceStats`, `dx12RtDenoiseStatus`, `dx12RtDenoiseSmokeTest`, W5) and the
-  offline `dx12RtHandDenoiseMeasure` (the W4.8 GPU probe is the measurement); the mask, radiance,
-  reflection and guide compute pipelines all run, and radiance uploads the real `lights=N` list.
+  material/light exports are wired. The Ray Regeneration family is partially wired (W5.4):
+  `dx12RtDenoiseConfigure` records the clamped config, `dx12RtDenoiseStatus` reports honestly,
+  and `dx12RtDenoiseSmokeTest` runs the synthetic denoiser probe on the session device and
+  releases its context (§13). `dx12RtDenoiseDispatch`, `dx12RtDenoiseRadianceDispatch` and
+  `dx12RtDenoiseRadianceStats` remain stubs until the shared G-buffer guides and the
+  prepare/resolve shaders land (`FFX.md` §9.3); the offline `dx12RtHandDenoiseMeasure` is also a
+  stub (the W4.8 GPU probe is the measurement). The mask, radiance, reflection and guide compute
+  pipelines all run, and radiance uploads the real `lights=N` list.
 * **FFX (W5)**: the FSR4 runtime/availability/status/config surface is wired (§11);
-  `dx12Fsr4Present` is an honest `false` until the Rust capture + blit handoff lands, and the
-  FG/RR/NRC entry points remain ABI v1 stubs. The AMD-only NGX/XeSS stubs are untouched.
+  the capture + blit handoff and the present fallback landed in W5.2, Frame Generation's
+  provider/swapchain/context/`PrepareV2`/present-callback HUD landed in W5.3 (§12), and Ray
+  Regeneration's provider/config/status/smoke-test landed in W5.4 (§13). The `dx12Nrc*` entry
+  points remain ABI v1 stubs. The AMD-only NGX/XeSS stubs are untouched.
 
 ### 4.4 Wired surface layer
 
@@ -1802,3 +1807,34 @@ registration is W5.4). The DLL remains 2,202,112 bytes, sha256 `4ef1332bd445e0cf
 An in-game 140 s soak is the lead's acceptance gate; the exact factory command, the stats-line
 greps (`uplift=2.00x`, `prepareFail=0`, `hudCbCopies==hudCbDraws==hudCbPresents`, presented within
 2, `hudMismatch=0.00%`, `hudFailures=0`) and the no-freeze/TDR checks are in `FFX.md` §10.
+
+## 13. W5.4 Ray Regeneration JNI wiring (this task)
+
+`Bridge` owns one `redstone_ffx::rayregen::RayRegenRuntime` next to the FSR4/FG runtimes, outside
+`Session` for the same reason: `dx12RtDenoiseConfigure` is pushed from `Dx12Backend` before a device
+exists, and `dx12RtDenoiseStatus` must answer without creating one.
+
+| Export | Behaviour in this milestone |
+|---|---|
+| `dx12RtDenoiseConfigure(enabled, signal, penumbraTenths)` | Clamps exactly like the frozen host (signal 0/1/2, unknown → dominant-light; penumbra tenths → pixels), records the config, resets the temporal state on a change, and logs one `[rt-denoise] config …` line. Never touches a device or a context. |
+| `dx12RtDenoiseStatus()` | The runtime's one-line status (`RayRegen: not initialized …` / `… unavailable: …` / `… ready …`). A fresh bridge never says "ready"; enabling the config alone cannot make it active. |
+| `dx12RtDenoiseSmokeTest()` | Runs `rayregen::run_synthetic_probe` on the **existing** session device: real denoiser context, real textures, 8 exposed + 8 occluded dispatches through the SEH guard, R16F readback. The probe destroys its own context before returning (no false active state) and logs the PASS/WEAK summary. Without a session it returns `RayRegen smoke: not run (no D3D12 device; call dx12CreateDevice first)` — unlike the frozen host it does not create a device implicitly. |
+| `dx12RtDenoiseDispatch`/`RadianceDispatch`/`RadianceStats` | Unchanged ABI v1 stubs (`false`/`null`): the live path needs the shared G-buffer guides and the prepare/resolve shaders (`FFX.md` §9.3). |
+
+Signatures are unchanged; the built DLL still exports exactly the 199 `Java_*` names
+(`expected=199 actual=199 missing=0 extra=0`). Evidence:
+
+* `cargo test -p redstone-native --lib ray_regen_without` — `1 passed`: a fresh `Bridge` reports
+  `not initialized`, the config push creates no device, and `dx12RtDenoiseSmokeTest` refuses
+  honestly without a session.
+* `cargo test -p redstone-native --lib ray_regen_smoke_test_runs -- --ignored --nocapture` —
+  `1 passed` on the factory GPU: the bridge-visible smoke-test path creates a real session device,
+  runs the synthetic probe, records the provider, destroys the context and leaves
+  `rayregen.is_active() == false`.
+* `cargo test -p redstone-ffx --test rayregen_gpu -- --ignored --nocapture` — `1 passed` under the
+  `w5-rr` GPU lease with `DX12_DEBUG_LAYER=1`: denoiser provider `FSR Ray Regeneration - 1.2.1`
+  (`id=0x7456000100402001`), context in ~37 ms, `litMean=1.0000` / `occludedMean=0.0000`,
+  `nonFinite=0`, `deviceRemoved=0`, `validationErrors=0` (`FFX.md` §8.4).
+
+Not exercised: the three exports through a real JVM (no client was launched in this task); the
+state-layer functions they call are unit-tested and the probe function they call is GPU-verified.

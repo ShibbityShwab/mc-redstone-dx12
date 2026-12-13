@@ -81,6 +81,19 @@ pub(crate) fn fsr4_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::fsr4_status())?.into_raw())
 }
 
+/// `dx12RtDenoiseStatus`: Ray Regeneration's one-line status, non-null in every state.
+pub(crate) fn rt_denoise_status(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::rt_denoise_status())?.into_raw())
+}
+
+/// `dx12RtDenoiseSmokeTest`: run the offscreen synthetic denoiser probe (blocking; evidence line
+/// in `dll-diag.log`). Returns the PASS/WEAK/FAIL summary, never a Java exception.
+pub(crate) fn rt_denoise_smoke_test(env: &mut Env<'_>) -> JniResult<jstring> {
+    let line = state::rt_denoise_smoke_test();
+    redstone_diag::evidence(&line);
+    Ok(env.new_string(line)?.into_raw())
+}
+
 /// `dx12GetAmdFgStatus`: the one-line FG status (never throws, never empty).
 pub(crate) fn amd_fg_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::amd_fg_status())?.into_raw())

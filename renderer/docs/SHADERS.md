@@ -1,7 +1,7 @@
 # Shader catalog and embedding (`redstone-shaders`)
 
-Status: **W1 deliverable, extended by W4.2** (2026-12-13, branch `redstone-render`). This document is the
-contract for
+Status: **W1 deliverable, extended by W4.2 and the W5.4 NRC resync** (2026-12-13, branch
+`redstone-render`). This document is the contract for
 `renderer/crates/shaders`; the C++ tree `native/` at tag `cpp-reference-2026-12-13` is the behavioural
 oracle and is read-only. Read alongside `renderer/README.md`,
 `renderer/docs/PORTING-MANIFEST-support.md` §4, `renderer/docs/PORTING-MANIFEST-rt.md` §6 and
@@ -12,9 +12,13 @@ hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**:
 compiled at build time by `dxc.exe` (`-T lib_6_3`, one artifact per define set) when the machine has one,
 and the runtime DXC loader stays as the diagnostic/live-tuning fallback (§5).
 
-Counts: **9 authored** shaders embedded (6 RT + 3 compute guide/denoise) (4 from the frozen C++ tree + 2 renderer-owned RT snapshots),
-**19 pending** shaders catalogued (C++-only, no `.hlsl`), and **3 C++-oracle `lib_6_3` RT libraries**,
-matching the C++ oracle's three `CreateStateObject` calls. Eight of the nine are baked at build time (the three RT libraries + the two snapshots + the three `cs_6_0` compute passes; `nrc_gi` stays runtime-compiled for W5).
+Counts: **9 authored** shaders embedded (3 RT libraries + NRC + 2 renderer-owned RT snapshots + 3
+compute guide/denoise passes), **19 pending** shaders catalogued (C++-only, no `.hlsl`), and **3
+C++-oracle `lib_6_3` RT libraries**, matching the C++ oracle's three `CreateStateObject` calls.
+Eight of the nine are baked at build time (the three RT libraries + the two snapshots + the three
+`cs_6_0` compute passes); **`nrc_gi` is `source-only`** in W5.4 — pinned, embedded and hashed, but
+not compiled by `build.rs` yet (its seven `cs_6_5` entry points need per-entry artifacts, the next
+NRC step).
 
 ---
 
@@ -22,7 +26,7 @@ matching the C++ oracle's three `CreateStateObject` calls. Eight of the nine are
 
 | Kind | Authoritative source | Generated consumer | Rust representation |
 |---|---|---|---|
-| Authored RT/NRC HLSL | `native/shaders/rt_sun_cone_shadow.hlsl`, `rt_lighting.hlsl`, `rt_reflections.hlsl`, `nrc_gi.hlsl` | `native/src/rt_*_hlsl.h`, `nrc_gi_hlsl.h` via `embed-hlsl.ps1` / `embed-nrc.ps1` | **embedded** (`include_str!`) in `ALL_SHADERS`, hashed, entry/profile typed |
+| Authored RT/NRC HLSL | `native/shaders/rt_sun_cone_shadow.hlsl`, `rt_lighting.hlsl`, `rt_reflections.hlsl`; NRC is pinned at `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (= the frozen `native/shaders/nrc_gi.hlsl`) | `native/src/rt_*_hlsl.h`, `nrc_gi_hlsl.h` via `embed-hlsl.ps1` / `embed-nrc.ps1` (the NRC header is stale; the Rust copy is not generated from it) | **embedded** (`include_str!`) in `ALL_SHADERS`, hashed, entry/profile typed |
 | Blit / HUD / custom frame-gen | C++ string literals in `native/src/dx12_blit_shaders.h` | `D3DCompile` at lazy pipeline init (`dx12_device.cpp:6293-6312`, `:6707-6708`) | **`PENDING_SHADERS`** — name/path/symbol only, not copied |
 | Inline compute shaders | C++ string literals in `rt_gbuffer.cpp`, `rt_hand_denoise.cpp`, `fsr_ray_regeneration.cpp`, `ngx_dlss_render.cpp` | `D3DCompile … cs_5_1` from those files | **`PENDING_SHADERS`** — name/path/symbol only, not copied |
 | Fallback DXIL blobs | `native/src/rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | bound as `D3D12_DXIL_LIBRARY_DESC` | **`PENDING_SHADERS`** (`EmbeddedDxil`) — catalogued, never edited, drop/replace |
@@ -45,14 +49,15 @@ does not exist. The W3 shader-pack bridge must hash each incoming source instead
 ## 2. Authored catalog (`ALL_SHADERS`)
 
 Each row is a `ShaderDesc` with `id`, `display_name`, `source_path`, embedded `source`, `entry`, `target`,
-`compile_path`, `defines`, `flags`, `cpp_header`, `cpp_sha256`, `generator`, `wave`, `owner` and `notes`.
+`compile_path`, `defines`, `flags`, `cpp_header`, `cpp_sha256`, `cpp_body_sha256`, `generator`, `wave`,
+`owner` and `notes`.
 
 | `ShaderId` | Source | Entry points (`EntryKind`) | Target | Compile | Rust owner |
 |---|---|---|---|---|---|
 | `RtSunConeShadow` | `native/shaders/rt_sun_cone_shadow.hlsl` (15,044 B) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (shipped profile) + runtime fallback | `redstone-rt::rtpso` / `sun_mask` (W4.2/W4.3) |
 | `RtLighting` | `native/shaders/rt_lighting.hlsl` (12,060 B) | `RadianceRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (shipped profile + `RT_LIGHT_MAX`/`RT_SKY_DEPTH_EPS`) + runtime fallback | `redstone-rt::radiance` (W4.4) |
 | `RtReflections` | `native/shaders/rt_reflections.hlsl` (4,993 B) | `ReflectionRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::reflections` (W4.5) |
-| `NrcGi` | `native/shaders/nrc_gi.hlsl` (51,534 B) | 7 compute entries, one compile each (PerEntry) | `cs_6_5` | runtime DXC | `redstone-ffx::radiance_cache` (W5) |
+| `NrcGi` | `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (51,534 B, pinned copy of the frozen source; SHA-256 `ba30a880…`) | 7 compute entries, one compile each (PerEntry) | `cs_6_5` | **source-only** (oracle: runtime DXC, `-E <entry>`) | `redstone-ffx::radiance_cache` (W5) |
 | `DxrSmoke` | `renderer/crates/shaders/hlsl/dxr_smoke.hlsl` (2,195 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::dxr` (W4.0) |
 | `SunMaskProbe` | `renderer/crates/shaders/hlsl/sun_mask_probe.hlsl` (2,020 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::sun_mask::probe` (W4.1 numeric test) |
 
@@ -66,28 +71,33 @@ The NRC entries are `NrcClearCounters`, `NrcEmitGrid`, `NrcTraceSamples`, `NrcMe
 
 ### Probe output
 
-`manifest()` is the diagnostic inventory (deterministic; call it at startup and log it once). At W4.2 it
-prints the following (abridged: the 19 pending rows are elided and the NOTES line is wrapped here):
+`manifest()` is the diagnostic inventory (deterministic; call it at startup and log it once). At
+W5.4 it prints the following (abridged: the 19 pending rows are elided and the NOTES line is
+wrapped here):
 
 ```text
 redstone-shaders catalog v1
-authored=6 pending=19 rt_libraries=3 (C++ oracle builds 3)
+authored=9 pending=19 rt_libraries=3 (C++ oracle builds 3)
 
 AUTHORED (include_str!; native/shaders/*.hlsl stay read-only)
 id                     target   compile      entries                          fnv1a64            sha256[:16]      header
 rt_sun_cone_shadow     lib_6_3  build-time-dxc RayGen,ClosestHit,Miss         0x97a7a89cdcc0e0ca bf0ea4ec027aed5a in-sync
-rt_lighting            lib_6_3  runtime-dxc  RadianceRayGen,ClosestHit,Miss   0x2c6c0ea6f925e54b 93a61e95f8a7fc56 in-sync
-rt_reflections         lib_6_3  runtime-dxc  ReflectionRayGen,ClosestHit,Miss 0xc5331fbec39feb4b a97c110555e21d90 in-sync
-nrc_gi                 cs_6_5   runtime-dxc  NrcClearCounters,+6 more         0xdabfb5285297405d ba30a88076ae4fbf STALE
+rt_lighting            lib_6_3  build-time-dxc RadianceRayGen,ClosestHit,Miss 0x2c6c0ea6f925e54b 93a61e95f8a7fc56 in-sync
+rt_reflections         lib_6_3  build-time-dxc ReflectionRayGen,ClosestHit,Miss 0xc5331fbec39feb4b a97c110555e21d90 in-sync
+nrc_gi                 cs_6_5   source-only  NrcClearCounters,+6 more         0xdabfb5285297405d ba30a88076ae4fbf STALE
 dxr_smoke              lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
 sun_mask_probe         lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
+rt_gbuffer             cs_6_0   build-time-dxc CSMain                           ...                ...              n/a
+rt_hand_denoise_spatial cs_6_0  build-time-dxc CSMain                           ...                ...              n/a
+rt_hand_denoise_temporal cs_6_0 build-time-dxc CSMain                           ...                ...              n/a
 
 PENDING (no authored .hlsl; catalogued by path/symbol, not embedded)
 ... (19 rows: one per shader, see `PENDING_SHADERS`)
 
 NOTES
 - nrc_gi: generated header native/src/nrc_gi_hlsl.h is STALE (recorded eba62f2b96d16632,
-  source ba30a88076ae4fbf); re-run native/shaders/embed-nrc.ps1
+  source ba30a88076ae4fbf; embedded body a3d64df835d7bea7, 1278 vs 1303 lines); the pinned
+  renderer copy is the source of truth; re-running embed-nrc.ps1 is a C++-owner action
 ```
 
 `provenance_line(id)` is the per-shader log record (the Rust equivalent of the C++ RT "authored HLSL
@@ -233,6 +243,13 @@ reference only.
 reflections will use the full block. `UNIFORM_FRAMES=3` / `UNIFORM_SLOT_BYTES=1024` are the Java ring
 constants. Size/offset tests pin every field.
 
+**W5.4 source-only (NRC).** `CompilePath::SourceOnly` means the text is pinned, embedded and
+hashed, but this build produces **no** artifact for it. NRC's seven entry points are `cs_6_5`
+functions compiled one per entry by the oracle's runtime DXC loader (`nrc_gi.cpp:268-311`), and the
+build-time artifact table is one-artifact-per-source. The Rust NRC stage must add per-entry
+artifacts; until then the pinned `renderer/crates/shaders/hlsl/nrc_gi.hlsl` is the single source of
+truth and `nrc_gi` reports `compile=source-only` with header state `STALE`.
+
 **RT/NRC target decision (`PORTING-MANIFEST-rt.md` §6).** Compile at **build time** with
 `dxc.exe -T <target> -O3 -HV 2018` plus the define set above, one artifact per define set, instead of the
 C++ runtime `dxcompiler.dll` search. Rationale: a missing `dxcompiler.dll` silently degrades the C++ RT
@@ -306,11 +323,14 @@ row means "this shader exists, its text is still C++". There is no third state.
   in `PENDING_SHADERS` with `CompilePath::EmbeddedDxil` and a no-generator TODO; it is catalogued, not
   copied, and it is deleted as soon as a compile step can replace it.
 * Evidence this rule is load-bearing: `native/src/nrc_gi_hlsl.h` is **stale** relative to
-  `native/shaders/nrc_gi.hlsl` (recorded SHA-256 `eba62f2b…`, source `ba30a880…`, 311 differing lines —
-  the HLSL has the 2026-12-11 inference-output sanitise/clamp fix that the committed header lacks). The C++
-  build compiles the stale header; the catalog embeds the newer `.hlsl` and reports `STALE` at every
-  `manifest()`/`provenance_line()` call. W5 must re-run `embed-nrc.ps1` and port the `.hlsl` text — do not
-  copy the stale header into Rust.
+  `native/shaders/nrc_gi.hlsl` (recorded SHA-256 `eba62f2b…`, source `ba30a880…`). W5.4 measured the
+  actual delta and pinned it: the header's embedded body hashes to `a3d64df8…` and is 1278 lines;
+  the current source is 1303 lines, i.e. **25 lines shorter**, missing the three 2026-12-11
+  sanitise/clamp blocks (calibration, composite prediction, final GI clamp) plus three blank lines.
+  The W5 hand-off's "~311 lines" is not this tree. The C++ build compiles the stale header; the
+  catalog embeds the current source (as its own pinned copy) and reports `STALE` at every
+  `manifest()`/`provenance_line()` call. Re-running `embed-nrc.ps1` and porting the `.hlsl` text is
+  the C++-owner follow-up; the Rust copy must never be generated from the stale header.
 
 ---
 
@@ -324,6 +344,10 @@ row means "this shader exists, its text is still C++". There is no third state.
 * `ShaderDesc::cpp_sha256` is the hash the generated header **records** (a snapshot, so the check works
   without embedding generated headers). `tests/catalog.rs` pins the snapshot to the actual file; when a
   generator is re-run, update the snapshot in the same commit or the test names the shader.
+* `ShaderDesc::cpp_body_sha256` records the hash of the source **actually embedded** in the header when
+  it differs from the recorded hash (the stale-header case). `nrc_gi` is the only row with a value
+  (`a3d64df8…`); `nrc_pinned_copy_and_stale_header_are_documented` re-extracts the chunked
+  `R"NzRcGi(...)NzRcGi"` literals and compares.
 * `manifest()` — deterministic inventory (authored + pending + stale-header notes). Log once at startup.
 * `provenance_line(id)` — one line per authored shader with path, bytes, entries, target, compile path,
   `sha256`, `fnv1a64` and header state.
@@ -341,7 +365,7 @@ No GPU, no Minecraft. Run from `renderer/`:
 
 ```text
 cargo fmt --all                                                   # clean
-cargo test -p redstone-shaders                                    # 24 unit + 9 integration + 1 doctest, all pass
+cargo test -p redstone-shaders                                    # 24 unit + 10 integration + 1 doctest, all pass
 cargo clippy -p redstone-shaders --all-targets -- -D warnings     # clean
 ```
 
@@ -351,7 +375,7 @@ On a machine with DXC the build emits five DXIL artifacts (measured on 2026-12-1
 table is coherent in both the DXC-present and DXC-absent cases. `cargo check --workspace` stays clean.
 
 Test coverage: non-empty/mostly-plausible HLSL for every authored shader; exact entry/kind/profile/compile
-path table (six rows, including the two renderer-owned snapshots); RT library set == the C++ three; no
+path table (nine rows, including the two renderer-owned snapshots and NRC's `source-only` row); RT library set == the C++ three; no
 duplicate ids/slugs/paths; pending entries complete and their C++ symbols still present; `defines` still
 carry the artifact-key values; recorded C++ SHA-256 length and hex; the catalog's C++ hash snapshot equals
 the generated header's recorded hash; RT trio headers in sync; FNV/SHA known-answer vectors; a pinned FNV
@@ -363,8 +387,12 @@ byte offset, ring constants). The tests construct no compiler and do not need `d
 
 ## 10. Open items and source-of-truth ambiguities
 
-1. **`nrc_gi` header is stale** (see §7). Source of truth = `native/shaders/nrc_gi.hlsl`; the C++ oracle
-   currently compiles older text. Owner W5; fix by regenerating the header and porting the `.hlsl`.
+1. **`nrc_gi` header is stale** (see §7). Source of truth = `native/shaders/nrc_gi.hlsl`, mirrored
+   byte-for-byte at `renderer/crates/shaders/hlsl/nrc_gi.hlsl`. W5.4 pinned it (SHA-256 `ba30a880…`),
+   recorded the stale header's declared hash (`eba62f2b…`) and embedded-body hash (`a3d64df8…`), and
+   measured the delta at **25 lines** (not ~311). Regenerating `native/src/nrc_gi_hlsl.h` is a
+   C++-owner action; the Rust tree does not consume the stale header. The next step is the NRC
+   context/44-12-4 buffer contract/inference dispatch.
 2. **Blit/HUD/frame-gen and inline compute have no `.hlsl`.** Text lives in C++ literals; W3/W4/W5 own the
    extraction. Until then the catalog can prove *which* literal (path + symbol) but cannot hash the text.
 3. **Fallback DXIL blobs have no committed generator.** `rt_shadow_bytes.h` is to be dropped; the DXR
@@ -377,5 +405,6 @@ byte offset, ring constants). The tests construct no compiler and do not need `d
 6. **Reflections descriptor naming drift.** `dx12_rt_scene.cpp:3210` calls t2 “water mask”, but
    `rt_reflections.hlsl` declares `WaterScene` (a TLAS) at t2 and `SceneColor` at t3. The HLSL is
    authoritative; the catalog note records it.
-7. **No build step exists yet.** The runtime-DXC path is still the parity reference; the build-time DXC
-   decision is recorded in §5 and `PORTING-MANIFEST-rt.md` §6 but is implemented by W4/W5, not W1.
+7. **Build-time DXC exists (W4.2) for eight shaders.** The runtime-DXC path remains the parity/fallback
+   reference; NRC is the exception with no build-time artifact yet (`SourceOnly`, §5). The build-time
+   decision is recorded in §5 and `PORTING-MANIFEST-rt.md` §6.

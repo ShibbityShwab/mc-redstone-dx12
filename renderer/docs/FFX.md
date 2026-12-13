@@ -1,11 +1,12 @@
-# FFX — AMD FidelityFX SDK 2.4 runtime, shared capture, FSR4 and Frame Generation (W5.3)
+# FFX — AMD FidelityFX SDK 2.4 runtime, shared capture, FSR4, Frame Generation and Ray Regeneration (W5)
 
 Status: **runtime + frame capture + FSR4 blit/present handoff + the FG provider/swapchain/context
-foundation delivered; in-game client run pending the lead's acceptance launch and the FG
-live-surface handoff (§9.2).** This document is the contract for `redstone-ffx`'s
-`api`/`loader`/`guarded`/`capture`/`upscale`/`framegen` modules and the FSR4/FG JNI wiring in
-`redstone-native`. The authoritative porting contract remains `PORTING-MANIFEST-ffx.md`
-(sections 0-2, 5, 7-14).
+foundation delivered; Ray Regeneration (W5.4) has its provider, context, honest status and a
+synthetic prepare/dispatch/readback probe, with the live G-buffer path deferred. In-game client
+run pending the lead's acceptance launch and the FG live-surface handoff (§9.2).** This document
+is the contract for `redstone-ffx`'s `api`/`loader`/`guarded`/`capture`/`upscale`/`framegen`/
+`rayregen` modules and the FSR4/FG/RR JNI wiring in `redstone-native`. The authoritative porting
+contract remains `PORTING-MANIFEST-ffx.md` (sections 0-3, 5, 7-14).
 
 No Minecraft client was launched for this milestone. GPU evidence is the offscreen probe
 `cargo test -p redstone-ffx --test fsr4_gpu -- --ignored` (capture + FSR4) and
@@ -43,7 +44,10 @@ provider binding.
 | FG interpolation callback / frame uplift | **done (offscreen)** | `interpolation dispatch #1 … -> OK`; `rendered=9 generated=9 presented=18` (2.00×), no fake `generated` |
 | FG clean fallback when FI creation fails | **done** | release → failed attach → `restore_created_swapchain` → normal present (dedicated probe) |
 | FG HUD present-callback + shadow-ring draw | **deferred** | decision layer `framegen::hud` + tests done; the live copy/HUD draw is the remaining step (`§9.2`) — the HUD is currently interpolated |
-| Ray Regeneration / NRC provider wiring | **deferred (later W5)** | loader knows their DLLs; entry points not bound |
+| Ray Regeneration provider + descriptor contract (`api`/`loader`/`rayregen`) | **done** | denoiser version line, provider id `0x7456000100402001`, context created in ~37 ms, 16 synthetic dispatches (§8.4) |
+| RR JNI `dx12RtDenoiseConfigure` / `Status` / `SmokeTest` | **done (honest)** | config/status never create a device or claim a context; the smoke test runs the synthetic probe on the session device and releases its context |
+| RR live route (G-buffer guides + prepare/resolve CS) | **deferred (next step)** | needs the shared G-buffer textures and the `rt_gbuffer`/capture ABI accessors; the synthetic probe synthesises the guides and reports the gap (§9.3) |
+| NRC source resync (W5 prerequisite) | **done (source-only)** | pinned `renderer/crates/shaders/hlsl/nrc_gi.hlsl` = frozen source SHA-256 `ba30a880…`; stale C++ header documented (embedded body `a3d64df8…`, 1278 vs 1303 lines, delta **25**, not ~311) |
 
 ## 2. Crate layout
 
@@ -65,10 +69,15 @@ provider binding.
   overrides), the provider/effect version probe, the ForHwnd-first FrameInterpolation swapchain
   and FG context (`amd_fg.cpp:1586-1934`), the per-frame `Configure` + `PrepareV2` descriptor
   (`:2048-2417`), honest counters/status, and the `hud` decision scaffolding.
+* `src/rayregen.rs` — `RtDenoiseSignal`/`RtDenoiseConfig`/`RtDenoiseCamera`, the denoiser context
+  state machine (`fsr_ray_regeneration.cpp:529-631`), the `ffxDispatchDescDenoiser` chain through
+  the SEH guard (`:1972-2125`), the depth-guide AV guard, honest status text, and the synthetic
+  prepare/dispatch/readback probe (`:3337-3877`, synthesised guides — see §8.4/§9.3).
 * `shaders/mv_cs.hlsl` — the only shader in the crate; ported from the frozen `kMvShader`.
 * `shim/ffx_guard.cpp` — the only C++ in the crate (`__try/__except`).
-* `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` / `tests/framegen_gpu.rs` — lease-gated capture,
-  capture+FSR4, and FG swapchain/context/`PrepareV2` probes.
+* `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` / `tests/framegen_gpu.rs` / `tests/rayregen_gpu.rs`
+  — lease-gated capture, capture+FSR4, FG swapchain/context/`PrepareV2`, and RR
+  context/dispatch/readback probes.
 
 `redstone-native` owns one `redstone_ffx::upscale::Fsr4Runtime` in `Bridge` (not in `Session`, so
 `dx12Fsr4SetConfig` works before a device and `dx12Fsr4IsActive` cannot create one). The JNI layer
@@ -740,6 +749,66 @@ hang cannot reproduce; the probe completes in < 1 s with no deadlock. Validation
 `corruption=0 error=0` (warnings are the pre-existing clear-value/perf advisories and the
 process-exit live-object inventory); DRED `removed_reason=0x00000000`.
 
+### 8.4 W5.4 Ray Regeneration provider + synthetic prepare/dispatch/readback
+
+Lease: factory GPU lease `31810386fd884c84a287729c3c9054c2`, owner `w5-rr`, RX 9070 XT,
+`DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir.
+`amd_fidelityfx_denoiser_dx12.dll` FileVersion `1.2.1.4555` (ProductVersion 1.2.1.0), SHA-256
+`4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c`.
+
+What is ported:
+
+* `api.rs` — the full `ffx_denoiser.h` 1.2.1 C ABI: create/dispatch/configure/query descriptors, the
+  four signal descriptors used by the frozen host, every `FFX_DENOISER_SIGNAL_*` flag, both dispatch
+  flags and `ffxConfigureDescGlobalDebug`; all sizes/offsets are pinned by tests.
+* `loader.rs` — `FfxLibrary::load_denoiser`, `create_denoiser_context` (heap-owned descriptor chain
+  kept for the context lifetime), `configure_global_debug`, `destroy_denoiser_context`.
+* `rayregen.rs` — signal/config clamps (`fsr_ray_regeneration.cpp:2410-2424`), one context per signal
+  set + max render size (`:529-631`), the common `ffxDispatchDescDenoiser` with the chained
+  dominant-light / AO / specular-occlusion signal descriptor (`:1972-2125`), the frame-index/reset
+  contract, `NON_ENCODED_ALBEDO` for the dominant signal, and the **depth-guide AV guard**: a
+  D32/D24 guide is rejected in Rust before `ffxDispatch`, because the provider AVs on it and Rust
+  cannot catch that outside the SEH shim.
+* `redstone-native` — `dx12RtDenoiseConfigure` records the clamped config (no device needed);
+  `dx12RtDenoiseStatus` reports honestly and never creates a device or a context;
+  `dx12RtDenoiseSmokeTest` runs the synthetic probe on the existing session device and destroys its
+  own context before returning. `dx12RtDenoiseDispatch`/`RadianceDispatch`/`RadianceStats` remain
+  ABI v1 stubs until the live G-buffer path lands.
+
+Evidence — `cargo test -p redstone-ffx --test rayregen_gpu -- --ignored --nocapture` → **1 passed**:
+
+```text
+[rt-denoise] available denoiser versions (1): FSR Ray Regeneration - 1.2.1[id=0x7456000100402001]
+[rt-denoise] provider version from ffxQuery(GetVersions): 'FSR Ray Regeneration - 1.2.1' id=0x7456000100402001 (GetProviderVersion returned no data; the frozen host logged '(null)' id=0 for the same provider)
+[rt-denoise] context created in 37.4 ms (signal=dominant-light-visibility maxRender=640x360)
+[rt-denoise] dispatch ok: 640x360 signal=dominant-light-visibility in=R16_FLOAT(hitDistance) frame=0 reset=1 provider='FSR Ray Regeneration - 1.2.1' (1.11 ms, dispatches=1)
+[rt-denoise] synthetic exposed readback: mean=1.0000 min=1.0000 max=1.0000 nonFinite=0 pixels=230400
+[rt-denoise] synthetic occluded readback: mean=0.0000 min=0.0000 max=0.0000 nonFinite=0 pixels=230400
+[rt-denoise] synthetic probe: PASS adapter='AMD Radeon RX 9070 XT' provider='FSR Ray Regeneration - 1.2.1' signal=dominant-light-visibility size=640x360 frames=16 output{litMean=1.0000 litMin=1.0000 litMax=1.0000 occludedMean=0.0000 nonFinite=0} deviceRemoved=0x00000000 debugLayer=1 validationErrors=0
+```
+
+The two-phase readback is the effect check: `FP16_MAX` hit distance (fully exposed) resolves to
+visibility 1.0, and rewriting the signal to 0 with a fresh temporal history resolves to 0.0. A
+provider that ignored its input, returned a constant, or never ran would not produce that pair.
+`GetProviderVersion` returns OK without filling the descriptor on this provider — the frozen C++
+host logged `'(null)' (id=0)` for exactly the same call (`dll-diag.log:8711760`), so the name/id
+come from `ffxQuery(GetVersions)` and the log line says so. Validation recorded no
+error/corruption and DRED no device removal.
+
+**Synthetic vs live — the exact gap.** The probe creates the real context, real D3D12 textures, the
+real descriptor chain, a real SEH-guarded dispatch and a real readback, but the *guide contents* are
+CPU constants: the frozen host's prepare/resolve compute shaders (`kPrepareShader` legacy
+`fsr_ray_regeneration.cpp:728-900`; `kGbPrepareShader`/`kGbResolveShader` `:902-1054`) are not
+ported yet. The bounded stop is deliberate; the live RR path still needs:
+
+1. the shared G-buffer guide textures/accessors (`gbufNormals`, `gbufDiffuseAlbedo`,
+   `gbufSpecularAlbedo`, `gbufLinearDepth`, `gbufMotion`) from `redstone-rt` — not present in the
+   Rust tree yet, and owned by the W2 capture work;
+2. the two prepare/resolve DXIL artifacts in `redstone-shaders` (`rr_prepare_cs`,
+   `rr_gbuffer_prepare_cs`, `rr_gbuffer_resolve_cs` are still `PENDING_SHADERS` entries);
+3. the `dx12RtDenoiseDispatch`/`RadianceDispatch` JNI wiring (the `rayregen` runtime is ready; the
+   exports are stubs because Java still passes raw handles that need the W2 capture/ABI accessors).
+
 ## 9. Implemented vs deferred, and the exact W2 gaps
 
 ### 9.1 Deferred in this milestone
@@ -772,8 +841,8 @@ Deferred in this milestone, with the blocker:
    `PrepareV2`, interpolation callback, resize and fallback are wired and offscreen-proven (§8.2),
    and the present callback now copies the frame and composites the HUD after interpolation on
    every presented frame (§6.9/§8.3). What remains is the lead's in-game soak (§10), the HDR10 FG
-   variant, and the `ui` route. `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs; RR/NRC are later
-   W5 work.
+   variant, and the `ui` route. Ray Regeneration's provider/context/status/smoke-test are wired and
+   offscreen-proven (§8.4); its **live dispatch exports and NRC remain ABI v1 stubs** (see §9.3).
 9. **Recreate/resize paths**: context recreate (1920x1080 → 4K) and output-ring resize are
    implemented with `device.wait_idle`, but the probe uses 1280x720 so they are not exercised.
 10. **HDR**: the output ring uses the colour-target format and a same-format copy or the scaled blit
@@ -828,6 +897,35 @@ Remaining here:
 * **Counters across a live resize**: they are per FG attach epoch (the pair is destroyed and
   recreated); the soak has no resize, so the gate equality holds for the session.
 
+### 9.3 W5.4 Ray Regeneration: implemented vs deferred
+
+Implemented and offscreen-proven (§8.4): the signed denoiser provider load + version enumeration,
+the dominator-light context, the common + chained signal descriptors, the SEH-guarded dispatch, the
+frame-index/reset contract, the depth-guide rejection, the honest JNI
+`dx12RtDenoiseConfigure`/`Status`/`SmokeTest`, and the two-phase synthetic readback.
+
+Deferred, with the blocker:
+
+1. **Live dispatch**: `dx12RtDenoiseDispatch`/`RadianceDispatch` are stubs. The `rayregen` runtime
+   can dispatch with caller-supplied guides today, but the JNI bridge has no shared G-buffer or
+   per-slot capture accessor to build them from. The 98-float capture contract exists in
+   `redstone-ffx::capture`; what is missing is the bridge-side guide handles and the
+   `redstone-rt` G-buffer textures.
+2. **Prepare/resolve shaders**: `rr_prepare_cs`, `rr_gbuffer_prepare_cs` and
+   `rr_gbuffer_resolve_cs` are still `PENDING_SHADERS` entries (C++ `D3DCompile cs_5_1` literals).
+   They must become authored `.hlsl` files and build-time DXIL artifacts
+   (`PORTING-MANIFEST-ffx.md` §10) before the live route; the probe's CPU-constant guides stand in
+   for them only.
+3. **Direct-diffuse route**: `ffxDispatchDescDenoiserDirectDiffuse` is bound in `api.rs`, but the
+   automatic selection, sqrt-encoded albedo, and the radiance→visibility resolve are part of the
+   same G-buffer step. Until then the legacy dominant-light signal is the only dispatchable one.
+4. **NRC**: only the source resync landed (pinned copy + stale-header test, `SHADERS.md` §10). The
+   NRC provider/context, the 44/12/4 `BufferContract`, the A–D stages and the inference/training
+   dispatch are the next milestone; no Rust buffer code exists yet.
+5. **RR acceptance gate**: the manifest's `resolved/raw = 0.93 ±0.03` / radiance-coverage gate is a
+   *live* measurement; it cannot be claimed from the synthetic probe. The synthetic output pair
+   (1.0 exposed / 0.0 occluded) validates wiring, not image quality.
+
 ## 10. Next W5 step
 
 1. **In-game 140 s soak (lead; this task launched no client)**: run the factory client with the
@@ -839,7 +937,15 @@ Remaining here:
    `capture.rs` into `redstone-rt` as the manifest names it.
 4. **`ui` route (optional)**: register the HUD as the swapchain's `uiResource` and A/B it against
    the callback route; `DX12_FG_HUD=ui` currently degrades to the blit.
-5. **RR/NRC (W5+)**: `dx12Nrc*`/`dx12RtDenoise*` remain ABI v1 stubs.
+5. **RR live path (next W5 step)**: port the prepare/resolve compute shaders (legacy `kPrepareShader`
+   and the G-buffer pair) to `redstone-shaders` DXIL, wire the shared G-buffer guides, and then
+   implement `dx12RtDenoiseDispatch`/`RadianceDispatch`/`RadianceStats` on the existing
+   `rayregen` runtime. The RR gate (§11 of the porting manifest) is not measurable until then.
+6. **NRC (after RR)**: `dx12Nrc*` remain ABI v1 stubs. The W5 prerequisite is done: the current
+   `nrc_gi.hlsl` is pinned under `renderer/crates/shaders/hlsl/` (SHA-256 `ba30a880…`) and the
+   stale `native/src/nrc_gi_hlsl.h` is documented (embedded body `a3d64df8…`, 1278 vs 1303 lines,
+   delta 25 — the ~311-line hand-off figure does not match this tree). The NRC context/44-12-4
+   buffer contract/inference dispatch are the following milestone.
 
 Exact factory-client soak command (repo root; run it from a checkout with the W5.3c commit and
 `renderer/out/dx12_mc.dll` built). It acquires the client lease, installs the DLL, writes the
@@ -904,14 +1010,18 @@ From `renderer/` unless noted:
 
 ```text
 cargo fmt --all -- --check
-cargo test -p redstone-ffx --lib                    # 41 tests
-cargo test -p redstone-native                        # 54 passed, 8 GPU-ignored
+cargo test -p redstone-ffx --lib                    # 52 tests
+cargo test -p redstone-native                        # 55 passed, 9 GPU-ignored
+cargo test -p redstone-shaders                       # 24 lib + 10 catalog + doctest
 cargo test --workspace                               # all pass (GPU tests ignored)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace
 cargo test -p redstone-ffx --test capture_gpu -- --ignored --nocapture   # GPU lease
 cargo test -p redstone-ffx --test fsr4_gpu -- --ignored --nocapture      # GPU lease + DLL dir
 cargo test -p redstone-ffx --test framegen_gpu -- --ignored --nocapture  # GPU lease + DLL dir
+cargo test -p redstone-ffx --test rayregen_gpu -- --ignored --nocapture  # GPU lease + DLL dir (§8.4)
+cargo test -p redstone-native --lib ray_regen_smoke_test_runs -- --ignored --nocapture
+  # the JNI-path smoke test on a real session device; must leave rayregen.is_active() == false
 cargo test -p redstone-native --lib the_native_framegen_live_path_prepares_and_interpolates -- --ignored --nocapture
 cargo test -p redstone-native --lib the_surface_restores_its_own_swapchain_after_a_released_fi_attach -- --ignored --nocapture
   # the first probe is the HUD present-callback gate too (§8.3): epoch-1
@@ -924,8 +1034,9 @@ python tools/abi/gen_abi.py --check
   OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
 ```
 
-The probe test is `#[ignore]` so `cargo test --workspace` never touches the GPU; run it only with
+The probe tests are `#[ignore]` so `cargo test --workspace` never touches the GPU; run one only with
 the GPU lease and `DX12_FSR4_DLL_DIR` set. `DX12_FG_HUD=blit` (or `off`/`0`) is the A/B control:
 it keeps the pre-interpolation HUD and registers no present callback; the default `callback`
-route is the one the probe asserts. The built `dx12_mc.dll` is 2,202,112 bytes,
-`sha256(4ef1332bd445e0cf…)` in this run; exports are unchanged at 199, so the JNI ABI is untouched.
+route is the one the probe asserts. The W5.4 build produced a 2,272,256-byte `dx12_mc.dll`,
+`sha256(5e55e02cfd3a670f3cb46b4c4f20de9a84d0e0315d4b4039448db90d52b0a4ac)`; exports are unchanged
+at 199 (`missing=0 extra=0`), so the JNI ABI is untouched.

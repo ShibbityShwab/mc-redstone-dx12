@@ -12,6 +12,9 @@
 //! * [`framegen`] — the Frame Generation config/status latch, the ForHwnd-first
 //!   FrameInterpolation swapchain + FG context (`amd_fg.cpp:1586-1934`), the `PrepareV2`
 //!   per-frame descriptor (`:2048-2417`) and the HUD/present-callback decision scaffolding;
+//! * [`rayregen`] — Ray Regeneration (denoiser 1.2.1): the signal/config contract, the denoiser
+//!   context, the `ffxDispatchDescDenoiser` chain through the SEH guard, honest status text, and
+//!   the synthetic prepare/dispatch/readback GPU probe (`fsr_ray_regeneration.cpp:529-2125`);
 //! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
 //!
 //! The Rust frame-capture layer (depth + camera motion vectors) is W2 work that has not landed,
@@ -27,6 +30,7 @@ pub mod capture;
 pub mod framegen;
 pub mod guarded;
 pub mod loader;
+pub mod rayregen;
 pub mod upscale;
 
 /// Reported when the AMD signed runtime DLLs are missing or unusable.
@@ -83,6 +87,14 @@ pub enum FfxError {
     /// A caller supplied an impossible size or resource combination.
     #[error("invalid FSR4 argument: {message}")]
     Argument { message: String },
+    /// A denoiser guide is a depth-aspect resource (`D32_FLOAT`, `D24_UNORM_S8_UINT`, …). The
+    /// provider access-violates on one (`PORTING-MANIFEST-ffx.md` §7), and Rust cannot catch that
+    /// outside the SEH shim, so it is rejected before the FFX call.
+    #[error(
+        "denoiser guide '{role}' is a depth-aspect format (DXGI {format}); guides must be \
+         R32_FLOAT / *_FLOAT"
+    )]
+    DepthGuide { role: &'static str, format: u32 },
     /// A larger context is required; the caller must wait for the GPU to idle and recreate it.
     #[error("FSR4 context recreate required: {reason}")]
     ContextRecreateRequired { reason: String },

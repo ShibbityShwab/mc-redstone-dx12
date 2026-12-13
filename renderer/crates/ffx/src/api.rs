@@ -2,7 +2,8 @@
 //!
 //! The SDK headers declare `FFX_API_ENTRY` as `__declspec(dllexport)` and ship no import library,
 //! so every entry point is a `GetProcAddress` pointer resolved by [`crate::loader`]. The structs
-//! below are `#[repr(C)]` copies of the headers the FSR4 host uses, checked by size/offset tests.
+//! below are `#[repr(C)]` copies of the headers the FSR4, Frame Generation and Ray Regeneration
+//! hosts use, checked by size/offset tests.
 //!
 //! `ffxApiGetResourceDX12` is `static inline` in the SDK and therefore absent from the DLL. It is
 //! reimplemented here exactly, including the buffer trap: for a buffer the helper reads
@@ -71,6 +72,13 @@ pub const FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE: u32 = 1 << 8;
 
 /// `FFX_UPSCALER_VERSION` for SDK 4.1.2 (`upscalers/include/ffx_upscale.h:31-36`).
 pub const FFX_UPSCALER_VERSION: u32 = (4 << 22) | (1 << 12) | 2;
+
+/// `ffxConfigureDescGlobalDebug` descriptor type (`ffx_api.h:80`).
+pub const FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG: u64 = 7;
+/// `FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE` (`ffx_api.h:69`).
+pub const FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE: u32 = 0x00ff_ffff;
+/// `FFX_API_EFFECT_ID_DENOISER` (`ffx_api.h:166`).
+pub const FFX_API_EFFECT_ID_DENOISER: u64 = 0x0005_0000;
 
 // ---------------------------------------------------------------------------------------------
 // Surface formats and resource states (`ffx_api_types.h:28-105`)
@@ -352,6 +360,277 @@ pub struct QueryGetProviderVersion {
     pub header: FfxApiHeader,
     pub version_id: u64,
     pub version_name: *const i8,
+}
+
+/// `ffxConfigureDescGlobalDebug` (`ffx_api.h:81-87`).
+///
+/// The global configure call takes a null context; the provider routes messages from that effect
+/// into `fp_message` (the frozen RR/NRC hosts use it to log provider errors into `dll-diag.log`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigureDescGlobalDebug {
+    pub header: FfxApiHeader,
+    pub effect_id: u64,
+    pub fp_message: Option<FfxApiMessage>,
+    pub debug_level: u32,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ray Regeneration (FidelityFX Denoiser, `denoisers/include/ffx_denoiser.h`, SDK 1.2.1)
+// ---------------------------------------------------------------------------------------------
+
+/// `FFX_DENOISER_VERSION` (`ffx_denoiser.h:57-65`): 1.2.1.
+pub const FFX_DENOISER_VERSION: u32 = make_version(1, 2, 1);
+
+// `FFX_API_MAKE_EFFECT_SUB_ID(FFX_API_EFFECT_ID_DENOISER = 0x00050000, n)`.
+pub const FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER: u64 = 0x0005_0001;
+pub const FFX_API_CONFIGURE_DESC_TYPE_DENOISER_KEYVALUE: u64 = 0x0005_0021;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER: u64 = 0x0005_0041;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_DEBUG_VIEW: u64 = 0x0005_0042;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION: u64 = 0x0005_0043;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE: u64 = 0x0005_0044;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR: u64 = 0x0005_0045;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_DOMINANT_LIGHT: u64 = 0x0005_0046;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE: u64 = 0x0005_0047;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR: u64 = 0x0005_0048;
+pub const FFX_API_DISPATCH_DESC_TYPE_DENOISER_SPECULAR_OCCLUSION: u64 = 0x0005_0049;
+pub const FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE: u64 = 0x0005_0081;
+pub const FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE: u64 = 0x0005_0082;
+
+/// `FfxApiCreateContextDenoiserFlags` (`ffx_denoiser.h:554-560`).
+pub const FFX_DENOISER_ENABLE_DEBUGGING: u32 = 1 << 0;
+pub const FFX_DENOISER_ENABLE_VALIDATION: u32 = 1 << 1;
+
+/// `FfxApiDenoiserSignalFlags` (`ffx_denoiser.h:595-612`).
+pub const FFX_DENOISER_SIGNAL_NONE: u32 = 0;
+pub const FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION: u32 = 1 << 0;
+pub const FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE: u32 = 1 << 1;
+pub const FFX_DENOISER_SIGNAL_DIRECT_SPECULAR: u32 = 1 << 2;
+pub const FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY: u32 = 1 << 3;
+pub const FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE: u32 = 1 << 4;
+pub const FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR: u32 = 1 << 5;
+pub const FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION: u32 = 1 << 6;
+
+/// `FfxApiDispatchDenoiserFlags` (`ffx_denoiser.h:614-632`).
+pub const FFX_DENOISER_DISPATCH_RESET: u32 = 1 << 0;
+pub const FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO: u32 = 1 << 1;
+
+/// The denoiser's SHADER-COMPILED software albedo encoding (`ffx_denoiser.h:203-246`): by default
+/// `diffuseAlbedo`/`specularAlbedo` carry `sqrt(albedo)`; the identity is selected with
+/// [`FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO`].
+pub fn denoiser_version_text(version: u32) -> String {
+    version_text(version)
+}
+
+/// `FfxApiFloatCoords3D` (`ffx_api_types.h:154-159`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FfxApiFloatCoords3D {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// `FfxApiFloat4` (`ffx_api_types.h:233-239`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FfxApiFloat4 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+/// `FfxApiMatrix4x4` (`ffx_api_types.h:246-249`), row-major with row vectors.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FfxApiMatrix4x4 {
+    pub rows: [FfxApiFloat4; 4],
+}
+
+impl FfxApiMatrix4x4 {
+    /// Identity in the SDK's row-major/row-vector convention.
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            rows: [
+                FfxApiFloat4 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 0.0,
+                },
+                FfxApiFloat4 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                    w: 0.0,
+                },
+                FfxApiFloat4 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                    w: 0.0,
+                },
+                FfxApiFloat4 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 1.0,
+                },
+            ],
+        }
+    }
+
+    /// A row-major matrix from 16 contiguous floats (`rows[r*4+c] = value`).
+    #[must_use]
+    pub fn from_row_major(values: &[f32; 16]) -> Self {
+        let mut rows = [FfxApiFloat4::default(); 4];
+        for (row, slot) in rows.iter_mut().enumerate() {
+            *slot = FfxApiFloat4 {
+                x: values[row * 4],
+                y: values[row * 4 + 1],
+                z: values[row * 4 + 2],
+                w: values[row * 4 + 3],
+            };
+        }
+        Self { rows }
+    }
+
+    /// The row-major bytes the descriptor carries.
+    #[must_use]
+    pub fn to_row_major(self) -> [f32; 16] {
+        let mut out = [0.0f32; 16];
+        for (row, slot) in self.rows.iter().enumerate() {
+            out[row * 4] = slot.x;
+            out[row * 4 + 1] = slot.y;
+            out[row * 4 + 2] = slot.z;
+            out[row * 4 + 3] = slot.w;
+        }
+        out
+    }
+}
+
+/// `FfxApiFloatBounds` (`ffx_api_types.h:253-257`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FfxApiFloatBounds {
+    pub min: f32,
+    pub max: f32,
+}
+
+/// `ffxCreateContextDescDenoiser` (`ffx_denoiser.h:82-105`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CreateContextDescDenoiser {
+    pub header: FfxApiHeader,
+    pub version: u32,
+    pub max_render_size: FfxApiDimensions2D,
+    pub signal_flags: u32,
+    pub checkerboard_signal_flags: u32,
+    pub flags: u32,
+}
+
+/// `FfxApiDenoiserSignal` (`ffx_denoiser.h:134-161`): the per-signal input/output pair.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FfxApiDenoiserSignal {
+    pub input: FfxApiResource,
+    pub output: FfxApiResource,
+    pub checkerboard_origin: u32,
+}
+
+/// `ffxDispatchDescDenoiser` (`ffx_denoiser.h:167-321`).
+///
+/// The per-signal descriptor (dominant-light / direct-diffuse / AO / …) is chained through
+/// `header.next`; this common descriptor carries the guides, camera matrices and reset flag.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiser {
+    pub header: FfxApiHeader,
+    pub command_list: *mut c_void,
+    pub linear_depth: FfxApiResource,
+    pub motion_vectors: FfxApiResource,
+    pub normals: FfxApiResource,
+    pub specular_albedo: FfxApiResource,
+    pub diffuse_albedo: FfxApiResource,
+    pub motion_vector_scale: FfxApiFloatCoords3D,
+    pub jitter_offsets: FfxApiFloatCoords2D,
+    pub camera_position_delta: FfxApiFloatCoords3D,
+    pub view: FfxApiMatrix4x4,
+    pub projection: FfxApiMatrix4x4,
+    pub linear_depth_bounds: FfxApiFloatBounds,
+    pub render_size: FfxApiDimensions2D,
+    pub frame_index: u32,
+    pub flags: u32,
+}
+
+/// `ffxDispatchDescDenoiserDominantLight` (`ffx_denoiser.h:415-436`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserDominantLight {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+    /// Direction from the light source to the target (`-sunDir`).
+    pub direction: FfxApiFloatCoords3D,
+    /// `LightColor * LightIntensity`.
+    pub emission: FfxApiFloatCoords3D,
+    /// Half-angle the light subtends at the shaded point, radians.
+    pub angular_radius: f32,
+}
+
+/// `ffxDispatchDescDenoiserAmbientOcclusion` (`ffx_denoiser.h:358-369`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserAmbientOcclusion {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
+/// `ffxDispatchDescDenoiserSpecularOcclusion` (`ffx_denoiser.h:482-493`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserSpecularOcclusion {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
+/// `ffxDispatchDescDenoiserDirectDiffuse` (`ffx_denoiser.h:375-389`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserDirectDiffuse {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
+/// `ffxConfigureDescDenoiserKeyValue` (`ffx_denoiser.h:114-128`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigureDescDenoiserKeyValue {
+    pub header: FfxApiHeader,
+    pub key: u64,
+    pub count: u64,
+    pub data: *const c_void,
+}
+
+/// `ffxQueryDescDenoiserGetDefaultKeyValue` (`ffx_denoiser.h:502-516`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct QueryDescDenoiserGetDefaultKeyValue {
+    pub header: FfxApiHeader,
+    pub key: u64,
+    pub count: u64,
+    pub data: *mut c_void,
+}
+
+/// Deeper guide roles are rejected before an FFX call, because the provider access-violates on a
+/// depth-aspect guide (`PORTING-MANIFEST-ffx.md` §7). Returns the DXGI formats that must never be
+/// handed to the denoiser as `linearDepth`/`motionVectors`/`normals`.
+#[must_use]
+pub const fn is_depth_aspect_format(dxgi_format: u32) -> bool {
+    // D32_FLOAT_S8X24_UINT, D32_FLOAT, D24_UNORM_S8_UINT, D16_UNORM, and the typeless parents
+    // (R32G8X24, R24G8, R16). A denoiser guide must be a plain R32_FLOAT / *_FLOAT resource.
+    matches!(dxgi_format, 19 | 20 | 40 | 44 | 45 | 53 | 55)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -761,6 +1040,135 @@ mod tests {
         assert_eq!(offset_of!(QueryDescGetVersions, output_count), 32);
         assert_eq!(size_of::<QueryGetProviderVersion>(), 32);
         assert_eq!(size_of::<FfxAllocationCallbacks>(), 24);
+    }
+
+    #[test]
+    fn the_denoiser_structs_match_the_sdk_c_layout() {
+        // x64 values from `ffx_denoiser.h` (SDK 1.2.1) / `ffx_api_types.h`. The per-signal
+        // descriptor is chained after the common one, so a wrong size shifts every guide.
+        assert_eq!(size_of::<ConfigureDescGlobalDebug>(), 40);
+        assert_eq!(offset_of!(ConfigureDescGlobalDebug, effect_id), 16);
+        assert_eq!(offset_of!(ConfigureDescGlobalDebug, fp_message), 24);
+        assert_eq!(offset_of!(ConfigureDescGlobalDebug, debug_level), 32);
+        assert_eq!(size_of::<FfxApiFloatCoords3D>(), 12);
+        assert_eq!(size_of::<FfxApiFloat4>(), 16);
+        assert_eq!(size_of::<FfxApiMatrix4x4>(), 64);
+        assert_eq!(size_of::<FfxApiFloatBounds>(), 8);
+        assert_eq!(size_of::<CreateContextDescDenoiser>(), 40);
+        assert_eq!(offset_of!(CreateContextDescDenoiser, version), 16);
+        assert_eq!(offset_of!(CreateContextDescDenoiser, max_render_size), 20);
+        assert_eq!(offset_of!(CreateContextDescDenoiser, signal_flags), 28);
+        assert_eq!(
+            offset_of!(CreateContextDescDenoiser, checkerboard_signal_flags),
+            32
+        );
+        assert_eq!(offset_of!(CreateContextDescDenoiser, flags), 36);
+        assert_eq!(size_of::<FfxApiDenoiserSignal>(), 104);
+        assert_eq!(offset_of!(FfxApiDenoiserSignal, input), 0);
+        assert_eq!(offset_of!(FfxApiDenoiserSignal, output), 48);
+        assert_eq!(offset_of!(FfxApiDenoiserSignal, checkerboard_origin), 96);
+        assert_eq!(size_of::<DispatchDescDenoiser>(), 448);
+        assert_eq!(offset_of!(DispatchDescDenoiser, command_list), 16);
+        assert_eq!(offset_of!(DispatchDescDenoiser, linear_depth), 24);
+        assert_eq!(offset_of!(DispatchDescDenoiser, motion_vectors), 72);
+        assert_eq!(offset_of!(DispatchDescDenoiser, normals), 120);
+        assert_eq!(offset_of!(DispatchDescDenoiser, specular_albedo), 168);
+        assert_eq!(offset_of!(DispatchDescDenoiser, diffuse_albedo), 216);
+        assert_eq!(offset_of!(DispatchDescDenoiser, motion_vector_scale), 264);
+        assert_eq!(offset_of!(DispatchDescDenoiser, jitter_offsets), 276);
+        assert_eq!(offset_of!(DispatchDescDenoiser, camera_position_delta), 284);
+        assert_eq!(offset_of!(DispatchDescDenoiser, view), 296);
+        assert_eq!(offset_of!(DispatchDescDenoiser, projection), 360);
+        assert_eq!(offset_of!(DispatchDescDenoiser, linear_depth_bounds), 424);
+        assert_eq!(offset_of!(DispatchDescDenoiser, render_size), 432);
+        assert_eq!(offset_of!(DispatchDescDenoiser, frame_index), 440);
+        assert_eq!(offset_of!(DispatchDescDenoiser, flags), 444);
+        assert_eq!(size_of::<DispatchDescDenoiserDominantLight>(), 152);
+        assert_eq!(offset_of!(DispatchDescDenoiserDominantLight, signal), 16);
+        assert_eq!(
+            offset_of!(DispatchDescDenoiserDominantLight, direction),
+            120
+        );
+        assert_eq!(offset_of!(DispatchDescDenoiserDominantLight, emission), 132);
+        assert_eq!(
+            offset_of!(DispatchDescDenoiserDominantLight, angular_radius),
+            144
+        );
+        assert_eq!(size_of::<DispatchDescDenoiserAmbientOcclusion>(), 120);
+        assert_eq!(size_of::<DispatchDescDenoiserSpecularOcclusion>(), 120);
+        assert_eq!(size_of::<DispatchDescDenoiserDirectDiffuse>(), 120);
+        assert_eq!(size_of::<ConfigureDescDenoiserKeyValue>(), 40);
+        assert_eq!(offset_of!(ConfigureDescDenoiserKeyValue, key), 16);
+        assert_eq!(offset_of!(ConfigureDescDenoiserKeyValue, count), 24);
+        assert_eq!(offset_of!(ConfigureDescDenoiserKeyValue, data), 32);
+        assert_eq!(size_of::<QueryDescDenoiserGetDefaultKeyValue>(), 40);
+    }
+
+    #[test]
+    fn the_denoiser_desc_types_and_version_match_the_sdk_macros() {
+        assert_eq!(FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER, 0x0005_0001);
+        assert_eq!(FFX_API_CONFIGURE_DESC_TYPE_DENOISER_KEYVALUE, 0x0005_0021);
+        assert_eq!(FFX_API_DISPATCH_DESC_TYPE_DENOISER, 0x0005_0041);
+        assert_eq!(
+            FFX_API_DISPATCH_DESC_TYPE_DENOISER_DOMINANT_LIGHT,
+            0x0005_0046
+        );
+        assert_eq!(
+            FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE,
+            0x0005_0044
+        );
+        assert_eq!(
+            FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
+            0x0005_0043
+        );
+        assert_eq!(
+            FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE,
+            0x0005_0081
+        );
+        // FFX_DENOISER_VERSION = (major << 22) | (minor << 12) | patch.
+        assert_eq!(FFX_DENOISER_VERSION, 0x0040_2001);
+        assert_eq!(denoiser_version_text(FFX_DENOISER_VERSION), "1.2.1");
+        assert_eq!(FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, 1 << 3);
+        assert_eq!(FFX_DENOISER_DISPATCH_RESET, 1 << 0);
+        assert_eq!(FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO, 1 << 1);
+    }
+
+    #[test]
+    fn the_matrix_helpers_preserve_the_sdk_row_major_convention() {
+        let identity = FfxApiMatrix4x4::identity().to_row_major();
+        assert_eq!(
+            identity,
+            [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]
+        );
+        let mut values = [0.0f32; 16];
+        for (index, value) in values.iter_mut().enumerate() {
+            *value = index as f32;
+        }
+        assert_eq!(
+            FfxApiMatrix4x4::from_row_major(&values).to_row_major(),
+            values
+        );
+        assert_eq!(FfxApiMatrix4x4::from_row_major(&values).rows[3].w, 15.0);
+    }
+
+    #[test]
+    fn depth_aspect_guides_are_recognised_before_ffx_is_called() {
+        // D32_FLOAT, D24_UNORM_S8_UINT, D32_FLOAT_S8X24_UINT, D16_UNORM and their typeless parents.
+        for format in [19u32, 20, 40, 44, 45, 53, 55] {
+            assert!(
+                is_depth_aspect_format(format),
+                "DXGI {format} is a depth/typeless guide format and must be rejected"
+            );
+        }
+        // R32_FLOAT (the only legal linear-depth guide), R16G16_FLOAT, R16G16B16A16_FLOAT.
+        for format in [41u32, 34, 10, 28] {
+            assert!(
+                !is_depth_aspect_format(format),
+                "DXGI {format} is a colour/float guide and must be accepted"
+            );
+        }
     }
 
     #[test]

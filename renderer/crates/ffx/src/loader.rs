@@ -33,13 +33,17 @@ use windows::core::{Interface, PCWSTR};
 
 use crate::FfxError;
 use crate::api::{
-    self, CreateBackendDx12Desc, CreateContextDescUpscale, CreateContextDescUpscaleVersion,
-    FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
-    FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION,
-    FFX_API_QUERY_DESC_TYPE_GET_VERSIONS, FFX_API_RETURN_OK, FFX_UPSCALER_VERSION, FfxApiHeader,
-    FfxContext, PfnFfxConfigure, PfnFfxCreateContext, PfnFfxDestroyContext, PfnFfxDispatch,
-    PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
+    self, ConfigureDescGlobalDebug, CreateBackendDx12Desc, CreateContextDescDenoiser,
+    CreateContextDescUpscale, CreateContextDescUpscaleVersion,
+    FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG, FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
+    FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION, FFX_API_QUERY_DESC_TYPE_GET_VERSIONS,
+    FFX_API_RETURN_OK, FFX_DENOISER_SIGNAL_NONE, FFX_DENOISER_VERSION, FFX_UPSCALER_VERSION,
+    FfxApiHeader, FfxContext, PfnFfxConfigure, PfnFfxCreateContext, PfnFfxDestroyContext,
+    PfnFfxDispatch, PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
 };
+use crate::guarded;
 
 // ---------------------------------------------------------------------------------------------
 // DLL specifications
@@ -295,6 +299,32 @@ impl FfxLibrary {
         Ok(library)
     }
 
+    /// Load the loader DLL and preload the Ray Regeneration provider
+    /// (`amd_fidelityfx_denoiser_dx12.dll`, expected file version 1.2.1).
+    ///
+    /// `ffxConfigure` is optional here, exactly like the frozen host
+    /// (`fsr_ray_regeneration.cpp:415`): it is only used to route provider messages into the
+    /// diagnostic sink. A loader without it still serves the denoiser.
+    pub fn load_denoiser() -> Result<Self, FfxError> {
+        let library = Self::load_for(&DENOISER_DLL)?;
+        let provider_path = library
+            .provider
+            .as_ref()
+            .map_or("(not preloaded)", |module| module.path.as_str());
+        evidence(format!(
+            "[rt-denoise] denoiser module preloaded: '{provider_path}' (expected provider 1.2.1)"
+        ));
+        evidence(format!(
+            "[rt-denoise] ffx-api resolved (createContext/destroyContext/query/dispatch{})",
+            if library.configure.is_some() {
+                "/configure"
+            } else {
+                ""
+            }
+        ));
+        Ok(library)
+    }
+
     /// Load the loader DLL and one effect provider through the data-driven search order.
     pub fn load_for(provider_spec: &'static DllSpec) -> Result<Self, FfxError> {
         let loader = Module::load(&LOADER_DLL)?;
@@ -437,16 +467,23 @@ impl FfxLibrary {
         };
         let mut context = context;
         let code = unsafe { (self.query)(&mut context, &mut descriptor.header) };
-        if code != FFX_API_RETURN_OK || descriptor.version_name.is_null() {
+        if code != FFX_API_RETURN_OK {
             return Err(FfxError::Api {
                 call: "ffxQuery(GetProviderVersion)",
                 code,
                 text: api::return_code_text(code),
             });
         }
+        // The frozen host accepts a null name and logs it as `(null)`
+        // (`fsr_ray_regeneration.cpp:522-524`): the denoiser provider fills the id but leaves the
+        // name pointer unset, so treating that as a failed query would hide a live context.
         Ok(ProviderVersion {
             id: descriptor.version_id,
-            name: copy_c_string(descriptor.version_name),
+            name: if descriptor.version_name.is_null() {
+                "(null)".to_owned()
+            } else {
+                copy_c_string(descriptor.version_name)
+            },
         })
     }
 
@@ -599,6 +636,96 @@ impl FfxLibrary {
         })
     }
 
+    /// `ffxCreateContext(ffxCreateContextDescDenoiser)` for Ray Regeneration.
+    ///
+    /// The descriptor chain is heap-allocated and owned by the returned [`DenoiserContext`]:
+    /// `ffx_denoiser.h` keeps `maxRenderSize`/`signalFlags` live for the context's lifetime, and
+    /// changing either requires a fresh context (the caller must wait for the GPU to idle first).
+    ///
+    /// `signal_flags` is the *fallback* contract (dominant light visibility by default in the
+    /// frozen host). The shipped direct-diffuse route adds `DIRECT_DIFFUSE` only once the shared
+    /// G-buffer exists; that switch is a context recreate, not a dispatch flag.
+    pub fn create_denoiser_context(
+        &self,
+        device: &ID3D12Device,
+        max_render: (u32, u32),
+        signal_flags: u32,
+        flags: u32,
+    ) -> Result<DenoiserContext, FfxError> {
+        if max_render.0 == 0 || max_render.1 == 0 {
+            return Err(FfxError::Argument {
+                message: "ffxCreateContext: denoiser maxRenderSize must be non-zero".to_owned(),
+            });
+        }
+        if signal_flags == FFX_DENOISER_SIGNAL_NONE {
+            return Err(FfxError::Argument {
+                message: "ffxCreateContext: denoiser needs at least one signal flag".to_owned(),
+            });
+        }
+        let mut descs = Box::new(DenoiserContextDescs {
+            denoiser: CreateContextDescDenoiser {
+                header: FfxApiHeader {
+                    r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
+                    next: ptr::null_mut(),
+                },
+                version: FFX_DENOISER_VERSION,
+                max_render_size: api::FfxApiDimensions2D {
+                    width: max_render.0,
+                    height: max_render.1,
+                },
+                signal_flags,
+                checkerboard_signal_flags: FFX_DENOISER_SIGNAL_NONE,
+                flags,
+            },
+            backend: CreateBackendDx12Desc {
+                header: FfxApiHeader {
+                    r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12,
+                    next: ptr::null_mut(),
+                },
+                device: Interface::as_raw(device),
+            },
+        });
+        // Compute child pointers after the Box allocation; the descs never move again.
+        let backend = &mut descs.backend as *mut CreateBackendDx12Desc as *mut FfxApiHeader;
+        descs.denoiser.header.next = backend;
+
+        // SAFETY: `descs` is heap-allocated, fully initialised and owned by the returned context;
+        // the guarded create catches a provider fault instead of losing the client.
+        let raw = unsafe { guarded::create_guarded(self, &mut descs.denoiser.header) }?;
+        let provider = match self.provider_version(raw) {
+            Ok(provider) => Some(provider),
+            Err(error) => {
+                evidence(format!(
+                    "[rt-denoise] ffxQuery(GetProviderVersion) failed after create: {error}"
+                ));
+                None
+            }
+        };
+        Ok(DenoiserContext {
+            raw,
+            _descs: descs,
+            max_render,
+            signal_flags,
+            flags,
+            provider,
+        })
+    }
+
+    /// Route one effect's provider messages into the diagnostic sink
+    /// (`ffxConfigureDescGlobalDebug`, `effect_id` is e.g. [`FFX_API_EFFECT_ID_DENOISER`]).
+    pub fn configure_global_debug(&self, effect_id: u64) -> Result<(), FfxError> {
+        let desc = ConfigureDescGlobalDebug {
+            header: FfxApiHeader {
+                r#type: FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG,
+                next: ptr::null_mut(),
+            },
+            effect_id,
+            fp_message: Some(message_callback),
+            debug_level: FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
+        };
+        self.configure(ptr::null_mut(), &desc.header)
+    }
+
     /// `ffxDestroyContext`. The caller must have waited for the GPU to idle first.
     pub fn destroy_context(&self, context: &mut FfxContext) {
         if context.is_null() {
@@ -619,6 +746,11 @@ impl FfxLibrary {
         self.destroy_context(&mut context.raw);
     }
 
+    /// Destroy a typed denoiser context (the retained descriptor chain drops afterwards).
+    pub fn destroy_denoiser_context(&self, context: &mut DenoiserContext) {
+        self.destroy_context(&mut context.raw);
+    }
+
     /// The raw `ffxDispatch` pointer, for [`crate::guarded::dispatch_guarded`].
     pub(crate) fn dispatch_pointer(&self) -> PfnFfxDispatch {
         self.dispatch
@@ -634,6 +766,33 @@ pub struct UpscaleContext {
     pub max_upscale: (u32, u32),
     pub flags: u32,
     pub provider: Option<ProviderVersion>,
+}
+
+/// One Ray Regeneration context created by [`FfxLibrary::create_denoiser_context`].
+pub struct DenoiserContext {
+    raw: FfxContext,
+    /// Kept alive for the entire context lifetime (SDK header contract).
+    _descs: Box<DenoiserContextDescs>,
+    pub max_render: (u32, u32),
+    pub signal_flags: u32,
+    pub flags: u32,
+    pub provider: Option<ProviderVersion>,
+}
+
+impl DenoiserContext {
+    pub fn raw(&self) -> FfxContext {
+        self.raw
+    }
+
+    /// `true` when the context can serve this render size with its current signal set.
+    pub fn covers(&self, render: (u32, u32)) -> bool {
+        self.max_render.0 >= render.0 && self.max_render.1 >= render.1
+    }
+}
+
+struct DenoiserContextDescs {
+    denoiser: CreateContextDescDenoiser,
+    backend: CreateBackendDx12Desc,
 }
 
 impl UpscaleContext {

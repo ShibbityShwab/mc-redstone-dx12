@@ -154,6 +154,11 @@ pub enum CompilePath {
     /// Runtime `D3DCompile` (`d3dcompiler_47.dll`) producing DXBC
     /// (`dx12_device.cpp:3923-3939`) — path A/B/C of the support manifest.
     RuntimeD3DCompile,
+    /// The source is pinned, embedded and hashed, but this build produces **no** artifact for it.
+    /// NRC's `cs_6_5` entries are compiled per entry point by the oracle's runtime DXC loader
+    /// (`nrc_gi.cpp:268-311`); the Rust NRC stage (next W5 step) must add those artifacts, and
+    /// until then the pinned copy is the single source of truth.
+    SourceOnly,
     /// A checked-in DXIL blob with no committed generator (path E).
     EmbeddedDxil,
 }
@@ -166,6 +171,7 @@ impl CompilePath {
             Self::BuildTimeDxc => "build-time-dxc",
             Self::RuntimeDxc => "runtime-dxc",
             Self::RuntimeD3DCompile => "d3dcompile",
+            Self::SourceOnly => "source-only",
             Self::EmbeddedDxil => "embedded-dxil",
         }
     }
@@ -246,6 +252,10 @@ pub struct ShaderDesc {
     pub cpp_header: Option<&'static str>,
     /// `source sha256` recorded in [`Self::cpp_header`].
     pub cpp_sha256: Option<&'static str>,
+    /// SHA-256 of the generated header's **embedded source text**, when it differs from the
+    /// recorded hash (a stale header that has moved since it was generated). `None` means the
+    /// header has no independently pinned body or its body matches [`Self::cpp_sha256`].
+    pub cpp_body_sha256: Option<&'static str>,
     /// Generation script, when this source is embedded into C++.
     pub generator: Option<&'static str>,
     /// Wave that owns the source/compile decision.
@@ -336,7 +346,11 @@ const RT_SUN_CONE_SHADOW_HLSL: &str =
     include_str!("../../../../native/shaders/rt_sun_cone_shadow.hlsl");
 const RT_LIGHTING_HLSL: &str = include_str!("../../../../native/shaders/rt_lighting.hlsl");
 const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_reflections.hlsl");
-const NRC_GI_HLSL: &str = include_str!("../../../../native/shaders/nrc_gi.hlsl");
+// NRC is W5-owned: the renderer keeps its own pinned copy (byte-identical to the frozen
+// `native/shaders/nrc_gi.hlsl` at `cpp-reference-2026-12-13`, SHA-256 below) so the stale
+// generated C++ header cannot become the Rust source of truth. `tests/catalog.rs` pins all
+// three hashes: the copy, the header's recorded hash and whatever the header actually embeds.
+const NRC_GI_HLSL: &str = include_str!("../hlsl/nrc_gi.hlsl");
 /// The RT snapshots that used to live inside `redstone-rt`; W4.2 moved them here so every RT
 /// library is catalogued, embedded and compiled by one build path.
 const DXR_SMOKE_HLSL: &str = include_str!("../hlsl/dxr_smoke.hlsl");
@@ -364,6 +378,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/rt_sun_cone_hlsl.h"),
         cpp_sha256: Some("bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"),
+        cpp_body_sha256: None,
         generator: Some("native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::rtpso / redstone-rt::sun_mask (W4.2/W4.3)",
@@ -390,6 +405,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/rt_lighting_hlsl.h"),
         cpp_sha256: Some("93a61e95f8a7fc56d397c99daab462bf5e7775e52fe44fed82bcfe9cf1677385"),
+        cpp_body_sha256: None,
         generator: Some("native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::radiance (W4.4)",
@@ -412,6 +428,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/rt_reflections_hlsl.h"),
         cpp_sha256: Some("a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496"),
+        cpp_body_sha256: None,
         generator: Some("native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::reflections (W4.5)",
@@ -424,21 +441,28 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::NrcGi,
         display_name: "NRC GI compute library",
-        source_path: "native/shaders/nrc_gi.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/nrc_gi.hlsl",
         source: NRC_GI_HLSL,
         entry: NRC_ENTRY,
         target: TargetProfile::Cs6_5,
-        compile_path: CompilePath::RuntimeDxc,
+        compile_path: CompilePath::SourceOnly,
         defines: &[],
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/nrc_gi_hlsl.h"),
         cpp_sha256: Some("eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e"),
+        cpp_body_sha256: Some("a3d64df835d7bea71a77117dedaba88517331db6037e8050fc12fe14a5063109"),
         generator: Some("native/shaders/embed-nrc.ps1"),
         wave: "W5",
         owner: "redstone-ffx::radiance_cache (W5)",
-        notes: "Owned by W5; W1 only catalogs and embeds the source. C++ compiles \
-                each entry separately with `-T cs_6_5 -E <entry>` (nrc_gi.cpp:268-311) \
-                and embeds a STALE copy — see `oracle_header_sync`.",
+        notes: "W5-owned. The pinned copy is the frozen source at tag \
+                cpp-reference-2026-12-13 (sha256 ba30a880…, 1303 lines). The generated C++ \
+                header native/src/nrc_gi_hlsl.h is STALE: it records `source sha256 = \
+                eba62f2b…`, embeds a body whose own SHA-256 is a3d64df8… and is 1278 lines — \
+                25 lines shorter, missing the three 2026-12-11 sanitize/clamp blocks \
+                (calibration, composite prediction, final GI clamp). The ~311-line figure in the \
+                W5 hand-off is not what this tree contains. SourceOnly: no Rust artifact yet; \
+                the oracle compiles each entry separately with `-T cs_6_5 -E <entry>` \
+                (nrc_gi.cpp:268-311).",
     },
     ShaderDesc {
         id: ShaderId::DxrSmoke,
@@ -452,6 +476,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: None,
         cpp_sha256: None,
+        cpp_body_sha256: None,
         generator: None,
         wave: "W4",
         owner: "redstone-rt::dxr (W4.0)",
@@ -471,6 +496,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: None,
         cpp_sha256: None,
+        cpp_body_sha256: None,
         generator: None,
         wave: "W4",
         owner: "redstone-rt::sun_mask::probe (W4.1 numeric self-test)",
@@ -489,6 +515,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018", "-E CSMain"],
         cpp_header: None,
         cpp_sha256: None,
+        cpp_body_sha256: None,
         generator: None,
         wave: "W4",
         owner: "redstone-rt::gbuffer (W4.7)",
@@ -507,6 +534,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018", "-E CSMain"],
         cpp_header: None,
         cpp_sha256: None,
+        cpp_body_sha256: None,
         generator: None,
         wave: "W4",
         owner: "redstone-rt::hand_denoise (W4.8)",
@@ -525,6 +553,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018", "-E CSMain"],
         cpp_header: None,
         cpp_sha256: None,
+        cpp_body_sha256: None,
         generator: None,
         wave: "W4",
         owner: "redstone-rt::hand_denoise (W4.8)",
@@ -1012,8 +1041,12 @@ mod tests {
                 shader.source.len()
             );
             // include_str! must resolve to the source_path the catalog claims, and a
-            // renderer-owned source must live under `renderer/crates/shaders/hlsl/`.
-            let expected_path = if shader.cpp_header.is_some() {
+            // renderer-owned source must live under `renderer/crates/shaders/hlsl/`. NRC is the
+            // deliberate exception: W5 pins its own copy so the stale C++ header is not the
+            // Rust source of truth.
+            let expected_path = if shader.id == ShaderId::NrcGi {
+                "renderer/crates/shaders/hlsl/nrc_gi.hlsl".to_owned()
+            } else if shader.cpp_header.is_some() {
                 format!("native/shaders/{}.hlsl", shader.id.slug())
             } else {
                 format!("renderer/crates/shaders/hlsl/{}.hlsl", shader.id.slug())
@@ -1071,7 +1104,7 @@ mod tests {
                     "NrcGiCalib",
                     "NrcGiModulate",
                 ],
-                CompilePath::RuntimeDxc,
+                CompilePath::SourceOnly,
             ),
             (
                 ShaderId::DxrSmoke,
@@ -1225,6 +1258,7 @@ mod tests {
             let Some(header) = shader.cpp_header else {
                 // Renderer-owned sources (W4.2 snapshots) have no generated C++ header.
                 assert!(shader.cpp_sha256.is_none());
+                assert!(shader.cpp_body_sha256.is_none());
                 assert!(shader.generator.is_none());
                 continue;
             };
@@ -1237,6 +1271,15 @@ mod tests {
                 shader.id.slug()
             );
             assert!(shader.generator.is_some(), "{}", shader.id.slug());
+            if let Some(body) = shader.cpp_body_sha256 {
+                assert_eq!(body.len(), 64, "{} body sha256 length", shader.id.slug());
+                assert_ne!(
+                    body,
+                    recorded,
+                    "{}: a body hash equal to the recorded hash is not a stale-header record",
+                    shader.id.slug()
+                );
+            }
         }
     }
 

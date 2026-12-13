@@ -31,12 +31,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtClearScene(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseConfigure(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _enabled: jboolean,
-    _signal: jint,
-    _penumbraTenths: jint,
+    enabled: jboolean,
+    signal: jint,
+    penumbraTenths: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::rt_denoise_configure(enabled != JNI_FALSE, signal, penumbraTenths);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Runs the FSR Ray Regeneration denoiser on the visibility mask and writes R16_FLOAT resolved visibility.
@@ -90,7 +93,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseSmokeTest
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_denoise_smoke_test(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -100,7 +103,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseStatus(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::rt_denoise_status(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

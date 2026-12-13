@@ -9,8 +9,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use redstone_shaders::{
-    ALL_SHADERS, CPP_RT_LIBRARY_COUNT, PENDING_SHADERS, ShaderId, compile_path, entry, fnv1a64,
-    hash, manifest, normalize_newlines, rt_library_count, source, source_sha256, target,
+    ALL_SHADERS, CPP_RT_LIBRARY_COUNT, HeaderSync, PENDING_SHADERS, ShaderId, compile_path,
+    descriptor, entry, fnv1a64, hash, manifest, normalize_newlines, oracle_header_sync,
+    rt_library_count, sha256_hex, source, source_sha256, target,
 };
 
 fn repo_root() -> PathBuf {
@@ -130,8 +131,18 @@ fn authored_catalog_paths_exist() {
                 shader.id.slug()
             );
         }
-        // A renderer-owned source lives under the shaders crate, never the frozen tree.
-        if shader.cpp_header.is_none() {
+        // A renderer-owned source lives under the shaders crate, never the frozen tree. NRC is
+        // the W5-owned exception: it has a generated C++ header *and* a pinned Rust copy, because
+        // that header is stale (see `nrc_pinned_copy_and_stale_header_are_documented`).
+        if shader.id == ShaderId::NrcGi {
+            assert!(
+                shader
+                    .source_path
+                    .starts_with("renderer/crates/shaders/hlsl/"),
+                "{}: the pinned NRC copy must live in the catalog crate",
+                shader.id.slug()
+            );
+        } else if shader.cpp_header.is_none() {
             assert!(
                 shader
                     .source_path
@@ -141,6 +152,100 @@ fn authored_catalog_paths_exist() {
             );
         }
     }
+}
+
+/// The HLSL text embedded in a generated `*_hlsl.h` (chunked `R"NzRcGi(...)NzRcGi"` literals).
+///
+/// Newline-normalised: the header file is CRLF, the embedded literal content is LF.
+fn generated_header_body(relative: &str) -> String {
+    let text = read(relative);
+    let mut inside = false;
+    let mut body = String::new();
+    for line in text.lines() {
+        if line == ")NzRcGi\"" {
+            inside = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("R\"NzRcGi(") {
+            inside = true;
+            if !rest.is_empty() {
+                body.push_str(rest);
+                body.push('\n');
+            }
+            continue;
+        }
+        if inside {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    body.trim_end_matches('\n').to_owned()
+}
+
+#[test]
+fn nrc_pinned_copy_and_stale_header_are_documented() {
+    // W5's NRC prerequisite. Three different hashes prove three different texts:
+    //   * the *current* source (renderer/shaders/hlsl/nrc_gi.hlsl == native/shaders, 1303 lines);
+    //   * the hash native/src/nrc_gi_hlsl.h *records* (eba62f2b…);
+    //   * the hash of what that header *actually embeds* (a3d64df8…, 1278 lines).
+    // The W5 hand-off said "~311 lines stale"; the tree contains a 25-line delta (three
+    // 2026-12-11 sanitize/clamp blocks plus three blank lines), so the number is pinned here.
+    const SOURCE_SHA: &str = "ba30a88076ae4fbf234bef57f4511a3df9d75b155e8537f748b1225f513c6b48";
+    const DECLARED_SHA: &str = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
+    const BODY_SHA: &str = "a3d64df835d7bea71a77117dedaba88517331db6037e8050fc12fe14a5063109";
+
+    let pinned = read("renderer/crates/shaders/hlsl/nrc_gi.hlsl");
+    let frozen = read("native/shaders/nrc_gi.hlsl");
+    assert_eq!(
+        normalize_newlines(&pinned),
+        normalize_newlines(&frozen),
+        "the pinned NRC copy must stay byte-identical to the frozen source"
+    );
+    assert_eq!(
+        source_sha256(ShaderId::NrcGi),
+        SOURCE_SHA,
+        "the catalog's NRC source hash moved; update the pin deliberately"
+    );
+    assert_eq!(
+        sha256_hex(normalize_newlines(&frozen).as_bytes()),
+        SOURCE_SHA
+    );
+    assert_eq!(pinned.lines().count(), 1303);
+
+    let header = "native/src/nrc_gi_hlsl.h";
+    assert_eq!(header_recorded_sha256(header), DECLARED_SHA);
+    let body = generated_header_body(header);
+    assert_eq!(sha256_hex(normalize_newlines(&body).as_bytes()), BODY_SHA);
+    assert_eq!(body.lines().count(), 1278);
+    assert_eq!(
+        pinned.lines().count() - body.lines().count(),
+        25,
+        "the documented stale-header delta is 25 lines, not the ~311 in the hand-off"
+    );
+    // The three 2026-12-11 sanitize/clamp blocks exist in the current source and not in the header.
+    for marker in [
+        "Sanitize the inference output before it enters the calibration sums",
+        "Same sanitize as the calibration",
+        "Final belt-and-braces clamp",
+    ] {
+        assert!(pinned.contains(marker), "source lost marker {marker:?}");
+        assert!(
+            !body.contains(marker),
+            "the header unexpectedly contains {marker:?}; regenerate it and update this pin"
+        );
+    }
+    assert_eq!(
+        descriptor(ShaderId::NrcGi).cpp_body_sha256,
+        Some(BODY_SHA),
+        "the catalog must record the stale header's embedded-body hash"
+    );
+    assert_eq!(
+        oracle_header_sync(ShaderId::NrcGi),
+        HeaderSync::Stale {
+            recorded: DECLARED_SHA
+        }
+    );
+    assert_eq!(compile_path(ShaderId::NrcGi).as_str(), "source-only");
 }
 
 #[test]
