@@ -260,6 +260,10 @@ DXGI_FORMAT hdrChooseSwapChainFormat(HWND hwnd, bool* outHdr, std::string& note)
             hdrPaperWhiteNits());
     }
     note = buf;
+    // The caller needs BOTH outputs: the format alone is not enough (a 10-bit
+    // buffer without PQ would be marked SDR). Missing this assignment shipped
+    // once and produced `fmt=24 hdr=0` on a real client launch.
+    if (outHdr) *outHdr = hdr;
 
     {
         std::lock_guard<std::mutex> lk(gCacheMtx);

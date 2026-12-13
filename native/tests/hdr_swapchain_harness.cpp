@@ -970,6 +970,19 @@ int main(int argc, char** argv)
     dx12mc::HdrOutput hdrOut{};
     int hdrCount = 0;
     printDisplays(&hdrOut, &hdrCount);
+
+    // The format and the "is HDR" flag are two outputs of the same decision;
+    // a mismatch is what once produced a 10-bit swapchain tagged SDR.
+    {
+        bool chosenHdr = false;
+        std::string chosenNote;
+        const DXGI_FORMAT chosen =
+            dx12mc::hdrChooseSwapChainFormat(nullptr, &chosenHdr, chosenNote);
+        const bool hdrFmt = (chosen == DXGI_FORMAT_R10G10B10A2_UNORM);
+        std::printf("\n== hdrChooseSwapChainFormat ==\n  note: %s\n", chosenNote.c_str());
+        check(chosenHdr == hdrFmt,
+            "format and hdr flag agree (force mode)", chosenNote.c_str());
+    }
     Gpu g;
     std::string err;
     if (!initGpu(g, wantDebugLayer, err)) {

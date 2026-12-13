@@ -131,6 +131,12 @@ $profileKeys = [ordered]@{
     'rt_nrc'             = '1'
     'rt_shadow_strength' = '55'
     'rt_sun_cone_live'   = '1'
+    # HDR10 presentation. Default 0 = SDR (the shipped default); override with
+    # -Overrides "hdr=1" (auto: HDR only when Windows HDR is on) or "hdr=2"
+    # (force) to measure the 10-bit PQ path. The swapchain format is fixed at
+    # surface creation, so a change applies to the next client launch.
+    'hdr'                = '0'
+    'hdr_paper_white_nits' = '203'
     # Experimental RTGI selectors are NOT part of the shipped profile. They are
     # pinned here so a leftover value from an A/B probe can never silently turn
     # the gate into a radiance-mode measurement (2026-12-10: the instance file
