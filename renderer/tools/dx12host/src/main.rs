@@ -6,4 +6,3 @@ fn main() {
         redstone_diag::log_path().display()
     );
 }
-

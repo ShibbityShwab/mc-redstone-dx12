@@ -10,4 +10,3 @@ pub const ABI_VERSION: u32 = 1;
 
 /// Name of the DLL the Java adapter loads.
 pub const DLL_NAME: &str = "dx12_mc.dll";
-

@@ -1,0 +1,236 @@
+Microsoft (R) COFF/PE Dumper Version 14.44.35230.0
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+
+Dump of file native/out/dx12_mc.dll
+
+File Type: DLL
+
+  Section contains the following exports for dx12_mc.dll
+
+    00000000 characteristics
+    FFFFFFFF time date stamp
+        0.00 version
+           1 ordinal base
+         208 number of functions
+         208 number of names
+
+    ordinal hint RVA      name
+
+          1    0 0010F0A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AcquireSurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AcquireSurface
+          2    1 0011EE10 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgIsActive = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgIsActive
+          3    2 0011EE20 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgReset = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AmdFgReset
+          4    3 00117230 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleBegin = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleBegin
+          5    4 001172A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDraw = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDraw
+          6    5 001172F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDrawIndexed = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDrawIndexed
+          7    6 00117340 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDrawIndexedIndirect = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleDrawIndexedIndirect
+          8    7 001173D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleEnd = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleEnd
+          9    8 00117400 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundlePoolCreate = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundlePoolCreate
+         10    9 00117620 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundlePoolDestroy = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundlePoolDestroy
+         11    A 00117650 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleRecordPartition = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleRecordPartition
+         12    B 00118640 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleRecordPartitionShared = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleRecordPartitionShared
+         13    C 001192B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetDescriptorTable = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetDescriptorTable
+         14    D 00119310 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetIndexBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetIndexBuffer
+         15    E 001193E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetPipelineState = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetPipelineState
+         16    F 001194D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetVertexBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncBundleSetVertexBuffer
+         17   10 001195E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncCurrentFrameSlot = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncCurrentFrameSlot
+         18   11 00119600 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncCurrentFrameValue = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncCurrentFrameValue
+         19   12 00119620 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorAllocate = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorAllocate
+         20   13 00119670 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorCreate = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorCreate
+         21   14 001197F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorDestroy = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorDestroy
+         22   15 00119850 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorGpuHandle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorGpuHandle
+         23   16 00119880 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorRegionBase = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorRegionBase
+         24   17 001198C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorResetFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorResetFrame
+         25   18 001198E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorWriteCBV = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorWriteCBV
+         26   19 00119970 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorWriteSRV = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncDescriptorWriteSRV
+         27   1A 001199D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorAddBundle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorAddBundle
+         28   1B 001199F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorAddTransition = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorAddTransition
+         29   1C 00119A50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorCreate = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorCreate
+         30   1D 00119D30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorDestroy = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorDestroy
+         31   1E 00119D50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorEndFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorEndFrame
+         32   1F 00119D60 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorIsFrameInProgress = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorIsFrameInProgress
+         33   20 00119D80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorLastFenceValue = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorLastFenceValue
+         34   21 00119D90 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorTryBeginFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorTryBeginFrame
+         35   22 00119DA0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorWaitFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncExecutorWaitFrame
+         36   23 00119DD0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceCreate = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceCreate
+         37   24 00119ED0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceDestroy = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceDestroy
+         38   25 00119F00 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceIsComplete = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceIsComplete
+         39   26 00119F20 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceRegisterCallback = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceRegisterCallback
+         40   27 0011A0A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceSignal = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceSignal
+         41   28 0011A0D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceWait = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncFenceWait
+         42   29 0011A100 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareCBVBuffers = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareCBVBuffers
+         43   2A 0011A290 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareIndexBuffers = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareIndexBuffers
+         44   2B 0011A420 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareTextureViews = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncPrepareTextureViews
+         45   2C 000F8010 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderBeginFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderBeginFrame
+         46   2D 000F8270 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderIsRecordingReady = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderIsRecordingReady
+         47   2E 000F8280 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitComplete = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitComplete
+         48   2F 000F84E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitRecordingReady = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitRecordingReady
+         49   30 000F84F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncSendCommandsReady = Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncSendCommandsReady
+         50   31 000F8500 Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandList = Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandList
+         51   32 000F8750 Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandListWithWait = Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginCommandListWithWait
+         52   33 000F89B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginRenderPass = Java_com_xgdt_dx12_dx12_Dx12Native_dx12BeginRenderPass
+         53   34 0010F190 Java_com_xgdt_dx12_dx12_Dx12Native_dx12BlitSurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12BlitSurface
+         54   35 000F9040 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearAsyncRenderCtx = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearAsyncRenderCtx
+         55   36 000F9050 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTexture
+         56   37 000F92E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTextureRegion = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearColorTextureRegion
+         57   38 000F95C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTexture
+         58   39 000F9820 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTextureRegion = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearDepthTextureRegion
+         59   3A 0010F2B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ConfigureSurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ConfigureSurface
+         60   3B 000F9AC0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBuffer
+         61   3C 000F9D30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBufferToTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyBufferToTexture
+         62   3D 000FA020 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToBuffer
+         63   3E 000FA2F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CopyTextureToTexture
+         64   3F 000F50F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateBuffer
+         65   40 000FA5C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateCommandEncoder = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateCommandEncoder
+         66   41 0011CC00 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateComputePipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateComputePipeline
+         67   42 000F5330 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateDevice = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateDevice
+         68   43 000FE460 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPipeline
+         69   44 000F5850 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateHiddenWindow = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateHiddenWindow
+         70   45 000FA810 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateQueryPool = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateQueryPool
+         71   46 000F5860 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSampler = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSampler
+         72   47 0010F3C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateSurface
+         73   48 000F5AE0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTexture
+         74   49 000F5D60 Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTextureView = Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateTextureView
+         75   4A 000FAA60 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyAsyncRenderer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyAsyncRenderer
+         76   4B 000FAA70 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyCommandEncoder = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyCommandEncoder
+         77   4C 0011CFC0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyComputePipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyComputePipeline
+         78   4D 000F5FC0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyHiddenWindow = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyHiddenWindow
+         79   4E 000FEE50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyPipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyPipeline
+         80   4F 000FAA80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyQueryPool = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyQueryPool
+         81   50 000F5FD0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyResource = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyResource
+         82   51 0010F4D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroySurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroySurface
+         83   52 0011CFD0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute
+         84   53 0010F4E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssBeginFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssBeginFrame
+         85   54 0010F500 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssCaptureFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssCaptureFrame
+         86   55 0010F840 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsFgActive = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsFgActive
+         87   56 0010F850 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsFgAvailable = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsFgAvailable
+         88   57 0010F860 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsSrActive = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsSrActive
+         89   58 0010F870 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsSrAvailable = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsSrAvailable
+         90   59 0010F880 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssReset = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssReset
+         91   5A 00114A50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Draw = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Draw
+         92   5B 00114B60 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed
+         93   5C 00114C80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirect = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirect
+         94   5D 00114D80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirectCount = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirectCount
+         95   5E 00114EA0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndirect = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndirect
+         96   5F 0010F8A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToPpm = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToPpm
+         97   60 00110050 Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpTextureToFile = Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpTextureToFile
+         98   61 000FAA90 Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndCommandList = Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndCommandList
+         99   62 000FACD0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndRenderPass = Java_com_xgdt_dx12_dx12_Dx12Native_dx12EndRenderPass
+        100   63 000F5FE0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12EnumerateAdapters = Java_com_xgdt_dx12_dx12_Dx12Native_dx12EnumerateAdapters
+        101   64 0011A5B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ExecuteBundle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ExecuteBundle
+        102   65 001100F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsActive = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsActive
+        103   66 00110100 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsAvailable = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4IsAvailable
+        104   67 00110110 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4Present = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4Present
+        105   68 00110280 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetConfig
+        106   69 001102D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetPresentInputs = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Fsr4SetPresentInputs
+        107   6A 000FAF20 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveColorTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveColorTexture
+        108   6B 00110300 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveSurfaceHandle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveSurfaceHandle
+        109   6C 0011EE30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetAmdFgStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetAmdFgStatus
+        110   6D 00110310 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetBackBufferHandle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetBackBufferHandle
+        111   6E 000F6090 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetCapabilities = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetCapabilities
+        112   6F 000F6140 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetDeviceHandle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetDeviceHandle
+        113   70 000FAF30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFenceValue = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFenceValue
+        114   71 00110320 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFsr4Status = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetFsr4Status
+        115   72 001103E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetHdrStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetHdrStatus
+        116   73 00110490 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetNgxStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetNgxStatus
+        117   74 000F6150 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetQueueHandle = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetQueueHandle
+        118   75 000FAF40 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampFrequency = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampFrequency
+        119   76 000FAF50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampNow = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampNow
+        120   77 00110910 Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetXessStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetXessStatus
+        121   78 000FB1A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12InitAsyncRenderer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12InitAsyncRenderer
+        122   79 000FB2D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsListOpen = Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsListOpen
+        123   7A 001109D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsSurfaceSuboptimal = Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsSurfaceSuboptimal
+        124   7B 000F6160 Java_com_xgdt_dx12_dx12_Dx12Native_dx12MapBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12MapBuffer
+        125   7C 0011F2E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcConfigure
+        126   7D 0011F3F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcDiag = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcDiag
+        127   7E 0011F650 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcEnsure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcEnsure
+        128   7F 0011F780 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcFrame
+        129   80 001201F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcIndirectGain = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcIndirectGain
+        130   81 00120200 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcPrewarm = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcPrewarm
+        131   82 00120270 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcShutdown = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcShutdown
+        132   83 00120280 Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12NrcStatus
+        133   84 001109E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12PresentSurface = Java_com_xgdt_dx12_dx12_Dx12Native_dx12PresentSurface
+        134   85 00114FA0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12PushDescriptors = Java_com_xgdt_dx12_dx12_Dx12Native_dx12PushDescriptors
+        135   86 000FB2E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValue = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValue
+        136   87 000FB520 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValues = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadQueryValues
+        137   88 00110A20 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfacePixels = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfacePixels
+        138   89 00111300 Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackTexturePixels = Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackTexturePixels
+        139   8A 0011A660 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtBuildScene = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtBuildScene
+        140   8B 0011A7E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtClearScene = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtClearScene
+        141   8C 0011D3F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseConfigure
+        142   8D 0011D470 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseDispatch = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseDispatch
+        143   8E 0011D700 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceDispatch = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceDispatch
+        144   8F 0011D9C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceStats = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseRadianceStats
+        145   90 0011DE30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseSmokeTest = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseSmokeTest
+        146   91 0011E130 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDenoiseStatus
+        147   92 0011A7F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatch = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatch
+        148   93 0011A9A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance
+        149   94 0011ABD0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections
+        150   95 0011AE00 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtEnsurePipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtEnsurePipeline
+        151   96 0011E380 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferConfigure
+        152   97 0011E3D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferFrame = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferFrame
+        153   98 0011E620 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferStatus
+        154   99 0011E9A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferWaterMask = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGbufferWaterMask
+        155   9A 0011AF80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGlassMask = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtGlassMask
+        156   9B 0011E9D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseConfigure
+        157   9C 0011EA30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseDispatch = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseDispatch
+        158   9D 0011EC20 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseMeasure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseMeasure
+        159   9E 0011ED50 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseStatus = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseStatus
+        160   9F 0011B020 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaskStats = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaskStats
+        161   A0 00111BB0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialAt = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialAt
+        162   A1 00111D90 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialSections = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtMaterialSections
+        163   A2 0011B1F0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRadianceStats
+        164   A3 0011B3C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtReflectionStats = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtReflectionStats
+        165   A4 0011B590 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRemoveSection = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtRemoveSection
+        166   A5 00111E00 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSectionMaterials
+        167   A6 0011B5A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetBuiltinMode = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetBuiltinMode
+        168   A7 0011B5B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetSunCone = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtSetSunCone
+        169   A8 0011B5C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtStats = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtStats
+        170   A9 0011B670 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtUpdateSection = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtUpdateSection
+        171   AA 00112120 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightingConfigure
+        172   AB 00112130 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsConfigure = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsConfigure
+        173   AC 001121B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsCount
+        174   AD 001121C0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxLightsSet
+        175   AE 001123E0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialAlbedoAt = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialAlbedoAt
+        176   AF 001126D0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsCount
+        177   B0 00112760 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtxMaterialsSet
+        178   B1 000F6400 Java_com_xgdt_dx12_dx12_Dx12Native_dx12RunDxrSmokeTest = Java_com_xgdt_dx12_dx12_Dx12Native_dx12RunDxrSmokeTest
+        179   B2 0011F050 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgConfig
+        180   B3 0011F060 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgInterpGatePx = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetAmdFgInterpGatePx
+        181   B4 00112BE0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetDlssConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetDlssConfig
+        182   B5 00112C30 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetFrameGenParams = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetFrameGenParams
+        183   B6 00112C70 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHdrConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHdrConfig
+        184   B7 00112C80 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHudOverlay = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetHudOverlay
+        185   B8 001158B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetIndexBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetIndexBuffer
+        186   B9 00112CB0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetNgxConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetNgxConfig
+        187   BA 001159A0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetPipeline = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetPipeline
+        188   BB 00115AA0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetScissor = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetScissor
+        189   BC 00113000 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetUpscaleParams = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetUpscaleParams
+        190   BD 00115BB0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetVertexBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetVertexBuffer
+        191   BE 00113040 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetXessConfig = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetXessConfig
+        192   BF 000FB810 Java_com_xgdt_dx12_dx12_Dx12Native_dx12Submit = Java_com_xgdt_dx12_dx12_Dx12Native_dx12Submit
+        193   C0 00113070 Java_com_xgdt_dx12_dx12_Dx12Native_dx12SurfacePresentModes = Java_com_xgdt_dx12_dx12_Dx12Native_dx12SurfacePresentModes
+        194   C1 000F64B0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12UnmapBuffer = Java_com_xgdt_dx12_dx12_Dx12Native_dx12UnmapBuffer
+        195   C2 000FBA70 Java_com_xgdt_dx12_dx12_Dx12Native_dx12WaitForFence = Java_com_xgdt_dx12_dx12_Dx12Native_dx12WaitForFence
+        196   C3 000FBCF0 Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteTimestamp = Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteTimestamp
+        197   C4 000FBF40 Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteToTexture = Java_com_xgdt_dx12_dx12_Dx12Native_dx12WriteToTexture
+        198   C5 00113140 Java_com_xgdt_dx12_dx12_Dx12Native_dx12XessIsActive = Java_com_xgdt_dx12_dx12_Dx12Native_dx12XessIsActive
+        199   C6 00113150 Java_com_xgdt_dx12_dx12_Dx12Native_dx12XessIsAvailable = Java_com_xgdt_dx12_dx12_Dx12Native_dx12XessIsAvailable
+        200   C7 00073BB0 dx12AmdFgProbeStandalone = dx12AmdFgProbeStandalone
+        201   C8 000C8CA0 dxrDemoStandalone = dxrDemoStandalone
+        202   C9 000C8E80 dxrSmokeTestStandalone = dxrSmokeTestStandalone
+        203   CA 00062830 fsr4SmokeTestStandalone = fsr4SmokeTestStandalone
+        204   CB 000C02A0 nrcGiSelfTestStandalone = nrcGiSelfTestStandalone
+        205   CC 000AD4A0 nrcSmokeTestStandalone = nrcSmokeTestStandalone
+        206   CD 000AD5C0 nrcStrideTestStandalone = nrcStrideTestStandalone
+        207   CE 0008A710 rtDenoiseSmokeTestStandalone = rtDenoiseSmokeTestStandalone
+        208   CF 0009B620 rtHandDenoiseMeasureStandalone = rtHandDenoiseMeasureStandalone
+
+  Summary
+
+       7F000 .data
+       10000 .pdata
+       72000 .rdata
+        1000 .reloc
+        1000 .rsrc
+      157000 .text

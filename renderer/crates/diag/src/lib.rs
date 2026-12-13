@@ -8,16 +8,15 @@ use std::path::PathBuf;
 
 /// Resolve the diagnostic workspace directory.
 ///
-/// Order: `DX12_WORKSPACE` -> directory containing `dx12_mc.dll` -> current working directory.
+/// Order: `DX12_WORKSPACE` (deploy/bench set it) -> current working directory.
+///
+/// TODO(W1): the C++ contract's second fallback is the directory containing `dx12_mc.dll`
+/// (`GetModuleHandleExW` + `GetModuleFileNameW`). `current_exe()` is javaw's directory, not the
+/// DLL's, so it is deliberately not used; add the module-path lookup with the diagnostics sink.
 pub fn workspace_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("DX12_WORKSPACE") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            return parent.to_path_buf();
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -27,4 +26,3 @@ pub fn workspace_dir() -> PathBuf {
 pub fn log_path() -> PathBuf {
     workspace_dir().join("dll-diag.log")
 }
-

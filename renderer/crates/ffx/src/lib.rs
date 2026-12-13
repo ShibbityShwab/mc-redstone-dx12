@@ -9,4 +9,3 @@ pub enum FfxError {
     #[error("FidelityFX runtime not loaded")]
     NotLoaded,
 }
-
