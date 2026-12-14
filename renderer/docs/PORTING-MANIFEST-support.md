@@ -20,8 +20,10 @@ support. Branch `redstone-render`; C++ oracle frozen at `cpp-reference-2026-12-1
 
 ABI ground truth: **197** natives vs **199** exports; 2 orphans — `dx12DrawIndexedIndirectCount`
 (`jni_bridge_p6.cpp:175`), `dx12RtGbufferWaterMask` (`jni_bridge_gbuffer.cpp:50`); none declared-but-unexported.
-Authoritative inventory `renderer/docs/ABI.md` (generated; 208 named = 199 JNI + 9 non-JNI test entries; 50/199
-uncalled); gate with `gen_abi.py --check`, not by hand.
+Authoritative inventory `renderer/docs/ABI.md` (generated; 208 named = 199 JNI + 9 non-JNI test entries;
+56/199 uncalled — 42 implemented, 14 intentional stubs; 182 implemented / 17 intentional stubs overall).
+Gate with `gen_abi.py --check` (names + JNI descriptors + status + doc freshness) + `--check-regen`
+(implemented-body preservation); `--verify-javap` cross-checks a real javap `-s` dump. Do not gate by hand.
 
 ## 1. Diagnostics (`redstone-diag`, W1)
 
@@ -200,7 +202,8 @@ Rule: no new renderer logic in Java. If a Rust change needs a Java edit, it is a
 
 1. `redstone-diag` sink+counters+rate limiter; fix DLL-dir resolution (`diag/src/lib.rs:18-22` uses `current_exe()`) (W1).
 2. `redstone-abi` inventory+records+two-way symbol diff; decide orphans (W0).
-3. `redstone-native` stubs with `catch_unwind`; client loads DLL, reaches title screen.
+3. `redstone-native` exports with `catch_unwind`; client loads DLL, reaches title screen (W0 scaffold;
+   implementation waves replace the stubs in place — see `ABI.md` status).
 4. `redstone-shaders` DXC loader + embed/hash + `D3DCompile` wrapper; `dx12host` compiles every authored HLSL and
    all blit/HUD variants offscreen, asserting hashes/entry points (W0/W1).
 5. `redstone-gpu` device/queues/heaps/`pushDescriptors`; `dx12host` records one frame with ERROR 538/690 == 0 (W2).
@@ -217,17 +220,20 @@ config keys, settings UI, lang, bench driver/JSONL; mod init/mixins.
 **Moves native:** sink/levels/counters/validation/DRED; JNI boundary + exports; HLSL embed/hash and DXC/D3DCompile
 invocation; device/heaps/descriptors/`pushDescriptors`; blit/HUD/HDR pipeline + present path.
 
-## 9. Dead code to drop (do not port)
+## 9. Dead code to drop (and superseded items)
 
 - `.bak` files: `dx12_surface.cpp.bak-precallback-fix`, `jni_bridge_p68.cpp.bak-20261209-water-shadow`, Java `*.bak-*`.
 - Scratch shader artifacts: `fixed.asm`, `mine.asm`, `new.asm`, `sun_cone_test.asm` (`new`==`sun_cone_test`) + 4 `.dxil`.
 - NGX/DLSS and XeSS: `ngx_*`/`xess_render.*`, CMake `FATAL_ERROR` on NGX (`native/CMakeLists.txt:35-45`), xess
   include (`:50`), config keys `ngx_*`/`dlss_*`/`xess_*`, `pushNgxConfig`/`pushDlssConfig`/`pushXessConfig`, UI rows.
-- Orphan exports `dx12DrawIndexedIndirectCount`, `dx12RtGbufferWaterMask`: keep as no-op/false ABI v1 stubs in
-  `redstone-abi` (ABI.md disposition, W6); zero Java call sites, so do not port their bodies.
+- Orphan exports: `dx12DrawIndexedIndirectCount` is **implemented** in Rust (`bridge::draw_indexed_indirect_count`;
+  no Java declaration/caller, ABI parity only). `dx12RtGbufferWaterMask` stays an **intentional stub** (superseded
+  by `dx12RtGbufferFrame`'s `waterMask` argument). Neither is on the adapter path.
 - P33 parallel-bundle subsystem: `Dx12AsyncContext.java` (8 workers, enabled by default), `jni_bridge_p33`
-  bundle/executor exports, `dx12_async_{bundle,executor,descriptor,fence}.cpp`. DX12-JAVA-AUDIT calls it dead
-  machinery; the tree still starts it (`Dx12Device.java:165-168`) — decide before W2.
+  bundle/executor exports, `dx12_async_{bundle,executor,descriptor,fence}.cpp`. **Ported 2026-12-14** as
+  `renderer/crates/native/src/async_parallel.rs` (42 exports implemented). The Java tree still has no LOD bundle
+  consumer and the async path measured 62.6 fps vs 66.1 sync, so it is infrastructure, not a product-path win
+  (`docs/STATUS.md`). The earlier "dead machinery — decide before W2" note is retired.
 - Past-bug probes: `DX12_DIAG_GREEN/WHITE/GRAY`, `dx12_diag_*.flag`, `uv2viz`, `lightmapviz`, `dumpshader`
   (`Dx12ShaderCompiler.java:29-105`); `gbuffer`/`KEY_LEGACY_GBUFFER` (`Dx12Config.java:67-71`).
 - `Dx12BenchEntrypoint.DEFAULT_OUT` hardcoded author path (`:73-74`).

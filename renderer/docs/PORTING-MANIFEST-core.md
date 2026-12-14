@@ -16,8 +16,8 @@ DLL exports 199 `Java_*` symbols (2 orphans; `renderer/docs/ABI.md` is authorita
 
 **Authority.** This file is the implementable contract. If a Rust module needs behaviour not recorded
 here, that is a manifest bug — report it; do not infer semantics from the C++ (it is five years of
-patches and four of its subsystems are dead). A ported module is accepted only when its row's
-acceptance test is green.
+patches and several of its subsystems are dead; the async family was later ported — see §9). A ported
+module is accepted only when its row's acceptance test is green.
 
 ## 1. Unit index
 
@@ -38,8 +38,8 @@ acceptance test is green.
 | C11 | 5776–6131 | `dbgReadbackTexturePixels`, `dbgDumpPixelsToFile` (BMP + ASCII), `dbgReadbackBufferBytes` | **do not port** (§9) | — |
 | C12 | 6132–6196 | `enumerateAdaptersJson` (settings UI adapter list) | `redstone-gpu::adapter::enumerate` | W2 |
 | C13 | 6197–6621 | `BlitPipeline` (`C:dx12_device.h` 726–740), `initBlitPipeline` 6207–6490 (6 PSOs: SDR/HDR × blit/sharpen/HUD), `setBlitHdrParams` 6491, `blitBind{SourceTexture,RawTextureSRV}` 6507/6520, `set/getBlitUpscaleParams` | `redstone-passes::blit` (moves out of `gpu`) | W3 |
-| C14 | 6618–7008 | bespoke `fg*` frame interpolation (`fgCreatePipeline` 6642, `fgEnsure` 6781, `fgCapture` 6863, `fgDraw` 6900), `set/getFrameGenParams` 6963 | **do not port**; JNI stub returns false (§9) | — |
-| C15 | 7009–7481 | `renderThreadFunc` 7009 (4-event state machine), `waitForPendingPresents` 7279, `signalQueueFence` 7294, `init/destroyAsyncRenderer` 7322/7364, `asyncRender*` 7388–7474, `currentDrawFrameSlot` 7457 | `redstone-gpu::async_thread` — W6 only, gated on the §6.1 A/B | W6 |
+| C14 | 6618–7008 | bespoke `fg*` frame interpolation (`fgCreatePipeline` 6642, `fgEnsure` 6781, `fgCapture` 6863, `fgDraw` 6900), `set/getFrameGenParams` 6963 | **do not port** the bespoke path; `dx12SetFrameGenParams` is a compatibility shim over AMD FG state (§9) | — |
+| C15 | 7009–7481 | `renderThreadFunc` 7009 (4-event state machine), `waitForPendingPresents` 7279, `signalQueueFence` 7294, `init/destroyAsyncRenderer` 7322/7364, `asyncRender*` 7388–7474, `currentDrawFrameSlot` 7457 | `redstone-native::async_render` — implemented 2026-12-14; not a product-path win | W2 |
 | S1 | `C:dx12_surface.cpp` 48–977 | DComp helpers 84–155, `createSwapChainForWindow` 182 (tier table 185–188), `createSurface` 314, `surfacePresentModes` 511, `configureSurface` 516–886, `acquireSurfaceImpl` 887, `getBackBufferHandle` 962, `getActiveColorTextureHandle` 971 | `redstone-gpu::swapchain`, `::surface` | W2 |
 | S2 | 978–1247 | `fsrPresentBlit` 1041, `fsr4PresentToBackbuffer` 1099, `fsr4PresentPathClaimed` 1225, `fsr4SetPresentInputs` 1232; state 998–1038 | `redstone-ffx::upscale::present` + `gpu::surface::present_hook` | W5 |
 | S3 | 1254–1768 | `setHudOverlayTexture` 1254, `blitSurface`/`blitSurfaceReal` 1283/1312–1768 (FSR source select 1448, CAS 1560, HUD composite 1651–1712, FG shadow copy 1666) | `redstone-passes::blit`, `::hud_composite` | W3 |
@@ -202,9 +202,9 @@ Crate-level edges (compiler-enforced, no cycles): `diag` ← none; `gpu::{format
 | Item | Cite | Why | Replacement |
 |---|---|---|---|
 | `SegmentedDescriptorAllocator` | `C:dx12_descriptor_allocator.{h,cpp}` (126/145) | **zero call sites** outside its own TUs (verified across all `.h/.cpp`) | `gpu::descriptor_ring` |
-| `AsyncFenceManager` | `C:dx12_async_fence.cpp` (251) | only reachable from `jni_bridge_p33`; duplicates queue-fence semantics with a callback thread | `gpu::fence::wait` |
-| `MainCommandExecutor`, `BundleRecorder`, `PartitionedDescriptorAllocator` | `C:dx12_async_{executor,bundle,descriptor}.{h,cpp}` | the Java fast path that drove them is dead on 26.4 (`J:Dx12RenderPassBackend.java` 1026–1031; `AGENTS.md` §7 item 6 "§2.10 dead parallel-bundle subsystem + 8 threads") | drop the parallel-recording path; keep only a serial bundle-free recorder if a pass needs one |
-| Bespoke frame interpolation `fg*` | `C:dx12_device.cpp` 6618–7008 | superseded by FFX Frame Generation (`amd_fg`, `fgWrapped`) | keep `dx12SetFrameGen` as a false-returning stub (§6.7) |
+| `AsyncFenceManager` | `C:dx12_async_fence.cpp` (251) | **superseded 2026-12-14** — ported as `async_parallel::fence_*` (implemented, not a product path); the 26.4 Java fast path has no consumer | `async_parallel::fence_*` (kept for ABI/parallel infrastructure); `gpu::fence::wait` remains the synchronous path |
+| `MainCommandExecutor`, `BundleRecorder`, `PartitionedDescriptorAllocator` | `C:dx12_async_{executor,bundle,descriptor}.{h,cpp}` | **superseded 2026-12-14** — ported as `async_parallel` (implemented); the Java fast path that originally drove them is still dead on 26.4 (`J:Dx12RenderPassBackend.java` 1026–1031; `AGENTS.md` §7 item 6) and the async path measured slower | `async_parallel` infrastructure is kept for ABI parity; product draws stay serial |
+| Bespoke frame interpolation `fg*` | `C:dx12_device.cpp` 6618–7008 | superseded by FFX Frame Generation (`amd_fg`, `fgWrapped`) | `dx12SetFrameGenParams` is an implemented compatibility shim over AMD FG legacy knobs (§6.7) |
 | DXR chess-box demo | `C:dx12_raytracing.cpp` 566–1145 | no Java caller; standalone-only (`dxrDemoStandalone` 1296) | delete; R1 smoke test is the capability proof |
 | Debug readback/BMP/ASCII dumpers | `C:dx12_device.cpp` 5776–6131 | dev-loop-only; writes `dx12_dump_*.bmp` into the CWD | `diag/readback` texel decode only |
 | NGX/DLSS init + capture | `ngxInitForDevice` call at `C:dx12_device.cpp` 1254 | non-goal, and a hard build dependency today (`PRODUCT.md` §6) | delete with the NGX tree; keep the shared depth/MV capture as `frame_capture` |

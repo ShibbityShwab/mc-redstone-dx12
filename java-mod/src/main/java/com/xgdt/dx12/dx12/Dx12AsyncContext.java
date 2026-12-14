@@ -15,16 +15,24 @@ import org.slf4j.LoggerFactory;
  * P33：CPU/GPU 异步渲染上下文（Java 侧持有者）。
  *
  * <p>持有 native 侧的分区描述符分配器与 Bundle 录制器池，并维护执行 bundle
- * 录制的 worker 线程池。绘制热路径（{@link Dx12RenderPassBackend#drawMultipleIndexed}）
- * 在批量足够大时，把同一 pass + 同一 PSO + 同一 scissor 下的 draw 段切给多个
- * worker，各自录制成 D3D12 BUNDLE，再由主列表按原顺序 {@code ExecuteBundle} 回放。
+ * 录制的 worker 线程池（26.3 的并行批量路径使用）。
+ *
+ * <p>但 <b>26.4 的绘制热路径不再经过 bundle 录制</b>：{@code RenderPass.Draw} 不再
+ * 携带逐 draw 顶点/索引缓冲，{@code FrontendRenderPass.drawMultipleIndexed} 改为
+ * 逐条调用 {@link Dx12RenderPassBackend#drawIndexed}，后端因此看不到批次边界。
+ * 地形/远视距 LOD 的 {@code TerrainVertexBuffer} 是 {@code usamplerBuffer}
+ * （TEXEL_BUFFER）SRV、不绑定顶点缓冲，逐 draw 变化的 {@code ChunkSection} 是
+ * root CBV；而现有 {@code dx12AsyncBundleRecordPartition} 只能把非 CBV 绑定写成
+ * 纹理视图 SRV，且强制为每批 draw 0 绑定顶点缓冲，低层 bundle 导出也没有
+ * root-CBV / typed-buffer SRV 的写入口。因此在 ABI 扩展前，地形批次无法安全录制，
+ * 本类的 bundle 设施在原版路径上保持闲置（见 docs/STATUS.md 2026-12-14 LOD 残差条目）。
  *
  * <p>描述符不共享：native 把 shader-visible drawHeap 按 {@code (frameSlot, worker)}
  * 切成互不相交的区域（见 native {@code PartitionedDescriptorAllocator}），worker 只写
  * 自己的区域，因此并发写描述符不存在数据竞争。
  *
  * <p>回退开关：{@code -Ddx12.async=0} 关闭并行录制；{@code -Ddx12.async.workers=N}
- * 指定 worker 数（默认 4）。任何 native 初始化失败都会自动退回单线程录制。
+ * 指定 worker 数（默认 8）。任何 native 初始化失败都会自动退回单线程录制。
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12AsyncContext implements AutoCloseable {

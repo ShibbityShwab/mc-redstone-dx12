@@ -5,7 +5,8 @@ Status: W0 contract for the big-bang Rust rewrite (owner decision 2026-12-13). O
 
 ## Read order
 
-1. `renderer/docs/ABI.md` — generated 197-native / 199-export contract; `gen_abi.py --check` is the gate.
+1. `renderer/docs/ABI.md` — generated 197-native / 199-export contract; `gen_abi.py --check` is the
+   gate (names, JNI descriptors, implementation status, allowlist and doc freshness).
 2. `renderer/docs/PORTING-MANIFEST-core.md` — device/state/heaps/PSO/barriers/copies/swapchain (W2).
 3. `renderer/docs/PORTING-MANIFEST-support.md` — diagnostics, descriptor slots, JNI boundary, shaders,
    Java seams, present/blit/HUD log contracts (W0/W1/W3).
@@ -21,9 +22,14 @@ Status: W0 contract for the big-bang Rust rewrite (owner decision 2026-12-13). O
   `[dx12-fsr]`/`[dx12-hud]` string contracts. One patch owner at a time.
 * **R2 — no descriptor-allocator port.** `dx12_descriptor_allocator.{h,cpp}` has zero call sites.
   Use the per-context heaps + `pushDescriptors` ring + `DescriptorSlot`/`DescriptorRange` contracts.
-* **R3 — no dead async subsystem port.** `AsyncFenceManager`/`MainCommandExecutor`/`BundleRecorder`/
-  `PartitionedDescriptorAllocator` and the parallel-bundle path are dead on 26.4; keep ABI stubs
-  (`ABI.md` W6) and port async only if a measured A/B win justifies it.
+* **R3 — async subsystem (W0 ruling; superseded 2026-12-14).** _Original:_ `AsyncFenceManager`/
+  `MainCommandExecutor`/`BundleRecorder`/`PartitionedDescriptorAllocator` and the parallel-bundle path
+  are dead on 26.4; keep ABI stubs (`ABI.md` W6) and port async only if a measured A/B win justifies it.
+  _Current:_ the native half is implemented in `renderer/crates/native/src/async_parallel.rs` and
+  `async_render.rs` (42 P33 exports + 5 async-render exports, `status: implemented` in `ABI.md`). The
+  26.4 Java tree still has no LOD bundle consumer and the async path measured **62.6 fps vs 66.1 sync**
+  (`docs/STATUS.md` 2026-12-14), so async is not on the product path. The W0 "no port" ruling is retired;
+  treat the implementation as infrastructure, not as an accepted speed win.
 * **R4 — W1 has no JNI exports.** W1 is library code (math, diagnostics sink, shader embed, contract
   types, packed-vertex decode). The first exported behaviour lands in W2.
 * **R5 — function-level work only with a fixed signature.** An agent may rewrite a function/module only

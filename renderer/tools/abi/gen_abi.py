@@ -10,6 +10,8 @@ Inputs (all repo-relative by default):
       the C++ half of the contract (current semantics + JNI C signature)
   renderer/tools/abi/abi_manifest.json
       curated per-method metadata: semantics, target crate, target wave, defaults
+  renderer/tools/abi/data/java-signatures.txt
+      javap-style descriptor snapshot of Dx12Native (the T2 signature gate)
 
 Outputs:
   renderer/docs/ABI.md
@@ -18,7 +20,13 @@ Outputs:
 
 Modes:
   (default)           regenerate the doc + stubs from the manifest
-  --check             verify Java declarations, DLL exports and manifest agree; non-zero on drift
+  --check             verify Java declarations, DLL exports, manifest status and ABI.md agree;
+                      non-zero on contract, implementation or document drift (no writes)
+  --check-regen       prove regeneration would preserve every implemented body; non-zero if a
+                      wired body or a signature/wave would be clobbered (no writes)
+  --doc-only          regenerate renderer/docs/ABI.md only (never touches Rust exports)
+  --dump-signatures   refresh data/java-signatures.txt from Dx12Native.java (reviewed ABI changes only)
+  --verify-javap PATH diff a real `javap -p -s` dump against the Java source descriptors
   --survey            print the extraction table used to curate the manifest
   --dump-exports      refresh data/cpp-exports.txt through dumpbin
   --verify-dll PATH   diff a built DLL's Java_* exports against the frozen C++ snapshot
@@ -34,12 +42,19 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+TOOL_DIR = Path(__file__).resolve().parent
+if str(TOOL_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOL_DIR))
+import stub_audit
+
 JNI_CLASS = "com.xgdt.dx12.dx12.Dx12Native"
 SYMBOL_PREFIX = "Java_com_xgdt_dx12_dx12_Dx12Native_"
 DEFAULT_VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 
 CRATES = ("redstone-gpu", "redstone-passes", "redstone-rt", "redstone-ffx", "redstone-diag", "redstone-abi", "redstone-native")
 WAVES = ("W1", "W2", "W3", "W4", "W5", "W6")
+STATUSES = ("implemented", "stub")
+INTENTIONAL_STUBS = TOOL_DIR / "intentional_stubs.txt"
 
 # Java type -> (JNI C type used in the Rust extern signature, JNI descriptor).
 JAVA_TO_JNI = {
@@ -60,6 +75,28 @@ JAVA_TO_JNI = {
 }
 JAVA_RET_TO_JNI = dict(JAVA_TO_JNI)
 JAVA_RET_TO_JNI["void"] = ("()", "V")
+
+# JNI C type -> JNI descriptor(s). `jobject`/`jarray` are deliberately
+# permissive: JNI erases the concrete class/array type in those slots.
+CPP_TO_JNI = {
+    "jboolean": {"Z"},
+    "jbyte": {"B"},
+    "jint": {"I"},
+    "jlong": {"J"},
+    "jfloat": {"F"},
+    "jdouble": {"D"},
+    "jstring": {"Ljava/lang/String;"},
+    "jbyteArray": {"[B"},
+    "jintArray": {"[I"},
+    "jlongArray": {"[J"},
+    "jfloatArray": {"[F"},
+    "jdoubleArray": {"[D"},
+    "jobject": None,
+    "jarray": None,
+}
+CPP_RET_TO_JNI = dict(CPP_TO_JNI)
+CPP_RET_TO_JNI["void"] = {"V"}
+CPP_SIGNATURE_EXCEPTIONS = TOOL_DIR / "data" / "cpp-java-signature-exceptions.txt"
 
 
 @dataclass
@@ -86,6 +123,7 @@ class Method:
     semantics: str
     crate: str
     wave: str
+    status: str
     notes: str = ""
     return_default: str = ""
 
@@ -96,6 +134,18 @@ class Method:
 
 def repo_root_default() -> Path:
     return Path(__file__).resolve().parents[3]
+
+
+def read_text_auto(path: Path) -> str:
+    """Read UTF-8 or a PowerShell-redirected UTF-16 javap dump."""
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig")
+    if data and data[0] == 0:
+        return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
 
 
 # --------------------------------------------------------------------------- parsing
@@ -239,6 +289,8 @@ def build_methods(
             raise SystemExit(f"{name}: bad crate {entry['crate']!r}")
         if entry["wave"] not in WAVES:
             raise SystemExit(f"{name}: bad wave {entry['wave']!r}")
+        if entry.get("status") not in STATUSES:
+            raise SystemExit(f"{name}: bad status {entry.get('status')!r} (expected one of {STATUSES})")
         methods.append(
             Method(
                 name=name,
@@ -247,11 +299,82 @@ def build_methods(
                 semantics=entry["semantics"],
                 crate=entry["crate"],
                 wave=entry["wave"],
+                status=entry["status"],
                 notes=entry.get("notes", ""),
                 return_default=entry.get("return_default", ""),
             )
         )
+    actual_orphans = sorted(m.name for m in methods if m.java is None)
+    declared_orphans = sorted(manifest.get("orphans", []))
+    if actual_orphans != declared_orphans:
+        raise SystemExit(
+            "ABI drift: manifest orphans "
+            f"{declared_orphans!r} != actual orphans {actual_orphans!r}"
+        )
     return methods
+
+
+def source_statuses(native_src: Path) -> dict[str, str]:
+    """Classify the checked-in Rust export bodies with stub_audit.py."""
+    rows = stub_audit.audit(native_src / "exports")
+    statuses: dict[str, str] = {}
+    for filename, name, state in rows:
+        if name in statuses:
+            raise SystemExit(f"duplicate Rust export {name} in {filename}")
+        statuses[name] = "implemented" if state == "impl" else "stub"
+    return statuses
+
+
+def validate_manifest_statuses(
+    methods: list[Method],
+    source: dict[str, str],
+    allowlist: dict[str, str],
+) -> list[str]:
+    problems: list[str] = []
+    names = {m.name for m in methods}
+    for name in sorted(names - set(source)):
+        problems.append(f"manifest entry has no Rust export: {name}")
+    for name in sorted(set(source) - names):
+        problems.append(f"Rust export has no manifest entry: {name}")
+    for method in methods:
+        actual = source.get(method.name)
+        if actual is None:
+            continue
+        if actual != method.status:
+            problems.append(
+                f"{method.name}: manifest status={method.status!r}, source audit={actual!r}"
+            )
+        if method.status == "stub":
+            if method.name not in allowlist:
+                problems.append(
+                    f"{method.name}: stub is not listed in {INTENTIONAL_STUBS.name}"
+                )
+            elif not allowlist[method.name]:
+                problems.append(f"{method.name}: intentional-stub entry has no reason")
+        elif method.name in allowlist:
+            problems.append(
+                f"{method.name}: implemented export is still listed as an intentional stub"
+            )
+    for name in sorted(allowlist):
+        if name not in names:
+            problems.append(f"{INTENTIONAL_STUBS.name}: stale entry {name}")
+        elif name in names and next(m for m in methods if m.name == name).status != "stub":
+            problems.append(
+                f"{INTENTIONAL_STUBS.name}: {name} is listed as a stub but manifest says implemented"
+            )
+    return problems
+
+
+def require_status_agreement(
+    methods: list[Method],
+    native_src: Path,
+    allowlist: dict[str, str],
+) -> dict[str, str]:
+    source = source_statuses(native_src)
+    problems = validate_manifest_statuses(methods, source, allowlist)
+    if problems:
+        raise SystemExit("ABI implementation-status drift:\n  " + "\n  ".join(problems))
+    return source
 
 
 # --------------------------------------------------------------------------- Rust stubs
@@ -325,13 +448,394 @@ def default_for(ret_ty: str) -> str:
     return "std::ptr::null_mut()"
 
 
-def emit_rust(methods: list[Method], native_src: Path) -> None:
-    exports_dir = native_src / "exports"
-    exports_dir.mkdir(parents=True, exist_ok=True)
-    by_wave: dict[str, list[Method]] = {w: [] for w in WAVES}
-    for m in methods:
-        by_wave[m.wave].append(m)
+class ExportPlanningError(Exception):
+    """The existing Rust export tree cannot be regenerated without losing code."""
 
+
+@dataclass
+class RustExport:
+    name: str
+    start: int  # first line of the leading comment block
+    end: int  # one past the closing brace
+    signature: str  # `pub extern ... (...)` up to the body brace
+    body: str
+    chunk: str
+
+
+FUNC_RE = re.compile(
+    r'pub\s+extern\s+"system"\s+fn\s+' + re.escape(SYMBOL_PREFIX) + r'(\w+)\s*\('
+)
+
+
+def _find_matching_brace(text: str, open_index: int) -> int:
+    """Return the index of the `}` matching text[open_index], skipping strings/comments."""
+    i = open_index
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        # line comment
+        if ch == "/" and nxt == "/":
+            i = text.find("\n", i)
+            if i < 0:
+                return -1
+            continue
+        # (nested) block comment
+        if ch == "/" and nxt == "*":
+            level = 1
+            i += 2
+            while i < len(text) and level:
+                if text.startswith("/*", i):
+                    level += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    level -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        # raw string, with optional b prefix: r"..." / r#"..."# / br#"..."#
+        if ch == "b" and (
+            nxt == '"'
+            or (nxt == "r" and i + 2 < len(text) and text[i + 2] in {'"', "#"})
+        ):
+            i += 1
+            ch = text[i]
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+        if ch == "r" and nxt == "#":
+            j = i + 1
+            while j < len(text) and text[j] == "#":
+                j += 1
+            if j < len(text) and text[j] == '"':
+                hashes = j - (i + 1)
+                terminator = '"' + "#" * hashes
+                j = text.find(terminator, j + 1)
+                if j < 0:
+                    return -1
+                i = j + len(terminator)
+                continue
+        if ch == "r" and nxt == '"':
+            i += 2
+            while i < len(text):
+                if text[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        # normal string
+        if ch == '"':
+            i += 1
+            while i < len(text):
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        # char literal vs lifetime
+        if ch == "'":
+            if (
+                i + 2 < len(text)
+                and (text[i + 1] == "\\" or text[i + 2] == "'")
+            ):
+                i += 1
+                while i < len(text):
+                    if text[i] == "\\":
+                        i += 2
+                    elif text[i] == "'":
+                        i += 1
+                        break
+                    else:
+                        i += 1
+                continue
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def parse_rust_exports(text: str) -> tuple[str, dict[str, RustExport]]:
+    """Split a generated exports file into its preamble and per-export chunks.
+
+    A chunk includes the leading `//` comment block so an implemented function can
+    be re-emitted byte-for-byte.
+    """
+    matches = list(FUNC_RE.finditer(text))
+    exports: dict[str, RustExport] = {}
+    first_start: int | None = None
+    for match in matches:
+        name = match.group(1)
+        attr = text.rfind("#[unsafe(no_mangle)]", 0, match.start())
+        if attr < 0:
+            attr = text.rfind("#[no_mangle]", 0, match.start())
+        if attr < 0:
+            raise ExportPlanningError(f"{name}: no `#[unsafe(no_mangle)]` attribute")
+        attr_line_start = text.rfind("\n", 0, attr) + 1
+        attr_line_end = text.find("\n", attr)
+        if attr_line_end < 0:
+            attr_line_end = len(text)
+        if text[attr_line_end:match.start()].strip():
+            raise ExportPlanningError(f"{name}: attribute is not adjacent to the function")
+
+        start = attr_line_start
+        pos = start
+        while pos > 0:
+            prev = text.rfind("\n", 0, pos - 1) + 1
+            line = text[prev:pos]
+            if line.strip().startswith("//"):
+                start = prev
+                pos = prev
+            else:
+                break
+
+        # Find the body brace at parenthesis depth zero.
+        i = match.end()
+        # FUNC_RE consumed the opening `(` of the parameter list.
+        parens = 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "(":
+                parens += 1
+            elif ch == ")":
+                if parens == 0:
+                    break
+                parens -= 1
+            elif ch == "{" and parens == 0:
+                break
+            i += 1
+        if i >= len(text) or text[i] != "{":
+            raise ExportPlanningError(f"{name}: could not find the function body")
+        end = _find_matching_brace(text, i)
+        if end < 0:
+            raise ExportPlanningError(f"{name}: unbalanced braces")
+        if name in exports:
+            raise ExportPlanningError(f"duplicate export: {name}")
+        exports[name] = RustExport(
+            name=name,
+            start=start,
+            end=end + 1,
+            signature=text[match.start():i],
+            body=text[i + 1:end],
+            chunk=text[start:end + 1],
+        )
+        if first_start is None:
+            first_start = start
+
+    if not exports:
+        return text, exports
+    ordered = sorted(exports.values(), key=lambda e: e.start)
+    last_end = 0
+    for export in ordered:
+        if export.start < last_end:
+            raise ExportPlanningError(f"overlapping export chunks at {export.name}")
+        last_end = export.end
+    return text[:first_start], exports
+
+
+def _split_top_level(text: str, delimiter: str = ",") -> list[str]:
+    parts: list[str] = []
+    current: list[str] = []
+    stack: list[str] = []
+    pairs = {"(": ")", "[": "]", "<": ">"}
+    for ch in text:
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+        if ch == delimiter and not stack:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    if "".join(current).strip():
+        parts.append("".join(current))
+    return parts
+
+
+def signature_shape(signature: str) -> tuple[tuple[str, ...], str]:
+    """Parameter types and return type, ignoring parameter names and formatting."""
+    open_paren = signature.find("(")
+    if open_paren < 0:
+        raise ExportPlanningError("signature has no parameter list")
+    depth = 0
+    close_paren = -1
+    for i in range(open_paren, len(signature)):
+        if signature[i] == "(":
+            depth += 1
+        elif signature[i] == ")":
+            depth -= 1
+            if depth == 0:
+                close_paren = i
+                break
+    if close_paren < 0:
+        raise ExportPlanningError("signature has no closing parenthesis")
+    types: list[str] = []
+    for raw in _split_top_level(signature[open_paren + 1:close_paren]):
+        param = raw.strip()
+        if not param:
+            continue
+        if param.startswith("mut "):
+            param = param[4:].strip()
+        if ":" in param:
+            param = param.split(":", 1)[1].strip()
+        types.append(re.sub(r"\s+", " ", param))
+    tail = signature[close_paren + 1:].strip()
+    match = re.search(r"->\s*(.+)$", tail, re.S)
+    ret = re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
+    return tuple(types), ret
+
+
+def _signature_and_body(stub: str) -> tuple[str, str]:
+    match = FUNC_RE.search(stub)
+    if match is None:
+        raise ExportPlanningError("generated stub has no function declaration")
+    brace = stub.find("{", match.end())
+    if brace < 0:
+        raise ExportPlanningError("generated stub has no body")
+    return stub[match.start():brace], stub[brace + 1:stub.rfind("}")]
+
+
+def _code_only(body: str) -> str:
+    return "\n".join(line.strip() for line in body.splitlines() if line.strip())
+
+
+@dataclass
+class ExportPlan:
+    contents: dict[str, str]  # wave file name -> full text
+    preserved_implemented: int = 0
+    refreshed_stubs: int = 0
+    added_stubs: int = 0
+    custom_stubs: int = 0
+    changed_files: list[str] = field(default_factory=list)
+
+
+def plan_export_files(
+    methods: list[Method],
+    native_src: Path,
+    source_statuses: dict[str, str],
+) -> ExportPlan:
+    """Build the safe regeneration plan.
+
+    Implemented bodies are preserved verbatim. Only canonical generated stubs are
+    refreshed. Any condition that would silently clobber a wired body (status says
+    stub, signature changed, wave moved, unknown export) is a hard error.
+    """
+    exports_dir = native_src / "exports"
+    by_name = {m.name: m for m in methods}
+    by_wave: dict[str, list[Method]] = {w: [] for w in WAVES}
+    for method in methods:
+        by_wave[method.wave].append(method)
+
+    preambles: dict[str, str] = {}
+    originals: dict[str, str] = {}
+    existing: dict[str, RustExport] = {}
+    for path in sorted(exports_dir.glob("w*.rs")):
+        wave = path.stem.upper()
+        if wave not in WAVES:
+            raise ExportPlanningError(f"{path.name}: not an ABI wave file")
+        text = path.read_text(encoding="utf-8")
+        try:
+            preamble, functions = parse_rust_exports(text)
+        except ExportPlanningError as exc:
+            raise ExportPlanningError(f"{path.name}: {exc}") from exc
+        preambles[wave] = preamble
+        originals[wave] = text
+        for name, export in functions.items():
+            method = by_name.get(name)
+            if method is None:
+                raise ExportPlanningError(f"{path.name}: `{name}` has no manifest entry")
+            if method.wave != wave:
+                raise ExportPlanningError(
+                    f"{name}: body is in {path.name} but manifest wave is {method.wave}; "
+                    "move it manually or correct the manifest (the generator will not move code)"
+                )
+            existing[name] = export
+
+    plan = ExportPlan(contents={})
+    for wave in WAVES:
+        wave_methods = by_wave[wave]
+        if not wave_methods and wave not in originals:
+            continue
+        chunks: list[str] = []
+        for method in wave_methods:
+            expected_stub = render_stub(method)
+            expected_sig, expected_body = _signature_and_body(expected_stub)
+            export = existing.get(method.name)
+            if export is None:
+                if method.status != "stub":
+                    raise ExportPlanningError(
+                        f"{method.name}: manifest status is implemented but the Rust body is missing"
+                    )
+                chunks.append(expected_stub)
+                plan.added_stubs += 1
+                continue
+
+            try:
+                actual_shape = signature_shape(export.signature)
+                expected_shape = signature_shape(expected_sig)
+            except ExportPlanningError as exc:
+                raise ExportPlanningError(f"{method.name}: {exc}") from exc
+            if actual_shape != expected_shape:
+                raise ExportPlanningError(
+                    f"{method.name}: Rust signature shape {actual_shape!r} does not match "
+                    f"the Java/manifest contract {expected_shape!r}; refusing to regenerate"
+                )
+
+            if _code_only(export.body) == _code_only(expected_body):
+                if method.status != "stub":
+                    raise ExportPlanningError(
+                        f"{method.name}: manifest status is implemented but the body is a bare stub"
+                    )
+                chunks.append(expected_stub)
+                plan.refreshed_stubs += 1
+                continue
+
+            source_status = source_statuses.get(method.name)
+            if source_status != method.status:
+                raise ExportPlanningError(
+                    f"{method.name}: manifest status is {method.status!r} but source audit says "
+                    f"{source_status!r}; update the manifest (or restore the body)"
+                )
+            if method.status == "implemented":
+                # Preserve the existing chunk (comments included) exactly.
+                chunks.append(export.chunk.rstrip())
+                plan.preserved_implemented += 1
+            else:
+                # A hand-written no-op stub is still a stub; do not silently rewrite it.
+                chunks.append(export.chunk.rstrip())
+                plan.custom_stubs += 1
+
+        if wave in originals:
+            preamble = preambles[wave].rstrip()
+            body = "\n\n".join(chunks)
+            content = f"{preamble}\n\n{body}\n" if body else f"{preamble}\n"
+        else:
+            header = [
+                f"//! ABI v1 exports assigned to wave {wave}.",
+                "//!",
+                "//! Generated by renderer/tools/abi/gen_abi.py from abi_manifest.json.",
+                "",
+                "use super::*;",
+                "",
+            ]
+            content = "\n".join(header) + "\n\n".join(chunks) + "\n"
+        plan.contents[f"{wave.lower()}.rs"] = content
+        if originals.get(wave) != content:
+            plan.changed_files.append(f"{wave.lower()}.rs")
+    return plan
+
+
+def _mod_rs(methods: list[Method]) -> str:
+    by_wave = {w: [m for m in methods if m.wave == w] for w in WAVES}
     mod_lines = [
         "//! Generated JNI export surface (ABI v1). DO NOT EDIT BY HAND.",
         "//!",
@@ -341,10 +845,10 @@ def emit_rust(methods: list[Method], native_src: Path) -> None:
         "#![allow(non_snake_case)]",
         "",
     ]
-    non_empty = [w for w in WAVES if by_wave[w]]
-    for wave in non_empty:
-        mod_lines.append(f"mod {wave.lower()};")
-        mod_lines.append(f"pub use {wave.lower()}::*;")
+    for wave in WAVES:
+        if by_wave[wave]:
+            mod_lines.append(f"mod {wave.lower()};")
+            mod_lines.append(f"pub use {wave.lower()}::*;")
     mod_lines += [
         "",
         "pub(crate) use jni::EnvUnowned;",
@@ -354,21 +858,30 @@ def emit_rust(methods: list[Method], native_src: Path) -> None:
         "pub(crate) use jni::sys::*;",
         "",
     ]
-    (exports_dir / "mod.rs").write_text("\n".join(mod_lines), encoding="utf-8")
+    return "\n".join(mod_lines)
 
-    for wave in WAVES:
-        lines = [
-            f"//! ABI v1 exports assigned to wave {wave}.",
-            "//!",
-            "//! Generated by renderer/tools/abi/gen_abi.py from abi_manifest.json.",
-            "",
-        ]
-        if by_wave[wave]:
-            lines += ["use super::*;", ""]
-        for m in by_wave[wave]:
-            lines.append(render_stub(m))
-            lines.append("")
-        (exports_dir / f"{wave.lower()}.rs").write_text("\n".join(lines), encoding="utf-8")
+
+def emit_rust(
+    methods: list[Method],
+    native_src: Path,
+    source_statuses: dict[str, str],
+) -> ExportPlan:
+    plan = plan_export_files(methods, native_src, source_statuses)
+    write_export_plan(plan, methods, native_src)
+    return plan
+
+
+def write_export_plan(plan: ExportPlan, methods: list[Method], native_src: Path) -> None:
+    exports_dir = native_src / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    for filename, content in plan.contents.items():
+        path = exports_dir / filename
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8")
+    mod_path = exports_dir / "mod.rs"
+    mod_text = _mod_rs(methods)
+    if not mod_path.exists() or mod_path.read_text(encoding="utf-8") != mod_text:
+        mod_path.write_text(mod_text, encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- docs
@@ -382,6 +895,165 @@ def java_sig(java: JavaMethod) -> str:
 def jni_sig(java: JavaMethod) -> str:
     args = "".join(JAVA_TO_JNI[t][1] for t, _ in java.params)
     return f"({args}){JAVA_RET_TO_JNI[java.ret][1]}"
+
+
+def render_signature_dump(java: dict[str, JavaMethod]) -> str:
+    """Render a `javap -s`-style descriptor dump of the Java contract.
+
+    This is the source-side equivalent of `javap -p -s` for Dx12Native: one
+    native method line followed by its JNI descriptor. `--verify-javap` can
+    diff a real javap dump against this format.
+    """
+    lines = [
+        f"# javap -s equivalent for {JNI_CLASS}",
+        "# Generated by renderer/tools/abi/gen_abi.py --dump-signatures.",
+        "# Do not edit by hand. Descriptor changes are ABI v1 breaks.",
+        f"# {len(java)} public static native declarations.",
+        f"public final class {JNI_CLASS} {{",
+    ]
+    for name in sorted(java):
+        method = java[name]
+        params = ", ".join(f"{t} {n}" for t, n in method.params)
+        lines.append(f"  public static native {method.ret} {name}({params});")
+        lines.append(f"    descriptor: {jni_sig(method)}")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def parse_signature_dump(text: str) -> dict[str, str]:
+    """Parse `descriptor:` lines from a javap-style dump keyed by method name."""
+    methods: dict[str, str] = {}
+    pending: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if " native " in f" {stripped} " and "(" in stripped:
+            head = stripped.split("(", 1)[0].strip()
+            pending = head.rsplit(None, 1)[-1]
+            continue
+        if stripped.startswith("descriptor:") and pending:
+            methods[pending] = stripped.split(":", 1)[1].strip()
+            pending = None
+    return methods
+
+
+def validate_signatures(
+    java: dict[str, JavaMethod], signatures_path: Path
+) -> dict[str, str]:
+    """Compare the current Java descriptors to the checked-in snapshot."""
+    if not signatures_path.exists():
+        raise SystemExit(
+            f"Java signature snapshot missing: {signatures_path} "
+            "(run `gen_abi.py --dump-signatures`)"
+        )
+    expected = {name: jni_sig(method) for name, method in java.items()}
+    actual = parse_signature_dump(read_text_auto(signatures_path))
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    changed = sorted(
+        name for name in set(expected) & set(actual) if expected[name] != actual[name]
+    )
+    problems: list[str] = []
+    for name in missing:
+        problems.append(f"snapshot missing Java declaration: {name} {expected[name]}")
+    for name in extra:
+        problems.append(f"snapshot has stale declaration: {name} {actual[name]}")
+    for name in changed:
+        problems.append(
+            f"{name}: Java descriptor {expected[name]} != snapshot {actual[name]}"
+        )
+    if problems:
+        raise SystemExit(
+            "ABI signature drift:\n  "
+            + "\n  ".join(problems)
+            + "\n  (run `gen_abi.py --dump-signatures` only for a reviewed ABI change)"
+        )
+    return actual
+
+
+def load_reason_list(path: Path, label: str) -> dict[str, str]:
+    """Parse a `name # reason` file (intentional stubs or signature exceptions)."""
+    if not path.exists():
+        raise SystemExit(f"{label} missing: {path}")
+    out: dict[str, str] = {}
+    for line in read_text_auto(path).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, _, reason = line.partition("#")
+        name = name.strip()
+        if not name:
+            continue
+        if name in out:
+            raise SystemExit(f"{label}: duplicate entry {name}")
+        out[name] = reason.strip()
+    return out
+
+
+def _cpp_type_matches(cpp_type: str, descriptor: str, *, is_return: bool = False) -> bool:
+    mapping = CPP_RET_TO_JNI if is_return else CPP_TO_JNI
+    if cpp_type not in mapping:
+        return False
+    allowed = mapping[cpp_type]
+    if allowed is None:  # jobject / jarray
+        if cpp_type == "jobject":
+            return descriptor.startswith("L") and descriptor.endswith(";")
+        return descriptor.startswith("[")
+    return descriptor in allowed
+
+
+def validate_cpp_signatures(
+    java: dict[str, JavaMethod],
+    cpp: dict[str, CppExport],
+    exceptions: dict[str, str],
+) -> int:
+    """Compare frozen C++ bridge types to the Java JNI descriptors.
+
+    The Java declaration wins in ABI v1, but a divergence must be explicit:
+    every accepted mismatch needs a reason in cpp-java-signature-exceptions.txt.
+    """
+    checked = 0
+    used: set[str] = set()
+    problems: list[str] = []
+    for name in sorted(java):
+        method = java[name]
+        bridge = cpp.get(name)
+        if bridge is None:
+            continue
+        checked += 1
+        details: list[str] = []
+        java_params = [JAVA_TO_JNI[t][1] for t, _ in method.params]
+        if len(bridge.params) != len(java_params):
+            details.append(
+                f"parameter count C++={len(bridge.params)} Java={len(java_params)}"
+            )
+        else:
+            for i, ((cpp_type, _), descriptor) in enumerate(
+                zip(bridge.params, java_params)
+            ):
+                if not _cpp_type_matches(cpp_type, descriptor):
+                    details.append(
+                        f"param[{i}] C++={cpp_type} != Java={descriptor}"
+                    )
+        java_ret = JAVA_RET_TO_JNI[method.ret][1]
+        if not _cpp_type_matches(bridge.ret, java_ret, is_return=True):
+            details.append(f"return C++={bridge.ret} != Java={java_ret}")
+        if details:
+            if name in exceptions:
+                used.add(name)
+            else:
+                problems.append(f"{name}: " + "; ".join(details))
+    for name, reason in sorted(exceptions.items()):
+        if not reason:
+            problems.append(f"{name}: C++/Java signature exception has no reason")
+        if name not in used:
+            problems.append(f"{name}: stale C++/Java signature exception (no mismatch)")
+    if problems:
+        raise SystemExit(
+            "ABI C++/Java signature drift:\n  "
+            + "\n  ".join(problems)
+            + "\n  (fix the frozen contract or add a documented exception)"
+        )
+    return checked
 
 
 def cpp_sig(cpp: CppExport) -> str:
@@ -405,28 +1077,51 @@ def count_java_callers(java_root: Path, names: list[str]) -> dict[str, int]:
     return counts
 
 
-def emit_doc(
+def render_doc(
     methods: list[Method],
-    doc_path: Path,
     java_exports: list[str],
     other_exports: list[str],
     callers: dict[str, int],
-) -> None:
+    statuses: dict[str, str],
+    allowlist: dict[str, str],
+) -> str:
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
     stale = [m for m in methods if m.java is not None and m.cpp is None]
+    implemented = [m for m in methods if statuses[m.name] == "implemented"]
+    stubs = [m for m in methods if statuses[m.name] == "stub"]
     uncalled = [m for m in methods if callers.get(m.name, 0) == 0]
+    uncalled_implemented = [m for m in uncalled if statuses[m.name] == "implemented"]
+    uncalled_stubs = [m for m in uncalled if statuses[m.name] == "stub"]
     by_crate = {c: 0 for c in CRATES}
+    impl_by_crate = {c: 0 for c in CRATES}
     by_wave = {w: 0 for w in WAVES}
+    impl_by_wave = {w: 0 for w in WAVES}
     for m in methods:
         by_crate[m.crate] += 1
         by_wave[m.wave] += 1
+        if statuses[m.name] == "implemented":
+            impl_by_crate[m.crate] += 1
+            impl_by_wave[m.wave] += 1
+
+    def status_cell(m: Method) -> str:
+        return "implemented" if statuses[m.name] == "implemented" else "stub (intentional)"
+
+    def orphan_disposition(m: Method) -> str:
+        if statuses[m.name] == "implemented":
+            return (
+                "IMPLEMENTED (orphan): the Rust body is wired; it has no Java declaration or "
+                "caller, so the adapter cannot reach it."
+            )
+        reason = allowlist.get(m.name, "intentional ABI v1 stub")
+        return f"STUB (intentional orphan): {reason}"
 
     lines: list[str] = [
         "# JNI ABI v1 — Redstone Render native renderer",
         "",
-        "**Generated file. Do not edit by hand.** `python renderer/tools/abi/gen_abi.py` regenerates",
-        "this document and the Rust stubs in `renderer/crates/native/src/exports/`.",
+        "**Generated file. Do not edit by hand.** `python renderer/tools/abi/gen_abi.py --doc-only`",
+        "regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerates",
+        "`renderer/crates/native/src/exports/`, preserving every implemented body byte-for-byte.",
         "",
         "## Summary",
         "",
@@ -438,38 +1133,97 @@ def emit_doc(
         f"- Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **{len(java_exports)}** `Java_*` names; "
         "`gen_abi.py --check` gates the source-side contract.",
         f"- Orphan exports (native symbol, no Java declaration): **{len(orphans)}**.",
+        f"- **Implementation status (audited from the Rust source): {len(implemented)} implemented, "
+        f"{len(stubs)} intentional stubs, 0 unaccounted.**",
+        f"- Java descriptor snapshot: **{len(java)}** signatures pinned in "
+        "`renderer/tools/abi/data/java-signatures.txt`.",
         f"- Exports with no Java call site outside `Dx12Native.java`: **{len(uncalled)}** "
-        "(declared and exported, never invoked by the adapter today).",
+        f"({len(uncalled_implemented)} implemented, {len(uncalled_stubs)} intentional stubs).",
         "",
         "The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI",
-        "return/parameter categories. A generated Rust stub returns a safe default so the Java adapter",
-        "still loads; each wave replaces its stubs with real behaviour.",
+        "return/parameter categories. A generated stub returns a safe default so the Java adapter still",
+        "loads. `status` is a source-level audit, not a parity or acceptance claim: an implemented export",
+        "is wired to Rust code, but may still be unused by the adapter or unverified on the GPU.",
         "",
-        "## Verification (W0 scaffold, recorded 2026-12-13)",
+        "## Status audit",
         "",
-        "- `scripts/build-renderer.ps1`: `cargo build --release` exit 0; produces `renderer/out/dx12_mc.dll`.",
-        f"- `dumpbin /exports` on the Rust DLL vs the frozen C++ DLL: **{len(java_exports)}/{len(java_exports)}** `Java_*`",
-        "  names, `missing=0 extra=0` (`gen_abi.py --verify-dll renderer/out/dx12_mc.dll`).",
-        "- Temp-JVM smoke (`System.load` + reflective invoke of every declaration, no Minecraft):",
-        f"  **{len(java)}/{len(java)}** Java natives resolved, 0 failures; `dx12CreateDevice` returned the probe",
-        "  string. The 2 orphan symbols are covered by the dumpbin diff only.",
-        "- `cargo check --workspace --manifest-path renderer/Cargo.toml`: exit 0.",
-        "- No Minecraft launch, GPU lease or factory client tier was used for any of the above.",
+        "`stub_audit.py` classifies each export body: **implemented** means the body calls crate code",
+        "(`crate::…`); **stub** means a bare default return with no real call. Every stub must be listed",
+        "with a reason in `renderer/tools/abi/intentional_stubs.txt`; a stub absent from that file is",
+        "*unaccounted* and fails the audit.",
+        "",
+        "The manifest carries the same status per export. `gen_abi.py --check` fails if the manifest,",
+        "the Rust source and the allowlist disagree, or if this document is stale.",
+        "",
+        "## Signature gate (T2)",
+        "",
+        "A symbol-name diff cannot see a re-signature: `int` → `long` keeps the same `Java_*` name but",
+        "changes the JNI descriptor and the Rust parameter type. The gate therefore compares",
+        "**descriptors**, not just names:",
+        "",
+        "- `renderer/tools/abi/data/java-signatures.txt` pins all 197 Java declarations as a",
+        "  `javap -s`-style dump (`method(...)` + `descriptor: (args)ret`).",
+        "- `gen_abi.py --check` rebuilds the descriptors from `Dx12Native.java`, compares them to the",
+        "  snapshot, and also re-parses every Rust export to prove its signature shape matches the",
+        "  Java/manifest contract (`--check-regen` shares the same parser).",
+        "- `--check` also compares the frozen C++ bridge parameter/return types to the Java",
+        "  descriptors. A known Java-vs-C++ divergence must be recorded with a reason in",
+        "  `renderer/tools/abi/data/cpp-java-signature-exceptions.txt`; unlisted or stale entries fail.",
+        "  A second accepted divergence is a contract decision (owner sign-off), not a routine tweak.",
+        "- `gen_abi.py --verify-javap PATH` accepts a real `javap -p -s` dump of the compiled",
+        "  `Dx12Native.class` and compares it to the source-derived descriptors.",
+        "",
+        "`--verify-dll` remains a name/symbol-set check because `dumpbin /exports` has no descriptors;",
+        "the descriptor chain is Java snapshot ↔ frozen C++ bridge types → Rust export signature",
+        "shape → compiled DLL.",
+        "",
+        "A descriptor change is an ABI v1 break. Regenerate the snapshot only for a reviewed ABI",
+        "change; the review sees the descriptor diff in git.",
+        "",
+        "## Verification gates",
+        "",
+        "```powershell",
+        "# contract + Java/C++/Rust signatures + status + allowlist + ABI.md (no writes)",
+        "python renderer/tools/abi/gen_abi.py --check",
+        "# prove regeneration preserves every implemented body (no writes)",
+        "python renderer/tools/abi/gen_abi.py --check-regen",
+        "# source audit (exit 1 on an unaccounted stub)",
+        "python renderer/tools/abi/stub_audit.py --json",
+        "# optional real-class proof against a compiled Dx12Native (JDK 25)",
+        "javap -p -s -classpath java-mod/build/classes/java/main com.xgdt.dx12.dx12.Dx12Native "
+        "> renderer/tools/abi/data/java-signatures.javap.txt",
+        "python renderer/tools/abi/gen_abi.py --verify-javap "
+        "renderer/tools/abi/data/java-signatures.javap.txt",
+        "```",
+        "",
+        "At generation time: **197** Java declarations, **199** frozen `Java_*` exports, **2** orphans,",
+        f"**{len(implemented)} implemented / {len(stubs)} intentional stubs / 0 unaccounted**, and",
+        "**0** descriptor differences. The old W0",
+        "scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a",
+        "freshly built DLL) for current evidence. No build script invokes this generator: regeneration is",
+        "a manual maintenance step, never part of `cargo build` or `scripts/build-renderer.ps1`.",
         "",
         "## Counts",
         "",
-        "| Target crate | exports |",
-        "|---|---|",
+        "| Target crate | exports | implemented | intentional stubs |",
+        "|---|---|---|---|",
     ]
     for crate, count in by_crate.items():
-        lines.append(f"| `{crate}` | {count} |")
-    lines += ["", "| Target wave | exports |", "|---|---|"]
+        lines.append(
+            f"| `{crate}` | {count} | {impl_by_crate[crate]} | {count - impl_by_crate[crate]} |"
+        )
+    lines += [
+        "",
+        "| Target wave | exports | implemented | intentional stubs |",
+        "|---|---|---|---|",
+    ]
     for wave, count in by_wave.items():
-        lines.append(f"| {wave} | {count} |")
+        lines.append(f"| {wave} | {count} | {impl_by_wave[wave]} | {count - impl_by_wave[wave]} |")
     lines += [
         "",
         "Waves follow `docs/PRODUCT.md` §7: W1 pure leaves, W2 device/heaps/command layer,",
-        "W3 raster/HUD/blit passes, W4 DXR/RT, W5 FFX, W6 integration/parity.",
+        "W3 raster/HUD/blit passes, W4 DXR/RT, W5 FFX, W6 integration/parity. The wave is the generated",
+        "file assignment, **not** a stub marker: implemented exports live in `w2.rs` through `w6.rs`.",
         "",
         "W1 owns no JNI export: its deliverables (math, 26.4 packed-vertex decode, stride/format and",
         "descriptor contract types, diagnostics sink) are library code with no Java entry point. The",
@@ -479,12 +1233,14 @@ def emit_doc(
         "",
         "### Orphan exports (no Java declaration)",
         "",
-        "| Export | C++ JNI signature | Current C++ semantics | Disposition |",
-        "|---|---|---|---|",
+        "| Export | C++ JNI signature | Status | Current C++ semantics | Disposition |",
+        "|---|---|---|---|---|",
     ]
     for m in orphans:
         sig = f"`{cpp_sig(m.cpp)}`" if m.cpp else "?"
-        lines.append(f"| `{m.name}` | {sig} | {m.semantics} | {m.notes or 'kept as ABI v1 stub'} |")
+        lines.append(
+            f"| `{m.name}` | {sig} | {status_cell(m)} | {m.semantics} | {orphan_disposition(m)} |"
+        )
     lines += ["", "### Stale declarations (Java declaration with no export)", ""]
     if stale:
         for m in stale:
@@ -501,55 +1257,85 @@ def emit_doc(
         "",
         "`" + "`, `".join(other_exports) + "`",
         "",
-        "### Declared but never called (porting-priority evidence)",
+        "### Intentional stubs",
         "",
-        f"**{len(uncalled)} of {len(methods)}** exports have zero `Dx12Native.<method>` call sites outside the",
-        "declaration class. The frozen DLL still implements them, so ABI v1 keeps the symbols, but they are",
-        "not on the critical path for parity and most are listed with wave W6 (permanent stub) rather than",
-        "being ported. Counts below are a static grep of `java-mod/src/main/java` at this commit.",
+        f"**{len(stubs)}** exports are deliberate ABI v1 stubs. Each has a reason in",
+        "`renderer/tools/abi/intentional_stubs.txt`; `--check` fails if this table and the allowlist drift.",
         "",
-        "| Export | Java call sites | Target crate | Wave | Note |",
+        "| Export | Reason | Target crate | Wave | Java callers |",
         "|---|---|---|---|---|",
     ]
-    for m in uncalled:
-        lines.append(f"| `{m.name}` | 0 | `{m.crate}` | {m.wave} | {m.notes or '—'} |")
+    for m in sorted(stubs, key=lambda x: x.name):
+        reason = allowlist.get(m.name, "MISSING REASON")
+        lines.append(f"| `{m.name}` | {reason} | `{m.crate}` | {m.wave} | {callers.get(m.name, 0)} |")
     lines += [
         "",
-        "### Documentation drift",
+        "### Declared but never called (adapter reachability, not status)",
         "",
-        "`AGENTS.md` and earlier docs claim **173 exports**; `docs/PRODUCT.md` says 197 natives / 199",
-        f"exports. Measured on the frozen tag: **{len(java)}** Java declarations, **{len(java_exports)}**",
-        f"`Java_*` exports, **{len(orphans)}** orphans. The 173 figure is stale; the two orphan symbols are",
-        "the entire difference between the Java declaration count and the export count.",
+        f"**{len(uncalled)} of {len(methods)}** exports have zero `Dx12Native.<method>` call sites outside",
+        "the declaration class. That is an adapter/product-path fact, not a stub classification:",
+        f"{len(uncalled_implemented)} of these are implemented in Rust and {len(uncalled_stubs)} are",
+        "intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at this commit.",
         "",
-        "The orphan symbols have no Java caller in this tree. They are retained as no-op ABI v1 stubs",
-        "so the symbol set stays byte-identical to the oracle; W6 decides whether they stay permanent",
-        "no-ops or are dropped from the contract together with a Java-side change.",
+        "| Export | Status | Java call sites | Target crate | Wave | Note |",
+        "|---|---|---|---|---|---|",
+    ]
+    for m in uncalled:
+        lines.append(
+            f"| `{m.name}` | {status_cell(m)} | 0 | `{m.crate}` | {m.wave} | {m.notes or '—'} |"
+        )
+    lines += [
+        "",
+        "### Contract invariants",
+        "",
+        f"**{len(java)}** Java declarations + **{len(orphans)}** orphan exports = **{len(java_exports)}**",
+        "`Java_*` exports. `--check` fails if the Java list, the frozen export snapshot and the manifest",
+        "disagree. Older revisions claimed 173 exports; that figure is stale. `AGENTS.md` and",
+        "`docs/PRODUCT.md` both state the current 197 / 199 contract.",
+        "",
+        "The orphan symbols have no Java caller in this tree. They are retained for symbol parity with",
+        "the oracle: one is implemented (`dx12DrawIndexedIndirectCount`) and one is an intentional stub",
+        "(`dx12RtGbufferWaterMask`). Changing either requires a Java-side contract change.",
         "",
         "## Regeneration",
+        "",
+        "The generator is merge-safe by design. It parses every existing export body and:",
+        "",
+        "1. **preserves** an implemented body (and its comment block) byte-for-byte;",
+        "2. **refreshes** only canonical generated stubs;",
+        "3. **fails** if a manifest `status: stub` entry has a wired body, if a signature no longer",
+        "   matches the Java/C++ contract, if an implemented body is missing, or if an export would",
+        "   have to move between wave files.",
         "",
         "```powershell",
         "# refresh the raw DLL export snapshot (MSVC build tools / dumpbin required)",
         "python renderer/tools/abi/gen_abi.py --dump-exports",
-        "# regenerate renderer/docs/ABI.md + the Rust stubs",
+        "# refresh the Java descriptor snapshot (reviewed ABI changes only)",
+        "python renderer/tools/abi/gen_abi.py --dump-signatures",
+        "# regenerate docs only (never touches Rust)",
+        "python renderer/tools/abi/gen_abi.py --doc-only",
+        "# regenerate docs + exports; implemented bodies are preserved",
         "python renderer/tools/abi/gen_abi.py",
-        "# contract check (Java declarations vs frozen export snapshot vs manifest)",
+        "# contract/status/doc gate (no writes; fails on drift)",
         "python renderer/tools/abi/gen_abi.py --check",
+        "# prove the next regeneration would not clobber wired code (no writes)",
+        "python renderer/tools/abi/gen_abi.py --check-regen",
         "# build the cdylib and diff its exports against the frozen C++ DLL",
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1",
         "python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll",
         "```",
         "",
         "The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curated metadata",
-        "(one-line semantics, target crate, target wave) is `renderer/tools/abi/abi_manifest.json`.",
+        "(semantics, target crate, target wave, status) is `renderer/tools/abi/abi_manifest.json`.",
+        "A status change is a reviewed change: update the manifest, the allowlist (if the status is",
+        "`stub`) and this document together; `--check` enforces all three.",
         "",
         "## Java contract notes",
         "",
         "- All declarations are `public static native`, so the second JNI argument is always the class",
         "  (`JClass`), never `this` (`JObject`).",
-        "- `String` marshals as a JNI UTF-8 `jstring` (`NewStringUTF` on the C++ side). The C++ side almost",
-        "  never returns null; Java callers log these strings, so a null stub degrades to a log line",
-        "  rather than an exception. `dx12CreateDevice` is the exception and returns a probe string.",
+        "- `String` marshals as a JNI UTF-8 `jstring` (`NewStringUTF` on the C++ side). Java callers log",
+        "  these strings, so a null stub degrades to a log line rather than an exception.",
         "- `ByteBuffer` (`dx12MapBuffer`) is a direct buffer over mapped D3D12 memory",
         "  (`NewDirectByteBuffer`); the buffer borrows the mapping, so `dx12UnmapBuffer` must stay paired.",
         "- Array parameters (`float[] camera` = 86 floats, descriptor `int[]`/`long[]` parallel arrays) are",
@@ -557,24 +1343,40 @@ def emit_doc(
         "  (`dx12PushDescriptors` passes `count` explicitly for exactly this reason).",
         "- Handles (`long`) are raw COM / `Dx12Object*` pointers. `0` means absent; validity ends with the",
         "  owning Java object or native resource. The Rust renderer keeps the same rule (`redstone-abi`).",
-        "- `dx12RtGbufferWaterMask(long)` is superseded by the `waterMask` parameter of",
-        "  `dx12RtGbufferFrame`; it stays an ABI v1 stub until W4 decides whether to wire it.",
-        "- Java `boolean` maps to JNI `jboolean` (unsigned 8-bit), so Rust stubs must return `JNI_FALSE`",
-        "  (0), not a Rust `bool`.",
+        "- `dx12RtGbufferWaterMask(long)` is an intentional orphan stub, superseded by the `waterMask`",
+        "  parameter of `dx12RtGbufferFrame`.",
+        "- Java `boolean` maps to JNI `jboolean` (unsigned 8-bit), so Rust code must return `JNI_FALSE`",
+        "  (0) or `JNI_TRUE`, not a Rust `bool`.",
         "",
         "## Inventory",
         "",
-        "| # | Java symbol | Java declaration | JNI signature | C++ semantics (frozen) | Target crate | Wave | Java callers |",
-        "|---|---|---|---|---|---|---|---|",
+        "| # | Java symbol | Status | Java declaration | JNI signature | C++ semantics (frozen) | Target crate | Wave | Java callers |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for i, m in enumerate(methods, 1):
         decl = f"`{java_sig(m.java)}`" if m.java else "— (no Java declaration)"
         sig = f"`{jni_sig(m.java)}`" if m.java else (f"`{cpp_sig(m.cpp)}`" if m.cpp else "?")
         lines.append(
-            f"| {i} | `{m.name}` | {decl} | {sig} | {m.semantics} | `{m.crate}` | {m.wave} | {callers.get(m.name, 0)} |"
+            f"| {i} | `{m.name}` | {status_cell(m)} | {decl} | {sig} | {m.semantics} | "
+            f"`{m.crate}` | {m.wave} | {callers.get(m.name, 0)} |"
         )
     lines.append("")
-    doc_path.write_text("\n".join(lines), encoding="utf-8")
+    return "\n".join(lines)
+
+
+def emit_doc(
+    methods: list[Method],
+    doc_path: Path,
+    java_exports: list[str],
+    other_exports: list[str],
+    callers: dict[str, int],
+    statuses: dict[str, str],
+    allowlist: dict[str, str],
+) -> None:
+    doc_path.write_text(
+        render_doc(methods, java_exports, other_exports, callers, statuses, allowlist),
+        encoding="utf-8",
+    )
 
 
 # --------------------------------------------------------------------------- tools
@@ -634,10 +1436,24 @@ def main() -> int:
     ap.add_argument("--java", type=Path, default=Path("java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"))
     ap.add_argument("--java-root", type=Path, default=Path("java-mod/src/main/java"))
     ap.add_argument("--exports", type=Path, default=Path("renderer/tools/abi/data/cpp-exports.txt"))
+    ap.add_argument(
+        "--signatures",
+        type=Path,
+        default=Path("renderer/tools/abi/data/java-signatures.txt"),
+    )
+    ap.add_argument(
+        "--cpp-signature-exceptions",
+        type=Path,
+        default=Path("renderer/tools/abi/data/cpp-java-signature-exceptions.txt"),
+    )
     ap.add_argument("--manifest", type=Path, default=Path("renderer/tools/abi/abi_manifest.json"))
     ap.add_argument("--doc", type=Path, default=Path("renderer/docs/ABI.md"))
     ap.add_argument("--native-src", type=Path, default=Path("renderer/crates/native/src"))
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--check-regen", action="store_true")
+    ap.add_argument("--doc-only", action="store_true")
+    ap.add_argument("--dump-signatures", action="store_true")
+    ap.add_argument("--verify-javap", type=Path)
     ap.add_argument("--survey", action="store_true")
     ap.add_argument("--dump-exports", action="store_true")
     ap.add_argument("--verify-dll", type=Path)
@@ -652,6 +1468,39 @@ def main() -> int:
     java_exports, other_exports = parse_all_exports(exports_path.read_text(encoding="utf-8"))
     cpp = parse_cpp_bridges(sorted((repo / "native/src").glob("jni_bridge*.cpp")))
 
+    if args.dump_signatures:
+        signatures_path = repo / args.signatures
+        signatures_path.parent.mkdir(parents=True, exist_ok=True)
+        signatures_path.write_text(render_signature_dump(java), encoding="utf-8")
+        print(
+            "WARNING: rewrote the ABI v1 descriptor snapshot; "
+            "only do this for a reviewed ABI change.",
+            file=sys.stderr,
+        )
+        print(f"wrote {signatures_path} ({len(java)} Java descriptors)")
+        return 0
+
+    if args.verify_javap:
+        expected = {name: jni_sig(method) for name, method in java.items()}
+        actual = parse_signature_dump(read_text_auto(args.verify_javap))
+        problems = [
+            f"{name}: source {expected[name]} != javap {actual[name]}"
+            for name in sorted(set(expected) & set(actual))
+            if expected[name] != actual[name]
+        ]
+        problems += [
+            f"javap missing: {name} {expected[name]}"
+            for name in sorted(set(expected) - set(actual))
+        ]
+        problems += [
+            f"javap extra native: {name} {actual[name]}"
+            for name in sorted(set(actual) - set(expected))
+        ]
+        if problems:
+            raise SystemExit("javap signature mismatch:\n  " + "\n  ".join(problems))
+        print(f"javap OK java={len(java)} descriptors={len(actual)}")
+        return 0
+
     if args.verify_dll:
         return verify_dll(args.verify_dll, java_exports)
 
@@ -661,20 +1510,79 @@ def main() -> int:
 
     manifest = load_manifest(repo / args.manifest)
     methods = build_methods(manifest, java, cpp, java_exports)
+    allowlist = stub_audit.load_allowlist(INTENTIONAL_STUBS)
+    statuses = require_status_agreement(methods, repo / args.native_src, allowlist)
+    validate_signatures(java, repo / args.signatures)
+    cpp_exceptions = load_reason_list(
+        repo / args.cpp_signature_exceptions, "C++/Java signature exceptions"
+    )
+    checked_cpp = validate_cpp_signatures(java, cpp, cpp_exceptions)
+    orphans = [m for m in methods if m.java is None]
+    implemented = sum(1 for m in methods if statuses[m.name] == "implemented")
+    stubs = len(methods) - implemented
 
     if args.check:
+        try:
+            plan = plan_export_files(methods, repo / args.native_src, statuses)
+        except ExportPlanningError as exc:
+            raise SystemExit(f"ABI signature/regeneration drift: {exc}") from exc
+        callers = count_java_callers(repo / args.java_root, [m.name for m in methods])
+        expected_doc = render_doc(
+            methods, java_exports, other_exports, callers, statuses, allowlist
+        )
+        doc_path = repo / args.doc
+        if not doc_path.exists():
+            raise SystemExit(f"ABI doc missing: {doc_path} (run `gen_abi.py --doc-only`)")
+        if doc_path.read_text(encoding="utf-8") != expected_doc:
+            raise SystemExit(
+                f"ABI doc is stale: {doc_path} (run `gen_abi.py --doc-only`)"
+            )
         print(
             f"OK java={len(java)} exports={len(java_exports)} manifest={len(methods)} "
-            f"orphans={len([m for m in methods if m.java is None])} "
+            f"orphans={len(orphans)} implemented={implemented} stubs={stubs} "
+            f"unaccounted=0 signatures={len(java)} cpp_sigs={checked_cpp} "
+            f"cpp_sig_exceptions={len(cpp_exceptions)} doc=fresh regen=safe "
             f"cpp_sources={len({c.source for c in cpp.values()})}"
         )
         return 0
 
+    if args.check_regen:
+        try:
+            plan = plan_export_files(methods, repo / args.native_src, statuses)
+        except ExportPlanningError as exc:
+            raise SystemExit(f"regeneration would clobber code: {exc}") from exc
+        print(
+            f"regen OK preserve_implemented={plan.preserved_implemented} "
+            f"refresh_stubs={plan.refreshed_stubs} add_stubs={plan.added_stubs} "
+            f"custom_stubs={plan.custom_stubs} changed_files={len(plan.changed_files)} "
+            "(stub refreshes only)"
+        )
+        return 0
+
     callers = count_java_callers(repo / args.java_root, [m.name for m in methods])
-    emit_doc(methods, repo / args.doc, java_exports, other_exports, callers)
-    emit_rust(methods, repo / args.native_src)
-    print(f"wrote {repo / args.doc}")
-    print(f"wrote {repo / args.native_src / 'exports'} ({len(methods)} stubs)")
+    plan: ExportPlan | None = None
+    if not args.doc_only:
+        try:
+            plan = plan_export_files(methods, repo / args.native_src, statuses)
+        except ExportPlanningError as exc:
+            raise SystemExit(f"regeneration would clobber code: {exc}") from exc
+    emit_doc(
+        methods,
+        repo / args.doc,
+        java_exports,
+        other_exports,
+        callers,
+        statuses,
+        allowlist,
+    )
+    print(f"wrote {repo / args.doc} ({implemented} implemented, {stubs} intentional stubs)")
+    if plan is not None:
+        write_export_plan(plan, methods, repo / args.native_src)
+        print(
+            f"wrote {repo / args.native_src / 'exports'} "
+            f"(preserved {plan.preserved_implemented} implemented, "
+            f"refreshed {plan.refreshed_stubs} stubs, added {plan.added_stubs})"
+        )
     return 0
 
 

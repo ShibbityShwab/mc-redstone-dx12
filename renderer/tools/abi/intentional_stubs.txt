@@ -1,20 +1,23 @@
-# Intentional ABI v1 stubs: dead parallel-bundle, AMD-only NGX/XeSS, orphans,
-# probe/diagnostic exports, and the v1-retired async submitter (Java sync fallback
-# measured >= the C++ async path in the canonical bench).
-dx12DlssIsFgActive # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12DlssIsFgAvailable # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12DlssIsSrActive # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12DlssIsSrAvailable # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12GetNgxStatus # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12GetXessStatus # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12RtGbufferWaterMask # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12SetDlssConfig # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12SetNgxConfig # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12SetXessConfig # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12XessIsActive # W6: dead parallel-bundle / AMD-only / orphan; no product caller
-dx12XessIsAvailable # W6: dead parallel-bundle / AMD-only / orphan; no product caller
+# Intentional ABI v1 stubs. Every stub must appear here with a reason; a
+# Rust export with a bare default return that is absent from this file is
+# "unaccounted" and fails stub_audit.py / gen_abi.py --check.
+#
+# Categories: AMD-only vendor paths removed from the product, orphan symbols
+# kept for parity, and probe/diagnostic exports that are not product paths.
 dx12CreateHiddenWindow # probe-only hidden HWND; 0 Java call sites
 dx12DestroyHiddenWindow # probe-only hidden HWND; 0 Java call sites
+dx12DlssIsFgActive # AMD-only product: NGX/DLSS frame generation removed; no product path
+dx12DlssIsFgAvailable # AMD-only product: NGX/DLSS frame generation removed; no product path
+dx12DlssIsSrActive # AMD-only product: NGX/DLSS super resolution removed; no product path
+dx12DlssIsSrAvailable # AMD-only product: NGX/DLSS super resolution removed; Java status UI still queries it
 dx12DumpTextureToFile # diagnostic texture dump; DEBUG/verbose only
+dx12GetNgxStatus # AMD-only product: NGX/DLSS removed; returns null status text
+dx12GetXessStatus # AMD-only product: XeSS removed; returns null status text
 dx12ReadbackTexturePixels # diagnostic 3x3 readback; LOG_VERBOSE only
+dx12RtGbufferWaterMask # no Java declaration; superseded by dx12RtGbufferFrame waterMask
 dx12RtHandDenoiseMeasure # diagnostic A/B measurement string; no product path
+dx12SetDlssConfig # AMD-only product: no NGX/DLSS path
+dx12SetNgxConfig # AMD-only product: no NGX/DLSS path
+dx12SetXessConfig # AMD-only product: no XeSS path
+dx12XessIsActive # AMD-only product: XeSS removed; no product path
+dx12XessIsAvailable # AMD-only product: XeSS removed; no product path

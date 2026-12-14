@@ -19,6 +19,9 @@ FUNC = re.compile(
 DEFAULT = re.compile(
     r"Ok\(\s*(?:JNI_FALSE|0|0\.0|std::ptr::null_mut\(\)|false|\(\))\s*\)",
 )
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+# A real body reaches into the renderer; a stub only returns a default.
+REAL_CALL = re.compile(r"\b(?:crate::|bridge::|state::|ffx::|gpu::|rt::|mode::)\w")
 
 
 def split_body(text: str, start: int) -> str:
@@ -43,14 +46,33 @@ def audit(exports_dir: Path) -> list[tuple[str, str, str]]:
         for match in FUNC.finditer(text):
             name = match.group(1)
             body = split_body(text, match.end())
+            # Ignore comments so a note mentioning crate:: cannot mask a stub.
+            code = COMMENT.sub("", body)
             # A body that calls a bridge/state/ffx/gpu function is implemented.
-            implemented = bool(
-                re.search(r"\b(?:crate::|bridge::|state::|ffx::|gpu::|rt::|mode::)\w", body)
-            )
+            implemented = bool(REAL_CALL.search(code))
             # A bare stub has a default return and no real call.
-            bare = bool(DEFAULT.search(body)) and not implemented
+            bare = bool(DEFAULT.search(code)) and not implemented
             rows.append((path.name, name, "STUB" if bare else "impl"))
     return rows
+
+
+def load_allowlist(path: Path) -> dict[str, str]:
+    """Parse intentional_stubs.txt into {export: reason}."""
+    allow: dict[str, str] = {}
+    if not path.exists():
+        return allow
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, _, reason = line.partition("#")
+        name = name.strip()
+        if not name:
+            continue
+        if name in allow:
+            raise SystemExit(f"duplicate intentional stub entry: {name}")
+        allow[name] = reason.strip()
+    return allow
 
 
 def main() -> int:
@@ -69,14 +91,7 @@ def main() -> int:
     args = parser.parse_args()
 
     rows = audit(args.exports)
-    allow: dict[str, str] = {}
-    if args.allow.exists():
-        for line in args.allow.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            name, _, reason = line.partition("#")
-            allow[name.strip()] = reason.strip()
+    allow = load_allowlist(args.allow)
 
     stubs = [(f, n) for f, n, s in rows if s == "STUB"]
     unknown = [(f, n) for f, n in stubs if n not in allow]

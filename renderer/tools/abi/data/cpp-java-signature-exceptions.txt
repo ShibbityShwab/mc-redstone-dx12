@@ -1,0 +1,5 @@
+# Known Java-declaration vs frozen-C++-bridge JNI signature divergences.
+# Every accepted mismatch must name a real bridge and have a reason; a stale
+# entry fails gen_abi.py --check. For ABI v1 the Java declaration wins.
+# A second entry is a contract decision (owner sign-off), not a routine tweak.
+dx12AsyncSendCommandsReady # Java declares boolean, frozen C++ returned void; true means the signal was accepted
