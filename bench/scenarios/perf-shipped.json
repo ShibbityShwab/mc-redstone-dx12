@@ -1,0 +1,48 @@
+{
+  "_comment": "Lane S of docs/PERFORMANCE-GUARDRAILS-2026-12-14.md: the shipped all-on profile at 1280x720, three sky states, long warmup (1800 frames ~= 24 s at 75 fps, inside the 45 s phase timeout; up to 2400 needs bench_phase_timeout_sec=120). capture=false because this lane measures throughput; the parity lanes own the PNGs. amd_fg/hdr/rt_sun_cone_live are launch-latched and come from the bench profile or -Overrides, not from this file.",
+  "pose": [
+    20.17,
+    68.62,
+    -381.82,
+    45.0
+  ],
+  "profile": {
+    "render_scale": 67,
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_nrc": 1,
+    "rt_shadow_strength": 55,
+    "amd_fg": 1,
+    "rt_lighting": 0,
+    "rtx_lights": 0,
+    "rtx_sky": 0,
+    "rtx_reflections": 0
+  },
+  "scenarios": [
+    {
+      "id": "t-06000",
+      "time": 6000,
+      "samples": 3,
+      "warmup": 1800,
+      "capture": false
+    },
+    {
+      "id": "t-09000",
+      "time": 9000,
+      "samples": 3,
+      "warmup": 1800,
+      "capture": false
+    },
+    {
+      "id": "t-15000",
+      "time": 15000,
+      "samples": 3,
+      "warmup": 1800,
+      "capture": false
+    }
+  ]
+}
