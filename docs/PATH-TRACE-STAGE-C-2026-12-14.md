@@ -352,3 +352,26 @@ a **scoped entity-geometry proxy upload behind `rt_path_trace=1` only**:
   four-signal RR, materials values, history and default-off behavior are unchanged.
 - No client/GPU capture of this proxy slice yet; manifest maturity is
   `stage-c9-entity-proxy-preview`.
+
+## 13. Deterministic offscreen t6 proxy-hit test (addresses zero-entity showroom caveat)
+
+Lead’s client Stage-C9 capture showed the showroom pose has **zero entities and zero particles**
+throughout (`entity proxies: entities=0 particles=0 boxes=0`), so the t6 proxy path was not
+visually exercised there. This follow-up extends the existing ignored GPU probe
+`renderer/crates/rt/tests/path_trace_gpu.rs` and adds a non-ignored CPU pin:
+
+- After the baseline 64×64 synthetic scene assertions, the ignored GPU probe now uploads one
+  proxy box `[6..7, 5..6, 8..9]` via `PathTracePipeline::upload_entity_boxes(set2, boxes)` with
+  `rgb=(0.10,0.20,1.00), emission=4.0`, dispatches the path tracer a second time, reads back all
+  four RGBA16F targets, and asserts the output is finite/non-negative for every pixel. It counts
+  pixels where `OutDirectDiffuse` is covered and blue-dominant (`B > 2.0 && B > 2R`) — the
+  emissive proxy signature — and asserts exactly **370** pixels.
+- The CPU pin `analytic_cpu_model_pins_entity_proxy_hits` uses the same camera and GPU-test
+  `ray_aabb_intersect` mirror to count rays where the box is nearer than the static opaque box
+  and water quad: **370**, with the synthetic camera/up vector used by the probe. It runs in the
+  normal `cargo test` lane; the GPU half runs under the factory GPU lease.
+- Expected GPU output line: `path_trace: entityProxyPixels=370 (expected 370)` followed by the
+  existing validation/DRED checks. If this probe does not run, proxy alignment remains
+  unvalidated on GPU; a zero-entity showroom is not proxy evidence.
+- No production shader behavior changed in this test-only follow-up; C8 remains reverted and not
+  included. Maturity is `stage-c9-entity-proxy-tested`.

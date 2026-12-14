@@ -603,7 +603,116 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         nonzero_indirect * 10 >= opaque_hits,
         "expected >=10% of opaque hits with indirect energy, got {nonzero_indirect}/{opaque_hits}"
     );
+
+    // Scoped entity proxy test: upload one bright blue/emissive box at [6..7,5..6,8..9]
+    // (visible nearest to 370 pixels in the CPU model below) and
+    // dispatch again. The proxy emission makes exactly those pixels blue-dominant in
+    // OutDirectDiffuse, proving the t6 buffer and analytic IntersectEntityBoxes path executed.
+    let boxes: [f32; 16] = [
+        6.0, 5.0, 8.0, 0.0, // min + kind
+        7.0, 6.0, 9.0, 0.0, // max
+        0.10, 0.20, 1.00, 4.0, // rgb + emission
+        0.0, 0.0, 0.0, 0.0, // reserved
+    ];
+    let mut context2 = CommandContext::new(&device, CommandSync::new()).expect("second context");
+    context2.begin(&device).expect("begin second");
+    let set2 = descriptor_set(&context2);
+    pipeline
+        .upload_entity_boxes(set2, &boxes)
+        .expect("upload entity proxy box");
+    path_trace::dispatch(
+        &device,
+        &mut context2,
+        &pipeline,
+        &scene,
+        targets,
+        &uniforms,
+        0,
+        GRID,
+        GRID,
+    )
+    .expect("path trace proxy dispatch");
+    let ticket2 = context2.submit(&device).expect("submit proxy dispatch");
+    context2
+        .wait_for_fence(&device, ticket2, None)
+        .expect("wait for proxy dispatch");
+    context2.destroy(&device).expect("destroy second context");
+    let proxy_images = [
+        stats::read_image(&device, &direct_diffuse).expect("read proxy direct diffuse"),
+        stats::read_image(&device, &indirect_diffuse).expect("read proxy indirect diffuse"),
+        stats::read_image(&device, &direct_specular).expect("read proxy direct specular"),
+        stats::read_image(&device, &indirect_specular).expect("read proxy indirect specular"),
+    ];
+    let mut entity_pixels = 0u64;
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let dd = proxy_images[0].pixel(x, y);
+            for value in dd {
+                assert!(value.is_finite(), "non-finite proxy output at ({x},{y})");
+                assert!(value >= -1e-4, "negative proxy output at ({x},{y})");
+            }
+            if dd[3] > 0.5 && dd[2] > 2.0 && dd[2] > dd[0] * 2.0 {
+                entity_pixels += 1;
+            }
+        }
+    }
+    println!("path_trace: entityProxyPixels={entity_pixels} (expected 370)");
+    assert_eq!(
+        entity_pixels, 370,
+        "scoped entity proxy box must shade exactly its 370 nearest pixels in the synthetic scene"
+    );
     validate(&device, &mut validation, debug_layer);
+}
+
+/// Pure CPU pin for the GPU proxy dispatch above: the box at [6..7,5..6,8..9] must be the
+/// nearest primary hit for exactly 370 rays of the synthetic camera.
+#[test]
+fn analytic_cpu_model_pins_entity_proxy_hits() {
+    let constants = camera_constants();
+    let origin = [
+        constants.camera_pos[0],
+        constants.camera_pos[1],
+        constants.camera_pos[2],
+    ];
+    let right = constants.camera_right;
+    let up = constants.camera_up;
+    let forward = constants.camera_forward;
+    let width = constants.viewport[0] as u32;
+    let height = constants.viewport[1] as u32;
+    let mut proxy_hits = 0u64;
+    for y in 0..height {
+        let ndc_y = 1.0 - (y as f32 + 0.5) * constants.viewport[3] * 2.0;
+        for x in 0..width {
+            let ndc_x = (x as f32 + 0.5) * constants.viewport[2] * 2.0 - 1.0;
+            let direction = normalize([
+                forward[0] + right[0] * ndc_x * right[3] + up[0] * ndc_y * up[3],
+                forward[1] + right[1] * ndc_x * right[3] + up[1] * ndc_y * up[3],
+                forward[2] + right[2] * ndc_x * right[3] + up[2] * ndc_y * up[3],
+            ]);
+            let Some(entity_t) = path_trace::ray_aabb_intersect(
+                origin,
+                direction,
+                [6.0, 5.0, 8.0],
+                [7.0, 6.0, 9.0],
+                0.01,
+                128.0,
+            ) else {
+                continue;
+            };
+            let static_t = ray_box(origin, direction).map(|(t, _)| t);
+            let water_t = ray_water(origin, direction);
+            let static_nearest = match (static_t, water_t) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => f32::INFINITY,
+            };
+            if entity_t < static_nearest {
+                proxy_hits += 1;
+            }
+        }
+    }
+    assert_eq!(proxy_hits, 370, "entity proxy CPU pin drifted");
 }
 
 /// Pure CPU test (not ignored): pins the analytic primary visibility of the synthetic scene.
