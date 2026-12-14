@@ -227,7 +227,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - W2 654 cleared (2026-12-14): `CbvSrvUavHeap` now owns the CPU-readable mirror and `TextureView`
   hands out a typed `CpuReadableDescriptor`; `push_descriptors` can no longer copy from a
   shader-visible heap. A valid DX12 SDR run reports **527=0, 538=0, 654=0, errors=0**; the only
-  remaining validation entries are **820 clear-value WARNINGs** (3,678 total, perf-only).
+  remaining class was **820 clear-value WARNINGs** (3,678 total, perf-only; fixed below).
+- W2 820 cleared (2026-12-14, `8006681`): unpaired clears now use a legal one-shot D3D12 render pass;
+  offscreen WARP proof is warning-free and byte-correct. A fresh debug-layer factory session after the
+  fix contains **0 `id=820` entries**; the earlier 51-warning session was pre-fix. A full 9-row
+  validation matrix has not been rerun, but the world-pass warning class is gone.
 - W5 HDR10 Frame Generation live (2026-12-13, forced `hdr=2`, `amd_fg=1`, 140 s+ in-world):
   `[dx12-hdr] FI swapchain: R10G10B10A2 + PQ/P2020 (colourSpace=12)`; `LIVE FG surface attached:
   1280x720 fmt=24 buffers=4`; PQ HUD callback armed at `mismatch=0.00%`. Steady state:
