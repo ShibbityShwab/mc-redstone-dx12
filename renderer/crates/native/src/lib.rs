@@ -26,4 +26,5 @@ pub(crate) mod query_raw;
 #[allow(unsafe_code)]
 pub mod exports;
 pub(crate) mod state;
+pub(crate) mod surface_dump;
 pub(crate) mod surface_raw;

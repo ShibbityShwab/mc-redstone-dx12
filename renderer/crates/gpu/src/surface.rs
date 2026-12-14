@@ -1693,6 +1693,50 @@ impl Surface {
         Ok(value)
     }
 
+    /// Order against the queue and the display controller, then report the back-buffer index a
+    /// presented-frame capture should read.
+    ///
+    /// This is the oracle's index selection (`jni_bridge_p5.cpp:699-715` and `:554-575`): the
+    /// acquired buffer (`currentImageIndex`) first, then the last presented buffer (the oracle's
+    /// `lastBlitIndex`, which `acquireSurface` syncs at acquire, `dx12_surface.cpp:945-949`), then
+    /// the swapchain's current index. Preferring the last *presented* index over a stale last-blit
+    /// value is the same observable choice: a successful [`Self::present`] releases the index that
+    /// acquire recorded.
+    ///
+    /// The two waits are the capture's ordering contract. `drain_gpu` signals and waits the
+    /// surface's own queue fence, which is ordered after every prior submit **and** Present, and
+    /// [`Self::wait_present_fences`] waits the display-controller values [`Self::present`]
+    /// recorded, so a capture cannot copy a buffer while the presentation path is still rotating
+    /// it. Both waits are idempotent and do not touch the device's command-layer fence values.
+    pub fn capture_presented_index(
+        &self,
+        device: &Device,
+        timeout: Option<Duration>,
+    ) -> Result<u32, SurfaceError> {
+        if matches!(self.state, SurfaceState::Closed | SurfaceState::Lost) {
+            return Err(self.state.wrong_state("capture"));
+        }
+        let count = self.back_buffers.len() as u32;
+        if count == 0 {
+            return Err(SurfaceError::NotConfigured);
+        }
+        self.drain_gpu(device, timeout)?;
+        self.wait_present_fences(device, timeout)?;
+        if let Some(index) = self.acquired_index() {
+            return Ok(index);
+        }
+        if let Some(index) = self.last_presented_index.or(self.last_blit_index) {
+            if index < count {
+                return Ok(index);
+            }
+        }
+        let index = self.swap_chain_ref()?.current_back_buffer_index();
+        if index >= count {
+            return Err(SurfaceError::BackBufferIndex { index, count });
+        }
+        Ok(index)
+    }
+
     /// The largest present fence recorded so far; teardown waits for it.
     pub fn pending_present_fence(&self) -> u64 {
         self.fences.max_present()

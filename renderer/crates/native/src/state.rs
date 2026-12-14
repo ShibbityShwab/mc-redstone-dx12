@@ -75,6 +75,7 @@ use redstone_rt::scene::SectionUpload;
 use crate::blit::{self, BlitParamValues, BlitPipelines, BlitVariant};
 use crate::graphics::{self, PipelineBuildError};
 use crate::query_raw;
+use crate::surface_dump;
 use crate::surface_raw;
 
 /// The Java `dx12SetUpscaleParams` state (0 = bilinear, 1 = CAS).
@@ -861,6 +862,9 @@ pub(crate) enum BridgeError {
     /// The device was lost; `report` is the `[dx12-device] DEVICE LOST …` line.
     #[error("device lost: {report}")]
     DeviceLost { report: String },
+    /// The presented-frame PPM dump failed (unsupported format, truncated readback, or I/O).
+    #[error("{message}")]
+    PresentDump { message: String },
 }
 
 impl BridgeError {
@@ -6852,10 +6856,18 @@ impl Bridge {
     /// `dx12ReadbackSurfacePixels`: a serializing 3x3 RGBA sample of the current back buffer.
     ///
     /// Mirrors the oracle's diagnostic (`dx12_surface.cpp:1886-2029`): wait idle, copy the whole
-    /// back buffer into a READBACK buffer with a one-shot list, wait the fence, sample
-    /// `(0, 0)`, `(w/2, h/2)`, `(w-1, h-1)`. The buffer index falls back the way the oracle
-    /// does (acquired -> last blit -> swapchain current) so the sample is the frame the renderer
-    /// just wrote, not the next unused buffer.
+    /// back buffer into a READBACK buffer with a one-shot list, wait the fence, sample the nine
+    /// positions `(0, 0)`, `(w/2, 0)`, `(w-1, 0)`, `(0, h/2)`, … `(w-1, h-1)`. The buffer index
+    /// falls back the way the oracle does (acquired -> last presented/blit -> swapchain current)
+    /// so the sample is the frame the renderer just wrote, not the next unused buffer.
+    ///
+    /// **Packed-int convention (`int[36]`)**: row-major over the 3x3 sample grid, four `int`s per
+    /// sample, `[r, g, b, a]` in that order (the JVM `int` is a value, not a byte reinterpretation,
+    /// so there is no endianness question). `r/g/b/a` are 0..=255. For `R8G8B8A8_UNORM` the texel
+    /// bytes are already `r,g,b,a`; HDR10 (`R10G10B10A2_UNORM`) channels are scaled from 10 bits
+    /// and are **not** PQ-decoded (§7 #17); `B8G8R8A8_UNORM` is not a format the Rust swapchain
+    /// creates (the oracle's dump accepts it, §17). Row 0 of the frame is the top of the window, so
+    /// sample 0 is the top-left texel.
     fn readback_surface_pixels(&mut self, handle: u64) -> Result<Vec<i32>, BridgeError> {
         let readback = self.read_back_buffer_bytes(handle)?;
         let pixels = sample_back_buffer(
@@ -6887,6 +6899,13 @@ impl Bridge {
     /// Shared by the 3x3 `dx12ReadbackSurfacePixels` diagnostic and the HDR10/CAS GPU probes
     /// (which need whole rows: 10-bit PQ code values and a high-frequency-energy A/B cannot be
     /// measured from three samples).
+    ///
+    /// The index and the idle ordering come from [`Surface::capture_presented_index`]: the
+    /// oracle's acquired-then-last-blit selection, ordered after the queue and the recorded present
+    /// fences. A capture therefore reads the frame the renderer just presented at the
+    /// **swapchain** size, never the next unused buffer and never the render-target resolution.
+    ///
+    /// [`Surface::capture_presented_index`]: redstone_gpu::Surface::capture_presented_index
     fn read_back_buffer_bytes(&mut self, handle: u64) -> Result<BackBufferReadback, BridgeError> {
         let Bridge {
             session, surfaces, ..
@@ -6894,21 +6913,11 @@ impl Bridge {
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let device = &session.device;
         let surface = surfaces.get_mut(handle)?;
-        device
-            .wait_idle(Some(DEFAULT_WAIT_TIMEOUT))
-            .map_err(|source| BridgeError::Device { source })?;
         let index = surface
-            .acquired_index()
-            .or_else(|| surface.last_blit_index())
-            .or_else(|| {
-                surface
-                    .swap_chain()
-                    // SAFETY: the swapchain outlives the borrow; the call takes no pointers and
-                    // returns the flip-model back-buffer index.
-                    .map(|swap_chain| unsafe { swap_chain.GetCurrentBackBufferIndex() })
-            })
-            .ok_or(BridgeError::Argument {
-                message: "dx12ReadbackSurfacePixels: surface has no back buffer".to_owned(),
+            .capture_presented_index(device, Some(DEFAULT_WAIT_TIMEOUT))
+            .map_err(|source| BridgeError::Surface {
+                kind: "presented-frame readback ordering",
+                source,
             })?;
         let back_buffer = surface
             .back_buffer(index)
@@ -6970,6 +6979,49 @@ impl Bridge {
             index,
             fence: queue_fence,
         })
+    }
+
+    /// `dx12DumpSurfaceToPpm`: write the presented swapchain back buffer to a top-down P6 PPM.
+    ///
+    /// The readback ordering and copy are [`Self::read_back_buffer_bytes`] (the oracle's
+    /// `deviceWaitIdle` + one-shot copy + fence wait + map, `jni_bridge_p5.cpp:699-790`); this
+    /// method only encodes the staged bytes and writes them. The footprint format is the
+    /// swapchain's own format, so the file dimensions are the **window/swapchain** resolution (the
+    /// bench's 1280x720), not the render resolution and not the vanilla screenshot's flipped
+    /// render-target size. Row 0 of the file is the top row of the window
+    /// ([`crate::surface_dump`] documents the channel/PQ rules).
+    fn dump_surface_to_ppm(
+        &mut self,
+        handle: u64,
+        path: &str,
+    ) -> Result<surface_dump::DumpReport, BridgeError> {
+        let readback = self.read_back_buffer_bytes(handle)?;
+        let paper_white_nits = self.surfaces.get(handle)?.hdr_config().paper_white_nits;
+        let report = surface_dump::write_ppm(
+            std::path::Path::new(path),
+            &readback.bytes,
+            readback.pitch,
+            readback.width,
+            readback.height,
+            readback.format,
+            paper_white_nits,
+        )
+        .map_err(|source| BridgeError::PresentDump {
+            message: source.to_string(),
+        })?;
+        evidence(format!(
+            "[dx12-native] dumpSurfaceToPpm ok path=\"{path}\" idx={} {}x{} fmt={} hdrDecoded={} \
+             paperWhite={} bytes={} rowOrder=top-down",
+            readback.index,
+            report.width,
+            report.height,
+            report.format,
+            u8::from(report.hdr_decoded),
+            report.paper_white_nits,
+            report.bytes
+        ));
+        counter!("native.surface.dumped").inc();
+        Ok(report)
     }
 
     // -- the oracle's resource self-test ----------------------------------
@@ -9069,6 +9121,14 @@ pub(crate) fn readback_surface_pixels(handle: u64) -> Result<Vec<i32>, BridgeErr
     with_bridge(|bridge| bridge.readback_surface_pixels(handle))
 }
 
+/// `dx12DumpSurfaceToPpm`: the presented swapchain back buffer as a top-down P6 PPM.
+pub(crate) fn dump_surface_to_ppm(
+    handle: u64,
+    path: &str,
+) -> Result<surface_dump::DumpReport, BridgeError> {
+    with_bridge(|bridge| bridge.dump_surface_to_ppm(handle, path))
+}
+
 /// `dx12DestroySurface`. Best-effort like `dx12DestroyResource`: a stale/unknown handle is a
 /// warning and a failed teardown wait is logged, never thrown (`ABI.md` §4).
 pub(crate) fn destroy_surface(handle: u64) {
@@ -9572,6 +9632,75 @@ mod tests {
         assert_eq!(
             decode_texel(&1023u32.to_le_bytes(), DXGI_FORMAT_R10G10B10A2_UNORM),
             [255, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn the_surface_readback_packs_3x3_rgba_in_row_major_top_down_order() {
+        // 4x3 R8G8B8A8 stage, pitch 16 (no alignment padding at 4 texels/row).
+        // Each texel is `(x + 1, y + 1, 100 + x, 255)` so a transposed/flipped sample is visible.
+        let mut bytes = vec![0u8; 16 * 3];
+        for y in 0..3usize {
+            for x in 0..4usize {
+                let at = y * 16 + x * 4;
+                bytes[at] = (x + 1) as u8;
+                bytes[at + 1] = (y + 1) as u8;
+                bytes[at + 2] = (100 + x) as u8;
+                bytes[at + 3] = 255;
+            }
+        }
+        let pixels = sample_back_buffer(&bytes, 16, 4, 3, DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(pixels.len(), 36);
+        // xs = [0, 2, 3], ys = [0, 1, 2]; the oracle's row order is top -> middle -> bottom.
+        let sample = |index: usize| {
+            [
+                pixels[index * 4],
+                pixels[index * 4 + 1],
+                pixels[index * 4 + 2],
+                pixels[index * 4 + 3],
+            ]
+        };
+        let expected = [
+            // Top row: TL, TM, TR.
+            [1, 1, 100, 255],
+            [3, 1, 102, 255],
+            [4, 1, 103, 255],
+            // Middle row: ML, MC, MR.
+            [1, 2, 100, 255],
+            [3, 2, 102, 255],
+            [4, 2, 103, 255],
+            // Bottom row: BL, BM, BR.
+            [1, 3, 100, 255],
+            [3, 3, 102, 255],
+            [4, 3, 103, 255],
+        ];
+        for (index, want) in expected.into_iter().enumerate() {
+            assert_eq!(sample(index), want, "sample {index} (RGBA order/position)");
+        }
+    }
+
+    #[test]
+    fn a_present_dump_before_the_device_is_a_logged_failure_that_writes_nothing() {
+        // `dx12DumpSurfaceToPpm` is exported before `dx12CreateDevice` runs and the bench capture
+        // treats `false` as "fall back to the screenshot": the state path must return an error and
+        // must not leave a file behind, never panic.
+        let path = std::env::temp_dir().join(format!(
+            "redstone-present-dump-missing-device-{}.ppm",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let path_text = path.to_str().expect("utf-8 temp path").to_owned();
+        let error = dump_surface_to_ppm(1, &path_text).expect_err("no device/session");
+        assert!(
+            matches!(
+                error,
+                BridgeError::NotInitialized | BridgeError::UnknownHandle { .. }
+            ),
+            "unexpected dump error before the device: {error}"
+        );
+        assert!(
+            !path.exists(),
+            "a failed dump must not create the destination file"
         );
     }
 
@@ -11644,6 +11773,215 @@ mod tests {
             "FSR4 native blit left the centre black: {center:?}"
         );
         present_surface(surface).expect("present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// Presented-frame capture (`dx12DumpSurfaceToPpm`): a synthetic surface whose top row and
+    /// bottom row carry distinct colours must round-trip through the real one-shot copy, fence
+    /// wait, map and PPM writer with **row 0 = top**, at the swapchain resolution, and no vertical
+    /// flip. The same presented buffer then feeds `dx12ReadbackSurfacePixels`, so the packed-int
+    /// sample and the dump must agree (top-left red, bottom-left blue).
+    ///
+    /// This is the orientation contract the C++/Rust parity run depends on: the vanilla
+    /// `Screenshot` fallback is flipped and at the render resolution, so a flipped/swapped dump
+    /// would keep the capture comparison invalid even when every pixel is otherwise correct.
+    #[test]
+    #[ignore = "GPU lease required: presented-frame PPM dump round-trip on a synthetic surface"]
+    fn the_present_dump_round_trips_a_known_top_and_bottom_row() {
+        const WIDTH: u32 = 1280;
+        const HEIGHT: u32 = 720;
+        const TOP: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+        const BOTTOM: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let _ = create_device().expect("device");
+        // The PPM channel order is the SDR contract; force it even on an HDR-capable display.
+        set_hdr_config(0, 203);
+        // Neutralise the present-path variants so `blit_surface` takes the exact-size copy
+        // (`CopyTextureRegion`), which is the only path that cannot resample the pattern rows.
+        set_upscale_params(0, 0.0);
+        fsr4_set_config(false, 0);
+        set_hud_overlay(0, 0, 0);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, WIDTH as i32, HEIGHT as i32, 0).expect("configure");
+        with_bridge(|bridge| {
+            assert!(
+                !bridge.surfaces.get(surface)?.is_hdr(),
+                "hdr=0 must give the SDR swapchain for the PPM channel-order contract"
+            );
+            Ok(())
+        })
+        .expect("SDR surface");
+
+        let encoder = create_command_encoder().expect("encoder");
+        let source = create_texture(4 | 8, 6, WIDTH as i32, HEIGHT as i32, 1, 1).expect("source");
+        begin_command_list(encoder, None).expect("begin pattern");
+        clear_color_texture(encoder, source, [0.0, 0.0, 0.0, 1.0]).expect("clear black");
+        clear_color_texture_region(encoder, source, TOP, [0, 0, WIDTH as i32, 1])
+            .expect("top row red");
+        clear_color_texture_region(
+            encoder,
+            source,
+            BOTTOM,
+            [0, HEIGHT as i32 - 1, WIDTH as i32, 1],
+        )
+        .expect("bottom row blue");
+        restore_common(encoder, source);
+        let value = submit(encoder).expect("submit pattern");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("pattern fence"),
+            "pattern submission completed"
+        );
+
+        acquire_surface(surface).expect("acquire");
+        begin_command_list(encoder, None).expect("begin copy");
+        blit_surface(encoder, surface, source).expect("blit");
+        let value = submit(encoder).expect("submit copy");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("copy fence"),
+            "copy submission completed"
+        );
+        present_surface(surface).expect("present");
+
+        let path =
+            std::env::temp_dir().join(format!("dx12-present-dump-{}.ppm", std::process::id()));
+        let path_text = path.to_str().expect("utf-8 temp path").to_owned();
+        let report = match dump_surface_to_ppm(surface, &path_text) {
+            Ok(report) => report,
+            Err(error) => panic!("present dump failed: {error}"),
+        };
+        assert_eq!(
+            (report.width, report.height),
+            (WIDTH, HEIGHT),
+            "the dump must be the swapchain/window size, not the render resolution"
+        );
+        assert!(!report.hdr_decoded, "an SDR swapchain has no PQ decode");
+        assert_eq!(report.format, 28, "R8G8B8A8_UNORM");
+        let ppm = std::fs::read(&path).expect("read the written PPM");
+        let _ = std::fs::remove_file(&path);
+        let header = format!("P6\n{WIDTH} {HEIGHT}\n255\n");
+        assert!(
+            ppm.starts_with(header.as_bytes()),
+            "P6 header must carry the swapchain size: {:?}",
+            String::from_utf8_lossy(&ppm[..header.len()])
+        );
+        let body = &ppm[header.len()..];
+        assert_eq!(
+            body.len(),
+            (WIDTH * HEIGHT * 3) as usize,
+            "24-bit P6 rows, no padding in the file"
+        );
+        let row = |y: u32| -> &[u8] {
+            let stride = (WIDTH * 3) as usize;
+            &body[y as usize * stride..(y as usize + 1) * stride]
+        };
+        // Row 0 is the source's TOP row; the last row is the source's BOTTOM row. A vertical
+        // flip swaps these two assertions, which is exactly the regression this probe catches.
+        assert_eq!(&row(0)[..3], [255, 0, 0], "row 0 must be the top red row");
+        assert_eq!(
+            &row(0)[(WIDTH as usize - 1) * 3..],
+            [255, 0, 0],
+            "the red row must be uniform across the top"
+        );
+        assert_eq!(
+            &row(HEIGHT - 1)[..3],
+            [0, 0, 255],
+            "the last row must be the bottom blue row"
+        );
+        assert_eq!(
+            &row(HEIGHT - 1)[(WIDTH as usize - 1) * 3..],
+            [0, 0, 255],
+            "the blue row must be uniform across the bottom"
+        );
+        assert_eq!(
+            &row(HEIGHT / 2)[..3],
+            [0, 0, 0],
+            "the middle row is the black clear: the bands did not bleed"
+        );
+
+        // The 3x3 packed-int readback of the same presented buffer: row-major RGBA samples at
+        // (0,0), (w/2,0), (w-1,0) / (0,h/2) ... / (0,h-1) ...; TL red and BL blue.
+        let pixels = readback_surface_pixels(surface).expect("readback");
+        assert_eq!(pixels.len(), 36, "3x3 RGBA is int[36]");
+        assert_eq!(
+            [pixels[0], pixels[1], pixels[2], pixels[3]],
+            [255, 0, 0, 255],
+            "TL sample must be the top-left red texel"
+        );
+        assert_eq!(
+            [pixels[24], pixels[25], pixels[26], pixels[27]],
+            [0, 0, 255, 255],
+            "BL sample must be the bottom-left blue texel"
+        );
+        assert_probe_device_clean("present dump");
+        destroy_resource(source);
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// HDR10 capture: a forced `R10G10B10A2_UNORM` swapchain stores PQ codes, so the dump must
+    /// decode them back to the SDR value the source held (the oracle's `hdrDecodeTexelToSdr8`) and
+    /// report `hdrDecoded=1`; an identity/scaled read would land near 0.43*255 instead of 128.
+    #[test]
+    #[ignore = "GPU lease required: HDR10 presented-frame PPM PQ decode on a synthetic surface"]
+    fn the_present_dump_decodes_hdr10_pq_codes_back_to_sdr() {
+        const WIDTH: u32 = 1280;
+        const HEIGHT: u32 = 720;
+        let _ = create_device().expect("device");
+        set_hdr_config(2, 203);
+        set_upscale_params(0, 0.0);
+        fsr4_set_config(false, 0);
+        set_hud_overlay(0, 0, 0);
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, WIDTH as i32, HEIGHT as i32, 0).expect("configure");
+        with_bridge(|bridge| {
+            let surface = bridge.surfaces.get(surface)?;
+            assert!(surface.is_hdr(), "hdr=2 must force the HDR10 swapchain");
+            assert_eq!(surface.format().dxgi().0, 24, "R10G10B10A2_UNORM");
+            Ok(())
+        })
+        .expect("HDR10 surface");
+        let encoder = create_command_encoder().expect("encoder");
+        let source = create_texture(4 | 8, 6, WIDTH as i32, HEIGHT as i32, 1, 1).expect("source");
+        fill_color_texture(encoder, source, [0.5, 0.5, 0.5, 1.0]);
+        // The HDR present path always draws (PQ encode), so the row is read as PQ codes.
+        let (row, hdr) = blit_present_and_read_row(surface, encoder, source, HEIGHT / 2);
+        assert!(hdr, "the HDR10 probe must read a 10-bit back buffer");
+        let pq = row[WIDTH as usize / 2];
+        assert!(
+            (pq[0] - 0.5).abs() > 0.05,
+            "the back buffer must hold PQ codes, got {pq:?}"
+        );
+        let path =
+            std::env::temp_dir().join(format!("dx12-present-dump-hdr-{}.ppm", std::process::id()));
+        let path_text = path.to_str().expect("utf-8 temp path").to_owned();
+        let report = match dump_surface_to_ppm(surface, &path_text) {
+            Ok(report) => report,
+            Err(error) => panic!("HDR10 present dump failed: {error}"),
+        };
+        assert_eq!((report.width, report.height), (WIDTH, HEIGHT));
+        assert!(report.hdr_decoded, "R10G10B10A2 must be PQ-decoded");
+        assert_eq!(report.format, 24, "R10G10B10A2_UNORM");
+        assert_eq!(report.paper_white_nits, 203);
+        let ppm = std::fs::read(&path).expect("read the HDR10 PPM");
+        let _ = std::fs::remove_file(&path);
+        let header = format!("P6\n{WIDTH} {HEIGHT}\n255\n");
+        assert!(ppm.starts_with(header.as_bytes()), "P6 header");
+        let body = &ppm[header.len()..];
+        let at = ((HEIGHT / 2) * WIDTH + WIDTH / 2) as usize * 3;
+        let centre = [body[at], body[at + 1], body[at + 2]];
+        // PQ-round-trip of the 8-bit source grey: 10-bit code quantization allows +-2 codes.
+        for channel in centre {
+            assert!(
+                channel.abs_diff(128) <= 2,
+                "HDR10 PQ->SDR round trip must give ~128, got {centre:?}"
+            );
+        }
+        assert_probe_device_clean("HDR10 present dump");
+        destroy_resource(source);
         destroy_surface(surface);
         destroy_command_encoder(encoder);
         destroy_probe_window(hwnd);

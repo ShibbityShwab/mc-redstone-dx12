@@ -73,11 +73,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToPpm(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _surface: jlong,
-    _path: jstring,
+    surface: jlong,
+    path: jstring,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::dump_surface_to_ppm(env, surface, path)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Dumps a texture to dx12_dump_<tag>.bmp and logs an ASCII thumbnail.

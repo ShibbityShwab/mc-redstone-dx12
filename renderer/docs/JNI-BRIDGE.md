@@ -359,9 +359,13 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Indirect draws**: `dx12DrawIndexedIndirect` / `dx12DrawIndirect` return `false` with a one-shot
   reason line; W2 has no `ExecuteIndirect` recording API (§7.2 gap 7). The LOD/GPU-driven path is
   the only caller and is not on the title-screen path.
-* **Texture readback / dump / active colour**: `dx12ReadbackTexturePixels` (the surface sibling
-  `dx12ReadbackSurfacePixels` is wired, §4.4), `dx12DumpTextureToFile`, `dx12DumpSurfaceToPpm`,
-  `dx12GetActiveColorTexture`.
+* **Texture readback / dump / active colour**: `dx12ReadbackTexturePixels` (the surface siblings
+  `dx12ReadbackSurfacePixels` and `dx12DumpSurfaceToPpm` are wired, §4.4/§17),
+  `dx12DumpTextureToFile`, `dx12GetActiveColorTexture`. The texture readback is **not** the same
+  copy path as the surface one: a `Texture` is owned by the W2 state tracker (its current state is
+  not guaranteed `COMMON`, and the export carries no encoder), so it needs a tracked readback
+  helper rather than `surface_raw`'s raw back-buffer copy. Its only caller is the verbose
+  `DX12_LOG_VERBOSE=1` diagnostic in `Dx12GpuSurface`, with no bench/parity consumer.
 * **HDR config push — wired in W5.8**: `dx12SetHdrConfig` stores the resolved `HdrConfig` on the
   bridge and applies it to live surfaces; `dx12GetHdrStatus` returns the mode + effective
   `fmt=`/`hdr=` + paper white (§7.1 gap 3, §7 #19).
@@ -408,6 +412,7 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 | `dx12IsSurfaceSuboptimal` | `isSuboptimal` | the W2 `suboptimal` flag (occluded/mode-changed/failure) |
 | `dx12GetActiveSurfaceHandle` | P6 diagnostics | the registry handle of the last successfully configured surface, `0` after destroy |
 | `dx12ReadbackSurfacePixels` | verbose P6 diagnostics | wait idle + one-shot whole-buffer copy + 3×3 RGBA sample (`int[36]`), `null` on failure; HDR10 is channel-scaled, not PQ-decoded |
+| `dx12DumpSurfaceToPpm` | `Dx12BenchEntrypoint.capturePresentFrame`, `RtxPresentDump.tick` (env-gated) | wait the surface queue+present fences, one-shot whole-buffer copy of the presented back buffer, map, write a **top-down P6 PPM at the swapchain/window size**; SDR `R8G8B8A8`/`B8G8R8A8` channel order, `R10G10B10A2` PQ→SDR at the surface's paper white; `false` (logged) on any failure, never an exception (§17) |
 
 The clear/copy/readback recording lives in `surface_raw.rs`; the handle validation, active-surface
 bookkeeping and deferred-release rules live in `state.rs` (the same shape as the resource/command
@@ -2114,3 +2119,64 @@ The isolated run the gate was based on (pid 15976) had **neither** of these only
 backend failed and the client fell back to OpenGL — it also has no `[dx12-blit]`/`[dx12-hud]` lines.
 Re-run the gate only after `latest.log` shows `Using graphics backend DX12` and no `D3D12 self-test
 failed`; its 538/527 must be 0 (this fix) while 654/820 are tracked W2 items, not HDR present bugs.
+
+## 17. W5 present-surface capture (`dx12DumpSurfaceToPpm`)
+
+`Dx12BenchEntrypoint.capturePresentFrame` prefers this export over `Screenshot.takeScreenshot`; the
+screenshot path reads the pre-present render target at the render resolution and is vertically
+flipped, so a Rust build without the dump produced an invalid C++/Rust parity capture (measured MAE
+0.0207 / PSNR 25.1 dB after manually flipping the Rust PNG). The export now performs the frozen
+oracle's whole path (`jni_bridge_p5.cpp:699-820`) instead of returning `false`.
+
+### 17.1 Contract
+
+| Aspect | Value |
+|---|---|
+| Source | the presented swapchain back buffer (the AMD-FG FI swapchain when one is adopted); never the pre-present render target |
+| Selection | `Surface::capture_presented_index`: acquired index -> last presented -> last blit -> `GetCurrentBackBufferIndex`, the oracle's `currentImageIndex`/`lastBlitIndex` order |
+| Ordering | surface queue-fence drain (signal + wait) **and** the recorded present fences, then a one-shot direct list: `COMMON -> COPY_SOURCE` -> `CopyTextureRegion` -> `COPY_SOURCE -> COMMON`; the device fence is signalled and waited (5 s bound) and the value folded into `CommandSync` so Java's fence token cannot complete early |
+| Dimensions | the swapchain/window size (`1280x720` in the bench), **not** the render resolution |
+| Orientation | row 0 of the file = the top of the window; no vertical flip (D3D12 texture row 0 is the top row and the staging copy preserves it) |
+| SDR bytes | `R8G8B8A8_UNORM` -> RGB pass-through; `B8G8R8A8_UNORM` -> channels 0/2 swapped (oracle parity; the Rust swapchain never creates BGRA) |
+| HDR10 bytes | `R10G10B10A2_UNORM` PQ codes -> per channel `PQ -> nits -> nits/paperWhite -> sRGB` (`hdrPqToSdr`), quantized with `to8`; the same luminance-only conversion as the oracle, no Rec.2020->Rec.709 matrix |
+| Alpha | dropped (P6 is 24-bit) |
+| File | `P6\n<w> <h>\n255\n` + `w*h*3` bytes, written through `<name>.tmp` and renamed, so Java's existence poll can never parse a partial file |
+| Failure | `false` + one `[dx12-native]` error line (empty path, unsupported format, truncated readback, I/O); Java falls back to the vanilla screenshot |
+
+### 17.2 `dx12ReadbackSurfacePixels` packed-int convention
+
+`int[36]` = 3x3 samples in row-major order over `xs = {0, w/2, w-1}`, `ys = {0, h/2, h-1}` (top row
+first), each sample `[r, g, b, a]` with 0..=255 values in that order (`int` values, no byte
+reinterpretation). SDR texels keep RGBA byte order; HDR10 channels are 10-bit-scaled and **not**
+PQ-decoded (section 7 #17). The readback and the dump share `read_back_buffer_bytes`, so they always
+read the same buffer.
+
+### 17.3 Evidence
+
+```
+[t=   127.4ms] [dx12-native] blitSurface ok handle=0x0000000100000001 idx=0 path=copy src=0x0000000200000001 1280x720 fmt=28
+[t=   163.2ms] [dx12-native] dumpSurfaceToPpm ok path="...\dx12-present-dump-18152.ppm" idx=0 1280x720 fmt=28 hdrDecoded=0 paperWhite=203 bytes=2764816 rowOrder=top-down
+[t=   168.9ms] [dx12-blit] present dump device health: removed_reason=0x00000000 debug_layer=true
+[t=   172.1ms] [dx12-blit] present dump validation: debug_layer=1 error_lines=0 sink='...\dll-diag-validation.log'
+```
+
+`2764816 = 16` header bytes (`P6\n1280 720\n255\n`) `+ 1280*720*3`. The probe is
+`the_present_dump_round_trips_a_known_top_and_bottom_row`: a synthetic 1280x720 surface with a red
+top row and a blue bottom row (region clears), an exact-size copy into the acquired back buffer, a
+present, then the real dump. Row 0 must be red and row 719 blue (a flip swaps them), and the 3x3
+readback of the same buffer must report TL red / BL blue. The validation session for that run shows
+`corruption=0 error=0`; the only advisories are the pre-existing WARNING 820 clear-value class
+(section 16.5) plus the process-exit live-object report.
+
+The forced-HDR10 probe (`the_present_dump_decodes_hdr10_pq_codes_back_to_sdr`) adds
+`dumpSurfaceToPpm ok ... 1280x720 fmt=24 hdrDecoded=1 paperWhite=203 bytes=2764816 rowOrder=top-down`
+and asserts the PPM's centre equals the 128 grey its SDR source held after the PQ encode/decode round
+trip, with the same validation result. Run one GPU probe per invocation: the session is process-global.
+
+### 17.4 Format gaps (reported, not fixed here)
+
+* HDR10->SDR is the oracle's **per-channel** conversion: a wide-gamut Rec.2020 colour is not
+  gamut-mapped to Rec.709, so an HDR10 PPM is luminance-comparable, not colour-managed.
+* The 3x3 readback diagnostic does not PQ-decode HDR10 (section 7 #17); only the PPM dump does.
+* `dx12ReadbackTexturePixels` / `dx12DumpTextureToFile` remain stubs (section 4.3); no
+  capture/parity consumer.

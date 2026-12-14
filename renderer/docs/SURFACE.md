@@ -61,6 +61,7 @@ manifest's `gpu/swapchain.rs` (creation/tier table/DComp) and `gpu/surface.rs`
 | `SwapChainConfig`, `SwapChain`, `SwapChainError` | `swapchain` | swapchain creation/resize/present/composition |
 | `SurfaceConfig`, `Surface`, `SurfaceError`, `SurfaceState` | `surface` | HWND-bound surface lifecycle |
 | `Acquired`, `BufferFences`, `ConfigureOutcome`, `PresentStatus`, `PresentOutcome` | `surface` | acquire handle, fence tables, configure/present results |
+| `Surface::capture_presented_index` | `surface` | queue+present-fence ordering and the presented back-buffer index for a capture (§5.2) |
 | `ConfigureAction`, `configure_action`, `resize_decision`, `present_params`, `supported_present_modes` | `surface` | pure configure/resize/present policy exposed for the JNI boundary |
 
 JNI mapping (the exports stay in `redstone-native`; this layer owns the behaviour):
@@ -74,6 +75,7 @@ JNI mapping (the exports stay in `redstone-native`; this layer owns the behaviou
 | `dx12SurfacePresentModes()` | `supported_present_modes()` → `[0, 2, 3]` |
 | `dx12IsSurfaceSuboptimal(handle)` | `Surface::is_suboptimal()` |
 | `dx12GetBackBufferHandle(handle)` | `Surface::back_buffer_handle()` |
+| `dx12DumpSurfaceToPpm(handle, path)` | `Surface::capture_presented_index` + the native `surface_raw` copy and `surface_dump::write_ppm` (§5.2, `JNI-BRIDGE.md` §17) |
 | `dx12SetHdrConfig(mode, nits)` | `HdrConfig::resolve(...)` + `Surface::set_hdr_config` (format applies on next `configure`) |
 | `dx12DestroySurface(handle)` | `Surface::teardown(&Device, timeout)` then drop |
 | `dx12AcquireSurfaceForFrameGen` (W5) | `Surface::acquire` (the fence wait is already only-on-reuse) |
@@ -268,6 +270,50 @@ the command layer's device fence: `present` signals it on the render queue after
 `teardown`/`Drop` without a `Device` reference and prevents mixing values from two different
 fences. `teardown` first performs a real queue drain (signal a fresh surface-fence value and
 wait it), then waits `max_present()`, matching `destroySurface`'s ordering.
+
+### 5.2 Presented-frame capture (`capture_presented_index`)
+
+The W5 capture (`dx12DumpSurfaceToPpm`, `JNI-BRIDGE.md` §17) must read the buffer the display
+actually showed, at the swapchain size and top-down. `Surface::capture_presented_index` is the one
+ordering/index helper the dump and `dx12ReadbackSurfacePixels` share:
+
+| Step | What it guarantees |
+|---|---|
+| state check | `Closed`/`Lost` are `WrongState`; zero back buffers is `NotConfigured` |
+| `drain_gpu` | signals a fresh surface-fence value on the render queue and waits it: ordered after every prior submit **and** `Present` (the oracle's `deviceWaitIdle`) |
+| `wait_present_fences` | waits `max_present()`, the display-controller values `present` recorded for each released buffer |
+| index | acquired (`currentImageIndex`) -> last presented -> last blit -> `GetCurrentBackBufferIndex`; an out-of-range index is `BackBufferIndex` |
+
+Both waits use the surface-owned fence, never the command layer's device fence, so a capture cannot
+perturb Java's `dx12GetFenceValue()+1` token stream. The native bridge then copies the whole back
+buffer into a READBACK buffer with a one-shot list (5 s fence bound), folds that fence value into
+`CommandSync` and maps it; the PPM writer in `crates/native/src/surface_dump.rs` emits row 0 = the
+top row with no vertical flip.
+
+Measured 2026-12-14 on a synthetic 1280x720 SDR surface:
+`dumpSurfaceToPpm ok ... 1280x720 fmt=28 hdrDecoded=0 paperWhite=203 bytes=2764816 rowOrder=top-down`,
+validation error/corruption 0; the probe asserts row 0 red / row 719 blue (a flip swaps them) and
+TL red / BL blue from the 3x3 packed-int readback of the same presented buffer.
+The forced-HDR10 probe (`the_present_dump_decodes_hdr10_pq_codes_back_to_sdr`) writes
+`fmt=24 hdrDecoded=1 paperWhite=203` and asserts the PPM's centre is the source's 128 grey after the
+PQ round trip, also with validation error/corruption 0.
+
+```powershell
+python factory/cli.py lease acquire --kind gpu --owner w5-capture --ttl 600 --json
+$env:DX12_WORKSPACE = (Get-Location).Path
+$env:DX12_DEBUG_LAYER = "1"
+cmd /d /c "call `"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" && cd /d renderer && cargo test -p redstone-native --lib the_present_dump_round_trips -- --ignored --nocapture"
+cmd /d /c "call `"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" && cd /d renderer && cargo test -p redstone-native --lib the_present_dump_decodes_hdr10 -- --ignored --nocapture"
+python factory/cli.py lease release --kind gpu --id <leaseId from the acquire output>
+```
+
+Run one GPU probe per `cargo test` invocation: the bridge/session is process-global, so two probes
+selected together run in parallel threads and fight over the HDR config (`--test-threads=1` also
+works).
+
+The pure formatting/orientation rules have GPU-free tests in
+`crates/native/src/surface_dump.rs` (`cargo test -p redstone-native --lib -- surface_dump`), including
+the HDR10 PQ→SDR reference decode and the atomic-write replacement.
 
 ## 6. Resize and device loss
 
@@ -585,7 +631,7 @@ The hidden window may make `Present` return `DXGI_STATUS_OCCLUDED`; the probe ac
 |---|---|---|---|
 | 1 | `ResizeBuffers` always passed `ALLOW_TEARING` on the HWND path | passes it only when the created swapchain has it | a non-tearing swapchain + tearing flag makes `ResizeBuffers` fail and forces a recreate |
 | 2 | one process-wide `rtvHeap` (2048) allocated by `allocRtvHandle` | each `Surface` owns a dedicated 2048-slot RTV heap | the surface that recreates the back buffers owns their descriptors; one surface per process, so memory is identical |
-| 3 | raw `fprintf(stderr)` creation diagnostics + P6 back-buffer dump | not ported; `dbgLog`/`diagLogLine` lines are | stderr never reaches the game log; the dump was scaffolding |
+| 3 | raw `fprintf(stderr)` creation diagnostics + the old debug P6 back-buffer dump | creation diagnostics not ported (`dbgLog`/`diagLogLine` cover them); the **presented-frame** P6 dump *is* ported as `dx12DumpSurfaceToPpm` (§5.2) | stderr never reaches the game log; the old dump was scaffolding, but the present capture is a C++/Rust parity input (W5) |
 | 4 | `hdrChooseSwapChainFormat` caches the requested format, not the accepted one | same | on a display that rejects PQ, `hdr=force` recreates once per cache expiry; the oracle does exactly this. A future fix should cache the accepted format or disable the retry; recorded here as an open item |
 | 5 | `presentMode` stored at configure and consulted at present | `present(vsync)` takes the decision explicitly; `Surface::vsync()` derives it from the stored mode | the task API is `present(vsync)`, and W5 needs `false` for interpolated frames |
 | 6 | `getHdrStatus`/`hdrStatusText` live in `dx12_hdr.cpp` | not implemented; the decision note is logged and `HdrDecision::output` carries the probe data | W2 JNI integration; pure `HdrConfig`/`HdrOutput` are ready for it |

@@ -234,6 +234,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   **rendered=7,717, generated=7,717, presented=15,434, uplift=2.00x, prepareFail=0**,
   `hudCbPresents/Copies/Draws=15,432`, `hudFailures=0`, `hudMismatch=0.00%`; 527/538 remained **0**.
   The 654/820 W2 debt is unchanged and is the next validation cleanup.
+- W6 first parity capture (2026-12-14, same pose/time, `amd_fg=0`/`hdr=0`, `render_scale=100`,
+  `hud_native=0`): C++ **119.74 fps / image mean 0.3016 / 1,487,638 tris**, Rust **119.34 fps / 0.2870 /
+  1,495,694 tris**; RT radiance raw means 0.3691 vs 0.3325, both ratio ~0.95. The Rust PNG was 857x482 and
+  vertically flipped because `dx12DumpSurfaceToPpm` is a stub and the bench fell back to Minecraft's
+  pre-present screenshot. After manually flipping Rust, MAE=0.0207/PSNR=25.1 dB — a real but narrow gap
+  that must be re-measured with a top-down present dump before attributing it.
 - W5 RR live offscreen (2026-12-13, leased GPU): the three `rr_*` shaders are byte-identical ports with
   DXIL artifacts; the synthetic prepare→denoiser→resolve chain gives raw 0.7665 → resolved 0.7645
   (**0.997**), sky=1.0, nonFinite=0, validation 0/0.

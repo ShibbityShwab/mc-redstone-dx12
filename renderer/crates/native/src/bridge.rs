@@ -2237,6 +2237,33 @@ pub(crate) fn readback_surface_pixels(env: &mut Env<'_>, surface: jlong) -> JniR
     Ok(array.into_raw())
 }
 
+/// `dx12DumpSurfaceToPpm`: `true` only when the whole PPM was written.
+///
+/// The oracle returned `JNI_FALSE` for every failure path and only printed the reason
+/// (`jni_bridge_p5.cpp:699-820`); Java treats `false` as "use the vanilla screenshot fallback"
+/// (`Dx12BenchEntrypoint.capturePresentFrame`), so a dump failure is a logged skip, never an
+/// exception on the bench path.
+pub(crate) fn dump_surface_to_ppm(
+    env: &mut Env<'_>,
+    surface: jlong,
+    path: jstring,
+) -> JniResult<jboolean> {
+    let path = jstring_text(env, path)?;
+    if path.is_empty() {
+        report(BridgeError::Argument {
+            message: "dx12DumpSurfaceToPpm: the path is empty".to_owned(),
+        });
+        return Ok(JNI_FALSE);
+    }
+    match state::dump_surface_to_ppm(state::as_handle(surface), &path) {
+        Ok(_report) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
