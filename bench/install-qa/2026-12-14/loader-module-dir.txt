@@ -1,0 +1,11 @@
+
+running 1 test
+test bundled_redstone_dlls_load_from_the_install_directory ... [install-qa] loader=ok path='C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-clean\.minecraft\dx12mod\amd_fidelityfx_dx12.dll' bytes=39184
+[install-qa] upscaler=ok path='C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-clean\.minecraft\dx12mod\amd_fidelityfx_upscaler_dx12.dll' bytes=57664272
+[install-qa] framegen=ok path='C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-clean\.minecraft\dx12mod\amd_fidelityfx_framegeneration_dx12.dll' bytes=29679376
+[install-qa] denoiser=ok path='C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-clean\.minecraft\dx12mod\amd_fidelityfx_denoiser_dx12.dll' bytes=8993552
+[install-qa] radiancecache=ok path='C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-clean\.minecraft\dx12mod\amd_fidelityfx_radiancecache_dx12.dll' bytes=800528
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s
+

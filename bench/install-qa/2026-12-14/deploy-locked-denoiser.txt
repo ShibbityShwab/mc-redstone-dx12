@@ -1,0 +1,40 @@
+[dx12] instance : install-qa-upgrade
+[dx12] dll      : C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\renderer\out\dx12_mc.dll  [rust]  3126272 bytes  sha256=07dcabc89f7c750e
+[dx12] ffx bundle: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\bundle\fidelityfx-sdk-2.4.0\signedbin  (present)
+ffx  pinned   amd_fidelityfx_dx12.dll                           39184 B  v2.3.0.4555   e2191d3c0828be45
+ffx  pinned   amd_fidelityfx_upscaler_dx12.dll               57664272 B  v4.1.2.4555   aad4fccccb29084a
+ffx  pinned   amd_fidelityfx_denoiser_dx12.dll                8993552 B  v1.2.1.4555   4ca5182d5c8a8554
+ffx  pinned   amd_fidelityfx_framegeneration_dx12.dll        29679376 B  v4.0.2.4555   e6843252f58b0341
+ffx  pinned   amd_fidelityfx_radiancecache_dx12.dll            800528 B  v0.9.0.4555   c87394ebf928e681
+ffx payload: 5/5 resolved, 97176912 bytes, 5 match the pinned manifest
+[dx12] jar      : redstonerender-1.6.jar -> redstonerender-1.6-ourDLL.jar
+mixins in config: 33
+jar packaged: 2561869 bytes  sha256=4563ca9a11256ba0
+jar embedded dll: byte-identical to the selected DLL (sha256=07dcabc89f7c750e); META-INF carries the AMD notice, licence, manifest, sums and the current LICENSE/NOTICE
+base jar embeds dx12_mc.dll sha256=<none> (stale build): not shippable; publish redstonerender-1.6-ourDLL.jar only
+[dx12] pid-scoped preflight: exit 0
+[dx12] fabric-api: no source found; relying on the copy already in the instance
+dx12mod: amd_fidelityfx_dx12.dll (39184 bytes, sha256=e2191d3c0828be45)
+dx12mod: amd_fidelityfx_upscaler_dx12.dll (57664272 bytes, sha256=aad4fccccb29084a)
+powershell.exe : Copy-Item : The process cannot access the file 
+'C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\install-qa-up
+At C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\scripts\qa-ins
+tall.ps1:104 char:13
++             & $FilePath @Arguments *> $LogPath
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Copy-Item : The...7\install-qa-up:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+grade\.minecraft\dx12mod\amd_fidelityfx_denoiser_dx12.dll' because it is being used by another process.
+At C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\scripts\deploy
+-dx12-26.4.ps1:577 char:9
++         Copy-Item -LiteralPath $p.path -Destination $dest -Force
++         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:) [Copy-Item], IOException
+    + FullyQualifiedErrorId : System.IO.IOException,Microsoft.PowerShell.Commands.CopyItemCommand
+ 
+dx12mod: amd_fidelityfx_denoiser_dx12.dll (8993552 bytes, sha256=4ca5182d5c8a8554)
+dx12mod: amd_fidelityfx_framegeneration_dx12.dll (29679376 bytes, sha256=e6843252f58b0341)
+dx12mod: amd_fidelityfx_radiancecache_dx12.dll (800528 bytes, sha256=c87394ebf928e681)
+dx12mod: AMD notice, licence, manifest and SHA256SUMS staged (5/5 pinned DLLs)
+[dx12] packaged and installed; -NoLaunch given

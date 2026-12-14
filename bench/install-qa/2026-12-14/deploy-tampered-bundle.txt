@@ -1,0 +1,28 @@
+[dx12] instance : install-qa-clean
+[dx12] dll      : C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\renderer\out\dx12_mc.dll  [rust]  3126272 bytes  sha256=07dcabc89f7c750e
+[dx12] ffx bundle: C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\bundle-tampered  (present)
+powershell.exe : AMD FidelityFX DLL amd_fidelityfx_dx12.dll does not match the pinned SDK 2.4.0 manifest: expected 
+39184 B / 
+At C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\scripts\qa-ins
+tall.ps1:104 char:13
++             & $FilePath @Arguments *> $LogPath
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (AMD FidelityFX ...cted 39184 B / :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB, got 39184 B / 
+8764FBF9BF0C61C04B69DF50108EA8F2A42B44A6F281E232A454274FFFFCC8C4 
+(C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\bundle-tampered\amd_fidelityfx_loader_dx12.dll, 
+source=bundle). Re-stage with -StageBundle from an official SDK 2.4.0 copy, or pass -SkipFfxVerify deliberately (never 
+for a release).
+At C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\scripts\deploy
+-dx12-26.4.ps1:282 char:17
++ ...             throw ("AMD FidelityFX DLL " + $entry.target + " does not ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (AMD FidelityFX ...for a release).:String) [], RuntimeException
+    + FullyQualifiedErrorId : AMD FidelityFX DLL amd_fidelityfx_dx12.dll does not match the pinned SDK 2.4.0 manifest: 
+    expected 39184 B / E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB, got 39184 B / 8764FBF9BF0C61  
+  C04B69DF50108EA8F2A42B44A6F281E232A454274FFFFCC8C4 (C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\bund   
+ le-tampered\amd_fidelityfx_loader_dx12.dll, source=bundle). Re-stage with -StageBundle from an official SDK 2.4.0     
+copy, or pass -SkipFfxVerify deliberately (never for a release).
+ 
