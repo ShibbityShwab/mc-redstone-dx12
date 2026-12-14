@@ -1,0 +1,14 @@
+W7: merge current main (e25f2bf) into the refreshed cutover candidate
+
+Main advanced by three commits while the refresh was being verified
+(d9e89e3, bc0147d, e25f2bf: foliage/water attribution probe, masked-gate
+FAIL record, C++ capture-registration defect, parity_repro tolerance). Merge
+the new tip so the candidate still contains current main and the merge into
+main remains a fast-forward.
+
+No conflicts: the three commits touch docs/STATUS.md, .gitignore,
+renderer/tools/parity_repro.py and new tools under tools/; docs/STATUS.md
+auto-merged, keeping this branch's W7 rows and taking main's new parity
+entries. No Rust/Java/ABI/packaging input changed, so the CPU evidence in
+docs/W7-MERGE-CANDIDATE-2026-12-14.md stands; static/unit checks re-run after
+this merge.

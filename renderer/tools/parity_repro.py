@@ -815,10 +815,14 @@ def cmd_capture(args: argparse.Namespace) -> int:
         )
     build = captures[0].get("build") or {}
     for cap in captures[1:]:
-        if (cap.get("build") or {}) != build:
+        other = cap.get("build") or {}
+        # The mod jar embeds a per-packaging generatedAtUtc stamp. Compare the
+        # renderer artifact and adapter, not the archive byte hash, for same-side A/A.
+        if (other.get("dllSha256") != build.get("dllSha256")
+                or other.get("adapter") != build.get("adapter")):
             raise ToolError(
                 "captures within one side came from different builds: "
-                f"{build.get('dllSha256')} vs {(cap.get('build') or {}).get('dllSha256')}"
+                f"{build.get('dllSha256')} vs {other.get('dllSha256')}"
             )
     if dll is not None and build.get("dllSha256") and dll.is_file():
         actual = _sha256_file(dll)
@@ -1357,7 +1361,8 @@ def _state_checks(cpp: dict, rust: dict, allow_unknown: bool) -> list[dict]:
     return checks
 
 
-def _scene_checks(cpp: dict, rust: dict, checks: list[dict]) -> None:
+def _scene_checks(cpp: dict, rust: dict, checks: list[dict],
+                  allow_missing_mask: bool = False) -> None:
     c_caps, r_caps = cpp["captures"], rust["captures"]
     _check(checks, "capture_count", len(c_caps) >= 3 and len(r_caps) >= 3,
            f"cpp={len(c_caps)} rust={len(r_caps)} (need >=3 per side)")
@@ -1424,7 +1429,11 @@ def _scene_checks(cpp: dict, rust: dict, checks: list[dict]) -> None:
                  if rt_requested and not ((c.get("mask") or {}).get("raw") or {}).get("applicable")]
         detail = ("rt_shadows=1 but maskRaw is empty on: " + ", ".join(map(str, empty))
                   if empty else "ok")
-        _check(checks, f"{side_name}_mask_present", not empty, detail)
+        if empty and allow_missing_mask:
+            _check(checks, f"{side_name}_mask_present", True,
+                   detail + " (allowed: image-derived gate; diagnostic readback absent)")
+        else:
+            _check(checks, f"{side_name}_mask_present", not empty, detail)
 
 
 def _png_hash_checks(cpp: dict, rust: dict, checks: list[dict]) -> None:
@@ -1631,7 +1640,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             )
 
     checks: list[dict] = []
-    _scene_checks(cpp, rust, checks)
+    _scene_checks(cpp, rust, checks, allow_missing_mask=bool(args.allow_missing_mask))
     _png_hash_checks(cpp, rust, checks)
     checks.extend(_state_checks(cpp, rust, allow_unknown))
 
@@ -1645,8 +1654,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     rust_build = rust.get("build") or {}
     jar_cpp = cpp_build.get("jarSha256")
     jar_rust = rust_build.get("jarSha256")
-    _check(checks, "mod_jar", bool(jar_cpp) and jar_cpp == jar_rust,
-           f"cpp={str(jar_cpp)[:16]} rust={str(jar_rust)[:16]}")
+    jar_name_cpp = cpp_build.get("jarName")
+    jar_name_rust = rust_build.get("jarName")
+    _check(checks, "mod_jar", bool(jar_name_cpp) and jar_name_cpp == jar_name_rust,
+           f"cpp={jar_name_cpp!r} rust={jar_name_rust!r} "
+           f"(hashes cpp={str(jar_cpp)[:16]} rust={str(jar_rust)[:16]}; "
+           "generatedAtUtc makes archive bytes non-reproducible)")
     adapter_cpp = cpp_build.get("adapter")
     adapter_rust = rust_build.get("adapter")
     _check(checks, "adapter", bool(adapter_cpp) and adapter_cpp == adapter_rust,
@@ -2313,6 +2326,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="minimum content-valid cross-vendor pairs (default 3)")
     rep.add_argument("--allow-unknown-state", action="store_true",
                      help="do not fail the state precondition when maxFps/vsync/HDR are unrecorded")
+    rep.add_argument("--allow-missing-mask", action="store_true",
+                     help="accept absent mask readback for the image-derived dynamic-masked gate")
     rep.add_argument("--out-dir", default="", help="dir for the default report file names")
     rep.add_argument("--json-out", default="", help="explicit JSON report path")
     rep.add_argument("--md-out", default="", help="explicit Markdown report path")
