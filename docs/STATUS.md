@@ -155,6 +155,11 @@ is a user-facing configuration, not a baseline.
     expected; it still needs a deterministic sidecar fixture. Stage-on 90.36 fps/on-b 90.57, luma .530
     vs pt-off .486, RR/history active. Still no per-pixel/UV maps, normal perturbation, entities in TLAS,
     water transport or linear-HDR accumulation.
+  - **LabPBR `_s` fixture (2026-12-14, `0efae07`):** the decode/pack logic is extracted into
+    `LabPbrSidecar` and covered by 7 JUnit tests with a known 2×2 PNG fixture (R=204 → roughness 0.20,
+    G=255/255/255/0 → metalness 0.75, B=128 → emissive 0.50196), plus bounds/NaN/alpha/strip/default
+    tests. Main-tree strict offline Gradle build and fixture tests pass. **Still no sidecar data in the
+    installed showroom pack** (`labpbr_s=0`), so this proves the contract only, not a visual PBR change.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
