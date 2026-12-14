@@ -94,6 +94,34 @@ is a user-facing configuration, not a baseline.
   ≥60 fps gate. GPU tier `RUN-20261214-172208-7a11c4` passes **51/51**. Owner accepted the documented
   dynamic cloud/foliage residual and private unsigned AMD-DLL distribution; technical residuals remain
   in `docs/W7-FINAL-CANDIDATE-2026-12-14.md` §6.
+- **Post-cutover residual wave (2026-12-14).**
+  - **G8 fixed:** `dx12RtMaskStats`/`rt_band_stats` no longer reject readback while a deferred async
+    encoder is flagged open; the median 3-run canonical Rust baseline (9 rows, `t-*`) now carries
+    non-empty `maskRaw/maskHand/maskResolved` on every RT row (commit `dd51458`).
+  - **Smoke PASS:** `RUN-20261214-175953-014298` passes 10/10 steps after the mask readback, FG-callback
+    HUD evidence acceptance, and canonical baseline fixes.
+  - **Showroom hybrid mechanically COMPLETE:** `bench/showroom/runs/showroom-1440p-hybrid2/report.md`
+    (27 rows, 5 launches at 2560×1440; all-on ~107–116 fps; 0 mechanical gaps; awaiting owner visual
+    review). The ultimate path-traced suite is intentionally UNAVAILABLE until `rt_path_trace` is
+    wired through config/native/renderer.
+  - **Path-trace prototype:** `rt_path_trace.hlsl` + `PathTracePipeline` + analytic CPU model; GPU probe
+    passes exact counts (hits=2324/sky=1772/directDiffuse=48), zero validation messages, DXIL
+    20096 B. It is offscreen-only; `rt_path_trace=1` is reserved, not a working client key.
+  - **DX12 Ultimate:** host exposes enhanced barriers, work graphs 1.0 and ExecuteIndirect 1.1 on the
+    inbox runtime. Opt-in Agility via Independent Devices is wired (`DX12_AGILITY_SDK=1`); 1.615.1,
+    1.619.6 and 1.621.0 device probes pass without Developer Mode. Agility 1.621.0 reports **SM 6.9**,
+    DXR 1.1 (not 1.2), and a full Minecraft client smoke completed with
+    `runtime=agility(621)` and `sm=6.9` (`bench/matrix-agility621.jsonl`). Default remains OS runtime.
+  - **RT-composite opt-in:** `DX12_RT_COMPOSITE=1` (default off) re-applied; default-off parity gate
+    remains the pass/fail gate, opt-in judged by same-build A/B. **RT-depth** remains opt-in off; the
+    class-on paired-C++ outlier was re-analysed (class-on Rust vs default-off Rust = 55.94 dB) but a
+    clean paired gate is still required.
+  - **Trust:** a loader-lock-safe pure-file pin was attempted (`95bb3b9`), but `DX12_FFX_TRUST=enforce`
+    still hung the client before first trust evidence; reverted from main, branch kept frozen.
+  - **Release:** F3/F4/F5/F6 gates added (no RustSec scan; manual/CI plan), rollback kit archived
+    outside git, offline install QA **78/78**, release-dist **18 files / 17 sums** with pinned AMD
+    signer validation, clean-checkout CPU verification passed; these remain private-build evidence,
+    not a public signed release.
 - **Post-cutover factory smoke triage (2026-12-14).** The first post-W7 factory smoke
   (`RUN-20261214-172537-4c4b37`, git `bdf53d7`) failed on three independent items.
   (1) **G8 mask readbacks were empty** because `dx12RtMaskStats` (and `rt_band_stats`) rejected

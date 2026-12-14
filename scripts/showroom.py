@@ -1228,10 +1228,21 @@ def build_report(run_dir: str | Path) -> dict:
                     reasons.append({"kind": "rr_not_observed", "launch": name,
                                     "detail": "no [rt-denoise] dispatch ok line in diag"})
             if name == "all-off":
-                # RT stack must be off: no rt-shadow / RR / NRC lines should be emitted
-                if rt_count or rr_count or nrc_count:
+                # The all-off state is toggled inside the launch, so startup RT setup lines are
+                # expected in the diag tail. Judge the actual effective config of the all-off rows.
+                off_rows = [a for a in annotated if a.get("launch") == name]
+                bad = []
+                for a in off_rows:
+                    eff = a.get("effectiveConfig") or {}
+                    for key in ("rt_shadows", "rt_denoise", "rt_hand_denoise", "rt_nrc", "amd_fg", "hdr"):
+                        if str(eff.get(key, "")).strip().lower() not in ("0", "false", "off"):
+                            bad.append(f"{key}={eff.get(key)!r}")
+                    if str(eff.get("render_scale", "")).strip() != "100":
+                        bad.append(f"render_scale={eff.get('render_scale')!r}")
+                if not off_rows or bad:
                     reasons.append({"kind": "all_off_violated", "launch": name,
-                                    "detail": f"all-off diag still shows rt-shadow={rt_count} rr={rr_count} nrc={nrc_count}"})
+                                    "detail": ("all-off rows missing" if not off_rows
+                                               else "all-off effectiveConfig not fully disabled: " + ", ".join(sorted(set(bad))))})
 
     # ---- manifest-required mechanisms (ultimate path trace, etc.) ----
     required_results: list[dict] = []
