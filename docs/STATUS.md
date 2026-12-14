@@ -452,9 +452,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
   DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
   radiance-cache guide and MIT sample shader.
-- Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
-  found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
-  AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
+- Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): **F1/F2 are fixed** on
+  main `ce5a86b`. The three RT HLSL sources now live in `renderer/crates/shaders/hlsl/`; a build with
+  `native/shaders/` temporarily renamed still succeeds. Deploy and install-QA read
+  `renderer/LICENSES/AMD-FIDELITYFX-SDK.md`; a deploy installed the 65,770-byte licence from that path.
+  The frozen `native/shaders/` copies remain as oracle provenance until the cutover. F3-F7 release
+  hardening and owner/legal/signing decisions remain.
 - FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
   `configureSurface`) while C++ passed. The offline single-pass version (`a8ae434`) and the hash-only
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
