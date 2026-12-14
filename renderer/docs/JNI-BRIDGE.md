@@ -520,11 +520,15 @@ half; this is the JNI half:
 * **The recording calls no longer clone the COM list to validate it.** `transition` uses a
   bool open-list check, and `draw_indexed_instanced`/`draw_instanced` borrow the list
   directly instead of one `AddRef`/`Release` per draw.
-* **The six `Get<Type>ArrayLength` round trips are gone.** `count` is authoritative and a short
-  parallel array is already rejected by `Get<Type>ArrayRegion`, so the bridge reads `types`
-  first, then only the arrays the decoded kinds need, and rebuilds the oracle's
-  `parallel array … has N entry/entries` message from the failure path (the length read now
-  happens only on the error path). This is the one v1-compatible half of the marshalling cost.
+* **The six length checks are one raw `GetArrayLength` each, not three-table-call wrappers.**
+  The oracle validated **all six** parallel arrays before reading any of them, so a short array
+  is caller error even when the decoded binding kinds never read it; that contract and its
+  `parallel array … has N entry/entries` text are preserved verbatim. What was removed is the
+  `jni` crate safe `len()` wrapper's `ExceptionCheck` before *and* after every table call
+  (eighteen table calls for six lengths, ~60–90 ns/push in `jni-bench`); `GetArrayLength` cannot
+  raise, so one raw table call per array plus a single pre-batch pending-exception check is
+  enough. After validation only the arrays the decoded kinds use are copied, which is the
+  CBV+texture LOD/terrain shape skipping two `Get*ArrayRegion` calls.
 
 Measured with the leased GPU profile (`crates/gpu/tests/draw_path_perf_gpu.rs`, release,
 1188-draw rounds, median of 12): LOD-shape push+draw 374–384 → 127–144 ns/draw; terrain-shape
@@ -541,17 +545,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File renderer\tools\jni-bench
 ```
 
 Each cell is the median of 9 rounds × 400,000 calls; the range covers four runs on 2026-12-14
-(JDK 25.0.5.1), which is the run-to-run spread to expect on this host:
+(JDK 25.0.5.1), which is the run-to-run spread to expect on this host. `guarded` is the shipped
+shape (contract-preserving); `lean` is kept only to price the contract and is **not shippable**
+(it accepts a short *unused* array — the verifier caught exactly that in an earlier revision):
 
-| shape | noop | current (6 arrays) | lean (this branch) | raw regions | packed v2 candidate |
-|---|---|---|---|---|---|
-| LOD (1 CBV + 1 SRV) | 34.6–35.0 ns | 237–266 | **157–182** | 133–162 | 72–86 |
-| terrain (4 CBV + 3 SRV) | 34.8–35.5 ns | 257–291 | **190–204** | 165–170 | 84–87 |
+| shape | noop | current (6 arrays) | **guarded (this branch)** | lean (contract-invalid) | raw regions | packed v2 candidate |
+|---|---|---|---|---|---|---|
+| LOD (1 CBV + 1 SRV) | 32.9–37.9 ns | 225–289 | **189–248** | 148–228 | 162–208 | 71–89 |
+| terrain (4 CBV + 3 SRV) | 32.1–38.0 ns | 243–323 | **219–276** | 173–251 | 179–232 | 76–94 |
 
-At the LOD profile's 1188 draws/frame the six removed length calls are **0.28–0.32 →
-0.19–0.22 ms/frame** (≈ 80–100 ns/push).
-The raw-region variant (only the mandatory post-call `ExceptionCheck`, no safe wrapper) buys a
-further ~20–36 ns/push for ~10 lines of `unsafe`; it is measured but deliberately not adopted.
+The pairwise delta is steadier than the absolutes under host load: guarded is **30–57 ns/push**
+cheaper than current on the LOD shape, i.e. **0.27–0.34 → 0.22–0.29 ms/frame** at 1188 draws
+(≈ 0.04–0.07 ms/frame). `jni-bench` also asserts the contract every run: a short `lengths[]`
+that the LOD/terrain kinds never read is rejected by current/guarded/raw and accepted only by the
+diagnostic lean variant.
+The raw-region variant (raw length checks plus raw region reads) buys a further ~25–35 ns/push
+over guarded for ~40 lines of `unsafe`; it is measured but deliberately not adopted.
 The packed-direct-`ByteBuffer` shape (one `GetDirectBufferAddress` plus a linear parse) and the
 combined push+draw export that would remove the second JNI transition are specified as an
 additive ABI v2 in `ABI-V2-CANDIDATE.md` (a measurement annex to the normative

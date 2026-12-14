@@ -14,15 +14,17 @@ folded into that memo or archived once the owner decides.
 lease) and times the exact array-region sequence `dx12PushDescriptors` performs today. Median of 9
 rounds × 400,000 calls; ranges are from four runs on 2026-12-14, `swarm/jni-perf`:
 
-| shape | `noop` (JNI floor) | current 6 arrays | lean (this branch) | raw regions | packed direct buffer |
+| shape | `noop` (JNI floor) | current 6 arrays | guarded (shipped, contract-preserving) | raw regions | packed direct buffer |
 |---|---|---|---|---|---|
-| LOD (1 CBV + 1 SRV) | 35 ns | 237–266 ns | 157–182 ns | 133–162 ns | **72–86 ns** |
-| terrain (4 CBV + 3 SRV) | 35 ns | 257–291 ns | 190–204 ns | 165–170 ns | **84–87 ns** |
+| LOD (1 CBV + 1 SRV) | 33–38 ns | 225–289 ns | **189–248 ns** | 162–208 ns | **71–89 ns** |
+| terrain (4 CBV + 3 SRV) | 32–38 ns | 243–323 ns | **219–276 ns** | 179–232 ns | **76–94 ns** |
 
-At the LOD profile's 1188 draws/frame that is **0.28–0.32 ms → 0.19–0.22 ms** for the lean ABI v1 path
-(implemented) and **→ 0.09–0.10 ms** for the packed candidate, i.e. another **0.10 ms/frame** of pure
-marshalling. The combined push+draw entry point also removes the second JNI transition
-(`dx12DrawIndexed`, ~35 ns = **0.04 ms/frame**) and one bridge-lock acquisition.
+At the LOD profile's 1188 draws/frame that is **0.27–0.34 ms → 0.22–0.29 ms** for the shipped
+guarded ABI v1 path (≈ 0.04–0.07 ms/frame saved) and **→ 0.08–0.11 ms** for the packed candidate,
+i.e. another **0.10–0.15 ms/frame** of pure marshalling. The combined push+draw entry point also
+removes the second JNI transition (`dx12DrawIndexed`, ~35 ns = **0.04 ms/frame**) and one
+bridge-lock acquisition. The packed shape must validate `count * 48 <= capacity`, which is the
+whole six-array length contract in one comparison.
 
 The gap those numbers do *not* explain is why the in-client `drawIndexed` timer reads 2.22 ms/frame
 (`docs/STATUS.md`); `DX12_PROF_DRAW=1` now splits that timer into push-Java / push-JNI / draw-JNI so
@@ -105,7 +107,7 @@ option.
 
 One client run with `DX12_PROF=1 DX12_PROF_DRAW=1` on the LOD profile:
 
-- if `pushJni` ≈ 0.19–0.22 ms/frame, the benchmark predicts the in-client marshalling share and v2's
+- if `pushJni` ≈ 0.22–0.29 ms/frame, the benchmark predicts the in-client marshalling share and v2's
   ~0.10 ms is real;
 - if `pushJava` dominates, the next step is the slot-indexed descriptor plan (no ABI change) and v2
   can wait;

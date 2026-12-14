@@ -20,10 +20,10 @@ residual is somewhere else and is now instrumented (§5).
 
 | File | Change |
 |---|---|
-| `renderer/crates/native/src/bridge.rs` | `dx12PushDescriptors` no longer performs the six `Get<Type>ArrayLength` round trips: it reads `types` (the one array whose contents decide the rest), then only the arrays the decoded binding kinds use. A short/null parallel array is still rejected with the oracle's `parallel array … has N entry/entries` message, rebuilt on the failure path (the length read now happens only there). |
+| `renderer/crates/native/src/bridge.rs` | `dx12PushDescriptors` still validates **all six** parallel arrays against `count` before any read (the oracle's caller-error contract: a short array is rejected even when the decoded kinds never read it) and keeps its `parallel array … has N entry/entries` text verbatim; what changed is the check itself — one raw `GetArrayLength` per array plus a single pre-batch pending-exception check instead of the `jni` crate safe `len()` wrapper's three table calls each. It then copies only the arrays the decoded binding kinds use. |
 | `java-mod/.../Dx12RenderPassBackend.java` | `DX12_PROF_DRAW=1` opt-in decomposition of `drawIndexed` into push-Java / push-JNI / draw-JNI counters; no cost when off (a `static final` flag). |
 | `java-mod/.../Dx12CommandEncoderBackend.java` | prints and resets those counters as a separate `P3 drawpath:` line, so existing `P3 draw:` parsers are untouched. |
-| `renderer/tools/jni-bench/` | New offline JNI benchmark (own Cargo workspace; standalone cdylib + Java harness). Measures the exact array sequence, the lean variant, a raw-region variant and the packed direct-`ByteBuffer` shape on a real JVM with **no D3D12 device**. |
+| `renderer/tools/jni-bench/` | New offline JNI benchmark (own Cargo workspace; standalone cdylib + Java harness). Measures the exact array sequence, the shipped guarded shape, a raw-region variant, the packed direct-`ByteBuffer` shape and a contract-invalid lean baseline on a real JVM with **no D3D12 device**. It also asserts the verifier's contract case every run: a short `lengths[]` the LOD/terrain kinds never read must be rejected by current/guarded/raw and is accepted only by the diagnostic lean variant. |
 | `renderer/docs/ABI-V2-CANDIDATE.md` | Packed push / combined push+draw export proposal, record layout, probe-token negotiation, migration, rollback. Measurement annex to the normative `docs/ABI-V2-PLAN.md` (added on `redstone-render` after this branch's base). **Not implemented** — ABI v1 stays at 199 exports. |
 | `renderer/docs/JNI-BRIDGE.md` §4.6.1 | Contract + measurement update. |
 
@@ -35,21 +35,25 @@ the harness fails if the variants disagree, so the timings are not dead-code-eli
 on the same host gave the ranges below; the spread comes from other work on the machine, not from
 the harness (the LOD/terrain ordering is stable).
 
-| shape (bindings) | `noop` | current (6 arrays) | **lean (this branch)** | raw regions | packed v2 candidate |
-|---|---|---|---|---|---|
-| LOD (1 CBV + 1 SRV) | 34.6–35.0 ns | 237–266 ns | **157–182 ns** | 133–162 ns | 72–86 ns |
-| terrain (4 CBV + 3 SRV) | 34.8–35.5 ns | 257–291 ns | **190–204 ns** | 165–170 ns | 84–87 ns |
+| shape (bindings) | `noop` | current (6 arrays) | **guarded (shipped)** | lean (contract-invalid) | raw regions | packed v2 candidate |
+|---|---|---|---|---|---|---|
+| LOD (1 CBV + 1 SRV) | 32.9–37.9 ns | 225–289 ns | **189–248 ns** | 148–228 ns | 162–208 ns | 71–89 ns |
+| terrain (4 CBV + 3 SRV) | 32.1–38.0 ns | 243–323 ns | **219–276 ns** | 173–251 ns | 179–232 ns | 76–94 ns |
 
 Per frame at 1188 draws (`ns × 1188 / 1e6`):
 
-| | current | lean | raw | packed |
+| | current | guarded (shipped) | raw | packed |
 |---|---|---|---|---|
-| LOD marshalling | 0.28–0.32 ms | **0.19–0.22 ms** | 0.16–0.18 ms | 0.09–0.10 ms |
-| terrain marshalling | 0.31–0.35 ms | **0.23–0.24 ms** | 0.20 ms | 0.10 ms |
+| LOD marshalling | 0.27–0.34 ms | **0.22–0.29 ms** | 0.19–0.25 ms | 0.08–0.11 ms |
+| terrain marshalling | 0.29–0.38 ms | **0.26–0.33 ms** | 0.21–0.28 ms | 0.09–0.11 ms |
 
-So the shipped change removes **~0.09–0.11 ms/frame** of pure JNI marshalling on the LOD shape
-(6 × `GetArrayLength` ≈ 80–100 ns/push). The packed candidate would remove another ~0.10 ms and the
-combined push+draw entry point another ~0.04 ms (one JNI transition at ~35 ns × 1188).
+So the shipped change removes **~0.04–0.07 ms/frame** of pure JNI marshalling on the LOD shape
+(30–57 ns/push of safe-wrapper overhead; the six length checks themselves stay, because the
+verifier correctly showed that dropping them changes the oracle's contract). The packed candidate
+would remove another ~0.10–0.15 ms and the combined push+draw entry point another ~0.04 ms (one
+JNI transition at ~35 ns × 1188). The earlier "lean" revision of this branch (length checks
+removed entirely) measured 0.19–0.22 ms/frame on the same shape but **accepted a short unused
+array**, so it was rejected and replaced by the guarded shape documented above.
 
 `noop` (35 ns) is the cost of entering the export, `EnvUnowned::with_env` + `resolve` and the
 `ThrowRuntimeExAndDefault` policy check — i.e. the floor any per-draw entry point pays.
@@ -58,7 +62,7 @@ combined push+draw entry point another ~0.04 ms (one JNI transition at ~35 ns ×
 
 2.22 ms/frame = 1.87 µs/draw. Measured pieces for the LOD shape:
 
-- marshalling (before this branch): 0.31 ms/frame;
+- marshalling (before this branch): 0.27–0.34 ms/frame;
 - native push+draw recording (leased-GPU microbench, `df06d01`): 0.13–0.38 µs/draw ≈ 0.15–0.45 ms;
 - two JNI transitions: 0.07 ms;
 - Java descriptor-table bookkeeping (array fills, `HashMap` lookups; not separately measured here):
@@ -106,16 +110,21 @@ three phases against each other.
   reports **expected=199 actual=199 missing=0 extra=0** (ABI v1 unchanged).
 - `gradlew compileJava --no-daemon` — BUILD SUCCESSFUL.
 - JNI benchmark above — the only performance evidence in this branch.
+- **Contract test (added after the verifier defect):** `jni-bench` every run passes arrays where
+  `lengths[]` is shorter than `count` although the LOD/terrain kinds never read it; current,
+  guarded and raw all throw the `parallel array … has N entry/entries` caller error, and only the
+  diagnostic lean variant accepts it. The shipped guarded shape therefore keeps the frozen
+  bridge's all-six validation while removing the safe-wrapper overhead.
 
 ## 7. Not validated (and why)
 
 - **No in-client run / no no-regression block** (`AGENTS.md` §5). The assignment forbids a Minecraft
   client and a GPU/client lease, and the GPU was leased by another wave at the time. The rendering
-  behavior of the lean marshalling path is a pure cost reduction (same records, same order, same
-  errors), but it still needs the client gate before shipping.
+  behavior of the guarded marshalling path is the oracle's (same records, same order, same
+  length checks, same errors), but it still needs the client gate before shipping.
 - **No GPU-layer microbenchmark** (`crates/gpu/tests/draw_path_perf_gpu.rs`) — same lease reason; the
   native command layer is untouched by this branch.
-- **No claim that LOD fps improves.** Expected effect is ≈ 0.1 ms/frame of the 2.22 ms timer unless
+- **No claim that LOD fps improves.** Expected effect is ≈ 0.04–0.07 ms/frame of the 2.22 ms timer unless
   the `pushJni` share turns out to be larger in-client than this host's JVM measurement.
 
 ## 8. Reproduction

@@ -6,14 +6,19 @@
 //! directly and therefore cannot see JNI transitions or array-region copies. This crate measures
 //! exactly that half on a real JVM, with **no D3D12 device** and no GPU lease:
 //!
-//! * `pushCurrent` — the pre-optimisation bridge shape: six `Get<Type>ArrayLength` calls, then
-//!   `Get<Type>ArrayRegion` for every array the binding kinds need. The `jni` crate's safe
-//!   `get_region`/`len` wrappers perform an `ExceptionCheck` before and after each table call.
-//! * `pushLean` — the same safe wrappers, but with the six length round trips removed: the region
-//!   call itself rejects a short array, and the length is read only on the error path to build the
-//!   same typed message.
-//! * `pushRaw` — one pre-check, then one raw `Get<Type>ArrayRegion` per needed array and a single
-//!   post-check, like the frozen C++ bridge (`native/src/jni_bridge_p6.cpp:90-109`).
+//! * `pushCurrent` — the pre-optimisation bridge shape: six `Get<Type>ArrayLength` calls through
+//!   the `jni` crate's safe wrappers (which `ExceptionCheck` before and after each table call),
+//!   then `Get<Type>ArrayRegion` for every array the binding kinds need.
+//! * `pushGuarded` — **the shape this branch ships**: the same all-six length contract (the C++
+//!   oracle rejected a short array even when the binding kinds never read it), but each length
+//!   is one raw `GetArrayLength` instead of the safe wrapper's three table calls. Region reads
+//!   stay on the safe wrappers.
+//! * `pushLean` — diagnostic only, not shippable: with the six length checks removed a short
+//!   *unused* array is accepted, which the verifier flagged as a contract defect. Kept to price
+//!   the contract.
+//! * `pushRaw` — contract-valid alternative: raw length checks plus raw `Get<Type>ArrayRegion`
+//!   reads (one post-`ExceptionCheck` each), like the frozen C++ bridge
+//!   (`native/src/jni_bridge_p6.cpp:90-109`).
 //! * `pushPacked` — the ABI v2 candidate shape: the Java side writes fixed-strided records into a
 //!   reusable direct `ByteBuffer`, and the export does one `GetDirectBufferAddress` plus a linear
 //!   parse. No per-binding array copies and no per-array table calls.
@@ -107,7 +112,9 @@ fn jni_array_len_int(env: &Env<'_>, raw: jintArray) -> Result<usize, String> {
     }
     // SAFETY: `raw` is this export's array argument, a live local reference for the call.
     let array = unsafe { JIntArray::from_raw(env, raw) };
-    array.len(env).map_err(|error| format!("len error: {error}"))
+    array
+        .len(env)
+        .map_err(|error| format!("len error: {error}"))
 }
 
 fn jni_array_len_long(env: &Env<'_>, raw: jlongArray) -> Result<usize, String> {
@@ -116,7 +123,9 @@ fn jni_array_len_long(env: &Env<'_>, raw: jlongArray) -> Result<usize, String> {
     }
     // SAFETY: as above.
     let array = unsafe { JLongArray::from_raw(env, raw) };
-    array.len(env).map_err(|error| format!("len error: {error}"))
+    array
+        .len(env)
+        .map_err(|error| format!("len error: {error}"))
 }
 
 fn read_ints_exact(
@@ -157,7 +166,12 @@ fn scan_needs(types: &[i32]) -> (bool, bool, bool) {
     for ordinal in types {
         if matches!(
             binding_kind(*ordinal),
-            Some(Kind::ConstantBuffer | Kind::TexelBuffer | Kind::StructuredBuffer | Kind::StorageBuffer)
+            Some(
+                Kind::ConstantBuffer
+                    | Kind::TexelBuffer
+                    | Kind::StructuredBuffer
+                    | Kind::StorageBuffer
+            )
         ) {
             needs_buffers = true;
         }
@@ -174,7 +188,11 @@ fn scan_needs(types: &[i32]) -> (bool, bool, bool) {
     (needs_buffers, needs_lengths, needs_views)
 }
 
-fn fill_requests(scratch: &mut Scratch, count: usize, needs: (bool, bool, bool)) -> Result<(), String> {
+fn fill_requests(
+    scratch: &mut Scratch,
+    count: usize,
+    needs: (bool, bool, bool),
+) -> Result<(), String> {
     let (needs_buffers, needs_lengths, needs_views) = needs;
     scratch.requests.clear();
     for index in 0..count {
@@ -183,10 +201,26 @@ fn fill_requests(scratch: &mut Scratch, count: usize, needs: (bool, bool, bool))
         binding_kind(scratch.types[index]).ok_or_else(|| format!("bad type at {index}"))?;
         scratch.requests.push(Request {
             kind_ordinal: scratch.types[index],
-            buffer: if needs_buffers { scratch.buffers[index] } else { 0 },
-            offset: if needs_buffers { scratch.offsets[index] } else { 0 },
-            length: if needs_lengths { scratch.lengths[index] } else { 0 },
-            texel_format: if needs_lengths { scratch.texel_formats[index] } else { 0 },
+            buffer: if needs_buffers {
+                scratch.buffers[index]
+            } else {
+                0
+            },
+            offset: if needs_buffers {
+                scratch.offsets[index]
+            } else {
+                0
+            },
+            length: if needs_lengths {
+                scratch.lengths[index]
+            } else {
+                0
+            },
+            texel_format: if needs_lengths {
+                scratch.texel_formats[index]
+            } else {
+                0
+            },
             view: if needs_views { scratch.views[index] } else { 0 },
         });
     }
@@ -203,7 +237,80 @@ fn kind_ordinal_of(kind: Kind) -> i32 {
     }
 }
 
+/// Read the arrays the decoded kinds need and build the request list.
+#[allow(clippy::too_many_arguments)]
+fn read_and_build(
+    env: &Env<'_>,
+    count: usize,
+    types: jintArray,
+    buffers: jlongArray,
+    offsets: jlongArray,
+    lengths: jlongArray,
+    texel_formats: jintArray,
+    views: jlongArray,
+    scratch: &mut Scratch,
+) -> Result<jlong, String> {
+    read_ints_exact(env, types, count, &mut scratch.types)?;
+    let needs = scan_needs(&scratch.types[..count]);
+    if needs.0 {
+        read_longs_exact(env, buffers, count, &mut scratch.buffers)?;
+        read_longs_exact(env, offsets, count, &mut scratch.offsets)?;
+    }
+    if needs.1 {
+        read_longs_exact(env, lengths, count, &mut scratch.lengths)?;
+        read_ints_exact(env, texel_formats, count, &mut scratch.texel_formats)?;
+    }
+    if needs.2 {
+        read_longs_exact(env, views, count, &mut scratch.views)?;
+    }
+    fill_requests(scratch, count, needs)?;
+    Ok(checksum(&scratch.requests))
+}
+
 // -- raw batch ---------------------------------------------------------------
+
+/// `GetArrayLength` through the raw `JNIEnv` table (one call, no pre/post checks).
+fn raw_array_len(env: &Env<'_>, array: jarray) -> usize {
+    if array.is_null() {
+        return 0;
+    }
+    let raw = env.get_raw();
+    // SAFETY: `raw` is the live environment for this export, `array` is a live argument, and
+    // `GetArrayLength` is JNI 1.1 API that cannot raise an exception.
+    let functions = unsafe { *raw };
+    let table = unsafe { &(*functions).v1_1 };
+    let len = unsafe { (table.GetArrayLength)(raw, array) };
+    usize::try_from(len).unwrap_or(0)
+}
+
+/// The oracle's all-six length contract, with one raw table call per array.
+#[allow(clippy::too_many_arguments)]
+fn check_all_lengths(
+    env: &Env<'_>,
+    count: usize,
+    types: jintArray,
+    buffers: jlongArray,
+    offsets: jlongArray,
+    lengths: jlongArray,
+    texel_formats: jintArray,
+    views: jlongArray,
+) -> Result<(), String> {
+    for (name, len) in [
+        ("types", raw_array_len(env, types)),
+        ("buffers", raw_array_len(env, buffers)),
+        ("offsets", raw_array_len(env, offsets)),
+        ("lengths", raw_array_len(env, lengths)),
+        ("texelFormats", raw_array_len(env, texel_formats)),
+        ("views", raw_array_len(env, views)),
+    ] {
+        if len < count {
+            return Err(format!(
+                "parallel array {name} has {len} entries but count is {count}"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// One array read through the raw `JNIEnv` function table.
 ///
@@ -258,118 +365,156 @@ fn marshal(
         return Ok(checksum(&[]));
     }
     SCRATCH.with(|cell| {
-        let scenario = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<jlong, String> {
-            let mut scratch = cell.borrow_mut();
-            match strategy {
-                Strategy::Current => {
-                    let lengths_of = [
-                        jni_array_len_int(env, types)?,
-                        jni_array_len_long(env, buffers)?,
-                        jni_array_len_long(env, offsets)?,
-                        jni_array_len_long(env, lengths)?,
-                        jni_array_len_int(env, texel_formats)?,
-                        jni_array_len_long(env, views)?,
-                    ];
-                    if lengths_of.iter().any(|len| *len < count) {
-                        return Err("short array".to_owned());
+        let scenario =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<jlong, String> {
+                let mut scratch = cell.borrow_mut();
+                match strategy {
+                    Strategy::Current => {
+                        let lengths_of = [
+                            jni_array_len_int(env, types)?,
+                            jni_array_len_long(env, buffers)?,
+                            jni_array_len_long(env, offsets)?,
+                            jni_array_len_long(env, lengths)?,
+                            jni_array_len_int(env, texel_formats)?,
+                            jni_array_len_long(env, views)?,
+                        ];
+                        if lengths_of.iter().any(|len| *len < count) {
+                            return Err("short array".to_owned());
+                        }
+                        read_and_build(
+                            env,
+                            count,
+                            types,
+                            buffers,
+                            offsets,
+                            lengths,
+                            texel_formats,
+                            views,
+                            &mut scratch,
+                        )
                     }
-                    read_ints_exact(env, types, count, &mut scratch.types)?;
-                    let needs = scan_needs(&scratch.types[..count]);
-                    if needs.0 {
-                        read_longs_exact(env, buffers, count, &mut scratch.buffers)?;
-                        read_longs_exact(env, offsets, count, &mut scratch.offsets)?;
+                    // Contract-valid shape shipped by the bridge: all six lengths, one raw call each.
+                    Strategy::Guarded => {
+                        check_all_lengths(
+                            env,
+                            count,
+                            types,
+                            buffers,
+                            offsets,
+                            lengths,
+                            texel_formats,
+                            views,
+                        )?;
+                        read_and_build(
+                            env,
+                            count,
+                            types,
+                            buffers,
+                            offsets,
+                            lengths,
+                            texel_formats,
+                            views,
+                            &mut scratch,
+                        )
                     }
-                    if needs.1 {
-                        read_longs_exact(env, lengths, count, &mut scratch.lengths)?;
-                        read_ints_exact(env, texel_formats, count, &mut scratch.texel_formats)?;
+                    // Diagnostic only: no length checks, so a short unused array is accepted.
+                    Strategy::Lean => read_and_build(
+                        env,
+                        count,
+                        types,
+                        buffers,
+                        offsets,
+                        lengths,
+                        texel_formats,
+                        views,
+                        &mut scratch,
+                    ),
+                    Strategy::Raw => {
+                        // Contract-valid alternative: raw length checks plus raw region reads (the
+                        // safe wrappers call `ExceptionCheck` before and after every table call).
+                        check_all_lengths(
+                            env,
+                            count,
+                            types,
+                            buffers,
+                            offsets,
+                            lengths,
+                            texel_formats,
+                            views,
+                        )?;
+                        if env.exception_check() {
+                            return Err("pending exception".to_owned());
+                        }
+                        scratch.types.clear();
+                        scratch.types.resize(count, 0);
+                        // SAFETY: `types` is this export's live array; the scratch has `count` slots.
+                        if !unsafe { raw_int_region(env, types, count, &mut scratch.types) } {
+                            env.exception_clear();
+                            return Err("types short".to_owned());
+                        }
+                        let needs = scan_needs(&scratch.types[..count]);
+                        if needs.0 {
+                            scratch.buffers.clear();
+                            scratch.buffers.resize(count, 0);
+                            scratch.offsets.clear();
+                            scratch.offsets.resize(count, 0);
+                            // SAFETY: as for `types`; a failed read leaves a pending exception, so the
+                            // next read only runs after the failure is cleared and reported.
+                            let buffers_ok = unsafe {
+                                raw_long_region(env, buffers, count, &mut scratch.buffers)
+                            };
+                            if !buffers_ok {
+                                env.exception_clear();
+                                return Err("buffers short".to_owned());
+                            }
+                            let offsets_ok = unsafe {
+                                raw_long_region(env, offsets, count, &mut scratch.offsets)
+                            };
+                            if !offsets_ok {
+                                env.exception_clear();
+                                return Err("offsets short".to_owned());
+                            }
+                        }
+                        if needs.1 {
+                            scratch.lengths.clear();
+                            scratch.lengths.resize(count, 0);
+                            scratch.texel_formats.clear();
+                            scratch.texel_formats.resize(count, 0);
+                            let lengths_ok = unsafe {
+                                raw_long_region(env, lengths, count, &mut scratch.lengths)
+                            };
+                            if !lengths_ok {
+                                env.exception_clear();
+                                return Err("lengths short".to_owned());
+                            }
+                            let texel_ok = unsafe {
+                                raw_int_region(
+                                    env,
+                                    texel_formats,
+                                    count,
+                                    &mut scratch.texel_formats,
+                                )
+                            };
+                            if !texel_ok {
+                                env.exception_clear();
+                                return Err("texelFormats short".to_owned());
+                            }
+                        }
+                        if needs.2 {
+                            scratch.views.clear();
+                            scratch.views.resize(count, 0);
+                            let views_ok =
+                                unsafe { raw_long_region(env, views, count, &mut scratch.views) };
+                            if !views_ok {
+                                env.exception_clear();
+                                return Err("views short".to_owned());
+                            }
+                        }
+                        fill_requests(&mut scratch, count, needs)?;
+                        Ok(checksum(&scratch.requests))
                     }
-                    if needs.2 {
-                        read_longs_exact(env, views, count, &mut scratch.views)?;
-                    }
-                    fill_requests(&mut scratch, count, needs)?;
-                    Ok(checksum(&scratch.requests))
                 }
-                Strategy::Lean => {
-                    read_ints_exact(env, types, count, &mut scratch.types)?;
-                    let needs = scan_needs(&scratch.types[..count]);
-                    if needs.0 {
-                        read_longs_exact(env, buffers, count, &mut scratch.buffers)?;
-                        read_longs_exact(env, offsets, count, &mut scratch.offsets)?;
-                    }
-                    if needs.1 {
-                        read_longs_exact(env, lengths, count, &mut scratch.lengths)?;
-                        read_ints_exact(env, texel_formats, count, &mut scratch.texel_formats)?;
-                    }
-                    if needs.2 {
-                        read_longs_exact(env, views, count, &mut scratch.views)?;
-                    }
-                    fill_requests(&mut scratch, count, needs)?;
-                    Ok(checksum(&scratch.requests))
-                }
-                Strategy::Raw => {
-                    // The safe wrappers call `ExceptionCheck` before and after every table call;
-                    // the raw path keeps the mandatory post-check and drops the pre-check.
-                    if env.exception_check() {
-                        return Err("pending exception".to_owned());
-                    }
-                    scratch.types.clear();
-                    scratch.types.resize(count, 0);
-                    // SAFETY: `types` is this export's live array; the scratch has `count` slots.
-                    if !unsafe { raw_int_region(env, types, count, &mut scratch.types) } {
-                        env.exception_clear();
-                        return Err("types short".to_owned());
-                    }
-                    let needs = scan_needs(&scratch.types[..count]);
-                    if needs.0 {
-                        scratch.buffers.clear();
-                        scratch.buffers.resize(count, 0);
-                        scratch.offsets.clear();
-                        scratch.offsets.resize(count, 0);
-                        // SAFETY: as for `types`; a failed read leaves a pending exception, so the
-                        // next read only runs after the failure is cleared and reported.
-                        let buffers_ok = unsafe { raw_long_region(env, buffers, count, &mut scratch.buffers) };
-                        if !buffers_ok {
-                            env.exception_clear();
-                            return Err("buffers short".to_owned());
-                        }
-                        let offsets_ok = unsafe { raw_long_region(env, offsets, count, &mut scratch.offsets) };
-                        if !offsets_ok {
-                            env.exception_clear();
-                            return Err("offsets short".to_owned());
-                        }
-                    }
-                    if needs.1 {
-                        scratch.lengths.clear();
-                        scratch.lengths.resize(count, 0);
-                        scratch.texel_formats.clear();
-                        scratch.texel_formats.resize(count, 0);
-                        let lengths_ok = unsafe { raw_long_region(env, lengths, count, &mut scratch.lengths) };
-                        if !lengths_ok {
-                            env.exception_clear();
-                            return Err("lengths short".to_owned());
-                        }
-                        let texel_ok = unsafe {
-                            raw_int_region(env, texel_formats, count, &mut scratch.texel_formats)
-                        };
-                        if !texel_ok {
-                            env.exception_clear();
-                            return Err("texelFormats short".to_owned());
-                        }
-                    }
-                    if needs.2 {
-                        scratch.views.clear();
-                        scratch.views.resize(count, 0);
-                        let views_ok = unsafe { raw_long_region(env, views, count, &mut scratch.views) };
-                        if !views_ok {
-                            env.exception_clear();
-                            return Err("views short".to_owned());
-                        }
-                    }
-                    fill_requests(&mut scratch, count, needs)?;
-                    Ok(checksum(&scratch.requests))
-                }
-            }
-        }));
+            }));
         match scenario {
             Ok(result) => result,
             Err(_) => Err("panic".to_owned()),
@@ -380,6 +525,7 @@ fn marshal(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Strategy {
     Current,
+    Guarded,
     Lean,
     Raw,
 }
@@ -425,10 +571,8 @@ macro_rules! push_export {
     };
 }
 
-push_export!(
-    Java_jnibench_JniBench_pushCurrent,
-    Strategy::Current
-);
+push_export!(Java_jnibench_JniBench_pushCurrent, Strategy::Current);
+push_export!(Java_jnibench_JniBench_pushGuarded, Strategy::Guarded);
 push_export!(Java_jnibench_JniBench_pushLean, Strategy::Lean);
 push_export!(Java_jnibench_JniBench_pushRaw, Strategy::Raw);
 

@@ -14,7 +14,7 @@ use jni::errors::Result as JniResult;
 use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray, JObject, JString};
 use jni::strings::JNIString;
 use jni::sys::{
-    JNI_FALSE, JNI_TRUE, jboolean, jbyte, jbyteArray, jdouble, jfloat, jfloatArray, jint,
+    JNI_FALSE, JNI_TRUE, jarray, jboolean, jbyte, jbyteArray, jdouble, jfloat, jfloatArray, jint,
     jintArray, jlong, jlongArray, jobject, jstring,
 };
 use jni::{JValue, jni_sig, jni_str};
@@ -1619,20 +1619,39 @@ thread_local! {
 
 /// The caller-error line the frozen bridge produced for a short parallel array.
 ///
-/// The length is only read here, on the failure path: `Get<Type>ArrayRegion` itself rejects a
-/// short array (`ArrayIndexOutOfBoundsException`), so the pre-flight `GetArrayLength` round trip
-/// is not needed on the hot path. `jni-bench` measured six length calls at ~95 ns per push
-/// (`renderer/tools/jni-bench`).
+/// The frozen bridge checked **all six** parallel arrays before reading any of them, so a short
+/// array is caller error even when the decoded binding kinds never read that array. That contract
+/// is preserved; what changed is how the lengths are fetched (see [`raw_array_len`]).
 fn short_array(name: &str, len: usize, count: usize) -> String {
     format!(
         "dx12PushDescriptors: parallel array {name} has {len} entry/entries but count is {count}"
     )
 }
 
+/// `GetArrayLength` through the raw `JNIEnv` function table.
+///
+/// The `jni` crate's safe `len()` wrapper performs an `ExceptionCheck` before *and* after every
+/// table call; six arrays therefore cost eighteen table calls (~95 ns/push, measured by
+/// `renderer/tools/jni-bench`). `GetArrayLength` cannot raise an exception, so one raw call per
+/// array is enough to keep the oracle's all-six length contract at a fraction of that cost.
+fn raw_array_len(env: &Env<'_>, array: jarray) -> usize {
+    if array.is_null() {
+        return 0; // the oracle's `GetArrayLength(NULL)` path reported length 0
+    }
+    let raw = env.get_raw();
+    // SAFETY: `raw` is this export's live JNI environment (valid for the call), `array` is a live
+    // local reference argument, and `GetArrayLength` is JNI 1.1 API that raises no exception.
+    let functions = unsafe { *raw };
+    let table = unsafe { &(*functions).v1_1 };
+    let len = unsafe { (table.GetArrayLength)(raw, array) };
+    usize::try_from(len).unwrap_or(0)
+}
+
 /// Read `count` entries of a `jintArray` into `out` (capacity retained across pushes).
 ///
-/// A short array is reported with the oracle's length message; the region call is the only
-/// validation (the caller already supplied `count`).
+/// The lengths are validated before any read (see [`build_push_requests`]); this helper keeps the
+/// caller-error mapping for the pathological path (a pending exception from elsewhere) and the
+/// null check.
 fn read_ints_exact(
     env: &Env<'_>,
     raw: jintArray,
@@ -1695,11 +1714,12 @@ fn read_longs_exact(
 /// Flatten `dx12PushDescriptors`' parallel arrays into `scratch.requests`.
 ///
 /// `count` is authoritative: Java reuses oversized scratch arrays, so the table size is never
-/// inferred from a length. Only the arrays the present binding kinds actually read are copied: a
+/// inferred from a length. **Every** parallel array is length-checked against `count` before any
+/// read (the oracle's caller-error contract: a short array is rejected even when the binding kinds
+/// never read it). Only the arrays the present binding kinds actually use are *copied*: a
 /// CBV+texture table never reads `lengths` or `texelFormats`, which is exactly the LOD/terrain
-/// shape. The array lengths are no longer pre-read: a short array fails inside the region call
-/// and is reported with the same `parallel array … has N entry/entries` message the pre-check
-/// produced (`jni-bench`: six length calls ≈ 95 ns per push).
+/// shape. The checks use [`raw_array_len`] (one table call per array) instead of the `jni` safe
+/// wrapper's three-call `len()`; the error text is unchanged.
 #[allow(clippy::too_many_arguments)]
 fn build_push_requests(
     env: &Env<'_>,
@@ -1721,6 +1741,25 @@ fn build_push_requests(
     scratch.requests.clear();
     if count == 0 {
         return Ok(());
+    }
+    // The raw `GetArrayLength` calls below skip the `jni` crate's per-call pre-check, so keep the
+    // JNI contract explicitly: never enter the table with an exception already pending.
+    if env.exception_check() {
+        return Err("dx12PushDescriptors: a Java exception is already pending".to_owned());
+    }
+    // The oracle checked every parallel array before reading any of them; keep that contract
+    // verbatim (same array order, same message) with one raw `GetArrayLength` per array.
+    for (name, len) in [
+        ("types", raw_array_len(env, types)),
+        ("buffers", raw_array_len(env, buffers)),
+        ("offsets", raw_array_len(env, offsets)),
+        ("lengths", raw_array_len(env, lengths)),
+        ("texelFormats", raw_array_len(env, texel_formats)),
+        ("views", raw_array_len(env, views)),
+    ] {
+        if len < count {
+            return Err(short_array(name, len, count));
+        }
     }
     // `types` decides which of the other five arrays are read at all, so it is the one array the
     // push always copies (the oracle copied all six every time).

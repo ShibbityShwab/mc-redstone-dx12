@@ -14,8 +14,10 @@ import java.util.Arrays;
  * <ul>
  *   <li>{@code current} — six {@code Get*ArrayLength} calls + region reads (the pre-optimisation
  *       bridge shape, and what the frozen C++ bridge also did);</li>
- *   <li>{@code lean} — region reads only (the ABI v1 optimisation this branch makes);</li>
- *   <li>{@code raw} — one post-{@code ExceptionCheck} per raw region call;</li>
+ *   <li>{@code guarded} — all six lengths but one raw {@code GetArrayLength} each (the ABI v1
+ *       optimisation this branch ships, contract-preserving);</li>
+ *   <li>{@code lean} — no length checks; diagnostic only, contract-invalid;</li>
+ *   <li>{@code raw} — raw length checks + raw region reads;</li>
  *   <li>{@code packed} — the ABI v2 candidate: one direct {@code ByteBuffer} of records;</li>
  *   <li>{@code noop} — the JNI transition floor.</li>
  * </ul>
@@ -24,6 +26,9 @@ public final class JniBench {
     private static final int ARRAY_SLOTS = 16;
 
     private static native long pushCurrent(int count, int[] types, long[] buffers, long[] offsets,
+        long[] lengths, int[] texelFormats, long[] views);
+
+    private static native long pushGuarded(int count, int[] types, long[] buffers, long[] offsets,
         long[] lengths, int[] texelFormats, long[] views);
 
     private static native long pushLean(int count, int[] types, long[] buffers, long[] offsets,
@@ -87,23 +92,26 @@ public final class JniBench {
         }
 
         long current = pushCurrent(count, types, buffers, offsets, lengths, texelFormats, views);
+        long guarded = pushGuarded(count, types, buffers, offsets, lengths, texelFormats, views);
         long lean = pushLean(count, types, buffers, offsets, lengths, texelFormats, views);
         long raw = pushRaw(count, types, buffers, offsets, lengths, texelFormats, views);
         long packedSum = pushPacked(packed, count);
-        if (current != lean || current != raw) {
+        if (current != guarded || current != lean || current != raw) {
             throw new IllegalStateException("marshalling variants disagree for " + name
-                + ": current=" + current + " lean=" + lean + " raw=" + raw);
+                + ": current=" + current + " guarded=" + guarded + " lean=" + lean + " raw=" + raw);
         }
         // The packed shape hashes the same fields; its accumulator differs by the feedback sum,
         // so only require a non-zero result here (the native parser validates kinds and bounds).
         if (packedSum == 0) {
             throw new IllegalStateException("packed path returned no checksum for " + name);
         }
+        verifyShortUnusedArrayContract(count, types, buffers, offsets, texelFormats, views);
 
         // Warm up every variant (JIT + JNI table stubs) before any timing round.
         long sink = 0;
         for (int i = 0; i < 200_000; i++) {
             sink += pushCurrent(count, types, buffers, offsets, lengths, texelFormats, views);
+            sink += pushGuarded(count, types, buffers, offsets, lengths, texelFormats, views);
             sink += pushLean(count, types, buffers, offsets, lengths, texelFormats, views);
             sink += pushRaw(count, types, buffers, offsets, lengths, texelFormats, views);
             sink += pushPacked(packed, count);
@@ -118,6 +126,7 @@ public final class JniBench {
         final int iterations = 400_000;
         double[] noopNs = new double[rounds];
         double[] currentNs = new double[rounds];
+        double[] guardedNs = new double[rounds];
         double[] leanNs = new double[rounds];
         double[] rawNs = new double[rounds];
         double[] packedNs = new double[rounds];
@@ -125,6 +134,8 @@ public final class JniBench {
             noopNs[round] = time(iterations, () -> seed + noop(1));
             currentNs[round] = time(iterations,
                 () -> seed + pushCurrent(count, types, buffers, offsets, lengths, texelFormats, views));
+            guardedNs[round] = time(iterations,
+                () -> seed + pushGuarded(count, types, buffers, offsets, lengths, texelFormats, views));
             leanNs[round] = time(iterations,
                 () -> seed + pushLean(count, types, buffers, offsets, lengths, texelFormats, views));
             rawNs[round] = time(iterations,
@@ -135,14 +146,17 @@ public final class JniBench {
         System.out.printf("  noop    %8.1f ns/call%n", median(noopNs));
         System.out.printf("  current %8.1f ns/call  (6 length + region reads, jni-rs safe)%n",
             median(currentNs));
-        System.out.printf("  lean    %8.1f ns/call  (-6 GetArrayLength)%n", median(leanNs));
-        System.out.printf("  raw     %8.1f ns/call  (post-check per raw region call)%n",
+        System.out.printf("  guarded %8.1f ns/call  (all six lengths, 1 raw GetArrayLength each)%n",
+            median(guardedNs));
+        System.out.printf("  lean    %8.1f ns/call  (NO length checks; contract-invalid)%n",
+            median(leanNs));
+        System.out.printf("  raw     %8.1f ns/call  (raw lengths + raw region reads)%n",
             median(rawNs));
         System.out.printf("  packed  %8.1f ns/call  (direct ByteBuffer, ABI v2 candidate)%n",
             median(packedNs));
-        System.out.printf("  per-frame (1188 draws): current %.3f ms, lean %.3f ms, raw %.3f ms,"
+        System.out.printf("  per-frame (1188 draws): current %.3f ms, guarded %.3f ms, raw %.3f ms,"
                 + " packed %.3f ms%n",
-            median(currentNs) * 1188 / 1e6, median(leanNs) * 1188 / 1e6,
+            median(currentNs) * 1188 / 1e6, median(guardedNs) * 1188 / 1e6,
             median(rawNs) * 1188 / 1e6, median(packedNs) * 1188 / 1e6);
     }
 
@@ -158,6 +172,40 @@ public final class JniBench {
         }
         long elapsed = System.nanoTime() - start;
         return (double) elapsed / iterations;
+    }
+
+    /**
+     * The verifier's contract test: a short array the binding kinds never read must still be
+     * rejected (the frozen C++ bridge checked all six lengths before any read). {@code lean} is the
+     * diagnostic variant that lost that contract; this method proves the other three keep it.
+     */
+    private static void verifyShortUnusedArrayContract(int count, int[] types, long[] buffers,
+            long[] offsets, int[] texelFormats, long[] views) {
+        long[] shortLengths = new long[1];
+        expectRejected("current", () -> pushCurrent(count, types, buffers, offsets, shortLengths,
+            texelFormats, views));
+        expectRejected("guarded", () -> pushGuarded(count, types, buffers, offsets, shortLengths,
+            texelFormats, views));
+        expectRejected("raw", () -> pushRaw(count, types, buffers, offsets, shortLengths,
+            texelFormats, views));
+        long accepted = pushLean(count, types, buffers, offsets, shortLengths, texelFormats, views);
+        if (accepted == 0) {
+            throw new IllegalStateException("lean unexpectedly rejected a short UNUSED array");
+        }
+        System.out.println("contract: short unused lengths[] rejected by current/guarded/raw, "
+            + "accepted by lean as expected");
+    }
+
+    private static void expectRejected(String variant, Loop call) {
+        long value;
+        try {
+            value = call.run();
+        } catch (IllegalStateException expected) {
+            // The native side throws IllegalStateException for the short-array caller error.
+            return;
+        }
+        throw new IllegalStateException(variant
+            + " accepted a short unused array (returned " + value + ")");
     }
 
     private static double median(double[] values) {
