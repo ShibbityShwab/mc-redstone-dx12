@@ -551,11 +551,16 @@ public class Dx12Backend implements GpuBackend {
 
     /**
      * P5：创建 DXGI swapchain（绑定真实窗口 HWND）→ 配置 → acquire →
-     * 用纯红色清空 Backbuffer → submit → present。
-     * 首帧会向 MC 真实窗口 present 一次红色，用于验证渲染链路是否打通。
+     * 用纯黑色清空 Backbuffer（原生 null-source clear）→ submit → present。
+     * 首帧会向 MC 真实窗口 present 一次黑色，用于验证渲染链路是否打通。
      * 随后回退不影响游戏（游戏有自己的 surface/lifecycle）。
      *
-     * 注意：使用 Dx12GpuSurface 而非 GpuSurface 包装类，因为 clearToRed 走
+     * <p>26.4 surface semantics are asserted here, not assumed: the constructor passes
+     * {@code preferDXGI=true} (the value {@code Minecraft} passes when the option is on), the
+     * surface must report {@code isDXGI()==true}, and the advertised present modes must be the
+     * DXGI subset ({@code FIFO} always present, {@code FIFO_RELAXED} never present).
+     *
+     * 注意：使用 Dx12GpuSurface 而非 GpuSurface 包装类，因为 clearBackBuffer 走
      * 非 blit 路径（null srcTex = ClearRenderTargetView），绕过了 hasBlittedTexture
      * 标志，GpuSurface.present() 会因此抛出 IllegalStateException。
      */
@@ -569,14 +574,35 @@ public class Dx12Backend implements GpuBackend {
             null, frontend, encoderBackend);
         Dx12GpuSurface dxSurface = null;
         try {
-            dxSurface = (Dx12GpuSurface) device.createSurface(window, () -> true, false);
+            // The game's real value when preferDXGIPresent is enabled. Passing false here was
+            // the old bug: it treated the 26.4 preference as if it were vsync.
+            dxSurface = (Dx12GpuSurface) device.createSurface(window, () -> true, true);
+            if (!frontend.getDeviceInfo().features().dxgiSurface()) {
+                throw new IllegalStateException(
+                    "DeviceFeatures.dxgiSurface is false for a DXGI-only backend");
+            }
+            if (!dxSurface.isDXGI()) {
+                throw new IllegalStateException(
+                    "D3D12 surface reported isDXGI=false");
+            }
+            if (!dxSurface.supportedPresentModes().contains(GpuSurface.PresentMode.FIFO)) {
+                throw new IllegalStateException(
+                    "DXGI surface does not advertise FIFO: " + dxSurface.supportedPresentModes());
+            }
+            if (dxSurface.supportedPresentModes().contains(GpuSurface.PresentMode.FIFO_RELAXED)) {
+                throw new IllegalStateException(
+                    "DXGI surface advertises FIFO_RELAXED, which the 26.4 DXGI contract rejects");
+            }
             GpuSurface.PresentMode mode = GpuSurface.PresentMode.getSupportedVsyncMode(
                 dxSurface.supportedPresentModes(), false);
+            System.err.println("[dx12-java] selfTestSurface: preferDXGI=true actual isDXGI=true"
+                + " dxgiSurface=true modes=" + dxSurface.supportedPresentModes()
+                + " selected=" + mode);
             dxSurface.configure(new GpuSurface.Configuration(640, 480, mode));
             dxSurface.acquireNextTexture();
 
-            // 纯红色清空 Backbuffer（null texture = 不做 copy，只做 ClearRenderTargetView）
-            dxSurface.clearToRed(encoderBackend);
+            // 纯黑色清空 Backbuffer（null texture = 不做 copy，只做 ClearRenderTargetView）
+            dxSurface.clearBackBuffer(encoderBackend);
 
             GpuFence fence = encoder.createFence();
             encoder.submit();
@@ -586,14 +612,14 @@ public class Dx12Backend implements GpuBackend {
             }
             fence.close();
             dxSurface.present();
-            System.err.println("[dx12-java] selfTestSurface: presented GREEN to real window — "
-                + "if you see green, the render pipeline is working!");
+            System.err.println("[dx12-java] selfTestSurface: presented BLACK to real window — "
+                + "a black frame proves the DXGI present path is alive");
         } finally {
             if (dxSurface != null) {
                 dxSurface.close();
             }
             encoderBackend.close();
         }
-        LOGGER.info("[dx12] Surface self-test OK (pure green clear + present via JNI on real window)");
+        LOGGER.info("[dx12] Surface self-test OK (black null-source clear + present via JNI on real window)");
     }
 }

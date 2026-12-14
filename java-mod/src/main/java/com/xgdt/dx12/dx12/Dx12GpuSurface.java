@@ -17,14 +17,29 @@ import net.minecraft.client.Minecraft;
 /**
  * D3D12-backed {@link GpuSurfaceBackend} (DXGI flip-model swapchain).
  *
- * Mirrors {@code com.mojang.renderpearl.backend.vulkan.VulkanGpuSurface}: the swapchain is
- * created lazily from the window HWND, resized in {@link #configure}, blitted
- * from the intermediate render target via the current command encoder, and
- * presented with vsync according to the configured {@link PresentMode}.
+ * <p>This is the native-D3D12 analogue of Mojang's
+ * {@code com.mojang.renderpearl.backend.vulkan.D3D12GpuSurface}. That class is a Vulkan↔D3D12
+ * interop surface (imported images/memories, a shared fence and an imported semaphore); this one
+ * is simpler on purpose: the swapchain is created from the window HWND for our own command
+ * queue, resized in {@link #configure}, blitted from the intermediate render target via the
+ * current command encoder, and presented on that same queue.
+ *
+ * <p>26.4 semantics mapped here (pinned by {@code scripts/verify-surface-26.4.ps1}):
+ * <ul>
+ *   <li>{@code createSurface(..., boolean)}'s boolean is {@code preferDXGI}, not vsync. A native
+ *       D3D12 backend only has DXGI-backed surfaces, so both values produce the same surface;
+ *       the constructor records which preference was requested.</li>
+ *   <li>{@link #isDXGI()} reports the actual surface ({@code true}), not the preference.</li>
+ *   <li>vsync is selected independently through {@link GpuSurface.Configuration#presentMode()}.
+ *       Present-mode ordinals are filtered to the 26.4 DXGI contract by
+ *       {@link Dx12SurfaceContract#advertisedModes(int[])}.</li>
+ * </ul>
  */
 @Environment(EnvType.CLIENT)
 public class Dx12GpuSurface implements GpuSurfaceBackend {
     private final long handle;
+    /** 26.4's {@code createSurface} hint. Recorded for diagnostics only; see {@link #isDXGI()}. */
+    private final boolean preferDXGI;
     private final List<GpuSurface.PresentMode> presentModes = new ArrayList<>();
     private boolean closed;
     /** P6 诊断：每 ~60 帧读回一次 back buffer 采样像素（确认画面实际内容）。 */
@@ -42,35 +57,56 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     /** 推迟的 acquire 已失败：下一帧 acquireNextTexture 抛 SurfaceException 触发 MC 重建 surface。 */
     private boolean acquireDeferredFailed = false;
 
-    public Dx12GpuSurface(long hwnd) {
+    public Dx12GpuSurface(long hwnd, boolean preferDXGI) {
+        this.preferDXGI = preferDXGI;
         this.handle = Dx12Native.dx12CreateSurface(hwnd);
         if (this.handle == 0) {
             throw new IllegalStateException("dx12CreateSurface returned a null handle");
         }
-        int[] modes = Dx12Native.dx12SurfacePresentModes();
+        int[] modes = Dx12SurfaceContract.advertisedModes(Dx12Native.dx12SurfacePresentModes());
         GpuSurface.PresentMode[] all = GpuSurface.PresentMode.values();
         for (int mode : modes) {
             if (mode >= 0 && mode < all.length) {
                 this.presentModes.add(all[mode]);
             }
         }
+        System.err.println("[dx12-java] surface: "
+            + Dx12SurfaceContract.describePreference(preferDXGI)
+            + " modes=" + this.presentModes);
     }
 
-    /** 26.4: DXGI-backed surface (as opposed to a Vulkan/wayland-style surface). */
+    /**
+     * 26.4: whether this surface is DXGI-backed (as opposed to a Vulkan/wayland-style surface).
+     *
+     * <p>True for every surface this backend creates, including the DirectComposition fallback:
+     * both are {@code IDXGISwapChain3} objects. Do not return {@link #preferDXGI} here — the
+     * game uses this answer to decide whether borderless-fullscreen padding is needed, and
+     * echoing the hint would produce the wrong window geometry when the user turns
+     * {@code preferDXGIPresent} off.
+     */
     @Override
     public boolean isDXGI() {
-        return true;
+        return Dx12SurfaceContract.actualIsDXGI(this.preferDXGI);
     }
 
     @Override
     public void configure(GpuSurface.Configuration config) throws SurfaceException {
+        // Mirror FrontendGpuSurface's containment check. The self-test calls the backend
+        // directly, so without this a stale native mode list could configure a mode the game
+        // would never have selected.
+        if (!this.presentModes.contains(config.presentMode())) {
+            throw new SurfaceException("Present mode " + config.presentMode()
+                + " is not advertised by this DXGI surface " + this.presentModes);
+        }
         // P48：reconfigure 会 ResizeBuffers，作废任何未完成的推迟 acquire。
         this.acquireDeferred = false;
         this.acquireDeferredFailed = false;
         boolean ok = Dx12Native.dx12ConfigureSurface(this.handle, config.width(), config.height(),
             config.presentMode().ordinal());
         System.err.println("[dx12-java] configureSurface: " + config.width() + "x" + config.height()
-                + " mode=" + config.presentMode() + " ok=" + ok);
+                + " mode=" + config.presentMode() + " ordinal=" + config.presentMode().ordinal()
+                + " vsync=" + (config.presentMode() != GpuSurface.PresentMode.IMMEDIATE)
+                + " preferDXGI=" + this.preferDXGI + " ok=" + ok);
         if (!ok) {
             throw new SurfaceException("Failed to configure DX12 surface to "
                 + config.width() + "x" + config.height());
@@ -210,10 +246,11 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     }
 
     /**
-     * 纯红色清空当前 back buffer（不依赖源纹理，用于渲染循环自检）。
+     * 清空当前 back buffer（不依赖源纹理，用于渲染循环自检）。
+     * 原生 {@code blitSurface} 的 null-source 分支是纯黑 clear（见 dx12_surface.cpp）。
      * 需要调用方先 acquireNextTexture()，本方法记录命令后返回。
      */
-    public void clearToRed(Dx12CommandEncoderBackend encoder) {
+    public void clearBackBuffer(Dx12CommandEncoderBackend encoder) {
         // P48：real acquire 推迟到此处（与 blitFromTexture 一致）。
         if (!ensureAcquired()) {
             return;

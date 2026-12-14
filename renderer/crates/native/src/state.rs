@@ -1911,6 +1911,9 @@ pub(crate) struct Bridge {
     compute_dispatch_last_error: Option<String>,
     /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
     surfaces: HandleTable<Surface>,
+    /// Most recently created surface, so `dx12SurfacePresentModes` can answer with the tearing
+    /// capability of the swapchain Java just created (the JNI call has no surface argument).
+    last_surface: Option<u64>,
     /// The oracle's `gActiveSurface`: set by a successful `configure`, cleared by `destroy`.
     ///
     /// It is what `dx12GetActiveSurfaceHandle` returns and where a submit records its
@@ -6697,7 +6700,10 @@ impl Bridge {
             ..SurfaceConfig::new(hwnd, width, height)
         };
         let Bridge {
-            session, surfaces, ..
+            session,
+            surfaces,
+            last_surface,
+            ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let surface =
@@ -6710,12 +6716,27 @@ impl Bridge {
         let hdr = u8::from(surface.is_hdr());
         let buffers = surface.buffer_count();
         let handle = surfaces.insert(surface);
+        *last_surface = Some(handle);
         evidence(format!(
             "[dx12-native] createSurface ok handle=0x{handle:016X} hwnd=0x{raw_hwnd:016X} \
              initial={width}x{height} tier={tier} fmt={format} hdr={hdr} buffers={buffers}"
         ));
         counter!("native.surface.created").inc();
         Ok(handle)
+    }
+
+    /// `dx12SurfacePresentModes`: the 26.4 DXGI contract for the newest surface.
+    ///
+    /// Java calls this immediately after `dx12CreateSurface`, before it can pass a handle, so
+    /// the answer comes from [`Self::last_surface`]. `IMMEDIATE` is only advertised when that
+    /// swapchain was created with `ALLOW_TEARING`; `MAILBOX`/`FIFO` are always present.
+    fn surface_present_modes(&self) -> &'static [i32] {
+        let allow_tearing = self
+            .last_surface
+            .and_then(|handle| self.surfaces.get(handle).ok())
+            .or_else(|| self.surfaces.values().last())
+            .is_some_and(|surface| surface.allow_tearing());
+        PresentMode::supported_ordinals(allow_tearing)
     }
 
     /// `dx12ConfigureSurface`: apply a `WM_SIZE`/initial configuration.
@@ -6908,7 +6929,7 @@ impl Bridge {
             "[dx12-native] presentSurface ok handle=0x{handle:016X} status={status:?} \
              sync={sync_interval} flags={flags}"
         );
-        if !matches!(status, PresentStatus::Presented) {
+        if !matches!(status, PresentStatus::Presented | PresentStatus::Skipped) {
             evidence(format!(
                 "[dx12-native] presentSurface handle=0x{handle:016X} status={status:?} -> suboptimal"
             ));
@@ -7290,6 +7311,9 @@ impl Bridge {
     fn destroy_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
         let was_fg = self.fg_surface == Some(handle);
         let mut surface = self.surfaces.take(handle)?;
+        if self.last_surface == Some(handle) {
+            self.last_surface = None;
+        }
         let result = match self.session.as_ref() {
             Some(session) => surface
                 .teardown(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
@@ -9802,9 +9826,13 @@ pub(crate) fn create_surface(hwnd: u64) -> Result<u64, BridgeError> {
     with_bridge(|bridge| bridge.create_surface(hwnd))
 }
 
-/// `dx12SurfacePresentModes`: the oracle's `{IMMEDIATE, FIFO, FIFO_RELAXED}` ordinals.
-pub(crate) const fn surface_present_modes() -> [i32; 3] {
-    PresentMode::supported_ordinals()
+/// `dx12SurfacePresentModes`: the 26.4 DXGI contract for the newest surface.
+///
+/// With tearing the list is `{IMMEDIATE, MAILBOX, FIFO}` (`{0, 1, 2}`); without tearing it is
+/// `{MAILBOX, FIFO}` (`{1, 2}`). There is no `FIFO_RELAXED` in DXGI's flip model.
+pub(crate) fn surface_present_modes() -> Vec<i32> {
+    with_bridge(|bridge| Ok(bridge.surface_present_modes().to_vec()))
+        .unwrap_or_else(|_| vec![PresentMode::Mailbox.ordinal(), PresentMode::Fifo.ordinal()])
 }
 
 /// `dx12ConfigureSurface`: `Ok` is Java's `true` (every oracle success path, including the
@@ -10416,16 +10444,23 @@ mod tests {
     }
 
     #[test]
-    fn surface_present_modes_are_the_oracle_ordinals() {
-        // Java ordinals {IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}; DXGI flip has no
-        // mailbox equivalent, so the advertised list is {0, 2, 3}.
-        assert_eq!(surface_present_modes(), [0, 2, 3]);
-        for ordinal in surface_present_modes() {
+    fn surface_present_modes_follow_the_26_4_dxgi_contract() {
+        // Java ordinals {IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}. 26.4's DXGI surface
+        // advertises IMMEDIATE only with tearing; MAILBOX/FIFO always; never FIFO_RELAXED.
+        assert_eq!(PresentMode::supported_ordinals(true), [0, 1, 2]);
+        assert_eq!(PresentMode::supported_ordinals(false), [1, 2]);
+        for ordinal in PresentMode::supported_ordinals(true)
+            .iter()
+            .chain(PresentMode::supported_ordinals(false))
+        {
             assert!(
-                PresentMode::from_ordinal(ordinal).is_some(),
+                PresentMode::from_ordinal(*ordinal).is_some(),
                 "ordinal {ordinal} must parse"
             );
         }
+        assert!(
+            !PresentMode::supported_ordinals(true).contains(&PresentMode::FifoRelaxed.ordinal())
+        );
         assert!(PresentMode::from_ordinal(4).is_none());
     }
 
@@ -11099,7 +11134,8 @@ mod tests {
         begin_command_list(encoder, None).expect("begin");
         // The four colour targets are the Java driver's RGBA16F UAVs (`GpuFormat` 43).
         let radiance = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("radiance target");
-        let reference = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference target");
+        let reference =
+            create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference target");
         let reflection =
             create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reflection target");
         let colour = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("scene colour");

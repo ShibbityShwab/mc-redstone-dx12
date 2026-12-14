@@ -35,6 +35,11 @@ figure is quoted only as an **estimate** and is marked as such.
    `DeviceFeatures#dxgiSurface`). Our adapter names that flag `vsync`, ignores it, and its self-test
    passes `false` while `isDXGI()` returns true — a semantic mismatch that should be made explicit, not
    a cosmetic one. Mojang's code is proprietary: study, do not copy.
+   **Resolved 2026-12-14 (`swarm/mc-surface`):** the boolean is now named `preferDXGI`; the adapter
+   records it but a native D3D12 backend always creates a DXGI surface and `isDXGI()` reports `true`
+   (the game needs the actual kind for borderless-fullscreen padding). The self-test passes `true`.
+   vsync stays in `Configuration.presentMode()`; the advertised modes are the DXGI subset, and the
+   Rust product implements the 26.4 present table. See `docs/SURFACE-DXGI-26.4-2026-12-14.md`.
 
 2. **26.4 turned the render pass into a layout with subpasses, load/store flags and an explicit
    viewport; our adapter stubs all three.** 26.4 added `RenderPassLayout` (+`Subpass`), moved
@@ -533,15 +538,18 @@ the code that uses it; translation from C++/Java to Rust is expected, but a copi
    `Dx12CommandEncoderBackend.createRenderPass` to log `layout.subpasses().size()` and the attachment
    count for one in-world session. If `>1` appears without the improved-transparency option, P0-2 is
    urgent, not conditional.
-2. **What exactly does `Minecraft` branch on after `surface.isDXGI()`?** Full `javap -c` of the
-   `createSurface`/`acquire` region (around offsets 1406–1460) and `FrontendGpuSurface` to see whether
-   DXGI changes the blit/acquire path. Settles whether `isDXGI()==true` is merely reported or is
-   behaviourally significant.
+2. **What exactly does `Minecraft` branch on after `surface.isDXGI()`?** **Resolved:** `javap -c`
+   shows `window.setNeedsBorderlessFullscreenPadding(Util.getPlatform()==WINDOWS && !surface.isDXGI())`
+   immediately after `createSurface`, and `isDXGI()` also feeds the F3 system report. It does not
+   change acquire/blit. See `docs/SURFACE-DXGI-26.4-2026-12-14.md` §1.
 3. **What does the shipped Vulkan backend advertise for `DeviceFeatures`/`DeviceLimits`?** Instantiate the
    GL/Vulkan backend path (or `javap -c` its `getDeviceInfo`) and compare `maxMultiDrawDirectInterleavedDrawCount`
    and `maxDrawIndirectDrawCount`. Gives the canonical values rather than our guessed `4096/0`.
-4. **Is `preferDXGIPresent` honoured anywhere besides the surface choice?** `javap -c Options` +
-   `Minecraft` to see whether disabling it changes acquire/present on a D3D12 path (it should not).
+4. **Is `preferDXGIPresent` honoured anywhere besides the surface choice?** **Resolved:** the only
+   `Minecraft` reference is the `createSurface` argument, and it is gated by
+   `DeviceFeatures.dxgiSurface()`. `enableVsync` is read separately in `renderFrame` for
+   `PresentMode.getSupportedVsyncMode`; disabling the preference does not change acquire/present on
+   this D3D12 path.
 5. **Iris 1.12.3's Vulkan path:** does it build on RenderPearl or bypass it? Reading Iris's
    `IrisRenderingPipeline`/Vulkan mixins (LGPL, read-only) would tell us whether a future Iris-installed
    session can coexist with our backend.

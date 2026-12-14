@@ -245,12 +245,17 @@ public class Dx12Device implements GpuDeviceBackend {
 
     @Override
     public GpuSurfaceBackend createSurface(long windowHandle, BooleanSupplier windowValid,
-        boolean vsync) {
+        boolean preferDXGI) {
         long hwnd = win32Hwnd(windowHandle);
         if (hwnd == 0) {
             throw new IllegalStateException("could not resolve a Win32 HWND for window " + windowHandle);
         }
-        return new Dx12GpuSurface(hwnd);
+        // 26.4: the third argument is Minecraft's
+        // `options.preferDXGIPresent().get() && deviceInfo.features().dxgiSurface()`, not vsync.
+        // A native D3D12 backend's only surface kind is a DXGI flip-model swapchain, so both
+        // values resolve to the same implementation; the surface records the requested value
+        // and reports the actual kind from isDXGI(). vsync travels in Configuration.presentMode().
+        return new Dx12GpuSurface(hwnd, preferDXGI);
     }
 
     /**
@@ -991,8 +996,13 @@ public class Dx12Device implements GpuDeviceBackend {
             // maxTexelBufferElements = 2^27 (D3D12 tier-1 limit) gives the 64 MiB staging buffer
             // SectionRenderDispatcher derives from it (0 here meant "staging buffer of size 0").
             new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 0, 134217728),
-            // 26.4 added a leading `dxgiSurface` component: DXGI-backed D3D12 swapchain => true.
-            new DeviceFeatures(true, true, true, false, false, true, true, true, true),
+            // 26.4 added a leading `dxgiSurface` component. This is the device capability that
+            // gates Minecraft's createSurface preference (it passes
+            // preferDXGIPresent && features().dxgiSurface()); it is true because every surface
+            // this backend creates is an IDXGISwapChain3. It is not a copy of the user's
+            // preferDXGIPresent option (whose default is false).
+            new DeviceFeatures(Dx12SurfaceContract.DXGI_SURFACE_FEATURE,
+                true, true, false, false, true, true, true, true),
             Set.of(),
             new HintsAndWorkarounds(false, false, true, false),
             DeviceType.DISCRETE  // heuristic; refine via DXGI adapter info

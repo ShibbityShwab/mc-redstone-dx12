@@ -3226,8 +3226,14 @@ mod tests {
         // 64 DWORDs is legal; 65 is not (`E_INVALIDARG` with no message, CONTRACTS.md §5).
         // Constants alone are not the budget: the merged SRV/UAV table costs one more DWORD, so
         // 64 constants *with* a table is 65 and must be rejected at plan time. 63 + table = 64.
-        assert!(ComputeRootPlan::new(0, 0, 64).is_ok(), "64 constants, no table");
-        assert!(ComputeRootPlan::new(2, 1, 63).is_ok(), "63 constants + table = 64");
+        assert!(
+            ComputeRootPlan::new(0, 0, 64).is_ok(),
+            "64 constants, no table"
+        );
+        assert!(
+            ComputeRootPlan::new(2, 1, 63).is_ok(),
+            "63 constants + table = 64"
+        );
         assert!(matches!(
             ComputeRootPlan::new(2, 1, 64),
             Err(PipelineError::RootSignatureBudget {

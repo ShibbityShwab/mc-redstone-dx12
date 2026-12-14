@@ -146,7 +146,7 @@ a stale encoder throws `IllegalStateException` instead of recording into a dropp
 `dx12BlitSurface` is fail-soft like the oracle: a stale/failed handle is logged and returns, because
 the game's per-frame `blitFromTexture` must not turn a resize race into an exception. The null-source
 clear value is the oracle's shipped `float black[4] = {0,0,0,1}`; the Java method name
-`clearToRed` and the `DIAG_CLEAR_BACKBUFFER_TO_GREEN` diagnostic are both compiled-out/misnamed
+`clearBackBuffer` and the `DIAG_CLEAR_BACKBUFFER_TO_GREEN` diagnostic are both compiled-out/misnamed
 scaffolding in the frozen tree (`dx12_surface.cpp:31`, `:1410`).
 
 The three present paths, in the order `Bridge::blit_surface` picks them:
@@ -404,12 +404,12 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 | Export | Java caller | Behaviour |
 |---|---|---|
 | `dx12CreateSurface` | `Dx12GpuSurface` ctor | `Surface::create` (client-rect size, SDR/HDR decision from env, 4 buffers); returns a registry handle or `0` with a logged error |
-| `dx12SurfacePresentModes` | `Dx12GpuSurface` ctor | `int[] {0, 2, 3}` (`IMMEDIATE`, `FIFO`, `FIFO_RELAXED` — no DXGI flip MAILBOX) |
+| `dx12SurfacePresentModes` | `Dx12GpuSurface` ctor | 26.4 DXGI contract for the newest surface: `int[] {0,1,2}` (`IMMEDIATE`, `MAILBOX`, `FIFO`) with `ALLOW_TEARING`, else `{1,2}`; `FIFO_RELAXED` is never advertised |
 | `dx12ConfigureSurface` | `configure` | `Surface::configure`; `true` for every oracle success path (including unchanged/skip guards), `false` with a logged error otherwise |
-| `dx12AcquireSurface` | deferred acquire in `clearToRed`/`blitFromTexture` | `Surface::acquire(5 s)`; `false` on failure, which makes Java skip the frame and raise `SurfaceException` on the next acquire |
-| `dx12BlitSurface` | `clearToRed` (null source), `blitFromTexture` (source texture) | null source → the oracle's black clear; same-size/same-format source → `CopyTextureRegion`; otherwise the fullscreen sampling blit (`blit.rs`, the `render_scale != 100` present path, SDR + HDR10 PSOs). Records into the encoder's open list only. Both world paths then composite a pushed `hud_native` overlay (§6.7) before returning |
+| `dx12AcquireSurface` | deferred acquire in `clearBackBuffer`/`blitFromTexture` | `Surface::acquire(5 s)`; `false` on failure, which makes Java skip the frame and raise `SurfaceException` on the next acquire |
+| `dx12BlitSurface` | `clearBackBuffer` (null source), `blitFromTexture` (source texture) | null source → the oracle's black clear; same-size/same-format source → `CopyTextureRegion`; otherwise the fullscreen sampling blit (`blit.rs`, the `render_scale != 100` present path, SDR + HDR10 PSOs). Records into the encoder's open list only. Both world paths then composite a pushed `hud_native` overlay (§6.7) before returning |
 | `dx12SetHudOverlay` | `Dx12HudTarget.pushOverlay` (every blit, `hud_native=1`) | stores/clears the native-resolution GUI colour target in the session (`HudOverlayState`): generation- and kind-checked at push, `0` clears, a stale/wrong-kind handle disables the overlay with one evidence line, and destroying that texture clears it. Records nothing; the next `dx12BlitSurface` composites it |
-| `dx12PresentSurface` | `present` | `Surface::present(vsync)` + deferred-delete flush |
+| `dx12PresentSurface` | `present` | `Surface::present(vsync)` with the 26.4 table (`FIFO -> (1,0)`, `MAILBOX -> (1,DO_NOT_WAIT)`, immediate override for interpolated frames) + deferred-delete flush |
 | `dx12DestroySurface` | `close` | `Surface::teardown` then COM release; best-effort, never throws |
 | `dx12GetBackBufferHandle` | P6 diagnostics | acquired back buffer's raw COM pointer, `0` when none |
 | `dx12IsSurfaceSuboptimal` | `isSuboptimal` | the W2 `suboptimal` flag (occluded/mode-changed/failure) |
@@ -614,7 +614,7 @@ extraction path), so no game or Prism instance is involved:
   (`SDL_CreateWindow` + `SDL_PROP_WINDOW_WIN32_HWND_POINTER`, the same windowing stack the 26.4
   client uses) through the exact call sequence `Dx12Backend.selfTestSurface` uses
   (`Dx12Backend.java:451-487`): `dx12CreateSurface`/`dx12SurfacePresentModes`, configure 640×480,
-  acquire, `clearToRed`, fence submit/wait, `present`, `close`. It then runs two more frames: a
+  acquire, `clearBackBuffer`, fence submit/wait, `present`, `close`. It then runs two more frames: a
   640×480 source through `blitFromTexture` (the game's per-frame copy path) and a 320×240 source
   (the documented clear fallback), reading the back buffer after each frame with
   `dx12ReadbackSurfacePixels`.
@@ -971,10 +971,10 @@ The sequence `Dx12Backend.selfTestSurface` performs is the §5 SurfaceHarness ru
 HWND and the real `Dx12GpuSurface`:
 
 1. `dx12CreateSurface(hwnd)` — DXGI flip swapchain (tier `FLIP_DISCARD+TEARING` in the run) and
-   `dx12SurfacePresentModes` (`[0, 2, 3]`).
+   `dx12SurfacePresentModes` (`[0, 1, 2]` for the tearing tier).
 2. `dx12ConfigureSurface(640, 480, mode)` — `ResizeBuffers` from the client-rect creation size
    (`resized=true, recreated=false`).
-3. `dx12AcquireSurface` — deferred inside `clearToRed`, index 0 then 1 then 2.
+3. `dx12AcquireSurface` — deferred inside `clearBackBuffer`, index 0 then 1 then 2.
 4. `dx12BlitSurface(ctx, surface, 0L)` — the oracle's black clear; readback `(0,0,0,255)`.
 5. `dx12GetFenceValue` / `dx12WaitForFence` (5 s) for the submit.
 6. `dx12PresentSurface` (`Presented`, `sync=0`, tearing flag for the IMMEDIATE mode the self-test
@@ -1306,7 +1306,7 @@ destination before the overlay composites:
    corners.
 3. **null overlay** (`dx12SetHudOverlay(0,0,0)`) → all nine samples `(64,128,192)` and no composite
    recorded.
-4. **null source** (`clearToRed` with an overlay pushed) → all nine `(0,0,0)`: the oracle's black
+4. **null source** (`clearBackBuffer` with an overlay pushed) → all nine `(0,0,0)`: the oracle's black
    clear is not overlaid.
 5. **destroyed GUI target** → the destroy clears the overlay; the world still presents.
 6. **stale handle** → `dx12SetHudOverlay` on the destroyed texture neither throws nor composites;
@@ -1594,7 +1594,7 @@ destroy, slot reuse generation bump, double-take, unknown index, mip clamp bound
 zero capability line, a fresh bridge reporting no session/encoder, the `should_defer_release`
 predicate (open list **or** GPU behind the queue fence), `get_mut_and_ref` (one mutable + one shared
 handle, reversed order, same-object rejection, stale rejection), the negative-argument errors, the
-surface present-mode ordinals (`[0, 2, 3]`), the 256-byte readback row pitch, the row-major 3×3
+surface present-mode ordinals (`[0, 1, 2]` for the tearing tier), the 256-byte readback row pitch, the row-major 3×3
 RGBA sample layout, the HDR10 10-bit channel scaling (no PQ decode), and the surface wrong-kind
 lookup fallback, plus the pipeline error classifier (data error vs D3D12 failure). W3.4 adds the
 render-pass decoding tests: `(0,0,W,H)` → no render area / a sub-rect → scissor / an out-of-bounds
