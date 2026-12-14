@@ -2886,6 +2886,7 @@ fn live_denoiser_desc(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live_common_desc(
     list: &ID3D12GraphicsCommandList,
     guides: &[FfxApiResource; 5],
