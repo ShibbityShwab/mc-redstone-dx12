@@ -60,6 +60,17 @@ if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath)) {
 }
 $ourDll = (Resolve-Path -LiteralPath $DllPath).Path
 
+# AMD's FidelityFX licence travels with the signed runtime DLLs. The frozen C++
+# tree used to vendor it under native\third_party\fsr4\; W7 deleted that tree and
+# the licence now lives in renderer\LICENSES\. Security audit 2026-12-14 F2:
+# never read the deleted path. (The integration release branch also stages this
+# text into the bundle / release dist; this branch ships it in the jar and beside
+# the installed DLL so the payload is never licence-less.)
+$sdkLicencePath = Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'
+if (-not (Test-Path -LiteralPath $sdkLicencePath)) {
+    throw "missing AMD licence text: $sdkLicencePath (restore renderer/LICENSES/AMD-FIDELITYFX-SDK.md)"
+}
+
 $instance = Resolve-Dx12Instance $InstanceId
 $instRoot = Resolve-Dx12PrismInstances $PrismInstances
 $instDir  = Join-Path $instRoot $instance
@@ -139,6 +150,12 @@ try {
     $d = $zip.Entries | Where-Object { $_.FullName -eq 'dx12_mc.dll' }; if ($d) { $d.Delete() }
     $ne2 = $zip.CreateEntry('dx12_mc.dll'); $fs = $ne2.Open()
     $b = [System.IO.File]::ReadAllBytes($ourDll); $fs.Write($b, 0, $b.Length); $fs.Close()
+
+    # AMD licence in the jar, matching the release-bundle path's META-INF entry.
+    $old = $zip.Entries | Where-Object { $_.FullName -eq 'META-INF/LICENSE-FidelityFX-SDK.md' }
+    if ($old) { $old.Delete() }
+    $le = $zip.CreateEntry('META-INF/LICENSE-FidelityFX-SDK.md'); $ls = $le.Open()
+    $lb = [System.IO.File]::ReadAllBytes($sdkLicencePath); $ls.Write($lb, 0, $lb.Length); $ls.Close()
 } finally {
     $zip.Dispose()
 }
@@ -237,6 +254,8 @@ foreach ($m in $fsrMap) {
     }
 }
 Copy-Item -LiteralPath $ourDll -Destination (Join-Path $dx12mod 'dx12_mc.dll') -Force
+Copy-Item -LiteralPath $sdkLicencePath -Destination (Join-Path $dx12mod 'LICENSE-FidelityFX-SDK.md') -Force
+Write-Dx12Step ("dx12mod: LICENSE-FidelityFX-SDK.md (AMD, from renderer\LICENSES)")
 
 # ---------------------------------------------------------------------------
 # Optional quick-play world
