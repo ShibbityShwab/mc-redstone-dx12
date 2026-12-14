@@ -184,3 +184,34 @@ roughness scalar, metalness scalar, emissive value, or normal/roughness/metal/em
 maps. Those require extending the Java/material capture + snapshot + GPU layout, which is not in
 this slice. Normal maps (`FLAG_NORMAL`) are read but currently do not perturb normals; no
 emissive or metal path exists yet. Manifest maturity is `stage-c4-material-flags-preview`.
+
+## 8. Follow-up slice: captured per-block roughness / metalness / emissive values (still not maps)
+
+After the lead verified the flags slice (`[rt-materials] path-trace lookup uploaded rows=738
+tableHashSlots=2048 ... flagRows=738 glassRows=35`, four-signal RR dispatch ok, stage-on 92.71 fps,
+no validation errors), Java now reads the real LabPBR `_s` sidecars that `BlockMaterialLibrary`
+already discovers:
+
+- `BlockMaterialLibrary.Material` gains `roughness`, `metalness`, `emissive`.
+  `averageSpecular(Resource)` decodes the first frame of each block's `_s` sidecar:
+  R → perceptual smoothness → `roughness = 1 - mean(R/255)` clamped to [0.04, 0.97];
+  G → metalness/F0 mask → `metalness = mean(G/255)`;
+  B → emissive mask → `emissive = mean(B/255)`. Missing/failed sidecars keep roughness 0.70,
+  metalness 0, emissive 0 (no invented emission).
+- The existing `flags` int upload carries these values in high bits without changing the ABI:
+  bits 8..15 roughness, 16..19 metalness, 20..27 emissive. Low bits retain sidecar flags,
+  glass and foliage meaning for all existing consumers. `pushToNative` logs captured counts:
+  `[rt-materials] table: java=... native=... pbrSmooth=... pbrMetal=... pbrEmissive=...`.
+- `rt_path_trace.hlsl::LoadMaterial` decodes those high bits per hit for both primary and
+  secondary hits: roughness replaces the default when captured (value 0 = not captured);
+  metalness blends F0 toward the block albedo and removes the metal fraction from diffuse albedo;
+  emissive adds `albedo * (code/255) * 4.0` to direct diffuse on a primary hit and to the
+  throughput-weighted radiance on bounce hits.
+
+This is a **real captured material-value slice, not per-pixel maps**. There is still no atlas/UV
+sampling for per-hit normal, roughness, metalness or emissive textures: the Java capture averages
+each block texture's sidecar, so the ray scene gets one scalar triple per block. `FLAG_NORMAL`
+still does not perturb normals. True map sampling would require carrying per-hit UVs (or an
+atlas/material-id path) and texture arrays through the TLAS and shader; that, entities/particles
+in the TLAS, water transport, linear-HDR accumulation/NRC retraining and the full 27-row matrix
+remain future work. Manifest maturity is `stage-c5-pbr-values-preview`.

@@ -742,6 +742,10 @@ mod tests {
         assert!(source.contains("bounce < maxBounces"));
         assert!(source.contains("LookupLabPbrAlbedo(P, blockAlbedo, blockFlags)"));
         assert!(source.contains("flagsOffset = MaterialData[8]"));
+        assert!(source.contains("roughnessCode = (blockFlags >> 8u)"));
+        assert!(source.contains("metalCode = (blockFlags >> 16u)"));
+        assert!(source.contains("emissiveCode = (blockFlags >> 20u)"));
+        assert!(source.contains("directDiffuse += emission"));
     }
 
     #[test]

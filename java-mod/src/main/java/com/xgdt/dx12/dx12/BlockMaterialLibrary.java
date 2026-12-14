@@ -44,7 +44,8 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class BlockMaterialLibrary {
     /** One resolved block material. Colours are LINEAR, normalised to max=1. */
     public record Material(float r, float g, float b, boolean normalMap,
-                           boolean specularMap, String texture) {
+                           boolean specularMap, String texture,
+                           float roughness, float metalness, float emissive) {
         public boolean hasSidecar() {
             return this.normalMap || this.specularMap;
         }
@@ -125,6 +126,7 @@ public final class BlockMaterialLibrary {
             final java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
             final java.util.ArrayList<Float> colours = new java.util.ArrayList<>();
             final java.util.ArrayList<Integer> flags = new java.util.ArrayList<>();
+            final int[] pbrRows = new int[3];
             for (Block block : BuiltInRegistries.BLOCK) {
                 try {
                     Material m = material(block.defaultBlockState());
@@ -151,8 +153,21 @@ public final class BlockMaterialLibrary {
                     colours.add(m.r());
                     colours.add(m.g());
                     colours.add(m.b());
+                    // Bits 8..27 carry coarse per-block PBR values decoded from the real _s
+                    // sidecar when present: roughness 8b, metalness 4b, emissive 8b. Low bits
+                    // keep their existing sidecar/glass/foliage meaning for old consumers.
+                    final int roughnessCode = Math.round(Math.max(0.04f, Math.min(0.97f,
+                        m.roughness())) * 255f) & 0xFF;
+                    final int metalCode = Math.round(Math.max(0.0f, Math.min(1.0f,
+                        m.metalness())) * 15f) & 0xF;
+                    final int emissiveCode = Math.round(Math.max(0.0f, Math.min(1.0f,
+                        m.emissive())) * 255f) & 0xFF;
+                    if (roughnessCode != 178) pbrRows[0]++;
+                    if (metalCode != 0) pbrRows[1]++;
+                    if (emissiveCode != 0) pbrRows[2]++;
                     flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0)
-                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0));
+                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0)
+                        | (roughnessCode << 8) | (metalCode << 16) | (emissiveCode << 20));
                 } catch (Throwable ignored) {
                     // one bad block must not abort the table
                 }
@@ -181,7 +196,8 @@ public final class BlockMaterialLibrary {
                 ? " glassRows=" + glassRows[0] + " foliageRows=" + foliageRows[0]
                 : "";
             System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
-                + " (" + ms + " ms)" + optInExtra + " | " + summary());
+                + " (" + ms + " ms) pbrSmooth=" + pbrRows[0] + " pbrMetal=" + pbrRows[1]
+                + " pbrEmissive=" + pbrRows[2] + optInExtra + " | " + summary());
             System.err.flush();
         } catch (Throwable t) {
             System.err.println("[rt-materials] upload failed: " + t);
@@ -298,12 +314,74 @@ public final class BlockMaterialLibrary {
         rgb[2] /= max;
         boolean hasN;
         boolean hasS;
+        Resource specResource;
         synchronized (TEXTURES) {
             hasN = TEXTURES.containsKey(base + "_n");
             hasS = TEXTURES.containsKey(base + "_s");
+            specResource = hasS ? TEXTURES.get(base + "_s") : null;
+        }
+        float roughness = 0.70f;
+        float metalness = 0.0f;
+        float emissive = 0.0f;
+        if (specResource != null) {
+            // Real LabPBR _s sidecar: R = perceptual smoothness, G = metalness/F0 mask,
+            // B = emissive mask. Average the first frame over non-transparent texels.
+            float[] pbr = averageSpecular(specResource);
+            if (pbr != null) {
+                roughness = pbr[0];
+                metalness = pbr[1];
+                emissive = pbr[2];
+            }
         }
         return new Material(rgb[0], rgb[1], rgb[2], hasN, hasS,
-            "minecraft:textures/block/" + base + ".png");
+            "minecraft:textures/block/" + base + ".png", roughness, metalness, emissive);
+    }
+
+    /**
+     * Average a LabPBR _s sidecar's first frame into (roughness, metalness, emissive).
+     * Returns null on decode failure. This is a per-block average, not a texture fetch;
+     * no atlas/UV is carried into the ray scene yet.
+     */
+    private static float[] averageSpecular(Resource res) {
+        try (InputStream in = res.open()) {
+            BufferedImage img = ImageIO.read(in);
+            if (img == null) {
+                FAILED_DECODES.incrementAndGet();
+                return null;
+            }
+            final int w = img.getWidth();
+            final int h = img.getHeight();
+            if (w <= 0 || h <= 0) {
+                return null;
+            }
+            final int frameH = (h > w * 3 / 2 && h % w == 0) ? w : h;
+            final int step = Math.max(1, Math.max(w, frameH) / 64);
+            double smooth = 0.0, metal = 0.0, emissive = 0.0, weight = 0.0;
+            for (int y = 0; y < frameH; y += step) {
+                for (int x = 0; x < w; x += step) {
+                    int argb = img.getRGB(x, y);
+                    int a = (argb >>> 24) & 0xFF;
+                    if (a < 8) {
+                        continue;
+                    }
+                    double wgt = a / 255.0;
+                    smooth += (((argb >>> 16) & 0xFF) / 255.0) * wgt;
+                    metal += (((argb >>> 8) & 0xFF) / 255.0) * wgt;
+                    emissive += ((argb & 0xFF) / 255.0) * wgt;
+                    weight += wgt;
+                }
+            }
+            if (!(weight > 1e-9)) {
+                return null;
+            }
+            float roughness = (float) Math.max(0.04, Math.min(0.97, 1.0 - smooth / weight));
+            float metalness = (float) Math.max(0.0, Math.min(1.0, metal / weight));
+            float emissiveAvg = (float) Math.max(0.0, Math.min(1.0, emissive / weight));
+            return new float[] {roughness, metalness, emissiveAvg};
+        } catch (Throwable t) {
+            FAILED_DECODES.incrementAndGet();
+            return null;
+        }
     }
 
     /** Exact texture name first, then the shortest prefix match (torch_on ...). */

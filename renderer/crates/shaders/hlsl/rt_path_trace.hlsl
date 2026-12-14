@@ -210,11 +210,12 @@ bool LookupLabPbrAlbedo(float3 P, out float3 albedo, out uint flags)
 }
 
 void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float roughness,
-                  out float3 f0)
+                  out float3 f0, out float3 emission)
 {
     albedo = SurfaceDefaults.rgb;
     roughness = SurfaceDefaults.w;
     f0 = float3(SurfaceParams.x, SurfaceParams.x, SurfaceParams.x);
+    emission = float3(0.0, 0.0, 0.0);
 
     float3 blockAlbedo;
     uint blockFlags = 0u;
@@ -234,6 +235,22 @@ void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float r
             f0 = float3(max(f0.x, glass ? 0.07 : 0.055),
                         max(f0.y, glass ? 0.07 : 0.055),
                         max(f0.z, glass ? 0.07 : 0.055));
+        }
+        // Captured per-block PBR averages from the Java LabPBR _s sidecar (high flag bits):
+        // bits 8..15 roughness, 16..19 metalness, 20..27 emissive. Zero means "not captured"
+        // and keeps the defaults/heuristic above. These are per-block averages, not atlas maps.
+        const uint roughnessCode = (blockFlags >> 8u) & 0xFFu;
+        const uint metalCode = (blockFlags >> 16u) & 0xFu;
+        const uint emissiveCode = (blockFlags >> 20u) & 0xFFu;
+        if (roughnessCode != 0u)
+            roughness = clamp((float)roughnessCode / 255.0, max(SurfaceParams.y, 0.0), 1.0);
+        if (emissiveCode != 0u)
+            emission = saturate(albedo) * ((float)emissiveCode / 255.0) * 4.0;
+        if (metalCode != 0u)
+        {
+            const float metal = saturate((float)metalCode / 15.0);
+            f0 = lerp(f0, saturate(albedo), metal);
+            albedo *= (1.0 - metal);
         }
     }
 
@@ -503,6 +520,7 @@ void PathTraceRayGen()
     float3 albedo;
     float roughness;
     float3 f0;
+    float3 emission;
     if (useWater)
     {
         N = float3(0.0, 1.0, 0.0);
@@ -510,16 +528,18 @@ void PathTraceRayGen()
         albedo = float3(0.0, 0.0, 0.0);
         roughness = 0.05;
         f0 = float3(0.02, 0.02, 0.02);
+        emission = float3(0.0, 0.0, 0.0);
     }
     else
     {
         N = BlockFaceNormal(P, primary);
-        LoadMaterial(P, primaryInstance, albedo, roughness, f0);
+        LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
     }
 
     float3 directDiffuse, directSpecular;
     AddDirect(P, N, -primary, albedo, roughness, f0, true, rng,
               directDiffuse, directSpecular);
+    directDiffuse += emission;
 
     float3 indirectDiffuse = float3(0.0, 0.0, 0.0);
     float3 indirectSpecular = float3(0.0, 0.0, 0.0);
@@ -601,11 +621,12 @@ void PathTraceRayGen()
 
         P = nextOrigin + L * next.t;
         N = BlockFaceNormal(P, L);
-        LoadMaterial(P, next.instance, albedo, roughness, f0);
+        float3 bounceEmission;
+        LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);
-        const float3 radiance = throughput * (dd + ds);
+        const float3 radiance = throughput * (dd + ds + bounceEmission);
         if (firstLobe == 0) indirectDiffuse += radiance;
         else indirectSpecular += radiance;
     }
