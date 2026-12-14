@@ -238,3 +238,41 @@ hermetic contract test and fixture:
 - This proves the decode and bounds on known values; it does not create sidecars in the installed
   pack. A client visual PBR check still needs a test resource pack containing `_s` maps; no visual
   change is expected or claimed for the current no-sidecar showroom.
+
+## 10. Follow-up slice: primary water/glass dielectric reflection + refraction/transmission + absorption
+
+After the LabPBR fixture was integrated and passed the full strict offline Gradle build, the path
+tracer now gives the translucent layer (water/glass in the existing water TLAS) real transport
+instead of only a Fresnel/diffuse carrier:
+
+- `rt_path_trace.hlsl` adds `DielectricF0`, `RefractDirection` (Snell, total internal reflection
+  returns false) and bounded `AbsorbThrough` (Beer-Lambert `exp(-sigma * clamp(d, 0, max))`).
+  Constants: water IOR **1.33**, glass IOR **1.50**; water absorption `(0.55, 0.22, 0.12)`,
+  max thickness 6.0; glass absorption `(0.04, 0.035, 0.03)`, max thickness 1.0.
+- On a primary water/glass hit, the shader now:
+  1. identifies glass vs water from the existing LabPBR glass flag (`blockFlags & 4`);
+  2. computes dielectric F0 and Fresnel reflectance, traces an **outward reflection ray** into the
+     opaque `Scene`/sky, and adds its shaded radiance × F to `OutDirectSpecular`;
+  3. computes the refracted direction (`eta = 1/ior` entering the denser medium), traces the ray
+     from just inside the surface to the first opaque hit or sky, shades the opaque hit with the
+     material/emission path, applies bounded Beer-Lambert absorption over the inside distance, and
+     adds `(1 − F) × radiance` to `OutDirectDiffuse`;
+  4. writes zero indirect signals for that primary translucent pixel and returns.
+  Water uses a horizontal surface normal; glass uses the block face normal. TIR skips the
+  refracted contribution.
+- The opaque-material indirect loop still only sees opaque hits (the shared `Scene` excludes
+  layer-2 water/glass), so translucent secondary transport is not yet in the path.
+- CPU mirror in `path_trace.rs`: `dielectric_f0`, `refract_direction`, `absorb_through` with the
+  same constants. Added deterministic tests for Fresnel F0 values, normal/oblique Snell angles,
+  water→air TIR above vs refraction below the critical angle, per-channel Beer-Lambert ordering,
+  zero/negative distance, and max-thickness clamping. `cargo test -p redstone-rt --lib path_trace`
+  is **11 passed, 0 failed**; HLSL compiled through the shader build; clippy `-D warnings` clean.
+
+**Honest limits:** this is single-interface primary transport. The refracted ray does not trace
+the real water/glass exit interface (volume depth is estimated by the opaque hit distance clamped
+to the medium maximum), there are no caustics, no secondary water/glass hits, no full glass-pane
+thickness/exit separation, and the hybrid carrier still supplies the visible primary water/glass
+texture/colour which the path signals modulate through the guided/denoised composite. No client
+capture has verified the new transport; expected effect is refracted view through the pond/glass
+plus attenuation tint and Fresnel reflection. Manifest maturity is
+`stage-c6-water-glass-transport-preview`.

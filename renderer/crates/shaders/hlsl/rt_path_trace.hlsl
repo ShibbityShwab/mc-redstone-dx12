@@ -287,6 +287,43 @@ float FresnelSchlick(float f0, float cosTheta)
     return f0 + (1.0 - f0) * m2 * m2 * m;
 }
 
+// Dielectric transport constants mirrored by the CPU contract in path_trace.rs.
+static const float WATER_IOR = 1.33;
+static const float GLASS_IOR = 1.50;
+static const float3 WATER_ABSORPTION = float3(0.55, 0.22, 0.12);
+static const float3 GLASS_ABSORPTION = float3(0.04, 0.035, 0.03);
+static const float WATER_MAX_THICKNESS = 6.0;
+static const float GLASS_MAX_THICKNESS = 1.0;
+
+float DielectricF0(float ior)
+{
+    const float r = (ior - 1.0) / (ior + 1.0);
+    return r * r;
+}
+
+// Snell refraction for an incident direction I from a medium of relative eta toward the
+// denser medium (eta = n_from/n_to; entering water from air is 1/1.33). N must face against I.
+bool RefractDirection(float3 I, float3 N, float eta, out float3 T)
+{
+    const float cosI = saturate(-dot(N, I));
+    const float k = 1.0 - eta * eta * (1.0 - cosI * cosI);
+    if (k < 0.0)
+    {
+        T = float3(0.0, 0.0, 0.0);
+        return false; // total internal reflection
+    }
+    T = normalize(eta * I + (eta * cosI - sqrt(k)) * N);
+    return true;
+}
+
+// Beer-Lambert absorption through a bounded medium slab. Distance is clamped to the medium's
+// maximum path so a missing bottom face cannot create an unbounded black ray.
+float3 AbsorbThrough(float3 radiance, float distance, float3 sigma, float maxThickness)
+{
+    const float d = clamp(distance, 0.0, maxThickness);
+    return radiance * exp(-sigma * d);
+}
+
 float DistributionGgx(float ndoth, float alpha)
 {
     const float a2 = alpha * alpha;
@@ -521,22 +558,101 @@ void PathTraceRayGen()
     float roughness;
     float3 f0;
     float3 emission;
+    float3 directDiffuse = float3(0.0, 0.0, 0.0);
+    float3 directSpecular = float3(0.0, 0.0, 0.0);
     if (useWater)
     {
-        N = float3(0.0, 1.0, 0.0);
+        // Stage-C water/glass transport: dielectric Fresnel split between an outward reflection
+        // ray and an inward refracted ray through the medium to the first opaque hit (or sky),
+        // with Beer-Lambert absorption over the inside path. This is single-interface primary
+        // transport (not full exit-interface/caustic transport) and is bounded by the medium's
+        // maximum thickness below. Water and glass are distinguished by the LabPBR glass flag.
+        float3 blockAlbedo;
+        uint blockFlags = 0u;
+        const bool hasBlock = LookupLabPbrAlbedo(P, blockAlbedo, blockFlags);
+        const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);
+        const float ior = isGlass ? GLASS_IOR : WATER_IOR;
+        const float3 sigma = isGlass ? GLASS_ABSORPTION : WATER_ABSORPTION;
+        const float maxThickness = isGlass ? GLASS_MAX_THICKNESS : WATER_MAX_THICKNESS;
+        N = isGlass ? BlockFaceNormal(P, primary) : float3(0.0, 1.0, 0.0);
         if (dot(N, primary) > 0.0) N = -N;
-        albedo = float3(0.0, 0.0, 0.0);
-        roughness = 0.05;
-        f0 = float3(0.02, 0.02, 0.02);
-        emission = float3(0.0, 0.0, 0.0);
-    }
-    else
-    {
-        N = BlockFaceNormal(P, primary);
-        LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
-    }
+        const float dielectricF0 = DielectricF0(ior);
+        const float cosI = saturate(dot(N, -primary));
+        const float F = clamp(FresnelSchlick(dielectricF0, cosI), 0.0, 1.0);
 
-    float3 directDiffuse, directSpecular;
+        // Reflection ray into the opaque scene / sky.
+        {
+            const float3 R = reflect(primary, N);
+            PathPayload rp;
+            rp.instance = 0u;
+            rp.t = -1.0;
+            RayDesc rr;
+            rr.Origin = P + N * RT_PATH_BIAS;
+            rr.Direction = R;
+            rr.TMin = 1e-3;
+            rr.TMax = tmax;
+            TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, 0, 0, 0, rr, rp);
+            float3 radiance = SkyRadiance(R);
+            if (rp.instance != 0u)
+            {
+                const float3 Pr = rr.Origin + R * rp.t;
+                const float3 Nr = BlockFaceNormal(Pr, R);
+                float3 albR, f0R, emR;
+                float roughR;
+                LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
+                float3 ddR, dsR;
+                AddDirect(Pr, Nr, -R, albR, roughR, f0R, true, rng, ddR, dsR);
+                radiance = ddR + dsR + emR;
+            }
+            directSpecular += F * radiance;
+        }
+
+        // Refracted ray from just inside the medium toward the first opaque hit or sky.
+        float3 T;
+        if (RefractDirection(primary, N, 1.0 / ior, T))
+        {
+            PathPayload tp;
+            tp.instance = 0u;
+            tp.t = -1.0;
+            RayDesc tr;
+            tr.Origin = P - N * RT_PATH_BIAS;
+            tr.Direction = T;
+            tr.TMin = 1e-3;
+            tr.TMax = tmax;
+            TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, 0, 0, 0, tr, tp);
+            float3 radiance;
+            float distance;
+            if (tp.instance != 0u)
+            {
+                const float3 Pt = tr.Origin + T * tp.t;
+                distance = tp.t;
+                const float3 Nt = BlockFaceNormal(Pt, T);
+                float3 albT, f0T, emT;
+                float roughT;
+                LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
+                float3 ddT, dsT;
+                AddDirect(Pt, Nt, -T, albT, roughT, f0T, true, rng, ddT, dsT);
+                radiance = ddT + dsT + emT;
+            }
+            else
+            {
+                radiance = SkyRadiance(T);
+                distance = maxThickness;
+            }
+            radiance = AbsorbThrough(radiance, distance, sigma, maxThickness);
+            directDiffuse += (1.0 - F) * radiance;
+        }
+
+        OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), 1.0);
+        OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), 1.0);
+        OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    N = BlockFaceNormal(P, primary);
+    LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
     AddDirect(P, N, -primary, albedo, roughness, f0, true, rng,
               directDiffuse, directSpecular);
     directDiffuse += emission;

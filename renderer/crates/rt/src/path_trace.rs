@@ -445,6 +445,52 @@ pub fn fresnel_schlick(f0: f32, cos_theta: f32) -> f32 {
     f0 + (1.0 - f0) * m2 * m2 * m
 }
 
+/// Dielectric transport constants mirrored from `rt_path_trace.hlsl`.
+pub const WATER_IOR: f32 = 1.33;
+pub const GLASS_IOR: f32 = 1.50;
+pub const WATER_ABSORPTION: [f32; 3] = [0.55, 0.22, 0.12];
+pub const GLASS_ABSORPTION: [f32; 3] = [0.04, 0.035, 0.03];
+pub const WATER_MAX_THICKNESS: f32 = 6.0;
+pub const GLASS_MAX_THICKNESS: f32 = 1.0;
+
+/// Dielectric normal-incidence reflectance `((n-1)/(n+1))^2`.
+pub fn dielectric_f0(ior: f32) -> f32 {
+    let r = (ior - 1.0) / (ior + 1.0);
+    r * r
+}
+
+/// Snell refraction for incident direction `i` toward normal `n` facing against `i`, with
+/// `eta = n_from / n_to` (entering water from air is `1/WATER_IOR`). Returns `None` on total
+/// internal reflection. Mirrors the shader's `RefractDirection`.
+pub fn refract_direction(i: [f32; 3], n: [f32; 3], eta: f32) -> Option<[f32; 3]> {
+    let cos_i = (-dot(n, i)).clamp(-1.0, 1.0);
+    let k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
+    if k < 0.0 {
+        return None;
+    }
+    let scale = eta * cos_i - k.sqrt();
+    Some(normalize([
+        eta * i[0] + scale * n[0],
+        eta * i[1] + scale * n[1],
+        eta * i[2] + scale * n[2],
+    ]))
+}
+
+/// Beer-Lambert bounded absorption: `radiance * exp(-sigma * clamp(distance, 0, max))`.
+pub fn absorb_through(
+    radiance: [f32; 3],
+    distance: f32,
+    sigma: [f32; 3],
+    max_thickness: f32,
+) -> [f32; 3] {
+    let d = distance.clamp(0.0, max_thickness);
+    [
+        radiance[0] * (-sigma[0] * d).exp(),
+        radiance[1] * (-sigma[1] * d).exp(),
+        radiance[2] * (-sigma[2] * d).exp(),
+    ]
+}
+
 fn ggx_alpha(roughness: f32) -> f32 {
     (roughness * roughness).max(1e-4)
 }
@@ -746,6 +792,20 @@ mod tests {
         assert!(source.contains("metalCode = (blockFlags >> 16u)"));
         assert!(source.contains("emissiveCode = (blockFlags >> 20u)"));
         assert!(source.contains("directDiffuse += emission"));
+        for token in [
+            "static const float WATER_IOR = 1.33;",
+            "static const float GLASS_IOR = 1.50;",
+            "bool RefractDirection(",
+            "float3 AbsorbThrough(",
+            "const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);",
+            "directDiffuse += (1.0 - F) * radiance;",
+            "directSpecular += F * radiance;",
+        ] {
+            assert!(
+                source.contains(token),
+                "shader missing dielectric transport token: {token}"
+            );
+        }
     }
 
     #[test]
@@ -779,6 +839,78 @@ mod tests {
             assert!(value <= previous + 1e-6 && value >= 0.04 - 1e-6);
             previous = value;
         }
+    }
+
+    #[test]
+    fn dielectric_fresnel_and_snell_refraction_follow_expected_bounds() {
+        let water = dielectric_f0(WATER_IOR);
+        let glass = dielectric_f0(GLASS_IOR);
+        assert!((water - 0.02006).abs() < 1.0e-4);
+        assert!((glass - 0.04).abs() < 1.0e-5);
+        assert!(water < glass);
+
+        let normal = refract_direction([0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 1.0 / WATER_IOR)
+            .expect("normal incidence must refract");
+        assert!((normal[0]).abs() < 1.0e-6);
+        assert!((normal[1] + 1.0).abs() < 1.0e-5);
+        assert!((dot(normal, normal) - 1.0).abs() < 1.0e-5);
+
+        // 45 degrees in air -> sin(theta_t) = sin(45deg) / 1.33; direction stays downward.
+        let incident = normalize([1.0, -1.0, 0.0]);
+        let refracted = refract_direction(incident, [0.0, 1.0, 0.0], 1.0 / WATER_IOR)
+            .expect("below the critical angle must refract");
+        let expected_sin = (0.5_f32).sqrt() / WATER_IOR;
+        assert!((refracted[0] - expected_sin).abs() < 1.0e-5);
+        assert!(refracted[1] < 0.0);
+        assert!((dot(refracted, refracted) - 1.0).abs() < 1.0e-5);
+
+        // Water -> air above the critical angle (sin > 1/1.33): total internal reflection.
+        let steep_exit = normalize([0.866, 0.5, 0.0]);
+        assert!(refract_direction(steep_exit, [0.0, -1.0, 0.0], WATER_IOR).is_none());
+        // Just below the critical angle still refracts.
+        let shallow_exit = normalize([0.5, 0.866, 0.0]);
+        assert!(refract_direction(shallow_exit, [0.0, -1.0, 0.0], WATER_IOR).is_some());
+    }
+
+    #[test]
+    fn beer_lambert_absorption_is_per_channel_positive_and_bounded() {
+        let white = [1.0_f32, 1.0, 1.0];
+        let water = absorb_through(white, 2.0, WATER_ABSORPTION, WATER_MAX_THICKNESS);
+        assert!(
+            water[0] < water[1] && water[1] < water[2],
+            "red absorbs fastest"
+        );
+        assert!(water[0] > 0.0 && water[2] <= 1.0);
+        assert_eq!(
+            absorb_through([2.0, 3.0, 4.0], 0.0, WATER_ABSORPTION, WATER_MAX_THICKNESS),
+            [2.0, 3.0, 4.0]
+        );
+
+        // Distances beyond the medium maximum give the same bounded result as the maximum.
+        let far = absorb_through(white, 100.0, WATER_ABSORPTION, WATER_MAX_THICKNESS);
+        let at_max = absorb_through(
+            white,
+            WATER_MAX_THICKNESS,
+            WATER_ABSORPTION,
+            WATER_MAX_THICKNESS,
+        );
+        for channel in 0..3 {
+            assert!((far[channel] - at_max[channel]).abs() < 1.0e-6);
+            assert!(far[channel] > 0.0);
+        }
+        // Negative distance clamps to zero attenuation.
+        assert_eq!(
+            absorb_through(white, -5.0, WATER_ABSORPTION, WATER_MAX_THICKNESS),
+            white
+        );
+        // Thin glass is nearly clear across the visible range.
+        let glass = absorb_through(
+            white,
+            GLASS_MAX_THICKNESS,
+            GLASS_ABSORPTION,
+            GLASS_MAX_THICKNESS,
+        );
+        assert!(glass[0] > 0.95 && glass[1] > 0.95 && glass[2] > 0.95);
     }
 
     #[test]
