@@ -1106,6 +1106,67 @@ image quality. If the mask ratio sits outside `0.90..0.96`, the first A/B is
 `rt_hand_denoise=0`: with the hand stage on, the ML input is the hand-denoised signal, so the
 raw-vs-den comparison is no longer the frozen host's measured pair.
 
+#### Dynamic-radiance alignment: G-buffer guide contract (W6 tail)
+
+The RR direct-diffuse signal is `albedo * N·L * visibility` (legacy route) or `albedo * RTGI
+radiance` (radiance mode), so the **G-buffer guides are the radiance signal's input**. Two
+camera-space defects in the first Rust G-buffer port biased that signal by the camera's world
+position (the oracle had already fixed both; `native/src/rt_gbuffer.cpp:301-344, 403-410`):
+
+1. The face-the-camera test was `dot(N, CameraPos - P)` while `P` is **camera-relative**
+   (`viewProj = projection * viewRotation`, no translation). With the camera away from the world
+   origin this flips normals; `N·L`-positive dropped from 85.5% to **3.0%** in the offscreen A/B.
+2. The LabPBR section-grid lookup quantised the raw camera-relative `P`, so it probed section
+   `(0,0,0)` and missed; the oracle adds `gCameraPos` first. A/B: band albedo **0.521** (estimate +
+   table blend) instead of the table's **0.691**.
+
+The normals also now use the oracle's per-axis nearest-neighbour silhouette guard (sky neighbours
+drop that side; the opposite side is used when available; the view vector is the both-axes-gone
+fallback) instead of the all-four fallback to `+Y`.
+
+Probes (`renderer/crates/rt/tests/gbuffer_gpu.rs`, GPU lease):
+
+```powershell
+$env:DX12_WORKSPACE = (Resolve-Path ..).Path
+cargo test -p redstone-rt --test gbuffer_gpu -- --ignored --nocapture --test-threads=1
+# 4 passed: guides/probe, material override, camera-position invariance, world-space material grid
+cargo test -p redstone-rt --test radiance_gpu -- --ignored --nocapture --test-threads=1
+# 1 passed: RTGI radiance/reference + block lights raise the shadowed band
+```
+
+`the_guides_do_not_depend_on_the_camera_world_position` reports
+`origin=offset` for every guide and `radiance proxy: origin=0.205209 offset=0.205209`; with the old
+facing test the same test reports `offset: only 3.003% normals face the sun`. The material probe
+reports `linRGB=0.250/0.500/0.749` at every band with the camera at `x = 16`.
+
+**Why the reported 6% must not be chased as a radiance weight.** Both renderers sample
+`dx12RtDenoiseRadianceStats` **once per harness sample** (3 per scenario, the JSON keeps the last),
+and the signal carries the 1-spp sun-cone dither. In the C++ long-warm session the three post-pose
+readbacks were `0.3393 / 0.3464 / 0.3654` (**+7.7% within 35 frames**, coverage
+22.0/22.8/24.6%); the Rust session was `0.3445 / 0.3413 / 0.3439` (coverage 23.4/22.3/23.4). The
+committed JSON rows show the gap flipping sign with the run: warm `cpp 0.3455 / rust 0.3474`
+(Rust +0.5%), long-warm `cpp 0.3654 / rust 0.3439` (−5.9%) — the C++ last sample itself is +7.7%
+above the first two samples of its own session. All post-pose readbacks in the recent workspace log
+span `0.3173..0.3731` raw and `20.9..24.8%` coverage. A single-frame comparison cannot resolve 1%;
+compare the **mean of the radiance readbacks** (or raise the harness sample count), not the last
+sample. The guide fix above removes a real camera-position-dependent bias; it does not (and should
+not) rescale brightness.
+
+Remaining differences in this chain:
+
+- NRC local block lights are still deferred on the Rust side (`light_misc[0] = 0` in
+  `renderer/crates/ffx/src/radiance_cache.rs:3658`; the C++ NRC packs the live count). This only
+  contributes when `rtx_lights=1`, which the parity profile runs with `0`, so it cannot explain the
+  measured gap. Implementing it needs `redstone-ffx` (out of this task's write scope).
+- The G-buffer motion guide is `MISSING` in the Rust ABI (the oracle uses the FSR4 capture's
+  `REAL(camera-only)` MVs). At a static pose the C++ probe shows `motion zero=100%`, so it cannot
+  explain a static-pose radiance delta; it will matter for camera-motion denoising.
+- The octahedral encoder keeps the correct `SignNotZero` instead of the oracle's `sign`; it only
+  changes the `-Z` octant and the sun has `Sun.z == 0`, so it cannot change `N·L`.
+- Animated clouds/foliage and the ~0.4% RT-scene triangle difference are content/temporal, not
+  radiance weighting: the C++→C++ mean moves +0.45% between the warm and long-warm runs, more than
+  the C++→Rust left-region delta (0.28–0.32%).
+
 ### 8.7 W5.7 live Radiance Caching: the seven kernels on a synthetic TLAS
 
 This is the A–D frame path itself, not a provider smoke test. The probe builds a real provider

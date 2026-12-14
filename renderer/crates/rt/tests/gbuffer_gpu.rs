@@ -29,7 +29,9 @@ use redstone_gpu::resource::{
     Buffer, BufferUsage, MapAccess, Texture, TextureDescription, TextureUsage,
 };
 use redstone_gpu::{DeviceConfig, GpuFormat};
-use redstone_rt::gbuffer::{self, CAMERA_BLOCK_FLOATS, CameraBlock, GbufferInputs, GbufferRuntime};
+use redstone_rt::gbuffer::{
+    self, CAMERA_BLOCK_FLOATS, CameraBlock, GbufferInputs, GbufferRuntime, GuideStats,
+};
 use redstone_rt::materials::{GRID_CELLS, MaterialStore, section_node};
 
 const GRID: u32 = 64;
@@ -55,17 +57,21 @@ fn f32_to_half(value: f32) -> u16 {
 /// The Java `float[86]` layout: viewProj, invViewProj, prevViewProj, view, projection, camera xyz,
 /// light->target xyz. All matrices are written column-major (JOML's `get(float[])`), which is what
 /// the HLSL's column-vector `mul(A, v)` consumes.
-fn java_camera_block(view_proj: [f32; 16], inv_view_proj: [f32; 16]) -> [f32; 86] {
+fn java_camera_block(
+    view_proj: [f32; 16],
+    inv_view_proj: [f32; 16],
+    position: [f32; 3],
+) -> [f32; 86] {
     let mut block = [0.0f32; CAMERA_BLOCK_FLOATS];
     block[0..16].copy_from_slice(&view_proj);
     block[16..32].copy_from_slice(&inv_view_proj);
     block[32..48].copy_from_slice(&view_proj);
     block[48..64].copy_from_slice(&view_proj);
     block[64..80].copy_from_slice(&view_proj);
-    // Camera at the world origin; the plane is camera-relative in this probe.
-    block[80] = 0.0;
-    block[81] = 0.0;
-    block[82] = 0.0;
+    // The plane is camera-relative in this probe, so the block only changes the
+    // world position the guide formulas use (the camera-relative matrices are
+    // the same). The default probe keeps the camera at the world origin.
+    block[80..83].copy_from_slice(&position);
     // light -> target = -Z, so the shader's negated direction (towards the sun) is +Z. The
     // reconstructed plane's central-difference normal is +Z (the HLSL cross order), so the
     // surface is fully lit and the decoded guide is checkable.
@@ -109,8 +115,17 @@ fn ortho_inv_view_proj() -> [f32; 16] {
 }
 
 fn test_camera() -> CameraBlock {
-    CameraBlock::parse(&java_camera_block(ortho_view_proj(), ortho_inv_view_proj()))
-        .expect("finite camera block")
+    test_camera_at([0.0, 0.0, 0.0])
+}
+
+/// The same camera-relative probe with the camera at `position` in world space.
+fn test_camera_at(position: [f32; 3]) -> CameraBlock {
+    CameraBlock::parse(&java_camera_block(
+        ortho_view_proj(),
+        ortho_inv_view_proj(),
+        position,
+    ))
+    .expect("finite camera block")
 }
 
 fn upload_r32(
@@ -246,6 +261,59 @@ fn validate(
     assert_eq!(device.removed_reason(), 0, "{what}: device removed");
 }
 
+/// Upload the four probe inputs: a depth plane (`depth_values`), a constant colour, fully lit
+/// visibility and a black water mask. The upload copies are fenced before the sources drop.
+fn upload_guide_inputs(
+    device: &Device,
+    context: &mut CommandContext,
+    depth_values: &[f32],
+) -> (Texture, Texture, Texture, Texture) {
+    context.begin(device).expect("begin uploads");
+    let (depth, depth_source) = upload_r32(device, context, depth_values).expect("depth");
+    let (colour, colour_source) =
+        upload_rgba16f(device, context, [0.5, 0.4, 0.3, 1.0]).expect("colour");
+    let (visibility, visibility_source) =
+        upload_rgba16f(device, context, [1.0, 1.0, 1.0, 1.0]).expect("visibility");
+    let (water, water_source) =
+        upload_r32(device, context, &vec![0.0f32; (GRID * GRID) as usize]).expect("water mask");
+    let ticket = context.submit(device).expect("submit uploads");
+    context
+        .wait_for_fence(device, ticket, None)
+        .expect("upload fence");
+    // The recorded copies have completed; the sources can go away now.
+    drop((depth_source, colour_source, visibility_source, water_source));
+    (depth, colour, visibility, water)
+}
+
+/// Run the 30-frame guide ring for one camera/material variant and return the one-shot readback.
+///
+/// A fresh [`GbufferRuntime`] per call gives every variant its own ring and readback gate, so
+/// two variants cannot observe each other's textures.
+fn run_guides(
+    device: &Device,
+    context: &mut CommandContext,
+    camera: &CameraBlock,
+    inputs: GbufferInputs<'_>,
+    materials: Option<redstone_rt::materials::MaterialView<'_>>,
+) -> GuideStats {
+    let mut runtime = GbufferRuntime::new();
+    assert!(runtime.set_enabled(true), "first enable transitions");
+    for frame in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
+        context.begin(device).expect("begin guide frame");
+        runtime
+            .frame(device, context, inputs, materials, camera, GRID, GRID)
+            .unwrap_or_else(|error| panic!("guide frame {frame}: {error}"));
+        let ticket = context.submit(device).expect("submit guide frame");
+        context
+            .wait_for_fence(device, ticket, None)
+            .expect("guide fence");
+    }
+    assert!(runtime.ready(), "the guide set must be ready");
+    runtime
+        .readback_guide_stats(device)
+        .expect("guide readback")
+}
+
 #[test]
 #[ignore = "GPU lease required: dispatches the W4.7 guide pass and reads the six UAVs back"]
 fn gbuffer_guides_match_the_synthetic_depth_plane() {
@@ -363,17 +431,35 @@ fn gbuffer_guides_match_the_synthetic_depth_plane() {
         "decoded guide normals must face the sun, mean N·L = {:.3}",
         stats.mean_ndl
     );
-    // The sky rows and the first surface row (whose upper neighbour is sky, so the silhouette
-    // guard falls back to +Y) have N·L = 0; every other surface row faces the sun.
-    let expected_positive =
-        100.0 * f64::from((GRID - SKY_ROWS - 1) * GRID) / f64::from(GRID * GRID);
+    // Every surface row faces the sun except the two clamped border columns: there the oracle's
+    // neighbour fetch reads the pixel itself (|dX| = 0), the cross product degenerates and the
+    // fallback is -V. This probe reproduces that clamped-border behaviour on purpose, so the
+    // bound is "all surface rows minus the two border columns". The first surface row (upper
+    // neighbour is sky) now uses the oracle's partial-neighbour fallback and also faces the sun;
+    // under the old all-four rule it fell back to +Y and was not positive.
+    let expected_positive = 100.0 * f64::from((GRID - SKY_ROWS) * GRID) / f64::from(GRID * GRID);
     assert!(
-        (stats.normal_positive_pct - expected_positive).abs() < 0.01,
-        "normal positive {:.3}% != {expected_positive}%",
-        stats.normal_positive_pct
+        stats.normal_positive_pct > expected_positive - 3.0
+            && stats.normal_positive_pct < expected_positive,
+        "normal positive {:.3}% outside ({:.3}%, {:.3}%)",
+        stats.normal_positive_pct,
+        expected_positive - 3.0,
+        expected_positive,
+    );
+    assert!(
+        (stats.normal_positive_pct - 85.522).abs() < 1e-3,
+        "normal positive {:.3}% != the oracle's clamped-border 85.522%",
+        stats.normal_positive_pct,
     );
     for band in &stats.bands[1..] {
-        assert_eq!(band.normal_positive_pct, 100.0);
+        // The two clamped border columns degenerate to the view fallback in the oracle's
+        // neighbour rule; every interior column of a surface band faces the sun.
+        assert!(
+            band.normal_positive_pct >= 100.0 * f64::from(GRID - 2) / f64::from(GRID) - 1e-9,
+            "band y{} normal positive {:.3}%",
+            band.row,
+            band.normal_positive_pct
+        );
     }
     assert!(
         (stats.roughness_min - 0.70).abs() < 1e-3,
@@ -539,5 +625,208 @@ fn the_material_table_overrides_the_estimated_albedo() {
         "dll-diag.log is missing the LabPBR provenance"
     );
     validate(&device, &mut validation, debug_layer, "gbuffer-materials");
+    let _ = context.destroy(&device);
+}
+
+#[test]
+#[ignore = "GPU lease required: dispatches the guide pass twice with different camera positions"]
+fn the_guides_do_not_depend_on_the_camera_world_position() {
+    // Camera-relative regression: the camera block's matrices are inverse(projection *
+    // viewRotation), i.e. the camera sits at the origin of the reconstructed space. The
+    // face-the-camera test and the normal fallback must therefore use -P, not CameraPos - P, or
+    // every guide flips depending on where the camera happens to stand in the world. The RR
+    // radiance signal is built from these guides, so a position-dependent flip is a
+    // position-dependent radiance error. The oracle fixed exactly this in
+    // `native/src/rt_gbuffer.cpp:305-312`.
+    let debug_layer = flag("DX12_DEBUG_LAYER");
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    let mut validation = ValidationTail::open();
+    if debug_layer {
+        assert!(
+            validation.is_some(),
+            "DX12_DEBUG_LAYER=1 must open the sink"
+        );
+    }
+    let mut context = CommandContext::new(&device, CommandSync::new()).expect("context");
+
+    let mut depth_values = vec![0.5f32; (GRID * GRID) as usize];
+    for y in 0..SKY_ROWS as usize {
+        for x in 0..GRID as usize {
+            depth_values[y * GRID as usize + x] = 0.0;
+        }
+    }
+    let (depth, colour, visibility, water) =
+        upload_guide_inputs(&device, &mut context, &depth_values);
+    let inputs = GbufferInputs {
+        depth: Some(&depth),
+        motion: None,
+        visibility: Some(&visibility),
+        colour: Some(&colour),
+        water_mask: Some(&water),
+    };
+
+    let origin = run_guides(&device, &mut context, &test_camera(), inputs, None);
+    // A camera far from the world origin, on the opposite side of the plane's world position.
+    let offset_camera = test_camera_at([1234.5, 5678.25, -9012.75]);
+    let offset = run_guides(&device, &mut context, &offset_camera, inputs, None);
+    println!("origin: {}", origin.summary);
+    println!("offset: {}", offset.summary);
+
+    // The surface band's normal must face the sun in BOTH cases (the camera moves, the scene
+    // does not). With the `CameraPos - P` test the camera at z = -9012 flips every surface
+    // normal to -Z, so N·L and the albedo estimate change with the camera position.
+    for (label, stats) in [("origin", &origin), ("offset", &offset)] {
+        assert!(
+            stats.normal_positive_pct > 84.0,
+            "{label}: only {:.3}% normals face the sun (plane is lit)",
+            stats.normal_positive_pct,
+        );
+        assert!(
+            stats.mean_ndl > 0.8,
+            "{label}: mean N·L {:.4} is not the lit plane",
+            stats.mean_ndl
+        );
+    }
+    let close = |a: f64, b: f64, what: &str| {
+        assert!(
+            (a - b).abs() < 1e-9,
+            "camera position changed {what}: {a:.6} vs {b:.6}"
+        );
+    };
+    close(
+        origin.normal_positive_pct,
+        offset.normal_positive_pct,
+        "normals",
+    );
+    close(origin.mean_ndl, offset.mean_ndl, "mean N·L");
+    close(
+        origin.albedo_encoded_mean,
+        offset.albedo_encoded_mean,
+        "albedo",
+    );
+    for (a, b) in origin
+        .albedo_linear_rgb
+        .iter()
+        .zip(&offset.albedo_linear_rgb)
+    {
+        close(*a, *b, "albedo channel");
+    }
+    close(
+        origin.linear_depth_min,
+        offset.linear_depth_min,
+        "linear depth min",
+    );
+    close(
+        origin.linear_depth_max,
+        offset.linear_depth_max,
+        "linear depth max",
+    );
+    close(
+        origin.linear_depth_sky_pct,
+        offset.linear_depth_sky_pct,
+        "linear depth sky fraction",
+    );
+    assert_eq!(origin.roughness_min, offset.roughness_min);
+    assert_eq!(origin.roughness_max, offset.roughness_max);
+    assert_eq!(origin.material2_pct, 0.0);
+    assert_eq!(offset.material2_pct, 0.0);
+
+    // The legacy RR direct-diffuse signal is albedo * N·L * visibility: the readback's mean
+    // linear albedo times the mean N·L is a radiance proxy. It must not move with the camera.
+    let radiance_proxy = |stats: &GuideStats| stats.albedo_linear_mean * stats.mean_ndl;
+    close(
+        radiance_proxy(&origin),
+        radiance_proxy(&offset),
+        "radiance proxy (albedo * N·L)",
+    );
+    println!(
+        "radiance proxy: origin={:.6} offset={:.6}",
+        radiance_proxy(&origin),
+        radiance_proxy(&offset)
+    );
+
+    validate(
+        &device,
+        &mut validation,
+        debug_layer,
+        "gbuffer-camera-offset",
+    );
+    let _ = context.destroy(&device);
+}
+
+#[test]
+#[ignore = "GPU lease required: dispatches the guide pass with a world-space material grid"]
+fn the_material_grid_is_looked_up_in_world_coordinates() {
+    // The section grid is keyed by WORLD block coordinates. The oracle adds gCameraPos to the
+    // camera-relative reconstructed position before quantising (`rt_gbuffer.cpp:408-411`); a
+    // lookup on the raw camera-relative position always probes section (0,0,0) and misses. This
+    // test puts the camera at x = 16 so the visible plane spans world sections x = 0/1, and
+    // installs material grids only there: the table albedo must win everywhere.
+    let debug_layer = flag("DX12_DEBUG_LAYER");
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    let mut validation = ValidationTail::open();
+    if debug_layer {
+        assert!(
+            validation.is_some(),
+            "DX12_DEBUG_LAYER=1 must open the sink"
+        );
+    }
+    let mut context = CommandContext::new(&device, CommandSync::new()).expect("context");
+
+    let depth_values = vec![0.5f32; (GRID * GRID) as usize];
+    let (depth, colour, visibility, water) =
+        upload_guide_inputs(&device, &mut context, &depth_values);
+    let inputs = GbufferInputs {
+        depth: Some(&depth),
+        motion: None,
+        visibility: Some(&visibility),
+        colour: Some(&colour),
+        water_mask: Some(&water),
+    };
+
+    let mut materials = MaterialStore::new();
+    assert!(materials.set_table(&[77], &[0.25, 0.5, 0.75], &[0]));
+    let cells = vec![77i32; GRID_CELLS];
+    // Camera at x = 16: camera-relative x in [-16,16) maps to world x in [0,32), i.e. section
+    // nodes 0 and 16. The y range spans nodes -16 and 0. Nothing is installed at negative x.
+    for (sx, sy) in [(0, -16), (16, -16), (0, 0), (16, 0)] {
+        let node = section_node(sx, sy, 0);
+        assert!(materials.set_grid(node, &cells), "grid for ({sx},{sy})");
+    }
+    let view = materials.view();
+    assert_eq!(view.grid_sections, 4);
+
+    let stats = run_guides(
+        &device,
+        &mut context,
+        &test_camera_at([16.0, 0.0, 0.0]),
+        inputs,
+        Some(view),
+    );
+    println!("{}", stats.summary);
+    let expected = [0.25f64, 0.5, 0.75].into_iter().map(f64::sqrt).sum::<f64>() / 3.0;
+    for band in &stats.bands {
+        assert!(
+            (band.albedo_encoded_mean - expected).abs() < 2e-3,
+            "band y{} albedo {:.4} != world-space LabPBR {:.4} (camera-relative lookup?)",
+            band.row,
+            band.albedo_encoded_mean,
+            expected
+        );
+    }
+    for (actual, expected_channel) in stats.albedo_linear_rgb.iter().zip([0.25f64, 0.5, 0.75]) {
+        assert!(
+            (actual - expected_channel).abs() < 2e-3,
+            "linear albedo channel {actual:.4} != {expected_channel}"
+        );
+    }
+    assert!(stats.albedo_covered_pct > 99.0);
+
+    validate(
+        &device,
+        &mut validation,
+        debug_layer,
+        "gbuffer-world-materials",
+    );
     let _ = context.destroy(&device);
 }

@@ -132,22 +132,70 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float depthU = DepthTex.Load(int3(pxU, 0));
     const float depthD = DepthTex.Load(int3(pxD, 0));
 
+    // P (and every WorldFromDepth result below) is CAMERA-RELATIVE: the camera
+    // block's InvVP is inverse(projection * viewRotation) with no translation, so
+    // the camera sits at the origin of this space. Every camera-space operation
+    // must therefore use -P, and anything that needs world coordinates (the
+    // LabPBR section grid) must add CameraPos explicitly. Mixing the two spaces
+    // flips normals per pixel depending on where the camera is in the world and
+    // makes the material grid miss - both were measured against the oracle
+    // (native/src/rt_gbuffer.cpp:301-344, 403-410).
     const float3 P = WorldFromDepth(px, depth);
-    float3 N = float3(0.0, 1.0, 0.0);
-    // Silhouette guard: a neighbour on the sky is not geometry, so fall back to +Y
-    // instead of folding the far-plane point into the cross product.
-    if (depthR > GBUF_SKY_EPS && depthL > GBUF_SKY_EPS && depthU > GBUF_SKY_EPS
-        && depthD > GBUF_SKY_EPS)
+    const float viewLen = length(P);
+    const float3 V = viewLen > 1e-12 ? P / viewLen : float3(0.0, 0.0, -1.0);
+
+    // Normals: the oracle's depth-derived derivation with a per-axis
+    // nearest-neighbour silhouette guard. A neighbour on the sky is not
+    // geometry, so that side of an axis is dropped (the opposite side, if any,
+    // is used instead); with both axes gone the view vector supplies the
+    // fallback. Requiring all four neighbours - as this port used to - fell
+    // back to +Y along every cutout silhouette, which changed N.L and therefore
+    // the albedo estimate the RR radiance signal is built from.
+    float3 dX = float3(0.0, 0.0, 0.0);
+    float3 dY = float3(0.0, 0.0, 0.0);
+    bool okX = false;
+    bool okY = false;
+    if (depthR > GBUF_SKY_EPS)
     {
-        const float3 Pr = WorldFromDepth(pxR, depthR);
-        const float3 Pl = WorldFromDepth(pxL, depthL);
-        const float3 Pu = WorldFromDepth(pxU, depthU);
-        const float3 Pd = WorldFromDepth(pxD, depthD);
-        const float3 candidate = cross(Pu - Pd, Pr - Pl);
-        if (dot(candidate, candidate) > 1e-12) N = normalize(candidate);
+        dX = WorldFromDepth(pxR, depthR) - P;
+        okX = true;
     }
-    // Face the camera, exactly like the mask/radiance passes.
-    if (dot(N, CameraPos.xyz - P) < 0.0) N = -N;
+    if (depthL > GBUF_SKY_EPS)
+    {
+        const float3 candidate = P - WorldFromDepth(pxL, depthL);
+        if (!okX || dot(candidate, candidate) < dot(dX, dX))
+        {
+            dX = candidate;
+            okX = true;
+        }
+    }
+    if (depthU > GBUF_SKY_EPS)
+    {
+        dY = WorldFromDepth(pxU, depthU) - P;
+        okY = true;
+    }
+    if (depthD > GBUF_SKY_EPS)
+    {
+        const float3 candidate = P - WorldFromDepth(pxD, depthD);
+        if (!okY || dot(candidate, candidate) < dot(dY, dY))
+        {
+            dY = candidate;
+            okY = true;
+        }
+    }
+    float3 n = float3(0.0, 0.0, 0.0);
+    if (okX && okY) n = cross(dY, dX);
+    else if (okX) n = cross(dX, V);
+    else if (okY) n = cross(dY, V);
+    float nLen = length(n);
+    if (nLen < 1e-12)
+    {
+        n = -V;
+        nLen = length(n);
+    }
+    float3 N = nLen > 1e-12 ? n / nLen : float3(0.0, 1.0, 0.0);
+    // Always face the camera (the camera is the origin of camera-relative space).
+    if (dot(N, -V) < 0.0) N = -N;
 
     const float4 colour = ColourTex.Load(int3(px, 0));
     const float visibility = Flags.w > 0.5 ? saturate(VisibilityTex.Load(int3(px, 0)).r) : 1.0;
@@ -181,7 +229,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     // the section node splits into (lo, hi), the table hash maps the cell's block id to a row.
     if (materialRows > 0u && tableHashSlots > 0u && sectionHashSlots > 0u)
     {
-        const int3 wb = (int3)floor(P);
+        // P is camera-relative; the section grid is keyed by WORLD block
+        // coordinates (rt_gbuffer.cpp:408-411 adds gCameraPos here).
+        const int3 wb = (int3)floor(P + CameraPos.xyz);
         const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
         const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
         const uint x22 = (uint)(wb.x >> 4) & 0x3FFFFFu;

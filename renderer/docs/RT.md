@@ -787,8 +787,10 @@ contracts and the radiance/reflection HLSL binding contracts) and has nine ignor
 (`rt/tests/rt_scene_gpu.rs`), `authored_mask_dispatch_matches_the_scene` and
 `sun_mask_dispatch_probe_requires_a_lease` (`rt/tests/sun_mask_gpu.rs`), and
 `radiance_and_reflections_match_the_synthetic_scene` (`rt/tests/radiance_gpu.rs`),
-`gbuffer_guides_match_the_synthetic_depth_plane` and
-`the_material_table_overrides_the_estimated_albedo` (`rt/tests/gbuffer_gpu.rs`) and
+`gbuffer_guides_match_the_synthetic_depth_plane`,
+`the_material_table_overrides_the_estimated_albedo`,
+`the_guides_do_not_depend_on_the_camera_world_position` and
+`the_material_grid_is_looked_up_in_world_coordinates` (`rt/tests/gbuffer_gpu.rs`) and
 `hand_denoise_reduces_penumbra_variance_and_resets` (`rt/tests/hand_denoise_gpu.rs`).
 `redstone-shaders` adds the build-time artifact/define-key/layout tests. `redstone-gpu` adds
 `resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease`, and
@@ -843,15 +845,46 @@ The constants layout is pinned word for word in both halves: `InvVP` (0..15), `C
 binary32 (`frame`, depth-real, water-real, visibility-real) because the HLSL compares the flags
 numerically. The octahedral normal encoding uses `SignNotZero` (the reference AMD encoder), not
 plain HLSL `sign`, which collapses exactly axis-aligned ceiling/floor normals onto the wrong octant;
-the hand denoiser's decoder is its exact inverse.
+the hand denoiser's decoder is its exact inverse. This is a deliberate, documented divergence from
+the oracle's `sign`: it only changes the `-Z` octant, and the Minecraft sun always lies in the X-Y
+plane (`Sun.z == 0`), so it cannot change `N·L`; it does change the denoiser's normal guide on
+`-Z` faces.
 
 **Java camera block.** The 86-float block is five JOML 4x4 matrices (`viewProj`, `invViewProj`,
 `prevViewProj`, `view`, `projection`), then camera xyz, then the light-to-target direction. A CPU
 test reads `Dx12RtShadowDriver.java` and asserts the writer's order and the `float[86]` size;
 `CameraBlock::parse` pins the offsets. The shader's sun is `-normalize(lightDirection)` (the oracle's
-`RtDenoiseCamera` convention). `WorldFromDepth` uses `mul(InvVP, clip)` (column-vector; JOML's
-`get(float[])` is column-major) and does **not** add `CameraPos` again — the block's `InvViewProj`
-is the full inverse of the world→clip matrix, unlike the shader pack's camera-relative one.
+`RtDenoiseCamera` convention).
+
+**Camera-relative guide contract (radiance-signal input).** `viewProj` is
+`projection * viewRotationMatrix` with no translation, so `WorldFromDepth` (`mul(InvVP, clip)`,
+column-vector; JOML's `get(float[])` is column-major) returns a **camera-relative** position: the
+camera is the origin of that space. Every camera-space operation must use `-P` (the face-the-camera
+test and the normal fallback), and anything that needs world coordinates — the LabPBR section grid —
+must add `CameraPos.xyz` explicitly. Both were wrong in the first port and are now pinned by two
+GPU probes:
+
+- `the_guides_do_not_depend_on_the_camera_world_position` runs the same camera-relative frame with
+  the camera at the origin and at `(1234.5, 5678.25, -9012.75)`. Before the fix the face test was
+  `dot(N, CameraPos - P)` (mixing the two spaces): the offset camera flipped every surface normal,
+  `N·L`-positive dropped from **85.5% to 3.0%** and the albedo estimate moved with the camera.
+  After the fix both runs are bit-identical (`radiance proxy = 0.205209` in both).
+- `the_material_grid_is_looked_up_in_world_coordinates` puts the camera at `x = 16` and installs
+  the material grids at the world sections the plane actually occupies. A lookup on the raw
+  camera-relative position probes section `(0,0,0)` and misses: before the fix the band albedo was
+  **0.521** (a blend of the estimate and the table) instead of the table's **0.691**.
+
+Both defects feed the FSR Ray Regeneration direct-diffuse signal (`albedo * N·L * visibility` in
+the legacy route, `albedo * RTGI radiance` in radiance mode), so they bias the C++/Rust radiance
+comparison by an amount that depends on where the camera stands in the world — the parity evidence
+showed the wall image matching while the raw radiance mean moved.
+
+The normals now use the oracle's exact per-axis nearest-neighbour silhouette guard
+(`rt_gbuffer.cpp:301-344`): a sky neighbour drops that side of the axis, the opposite side (if any)
+is used instead, and only when both axes are gone does the view vector supply the fallback. The
+first surface row of the synthetic probe therefore faces the sun (the old all-four rule fell back to
+`+Y` there); the two clamped border columns degenerate to the view fallback exactly as in the
+oracle (its clamped neighbour read returns the pixel itself).
 
 **Wiring.** `dx12RtGbufferConfigure(enabled)` is the driver-managed latch (not a user switch).
 `dx12RtGbufferFrame(ctx, colour, visibility, waterMask, camera, w, h)` records the pass; the depth
@@ -868,22 +901,26 @@ GPU probe (`rt/tests/gbuffer_gpu.rs`): a 64×64 orthographic plane whose top 8 r
 `(0.5, 0.4, 0.3)`, visibility 1, water 0; 30 frames (the readback gate):
 
 ```text
-gbuffer guides slot=0 64x64 frames=30 | albedo(INPUT) encMean=0.428 encMax=1.000 linMean=0.237
-  linRGB=0.299/0.231/0.181 cover=100.0% | normals meanNdotL=0.859 pos=85.9% rough mean=0.74
+gbuffer guides slot=0 64x64 frames=30 | albedo(INPUT) encMean=0.437 encMax=1.000 linMean=0.246
+  linRGB=0.313/0.240/0.186 cover=100.0% | normals meanNdotL=0.833 pos=85.5% rough mean=0.74
   min=0.70 max=1.00 mat0=100.0% mat2=0.0% | linZ min=0.00 mean=0.88 max=1.00 sky=12.5% |
   motion meanPx=0.00 maxPx=0.00 meanZ=0.000 | spec mean=0.159 | hit=0.0% |
   sun=(-0.000,-0.000,1.000) strength=0.85 |
-  bands=[y6 alb=1.000 linZ=0.000 sky=100.0% y19 alb=0.341 linZ=1.000 sky=0.0% …]
+  bands=[y6 alb=1.000 linZ=0.000 sky=100.0% y19 alb=0.351 linZ=1.000 sky=0.0% …]
 validation: corruption=0 error=0 warning=0 info=0 message=0 unknown=0 samples=0 clean=true
 dred: armed breadcrumbs=0 pagefault=none
 ```
 
 What the numbers prove: `linearDepth` is exactly 0 on the 512 sky texels (12.5% = 8/64) and 1.0
-(`clip.w`) on the surface rows; the decoded octa normals are +Z and face the sun for 85.9% of the
-frame (the 8 sky rows plus the first surface row whose silhouette guard falls back to +Y); the
-surface band's sqrt-encoded albedo is the illuminant estimate `mean(sqrt(pow(c, 2.2) / 1.15)) =
-0.341`, and the sky band is the oracle's white; roughness is 0.70/1.0 and the material class is 0
-everywhere. `motion=0.00` is the honest ABI gap (no MV handle). Validation and DRED are clean; the
+(`clip.w`) on the surface rows; the decoded octa normals are +Z and face the sun for 85.5% of the
+frame (every surface row, including the first one whose upper neighbour is sky, minus the two
+clamped border columns); the surface band's sqrt-encoded albedo is the illuminant estimate
+`mean(sqrt(pow(c, 2.2) / 1.15)) = 0.341` for interior texels; the band mean is 0.351 because the two
+degenerate border texels take the `ndl = 0` branch and divide by the 0.30 ambient; the sky band is
+the oracle's white; roughness is 0.70/1.0 and the material class is 0 everywhere. `motion=0.00` is
+the honest ABI gap (no MV handle; the oracle's guide is `REAL(camera-only)` from the FSR4 capture
+and is all-zero at a static pose, so it cannot explain a static-pose radiance delta). Validation and
+DRED are clean; the
 `[rt-compute] pipeline ready: shader=rt_gbuffer target=cs_6_0 entry=CSMain` line and the status
 line are in `dll-diag.log`. The native ABI path (no JVM) is
 `state::tests::the_gbuffer_and_hand_export_paths_record_the_compute_passes`, which also pins the

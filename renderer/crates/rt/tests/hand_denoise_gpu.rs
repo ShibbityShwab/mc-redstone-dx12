@@ -169,9 +169,14 @@ fn upload_rgba16f(
 ) -> Result<(Texture, Buffer), Box<dyn std::error::Error>> {
     let texture = Texture::create(
         device,
-        &TextureDescription::texture_2d(GpuFormat::try_new(42)?, GRID, GRID)?.with_usage(
-            TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING | TextureUsage::UAV),
-        )?,
+        &TextureDescription::texture_2d(
+            GpuFormat::try_new(redstone_rt::stats::RGBA16F_ORDINAL)?,
+            GRID,
+            GRID,
+        )?
+        .with_usage(TextureUsage::from_raw(
+            TextureUsage::TEXTURE_BINDING | TextureUsage::UAV,
+        ))?,
     )?;
     let pitch = (u64::from(GRID) * 8 + 255) & !255;
     let bytes = pitch * u64::from(GRID);
@@ -517,12 +522,16 @@ fn hand_denoise_reduces_penumbra_variance_and_resets() {
 
     let wrong = Texture::create(
         &device,
-        &TextureDescription::texture_2d(GpuFormat::try_new(42).expect("RGBA16F"), GRID, GRID)
-            .expect("wrong-format description")
-            .with_usage(TextureUsage::from_raw(
-                TextureUsage::TEXTURE_BINDING | TextureUsage::UAV,
-            ))
-            .expect("wrong-format usage"),
+        &TextureDescription::texture_2d(
+            GpuFormat::try_new(redstone_rt::stats::RGBA16F_ORDINAL).expect("RGBA16F"),
+            GRID,
+            GRID,
+        )
+        .expect("wrong-format description")
+        .with_usage(TextureUsage::from_raw(
+            TextureUsage::TEXTURE_BINDING | TextureUsage::UAV,
+        ))
+        .expect("wrong-format usage"),
     )
     .expect("wrong-format target");
     context.begin(&device).expect("begin rejection");
