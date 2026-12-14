@@ -278,7 +278,7 @@ records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler
 | `rt_sun_cone_shadow_shipped` | lib_6_3 | — | 10,348 | `10eb6d5d00425a085edc6ec3b448e8d8432367adb2ac2b9c87cf3e42dbe877ef` |
 | `rt_lighting_shipped` | lib_6_3 | — | 13,144 | `8d224904b95d6c1c0be72d4533a6a3e00277ae89be999b24934dc06b792a1c91` |
 | `rt_reflections_shipped` | lib_6_3 | — | 9,412 | `f4436189ea527208eba8032df0cc93af4f7cb18974012341142d41efe87af302` |
-| `rt_gbuffer` | cs_6_0 | CSMain | 11,636 | `bc8b8e65f478f4089414b154b65cef993e20cf898af92769723d806fab0653a5` |
+| `rt_gbuffer` | cs_6_0 | CSMain | 11,488 | `f360da882658b331d9f34fa2fe5af70ffbe748686a3a2fc3552e4cde6d825c88` |
 | `rt_surface_class` | lib_6_3 | — | 7,932 | `812887f7207d2aa4e527c099e9d774d59965991ec3da413aed7802836035fe18` |
 | `rr_prepare` | cs_6_0 | CSMain | 8,588 | `cd1a4b8bac9726f348719c5c10a0b491efe17823328bfab147880c90bade4e74` |
 | `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,780 | `c20c7fb0978da60ebd1e5383c82dea05872662d16141bef1caeda17dba542c29` |

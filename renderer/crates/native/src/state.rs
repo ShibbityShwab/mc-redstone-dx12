@@ -1483,12 +1483,15 @@ pub(crate) struct Session {
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
     pub(crate) gbuffer: redstone_rt::gbuffer::GbufferRuntime,
-    /// The true surface-class mask (`rt_surface_class.hlsl`) the G-buffer consumes at `t10`.
+    /// The true surface-class mask (`rt_surface_class.hlsl`) the G-buffer can consume at `t10`.
     ///
     /// A Rust-owned primary-coverage pass: one ray for the reversed-Z far band decides whether a
-    /// far texel is terrain (real depth, real shadow) or sky/cloud (neutral). It replaces the
-    /// G-buffer's `depth <= 3e-4` distance cutoff; when it skips (no TLAS) or fails, the
-    /// G-buffer falls back to that depth rule and reports `class=MISSING`.
+    /// far texel is terrain (real depth, real shadow) or sky/cloud (neutral). **Opt-in, default
+    /// off** (`DX12_RT_SURFACE_CLASS=1`; the previous-depth fix is the separate
+    /// `DX12_RT_PREV_DEPTH=1`): enabled it regressed the all-on static wall parity gate, so the
+    /// default keeps the G-buffer's `depth <= 3e-4` rule and never dispatches this pass. When
+    /// enabled but the pass skips (no TLAS) or fails, the G-buffer falls back to that depth rule
+    /// and reports `class=MISSING`; with the switch off it reports `class=OFF(depth-rule)`.
     pub(crate) rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime,
     /// The W4.8 hand denoiser (`dx12RtHandDenoiseConfigure/Dispatch/Status`).
     pub(crate) hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime,
@@ -1561,6 +1564,11 @@ impl Session {
         // W2 PSO persistence: an OS-runtime pipeline library keyed by PipelineKey; an
         // unsupported/disabled/unwritable cache degrades to the in-memory identity cache.
         let pipeline_cache = PipelineCache::with_persistent_library(&device);
+        // 2026-12-14 guide-depth fixes are opt-in (default off; see `GuideDepthPolicy`): the
+        // surface-class mask regressed the all-on static wall parity gate, so both switches are
+        // read once here from DX12_RT_SURFACE_CLASS / DX12_RT_PREV_DEPTH.
+        let mut gbuffer = redstone_rt::gbuffer::GbufferRuntime::new();
+        gbuffer.set_depth_policy(redstone_rt::gbuffer::GuideDepthPolicy::from_env());
         Ok(Self {
             device,
             srv_heap,
@@ -1581,7 +1589,7 @@ impl Session {
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
             rt_lighting_mode: false,
-            gbuffer: redstone_rt::gbuffer::GbufferRuntime::new(),
+            gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
             hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
             rt_depth: None,
@@ -3860,28 +3868,33 @@ impl Bridge {
             .map(|view| view.mv)
             .filter(|mv| mv.width() == width && mv.height() == height);
         let encoder = encoders.get_mut(ctx)?;
-        // The surface-class mask must be recorded before the guide dispatch consumes it, on the
-        // same list. Any skip/failure is fail-open: `surface_class = None` makes the G-buffer use
-        // the depth fallback and report `class=MISSING`.
-        let surface_class = match depth {
-            Some(depth) => match rt_surface_class.dispatch(
-                device,
-                &mut encoder.context,
-                rt,
-                depth,
-                &block,
-                width,
-                height,
-            ) {
-                Ok(class) => class,
-                Err(error) => {
-                    redstone_rt::surface_class::log_skip(&format!(
-                        "dispatch failed ({error}); the G-buffer uses the depth fallback"
-                    ));
-                    None
-                }
-            },
-            None => None,
+        // The surface-class mask is opt-in (`DX12_RT_SURFACE_CLASS=1`, default off): when off no
+        // classifier pipeline is built or dispatched and the G-buffer uses the shipped depth rule
+        // (`class=OFF(depth-rule)`). When on it must be recorded before the guide dispatch
+        // consumes it, on the same list; any skip/failure is fail-open (`class=MISSING`).
+        let surface_class = if gbuffer.depth_policy().surface_class {
+            match depth {
+                Some(depth) => match rt_surface_class.dispatch(
+                    device,
+                    &mut encoder.context,
+                    rt,
+                    depth,
+                    &block,
+                    width,
+                    height,
+                ) {
+                    Ok(class) => class,
+                    Err(error) => {
+                        redstone_rt::surface_class::log_skip(&format!(
+                            "dispatch failed ({error}); the G-buffer uses the depth fallback"
+                        ));
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
         };
         let inputs = redstone_rt::gbuffer::GbufferInputs {
             depth,

@@ -13,11 +13,14 @@
 //!   (4, the previous frame's W row for the motion guide's linear-depth delta), `Flags2` (4, the
 //!   surface-class-mask flag). Total root-constant cost with the two tables is 62 of the 64
 //!   DWORDs D3D12 allows.
-//! * **A true surface class instead of a depth epsilon.** The no-surface decision is the
-//!   classifier's `t10` (see [`crate::surface_class`]), not `depth <= 3e-4`. The old rule is a
-//!   166.7-block reversed-Z cutoff that removed direct shadows for far terrain
-//!   (`docs/PRIOR-ART-RT-2026-12-14.md` §5.2/§9.1); it survives only as the fallback used when
-//!   the classifier is absent, and the provenance line reports which source ran.
+//! * **A true surface class instead of a depth epsilon (OPT-IN, default off).** With
+//!   `DX12_RT_SURFACE_CLASS=1` the no-surface decision is the classifier's `t10` (see
+//!   [`crate::surface_class`]), not `depth <= 3e-4`. The old rule is a 166.7-block reversed-Z
+//!   cutoff that removed direct shadows for far terrain (`docs/PRIOR-ART-RT-2026-12-14.md`
+//!   §5.2/§9.1). Default off: the all-on static wall parity gate regressed with the 2026-12-14
+//!   guide changes, so both switches are held behind [`GuideDepthPolicy`] env vars until a client
+//!   A/B passes. The provenance line reports which source ran (`class=OFF(depth-rule)`,
+//!   `class=MISSING(depth-fallback)` or `class=REAL(primary-coverage)`).
 //!
 //! Outputs (one 3-slot frame ring, `RGBA16F`/`R32F`, left in `NON_PIXEL_SHADER_RESOURCE`):
 //! normals `(octa RG | roughness | material)`, diffuse/specular albedo (sqrt-encoded),
@@ -29,8 +32,10 @@
 //! surface again and keeps its real linear depth. Those texels get the `linearDepth = 0` sentinel
 //! and neutral guides, so the Ray Regeneration denoiser passes them through
 //! (`linearDepthBounds`) and the RR resolve's own `linZ == 0` guard leaves their visibility at 1.
-//! Without the mask the pass falls back to the shared [`SkyDepth`] depth rule (the old
-//! behaviour) and the provenance line reports `class=MISSING(depth-fallback)`.
+//! With the switch off (the default) the pass uses the shared [`SkyDepth`] depth rule — exactly
+//! the shipped behaviour — and the provenance line reports `class=OFF(depth-rule)`. If the
+//! switch is on but the classifier has no output this frame, it reports
+//! `class=MISSING(depth-fallback)`.
 //!
 //! The depth handle is the one the mask dispatch received; the motion handle is the shared FSR4
 //! capture's MV texture (the same one `native/src/rt_gbuffer.cpp` consumes), supplied by the JNI
@@ -83,6 +88,77 @@ pub const DEPTH_FALLBACK_EPSILON: f32 = SkyDepth::FAR_EPSILON;
 #[must_use]
 pub fn is_no_surface_depth_fallback(reversed_z: f32) -> bool {
     SkyDepth::is_sky(reversed_z)
+}
+
+/// Which of the two 2026-12-14 guide-depth changes are enabled for a session.
+///
+/// Both are **opt-in and default off**. The all-on static wall parity gate (C++ oracle vs Rust,
+/// wall ROI PSNR >= 50 dB / MAE <= 0.002) passed at 50.07 dB / 0.001532 without the changes and
+/// failed at 47.93 / 47.39 dB / 0.002132 with both enabled
+/// (`factory/evidence/parity/parity-20261214-163201-06ba`, `-163446-39d1`). The gated wall ROI is
+/// near geometry, whose surface class is identical in both builds (the classifier's near-band
+/// early-out), and the extra error is spread over flat wall pixels while the guide readback's
+/// `motion meanZ` moved from `-8.96` / `-18.73` (legacy) to `0.000` — the regression is the
+/// previous-depth / motion-z change, not the class mask. Until a client A/B has run each switch
+/// in isolation, the default keeps the shipped (oracle-parity) behaviour.
+///
+/// * `surface_class` — set `DX12_RT_SURFACE_CLASS=1` to dispatch `rt_surface_class.hlsl` and let
+///   the G-buffer consume its `t10` class mask (far surfaces keep their real linear depth).
+/// * `prev_depth` — set `DX12_RT_PREV_DEPTH=1` to use the previous frame's **W row**
+///   (floats `3/7/11/15`) plus the camera displacement for the guide's previous linear depth.
+///   Off selects the legacy translation column (`prevViewProj[12..15]`) and a zero delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuideDepthPolicy {
+    /// Dispatch the surface-class mask and let the G-buffer consume it.
+    pub surface_class: bool,
+    /// Use the previous W row + camera delta for the guide's previous linear depth.
+    pub prev_depth: bool,
+}
+
+impl GuideDepthPolicy {
+    /// Environment switch for the surface-class mask (`1`/`on`/`true`/`yes`).
+    pub const SURFACE_CLASS_ENV: &'static str = "DX12_RT_SURFACE_CLASS";
+    /// Environment switch for the previous-depth (W row + camera delta) contract.
+    pub const PREV_DEPTH_ENV: &'static str = "DX12_RT_PREV_DEPTH";
+
+    /// Parse one switch: `1` / `on` / `true` / `yes` (ASCII, case-insensitive, trimmed) is on;
+    /// unset or anything else is off.
+    #[must_use]
+    pub fn flag(value: Option<&str>) -> bool {
+        value.is_some_and(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        })
+    }
+
+    /// Build from explicit switch values (tests and [`Self::from_env`]).
+    #[must_use]
+    pub fn from_values(surface_class: Option<&str>, prev_depth: Option<&str>) -> Self {
+        Self {
+            surface_class: Self::flag(surface_class),
+            prev_depth: Self::flag(prev_depth),
+        }
+    }
+
+    /// Read the two switches from the process environment. Unset / anything else = off.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let class = std::env::var(Self::SURFACE_CLASS_ENV).ok();
+        let prev = std::env::var(Self::PREV_DEPTH_ENV).ok();
+        Self::from_values(class.as_deref(), prev.as_deref())
+    }
+
+    /// Compact provenance label (used by the evidence line).
+    #[must_use]
+    pub fn label(self) -> String {
+        format!(
+            "surface-class={} prev-depth={}",
+            if self.surface_class { "OPT-IN" } else { "off" },
+            if self.prev_depth { "OPT-IN" } else { "off" }
+        )
+    }
 }
 
 /// The guide's surface decision, mirroring the HLSL.
@@ -540,6 +616,19 @@ impl GbufConstants {
             self.words[57 + index] = value.to_bits();
         }
     }
+
+    /// Legacy previous-depth contract (`GuideDepthPolicy::prev_depth == false`): overwrite
+    /// `PrevW` (words 52..55) with floats `12..15` of `prevViewProj` — the translation column.
+    ///
+    /// This reproduces the pre-2026-12-14 guide (`dot(PrevW, (P,1)) = near * Pz`) exactly, which
+    /// is what the C++ oracle's `gPrevW` reads. Pair it with a zero camera delta
+    /// ([`Self::set_prev_camera_delta([0.0; 3])`]) so the shader's
+    /// `dot(PrevW, float4(P - Flags2.yzw, 1.0))` reduces to the legacy expression.
+    pub fn set_prev_w_legacy(&mut self, prev_view_proj: &[f32; 16]) {
+        for (index, element) in [12usize, 13, 14, 15].iter().enumerate() {
+            self.words[52 + index] = prev_view_proj[*element].to_bits();
+        }
+    }
 }
 
 /// The guide set's row layout, for the output descriptors.
@@ -947,6 +1036,8 @@ fn write_words(buffer: &mut Buffer, words: &[u32]) -> Result<(), DxrError> {
 #[derive(Debug, Default)]
 pub struct GbufferRuntime {
     config: GbufferConfig,
+    /// The opt-in guide-depth switches; both default off (see [`GuideDepthPolicy`]).
+    depth_policy: GuideDepthPolicy,
     pipeline: Option<ComputePipeline>,
     dummies: Option<Dummies>,
     slots: Vec<GuideSlot>,
@@ -986,6 +1077,18 @@ impl GbufferRuntime {
             status: "gbuffer: idle".to_owned(),
             ..Self::default()
         }
+    }
+
+    /// The opt-in guide-depth switches in effect (both off by default).
+    pub const fn depth_policy(&self) -> GuideDepthPolicy {
+        self.depth_policy
+    }
+
+    /// Replace the opt-in guide-depth switches. The session calls this once at creation with
+    /// [`GuideDepthPolicy::from_env`]; tests call it directly. `new()` always starts off/off so
+    /// a developer environment variable can never change a unit test.
+    pub fn set_depth_policy(&mut self, policy: GuideDepthPolicy) {
+        self.depth_policy = policy;
     }
 
     /// `dx12RtGbufferConfigure`: the driver-managed enable latch.
@@ -1061,7 +1164,7 @@ impl GbufferRuntime {
 
     /// The provenance line (`gbufProvenanceLine`), reporting which guides were REAL this frame.
     pub fn provenance_line(&self) -> String {
-        let (depth, motion, _water, class) = (
+        let (depth, motion, _water) = (
             if self.last_depth_real {
                 "REAL"
             } else {
@@ -1077,17 +1180,24 @@ impl GbufferRuntime {
             } else {
                 "absent"
             },
-            if self.last_class_real {
-                "REAL(primary-coverage)"
-            } else {
-                "MISSING(depth-fallback)"
-            },
         );
+        let class = if self.last_class_real {
+            "REAL(primary-coverage)"
+        } else if self.depth_policy.surface_class {
+            "MISSING(depth-fallback)"
+        } else {
+            "OFF(depth-rule)"
+        };
+        let prev_depth = if self.depth_policy.prev_depth {
+            "view-wrow"
+        } else {
+            "legacy(prevW+12)"
+        };
         format!(
             "guides normal=DERIVED(depth,silhouette-guarded,SHARED) \
              albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) \
              roughness=TABLE(default {:.2}{}) material=TABLE(0=opaque{}) \
-             labpbr={} depth={depth} motion={motion} class={class} \
+             labpbr={} depth={depth} motion={motion} class={class} prev-depth={prev_depth} \
              no-surface=sky+cloud+water{fallback} signal=direct-diffuse",
             self.config.default_roughness,
             if self.last_water_real {
@@ -1565,15 +1675,27 @@ impl GbufferRuntime {
         constants.set_sources(inputs.water_mask.is_some(), inputs.visibility.is_some());
         constants.set_materials(material_rows, table_hash_slots, section_hash_slots);
         constants.set_surface_class(inputs.surface_class.is_some());
+        // Guide-depth policy (both switches opt-in, default off — see `GuideDepthPolicy`):
+        // * prev_depth on: `PrevW` = previous W row {3,7,11,15}, `Flags2.yzw` = prev - cur
+        //   camera position -> the shader's `dot(PrevW, (P - Flags2.yzw, 1))` is view-space depth.
+        // * prev_depth off: `PrevW` = the legacy translation column (floats 12..15) and a zero
+        //   delta -> the same shader expression reduces to the shipped `dot(prev[12..15], (P,1))`.
+        if !self.depth_policy.prev_depth {
+            constants.set_prev_w_legacy(&camera.prev_view_proj);
+        }
         // The previous view-projection is rotation-only, so the previous view depth needs the
         // camera displacement. No previous frame = a zero delta (the first frame has no history).
-        let camera_delta = self.last_camera_position.map_or([0.0; 3], |previous| {
-            [
-                previous[0] - camera.position[0],
-                previous[1] - camera.position[1],
-                previous[2] - camera.position[2],
-            ]
-        });
+        let camera_delta = if self.depth_policy.prev_depth {
+            self.last_camera_position.map_or([0.0; 3], |previous| {
+                [
+                    previous[0] - camera.position[0],
+                    previous[1] - camera.position[1],
+                    previous[2] - camera.position[2],
+                ]
+            })
+        } else {
+            [0.0; 3]
+        };
         constants.set_prev_camera_delta(camera_delta);
         compute::dispatch(context, pipeline, set, &constants.words, width, height)?;
 
@@ -1605,7 +1727,7 @@ impl GbufferRuntime {
             let (depth, motion, water, class) = inputs.provenance();
             evidence(format!(
                 "gbuffer: first frame built {width}x{height} colour={} visibility={} water={} \
-                 class={class} depth={depth} motion={motion} | {}",
+                 class={class} depth={depth} motion={motion} policy=[{}] | {}",
                 if inputs.colour.is_some() {
                     "REAL"
                 } else {
@@ -1617,11 +1739,12 @@ impl GbufferRuntime {
                     "MISSING"
                 },
                 water,
+                self.depth_policy.label(),
                 self.provenance_line(),
             ));
         } else if self.frames % 600 == 0 {
             evidence(format!(
-                "gbuffer ok #{}: {width}x{height} slot={} depth={} motion={} water={} class={}",
+                "gbuffer ok #{}: {width}x{height} slot={} depth={} motion={} water={} class={} policy=[{}]",
                 self.frames,
                 set,
                 if self.last_depth_real {
@@ -1641,9 +1764,12 @@ impl GbufferRuntime {
                 },
                 if self.last_class_real {
                     "REAL"
-                } else {
+                } else if self.depth_policy.surface_class {
                     "MISSING"
+                } else {
+                    "OFF"
                 },
+                self.depth_policy.label(),
             ));
         }
         Ok(set)
@@ -2175,6 +2301,102 @@ mod tests {
             projection[14],
             "the stored PrevW must not be the translation column"
         );
+    }
+
+    #[test]
+    fn the_guide_depth_policy_is_opt_in_by_default() {
+        let policy = GuideDepthPolicy::default();
+        assert!(!policy.surface_class, "surface-class is opt-in");
+        assert!(!policy.prev_depth, "previous-depth fix is opt-in");
+        assert_eq!(GuideDepthPolicy::from_values(None, None), policy);
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+            Some("2"),
+        ] {
+            assert_eq!(GuideDepthPolicy::from_values(off, off), policy);
+        }
+        for on in ["1", "on", "ON", " true ", "Yes"] {
+            assert_eq!(
+                GuideDepthPolicy::from_values(Some(on), None),
+                GuideDepthPolicy {
+                    surface_class: true,
+                    prev_depth: false
+                }
+            );
+            assert_eq!(
+                GuideDepthPolicy::from_values(None, Some(on)),
+                GuideDepthPolicy {
+                    surface_class: false,
+                    prev_depth: true
+                }
+            );
+        }
+        assert_eq!(
+            GuideDepthPolicy::from_values(Some("1"), Some("1")),
+            GuideDepthPolicy {
+                surface_class: true,
+                prev_depth: true
+            }
+        );
+        assert_eq!(
+            GuideDepthPolicy::default().label(),
+            "surface-class=off prev-depth=off"
+        );
+        // `new()` always starts off/off; the session applies `from_env()` once at creation, so a
+        // developer environment variable cannot change a unit test.
+        assert_eq!(
+            GbufferRuntime::new().depth_policy(),
+            GuideDepthPolicy::default()
+        );
+        assert_eq!(GuideDepthPolicy::SURFACE_CLASS_ENV, "DX12_RT_SURFACE_CLASS");
+        assert_eq!(GuideDepthPolicy::PREV_DEPTH_ENV, "DX12_RT_PREV_DEPTH");
+    }
+
+    #[test]
+    fn the_legacy_prev_w_contract_reduces_to_the_old_motion_z() {
+        // Default-off path: `set_matrices` then `set_prev_w_legacy` = floats 12..15, delta 0.
+        let projection = mc_projection(16.0 / 9.0);
+        let mut constants = GbufConstants::zeroed();
+        constants.set_matrices(&projection, &projection, &projection);
+        constants.set_prev_w_legacy(&projection);
+        constants.set_prev_camera_delta([0.0; 3]);
+        for (slot, element) in [12usize, 13, 14, 15].iter().enumerate() {
+            assert_eq!(
+                f32::from_bits(constants.words[52 + slot]),
+                projection[*element],
+                "legacy PrevW[{slot}] must be prevViewProj[{element}]"
+            );
+        }
+        let word = |i: usize| f32::from_bits(constants.words[i]);
+        let legacy_w = [word(52), word(53), word(54), word(55)];
+        let point = [0.0f32, 0.0, -10.0, 1.0]; // 10 blocks in front
+        let legacy_prev = dot4(legacy_w, point);
+        // 0.05 * Pz = -0.5, while `clip.w` (the current depth) is 10: the shipped motion.z is
+        // 0.05*Pz - distance = -10.5, the huge negative z-delta RR rejected history with.
+        assert!(
+            (legacy_prev + 0.5).abs() < 1e-5,
+            "legacy prev = {legacy_prev}"
+        );
+        let current = dot4([0.0, 0.0, -1.0, 0.0], point);
+        assert!((current - 10.0).abs() < 1e-4);
+        assert!((legacy_prev - current + 10.5).abs() < 1e-4);
+
+        // Opt-in path: W row + camera delta (zero for a static camera) = the true previous depth.
+        let mut enabled = GbufConstants::zeroed();
+        enabled.set_matrices(&projection, &projection, &projection);
+        enabled.set_prev_camera_delta([0.0; 3]);
+        let enabled_w = [
+            f32::from_bits(enabled.words[52]),
+            f32::from_bits(enabled.words[53]),
+            f32::from_bits(enabled.words[54]),
+            f32::from_bits(enabled.words[55]),
+        ];
+        assert!((dot4(enabled_w, point) - 10.0).abs() < 1e-4);
     }
 
     #[test]
