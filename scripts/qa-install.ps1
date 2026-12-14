@@ -329,8 +329,8 @@ function Get-JarProblems([string]$Jar, [string]$Dx12mod, $Facts, [string]$Expect
         if ($dllEntries.Count -ne 1) { $problems.Add('jar has ' + $dllEntries.Count + ' dx12_mc.dll entries (expected 1)') }
         if ($dllEntries.Count -eq 1) {
             $packed = Read-ZipHash ($dllEntries[0])
-            if ($packed -ne $ExpectedDllSha) { $problems.Add('jar dx12_mc.dll sha256 does not match the selected DLL') }
-            if ($packed -ne (Get-Sha (Join-Path $Dx12mod 'dx12_mc.dll'))) { $problems.Add('jar dx12_mc.dll does not match dx12mod/dx12_mc.dll') }
+            if ($ExpectedDllSha -and ($packed -ne $ExpectedDllSha)) { $problems.Add('jar dx12_mc.dll sha256 does not match the selected DLL') }
+            if ($Dx12mod -and ($packed -ne (Get-Sha (Join-Path $Dx12mod 'dx12_mc.dll')))) { $problems.Add('jar dx12_mc.dll does not match dx12mod/dx12_mc.dll') }
         }
         $amd = @($zip.Entries | Where-Object { $_.FullName -match '(?i)amd_fidelityfx' })
         if ($amd.Count -gt 0) { $problems.Add('jar contains ' + $amd.Count + ' AMD binary entries') }
@@ -369,7 +369,9 @@ function Get-JarProblems([string]$Jar, [string]$Dx12mod, $Facts, [string]$Expect
         if ($manifestEntry) {
             $jarManifest = (Read-ZipText ($manifestEntry[0])) | ConvertFrom-Json
             if (@($jarManifest.files).Count -ne 5) { $problems.Add('jar manifest does not list five files') }
-            if ([string]$jarManifest.dx12McDll.sha256 -ne $ExpectedDllSha) { $problems.Add('jar manifest dx12McDll.sha256 does not match the selected DLL') }
+            if ($ExpectedDllSha -and ([string]$jarManifest.dx12McDll.sha256 -ne $ExpectedDllSha)) {
+                $problems.Add('jar manifest dx12McDll.sha256 does not match the selected DLL')
+            }
         }
     } finally { $zip.Dispose() }
     return $problems.ToArray()
@@ -428,7 +430,7 @@ function Get-DistProblems([string]$Dist, [string]$Mc, [string]$InstalledJar, $Fa
     else {
         # Compare payload, not archive bytes: the generatedAtUtc manifest is stamped per
         # packaging invocation. The installed jar and dist jar must otherwise be identical.
-        $distJarProblems = @(Get-JarProblems ($distJars[0].FullName) $distDx12 $Facts '')
+        $distJarProblems = @(Get-JarProblems ($distJars[0].FullName) (Join-Path $Dist 'dx12mod') $Facts '')
         foreach ($p in $distJarProblems) { $problems.Add('dist jar: ' + $p) }
     }
     foreach ($name in @('LICENSE', 'NOTICE')) {
