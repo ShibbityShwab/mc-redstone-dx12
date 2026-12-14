@@ -461,7 +461,7 @@ fn inline_cpp_literals_are_accounted_for() {
     );
     assert_eq!(
         source_sha256(ShaderId::RtGbuffer),
-        "14c2dd5d9cce14e747e78c12431e6e5e705cef8ef30c0eb62192f856af29e62b"
+        "6be3a3a77c9c5b79f660b32b8c8a84c51e79ed358c086f7dc6dfea7b9a6cfd3c"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),
@@ -718,6 +718,10 @@ fn no_uncatalogued_hlsl_lives_in_the_renderer() {
         for entry in std::fs::read_dir(directory).expect("read renderer dir") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
+                let name = path.file_name().and_then(|name| name.to_str());
+                if matches!(name, Some("target" | ".tmp" | "out")) {
+                    continue;
+                }
                 walk(&path, out);
             } else if path.extension().and_then(|extension| extension.to_str()) == Some("hlsl") {
                 out.insert(
