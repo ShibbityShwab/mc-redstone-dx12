@@ -544,12 +544,13 @@ fn inline_cpp_literals_are_accounted_for() {
     let gbuf_literal = cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader");
     assert_eq!(
         source_sha256(ShaderId::RtGbuffer),
-        // 2026-12-14 (swarm/rr-cloud): the no-surface classification is the shared
-        // SkyDepth::FAR_EPSILON (3e-4) instead of 1e-6, the motion guide writes the FFX
-        // linear-depth delta from the new PrevW constant, and the block is 56 DWORDs.
-        // 2026-12-14 (swarm/rt-composite): material types are AMD's normalized id/3
-        // (water 2/3, foliage 1/3 via the LabPBR leaves flag, unknown 0).
-        "54a7299a84c0e9517ab4e19739d35e85ac3f51e8d3375f885215ac9f26beef61"
+        // 2026-12-14 (swarm/rt-depth rebased on rt-composite): the no-surface decision is the
+        // `t10` surface-class mask (the 3e-4 depth rule survives only as the fail-open
+        // fallback), the guide depth is the true view-space W-row distance, the previous-frame
+        // depth uses the previous W row plus the CPU camera delta, the block is 60 DWORDs, and
+        // material types are AMD's normalized id/3 (water 2/3, foliage 1/3 via the LabPBR
+        // leaves flag, unknown 0).
+        "f7e8d299eaa171edbf4a750558f9860b3c70d7283bb7e9204dd05616e2578cc2"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),
@@ -907,7 +908,7 @@ fn pending_categories_and_source_only_are_pinned() {
             .iter()
             .all(|shader| shader.compile_path != CompilePath::SourceOnly)
     );
-    assert_eq!(ALL_SHADERS.len(), 22);
+    assert_eq!(ALL_SHADERS.len(), 23);
     assert_eq!(
         PENDING_SHADERS.len(),
         6,
