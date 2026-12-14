@@ -148,3 +148,59 @@ cargo check -p redstone-native --lib   # exit 0
   presence of sparse TLAS rebuilds was not reproduced on the GPU here; the patch is the
   oracle-parity fence condition, not a proof from a fresh capture. A new loss with the gate at
   `next_value()` would rule this hypothesis out and should be captured with DRED again.
+
+## Follow-up — lead client validation and RR-output retirement (2026-12-14 late)
+
+The lead validated commit `6bc6954` in the client on main:
+
+* hybrid/allon courtyard **108.1 fps**, on-b 108.72, mechanical COMPLETE, **no device loss**;
+* ultimate stage with C7 transport **87.5 / 86.94 fps**, RR four-signal dispatch active,
+  mechanical COMPLETE;
+* smoke `RUN-20261214-193744-9771e5` PASS 10/10.
+
+### `ensure_path_trace_rr_outputs` size change
+
+The remaining noted hazard was real: on a render-size change the helper dropped the old
+four-texture RR output set immediately (the assignment replaced the `Option`). Those outputs
+are read by the AMD RR dispatch recorded in an earlier submitted frame, so the drop could free
+textures still in use.
+
+Fixed in `renderer/crates/native/src/state.rs`:
+
+* `path_trace_rr_output_action(existing_size, width, height)` classifies a request as
+  `Reuse` only on an exact size match; `None` is `Create`; any other size is `Replace`.
+  Unit test `state::tests::path_trace_rr_outputs_reuse_only_on_a_matching_size`.
+* `ensure_path_trace_rr_outputs` now creates the four replacement textures **first** (a
+  creation failure leaves the previous set untouched), then on `Replace` calls
+  `device.wait_idle(Some(DEFAULT_WAIT_TIMEOUT))`, and only after that assigns the new set so
+  the old textures drop. A wait failure logs and returns `false` (keeps the old outputs; the
+  caller falls back to the raw signals). Success logs
+  `[dx12-native] path-trace RR outputs resized: WxH -> WxH (old outputs retired after device
+  idle)`.
+* This is safe for the direct-queue RR dispatch recorded earlier in the frame; the wait is
+  the latest-handed-out queue fence (`Fence::next_value`) and the RR outputs are not consumed
+  by the FFX async compute/present queue.
+
+### Same-class retire/free audit (CPU, this tree)
+
+| Site | Gate today | Verdict |
+|---|---|---|
+| `rt::accel::AccelScene::flush_retire` | frames + full latest fence + newer TLAS (fixed in `6bc6954`) | safe |
+| `ensure_path_trace_rr_outputs` | now wait-idle before replacing old set | fixed here |
+| `rt::rtpso::PathTracePipeline::upload_material_snapshot` | `device.wait_idle` before replacing `material_data` | safe |
+| `rt::rtpso` radiance/mask pipeline retire rings | 8-entry ring, oracle `kRetireDepth` parity; no fence | oracle parity; only live sun-cone recompiles; risk under >8 compile/1-frame storm |
+| `state::Fsr4OutputRing::ensure` | `wait_idle` before replacing old ring → safe (FSR4 dispatch on our queue) | safe |
+| `rt::gbuffer::ensure_resources`, `rt::hand_denoise::ensure_textures` | `wait_idle` before replacing on resize | safe |
+| `rt::gbuffer::MaterialBuffers::sync` growth | `wait_idle` before replacing each grown buffer | safe (drop); but in-place `write_words` rewrites UPLOAD tables while prior G-buffer dispatch may still read them — a data race, not a UAF |
+| `rt::surface_class` constants/UAVs | `wait_idle` before replacement | safe |
+| `rt::stats` readbacks | own fresh `CommandContext`, wait own ticket; after `6bc6954` cannot fool the RT retire gate | safe |
+| `ffx::capture::FrameCapture::record` slot resize | `device.wait_idle` before replacing old slot textures | waits direct queue only; when FG is live these depth/MV textures are also read by FFX's async interpolation queue. Resize paths normally quiesce FG via surface reconfigure; a capture-size change without surface reconfigure remains a residual async-queue exposure (not observed) |
+| `fg_hud::FgHudState::ensure_shadows` | `device.wait_idle(5 s)` before dropping shadow ring | reads happen from FFX present callback/queue; same residual caveat if HUD size/format changes while FG pair stays live; surface reconfigure quiesces it |
+| `ffx::radiance_cache` `NrcRuntime` | `live` states kept in a Vec (old sizes not dropped); `shutdown` called only after `device.wait_idle` | safe; note the live heap is single-set and its descriptors are rewritten every frame while GPU may read them (descriptor data race, not a free) |
+| W2 `RetireQueue` / `Bridge::destroy` | open-list sentinel + fence (latest handed out) | safe; `CommandContext::retire` staging blocks now flushed after submit (fixed in `6bc6954`) |
+| Session/encoder teardown | `destroy_command_encoder` waits its last ticket; surface teardown waits; `nrc_shutdown`/FSR/FG quiesce order | safe |
+
+No other unguarded native-owned resource replacement on the hybrid or ultimate call paths was
+found in this audit. The two FFX-async residual notes are recorded rather than changed because
+the resize paths that reach them already quiesce the FG pair and no client evidence implicates
+them.
