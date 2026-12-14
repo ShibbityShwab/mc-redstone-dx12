@@ -149,6 +149,15 @@ fn main() {
             sun_cone: None,
         },
         Spec {
+            id: "RtPathTrace",
+            source: manifest.join("hlsl").join("rt_path_trace.hlsl"),
+            output: "rt_path_trace.dxil",
+            defines: &[],
+            target: TARGET,
+            entry: "",
+            sun_cone: None,
+        },
+        Spec {
             id: "RrPrepare",
             source: manifest.join("hlsl").join("rr_prepare.hlsl"),
             output: "rr_prepare.dxil",

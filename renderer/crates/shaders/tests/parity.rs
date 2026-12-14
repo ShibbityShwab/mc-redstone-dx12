@@ -985,7 +985,7 @@ fn pending_categories_and_source_only_are_pinned() {
             .iter()
             .all(|shader| shader.compile_path != CompilePath::SourceOnly)
     );
-    assert_eq!(ALL_SHADERS.len(), 23);
+    assert_eq!(ALL_SHADERS.len(), 24);
     assert_eq!(
         PENDING_SHADERS.len(),
         6,

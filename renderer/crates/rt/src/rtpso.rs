@@ -62,6 +62,9 @@ pub const RADIANCE_DESCRIPTORS: u32 = 6;
 pub const REFLECTION_DESCRIPTORS: u32 = 5;
 /// Surface class: descriptors per set (`t0` depth, `t1` main TLAS, `t2` water TLAS, `u0` class).
 pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
+/// Path-tracing prototype: descriptors per set (`t0` main TLAS, `t1` water TLAS, `t2` materials,
+/// `t3,t4` lights/grid, `u0..u3` direct/indirect diffuse + direct/indirect specular).
+pub const PATH_TRACE_DESCRIPTORS: u32 = 9;
 
 /// The authored mask's payload (`struct ShadowPayload { float visible; }`).
 pub const MASK_PAYLOAD_BYTES: u32 = 4;
@@ -71,6 +74,8 @@ pub const RADIANCE_PAYLOAD_BYTES: u32 = 4;
 pub const REFLECTION_PAYLOAD_BYTES: u32 = 8;
 /// The surface-class payload (`struct SurfaceClassPayload { float hit; }`).
 pub const SURFACE_CLASS_PAYLOAD_BYTES: u32 = 4;
+/// The path-tracing payload (`struct PathPayload { uint instance; float t; }`).
+pub const PATH_TRACE_PAYLOAD_BYTES: u32 = 8;
 /// `BuiltInTriangleIntersectionAttributes` (two floats).
 pub const ATTRIBUTE_BYTES: u32 = 8;
 
@@ -132,6 +137,21 @@ pub const SURFACE_CLASS_ROOT_TLAS: u32 = 2;
 pub const SURFACE_CLASS_ROOT_WATER_TLAS: u32 = 3;
 /// Surface class `u0`.
 pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
+
+/// Path-trace `b0` (`PathTraceConstants`).
+pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
+/// Path-trace `t0..t4` (main TLAS, water TLAS, materials, light data, light grid).
+pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
+/// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
+pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
+
+/// Maximum per-instance proxy materials the prototype's fixed upload buffer can carry.
+pub const PATH_TRACE_MATERIAL_CAPACITY: usize = 4096;
+/// Bytes per proxy material row (`float4`: rgb albedo, w roughness).
+pub const PATH_TRACE_MATERIAL_STRIDE: u64 = 16;
+/// Bytes of one proxy-material buffer.
+pub const PATH_TRACE_MATERIAL_BYTES: u64 =
+    PATH_TRACE_MATERIAL_CAPACITY as u64 * PATH_TRACE_MATERIAL_STRIDE;
 
 /// `rt_sun_angle` / `rt_samples`, clamped exactly like the oracle's `clampSunCone`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -388,6 +408,20 @@ const SURFACE_CLASS_PARAMS: &[ParamSpec] = &[
         kind: UAV,
         base_register: 0,
         count: 1,
+    }]),
+];
+
+const PATH_TRACE_PARAMS: &[ParamSpec] = &[
+    ParamSpec::Cbv(0),
+    ParamSpec::Table(&[RangeSpec {
+        kind: SRV,
+        base_register: 0,
+        count: 5,
+    }]),
+    ParamSpec::Table(&[RangeSpec {
+        kind: UAV,
+        base_register: 0,
+        count: 4,
     }]),
 ];
 
@@ -955,6 +989,220 @@ pub struct SurfaceClassPipeline {
     parts: PipelineParts,
 }
 
+/// The offscreen path-tracing prototype pipeline.
+///
+/// Construction is explicit — no production code calls [`Self::create`] yet — so the shipped
+/// default never compiles or dispatches it. It owns three descriptor-ring sets of fixed-size
+/// UPLOAD buffers for proxy materials, light data and the light grid, mirroring
+/// [`RadiancePipeline`]'s per-set lifetime rule.
+pub struct PathTracePipeline {
+    root: ID3D12RootSignature,
+    parts: PipelineParts,
+    materials: [Buffer; LIGHT_SETS],
+    lights: [Buffer; LIGHT_SETS],
+    grid: [Buffer; LIGHT_SETS],
+    material_count: u32,
+    light_count: u32,
+    grid_stored: u32,
+}
+
+impl std::fmt::Debug for PathTracePipeline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PathTracePipeline")
+            .field("dxil_bytes", &self.parts.dxil_bytes)
+            .field("provenance", &self.parts.provenance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PathTracePipeline {
+    /// Resolve `rt_path_trace.hlsl`, create the root signature/RTPSO/SBT/heap and zeroed per-set
+    /// material/light buffers. Offscreen only: the client never calls this in the prototype.
+    pub fn create(device: &Device) -> Result<Self, DxrError> {
+        let resolved = resolve(ShaderId::RtPathTrace, None)?;
+        let root = create_root_signature(device, PATH_TRACE_PARAMS)?;
+        let parts = build_parts(
+            device,
+            "PathTraceRayGen",
+            PATH_TRACE_PAYLOAD_BYTES,
+            ATTRIBUTE_BYTES,
+            resolved,
+            &root,
+            PATH_TRACE_DESCRIPTORS,
+        )?;
+        let materials = [
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_BYTES)?,
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_BYTES)?,
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_BYTES)?,
+        ];
+        let lights = [
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+            zeroed_buffer(device, LIGHT_DATA_BYTES)?,
+        ];
+        let grid = [
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+            zeroed_buffer(device, LIGHT_GRID_BYTES)?,
+        ];
+        evidence(format!(
+            "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
+             rootSig=b0/t0..t4/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
+             (offscreen prototype; not wired to shipped default)",
+            parts.dxil_bytes,
+            PATH_TRACE_PAYLOAD_BYTES,
+            parts.provenance,
+            parts.heap.slots(),
+            PATH_TRACE_MATERIAL_CAPACITY,
+            LIGHT_SETS
+        ));
+        Ok(Self {
+            root,
+            parts,
+            materials,
+            lights,
+            grid,
+            material_count: 0,
+            light_count: 0,
+            grid_stored: 0,
+        })
+    }
+
+    /// Compiler/source provenance.
+    pub fn provenance(&self) -> &str {
+        &self.parts.provenance
+    }
+
+    /// Source SHA-256.
+    pub fn source_sha256(&self) -> &str {
+        &self.parts.source_sha256
+    }
+
+    /// DXIL container size.
+    pub const fn dxil_bytes(&self) -> usize {
+        self.parts.dxil_bytes
+    }
+
+    /// The state object for `SetPipelineState1`.
+    pub fn state(&self) -> &ID3D12StateObject {
+        &self.parts.state
+    }
+
+    /// The global root signature.
+    pub fn root(&self) -> &ID3D12RootSignature {
+        &self.root
+    }
+
+    /// The SBT layout.
+    pub const fn sbt_layout(&self) -> &SbtPlan {
+        &self.parts.sbt_layout
+    }
+
+    /// Descriptor heap (three sets x nine descriptors).
+    pub const fn heap(&self) -> &DescriptorHeap {
+        &self.parts.heap
+    }
+
+    /// Proxy-material structured buffer for descriptor set `set` (`t2`).
+    pub fn materials(&self, set: u32) -> &Buffer {
+        &self.materials[set as usize % LIGHT_SETS]
+    }
+
+    /// `LightData` structured buffer for descriptor set `set` (`t3`).
+    pub fn lights(&self, set: u32) -> &Buffer {
+        &self.lights[set as usize % LIGHT_SETS]
+    }
+
+    /// `LightGrid` structured buffer for descriptor set `set` (`t4`).
+    pub fn grid(&self, set: u32) -> &Buffer {
+        &self.grid[set as usize % LIGHT_SETS]
+    }
+
+    /// Materials in the latest upload; copy into `PathTraceConstants::counts.x`.
+    pub const fn material_count(&self) -> u32 {
+        self.material_count
+    }
+
+    /// Lights in the most recent upload; copy into `PathTraceConstants::counts.y`.
+    pub const fn light_count(&self) -> u32 {
+        self.light_count
+    }
+
+    /// `(light, cell)` entries in the most recent grid.
+    pub const fn grid_stored(&self) -> u32 {
+        self.grid_stored
+    }
+
+    /// Upload proxy materials for set `set`: `float4(rgb albedo, roughness)` per TLAS instance.
+    ///
+    /// An empty slice sets the count to zero so the shader uses its default material. The
+    /// constants block's `counts.x` must match [`Self::material_count`] at dispatch time.
+    pub fn upload_materials(&mut self, set: u32, materials: &[[f32; 4]]) -> Result<(), DxrError> {
+        let index = set as usize % LIGHT_SETS;
+        let count = materials.len().min(PATH_TRACE_MATERIAL_CAPACITY);
+        if count == 0 {
+            self.material_count = 0;
+            return Ok(());
+        }
+        {
+            let mut mapped = self.materials[index].map(
+                MapAccess::Write,
+                0,
+                (count * PATH_TRACE_MATERIAL_STRIDE as usize) as u64,
+            )?;
+            let bytes = mapped.as_mut_slice();
+            for (row, material) in materials.iter().take(count).enumerate() {
+                for (channel, value) in material.iter().enumerate() {
+                    let offset = row * 16 + channel * 4;
+                    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        self.materials[index].unmap();
+        self.material_count = count as u32;
+        Ok(())
+    }
+
+    /// Write one frame's packed light list + candidate grid into set `set`'s UPLOAD buffers.
+    ///
+    /// Mirrors [`RadiancePipeline::upload_lights`]; the constants block's `counts.y` must match
+    /// [`Self::light_count`] at dispatch time.
+    pub fn upload_lights(
+        &mut self,
+        set: u32,
+        payload: &crate::lights::LightPayload,
+    ) -> Result<(), DxrError> {
+        if payload.count == 0 || payload.data.is_empty() || payload.grid.is_empty() {
+            self.light_count = 0;
+            self.grid_stored = 0;
+            return Ok(());
+        }
+        let index = set as usize % LIGHT_SETS;
+        {
+            let mut mapped =
+                self.lights[index].map(MapAccess::Write, 0, (payload.data.len() * 4) as u64)?;
+            let bytes = mapped.as_mut_slice();
+            for (word, value) in bytes.chunks_exact_mut(4).zip(&payload.data) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        self.lights[index].unmap();
+        {
+            let mut mapped =
+                self.grid[index].map(MapAccess::Write, 0, (payload.grid.len() * 4) as u64)?;
+            let bytes = mapped.as_mut_slice();
+            for (word, value) in bytes.chunks_exact_mut(4).zip(&payload.grid) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        self.grid[index].unmap();
+        self.light_count = payload.count;
+        self.grid_stored = payload.stored;
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for SurfaceClassPipeline {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -1079,10 +1327,12 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 9);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
             REFLECTION_DESCRIPTORS,
+            PATH_TRACE_DESCRIPTORS,
         ] {
             let mut slots = Vec::new();
             for set in 0..HEAP_SETS {
@@ -1113,6 +1363,9 @@ mod tests {
         assert_eq!(REFLECTION_ROOT_TLAS, 2);
         assert_eq!(REFLECTION_ROOT_INPUTS, 3);
         assert_eq!(REFLECTION_ROOT_OUTPUT, 4);
+        assert_eq!(PATH_TRACE_ROOT_UNIFORMS, 0);
+        assert_eq!(PATH_TRACE_ROOT_SRVS, 1);
+        assert_eq!(PATH_TRACE_ROOT_UAVS, 2);
         assert_eq!(RETIRE_DEPTH, 8);
     }
 
@@ -1139,6 +1392,9 @@ mod tests {
         assert_eq!(MASK_PAYLOAD_BYTES, 4, "ShadowPayload is one float");
         assert_eq!(RADIANCE_PAYLOAD_BYTES, 4, "ShadowPayload is one float");
         assert_eq!(REFLECTION_PAYLOAD_BYTES, 8, "ReflectionPayload is hit + t");
+        assert_eq!(PATH_TRACE_PAYLOAD_BYTES, 8, "PathPayload is instance + t");
+        assert_eq!(PATH_TRACE_MATERIAL_STRIDE, 16);
+        assert_eq!(PATH_TRACE_MATERIAL_BYTES, 65_536);
         assert_eq!(ATTRIBUTE_BYTES, 8, "float2 barycentrics");
     }
 }

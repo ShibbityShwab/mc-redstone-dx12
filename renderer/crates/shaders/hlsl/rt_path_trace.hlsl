@@ -1,0 +1,533 @@
+// ===========================================================================
+// rt_path_trace.hlsl - opt-in offscreen DXR path-tracing prototype
+//
+// This is deliberately NOT wired into the shipped client. It is the smallest
+// executable contract for a path-traced replacement of the sun-mask/direct-
+// radiance + water-reflection passes:
+//
+//   * primary rays trace the EXISTING main TLAS (opaque terrain) and water TLAS
+//     (layer-2 translucent terrain) and select the nearest hit;
+//   * every hit is shaded with a block-grid geometric normal, a per-instance
+//     material row (albedo/roughness; F0 is dielectric), cosine/GGX sampling,
+//     NEE for the sun (soft cone) and the existing camera-centred block-light
+//     grid, and up to PathParams.x indirect bounces;
+//   * output is split into the four signals AMD Ray Regeneration 1.2.1 accepts:
+//       u0 DirectDiffuse, u1 IndirectDiffuse, u2 DirectSpecular, u3 IndirectSpecular
+//     so RR can denoise a path-traced image instead of denoising a shadow mask
+//     or a direct-only radiance ratio. Sky pixels are zero/alpha=0 in all four.
+//
+// This file is a research prototype, not the final renderer:
+//   * normals are inferred from block-grid faces (wrong for arbitrary meshes);
+//   * materials are one proxy row per TLAS instance, not yet the LabPBR grid or
+//     atlas texture per hit;
+//   * the water TLAS only seeds a primary Fresnel-reflecting surface. Water
+//     refraction/transmission and secondary water are not modelled;
+//   * the sun/block lights are direct NEE at every path vertex. Environment is
+//     a two-colour sky gradient (no clouds, sun disc or textures);
+//   * temporal accumulation is expected to be RR plus a future path-history
+//     texture; this pass is one path per pixel.
+//
+// Bindings (PathTracePipeline in rtpso.rs / redstone-rt::path_trace):
+//   b0 PathTraceConstants
+//   t0 Scene (main TLAS)
+//   t1 WaterScene (water TLAS)
+//   t2 Materials: StructuredBuffer<float4> (rgb albedo, w roughness), per instance
+//   t3 LightData: StructuredBuffer<float4>, 2 float4 per light (same as radiance)
+//   t4 LightGrid: StructuredBuffer<uint>, counts + candidate indices (same grid)
+//   u0..u3 the four RGBA16F signal targets
+// ===========================================================================
+
+#ifndef RT_PATH_LIGHT_MAX
+#define RT_PATH_LIGHT_MAX 8
+#endif
+#define RT_PATH_MATERIAL_MAX 4096
+#define RT_PATH_PI 3.14159265358979323846
+#define RT_PATH_TMAX_DEFAULT 128.0
+#define RT_PATH_BIAS 0.002
+#define RT_PATH_SHADOW_BIAS 0.01
+
+cbuffer PathTraceConstants : register(b0)
+{
+    float4 Viewport;        // xy = render size, zw = 1/size
+    float4 CameraPos;       // xyz = world camera, w = 1
+    float4 CameraRight;     // xyz = normalised right, w = tanHalfX
+    float4 CameraUp;        // xyz = normalised up, w = tanHalfY
+    float4 CameraForward;   // xyz = normalised forward, w = frame index
+    float4 SunDirection;    // xyz = direction toward the sun, w = strength
+    float4 SunColor;        // rgb = sun radiance, w = cos(cone half-angle)
+    float4 SkyZenith;       // rgb = zenith colour, w = strength
+    float4 SkyHorizon;      // rgb = horizon colour, w = strength
+    float4 PathParams;      // x = max bounces, y = tMax, z = firefly clamp, w = seed
+    float4 SurfaceDefaults; // rgb = default albedo, w = default roughness
+    float4 SurfaceParams;   // x = dielectric F0, y = min roughness, z/w = pSpec clamp
+    float4 Counts;          // x = material count, y = light count, zw reserved
+    float4 LightParams;     // x = gridCells, y = cellSize, z = cellCap, w = indexBase
+};
+
+RaytracingAccelerationStructure Scene : register(t0);
+RaytracingAccelerationStructure WaterScene : register(t1);
+StructuredBuffer<float4> Materials : register(t2);
+StructuredBuffer<float4> LightData : register(t3);
+StructuredBuffer<uint> LightGrid : register(t4);
+RWTexture2D<float4> OutDirectDiffuse : register(u0);
+RWTexture2D<float4> OutIndirectDiffuse : register(u1);
+RWTexture2D<float4> OutDirectSpecular : register(u2);
+RWTexture2D<float4> OutIndirectSpecular : register(u3);
+
+// Payload convention shared by surface and shadow rays:
+//   ClosestHit: instance = InstanceID() + 1, t = RayTCurrent()
+//   Miss:       instance = 0, t = 0
+// A shadow ray starts at t = -1 and SKIP_CLOSEST_HIT_SHADER:
+//   unblocked -> Miss sets t = 0 (visible)
+//   blocked   -> neither export runs, t stays -1 (occluded)
+// Surface rays are hits iff instance != 0, so a blocked shadow ray can never
+// be mistaken for a surface hit.
+struct PathPayload
+{
+    uint instance;
+    float t;
+};
+
+// ---------------------------------------------------------------------------
+// Random numbers: PCG hash, faithful to the CPU mirror in path_trace.rs.
+// ---------------------------------------------------------------------------
+uint PcgNext(inout uint state)
+{
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float Rand(inout uint state)
+{
+    return (float)(PcgNext(state) >> 8u) * (1.0 / 16777216.0);
+}
+
+// ---------------------------------------------------------------------------
+// Geometry and material helpers
+// ---------------------------------------------------------------------------
+
+// The prototype's TLASes carry positions only (the existing BLAS stride is
+// float3 = 12 B), so a hit has no vertex normal. Minecraft terrain faces are
+// axis-aligned block boundaries; infer the dominant boundary from the world
+// hit point and make it face the incoming ray. This is exact for a block face
+// and documented to be wrong for arbitrary meshes / slopes.
+float3 BlockFaceNormal(float3 P, float3 D)
+{
+    float3 q = P - floor(P);
+    float3 edge = min(q, 1.0 - q);
+    float3 N = float3(0.0, 0.0, 0.0);
+    if (edge.x <= edge.y && edge.x <= edge.z)
+        N.x = (q.x < 0.5) ? -1.0 : 1.0;
+    else if (edge.y <= edge.z)
+        N.y = (q.y < 0.5) ? -1.0 : 1.0;
+    else
+        N.z = (q.z < 0.5) ? -1.0 : 1.0;
+    if (dot(N, D) > 0.0) N = -N;
+    return N;
+}
+
+void LoadMaterial(uint instancePlusOne, out float3 albedo, out float roughness,
+                  out float3 f0)
+{
+    albedo = SurfaceDefaults.rgb;
+    roughness = SurfaceDefaults.w;
+    f0 = float3(SurfaceParams.x, SurfaceParams.x, SurfaceParams.x);
+
+    const uint count = min((uint)max(Counts.x, 0.0), (uint)RT_PATH_MATERIAL_MAX);
+    if (count > 0u && instancePlusOne > 0u)
+    {
+        const uint index = min(instancePlusOne - 1u, count - 1u);
+        const float4 row = Materials[index];
+        const float3 rgb = saturate(row.rgb);
+        if (rgb.r + rgb.g + rgb.b > 1e-5)
+            albedo = rgb;
+        if (row.w > 0.0)
+            roughness = row.w;
+    }
+    roughness = saturate(roughness);
+    roughness = clamp(roughness, max(SurfaceParams.y, 0.0), 1.0);
+}
+
+float3 SkyRadiance(float3 dir)
+{
+    const float up = saturate(dir.y * 0.5 + 0.5);
+    const float w = up * up;
+    return lerp(SkyHorizon.rgb * SkyHorizon.w, SkyZenith.rgb * SkyZenith.w, w);
+}
+
+// ---------------------------------------------------------------------------
+// BRDF: Schlick Fresnel + isotropic GGX. The CPU mirror in path_trace.rs
+// computes the same functions for energy/reciprocity tests.
+// ---------------------------------------------------------------------------
+float FresnelSchlick(float f0, float cosTheta)
+{
+    const float m = saturate(1.0 - cosTheta);
+    const float m2 = m * m;
+    return f0 + (1.0 - f0) * m2 * m2 * m;
+}
+
+float DistributionGgx(float ndoth, float alpha)
+{
+    const float a2 = alpha * alpha;
+    const float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    return a2 / max(RT_PATH_PI * denom * denom, 1e-8);
+}
+
+float SmithG1(float ndotv, float alpha)
+{
+    const float a2 = alpha * alpha;
+    return (2.0 * max(ndotv, 0.0)) /
+        max(ndotv + sqrt(a2 + (1.0 - a2) * ndotv * ndotv), 1e-8);
+}
+
+float SmithG2(float ndotv, float ndotl, float alpha)
+{
+    return SmithG1(ndotv, alpha) * SmithG1(ndotl, alpha);
+}
+
+float DirectSpecular(float3 N, float3 V, float3 L, float roughness, float f0)
+{
+    const float ndotl = saturate(dot(N, L));
+    const float ndotv = saturate(dot(N, V));
+    if (ndotl <= 0.0 || ndotv <= 0.0) return 0.0;
+    const float3 H = normalize(V + L);
+    const float ndoth = saturate(dot(N, H));
+    const float vdoth = saturate(dot(V, H));
+    const float alpha = max(roughness * roughness, 1e-4);
+    const float D = DistributionGgx(ndoth, alpha);
+    const float F = FresnelSchlick(f0, vdoth);
+    const float G = SmithG2(ndotv, ndotl, alpha);
+    return D * F * G / max(4.0 * ndotv * ndotl, 1e-6);
+}
+
+float3 SampleCosineHemisphere(float3 N, float u1, float u2)
+{
+    const float r = sqrt(saturate(u1));
+    const float phi = 2.0 * RT_PATH_PI * u2;
+    const float x = r * cos(phi);
+    const float y = r * sin(phi);
+    const float z = sqrt(saturate(1.0 - u1));
+    const float3 helper = (abs(N.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    const float3 T = normalize(cross(helper, N));
+    const float3 B = cross(N, T);
+    return normalize(T * x + B * y + N * z);
+}
+
+bool SampleGgxHalfVector(float3 N, float roughness, float u1, float u2, out float3 H)
+{
+    const float alpha = max(roughness * roughness, 1e-4);
+    const float a2 = alpha * alpha;
+    const float cosTheta = sqrt(saturate((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1e-6)));
+    const float sinTheta = sqrt(saturate(1.0 - cosTheta * cosTheta));
+    const float phi = 2.0 * RT_PATH_PI * u2;
+    const float3 helper = (abs(N.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    const float3 T = normalize(cross(helper, N));
+    const float3 B = cross(N, T);
+    H = normalize(T * cos(phi) * sinTheta + B * sin(phi) * sinTheta + N * cosTheta);
+    return cosTheta > 0.0;
+}
+
+// ---------------------------------------------------------------------------
+// Direct lighting: sun cone visibility + the existing block-light grid
+// ---------------------------------------------------------------------------
+bool TraceShadow(float3 origin, float3 direction, float tmax)
+{
+    PathPayload payload;
+    payload.instance = 0u;
+    payload.t = -1.0;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = 0.0;
+    ray.TMax = max(tmax, 0.0);
+    TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
+             | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_FORCE_OPAQUE,
+             0xFF, 0, 0, 0, ray, payload);
+    return payload.t >= 0.0;
+}
+
+// One stochastic sun-cone ray per call. The BRDF is evaluated at the cone's
+// centre direction S (same convention as rt_lighting.hlsl), so the cone only
+// contributes the soft-shadow visibility fraction.
+float SunVisibility(float3 P, float3 N, float3 S, inout uint rng)
+{
+    const float cosMax = clamp(SunColor.w, -1.0, 1.0);
+    const float u1 = Rand(rng);
+    const float u2 = Rand(rng);
+    float3 L = S;
+    if (cosMax < 0.999999)
+    {
+        const float cosA = lerp(cosMax, 1.0, u1);
+        const float sinA = sqrt(saturate(1.0 - cosA * cosA));
+        const float phi = 2.0 * RT_PATH_PI * u2;
+        const float3 helper = (abs(S.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        const float3 T = normalize(cross(helper, S));
+        const float3 B = cross(S, T);
+        L = normalize(S * cosA + (T * cos(phi) + B * sin(phi)) * sinA);
+    }
+    if (dot(N, L) <= 0.0) return 0.0;
+    return TraceShadow(P + N * RT_PATH_SHADOW_BIAS, L, max(PathParams.y, 1.0)) ? 1.0 : 0.0;
+}
+
+// Diffuse-only local block lights (the prototype does not spend rays on
+// analytic GGX highlights from every grid light). Formula and grid are the
+// existing rt_lighting.hlsl conventions.
+float3 LocalBlockLight(float3 P, float3 N, inout uint rng)
+{
+    float3 sum = float3(0.0, 0.0, 0.0);
+    const uint total = (uint)max(Counts.y, 0.0);
+    if (total == 0u) return sum;
+
+    const int cells = max((int)LightParams.x, 1);
+    const float cellSize = max(LightParams.y, 1.0);
+    const uint cap = (uint)max(LightParams.z, 1.0);
+    const uint indexBase = (uint)max(LightParams.w, 0.0);
+    const float span = (float)cells * cellSize;
+    const int3 c = (int3)floor((P - CameraPos.xyz + 0.5 * span) / cellSize);
+    if (any(c < 0) || any(c >= cells)) return sum;
+
+    const uint cell = (uint)((c.y * cells + c.z) * cells + c.x);
+    const uint count = min(min(LightGrid[cell], cap), min(total, (uint)RT_PATH_LIGHT_MAX));
+    [loop] for (uint i = 0u; i < count; ++i)
+    {
+        const uint li = LightGrid[indexBase + cell * cap + i];
+        if (li >= total) continue;
+        const float4 posRange = LightData[li * 2u + 0u];
+        const float4 colInt = LightData[li * 2u + 1u];
+        const float3 toL = posRange.xyz - P;
+        const float d2 = dot(toL, toL);
+        if (d2 <= 1e-8) continue;
+        const float3 L = toL * rsqrt(d2);
+        const float ndl = saturate(dot(N, L));
+        if (ndl <= 0.0) continue;
+        const float range = max(posRange.w, 0.5);
+        const float w = saturate(1.0 - d2 / (range * range));
+        const float att = (w * w) / (1.0 + d2);
+        const float3 e = colInt.rgb * colInt.w * att * ndl;
+        const float t = sqrt(d2) - 1e-3;
+        if (t <= 0.0) continue;
+        if (TraceShadow(P + N * RT_PATH_SHADOW_BIAS, L, t))
+            sum += e;
+    }
+    return sum;
+}
+
+void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
+               float3 f0, bool includeLocal, inout uint rng,
+               out float3 dDiffuse, out float3 dSpecular)
+{
+    dDiffuse = float3(0.0, 0.0, 0.0);
+    dSpecular = float3(0.0, 0.0, 0.0);
+    const float3 S = normalize(SunDirection.xyz);
+    const float3 sunRadiance = SunColor.rgb * max(SunDirection.w, 0.0);
+    const float ndl = saturate(dot(N, S));
+    if (ndl > 0.0)
+    {
+        const float visibility = SunVisibility(P, N, S, rng);
+        if (visibility > 0.0)
+        {
+            dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunRadiance * ndl * visibility;
+            const float spec = DirectSpecular(N, V, S, roughness, f0.x);
+            dSpecular += sunRadiance * (ndl * spec) * visibility;
+        }
+    }
+    if (includeLocal)
+    {
+        const float3 local = LocalBlockLight(P, N, rng);
+        dDiffuse += albedo * (1.0 / RT_PATH_PI) * local;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ray-gen
+// ---------------------------------------------------------------------------
+[shader("raygeneration")]
+void PathTraceRayGen()
+{
+    const uint2 pix = DispatchRaysIndex().xy;
+    const uint2 dims = DispatchRaysDimensions().xy;
+    if (pix.x >= dims.x || pix.y >= dims.y) return;
+
+    const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
+                              1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
+    const float3 primary = normalize(CameraForward.xyz
+        + CameraRight.xyz * (ndc.x * CameraRight.w)
+        + CameraUp.xyz * (ndc.y * CameraUp.w));
+    const float3 rayOrigin = CameraPos.xyz;
+    const float tmax = max(PathParams.y, RT_PATH_TMAX_DEFAULT);
+
+    uint rng = (uint)pix.x * 1973u + (uint)pix.y * 9277u
+        + (uint)max(CameraForward.w, 0.0) * 26699u
+        + (uint)max(PathParams.w, 0.0) * 314159u + 0x9E3779B9u;
+    rng = PcgNext(rng);
+
+    // Trace the opaque and translucent TLASes independently and keep the nearer
+    // surface. The main TLAS excludes layer-2, so this is also the water mask.
+    PathPayload opaque;
+    opaque.instance = 0u;
+    opaque.t = -1.0;
+    RayDesc ray;
+    ray.Origin = rayOrigin;
+    ray.Direction = primary;
+    ray.TMin = 0.01;
+    ray.TMax = tmax;
+    TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+             0xFF, 0, 0, 0, ray, opaque);
+
+    PathPayload wet;
+    wet.instance = 0u;
+    wet.t = -1.0;
+    TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+             0xFF, 0, 0, 0, ray, wet);
+
+    const bool opaqueHit = opaque.instance != 0u;
+    const bool waterHit = wet.instance != 0u;
+    if (!opaqueHit && !waterHit)
+    {
+        const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
+        OutDirectDiffuse[pix] = zero;
+        OutIndirectDiffuse[pix] = zero;
+        OutDirectSpecular[pix] = zero;
+        OutIndirectSpecular[pix] = zero;
+        return;
+    }
+    const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
+    const float primaryT = useWater ? wet.t : opaque.t;
+    const uint primaryInstance = useWater ? wet.instance : opaque.instance;
+    float3 P = rayOrigin + primary * primaryT;
+    float3 N;
+    float3 albedo;
+    float roughness;
+    float3 f0;
+    if (useWater)
+    {
+        N = float3(0.0, 1.0, 0.0);
+        if (dot(N, primary) > 0.0) N = -N;
+        albedo = float3(0.0, 0.0, 0.0);
+        roughness = 0.05;
+        f0 = float3(0.02, 0.02, 0.02);
+    }
+    else
+    {
+        N = BlockFaceNormal(P, primary);
+        LoadMaterial(primaryInstance, albedo, roughness, f0);
+    }
+
+    float3 directDiffuse, directSpecular;
+    AddDirect(P, N, -primary, albedo, roughness, f0, true, rng,
+              directDiffuse, directSpecular);
+
+    float3 indirectDiffuse = float3(0.0, 0.0, 0.0);
+    float3 indirectSpecular = float3(0.0, 0.0, 0.0);
+    float3 throughput = float3(1.0, 1.0, 1.0);
+    float3 V = -primary;
+    bool specularOnly = useWater;
+    int firstLobe = 0; // 0 = diffuse, 1 = specular
+    const int maxBounces = clamp((int)PathParams.x, 0, 4);
+
+    [loop] for (int bounce = 0; bounce < maxBounces; ++bounce)
+    {
+        // Choose one continuation lobe. At bounce 0 this choice defines which
+        // indirect signal owns the whole rest of the path.
+        const float ndotv = saturate(dot(N, V));
+        float pSpec = clamp(FresnelSchlick(f0.x, ndotv), SurfaceParams.z, SurfaceParams.w);
+        if (specularOnly || albedo.r + albedo.g + albedo.b <= 1e-5)
+            pSpec = 1.0;
+        if (pSpec <= 0.0) pSpec = 1e-4;
+        const bool chooseSpecular = (Rand(rng) < pSpec);
+        const int lobe = chooseSpecular ? 1 : 0;
+        if (bounce == 0) firstLobe = lobe;
+
+        float3 L;
+        if (chooseSpecular)
+        {
+            float3 H;
+            // Consume RNG in an explicit order; HLSL does not guarantee function-argument
+            // evaluation order, so passing Rand() twice inline would not be portable.
+            const float su1 = Rand(rng);
+            const float su2 = Rand(rng);
+            if (!SampleGgxHalfVector(N, roughness, su1, su2, H))
+                break;
+            L = reflect(-V, H);
+            const float ndotl = saturate(dot(N, L));
+            const float ndoth = saturate(dot(N, H));
+            const float vdoth = saturate(dot(V, H));
+            if (ndotl <= 0.0 || ndotv <= 0.0 || vdoth <= 0.0 || ndoth <= 1e-5)
+                break;
+            const float alpha = max(roughness * roughness, 1e-4);
+            const float G = SmithG2(ndotv, ndotl, alpha);
+            const float F = FresnelSchlick(f0.x, vdoth);
+            // NDF-sampled GGX weight, after dividing by the lobe probability.
+            const float weight = F * G * vdoth / max(ndotv * ndoth, 1e-6);
+            throughput *= float3(weight, weight, weight) / pSpec;
+        }
+        else
+        {
+            const float du1 = Rand(rng);
+            const float du2 = Rand(rng);
+            L = SampleCosineHemisphere(N, du1, du2);
+            throughput *= albedo / max(1.0 - pSpec, 1e-4);
+        }
+        const float firefly = max(PathParams.z, 1.0);
+        throughput = min(throughput, float3(firefly, firefly, firefly));
+        V = -L;
+
+        // Offset the secondary origin along the geometric normal.
+        const float3 nextOrigin = P + N * RT_PATH_BIAS;
+        PathPayload next;
+        next.instance = 0u;
+        next.t = -1.0;
+        RayDesc nextRay;
+        nextRay.Origin = nextOrigin;
+        nextRay.Direction = L;
+        nextRay.TMin = 1e-4;
+        nextRay.TMax = tmax;
+        TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                 0xFF, 0, 0, 0, nextRay, next);
+
+        if (next.instance == 0u)
+        {
+            // Environment terminates the path; classification stays that of
+            // the first scattering lobe.
+            const float3 radiance = throughput * SkyRadiance(L);
+            if (firstLobe == 0) indirectDiffuse += radiance;
+            else indirectSpecular += radiance;
+            break;
+        }
+
+        P = nextOrigin + L * next.t;
+        N = BlockFaceNormal(P, L);
+        LoadMaterial(next.instance, albedo, roughness, f0);
+        specularOnly = false;
+        float3 dd, ds;
+        AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);
+        const float3 radiance = throughput * (dd + ds);
+        if (firstLobe == 0) indirectDiffuse += radiance;
+        else indirectSpecular += radiance;
+    }
+
+    const float firefly = max(PathParams.z, 1.0);
+    directDiffuse = min(max(directDiffuse, 0.0), float3(firefly, firefly, firefly));
+    indirectDiffuse = min(max(indirectDiffuse, 0.0), float3(firefly, firefly, firefly));
+    directSpecular = min(max(directSpecular, 0.0), float3(firefly, firefly, firefly));
+    indirectSpecular = min(max(indirectSpecular, 0.0), float3(firefly, firefly, firefly));
+    OutDirectDiffuse[pix] = float4(directDiffuse, 1.0);
+    OutIndirectDiffuse[pix] = float4(indirectDiffuse, 1.0);
+    OutDirectSpecular[pix] = float4(directSpecular, 1.0);
+    OutIndirectSpecular[pix] = float4(indirectSpecular, 1.0);
+}
+
+[shader("closesthit")]
+void ClosestHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    payload.instance = InstanceID() + 1u;
+    payload.t = RayTCurrent();
+}
+
+[shader("miss")]
+void Miss(inout PathPayload payload)
+{
+    payload.instance = 0u;
+    payload.t = 0.0;
+}

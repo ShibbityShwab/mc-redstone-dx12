@@ -108,11 +108,15 @@ pub enum ShaderId {
     /// True surface-class mask (`rt_surface_class.hlsl`): one primary-coverage ray for the
     /// reversed-Z far band that a depth epsilon cannot classify.
     RtSurfaceClass,
+    /// Opt-in path-tracing prototype (`rt_path_trace.hlsl`): direct/indirect diffuse and
+    /// specular signals over the existing main and water TLASes. Offscreen only; not wired to the
+    /// client or shipped defaults.
+    RtPathTrace,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
@@ -138,6 +142,7 @@ impl ShaderId {
         Self::FrameGenPs,
         Self::FrameGenHdrPs,
         Self::RtSurfaceClass,
+        Self::RtPathTrace,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -167,6 +172,7 @@ impl ShaderId {
             Self::FrameGenPs => "framegen_ps",
             Self::FrameGenHdrPs => "framegen_hdr_ps",
             Self::RtSurfaceClass => "rt_surface_class",
+            Self::RtPathTrace => "rt_path_trace",
         }
     }
 }
@@ -468,6 +474,11 @@ const REFLECTION_ENTRY: EntryPoint = EntryPoint {
     names: &["ReflectionRayGen", "ClosestHit", "Miss"],
 };
 
+const PATH_TRACE_ENTRY: EntryPoint = EntryPoint {
+    kind: EntryKind::Library,
+    names: &["PathTraceRayGen", "ClosestHit", "Miss"],
+};
+
 const NRC_ENTRY: EntryPoint = EntryPoint {
     kind: EntryKind::PerEntry,
     names: &[
@@ -542,6 +553,7 @@ const BLIT_HDR_HUD_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_hud_ps.hlsl");
 const FRAMEGEN_PS_HLSL: &str = include_str!("../hlsl/framegen_ps.hlsl");
 const FRAMEGEN_HDR_PS_HLSL: &str = include_str!("../hlsl/framegen_hdr_ps.hlsl");
 const RT_SURFACE_CLASS_HLSL: &str = include_str!("../hlsl/rt_surface_class.hlsl");
+const RT_PATH_TRACE_HLSL: &str = include_str!("../hlsl/rt_path_trace.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -1070,6 +1082,29 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
                 primary ray for the ambiguous far band. Exports RayGen/ClosestHit/Miss so the \
                 shared RTPSO/SBT builder owns it. `t0` depth, `t1` main TLAS, `t2` water TLAS, \
                 `u0` R32F class (0 none / 1 opaque / 2 water).",
+    },
+    ShaderDesc {
+        id: ShaderId::RtPathTrace,
+        display_name: "Opt-in path-tracing prototype (direct/indirect diffuse + specular)",
+        source_path: "renderer/crates/shaders/hlsl/rt_path_trace.hlsl",
+        source: RT_PATH_TRACE_HLSL,
+        entry: PATH_TRACE_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "RES-PATHTRACE",
+        owner: "redstone-rt::path_trace (offscreen prototype)",
+        notes: "Rust-owned research prototype, no C++ oracle and no client/native consumer yet. \
+                Traces the existing main + water TLASes, uses a block-grid geometric normal and a \
+                per-instance proxy material table, and writes four RGBA16F signals for AMD RR \
+                1.2.1: direct/indirect diffuse and direct/indirect specular. Water is a primary \
+                Fresnel reflector only; texture/normal-map/entity/material-grid shading is the \
+                next integration step. See docs/PATH-TRACING-PROTOTYPE-2026-12-14.md.",
     },
 ];
 
@@ -1672,6 +1707,13 @@ mod tests {
                 &["RayGen", "ClosestHit", "Miss"],
                 CompilePath::BuildTimeDxc,
             ),
+            (
+                ShaderId::RtPathTrace,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["PathTraceRayGen", "ClosestHit", "Miss"],
+                CompilePath::BuildTimeDxc,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -1995,7 +2037,7 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=23"));
+        assert!(first.contains("authored=24"));
         assert!(first.contains("pending=6"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {

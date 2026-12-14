@@ -76,7 +76,7 @@ fn header_recorded_sha256(text: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 23, "authored shader count");
+    assert_eq!(ALL_SHADERS.len(), 24, "authored shader count");
     assert_eq!(
         PENDING_SHADERS.len(),
         6,
@@ -111,7 +111,8 @@ fn catalog_sizes_are_pinned() {
             "blit_hdr_hud_ps",
             "framegen_ps",
             "framegen_hdr_ps",
-            "rt_surface_class"
+            "rt_surface_class",
+            "rt_path_trace"
         ]
     );
 }
@@ -617,7 +618,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=23 pending=6 rt_libraries=3"));
+    assert!(first.contains("authored=24 pending=6 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }
