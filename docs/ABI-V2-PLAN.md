@@ -18,7 +18,8 @@
 
 | Check | Command | Result (2026-12-14) |
 |---|---|---|
-| Contract drift | `python renderer/tools/abi/gen_abi.py --check` | `OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13`, exit 0 |
+| Contract drift | `python renderer/tools/abi/gen_abi.py --check` | `OK java=197 exports=199 manifest=199 orphans=2 implemented=182 stubs=17 unaccounted=0 signatures=197 doc=fresh regen=safe cpp_sources=13`, exit 0 |
+| Signature gate | `gen_abi.py --verify-javap <javap -p -s Dx12Native.class>` | `javap OK java=197 descriptors=197`, exit 0 (re-run for this memo against the built class, JDK 25) |
 | Stub accounting | `python renderer/tools/abi/stub_audit.py --json` | `exports=199 implemented=182 stubs=17 intentional=17 unaccounted=[]`, exit 0 |
 | Oracle snapshot | `renderer/tools/abi/data/cpp-exports.txt` | 199 `Java_*` + 9 non-JNI = 208 named exports |
 | Java surface | recursive count under `java-mod/src/main/java` | **83** files, **9** packages |
@@ -104,23 +105,31 @@ There is no third-party binder, no FFM/`jextract` consumer, and none planned bef
 **"the C++↔Rust drop-in diff stays meaningful"**, not "external code links us". That single fact
 makes the rename a scheduling question rather than a compatibility event.
 
-### 1.4 What the gates can see — and the three blind spots
+### 1.4 What the gates can see — and what is still blind
 
-This is the most important section for both halves of the task.
+This is the most important section for both halves of the task. The first gap below was closed
+during the writing of this memo; the other two are open.
 
 | Gate | Compares | Blind to |
 |---|---|---|
-| `gen_abi.py --check` (`:213-233`) | **name sets only** (Java decls ↔ manifest ↔ frozen snapshot) | signatures, prefixes, additions |
-| `gen_abi.py --verify-dll` (`:616-625`) | **name sets only**, `missing`/`extra` must both be 0 | signatures; any intentional addition |
+| `gen_abi.py --check` | **name sets** (Java ↔ manifest ↔ frozen snapshot) **+ every Java descriptor vs the checked-in snapshot** (`validate_signatures`) **+ each Rust export's signature shape vs what the generator would emit** (`plan_export_files`) **+ ABI.md freshness** + manifest-status/allowlist agreement | additions (no slot for them); a second declaration prefix |
+| `gen_abi.py --verify-dll` | **name sets only**, `missing`/`extra` must both be 0 (dumpbin carries no descriptors) | signatures; any intentional addition |
+| `gen_abi.py --verify-javap` | compiled-class descriptors vs the Java source snapshot — the only gate that crosses source → bytecode | the oracle; additions |
 | `stub_audit.py` (`:16-18`, `:39-53`) | method name + whether the body calls a real crate fn | signatures; **any symbol not matching the hardcoded prefix** |
-| `count_java_callers` (`:391-405`) | literal `Dx12Native.` occurrences | a second declaration class (reports 0 callers) |
+| `count_java_callers` | literal `Dx12Native.` occurrences | a second declaration class (reports 0 callers) |
 
-1. **Descriptor-blind.** `build_methods()` compares membership only; parsed Java/C++ signatures are
-   used *exclusively to render the doc table* (`gen_abi.py:382-388`, `:570-575`). A change like
-   `int firstIndex` → `long firstIndex` on an existing method keeps the name, keeps the short symbol
-   (which carries no descriptor), passes every gate, and then misreads registers at runtime.
-   **No gate in this repo can detect it.** A v2 that claims `v1 ⊂ v2` must add a descriptor-level
-   diff first (§5, T2).
+1. **Descriptor coverage: closed for v1 (2026-12-14); one seam left.** `--check` rebuilds every
+   descriptor from `Dx12Native.java` and compares it to `renderer/tools/abi/data/java-signatures.txt`
+   (197 pinned descriptors), then re-parses each Rust export and refuses to proceed if its signature
+   shape differs from the shape the generator would emit from the Java/manifest contract.
+   `--verify-javap` crosses the last boundary — compiled bytecode — and was re-run for this memo:
+   `javap OK java=197 descriptors=197`. So the earlier "`int`→`long` passes every gate" hole is
+   **closed for v1**. A rename now churns the snapshot (its header and the one `Dx12FenceCallback`
+   descriptor) without changing any native signature: that churn is legitimate and must not be read
+   as a contract break.
+   **Residual seam:** the frozen oracle's own parameter lists are parsed (`parse_cpp_bridges`) but
+   rendered only for the two orphans — never compared to the Java descriptors. Since the oracle *is*
+   the v1 definition, that comparison is the one gap a v2 "prove `v1 ⊂ v2`" claim should still close.
 2. **Prefix-blind.** With a second declaration class the stub audit silently stops counting those
    exports (a v2 stub could ship unaccounted *by being invisible*), and the callers column becomes
    wrong rather than failing. Both tools need the prefix parameterised before a second class exists.
@@ -128,6 +137,10 @@ This is the most important section for both halves of the task.
    §1). So every additive symbol is *by construction* an `EXTRA` that fails `--verify-dll`, and a
    `Java declaration without DLL export` that fails `--check`. **Additive v2 is impossible until the
    generator can express "expected addition".** That is a tooling precondition, not a preference.
+   Re-confirmed 2026-12-14 by the generator's own author: the new signature gate closes the
+   re-signature hole **for v1**, but `build_methods` and `--verify-dll` still pin the 199 frozen
+   symbols, so a new declaration or a new DLL symbol still fails. v2 needs an explicit additions
+   concept or a separate v2 checker.
 
 ---
 
@@ -214,7 +227,7 @@ re-signature them. Don't: a new symbol costs one line, and a changed one costs t
 |---|---|---|---|---|
 | **A** | New export(s) under the **same** class (`Java_com_xgdt…_dx12DrawBatch`) | new `public static native` in `Dx12Native` | 1 new export + behaviour | v1 DLL ⇒ `UnsatisfiedLinkError` on **first invocation**; must be probed, not assumed (§3.3). Also breaks the exact-count docs (`197/199`) and `--check` until the generator learns additions |
 | **B** | New declaration class in a **new package**, v2 methods only | e.g. `com.redstonerender.native.NativeV2` | second prefix in generator + audit | two classes to keep aligned; §1.4 prefix-blind tools must be fixed first; `count_java_callers` reports 0 for every v2 method |
-| **C** | Adopt an existing **orphan** instead of adding a symbol | 1 declaration line | **none** — already implemented in both DLLs | none on the DLL side. `dx12DrawIndexedIndirectCount`'s parameter order is `ctx, commands, offset, countBuffer, countOffset, maxCommandCount` (`native/src/jni_bridge_p6.cpp:175-180`); Rust already records the real call (`exports/w6.rs:897-917` → `bridge::draw_indexed_indirect_count` → `state::record_indexed_indirect` with a count buffer), so only `java` + the manifest `orphans` list change. `ABI.md`'s "false stub" note for this symbol is stale |
+| **C** | Adopt an existing **orphan** instead of adding a symbol | 1 declaration line | **none** — already implemented in both DLLs | none on the DLL side. `dx12DrawIndexedIndirectCount`'s parameter order is `ctx, commands, offset, countBuffer, countOffset, maxCommandCount` (`native/src/jni_bridge_p6.cpp:175-180`); Rust already records the real call (`exports/w6.rs:897-917` → `bridge::draw_indexed_indirect_count` → `state::record_indexed_indirect` with a count buffer), so only `java` + the manifest `orphans` list change. `ABI.md` now records it as *IMPLEMENTED (orphan): the Rust body is wired; it has no Java declaration or caller, so the adapter cannot reach it* |
 | **D** | No new export; solve it in Java + existing exports | none | none | the §4 investigation says the terrain batch is not expressible today |
 
 **C is the cheapest possible v2 and nobody is blocked on it.** Both DLLs already export a GPU-count
@@ -256,9 +269,9 @@ keeps v2 honest.
 
 ### 3.4 Migration steps (same for A/B, order matters)
 
-1. Fix the tools **first** (§5, T1–T3): addition list in the manifest, prefix-parameterised audit,
-   descriptor diff. Without these, step 2 makes the daily `gen_abi.py --check` fail and nobody will
-   notice the difference between "expected addition" and "drift".
+1. Fix the tools **first** (§5, T1/T3; T2 landed 2026-12-14): an addition slot in the manifest and a
+   prefix-parameterised audit — the descriptor diff already exists, so a signature change is no longer
+   the risk; an unexpressive symbol set is.
 2. Add the v2 symbol(s) + Java declaration + Rust wrapper; classify as `implemented` (a v2 *stub*
    shipping is unacceptable — `stub_audit.py` will flag it unless allowlisted, and it should not be
    allowlisted).
@@ -348,8 +361,8 @@ rename or capability.
 
 | ID | Test | Where | Pass criterion |
 |---|---|---|---|
-| **T1** | Addition-aware contract check | `gen_abi.py --check` | exit 0 with `exports=199+(N additions)`, and the additions listed by name, never inflating "orphans" |
-| **T2** | **Descriptor diff** (new) | `javap -p -s` the compiled `Dx12Native` and diff against a committed dump + `abi_manifest.json` | 0 differences for the 197 v1 declarations. Closes the §1.4 blind spot; the only gate that can prove `v1 ⊂ v2`. The repo already has the convention: `java-mod/api-dump/*.txt` are `javap` dumps **with** `descriptor:` lines (e.g. `com_mojang_renderpearl_api_device_DeviceLimits.txt`), so committing one dump of `Dx12Native` makes any signature change visible in `git diff` with zero tooling |
+| **T1** | Addition-aware contract check | `gen_abi.py --check` | exit 0 with `exports=199+(N additions)` and the additions listed by name, never inflating "orphans". Note the gate also requires `ABI.md` to be **regenerated in the same change** (a stale doc fails `--check`), so a v2 addition is never a symbol-only commit |
+| **T2** | **Descriptor diff** — *exists now* | a real `javap -p -s` dump of the built class passed to `gen_abi.py --verify-javap`, plus `--check`'s `signatures=` field | 0 differences for the 197 v1 declarations, 0 Rust signature-shape mismatches. Closes the §1.4 blind spot for v1; the remaining seam (oracle parameter lists are not compared) is the one a `v1 ⊂ v2` claim still needs. Snapshot refresh (`--dump-signatures`) is a **reviewed** ABI action, not a routine one |
 | **T3** | Prefix-parameterised stub audit | `stub_audit.py` | exit 0 with every export under *either* prefix counted; 0 unaccounted |
 | **T4** | Export diff, both directions | `gen_abi.py --verify-dll renderer/out/dx12_mc.dll` | `missing=0 extra=0` against v1, plus a separate explicit line for v2 additions; extra-but-undeclared still fails |
 | **T5** | Temp-JVM smoke, split by class | `System.load` + reflective invoke | 197/197 v1 declarations still resolve against the v2 Rust DLL **and** against the v1 oracle DLL; the v2 class resolves only against the v2 DLL and is *expected* to throw `UnsatisfiedLinkError` on the oracle (that is the probe-guard test) |
@@ -359,11 +372,12 @@ rename or capability.
 | **T9** | Rename completeness (rename only) | `grep` for `com.xgdt` outside `java-mod` | only legitimate historical references remain (docs/archive, evidence); 0 in live config, 0 in code strings, 0 in test paths |
 | **T10** | Rust test that reads Java source | `cargo test -p redstone-rt the_java_camera_block_layout_matches_the_parser` | passes post-rename (path updated) |
 
-T2 and T3 do not exist today; T1/T4 exist but cannot express additions. **None of this is
-automated.** The factory unit tier has no ABI sensor (`factory/cli.py` static list: `factory_state`,
-`context_budget`, `hlsl_embed_drift`, `scenario_schema`, `scripts_present`, `sensors`, `spec_pins`) —
-the ABI gate is a documented manual command. Adding a ~10 s `static.abi_contract` sensor to the unit
-tier is the cheapest way to stop the next drift, and it makes T1–T4 real rather than aspirational.
+As of 2026-12-14 **T2 exists** and T1/T4 exist but cannot express additions; **T3 does not exist**
+(`stub_audit.py:17` still hardcodes the prefix). **None of this is automated.** The factory unit tier
+has no ABI sensor (`factory/cli.py` static list: `factory_state`, `context_budget`,
+`hlsl_embed_drift`, `scenario_schema`, `scripts_present`, `sensors`, `spec_pins`) — the ABI gate is a
+documented manual command. Adding a ~10 s `static.abi_contract` sensor to the unit tier is the
+cheapest way to stop the next drift, and it makes T1–T4 real rather than aspirational.
 
 ---
 
@@ -398,7 +412,7 @@ package rename the first act of the cutover rather than a v2 feature.**
 
 | Stage | Work | Gate | Why now / not now |
 |---|---|---|---|
-| **S0** (now, ~1 day, no ABI risk) | T1–T3: addition list, descriptor diff, prefix-parameterised audit; add `static.abi_contract` to the unit tier | T1–T3 green | Every later stage depends on it; it is also the only thing that would catch a *renamed* symbol being silently mis-declared |
+| **S0** (now, ~half a day left, no ABI risk) | T2 landed 2026-12-14; what remains of S0 is T1 (addition slot) + T3 (prefix-parameterised audit) + `static.abi_contract` in the unit tier | T1, T3 green with T2 | Every later stage depends on it; it is also the only thing that would catch a *renamed* symbol being silently mis-declared |
 | **S1** (only if the LOD target is a release gate) | argument-buffer readback diagnostic (existing exports) → re-enable `maxDrawIndirectDrawCount` behind a config flag → measure | T7, T8 | Decides §4 without touching the ABI. This is the cheapest real win and it is currently unowned |
 | **S2** (only if S1 fails) | one additive v2 symbol for batch recording, in a **new** declaration class in a **new** package; probe token + v1 fallback | T1–T6, T7 | The new package is how the rename *starts* — new code adopts it, old code keeps `com.xgdt.dx12.dx12.Dx12Native` (option R3) |
 | **S3** (W7 cutover) | delete the C++ oracle, delete the old class and package, delete the dual-prefix machinery | T9, T10 | At that point the rename is free: no A/B lane needs the v1 symbol names |
@@ -446,7 +460,10 @@ Explicitly **not** recommended:
 |---|---|
 | 199 exports / 197 declarations / 2 orphans; 182 implemented, 17 stubs | live `--check` / `stub_audit.py`, §0 |
 | Symbol prefix, no `_1` escaping, class/package must stay | `renderer/docs/PORTING-MANIFEST-support.md:103-105`; `gen_abi.py:38`; `stub_audit.py:17` |
-| Gates compare names only | `gen_abi.py:213-233`, `:616-625`, `:391-405`; `stub_audit.py:16-18` |
+| `--check` compares names, descriptors, Rust signature shape, status and doc freshness | live run in §0; `gen_abi.py` `build_methods` / `validate_signatures` / `plan_export_files` |
+| `--verify-dll` is still a name-set diff (dumpbin has no descriptors) | `gen_abi.py` `verify_dll` |
+| Descriptor chain: Java source → snapshot → Rust export shape → bytecode | `renderer/tools/abi/data/java-signatures.txt`; `--verify-javap` (live run in §0); `renderer/docs/ABI.md` §"Signature gate (T2)" |
+| `stub_audit` prefix still hardcoded (T3 gap) | `stub_audit.py:17` |
 | Static `Dx12Native` contract | `java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java:11-14` |
 | Bench entrypoints / mixin package as string literals | `fabric.mod.json:19-20`; `redstonerender.mixins.json:3` |
 | Silent profiler filter | `Dx12StackSampler.java:79`, `:101-102` |
