@@ -3,14 +3,14 @@
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
 
-Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `d6bc3f6`; the W7 candidate is
-`swarm/w7-refresh` (`fda1adb` + its docs commit) and is **not merged** to main.
+Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `e25f2bf`; the W7 candidate is
+`swarm/w7-refresh` (`cf1c0e7` + its records commit) and is **not merged** to main.
 
 ## 1. Current truth
 
 | Item | Value | Evidence |
 |---|---|---|
-| Branch / head | `redstone-render` @ `d6bc3f6` (main); W7 candidate `swarm/w7-refresh` @ `fda1adb` + docs commit | `git log` |
+| Branch / head | `redstone-render` @ `e25f2bf` (main); W7 candidate `swarm/w7-refresh` @ `cf1c0e7` + records commit | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
 | Oracle role | tag-only: `native/` is deleted on the W7 merge candidate; `java-mod/` is reference for the adapter. No new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
 | W7 cutover | **prepared, not merged**: refreshed merge candidate on `swarm/w7-refresh` (2026-12-14) merges current main into the candidate, deletes `native/` and makes build/deploy Rust-only; CPU gates re-run, no client/GPU evidence | [W7-MERGE-CANDIDATE](W7-MERGE-CANDIDATE-2026-12-14.md) |
@@ -71,9 +71,10 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
   CPU-verified only (build, `--list` 51/51, classifier unit tests, 19/19 static); no GPU
   probe or client ran. See [GPU-SENSOR-2026-12-14.md](GPU-SENSOR-2026-12-14.md).
 - **W7 candidate refreshed onto current main (2026-12-14).** `swarm/w7-refresh` merges
-  `d6bc3f6` into the cutover candidate (`fda1adb`): the RR-cloud fix, the 51-probe GPU tier,
-  the transactional install + install QA, the FFX SEH waiver and the owner packet are in; 8
-  conflicts resolved keeping current main's behaviour and the Rust-only cutover. CPU evidence
+  `d6bc3f6` into the cutover candidate (`fda1adb`) and then main's later parity-probe commits
+  through `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional
+  install + install QA, the FFX SEH waiver and the owner packet are in; 8 conflicts resolved
+  keeping current main's behaviour and the Rust-only cutover. CPU evidence
   only: build 3,134,464 B sha `69738494…`; `cargo test --workspace` 617 passed / 0 failed; ABI
   197 Java / 199 exports, `--verify-dll` 199/199, 0 unaccounted; factory static 19 checks
   fail=0 (1 pre-existing context warn), 31 unit tests OK, unit run `RUN-20261214-144914-ae54f8`

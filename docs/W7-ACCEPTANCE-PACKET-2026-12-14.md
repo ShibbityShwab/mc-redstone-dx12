@@ -6,8 +6,8 @@ legal/signing) can close, and an exact read of [OWNER-DECISIONS.md](OWNER-DECISI
 
 | | |
 |---|---|
-| Decision | merge `swarm/w7-refresh` @ `fda1adb` (refreshed candidate; predecessor `swarm/w7-merge` @ `44dbb8b`) into the integration line → C++ oracle becomes tag-only |
-| Candidate | `fda1adb` = merge of current main `d6bc3f6` into `44dbb8b`, which is `4402a7e` (`swarm/w7-dryrun`, W7 cutover) merged into `b9d4f76` and synced with `b595b4f` |
+| Decision | merge `swarm/w7-refresh` @ `cf1c0e7` (refreshed candidate; predecessor `swarm/w7-merge` @ `44dbb8b`) into the integration line → C++ oracle becomes tag-only |
+| Candidate | `cf1c0e7` = merge of current main `e25f2bf` into `fda1adb`, which is `d6bc3f6` merged into `44dbb8b` (`4402a7e` W7 cutover merged into `b9d4f76`, synced with `b595b4f`) |
 | Evidence cut-off | 2026-12-14 14:49 +07 (refresh candidate tip); no client/GPU evidence exists at this commit |
 | Decision record | [OWNER-DECISIONS.md](OWNER-DECISIONS.md) (2026-12-14) — D1–D9 decided/deferred there, not here |
 | Operational plan | [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) — gates G1–G9, steps 0–10 |
@@ -18,9 +18,10 @@ static, factory, install packaging all green); the *renderer* is not certified a
 four classes of item are still yours — owner gates, AMD legal, code signing, and client/GPU evidence.
 
 **Refresh note (2026-12-14, after the cut-off).** The candidate was refreshed onto current main:
-`swarm/w7-refresh` @ `fda1adb` merges `d6bc3f6` (RR cloud fix, the 51-probe Rust GPU tier,
-transactional install + install QA, the FFX SEH waiver, this packet) into the W7 cutover with 8
-conflicts resolved. The refreshed CPU evidence is in
+`swarm/w7-refresh` merges `d6bc3f6` (RR cloud fix, the 51-probe Rust GPU tier, transactional
+install + install QA, the FFX SEH waiver, this packet) into the W7 cutover (`fda1adb`, 8
+conflicts resolved), then main's later parity-probe commits through `e25f2bf` (`cf1c0e7`, no
+conflicts). The refreshed CPU evidence is in
 [W7-MERGE-CANDIDATE-2026-12-14.md](W7-MERGE-CANDIDATE-2026-12-14.md); the figures in §1–§3 below
 remain those measured on `44dbb8b` unless that record updates them, and the four open classes are
 unchanged.
@@ -279,7 +280,7 @@ names what a "no" blocks.
 
 | # | Question | If no |
 |---|---|---|
-| M1 | Merge `swarm/w7-refresh` @ `fda1adb` into the integration line, accepting that `native/` becomes tag-only from that commit? | W7 stays unmerged; the oracle stays live; one-tree product claim unmet. Nothing else in this packet is consumed |
+| M1 | Merge `swarm/w7-refresh` @ `cf1c0e7` into the integration line, accepting that `native/` becomes tag-only from that commit? | W7 stays unmerged; the oracle stays live; one-tree product claim unmet. Nothing else in this packet is consumed |
 | M2 | Accept the **disclosed ABI gate reduction** (`cpp_sigs` 197 → 0 without a tag checkout), with the snapshot + manifest as the contract and `--repo-root` as the restore path? | Restore the full gate first: run `gen_abi.py --check` with `REDSTONE_CPP_ORACLE_ROOT` at a tag worktree, and record that in the acceptance run |
 | M3 | Accept the merge **before** G8 (mask) and step 6 (Rust baseline) are closed — i.e. accept that `check.ps1` will fail the next baseline until they are? | Order it the other way: fix masks + record the Rust baseline first, then merge. Costs one client window and one more day of a two-tree repo |
 | M4 | Accept that the merge is landing with **no client/GPU evidence at this commit** (§2.6)? | Run the shader/smoke/gfx tiers first (GPU lease) — this is the only row that would falsify "the renderer still works" |

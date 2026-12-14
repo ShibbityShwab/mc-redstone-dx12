@@ -7,18 +7,18 @@ claim and it carries no new client/GPU evidence.
 
 | | |
 |---|---|
-| Candidate tree commit | `fda1adb` = `git merge --no-ff d6bc3f6` into `44dbb8b` (parents `44dbb8b`, `d6bc3f6`) |
-| Current main merged in | `d6bc3f6 factory(gpu): 51/51 probes pass; install QA 78/78` (22 commits since `b595b4f`) |
+| Candidate tree commit | `cf1c0e7` = `git merge --no-ff e25f2bf` into the first refresh merge (parents `f39b829`, `e25f2bf`). First refresh merge: `fda1adb` = `git merge --no-ff d6bc3f6` into `44dbb8b` (parents `44dbb8b`, `d6bc3f6`) |
+| Current main merged in | `e25f2bf probe(parity): isolate foliage/water by RT state and gate on capture registration` (25 commits since `b595b4f`: 22 through `d6bc3f6`, then `bc0147d`, `d9e89e3`, `e25f2bf` merged later the same session) |
 | W7 side | `4402a7e W7 fix(security audit F2)`, parent `08ae875 W7: cut over to the Rust-only native tree (dry-run)`; first main sync `44dbb8b` |
-| Contains current main | yes: `git merge-base --is-ancestor d6bc3f6 HEAD` exits 0, so merging this branch into `redstone-render` fast-forwards |
-| Branch tip | the records commit that contains this file (docs + comment-only edits on top of `fda1adb`; the candidate tree is `fda1adb`) |
+| Contains current main | yes: `git merge-base --is-ancestor e25f2bf HEAD` exits 0, so merging this branch into `redstone-render` fast-forwards |
+| Branch tip | the records commit that contains this file (docs + comment-only edits on top of `cf1c0e7`; the candidate tree is `cf1c0e7`) |
 | Method | `git merge --no-ff` in the `w7-refresh` worktree, **8** content conflicts resolved by hand; CPU-only checks in the merge worktree; one `-NoLaunch` packaging dry-run into a throwaway Prism root under `%TEMP%` |
 | Not used | no Minecraft client, no GPU lease, no in-world run, no client smoke, no benchmark, no parity capture, no GPU probe execution |
 | Verdict | refreshed merge candidate **builds/tests/ABI/static/unit/packaging green** with current main's behaviour preserved; owner, legal, signing and client-evidence blockers remain (section 6) |
 
 ## 1. What the refresh brings in from current main
 
-22 commits (`b595b4f..d6bc3f6`), 91 files, +10,221/-444 in the merge commit:
+22 commits (`b595b4f..d6bc3f6`), 91 files, +10,221/-444 in the first refresh merge:
 
 - **RR cloud fix**: `7df12ca rr(clouds): no-surface guide + real jitter/MV history for the cloud
   footprint`, plus its parity record (`4dedce7`, `61a0536`, `5fe9e61`) and the
@@ -37,6 +37,15 @@ claim and it carries no new client/GPU evidence.
 - **Owner/status docs**: `docs/W7-ACCEPTANCE-PACKET-2026-12-14.md`, `docs/GPU-TIER-2026-12-14.md`,
   `docs/GPU-SENSOR-2026-12-14.md`, `docs/INSTALL-FIX/QA`, `docs/RR-CLOUD-DENOISE`,
   `docs/RUST-BASELINE-DRAFT`, status/owner-decision updates.
+
+Main then advanced by three more commits while this refresh was being verified; they are merged in
+`cf1c0e7` with no conflicts (docs/tools only, no Rust/Java/ABI/packaging input):
+`bc0147d parity(gate): allow missing mask diagnostics; jar metadata tolerance`,
+`d9e89e3 docs(parity): masked gate FAIL; C++ capture registration defect`,
+`e25f2bf probe(parity): isolate foliage/water by RT state and gate on capture registration`
+(`docs/FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md`, `tools/foliage_water_probe.py` + tests,
+`renderer/tools/parity_repro.py` registration guard). `docs/STATUS.md` auto-merged: this branch's
+W7 rows + main's new parity entries.
 
 ## 2. The 8 conflicts and how each was resolved
 
@@ -144,8 +153,10 @@ factory/cli.py run start --tier unit     RUN-20261214-144914-ae54f8
 ```
 
 The context-budget warn is **pre-existing on current main**: `factory/cli.py check-static` on the
-`d6bc3f6` checkout reports 88,574 chars; the unit run measured 88,733 at `fda1adb`, and this
-record brings the tree to 88,828. It is a warn, not a fail.
+`d6bc3f6` checkout reports 88,574 chars; the unit run measured 88,733 at `fda1adb`, and the final
+candidate tree reports 88,828. It is a warn, not a fail. `check-static` and the 31 factory unit
+tests were re-run green on `cf1c0e7`; the merge added no Rust/Java/ABI/packaging input, so the
+build/test/ABI/packaging evidence above still applies.
 
 ### 5.4 Packaging dry-run (`-NoLaunch`, throwaway Prism root)
 
@@ -198,8 +209,8 @@ Owner gates and external facts; none is a code change a swarm may make silently.
 | 3 | **Owner decision G6 (820 validation policy)** | OPEN - 820 remains documented W2 debt; the GPU tier now records it as an allowed warning class, the policy decision is the owner's. |
 | 4 | **AMD legal confirmation** of the bundled-DLL distribution model and notice text | OPEN - `docs/DLL-BUNDLE-NOTICES.md` §6; engineering record only, not legal advice. |
 | 5 | **Code signing** | OPEN - `dx12_mc.dll` and the jar are unsigned (`NotSigned`), no signing step; the dry-run tag is annotated, not GPG-signed. |
-| 6 | **Client/GPU evidence on this candidate** (G3 validation, G4 parity, step 2 one-DLL invariant, step 5 cutover, step 10 matrix) | NOT RUN here by instruction (no client/GPU). Needs the GPU-lease lane and an in-world run on this branch; main's `d6bc3f6` GPU run and RR-cloud parity records are evidence at main, not at this commit. |
-| 7 | **Parity gaps**: RR cloud fix verified, **foliage and water** remain (dynamic masked cross-vendor 42.60 dB median, gate ≥ 41.5 dB); G8 mask coverage depends on a Rust bench run | OPEN - run the dynamic-masked gate and the mask gates on this branch's DLL. |
+| 6 | **Client/GPU evidence on this candidate** (G3 validation, G4 parity, step 2 one-DLL invariant, step 5 cutover, step 10 matrix) | NOT RUN here by instruction (no client/GPU). Needs the GPU-lease lane and an in-world run on this branch; main's `d6bc3f6` 51/51 GPU run and the RR-cloud/foliage records are evidence at main, not at this commit. |
+| 7 | **Parity gaps**: RR cloud fix verified (cloud cross 25.5→40.87 dB). Fresh masked-dynamic attempt (main, `d9e89e3`): **FAIL** — kept region 35.53 dB vs 41.5 dB bound, MAE 0.00288 vs 0.0028, only 5/9 content-valid pairs, Rust mask readback absent. Foliage/water attribution (`e25f2bf`): with RR off the renderers agree on canopy 38.6 / water 38.4 / wall 51.6 dB; water is a forward-pass delta (RT-state invariant), the RR-on residual is the composite's per-frame field, and the C++ `attr-nrc` capture is **7.62 px displaced**, voiding every RR-on cross number that used it. G8 mask coverage depends on a Rust bench run | OPEN - fix/record the registration precondition + Rust mask readback, re-run the masked dynamic gate and the mask gates on this branch's DLL. |
 | 8 | **Rust baseline regeneration (step 6)**: `bench/baseline-matrix.jsonl` is still the C++ baseline (DLL `8036c52a…`) | OPEN - needs a client run on the factory instance; `docs/RUST-BASELINE-DRAFT-2026-12-14.md` is n=1 and explicitly not the gate. |
 | 9 | **Rollback product kit (step 0)**: no archived C++ DLL/PDB/jar/oracle PNG kit; `git revert` restores sources only | OPEN - `docs/W7-CUTOVER-2026-12-14.md` §5 caveat. |
 | 10 | **Owner acknowledgement of the C++ SEH waiver** (`renderer/crates/ffx/shim/ffx_guard.cpp`) | Engineering half CLOSED by `f9d56e3` + `docs/FFX-SEH-WAIVER-2026-12-14.md` (CPU proof). OPEN: owner sign-off on keeping the TU vs replacing it. |
@@ -237,8 +248,10 @@ cargo test -p redstone-shaders
 
 ```text
 Files changed: 91 paths in fda1adb vs 44dbb8b (+10,221 / -444): main's 22 commits plus the
-               8 conflict resolutions and 6 merge-consistency edits listed in section 3.
-Mechanism:     git merge --no-ff d6bc3f6 into 44dbb8b; build-renderer.ps1 exit 0
+               8 conflict resolutions and 6 merge-consistency edits listed in section 3;
+               cf1c0e7 adds main's 3 later parity-probe commits (7 files, docs/tools only).
+Mechanism:     git merge --no-ff d6bc3f6 into 44dbb8b, then e25f2bf into that (no conflicts);
+               build-renderer.ps1 exit 0
                (3,134,464 B, sha 69738494c259621d); cargo test --workspace 617 passed / 0 failed;
                gen_abi --check 197/199/2 cpp_sources=0; --verify-dll 199/199; stub_audit
                0 unaccounted; check-static fail=0 (19 checks); 31 factory tests OK;

@@ -193,7 +193,7 @@ Minecraft Java 26.4 official client
   types) → W2 device/heaps/PSO/barriers/swapchain/surface → W3 raster/HUD/blit/LOD passes → W4 DXR/RT →
   W5 FFX (upscale → FG → RR → NRC) → W6 integration/parity/fix → W7 cutover: delete C++ and the C++
   build lane, one native tree (rehearsed on `swarm/w7-dryrun`, merge candidate on
-  `swarm/w7-merge`, refreshed onto current main as `swarm/w7-refresh` @ `fda1adb`, 2026-12-14;
+  `swarm/w7-merge`, refreshed onto current main as `swarm/w7-refresh` @ `cf1c0e7`, 2026-12-14;
   `docs/W7-MERGE-CANDIDATE-2026-12-14.md`, `docs/W7-CUTOVER-2026-12-14.md`).
 * **Verification is the bottleneck, not code generation.** The factory's unit tier is the inner loop;
   gfx/core tiers need the one GPU/client lease; differential C++/Rust captures and the 10-minute soak
