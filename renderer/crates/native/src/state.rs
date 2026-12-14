@@ -41,16 +41,16 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use redstone_diag::{Level, counter, diag, evidence};
-use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, RetireQueue};
+use redstone_gpu::cmd::{CommandContext, CommandError, CommandSync, ComputeBinding, RetireQueue};
 use redstone_gpu::contracts::{BufferDescription, ContractError, ScissorRect, StrideBytes};
 use redstone_gpu::device::feature_level_text;
 use redstone_gpu::swapchain::color_space_name;
 use redstone_gpu::{
-    Buffer, BufferUsage, CbvSrvUavHeap, ClearHint, ColorAttachment, DEFAULT_WAIT_TIMEOUT,
-    DepthAttachment, DescriptorError, Device, DeviceConfig, DrawBinding, DrawHeap, GpuError,
-    GpuFormat, GraphicsPipeline, MapAccess, PipelineCache, PipelineError, RING_SLOTS,
-    ResourceError, RootSignatureCache, Sampler, SamplerDescription, SamplerHeap, Texture,
-    TextureDescription, TextureUsage, TextureView,
+    Buffer, BufferUsage, CbvSrvUavHeap, ClearHint, ColorAttachment, ComputePipeline,
+    ComputePipelineDesc, DEFAULT_WAIT_TIMEOUT, DepthAttachment, DescriptorError, Device,
+    DeviceConfig, DrawBinding, DrawHeap, GpuError, GpuFormat, GraphicsPipeline, MapAccess,
+    PipelineCache, PipelineError, RING_SLOTS, ResourceError, RootSignatureCache, Sampler,
+    SamplerDescription, SamplerHeap, Texture, TextureDescription, TextureUsage, TextureView,
 };
 use redstone_gpu::{
     ConfigureOutcome, HdrConfig, HdrMode, HdrOutput, PresentMode, PresentStatus, ResourceState,
@@ -1116,6 +1116,16 @@ pub(crate) struct PipelineEntry {
     pub(crate) pipeline: Arc<GraphicsPipeline>,
 }
 
+/// One registered compute pipeline: the W2 P69 object behind a `jlong` handle.
+///
+/// `dx12CreateComputePipeline` has no identity cache (the Java LOD/shader-pack layers cache the
+/// handle themselves), so the registry owns the only strong reference. Destruction defers the
+/// release while a list is open or the GPU may still reference the PSO/descriptor heap, exactly
+/// like the graphics path.
+pub(crate) struct ComputePipelineEntry {
+    pub(crate) pipeline: ComputePipeline,
+}
+
 /// One registered timestamp query pool.
 ///
 /// W2 has no query-heap type (`renderer/docs/JNI-BRIDGE.md` §7.2 gap 11), so the bridge owns the
@@ -1299,6 +1309,11 @@ pub(crate) enum DeferredObject {
         handle: u64,
         pipeline: Arc<GraphicsPipeline>,
     },
+    /// A compute pipeline (its PSO and per-pipeline descriptor heap may still be referenced).
+    ComputePipeline {
+        handle: u64,
+        pipeline: ComputePipeline,
+    },
     /// A timestamp query pool: an open/in-flight list may still contain `EndQuery` references to
     /// the heap, so it is released only after the queue fence covers them.
     QueryPool { handle: u64, pool: QueryPool },
@@ -1381,6 +1396,23 @@ pub(crate) struct PushBindingRequest {
     pub(crate) texel_format: i32,
     /// The `Dx12GpuTextureView` handle (texture entry only).
     pub(crate) view: u64,
+}
+
+/// One flattened `dx12DispatchCompute` packed binding (`buffer/offset/count/stride`).
+///
+/// The Java ABI passes four parallel arrays per binding class; the units are **elements** (the
+/// C++ `ComputeBinding`, 693-698): `offset` is the first element and `count` the number of
+/// structured records. The bridge validates the values here, so a negative/overflowed Java array
+/// becomes one diagnostic string before any D3D12 call.
+pub(crate) struct ComputeDispatchBinding {
+    /// Registry handle of the structured buffer.
+    pub(crate) buffer: u64,
+    /// First element (signed Java `int`; validated non-negative before conversion).
+    pub(crate) offset: i32,
+    /// Element count (signed Java `int`).
+    pub(crate) count: i32,
+    /// Structure stride in bytes (signed Java `int`; must be positive).
+    pub(crate) stride: i32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1847,6 +1879,12 @@ pub(crate) struct Bridge {
     queries: HandleTable<QueryPool>,
     /// Graphics pipelines created by `dx12CreateGraphicsPipeline`.
     pipelines: HandleTable<PipelineEntry>,
+    /// Compute pipelines created by `dx12CreateComputePipeline` (the P69 LOD/shader-pack path).
+    compute_pipelines: HandleTable<ComputePipelineEntry>,
+    /// One-shot evidence that the compute dispatch export reached a real `Dispatch`.
+    compute_dispatch_logged: bool,
+    /// Last distinct dispatch diagnostic, so a per-frame failure logs once, not every frame.
+    compute_dispatch_last_error: Option<String>,
     /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
     surfaces: HandleTable<Surface>,
     /// The oracle's `gActiveSurface`: set by a successful `configure`, cleared by `destroy`.
@@ -4597,6 +4635,16 @@ impl Bridge {
                 counter!("native.pipeline.destroyed").inc();
                 Ok(())
             }
+            DeferredObject::ComputePipeline { handle, pipeline } => {
+                drop(pipeline);
+                diag!(
+                    Level::Debug,
+                    "[dx12-native] destroy compute pipeline handle=0x{handle:016X} \
+                     (deferred release)"
+                );
+                counter!("native.compute_pipeline.destroyed").inc();
+                Ok(())
+            }
             DeferredObject::QueryPool { handle, pool } => self.release_query_pool(handle, pool),
         }
     }
@@ -5229,6 +5277,215 @@ impl Bridge {
             "[dx12-native] destroy pipeline handle=0x{handle:016X} evicted={evicted}"
         );
         counter!("native.pipeline.destroyed").inc();
+        Ok(())
+    }
+
+    // -- compute pipelines (P69: LOD / shader-pack GPU compute) --------------
+
+    /// `dx12CreateComputePipeline`: compile `cs_5_1`, build the root signature + PSO + binding
+    /// heap, and return a registry handle.
+    ///
+    /// The ABI returns a `jlong`; every failure is `0` with one `[dx12-native]` error line
+    /// (the Javadoc's "0 means failure, the error went to stderr" contract — our stderr is the
+    /// diag sink). Compilation runs **before** the session is created, so a bad HLSL cannot
+    /// allocate a device as a side effect. The Java callers (`Dx12LodRenderer.ensureCompute`,
+    /// `Dx12ShaderPackRenderer.computePipelineFor`) treat `0` as "fall back to CPU / skip pass".
+    fn create_compute_pipeline(
+        &mut self,
+        source: &[u8],
+        srv_count: i32,
+        uav_count: i32,
+        const_count: i32,
+    ) -> Result<u64, BridgeError> {
+        if source.is_empty() {
+            report_compute_create_failure("empty HLSL source");
+            return Ok(0);
+        }
+        if srv_count < 0 || uav_count < 0 {
+            report_compute_create_failure(&format!(
+                "negative binding count (srv={srv_count} uav={uav_count})"
+            ));
+            return Ok(0);
+        }
+        // The oracle clamps a negative constant count to 0 (`dx12_device.cpp:4918`) and
+        // `ComputeRootPlan::new` enforces the 64-DWORD budget and the 60-binding cap.
+        let const_count = const_count.max(0) as u32;
+        let binding_count = (srv_count as u32).saturating_add(uav_count as u32);
+        if binding_count > redstone_gpu::ComputeRootPlan::MAX_BINDINGS {
+            report_compute_create_failure(&format!(
+                "srv={srv_count} + uav={uav_count} exceeds the {} descriptor-range limit",
+                redstone_gpu::ComputeRootPlan::MAX_BINDINGS
+            ));
+            return Ok(0);
+        }
+        if const_count > redstone_gpu::contracts::ROOT_CONSTANT_DWORD_LIMIT {
+            report_compute_create_failure(&format!(
+                "constCount={const_count} exceeds the {} DWORD root-constant budget",
+                redstone_gpu::contracts::ROOT_CONSTANT_DWORD_LIMIT
+            ));
+            return Ok(0);
+        }
+        let bytecode = match graphics::compile_compute(source) {
+            Ok(bytecode) => bytecode,
+            Err(error) => {
+                report_compute_create_failure(&error.to_string());
+                counter!("native.compute_pipeline.compile_failed").inc();
+                return Ok(0);
+            }
+        };
+        self.ensure_session()?;
+        let desc =
+            ComputePipelineDesc::new(bytecode, srv_count as u32, uav_count as u32, const_count);
+        let Bridge {
+            session,
+            compute_pipelines,
+            ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        let pipeline = match ComputePipeline::create(&session.device, &desc, &mut session.roots) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                report_compute_create_failure(&error.to_string());
+                return Ok(0);
+            }
+        };
+        let plan = pipeline.plan();
+        // The PSO pointer is diagnostic only; the opaque handle is the stable identity.
+        let pso = pipeline.pso_identity() as usize;
+        let root_layout = if plan.has_constants() {
+            "b0+merged-srv/uav-table"
+        } else {
+            "merged-srv/uav-table"
+        };
+        let handle = compute_pipelines.insert(ComputePipelineEntry { pipeline });
+        evidence(format!(
+            "[dx12-native] createComputePipeline ok handle=0x{handle:016X} pso=0x{pso:X} \
+             srv={} uav={} consts={} dxbc={}B heapSlots={} root={root_layout}",
+            plan.srv_count(),
+            plan.uav_count(),
+            plan.const_count(),
+            desc.cs_bytecode().len(),
+            plan.descriptors_per_slot() * redstone_gpu::COMPUTE_RING_SLOTS
+        ));
+        counter!("native.compute_pipeline.created").inc();
+        Ok(handle)
+    }
+
+    /// `dx12DestroyComputePipeline`: release the PSO/root signature/heap, or defer while the GPU
+    /// may still reference them (the same drain rule as graphics pipelines and resources).
+    fn destroy_compute_pipeline(&mut self, handle: u64) -> Result<(), BridgeError> {
+        let ComputePipelineEntry { pipeline } = self.compute_pipelines.take(handle)?;
+        let Some(session) = self.session.as_mut() else {
+            drop(pipeline);
+            return Ok(());
+        };
+        let defer = should_defer_release(
+            session.sync.open_lists(),
+            session.sync.queue_fence_value(),
+            session.device.fence().get_completed(),
+        );
+        if defer {
+            let required_fence = {
+                let Session { sync, retire, .. } = session;
+                retire.retire(DeferredObject::ComputePipeline { handle, pipeline }, sync)
+            };
+            diag!(
+                Level::Debug,
+                "[dx12-native] destroy compute pipeline deferred handle=0x{handle:016X} until \
+                 queue fence {required_fence} (open lists or GPU work in flight)"
+            );
+            counter!("native.compute_pipeline.destroy_deferred").inc();
+            return Ok(());
+        }
+        drop(pipeline);
+        diag!(
+            Level::Debug,
+            "[dx12-native] destroy compute pipeline handle=0x{handle:016X}"
+        );
+        counter!("native.compute_pipeline.destroyed").inc();
+        Ok(())
+    }
+
+    /// `dx12DispatchCompute`: bind the packed SRV/UAV structured-buffer views + root constants
+    /// and record one `Dispatch`.
+    ///
+    /// Returns `Ok(())`, or a diagnostic string for every rejection. The JNI export turns the
+    /// string into a Java `String` (null = success) because both callers chain that contract:
+    /// `Dx12LodRenderer.dispatchVertexBuild` permanently falls back to CPU on a non-null reason,
+    /// and `Dx12ShaderPackRenderer` aborts the frame's pass chain.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_compute(
+        &mut self,
+        ctx: u64,
+        pipeline: u64,
+        constants: &[i32],
+        srvs: &[ComputeDispatchBinding],
+        uavs: &[ComputeDispatchBinding],
+        groups: [i32; 3],
+    ) -> Result<(), String> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            compute_pipelines,
+            compute_dispatch_logged,
+            ..
+        } = self;
+        let session = session
+            .as_ref()
+            .ok_or_else(|| "the D3D12 session is not initialised".to_owned())?;
+        let entry = compute_pipelines
+            .get(pipeline)
+            .map_err(|error| format!("pipeline handle: {error}"))?;
+        let plan = entry.pipeline.plan();
+        if srvs.len() as u32 != plan.srv_count() || uavs.len() as u32 != plan.uav_count() {
+            return Err(format!(
+                "binding count mismatch: srv={} (declared {}), uav={} (declared {})",
+                srvs.len(),
+                plan.srv_count(),
+                uavs.len(),
+                plan.uav_count()
+            ));
+        }
+        if constants.len() as u32 > plan.const_count() {
+            return Err(format!(
+                "constant count mismatch: {} supplied, {} declared",
+                constants.len(),
+                plan.const_count()
+            ));
+        }
+        let encoder = require_encoder_mut(encoders, objects, ctx)
+            .map_err(|error| format!("context handle: {error}"))?;
+        let srv_bindings = compute_bindings(objects, srvs, "srv")?;
+        let uav_bindings = compute_bindings(objects, uavs, "uav")?;
+        let constants_u32: Vec<u32> = constants.iter().map(|value| *value as u32).collect();
+        let groups = groups.map(|value| value.max(0) as u32);
+        encoder
+            .context
+            .dispatch_compute(
+                &session.device,
+                &entry.pipeline,
+                &constants_u32,
+                &srv_bindings,
+                &uav_bindings,
+                groups,
+            )
+            .map_err(|error| error.to_string())?;
+        counter!("native.compute_dispatch").inc();
+        if !*compute_dispatch_logged {
+            *compute_dispatch_logged = true;
+            evidence(format!(
+                "[dx12-native] dispatchCompute ok ctx=0x{ctx:016X} pipeline=0x{pipeline:016X} \
+                 srv={} uav={} consts={} groups={}x{}x{} (first dispatch; every dispatch is a \
+                 DEBUG line in the W2 layer)",
+                plan.srv_count(),
+                plan.uav_count(),
+                constants_u32.len(),
+                groups[0],
+                groups[1],
+                groups[2]
+            ));
+        }
         Ok(())
     }
 
@@ -7649,6 +7906,66 @@ fn report_pipeline_build_error(error: &PipelineBuildError) {
     counter!("native.pipeline.compile_failed").inc();
 }
 
+/// Log a compute-pipeline create failure and count it; the contract is "return 0, do not throw".
+fn report_compute_create_failure(reason: &str) {
+    redstone_diag::log(
+        Level::Error,
+        format!(
+            "[dx12-native] createComputePipeline FAILED: {reason} (returns 0; the Java frontend \
+             falls back to CPU mesh generation / skips the compute pass)"
+        ),
+    );
+    counter!("native.compute_pipeline.create_failed").inc();
+}
+
+/// Flatten one Java packed binding class into the W2 command layer's structured-buffer views.
+///
+/// The units are elements, not bytes: `offset * stride` is the byte offset and
+/// `count * stride` the view length (`PIPELINE.md` §8). Every rejection names the class, the
+/// index and the offending value so a Java packing bug is attributable from one log line.
+fn compute_bindings<'a>(
+    objects: &'a HandleTable<Object>,
+    specs: &[ComputeDispatchBinding],
+    class: &str,
+) -> Result<Vec<ComputeBinding<'a>>, String> {
+    let mut bindings = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        let object = objects
+            .get(spec.buffer)
+            .map_err(|error| format!("{class}[{index}].buffer: {error}"))?;
+        let buffer = as_buffer(object, spec.buffer)
+            .map_err(|error| format!("{class}[{index}].buffer: {error}"))?;
+        let offset = u64::try_from(spec.offset).map_err(|_| {
+            format!(
+                "{class}[{index}].offset is {} (a view starts at element >= 0)",
+                spec.offset
+            )
+        })?;
+        let count = u64::try_from(spec.count).map_err(|_| {
+            format!(
+                "{class}[{index}].count is {} (an element count must be >= 0)",
+                spec.count
+            )
+        })?;
+        if count == 0 {
+            return Err(format!(
+                "{class}[{index}].count is 0 (a structured view needs at least one element)"
+            ));
+        }
+        let stride = u32::try_from(spec.stride)
+            .ok()
+            .and_then(|stride| StrideBytes::new(stride).ok())
+            .ok_or_else(|| {
+                format!(
+                    "{class}[{index}].stride is {} (must be a positive byte stride)",
+                    spec.stride
+                )
+            })?;
+        bindings.push(ComputeBinding::new(buffer, offset, count, stride));
+    }
+    Ok(bindings)
+}
+
 fn require_encoder<'a>(
     encoders: &'a HandleTable<CommandEncoder>,
     objects: &HandleTable<Object>,
@@ -9241,6 +9558,65 @@ pub(crate) fn destroy_pipeline(handle: u64) {
     }
 }
 
+// -- compute pipelines --------------------------------------------------------
+
+/// `dx12CreateComputePipeline`: a registry handle, or `0` after logging a compile/build reason.
+/// `Err` only for a device/session-level failure (the caller reports it and returns `0`).
+pub(crate) fn create_compute_pipeline(
+    source: &[u8],
+    srv_count: i32,
+    uav_count: i32,
+    const_count: i32,
+) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.create_compute_pipeline(source, srv_count, uav_count, const_count))
+}
+
+/// `dx12DestroyComputePipeline`. Best-effort: Java's close paths must never throw.
+pub(crate) fn destroy_compute_pipeline(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    match with_bridge(|bridge| bridge.destroy_compute_pipeline(handle)) {
+        Ok(()) => {}
+        Err(error) if error.is_handle_noise() => redstone_diag::log(
+            Level::Warn,
+            format!("[dx12-native] dx12DestroyComputePipeline ignored: {error}"),
+        ),
+        Err(error) => redstone_diag::log(
+            Level::Error,
+            format!("[dx12-native] dx12DestroyComputePipeline failed: {error}"),
+        ),
+    }
+}
+
+/// `dx12DispatchCompute`: `Ok(())` = the Dispatch was recorded, `Err(reason)` = the Java `String`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_compute(
+    ctx: u64,
+    pipeline: u64,
+    constants: &[i32],
+    srvs: &[ComputeDispatchBinding],
+    uavs: &[ComputeDispatchBinding],
+    groups: [i32; 3],
+) -> Result<(), String> {
+    let mut guard = bridge()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let result = guard.dispatch_compute(ctx, pipeline, constants, srvs, uavs, groups);
+    if let Err(reason) = &result {
+        if guard.compute_dispatch_last_error.as_deref() != Some(reason.as_str()) {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] dx12DispatchCompute failed: {reason}"),
+            );
+            guard.compute_dispatch_last_error = Some(reason.clone());
+        }
+    } else {
+        guard.compute_dispatch_last_error = None;
+    }
+    result
+}
+
 // -- surfaces ----------------------------------------------------------------
 
 /// `dx12CreateSurface`: returns `0` with a logged error instead of throwing.
@@ -10028,6 +10404,50 @@ mod tests {
             error.to_string(),
             "dx12CreateGraphicsPipeline: descriptor at byte 12: vsLen is -7"
         );
+    }
+
+    #[test]
+    fn compute_shader_compilation_uses_cs_5_1_and_bad_hlsl_returns_zero() {
+        // A minimal structured-buffer compute shader: the P69 shape (one UAV, no SRV/constants).
+        let good = b"RWStructuredBuffer<uint> OutValue : register(u0);\n\
+                     [numthreads(1, 1, 1)]\n\
+                     void main(uint3 id : SV_DispatchThreadID) { OutValue[id.x] = 7u; }\n";
+        let dxbc = crate::graphics::compile_compute(good).expect("cs_5_1 compile");
+        assert_eq!(&dxbc[..4], b"DXBC", "D3DCompile produces DXBC for cs_5_1");
+        let bad = crate::graphics::compile_compute(b"this is not hlsl").expect_err("bad HLSL");
+        assert!(
+            bad.to_string().contains("D3DCompile cs_5_1"),
+            "the error names the frozen compute profile: {bad}"
+        );
+
+        // The ABI path is compile-before-session: a bad source returns 0 and creates no device,
+        // so a shader-pack compile failure can never allocate a device as a side effect.
+        let mut bridge = Bridge::default();
+        assert_eq!(
+            bridge
+                .create_compute_pipeline(b"this is not hlsl", 0, 1, 0)
+                .expect("a compile failure is the ABI's zero-handle path, not an Err"),
+            0
+        );
+        assert!(
+            bridge.session.is_none(),
+            "compiling before the session keeps a bad shader from creating a device"
+        );
+        // Count validation also runs before the session/compile: the oracle's 60-binding cap
+        // and 64-DWORD root-constant budget are data errors, not GPU work.
+        assert_eq!(
+            bridge
+                .create_compute_pipeline(good, 31, 30, 0)
+                .expect("the 60-binding cap is a zero-handle path"),
+            0
+        );
+        assert_eq!(
+            bridge
+                .create_compute_pipeline(good, 0, 1, 65)
+                .expect("the 64-DWORD budget is a zero-handle path"),
+            0
+        );
+        assert!(bridge.session.is_none());
     }
 
     // -- render pass / draw decoding ---------------------------------------
@@ -11124,7 +11544,7 @@ mod tests {
     }
 
     /// Device-removal + debug-layer validation gate shared by the HDR10/CAS GPU probes.
-    fn assert_probe_device_clean(label: &str) {
+    fn assert_device_clean(tag: &str, label: &str) {
         let (removed, debug_layer) = with_bridge(|bridge| {
             Ok(bridge.session.as_ref().map_or((0, false), |session| {
                 (
@@ -11135,7 +11555,7 @@ mod tests {
         })
         .expect("device health");
         evidence(format!(
-            "[dx12-blit] {label} device health: removed_reason=0x{removed:08X} \
+            "[{tag}] {label} device health: removed_reason=0x{removed:08X} \
              debug_layer={debug_layer}"
         ));
         assert_eq!(
@@ -11157,7 +11577,7 @@ mod tests {
                 })
                 .count();
             evidence(format!(
-                "[dx12-blit] {label} validation: debug_layer=1 error_lines={errors} sink='{}'",
+                "[{tag}] {label} validation: debug_layer=1 error_lines={errors} sink='{}'",
                 redstone_diag::validation_log_path().display()
             ));
             assert_eq!(
@@ -11166,10 +11586,110 @@ mod tests {
             );
         } else {
             evidence(format!(
-                "[dx12-blit] {label} validation: debug_layer=0 (DX12_DEBUG_LAYER unset or \
+                "[{tag}] {label} validation: debug_layer=0 (DX12_DEBUG_LAYER unset or \
                  unavailable); the DRED/device-removal check still ran"
             ));
         }
+    }
+
+    fn assert_probe_device_clean(label: &str) {
+        assert_device_clean("dx12-blit", label);
+    }
+
+    /// Offscreen P69 compute probe: compile a CS, dispatch it, read the UAV back.
+    ///
+    /// The shader is the minimal shape of the LOD/shader-pack ABI (one `u0` structured UAV, no
+    /// SRV/constants). It proves the four halves that were stubs until this wave:
+    /// `D3DCompile cs_5_1` → `ComputePipeline::create` (root signature + PSO + shader-visible
+    /// heap) → `dispatch_compute` (packed binding, tracked transitions, UAV barrier) → copy +
+    /// map readback. The bad-HLSL create runs first and must return `0` without touching the
+    /// device; `assert_device_clean` then gates DRED and every debug-layer ERROR/CORRUPTION.
+    #[test]
+    #[ignore = "GPU lease required: compute pipeline create/dispatch/UAV readback probe"]
+    fn the_compute_dispatch_writes_a_uav_and_reads_it_back() {
+        let _ = create_device().expect("device session");
+        // The create-failure ABI path on a live session: 0, no panic, no device damage.
+        assert_eq!(
+            create_compute_pipeline(b"definitely not HLSL", 0, 1, 0)
+                .expect("a compile failure is the ABI's zero-handle path"),
+            0
+        );
+
+        const SHADER: &[u8] = b"RWStructuredBuffer<uint> OutValue : register(u0);\n\
+            [numthreads(1, 1, 1)]\n\
+            void main(uint3 id : SV_DispatchThreadID) { OutValue[id.x] = 0x00C0FFEEu + id.x; }\n";
+        let pipeline = create_compute_pipeline(SHADER, 0, 1, 0).expect("compute pipeline");
+        assert_ne!(pipeline, 0, "a valid cs_5_1 must return a real handle");
+
+        const ELEMENTS: usize = 4;
+        const BYTES: usize = ELEMENTS * 4;
+        let uav = create_buffer(
+            BufferUsage::from_raw(BufferUsage::UAV).raw() as i32,
+            BYTES as i64,
+        )
+        .expect("UAV buffer");
+        let readback = create_buffer(
+            BufferUsage::from_raw(BufferUsage::MAP_READ | BufferUsage::COPY).raw() as i32,
+            BYTES as i64,
+        )
+        .expect("readback buffer");
+        let encoder = create_command_encoder().expect("encoder");
+
+        begin_command_list(encoder, None).expect("begin compute list");
+        let uav_binding = [ComputeDispatchBinding {
+            buffer: uav,
+            offset: 0,
+            count: ELEMENTS as i32,
+            stride: 4,
+        }];
+        // [ELEMENTS, 1, 1] groups: every thread writes its own element, so all four words are
+        // deterministic (a UAV buffer has no defined initial contents).
+        dispatch_compute(
+            encoder,
+            pipeline,
+            &[],
+            &[],
+            &uav_binding,
+            [ELEMENTS as i32, 1, 1],
+        )
+        .expect("dispatch");
+        copy_buffer(encoder, uav, 0, readback, 0, BYTES as i64).expect("copy UAV to readback");
+        // `dx12Submit` closes and executes the open list (the Java encoder submits while the
+        // list is open). Calling `dx12EndCommandList` first would make `submit` the ABI's
+        // empty-frame no-op, which reads back the untouched buffer.
+        let value = submit(encoder).expect("submit compute");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("compute fence"),
+            "the compute submission completed"
+        );
+
+        let (pointer, length) =
+            map_buffer(readback, 0, BYTES as i64, true, false).expect("map the compute readback");
+        assert_eq!(length, BYTES);
+        // SAFETY: the mapping covers `length` bytes of a READBACK buffer the fence just covered;
+        // the bytes are copied out before the unmap below.
+        let words: Vec<u32> = unsafe {
+            std::slice::from_raw_parts(pointer, length)
+                .chunks_exact(4)
+                .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+                .collect()
+        };
+        unmap_buffer(readback);
+        let expected: Vec<u32> = (0..ELEMENTS as u32)
+            .map(|index| 0x00C0_FFEEu32.wrapping_add(index))
+            .collect();
+        assert_eq!(words, expected, "the UAV words the CS wrote");
+        evidence(format!(
+            "[dx12-compute] dispatch readback ok: {} words {:08X?}",
+            words.len(),
+            words
+        ));
+
+        destroy_compute_pipeline(pipeline);
+        destroy_resource(uav);
+        destroy_resource(readback);
+        destroy_command_encoder(encoder);
+        assert_device_clean("dx12-compute", "UAV dispatch");
     }
 
     /// Forced-HDR null-source clear/present: the oracle's black-clear branch and a plain present

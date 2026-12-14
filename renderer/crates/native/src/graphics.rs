@@ -9,8 +9,10 @@
 //! 1. [`parse_desc`] decodes and validates the wire format (`Dx12Device.buildNativeDesc` writes
 //!    it, `native/src/jni_bridge_p4.cpp:45-164` is the frozen reader). Malformed buffers are a
 //!    typed [`PipelineBuildError::Desc`] so the JNI layer can throw with a byte-precise message.
-//! 2. [`compile_stage`] runs `D3DCompile` (target `vs_5_1` / `ps_5_1`, entry `main`, flags 0)
-//!    exactly like the oracle's `compileShaderBytecode` (`dx12_device.cpp:3923-3940`).
+//! 2. [`compile_stage`] runs `D3DCompile` (target `vs_5_1` / `ps_5_1` / `cs_5_1`, entry `main`,
+//!    flags 0) exactly like the oracle's `compileShaderBytecode`
+//!    (`dx12_device.cpp:3923-3940`). The compute half is the shader-pack/LOD P69 path
+//!    (`createComputePipeline`, 4911-4924).
 //! 3. [`reflect_extra_registers`] reflects the compiled DXBC and reports the SRV/UAV registers the
 //!    shader uses but the Java binding table does not declare. `PIPELINE.md` §5 (the ERROR 690
 //!    pair) needs them so the W2 root-signature plan and the draw-time NULL tail agree.
@@ -73,6 +75,11 @@ const FRAGMENT_ENTRY: &[u8] = b"fragment\0";
 const MAIN_ENTRY: &[u8] = b"main\0";
 const VS_TARGET: &[u8] = b"vs_5_1\0";
 const PS_TARGET: &[u8] = b"ps_5_1\0";
+const COMPUTE_ENTRY: &[u8] = b"compute\0";
+const CS_TARGET: &[u8] = b"cs_5_1\0";
+// The oracle's graphics fallback profiles (`dx12_device.cpp:4785`).
+const VS50_TARGET: &[u8] = b"vs_5_0\0";
+const PS50_TARGET: &[u8] = b"ps_5_0\0";
 
 /// A malformed descriptor, a shader that `D3DCompile` rejected, or a W2 pipeline rejection.
 #[derive(Debug, thiserror::Error)]
@@ -89,9 +96,9 @@ pub(crate) enum PipelineBuildError {
     /// `D3DCompile` rejected the HLSL (a data error in the shader, not in the descriptor).
     #[error("{stage} shader (D3DCompile {target}) hr=0x{hr:08X}: {message}")]
     Compile {
-        /// `vertex` or `fragment`.
+        /// `vertex`, `fragment` or `compute`.
         stage: &'static str,
-        /// `vs_5_1` or `ps_5_1`.
+        /// `vs_5_1`, `ps_5_1` or `cs_5_1`.
         target: &'static str,
         /// Raw HRESULT.
         hr: i32,
@@ -596,14 +603,40 @@ fn color_target(
 ///
 /// Mirrors the oracle (`dx12_device.cpp:3923-3940`): entry point `main`, default flags
 /// (`flags1 = flags2 = 0`), the compiler's first error blob carried in the error message.
+/// The target is the caller's already-frozen profile string; the entry stays `main` because the
+/// ABI hands over one function per stage, exactly like the oracle.
 pub(crate) fn compile_stage(
     stage: &'static str,
     source: &[u8],
     target: &'static str,
 ) -> Result<Vec<u8>, PipelineBuildError> {
-    let (source_name, target_name) = match stage {
-        "vertex" => (VERTEX_ENTRY, VS_TARGET),
-        _ => (FRAGMENT_ENTRY, PS_TARGET),
+    let source_name = match stage {
+        "vertex" => VERTEX_ENTRY,
+        "fragment" => FRAGMENT_ENTRY,
+        "compute" => COMPUTE_ENTRY,
+        other => {
+            return Err(PipelineBuildError::Compile {
+                stage: other,
+                target,
+                hr: 0,
+                message: format!("unknown shader stage {other:?}"),
+            });
+        }
+    };
+    let target_name = match target {
+        "vs_5_1" => VS_TARGET,
+        "ps_5_1" => PS_TARGET,
+        "cs_5_1" => CS_TARGET,
+        "vs_5_0" => VS50_TARGET,
+        "ps_5_0" => PS50_TARGET,
+        other => {
+            return Err(PipelineBuildError::Compile {
+                stage,
+                target: other,
+                hr: 0,
+                message: format!("unsupported shader-model target {other:?}"),
+            });
+        }
     };
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -657,6 +690,17 @@ pub(crate) fn compile_stage(
             message: blob_text(errors.as_ref()),
         }),
     }
+}
+
+/// Compile a runtime compute shader with the frozen oracle's profile (`cs_5_1`, entry `main`).
+///
+/// The ABI's `dx12CreateComputePipeline` carries HLSL source, not bytecode, so this compile is
+/// the compute counterpart of [`compile_stage`]'s graphics calls. It deliberately uses
+/// `D3DCompile` (the OS `d3dcompiler_47.dll`) rather than DXC: the frozen
+/// `createComputePipeline` compiles `cs_5_1` (`dx12_device.cpp:4924`), and DXC has no DXBC /
+/// shader-model-5 profile. See `renderer/docs/PIPELINE.md` §8.2.
+pub(crate) fn compile_compute(source: &[u8]) -> Result<Vec<u8>, PipelineBuildError> {
+    compile_stage("compute", source, "cs_5_1")
 }
 
 /// The compiler's error text as one line (the diag sink is line-oriented).

@@ -3263,6 +3263,15 @@ impl CommandContext {
         // The compute dispatch replaced the root signature and descriptor heap; invalidate the
         // draw-state cache exactly like the oracle's tail (5127-5133).
         self.rebind_own_draw_state();
+        // The oracle also rebinds its own draw heap immediately (5127-5131). The lazy
+        // `push_descriptors` path would restore it too, but a subsequent draw that relies on a
+        // root CBV/descriptor table already bound must not observe the compute heap.
+        if let Some(draw_heap) = &self.draw_heap {
+            let heaps = [Some(draw_heap.raw().clone())];
+            // SAFETY: the draw heap is live and shader-visible; the slice outlives the call.
+            unsafe { self.ring.list().SetDescriptorHeaps(&heaps) };
+            self.draw.heaps_bound = true;
+        }
         self.stats.dispatches += 1;
         counter!("gpu.cmd.dispatch").inc();
         diag!(

@@ -257,6 +257,37 @@ The JNI exports (`dx12DrawIndexedIndirect`, `dx12DrawIndirect`,
 `false` with one logged `[dx12-native]` reason line, which is what the Java callers turn into
 `IllegalStateException` (`JNI-BRIDGE.md` §4.6).
 
+### 7.2 Compute dispatches through the JNI bridge (P69)
+
+`dx12DispatchCompute` is the only packed-binding entry point in the ABI. Its contracts, from the
+Java side down:
+
+| Layer | Contract |
+|---|---|
+| Java | four parallel arrays per class, all in **elements**: `buffers[]`, `offsets[]`, `counts[]`, `strides[]`; `offsets` is the first structured element, `counts` the record count, `strides` the structured record size in bytes. `constants[]` is the `b0` DWORD block; `groupX/Y/Z` are thread-group counts. |
+| JNI bridge | reads the arrays into `ComputeDispatchBinding`s, then `state::dispatch_compute` checks `srv.len == plan.srv_count()`, `uav.len == plan.uav_count()`, `constants.len <= plan.const_count()`, resolves every buffer handle as a `Buffer`, and converts element offsets/counts through `StrideBytes` (0 is rejected). Every failure is a returned `String`; success is `null`. |
+| W2 `CommandContext::dispatch_compute` | writes this ring slot's SRVs then UAVs into the pipeline's shader-visible heap, transitions the buffers (`NON_PIXEL_SHADER_RESOURCE` / `UNORDERED_ACCESS`) through the tracker, binds `b0` first and the merged table second, records `Dispatch`, inserts one UAV barrier per UAV, invalidates the draw-state cache, and rebinds the context's own draw heap when it has one (the oracle's eager heap tail). |
+
+The create side (`dx12CreateComputePipeline`) compiles the HLSL with `D3DCompile cs_5_1` (the
+frozen oracle's `compileShaderBytecode` profile), builds the root signature/PSO and the
+`COMPUTE_RING_SLOTS = 3` descriptor heap, and registers a handle. A failure returns `0` with one
+error line; the Java callers fall back to CPU mesh generation (LOD) or skip the pass (shader
+packs). The bridge compiles before creating the session, so bad HLSL cannot allocate a device.
+
+The lease-gated probe is
+
+```powershell
+cd renderer
+cargo test -p redstone-native --lib `
+  state::tests::the_compute_dispatch_writes_a_uav_and_reads_it_back -- --ignored --nocapture
+```
+
+It compiles a `cs_5_1` shader that writes `0x00C0FFEE + threadId.x`, dispatches 4 groups, copies
+the UAV to a READBACK buffer, and asserts `[00C0FFEE, 00C0FFEF, 00C0FFF0, 00C0FFF1]`; the wrong
+create path (`b"definitely not HLSL"`) returns `0` first. Run it with `DX12_DEBUG_LAYER=1
+DX12_DRED=1 DX12_LOG_VERBOSE=1` and `DX12_WORKSPACE` set to the repo root; the expected lines are
+in `JNI-BRIDGE.md` §18.
+
 ## 8. `dx12host --command-smoke` and the deferred GPU run
 
 ```powershell

@@ -23,13 +23,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12BlitSurface(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateComputePipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _cs: jbyteArray,
-    _srvCount: jint,
-    _uavCount: jint,
-    _constCount: jint,
+    cs: jbyteArray,
+    srvCount: jint,
+    uavCount: jint,
+    constCount: jint,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jlong> {
+        crate::bridge::create_compute_pipeline(env, cs, srvCount, uavCount, constCount)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys a compute pipeline.
@@ -37,35 +39,44 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateComputePipel
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyComputePipeline(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _pipeline: jlong,
+    pipeline: jlong,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::bridge::destroy_compute_pipeline(pipeline);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Binds packed SRV/UAV structured-buffer views and records one compute Dispatch.
 // note: shader-pack bridge compute path
+#[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _pipeline: jlong,
-    _constants: jintArray,
-    _srvBuffers: jlongArray,
-    _srvOffsets: jintArray,
-    _srvCounts: jintArray,
-    _srvStrides: jintArray,
-    _uavBuffers: jlongArray,
-    _uavOffsets: jintArray,
-    _uavCounts: jintArray,
-    _uavStrides: jintArray,
-    _groupX: jint,
-    _groupY: jint,
-    _groupZ: jint,
+    ctx: jlong,
+    pipeline: jlong,
+    constants: jintArray,
+    srvBuffers: jlongArray,
+    srvOffsets: jintArray,
+    srvCounts: jintArray,
+    srvStrides: jintArray,
+    uavBuffers: jlongArray,
+    uavOffsets: jintArray,
+    uavCounts: jintArray,
+    uavStrides: jintArray,
+    groupX: jint,
+    groupY: jint,
+    groupZ: jint,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jstring> {
+        crate::bridge::dispatch_compute(
+            env, ctx, pipeline, constants, srvBuffers, srvOffsets, srvCounts, srvStrides,
+            uavBuffers, uavOffsets, uavCounts, uavStrides, groupX, groupY, groupZ,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Waits idle and writes the presented swapchain back buffer to a P6 PPM file.

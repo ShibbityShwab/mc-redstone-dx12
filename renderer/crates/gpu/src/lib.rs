@@ -91,12 +91,12 @@ pub use heap::{
     PushAllocation, PushRing, PushRingConfig, PushTableLayout, PushWrite, SlotAllocator,
 };
 pub use pipeline::{
-    BindingClass, BindingKind, BlendState, ColorTargetDescription, ComputePipeline,
-    ComputePipelineDesc, ComputeRootPlan, CullMode, DepthConvention, DepthState, DrawBinding,
-    DrawHeap, FillMode, GraphicsPipeline, GraphicsPipelineDesc, IdentityCache, IdentityCacheStats,
-    PipelineCache, PipelineError, PipelineKey, PrimitiveTopology, RasterizerState, RootLayout,
-    RootSignature, RootSignatureCache, RootSignatureKey, RootSignaturePlan, ShaderBinding,
-    StaticSamplerPreset, VertexElement, corrected_vertex_strides,
+    BindingClass, BindingKind, BlendState, COMPUTE_RING_SLOTS, ColorTargetDescription,
+    ComputePipeline, ComputePipelineDesc, ComputeRootPlan, CullMode, DepthConvention, DepthState,
+    DrawBinding, DrawHeap, FillMode, GraphicsPipeline, GraphicsPipelineDesc, IdentityCache,
+    IdentityCacheStats, PipelineCache, PipelineError, PipelineKey, PrimitiveTopology,
+    RasterizerState, RootLayout, RootSignature, RootSignatureCache, RootSignatureKey,
+    RootSignaturePlan, ShaderBinding, StaticSamplerPreset, VertexElement, corrected_vertex_strides,
 };
 pub use resource::{
     Barrier, BarrierKind, BarrierQueue, BarrierStats, Buffer, BufferUsage, ClearHint, GpuFormat,

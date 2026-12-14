@@ -553,6 +553,161 @@ pub(crate) fn destroy_pipeline(pipeline: jlong) {
     state::destroy_pipeline(state::as_handle(pipeline));
 }
 
+// -- compute pipelines (P69: LOD / shader-pack GPU compute) ------------------
+
+/// `dx12CreateComputePipeline`: compile/build and return a real handle, or `0` with a logged
+/// reason.
+///
+/// The Java contract (`Dx12LodRenderer.ensureCompute`, `Dx12ShaderPackRenderer`) treats `0` as
+/// "fall back to CPU / skip this pass", so every failure here is a log + `0`, never a throw:
+/// a shader-pack source is user content and a compile failure must not abort the frame.
+pub(crate) fn create_compute_pipeline(
+    env: &mut Env<'_>,
+    cs: jbyteArray,
+    srv_count: jint,
+    uav_count: jint,
+    const_count: jint,
+) -> JniResult<jlong> {
+    let source = match read_bytes(env, cs, "dx12CreateComputePipeline cs") {
+        Ok(bytes) => bytes
+            .into_iter()
+            .map(|byte| byte as u8)
+            .collect::<Vec<u8>>(),
+        Err(message) => {
+            redstone_diag::log(
+                redstone_diag::Level::Error,
+                format!(
+                    "[dx12-native] dx12CreateComputePipeline failed: {message} (returns 0; the \
+                     Java frontend falls back to CPU mesh generation / skips the compute pass)"
+                ),
+            );
+            return Ok(0);
+        }
+    };
+    match state::create_compute_pipeline(&source, srv_count, uav_count, const_count) {
+        Ok(handle) => Ok(handle as jlong),
+        Err(error) => {
+            report(error);
+            Ok(0)
+        }
+    }
+}
+
+/// `dx12DestroyComputePipeline`: best-effort, never throws (the Java `close()` path).
+pub(crate) fn destroy_compute_pipeline(pipeline: jlong) {
+    state::destroy_compute_pipeline(state::as_handle(pipeline));
+}
+
+/// Read one class of `dx12DispatchCompute` packed bindings.
+///
+/// The four arrays are parallel; `buffers` is authoritative for the count, exactly like the
+/// frozen `readBindings` (`jni_bridge_p69.cpp:34-58`). A mismatch is a Java packing bug and
+/// becomes a dispatch diagnostic string, never an exception.
+fn read_compute_bindings(
+    env: &Env<'_>,
+    buffers: jlongArray,
+    offsets: jintArray,
+    counts: jintArray,
+    strides: jintArray,
+    what: &str,
+) -> Result<Vec<state::ComputeDispatchBinding>, String> {
+    let buffers = read_longs(env, buffers, what)?;
+    let offsets = read_ints(env, offsets, what)?;
+    let counts = read_ints(env, counts, what)?;
+    let strides = read_ints(env, strides, what)?;
+    for (name, len) in [
+        ("offsets", offsets.len()),
+        ("counts", counts.len()),
+        ("strides", strides.len()),
+    ] {
+        if len != buffers.len() {
+            return Err(format!(
+                "{what}: parallel array {name} has {len} entry/entries but the buffer array has {}",
+                buffers.len()
+            ));
+        }
+    }
+    let mut bindings = Vec::with_capacity(buffers.len());
+    for (index, buffer) in buffers.iter().enumerate() {
+        bindings.push(state::ComputeDispatchBinding {
+            buffer: state::as_handle(*buffer),
+            offset: offsets[index],
+            count: counts[index],
+            stride: strides[index],
+        });
+    }
+    Ok(bindings)
+}
+
+/// `dx12DispatchCompute`: `null` on success, a diagnostic `String` on failure.
+///
+/// The Java callers chain the string (`Dx12LodRenderer` permanently falls back to CPU;
+/// `Dx12ShaderPackRenderer` aborts the frame's pass chain), so failures never throw.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_compute(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    pipeline: jlong,
+    constants: jintArray,
+    srv_buffers: jlongArray,
+    srv_offsets: jintArray,
+    srv_counts: jintArray,
+    srv_strides: jintArray,
+    uav_buffers: jlongArray,
+    uav_offsets: jintArray,
+    uav_counts: jintArray,
+    uav_strides: jintArray,
+    group_x: jint,
+    group_y: jint,
+    group_z: jint,
+) -> JniResult<jstring> {
+    let result = (|| {
+        let constants = read_ints(env, constants, "dx12DispatchCompute constants")?;
+        let srvs = read_compute_bindings(
+            env,
+            srv_buffers,
+            srv_offsets,
+            srv_counts,
+            srv_strides,
+            "dx12DispatchCompute srv",
+        )?;
+        let uavs = read_compute_bindings(
+            env,
+            uav_buffers,
+            uav_offsets,
+            uav_counts,
+            uav_strides,
+            "dx12DispatchCompute uav",
+        )?;
+        Ok::<_, String>((constants, srvs, uavs))
+    })();
+    let (constants, srvs, uavs) = match result {
+        Ok(parts) => parts,
+        Err(reason) => {
+            let message = format!("dx12DispatchCompute: {reason}");
+            redstone_diag::log(
+                redstone_diag::Level::Warn,
+                format!("[dx12-native] {message}"),
+            );
+            return Ok(env.new_string(message)?.into_raw());
+        }
+    };
+    match state::dispatch_compute(
+        state::as_handle(ctx),
+        state::as_handle(pipeline),
+        &constants,
+        &srvs,
+        &uavs,
+        [group_x, group_y, group_z],
+    ) {
+        Ok(()) => Ok(std::ptr::null_mut()),
+        Err(reason) => {
+            let message = format!("dx12DispatchCompute: {reason}");
+            Ok(env.new_string(message)?.into_raw())
+        }
+    }
+}
+
 /// `dx12SetPipeline`: `false` (with a logged error) instead of throwing, because the Java render
 /// pass treats a failed bind as "skip this pass" and must not die mid-frame.
 pub(crate) fn set_pipeline(

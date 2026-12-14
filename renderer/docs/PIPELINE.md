@@ -211,8 +211,37 @@ dispatch kept the foreign root signature.
 * writes slot `ring_slot % 3`'s SRVs then UAVs, transitions their buffers, binds the merged
   table at that slot's GPU handle, sets root constants, dispatches;
 * inserts a UAV barrier per UAV buffer (UAV writes must be visible to later reads in the same
-  list) and then invalidates the draw-state cache because the compute root signature and heap
-  are now bound.
+  list), invalidates the draw-state cache because the compute root signature is now bound, and
+  rebinds the context's own draw heap when it has one (the oracle's eager
+  `SetDescriptorHeaps(drawHeap)` tail, 5127-5131). A later draw that does not push descriptors
+  therefore never observes the compute heap.
+
+### 8.1 The native bridge path (P69 LOD / shader-pack compute)
+
+The three ABI exports are wired through `renderer/crates/native/src/state.rs` and consume exactly
+this API:
+
+| Export | Bridge behaviour |
+|---|---|
+| `dx12CreateComputePipeline(byte[] cs, srv, uav, consts)` | `graphics::compile_compute` runs `D3DCompile` with the frozen oracle's profile (`cs_5_1`, entry `main`, flags 0, source name `compute`); `ComputePipeline::create` builds the root signature (shared through `RootSignatureCache`), the PSO and the per-pipeline shader-visible `3 × (srv + uav)` heap. The handle is a generation-checked registry entry; `srv`/`uav` negative or `srv + uav > 60`, `consts > 64`, an empty source, a compile error and a PSO failure all return `0` with one `[dx12-native] createComputePipeline …` error line. Compilation runs **before** `Session::create`, so a bad shader cannot allocate a device as a side effect. |
+| `dx12DispatchCompute(ctx, pipeline, constants, srv[4 arrays], uav[4 arrays], groups)` | The Java parallel arrays are flattened into `ComputeDispatchBinding { buffer, offset, count, stride }` in **element** units; the bridge requires `srv.len == plan.srv_count()`, `uav.len == plan.uav_count()` and `constants.len <= plan.const_count()`, then calls `CommandContext::dispatch_compute` (tracked SRV/UAV transitions, per-slot descriptor writes, root constants, `Dispatch`, UAV barrier, draw-state invalidation). Success returns `null`; every rejection returns a diagnostic `String` (never an exception), which is the contract both Java callers rely on. |
+| `dx12DestroyComputePipeline(handle)` | Takes the registry entry and drops the PSO/root signature/heap immediately, or through the session's `RetireQueue` while a list is open or the queue fence is behind — the same rule as graphics pipelines and resources. |
+
+`dispatchCompute`'s packed arrays carry no stride field at the `ComputeBinding` level: the
+per-binding `stride` is the structured record size Java obtained from `Dx12GpuBuffer`, and the
+W2 `StrideBytes` contract rejects 0. This is why a shader-pack SSBO and the LOD `Corner` stream
+share one path even though their record sizes differ.
+
+### 8.2 Compiler and deployment constraints
+
+The ABI is a **text-HLSL** boundary. The frozen `createComputePipeline` compiled
+`compileShaderBytecode(src, "compute", "cs_5_1", …)` with `D3DCompile`
+(`dx12_device.cpp:3924,4924`), so this port uses the same compiler and profile. DXC has no DXBC /
+shader-model-5 profile; it is only relevant if a future contract moves compute to SM 6.x + DXIL.
+No `dxcompiler.dll` needs to ship beside `dx12_mc.dll` for this path: `D3DCompile` comes from the
+OS `d3dcompiler_47.dll`, which the graphics-pipeline path already loads. The machine-local DXC
+(`tools/dxc/bin/x64/dxcompiler.dll` in this workspace, as reported by
+`python factory/cli.py doctor`) belongs to the RT/DXR shader path, not to P69.
 
 ## 9. W3 consumers
 
@@ -242,6 +271,14 @@ The two lease-gated probes (`#[ignore]`) are
 root signature against a real device and checks the cache returns the same object) and
 `cmd::tests::command_smoke_probe_requires_a_lease` (the full submit/readback probe). Neither
 was executed in this task — see `COMMAND.md` §8 for the exact lease commands.
+
+The W3.9 compute bridge adds two tests in `redstone-native`:
+`compute_shader_compilation_uses_cs_5_1_and_bad_hlsl_returns_zero` (CPU: D3DCompile produces
+DXBC, bad HLSL names `cs_5_1`, and the ABI path returns `0` without creating a device) and the
+lease-gated `the_compute_dispatch_writes_a_uav_and_reads_it_back` (real `cs_5_1` compile →
+root signature/PSO/heap → `Dispatch` → copy → map readback `[00C0FFEE, 00C0FFEF, 00C0FFF0,
+00C0FFF1]`, `removed_reason=0`, debug-layer `error_lines=0`). Evidence is in
+`JNI-BRIDGE.md` §18.
 
 ## 11. Deviations and open items
 

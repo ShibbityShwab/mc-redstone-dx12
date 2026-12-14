@@ -44,6 +44,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
 | Ray tracing (W4.0–W4.10) | `dx12RunDxrSmokeTest` runs `redstone_rt::dxr` (BLAS → TLAS → RTPSO → 64-byte SBT → `DispatchRays` → readback, `DXR smoke: hit=… miss=…`). W4.1 adds the real scene: `dx12RtUpdateSection` decodes the 26.4 packed section stream into BLAS geometry (water splices the cached SOLID palette), `dx12RtBuildScene` records ≤24 BLAS builds + a 4-slot TLAS (+ a separate water TLAS) on the caller's open list with retire tickets, `dx12RtRemoveSection`/`dx12RtClearScene` drop geometry, and `dx12RtStats` returns `sections=%d built=%d tris=%d tlas=%s`. W4.2/W4.3 add the authored mask: `dx12RtEnsurePipeline` builds the sun-cone RTPSO from the build-time shader artifact (runtime DXC fallback for other define sets), `dx12RtDispatch` records it over the scene's active TLAS with the 336-byte `ShaderPackUniforms`, `dx12RtSetSunCone`/`dx12RtSetBuiltinMode` carry the driver's config, and `dx12RtMaskStats` returns the five-band summary + PGM dumps. W4.4/W4.5 add the other two independent state objects: `dx12RtxLightingConfigure` latches `rt_lighting`, `dx12RtDispatchRadiance` records `rt_lighting.hlsl` (two RGBA16F targets + the per-set light buffers) over the main TLAS, `dx12RtDispatchReflections` records `rt_reflections.hlsl` (water TLAS primary ray, main TLAS reflection, `SceneColor` at `t3`), and `dx12RtRadianceStats`/`dx12RtReflectionStats` return the shared five-band readback. W4.7/W4.8 add the two compute pipelines: `dx12RtGbufferConfigure/Frame/Status` record `rt_gbuffer.hlsl` into three guide rings (colour + visibility + water mask + the depth the mask dispatch received) and return the one-shot `gbuffer guides …` readback, and `dx12RtHandDenoiseConfigure/Dispatch/Status` record the spatial + temporal passes with guide fallbacks and history reset. W4.10 wires the LabPBR/light data: `dx12RtxMaterialsSet/Count` + `dx12RtSectionMaterials` + `dx12RtMaterialSections/At` + `dx12RtxMaterialAlbedoAt` fill the scene's material store (and classify `dx12RtGlassMask`), the G-buffer binds the five structured buffers at `t5..t9`, and `dx12RtxLightsConfigure/Set/Count` fill the 256-light store whose camera-centred grid the radiance dispatch uploads. Every failure is a `false`/`null` + one WARN/skip line (worker-thread uploads must not throw). Contract + GPU evidence: `RT.md` §8–§18 |
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
+| Compute pipelines | `dx12CreateComputePipeline` `D3DCompile`s the HLSL as `cs_5_1` (entry `main`, flags 0), builds `ComputePipeline` (root signature through `RootSignatureCache`, PSO, `3 × (srv+uav)` shader-visible heap) and returns a fifth registry handle; `dx12DispatchCompute` flattens the four parallel binding arrays per class, validates them against the declared plan, and records the tracked-context `Dispatch` (returns `null`/diagnostic `String`); `dx12DestroyComputePipeline` defers the release while a list is open or the GPU is behind (§4.8/§18) |
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed`, and the real `dx12DrawIndexedIndirect`/`dx12DrawIndirect` (+ orphan `dx12DrawIndexedIndirectCount`) record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail, 20/16-byte `ExecuteIndirect` signatures created with the device (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
 | Evidence | eight temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **51/51**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone, the W3 scaled-blit harness **83/83** in SDR and **83/83** in HDR10, and the W3.7 HUD-composite harness **139/139** in SDR and **139/139** in HDR10 (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5/§6.6/§6.7) |
@@ -500,6 +501,14 @@ tombstone no-ops — never an exception. The debug-layer-clean path is proved by
 the real run reads two timestamps that advance between submissions (`start=1400701520576`,
 `end=1400701536096`, frequency 100 MHz), and the validation window reports
 `corruption=0 errors=0 warnings=0`.
+
+### 4.8 Wired compute pipelines / dispatch (W3.9)
+
+| Export | Java caller | Behaviour |
+|---|---|---|
+| `dx12CreateComputePipeline(byte[] cs, srvCount, uavCount, constCount)` | `Dx12LodRenderer.ensureCompute` (2 SRV / 3 UAV / 12 consts), `Dx12ShaderPackRenderer.computePipelineFor` (declared SSBOs + 4 consts) | `graphics::compile_compute` runs `D3DCompile` as `cs_5_1`, entry `main`, flags 0 (the frozen `compileShaderBytecode` profile); `ComputePipeline::create` shares the root signature through `RootSignatureCache`, builds the PSO and the `3 × (srv + uav)` shader-visible heap. The handle is registered in a fifth generation-checked table. `0` + one `[dx12-native] createComputePipeline …` error line on an empty source, a negative/oversized binding count (`srv + uav > 60`), `consts > 64`, a compile error or a PSO failure; compilation runs before the session exists, so a bad shader no longer creates a device. |
+| `dx12DispatchCompute(ctx, pipeline, constants, 4×srv arrays, 4×uav arrays, groups)` | `Dx12LodRenderer.dispatchVertexBuild` (three passes), `Dx12ShaderPackRenderer.dispatchComputePass` | Flattens the arrays into element-unit `ComputeDispatchBinding`s (`offset/count/stride`), requires the arrays to match the pipeline's declared SRV/UAV counts, resolves each handle as a `Buffer`, and calls `CommandContext::dispatch_compute` (tracked transitions, per-ring-slot descriptors, `b0` then merged table, `Dispatch`, UAV barriers, draw-state invalidation). Returns `null` on success; every rejection is a diagnostic `String` (never an exception), which both Java callers chain. |
+| `dx12DestroyComputePipeline(handle)` | `Dx12ShaderPackRenderer.close` | Removes the registry entry and drops the PSO/root signature/heap, or defers through the session `RetireQueue` while a list is open or the queue fence is behind. |
 
 ## 5. Temp-JVM evidence (no Minecraft, real GPU)
 
@@ -1460,10 +1469,11 @@ that same policy: malformed data throws, environment failures keep the oracle's 
 `renderer/tools/abi/gen_abi.py` regenerates `exports/w2.rs` … `exports/w6.rs` from
 `abi_manifest.json`; running it without flags **replaces the W3-wired bodies with stubs**. The
 wired semantics live in `state.rs`/`bridge.rs`/`graphics.rs`/`surface_raw.rs`/`blit.rs`/
-`query_raw.rs`; after a regeneration, re-point the **70** export bodies in
-§4.1/§4.2/§4.4/§4.5/§4.6/§4.7/§11
+`query_raw.rs`; after a regeneration, re-point the **73** export bodies in
+§4.1/§4.2/§4.4/§4.5/§4.6/§4.7/§4.8/§11
 (11 device/resource + 14 command + 9 surface + 2 blit/readback + 3 pipeline + 14 render-pass/draw +
-6 timestamp/query + 1 HUD overlay + 7 FSR4/upscale + 3 capture aliases (§11)) at
+6 timestamp/query + 1 HUD overlay + 7 FSR4/upscale + 3 capture aliases (§11) + 3 compute
+(§4.8)) at
 `crate::bridge::*` (the only changed lines are the function bodies/parameter names). `--check` and
 `--verify-dll` are unaffected — they validate the symbol contract, which this wave does not change.
 
@@ -2197,3 +2207,107 @@ trip, with the same validation result. Run one GPU probe per invocation: the ses
 * The 3x3 readback diagnostic does not PQ-decode HDR10 (section 7 #17); only the PPM dump does.
 * `dx12ReadbackTexturePixels` / `dx12DumpTextureToFile` remain stubs (section 4.3); no
   capture/parity consumer.
+
+## 18. W3.9 runtime compute pipelines (`dx12CreateComputePipeline` / `dx12DispatchCompute`)
+
+The three P69 exports were bare stubs at the start of this wave; `Dx12LodRenderer.ensureCompute`
+therefore always returned `false` and the LOD path used CPU mesh generation. They now run the full
+`D3DCompile cs_5_1` → `ComputePipeline` → tracked `Dispatch` chain (§4.8).
+
+### 18.1 CPU proof (no device)
+
+```text
+cargo test -p redstone-native --lib compute_shader_compilation -- --nocapture
+test state::tests::compute_shader_compilation_uses_cs_5_1_and_bad_hlsl_returns_zero ... ok
+```
+
+The test asserts the compiled blob starts with the `DXBC` magic, the bad-HLSL error names
+`D3DCompile cs_5_1`, the ABI path returns `0` for `b"this is not hlsl"`, and `bridge.session`
+stays `None` (compile-before-session).
+
+### 18.2 GPU proof (offscreen, RX 9070 XT, factory GPU lease `1e681bfc57a24d95a96d65637b1fcd2e`)
+
+Run with `DX12_DEBUG_LAYER=1 DX12_DRED=1 DX12_LOG_VERBOSE=1` and `DX12_WORKSPACE=<repo>`:
+
+```text
+cargo test -p redstone-native --lib `
+  state::tests::the_compute_dispatch_writes_a_uav_and_reads_it_back -- --ignored --nocapture
+
+[dx12-native] createComputePipeline FAILED: compute shader (D3DCompile cs_5_1) hr=0x80004005: …
+              error X3000: unrecognized identifier 'definitely'; (returns 0; …)
+[dx12-gpu]    dx12-desc-heap type=srv flags=0x1 count=3 increment=32
+[dx12-gpu]    compute pipeline created srv=0 uav=1 consts=0 ring_slots=3
+[dx12-native] createComputePipeline ok handle=0x0000000100000001 pso=0x16870A22D70 \
+              srv=0 uav=1 consts=0 dxbc=660B heapSlots=3 root=merged-srv/uav-table
+[dx12-gpu]    dx12-buf#2 16B usage=0x400 heap=default stride=1 alloc=256 initial=0x0
+[dx12-gpu]    dx12-buf#3 16B usage=0x9 heap=readback stride=1 alloc=256 initial=0x400
+[dx12-gpu]    barrier res=id3 COMMON -> UA
+[dx12-cmd]    dispatch srv=0 uav=1 consts=0 groups=4x1x1
+[dx12-native] dispatchCompute ok ctx=0x0000000100000001 pipeline=0x0000000100000001 \
+              srv=0 uav=1 consts=0 groups=4x1x1 (first dispatch; …)
+[dx12-cmd]    submitCommandList: frame=1 queue_fence=1
+[dx12-compute] dispatch readback ok: 4 words [00C0FFEE, 00C0FFEF, 00C0FFF0, 00C0FFF1]
+[dx12-native] destroy compute pipeline handle=0x0000000100000001
+[dx12-compute] UAV dispatch device health: removed_reason=0x00000000 debug_layer=true
+[dx12-compute] UAV dispatch validation: debug_layer=1 error_lines=0 sink='…\dll-diag-validation.log'
+```
+
+`test result: ok. 1 passed; 0 failed` — the 4-word UAV readback is exact. The create-failure path
+is the first line above: `0` returned, no panic, no device loss. The debug-layer session has
+`corruption=0 error=0`; the WARNINGs in the sink are the process-exit live-object report (the test
+process has no `dx12DestroyDevice` export to release the session), the same pattern as the other
+GPU probes.
+
+**Hazard observed while writing the probe:** `dx12EndCommandList` followed by `dx12Submit` is the
+ABI's *empty-frame* path — `submit` executes only a still-open list
+(`CommandContext::submit` skips a closed one). Java's `Dx12CommandEncoderBackend.submit()` calls
+`dx12Submit` directly while recording is open, so the game path is correct; a probe that ends the
+list first reads back uninitialized memory (it did, until the call was removed). Keep that ordering
+in any new compute test.
+
+### 18.3 Build / ABI state
+
+```text
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
+  cargo exit: 0; dx12_mc.dll 2,746,880 bytes sha256=0647ac41802410b7
+
+python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
+expected=199 actual=199 missing=0 extra=0
+python renderer/tools/abi/gen_abi.py --check
+OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
+python renderer/tools/abi/stub_audit.py
+exports=199 implemented=131 stubs=68        # was implemented=128 stubs=71
+```
+
+`dx12CreateComputePipeline`, `dx12DestroyComputePipeline` and `dx12DispatchCompute` are no longer
+in the unaccounted-stub list (68 remaining are the W6 async bundle/descriptor/executor family,
+the NGX/XeSS stubs and the texture-readback diagnostics).
+
+### 18.4 Deployment / compiler constraint
+
+No `dxcompiler.dll` must ship for this feature. `D3DCompile` (`d3dcompiler_47.dll`) is the frozen
+oracle's compute compiler and is part of Windows; the machine-local DXC under
+`tools/dxc/bin/x64/dxcompiler.dll` is only used by the RT/DXR build-time shader artifacts. A
+future move to SM 6.x compute would require a different contract (DXIL PSO + a runtime DXC loader)
+and is **not** part of this ABI.
+
+### 18.5 The real LOD shader (static compile check)
+
+The `COMPUTE_SHADER` literal from `Dx12LodRenderer.java` (216 concatenated parts, 13,942 UTF-8
+bytes) compiles with the same `D3DCompile /T cs_5_1 /E main` profile:
+
+```text
+Resource Bindings:
+  OutVerts  UAV struct r/w  U0  u0  1
+  Counter   UAV struct r/w  U1  u1  1
+  Args      UAV struct r/w  U2  u2  1
+  Build     cbuffer         CB0 cb0 1
+dcl_thread_group 64, 1, 1
+compilation object: 29,092 bytes (cs_5_1)
+```
+
+That is exactly the ABI call `dx12CreateComputePipeline(source, 2, 3, 12)` and the
+`[numthreads(64,1,1)]` the LOD batch math uses. In the client smoke, the create line should read
+`srv=2 uav=3 consts=12 dxbc=… root=b0+merged-srv/uav-table`, and the first dispatch should read
+`srv=2 uav=3 consts=12` with `groups=<ceil(cellCount/64)>x1x1`; a fallback to CPU remains visible
+as `[lod] GPU 建网失败` in `latest.log`.
