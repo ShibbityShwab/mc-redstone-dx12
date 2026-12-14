@@ -654,7 +654,11 @@ fn blit_family_is_extracted_byte_for_byte() {
         ShaderId::BlitHdrSharpenPs,
         ShaderId::BlitHdrHudPs,
     ] {
-        assert!(source(id).starts_with(&prelude), "{}", id.slug());
+        assert!(
+            normalize_newlines(source(id)).starts_with(&prelude),
+            "{}",
+            id.slug()
+        );
     }
 
     // The vertex shader is deliberately different: the port draws a fullscreen triangle from

@@ -270,8 +270,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   / MAE 0.000137 and `allon-static` wall **50.53 dB** / MAE 0.001368, both **PASS** with stable settle
   and clean capture deltas. Evidence:
   `factory/evidence/parity/parity-20261214-130715-6535/`.
-- Factory instance consistency (2026-12-14): DLL `96c21e30…` matches `renderer/out`; repackaged jar
-  `9a1a31c4…` contains the current DLL and AMD notices. The base jar still embeds a stale
+- After the RDNA4 gate rebuild, a repeat `allon-static` run gave wall **50.80 dB** / MAE 0.001272,
+  **PASS** (`factory/evidence/parity/parity-20261214-131446-28f6/`). The preceding 49.98 dB had a moved
+  C++ capture; it is within A/A wobble, not a renderer regression.
+- Factory instance consistency (2026-12-14): rebuilt Rust DLL `bcb9e4d0…` matches `renderer/out`;
+  repackaged jar `26497224…` contains that DLL and AMD notices. The base jar still embeds a stale
   `f6c1b51e…` DLL and is deliberately not shippable; use `-ourDLL.jar`/release dist.
 - W6 frozen dynamic isolation (2026-12-14, `tick freeze`, RT/FSR4 off): wall **50.17 dB** but whole
   **25.61 dB**, sky/water ROI **24.14 dB**. Visual inspection: nearby opaque wall matches; distant
