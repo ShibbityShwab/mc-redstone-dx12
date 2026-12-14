@@ -11,6 +11,36 @@ import org.slf4j.LoggerFactory;
  * Simple config manager for the Redstone Render mod using Java Properties.
  * Stores settings in {game_dir}/config/redstonerender.properties. A pre-rebrand
  * config/gl4dx12.properties is copied once to the new name (and left untouched).
+ *
+ * <p><b>Shipped default profile (owner decision D2, 2026-12-14): all AMD
+ * Redstone features on.</b> A fresh install writes every setting; the all-on
+ * profile key set is exactly:
+ * <pre>
+ *   render_scale=67          # FSR 4 Quality (1.5x)
+ *   hud_native=1             # HUD composited after the upscale
+ *   rt_shadows=1
+ *   rt_samples=4
+ *   rt_sun_angle=0.267       # degrees; matches the FSR Ray Regeneration denoiser
+ *   rt_denoise=1
+ *   rt_hand_denoise=1
+ *   rt_nrc=1
+ *   amd_fg=1
+ *   hdr=1                    # auto: HDR10 iff Windows HDR is on, else SDR
+ *   hdr_paper_white_nits=203
+ *   lod_enabled=0            # held: all-on LOD follows the batching decision
+ * </pre>
+ *
+ * <p>Known artifacts the owner accepted when choosing all-on: Ray Regeneration
+ * pop-in is unresolved, and NRC's warm dynamic parity is 37.5 dB versus the
+ * 51 dB static parity. {@code lod_enabled} stays 0 because the batching /
+ * instrumentation LOD depends on has not landed; turning it on is a separate
+ * decision once that work is measured (see docs/OWNER-DECISIONS.md).
+ *
+ * <p><b>Migration semantics:</b> the loader never rewrites an existing
+ * properties file, so every key it already contains wins -- including explicit
+ * {@code 0}s written by an older version. Keys absent from an existing file
+ * take the defaults above, and {@link #load()} uses literal fallbacks that
+ * mirror the field initialisers (the config test enforces the pair).
  */
 public class Dx12Config {
     private static final Logger LOGGER = LoggerFactory.getLogger("Dx12Config");
@@ -139,7 +169,8 @@ public class Dx12Config {
     
     private int aaMode = 1; // default: FXAA
     /** å†…éƒ¨æ¸²æŸ“åˆ†è¾¨çŽ‡ç™¾åˆ†æ¯”ï¼ˆ50..100ï¼‰ã€‚100 = åŽŸç”Ÿåˆ†è¾¨çŽ‡ã€‚ */
-    private int renderScale = 100;
+    // D2 all-on default: 67 = FSR 4 Quality (1.5x); 100 = native 1:1.
+    private int renderScale = 67;
     /** ä¸Šé‡‡æ ·æ»¤é•œï¼š0 = åŒçº¿æ€§ï¼Œ1 = CAS é”åŒ–ã€‚ */
     private int upscaleMode = 0;
     /** CAS é”åŒ–å¼ºåº¦ï¼ˆ0..100ï¼‰ã€‚ */
@@ -175,7 +206,11 @@ public class Dx12Config {
     /** XeSS è´¨é‡æ¡£ä½ï¼š0=AA, 1=Quality, 2=Balanced, 3=Performance, 4=UltraPerformanceã€‚ */
     @Deprecated
     private int xessQuality = 1;
-    /** LOD è¿œè§†è·å¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
+    /**
+     * LOD distant-view switch: 0 = off, 1 = on. Held at 0 in the D2 all-on
+     * profile: the batching/instrumentation LOD depends on has not landed, so
+     * all-on LOD follows that batching decision instead of shipping early.
+     */
     private int lodEnabled = 0;
     /** LOD æ¸²æŸ“è·ç¦»ï¼ˆåŒºå—ï¼Œ{@link #LOD_DISTANCE_MIN}..{@link #LOD_DISTANCE_MAX}ï¼‰ï¼›ä¸Šé™è¡¨ç¤ºä¸é™åˆ¶ã€‚ */
     private int lodDistance = 256;
@@ -184,20 +219,20 @@ public class Dx12Config {
     /** LOD è§£ç æ•°æ®æŒä¹…åŒ–ç¼“å­˜å¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ï¼ˆå†™å…¥å­˜æ¡£ç›®å½•ä¸‹çš„ gl4dx12_lodï¼‰ã€‚ */
     private int lodCache = 1;
     /**
-     * HUD-after-upscale å¼€å…³ï¼š0 = å…³é—­ï¼ˆé»˜è®¤ï¼ŒGUI ä¸Žä¸–ç•Œä¸€èµ·ç» FSR æ”¾å¤§ï¼‰ï¼Œ
+     * HUD-after-upscale switch: 0 = off, 1 = on (shipped default, D2 all-on).
      * 1 = å¼€å¯ï¼ˆGUI å…ˆç”»è¿›çª—å£åŽŸç”Ÿå°ºå¯¸çš„ç‹¬ç«‹ç›®æ ‡ï¼ŒFSR æ”¾å¤§ä¸–ç•ŒåŽå†è¦†ç›–åˆæˆï¼Œ
      * æ–‡å­—/å›¾æ ‡ä¿æŒåƒç´ çº§æ¸…æ™°ï¼Œä¸è¢«æ—¶é—´è¶…åˆ†æŠ¹ç³Šï¼‰ã€‚
      */
-    private int hudNative = 0;
+    private int hudNative = 1;
     /**
-     * å†…ç½®å…‰è¿½å¤ªé˜³é˜´å½±å¼€å…³ï¼š0 = å…³é—­ï¼ˆé»˜è®¤ï¼‰ï¼Œ1 = å¼€å¯ã€‚
+     * Built-in ray-traced sun shadow switch: 0 = off, 1 = on (shipped default).
      *
      * <p>å¼€å¯åŽç”± {@code Dx12RtShadowDriver} é©±åŠ¨åŽŸç”Ÿ DXR ç®¡çº¿ï¼ˆæ·±åº¦é‡å»ºä¸–ç•Œä½ç½® â†’
      * å¤ªé˜³ shadow ray â†’ å¯è§æ€§çº¹ç† â†’ åœ¨ FSR ä¹‹å‰è°ƒåˆ¶ä¸–ç•Œé¢œè‰²ï¼‰ï¼Œ**ä¸éœ€è¦å…‰å½±åŒ…**ã€‚
      * å…³é—­æ—¶ {@code Dx12RtScene.enabled} ä¿æŒ falseï¼šåŒºå—å‡ ä½•ä¸ä¸Šä¼ ã€ä¸å»º
      * BLAS/TLASã€ä¸ dispatchã€ä¸åˆ†é…ä»»ä½• RT çº¹ç†ï¼Œå‘½ä»¤æµä¸Žæœªå®žçŽ°è¯¥åŠŸèƒ½æ—¶å®Œå…¨ä¸€è‡´ã€‚
      */
-    private int rtShadows = 0;
+    private int rtShadows = 1;
     /**
      * é˜´å½±å¼ºåº¦ï¼ˆ0..100ï¼‰ï¼šé˜´å½±å¤„æœ€å¤šæŠŠåƒç´ äº®åº¦åŽ‹åˆ° (100 - strength)%ã€‚
      * ç”±äºŽæ²¡æœ‰ G-Bufferï¼Œæ— æ³•æŠŠå¤ªé˜³ç›´å°„ä¸ŽçŽ¯å¢ƒå…‰åˆ†ç¦»ï¼Œè¿™é‡Œç”¨å›ºå®šæ¯”ä¾‹è¿‘ä¼¼
@@ -205,16 +240,16 @@ public class Dx12Config {
      */
     private int rtShadowStrength = 55;
     /**
-     * AMD FSR Ray Regeneration (FSR SDK 2.4 denoiser) toggle: 0 = off (default),
+     * AMD FSR Ray Regeneration (FSR SDK 2.4 denoiser) toggle: 0 = off (opt-out),
      * 1 = run the raw DXR sun-visibility mask through the ML denoiser before the
-     * composite.
+     * composite (shipped default, D2 all-on).
      *
      * <p>Only meaningful together with {@code rt_shadows=1}: with
      * {@code rt_shadows=0} no RT work happens at all, including this pass.
      * When 0 the raw-mask composite is used and the command stream is
      * byte-identical to the pre-denoiser path.
      */
-    private int rtDenoise = 0;
+    private int rtDenoise = 1;
     /** RTX-Remix-style local block lights collector (0 = off). Scaffold for the Remix port phase 1. */
     private int rtxLights = 0;
     /** Lighting pipeline selector: 0 = legacy sun-cone mask (default), 1 = RTGI radiance mode. */
@@ -240,8 +275,8 @@ public class Dx12Config {
     // KEY_LEGACY_GBUFFER for the one-release load compatibility shim.)
     /**
      * Classical ("hand") spatiotemporal denoiser for the RT shadow visibility
-     * signal, running BEFORE AMD FSR Ray Regeneration: 0 = off (default),
-     * 1 = on.
+     * signal, running BEFORE AMD FSR Ray Regeneration: 0 = off (opt-out),
+     * 1 = on (shipped default, D2 all-on).
      *
      * <p>The canonical FSR chain is {@code ray samples -> hand denoiser -> FSR
      * Radiance Caching -> FSR Ray Regeneration -> FSR Upscaling -> FSR Frame
@@ -260,7 +295,7 @@ public class Dx12Config {
      * <p>Only meaningful together with {@code rt_shadows=1}. When 0 the module
      * is never entered: no GPU resources, no dispatches, no log lines.
      */
-    private int rtHandDenoise = 0;
+    private int rtHandDenoise = 1;
     /**
      * Hand denoiser strength (0..100, default 60). Drives both the spatial tap
      * radius ({@code >=70} -> 5x5, else 3x3) and the maximum history weight
@@ -275,13 +310,13 @@ public class Dx12Config {
 
     /**
      * AMD FidelityFX Radiance Caching (NRC 0.9.0) GI sampling loop.
-     * 0 = off (default: zero allocations, zero dispatches, zero new log lines),
-     * 1 = on.
+     * 0 = off (opt-out: zero allocations, zero dispatches, zero new log lines),
+     * 1 = on (shipped default, D2 all-on).
      *
      * <p>Depends on {@code rt_shadows=1}: the NRC radiance rays traverse the
      * existing chunk TLAS, and only the built-in shadow driver builds one.
      */
-    private int rtNrc = 0;
+    private int rtNrc = 1;
     /** Sample grid: one sample per N x N render pixels (2 = quarter resolution). */
     private int nrcResDiv = 2;
     /** Training samples traced per training frame. */
@@ -391,17 +426,18 @@ public class Dx12Config {
     private float rtSunAngle = 0.267f;
     /**
      * Rays per pixel for the sun-cone raygen ({@code rt_samples}, clamped
-     * 1..8, default 2). Samples rotate per pixel (interleaved gradient noise)
+     * 1..8, default 4). Samples rotate per pixel (interleaved gradient noise)
      * and per frame (R2 sequence), so the denoiser integrates the rest.
      */
-    private int rtSamples = 2;
+    private int rtSamples = 4;
     /**
-     * AMD FSR Frame Generation 4.0.2ï¼ˆffx-api swapchain å˜ä½“ï¼‰å¼€å…³ï¼š
-     * 0 = å…³é—­ï¼ˆé»˜è®¤ï¼›ä¸åŠ è½½ FG DLLã€ä¸æŽ¥ç®¡ swapchainã€å‘ˆçŽ°è·¯å¾„ä¸Žæ—§ç‰ˆå®Œå…¨ä¸€è‡´ï¼‰ï¼Œ
+     * AMD FSR Frame Generation 4.0.2 (ffx-api swapchain variant) switch:
+     * 0 = off (opt-out): no FG DLL loaded, swapchain untouched, presentation
+     * path unchanged;
      * 1 = å¼€å¯ï¼ˆåŽŸç”Ÿä¾§æŠŠ swapchain æ¢æˆ FFX FrameInterpolationSwapchainï¼Œ
      * æ¯å¸§å–‚æ·±åº¦/è¿åŠ¨çŸ¢é‡/ç›¸æœºï¼Œç”± FG ç”Ÿæˆæ’å€¼å¸§å¹¶åˆæˆ HUD uiResourceï¼‰ã€‚
      */
-    private int amdFg = 0;
+    private int amdFg = 1;
 
     /**
      * 运动闸门阈值（像素）：逐帧相机位移 >= 该值时**不生成插值帧**，只呈现真实帧。
@@ -600,7 +636,7 @@ public class Dx12Config {
         save();
     }
 
-    /** HUD-after-upscale æ˜¯å¦å¯ç”¨ï¼ˆé»˜è®¤ 0ï¼‰ã€‚ */
+    /** HUD-after-upscale enabled (shipped default 1). */
     public int getHudNative() { return hudNative; }
 
     public void setHudNative(int enabled) {
@@ -614,7 +650,7 @@ public class Dx12Config {
         return this.hudNative == 1;
     }
 
-    /** å†…ç½®å…‰è¿½å¤ªé˜³é˜´å½±å¼€å…³ï¼ˆé»˜è®¤ 0 = å…³é—­ï¼‰ã€‚ */
+    /** Built-in RT sun shadows enabled (shipped default 1). */
     public int getRtShadows() { return rtShadows; }
 
     public void setRtShadows(int enabled) {
@@ -642,7 +678,7 @@ public class Dx12Config {
         return this.rtShadowStrength / 100.0f;
     }
 
-    /** AMD FSR Ray Regeneration é™å™ªå¼€å…³ï¼ˆé»˜è®¤ 0 = å…³é—­ï¼‰ã€‚ */
+    /** AMD FSR Ray Regeneration enabled (shipped default 1). */
     public int getRtDenoise() { return rtDenoise; }
 
     public void setRtDenoise(int enabled) {
@@ -712,7 +748,7 @@ public class Dx12Config {
         save();
     }
 
-    /** AMD FSR Frame Generation å¼€å…³ï¼ˆé»˜è®¤ 0 = å…³é—­ï¼‰ã€‚ */
+    /** AMD FSR Frame Generation enabled (shipped default 1). */
     public int getAmdFg() { return amdFg; }
 
     public void setAmdFg(int enabled) {
@@ -735,8 +771,8 @@ public class Dx12Config {
     }
 
     /**
-     * HDR10 presentation mode: 0 = off (shipped default), 1 = auto (only when
-     * Windows HDR is on for the window's monitor), 2 = force.
+     * HDR10 presentation mode: 0 = off (opt-out), 1 = auto (shipped default:
+     * HDR10 only when Windows HDR is on for the window's monitor), 2 = force.
      */
     public int getHdr() { return hdr; }
 
@@ -773,7 +809,7 @@ public class Dx12Config {
         save();
     }
 
-    /** 手写降噪器开关（rt_hand_denoise，默认 0 = 关闭）。 */
+    /** 手写降噪器开关（rt_hand_denoise，出厂默认 1 = 开启；0 = 关闭）。 */
     public int getRtHandDenoise() { return rtHandDenoise; }
 
     public void setRtHandDenoise(int enabled) {
@@ -1085,7 +1121,7 @@ public class Dx12Config {
                         LEGACY_FILE_NAME, FILE_NAME);
                 }
                 aaMode = parseInt(props.getProperty(KEY_AA_MODE, "1"), 1);
-                renderScale = parseInt(props.getProperty(KEY_RENDER_SCALE, "100"), 100);
+                renderScale = parseInt(props.getProperty(KEY_RENDER_SCALE, "67"), 67);
                 upscaleMode = parseInt(props.getProperty(KEY_UPSCALE_MODE, "0"), 0);
                 upscaleSharpness = parseInt(props.getProperty(KEY_UPSCALE_SHARPNESS, "60"), 60);
                 frameGen = parseInt(props.getProperty(KEY_FRAME_GEN, "0"), 0);
@@ -1112,11 +1148,11 @@ public class Dx12Config {
                 lodQuality = Math.max(0, Math.min(2,
                     parseInt(props.getProperty(KEY_LOD_QUALITY, "1"), 1)));
                 lodCache = parseInt(props.getProperty(KEY_LOD_CACHE, "1"), 1) == 1 ? 1 : 0;
-                hudNative = parseInt(props.getProperty(KEY_HUD_NATIVE, "0"), 0) == 1 ? 1 : 0;
-                rtShadows = parseInt(props.getProperty(KEY_RT_SHADOWS, "0"), 0) == 1 ? 1 : 0;
+                hudNative = parseInt(props.getProperty(KEY_HUD_NATIVE, "1"), 1) == 1 ? 1 : 0;
+                rtShadows = parseInt(props.getProperty(KEY_RT_SHADOWS, "1"), 1) == 1 ? 1 : 0;
                 rtShadowStrength = Math.max(0, Math.min(100,
                     parseInt(props.getProperty(KEY_RT_SHADOW_STRENGTH, "55"), 55)));
-                rtDenoise = parseInt(props.getProperty(KEY_RT_DENOISE, "0"), 0) == 1 ? 1 : 0;
+                rtDenoise = parseInt(props.getProperty(KEY_RT_DENOISE, "1"), 1) == 1 ? 1 : 0;
                 rtxLights = parseInt(props.getProperty(KEY_RTX_LIGHTS, "0"), 0) == 1 ? 1 : 0;
                 rtLighting = parseInt(props.getProperty(KEY_RT_LIGHTING, "0"), 0) == 1 ? 1 : 0;
                 rtxSky = parseInt(props.getProperty(KEY_RTX_SKY, "0"), 0) == 1 ? 1 : 0;
@@ -1129,11 +1165,11 @@ public class Dx12Config {
                 // key so an old gl4dx12.properties loads cleanly; no warning, no
                 // behaviour change, and it disappears from the file on next save.
                 props.remove(KEY_LEGACY_GBUFFER);
-                rtHandDenoise = parseInt(props.getProperty(KEY_RT_HAND_DENOISE, "0"), 0) == 1
+                rtHandDenoise = parseInt(props.getProperty(KEY_RT_HAND_DENOISE, "1"), 1) == 1
                     ? 1 : 0;
                 rtHandDenoiseStrength = Math.max(0, Math.min(100,
                     parseInt(props.getProperty(KEY_RT_HAND_DENOISE_STRENGTH, "60"), 60)));
-                rtNrc = parseInt(props.getProperty(KEY_RT_NRC, "0"), 0) == 1 ? 1 : 0;
+                rtNrc = parseInt(props.getProperty(KEY_RT_NRC, "1"), 1) == 1 ? 1 : 0;
                 nrcResDiv = Math.max(1, Math.min(32,
                     parseInt(props.getProperty(KEY_NRC_RES_DIV, "2"), 2)));
                 nrcTrainSamples = Math.max(0, Math.min(65536,
@@ -1184,8 +1220,8 @@ public class Dx12Config {
                 rtSunAngle = Math.min(45.0f, Math.max(0.0f,
                     parseFloat(props.getProperty(KEY_RT_SUN_ANGLE, "0.267"), 0.267f)));
                 rtSamples = Math.max(1, Math.min(8,
-                    parseInt(props.getProperty(KEY_RT_SAMPLES, "2"), 2)));
-                amdFg = parseInt(props.getProperty(KEY_AMD_FG, "0"), 0) == 1 ? 1 : 0;
+                    parseInt(props.getProperty(KEY_RT_SAMPLES, "4"), 4)));
+                amdFg = parseInt(props.getProperty(KEY_AMD_FG, "1"), 1) == 1 ? 1 : 0;
                 fgInterpGatePx = Math.max(0, Math.min(512,
                     parseInt(props.getProperty(KEY_FG_INTERP_GATE_PX, "0"), 0)));
                 hdr = Math.max(0, Math.min(2,

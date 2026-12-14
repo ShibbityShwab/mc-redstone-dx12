@@ -36,6 +36,17 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    // Test-only: config defaults/migration tests. Not shipped in the mod jar.
+    // Resolved from Maven Central on first use, then cached in GRADLE_USER_HOME;
+    // a completely clean, offline cache cannot run these tests (production
+    // compilation and the shipped jar never depend on them).
+    testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+    // Gradle 9 no longer injects the JUnit Platform launcher into the test runtime.
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
+}
+
+test {
+    useJUnitPlatform()
 }
 
 processResources {
