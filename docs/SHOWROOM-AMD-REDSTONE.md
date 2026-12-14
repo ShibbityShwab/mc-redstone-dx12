@@ -546,6 +546,19 @@ uncomfortable truths:
   richness, LabPBR+`_sss` material response, authored showcase composition. Until a complete
   ultimate capture + review shows otherwise, say so plainly.
 
+### What to compare against which external reference (and what not to)
+
+| External reference | Compare in kind / expectation | Do NOT compare |
+|---|---|---|
+| Official RTX Remix for Minecraft beta (Java 1.21.1, RTX 30+) - [NVIDIA announcement](https://www.nvidia.com/en-my/geforce/news/remix-1-6-dlss-5-comfyui-2-0-minecraft-rtx-beta/), [GitHub](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft) | Full-path-traced baseline capability: multi-bounce GI colour bleed, reflections/refraction in water/glass, emissive/local lights, soft sun shadows; judge whether our **COMPLETE ultimate** stage/waterline frames show these effects cleanly; DLSS/FG as NVIDIA counterparts to FSR4/FG. | Pixel metrics or same-scene A/B: different Minecraft version (1.21.1 vs 26.4), world, materials, GPU vendor and API path. Hybrid captures may not be entered here for GI/reflections. |
+| RTX Remix Materials 0.61.0 (64x LabPBR + `_sss`) and Showcase World v0.11.2 (BlockWorks "NVIDIA RTX Demo") - release assets [v0.1.1](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1) | Material/PBR expectations: normal-map relief catching light, roughness/metal specular shape, edge emission, subsurface foliage; composition quality of an authored showcase. Use public NVIDIA/CurseForge media as look reference only (not redistributed here). | Loading the 1.21.1 pack into 26.4 (`rtx_remix` rule paths / `_sss` not verified in our client); comparing our FrozenAB2 stage to their authored world as if same difficulty. |
+| Minecraft RTX / Bedrock (Windows) - official Marketplace RTX maps and NVIDIA HD Decorative/HD Foundational, third-party Muddle RTX/RazzleCore RTX (2020) - [Minecraft Wiki](https://minecraft.wiki/w/Ray_Tracing), [NVIDIA 2020](https://www.nvidia.com/en-us/geforce/news/minecraft-with-rtx-beta-out-now-download-play/), [Microsoft Learn PBR](https://learn.microsoft.com/en-us/minecraft/creator/documents/rtxpbrintro?view=minecraft-bedrock-stable) | Effect expectations only: volumetric fog/light shafts, caustics, water/glass refraction, emissive light, PBR blocks. A reminder of what a different engine exposes. | Treating it as RTX Remix, as Java, or as pack-compatible with our showroom. MER texture sets != LabPBR sidecars. |
+| Community Java 26.3 Remix fork + AMD patch - [fork](https://github.com/kazumasa200/rtx-remix-minecraft-26-3), [AMD patch](https://github.com/TheAutomatic/rtx-remix-minecraft-amd-patch), [our experiment record](remix-amd-26.3-report.md) | The closest AMD-native Remix look reference on this machine: full path tracing, physical sky/clouds per fork README; our own 1440p record found residual grain/smear and scanlines, so it is not a clean gold image. Use its reported ~59 fps at **4K DLSS Performance** only as context. | Calling the fork supported/first-party; comparing its 4K author numbers to our 1440p rows, or assuming our frames are cleaner without A/A + user review. |
+| AMD FSR Redstone docs ([GPUOpen](https://gpuopen.com/learn/amd-fsr-redstone-developers-neural-rendering/)) | Feature definitions only: FSR4 upscaling, FSR FG, RR denoiser, NRC radiance caching optimised for RDNA4. | Treating these SDK features as path-traced GI/reflections or as a Remix parity claim. |
+
+No third-party screenshots, packs, or media are copied into this repo; only URLs and metadata are
+recorded in [`bench/showroom/references.json`](../bench/showroom/references.json).
+
 ### User review step (required, done by the user - not an agent)
 
 1. Open `report.md`; confirm the suite line and that mechanical gates say COMPLETE with 0 gaps. If
