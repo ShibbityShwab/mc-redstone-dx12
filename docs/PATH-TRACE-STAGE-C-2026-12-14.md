@@ -462,3 +462,26 @@ linear-HDR accumulation target:
   (`entityProxyPixels=370`) exists. Full 27-row ultimate capture is running externally on C10.
 - C8 remains reverted/unverified and is not included. Maturity is
   `stage-c11-linear-hdr-history-preview`.
+
+## 16. C11 linear-HDR history contract tests (honest final slice; NRC/per-signal HDR still open)
+
+Lead validated C11 in client (`Stage-C linear-HDR preview history active: 1715x964
+(camera-continuous, relative HDR clamp, 0.65 history mix)`, RR active, no pipeline/copy/shader
+errors, stage-on 90.71 fps / on-b 86.38, luma .518 vs pt-off .488; full C10 27-row run mechanically
+COMPLETE with all-on median 85.59 fps). This follow-up adds pure tests for the exact C11 history
+formula:
+
+- `PathTraceToneMap.accumulateHistoryLinear(current, history)` now pins the linear-HDR relative
+  clamp and 0.65 mix: `lo = max(0, current*0.75 - 0.02)`, `hi = current*1.25 + 0.02`,
+  `lerp(current, clamp(history, lo, hi), 0.65)`, with finite/negative/NaN guards. Constants
+  `HISTORY_MIX/LO_FACTOR/HI_FACTOR/WINDOW_BIAS` match `COMPOSITE_HISTORY_PS`.
+- `PathTraceToneMapTest` now has **4 tests** covering the C10 transfer and C11 history clamp/mix
+  (including out-of-window, low-current, NaN, negative and zero cases). Local run: **4 found / 4
+  successful / 0 failed**; helper + test compile with javac exit 0.
+- Manifest/rubric maturity clarified to `stage-c11-linear-hdr-history-tested`.
+
+**No NRC retraining or true per-signal linear-HDR accumulation was implemented.** RR remains the
+per-signal temporal filter; C11 accumulates the post-RR guided composite in linear HDR, not four
+separately reprojected RGBA16F signal histories. Populated entity/particle visual validation is also
+still missing (only the passing deterministic GPU proxy probe exists). C8 stays reverted. These
+larger items remain open for a follow-up; no Remix parity or visual-superiority claim is made.

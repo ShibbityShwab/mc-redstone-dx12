@@ -18,6 +18,11 @@ public final class PathTraceToneMap {
     public static final float AMBIENT_INDIRECT = 0.045f;
     /** Linear specular highlight evidence scale. */
     public static final float SPECULAR_SCALE = 0.20f;
+    /** Linear-HDR preview-history relative clamp/mix constants mirrored in COMPOSITE_HISTORY_PS. */
+    public static final float HISTORY_MIX = 0.65f;
+    public static final float HISTORY_LO_FACTOR = 0.75f;
+    public static final float HISTORY_HI_FACTOR = 1.25f;
+    public static final float HISTORY_WINDOW_BIAS = 0.02f;
 
     private PathTraceToneMap() {
     }
@@ -51,6 +56,21 @@ public final class PathTraceToneMap {
             linearToSrgb(acesFitted(Math.max(0.0f, linearG) * EXPOSURE)),
             linearToSrgb(acesFitted(Math.max(0.0f, linearB) * EXPOSURE))
         };
+    }
+
+    /**
+     * One channel of the C11 linear-HDR preview-history clamp/mix over the post-RR guided
+     * composite: {@code lerp(current, clamp(history, lo, hi), 0.65)} with
+     * {@code lo = current*0.75 - 0.02}, {@code hi = current*1.25 + 0.02}, floored at zero.
+     * This is a stabilizer over the guided composite, not a separate per-signal HDR accumulator.
+     */
+    public static float accumulateHistoryLinear(float current, float history) {
+        float c = Math.max(0.0f, Float.isFinite(current) ? current : 0.0f);
+        float h = Math.max(0.0f, Float.isFinite(history) ? history : 0.0f);
+        float lo = Math.max(0.0f, c * HISTORY_LO_FACTOR - HISTORY_WINDOW_BIAS);
+        float hi = c * HISTORY_HI_FACTOR + HISTORY_WINDOW_BIAS;
+        float clamped = Math.max(lo, Math.min(hi, h));
+        return c + (clamped - c) * HISTORY_MIX;
     }
 
     private static float clamp01(float value) {

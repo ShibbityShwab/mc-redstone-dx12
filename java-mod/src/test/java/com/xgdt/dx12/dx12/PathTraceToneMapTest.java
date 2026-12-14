@@ -52,4 +52,20 @@ final class PathTraceToneMapTest {
         assertTrue(bright[0] > mid[0] && bright[0] <= 1.0f);
         assertEquals(PathTraceToneMap.EXPOSURE, 0.65f, 0.0f);
     }
+
+    @Test
+    void linearHistoryClampWindowAndMixMatchTheC11ShaderContract() {
+        // Within the relative HDR window: plain 0.65 history mix.
+        assertEquals(1.065f, PathTraceToneMap.accumulateHistoryLinear(1.0f, 1.10f), 1.0e-6f);
+        // Above hi = current*1.25+0.02: history clamps to 1.27 before mixing.
+        assertEquals(1.1755f, PathTraceToneMap.accumulateHistoryLinear(1.0f, 9.0f), 1.0e-6f);
+        // Below lo = current*0.75-0.02: history clamps to 0.73 before mixing.
+        assertEquals(0.8245f, PathTraceToneMap.accumulateHistoryLinear(1.0f, 0.0f), 1.0e-6f);
+        // Low current clamps lo to zero, hi = 0.0325, then 0.65 mix.
+        assertEquals(0.024625f, PathTraceToneMap.accumulateHistoryLinear(0.01f, 1.0f), 1.0e-6f);
+        // NaN current becomes zero; history clamps to hi=0.02 then mixes 0.65 -> 0.013.
+        assertEquals(0.013f, PathTraceToneMap.accumulateHistoryLinear(Float.NaN, 1.0f), 1.0e-6f);
+        assertEquals(0.0f, PathTraceToneMap.accumulateHistoryLinear(-2.0f, Float.NaN), 0.0f);
+        assertEquals(PathTraceToneMap.HISTORY_MIX, 0.65f, 0.0f);
+    }
 }
