@@ -1,7 +1,7 @@
 {
-  "key.category.redstonerender.main": "Redstone Render（D3D12）",
+  "key.category.redstonerender.main": "Redstone Renderer（D3D12）",
   "key.redstonerender.offline_render": "离线渲染（ITRP 时间累积）",
-  "key.redstonerender.settings": "Redstone Render 设置界面",
+  "key.redstonerender.settings": "Redstone Renderer 设置界面",
   "options.redstonerender.render_scale": "渲染缩放",
   "options.redstonerender.upscale_mode": "上采样滤镜",
   "options.redstonerender.upscale_sharpness": "锐化强度",
@@ -13,8 +13,8 @@
   "options.redstonerender.hdr": "HDR10 输出",
   "options.redstonerender.hdr_paper_white": "HDR 纸白亮度",
 
-  "options.redstonerender.title": "Redstone Render 设置",
-  "options.redstonerender.open": "Redstone Render 设置…",
+  "options.redstonerender.title": "Redstone Renderer 设置",
+  "options.redstonerender.open": "Redstone Renderer 设置…",
   "options.redstonerender.tip.restart": "需重启游戏后生效。",
   "options.redstonerender.section.rendering": "渲染",
   "options.redstonerender.section.rt": "光追太阳阴影",

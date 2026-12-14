@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "redstonerender",
   "version": "${version}",
-  "name": "Redstone Render",
+  "name": "Redstone Renderer",
   "description": "AMD RDNA4-only Direct3D 12 renderer for Minecraft: Java Edition 26.4 (Fabric). Replaces the client's GPU backend with a native D3D12 renderer and the AMD FidelityFX Redstone stack (FSR 4 upscaling, Frame Generation, Ray Regeneration, Radiance Caching) plus hardware ray-traced sun shadows. Requires an AMD RDNA4 GPU (Radeon RX 9000 series or Radeon AI PRO R9700) and the AMD FidelityFX SDK 2.4 runtime; non-RDNA4 GPUs are refused rather than falling back to OpenGL or Vulkan. Experimental; not affiliated with Mojang, Microsoft or AMD.",
   "authors": [
     "xiaozi Graphics Development Team"

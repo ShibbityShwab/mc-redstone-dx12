@@ -12,7 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Redstone Render - Fabric client entry point.
+ * Redstone Renderer - Fabric client entry point.
  *
  * The wgpu-based overlay renderer (Plan C) has been archived and removed.
  * The current architecture hooks into the vanilla GPU backend loop instead:
@@ -35,7 +35,7 @@ public class Dx12Mod implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        LOGGER.info("Redstone Render initializing");
+        LOGGER.info("Redstone Renderer initializing");
         LOGGER.info("DX12 backend is registered via PreferredGraphicsApiMixin; "
             + "creation is driven by the vanilla backend-selection loop");
         // Category.register() 每个 Identifier 只应调用一次，两个按键共用同一个分类。

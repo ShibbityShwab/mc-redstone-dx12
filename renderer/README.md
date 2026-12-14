@@ -1,4 +1,4 @@
-# Redstone Render — native renderer (Rust)
+# Redstone Renderer — native renderer (Rust)
 
 This directory is the **native renderer and the only native tree**. The C++ renderer was frozen at
 tag `cpp-reference-2026-12-13` and deleted from the working tree at W7; it is provenance only, not a

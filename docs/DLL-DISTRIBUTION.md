@@ -10,7 +10,7 @@ The companion source/licence inventory is in [PROVENANCE.md](PROVENANCE.md).
 
 ## 1. Decision requested
 
-Redstone Render needs five AMD-signed DX12 DLLs beside `dx12_mc.dll`:
+Redstone Renderer needs five AMD-signed DX12 DLLs beside `dx12_mc.dll`:
 
 ```
 amd_fidelityfx_dx12.dll                 (loader; SDK file amd_fidelityfx_loader_dx12.dll)

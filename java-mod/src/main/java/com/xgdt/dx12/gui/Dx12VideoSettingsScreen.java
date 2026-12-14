@@ -556,7 +556,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         // 分组图标
         graphics.fill(x, y + 1, x + 10, y + 11, 0x593F8FD0);
         graphics.fill(x + 2, y + 3, x + 8, y + 9, ACCENT);
-        graphics.text(this.font, "Redstone Render", x + 15, y + 1, TEXT);
+        graphics.text(this.font, "Redstone Renderer", x + 15, y + 1, TEXT);
         graphics.text(this.font, "26.2", x + 15, y + 12, TEXT_DIM);
         y += 30;
 

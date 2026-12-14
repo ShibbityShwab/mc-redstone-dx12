@@ -77,7 +77,7 @@ AMD FIDELITYFX SDK - NOTICE FOR BUNDLED SIGNED DX12 BINARIES
 =====================================================================
 
 This file accompanies the five AMD-signed FidelityFX DX12 binaries distributed
-with Redstone Render releases (AMD FidelityFX SDK 2.4.0). They are not part of
+with Redstone Renderer releases (AMD FidelityFX SDK 2.4.0). They are not part of
 this project's source repository and are governed by AMD's terms, not by this
 project's MIT or Apache-2.0 licences.
 
@@ -116,7 +116,7 @@ Basis: renderer/LICENSES/AMD-FIDELITYFX-SDK.md. The exception list
 (lines 37-982) names the five signed DX12 binaries at lines 649-657 and puts
 that list under the MIT-style grant at lines 983-992; the text above is that
 grant. The deployed loader is a renamed copy of the SDK file (the SDK name is
-shown in parentheses). Redstone Render relies on that exception grant; this
+shown in parentheses). Redstone Renderer relies on that exception grant; this
 notice does not represent AMD review or approval of this distribution.
 <!-- AMD-FIDELITYFX-NOTICE-END -->
 

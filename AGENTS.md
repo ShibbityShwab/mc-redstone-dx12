@@ -7,7 +7,7 @@ that cost this project the most time. Read it fully before editing anything.
 
 ## 1. What this project is (30 seconds)
 
-**Redstone Render**: an AMD RDNA4-native D3D12 renderer for Minecraft Java 26.4, delivered as a Fabric
+**Redstone Renderer**: an AMD RDNA4-native D3D12 renderer for Minecraft Java 26.4, delivered as a Fabric
 mod (`java-mod/`) plus a native renderer behind `dx12_mc.dll`. The mod is the **adapter**; the native
 renderer is the product. Game logic stays vanilla Java.
 

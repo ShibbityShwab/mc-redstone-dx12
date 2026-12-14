@@ -1,7 +1,7 @@
 {
-  "key.category.redstonerender.main": "Redstone Render (D3D12)",
+  "key.category.redstonerender.main": "Redstone Renderer (D3D12)",
   "key.redstonerender.offline_render": "Offline Render (ITRP accumulation)",
-  "key.redstonerender.settings": "Redstone Render Settings Screen",
+  "key.redstonerender.settings": "Redstone Renderer Settings Screen",
   "options.redstonerender.render_scale": "Render Scale",
   "options.redstonerender.upscale_mode": "Upscaling Filter",
   "options.redstonerender.upscale_sharpness": "Sharpness",
@@ -13,8 +13,8 @@
   "options.redstonerender.hdr": "HDR10 Output",
   "options.redstonerender.hdr_paper_white": "HDR Paper White",
 
-  "options.redstonerender.title": "Redstone Render Settings",
-  "options.redstonerender.open": "Redstone Render Settings...",
+  "options.redstonerender.title": "Redstone Renderer Settings",
+  "options.redstonerender.open": "Redstone Renderer Settings...",
   "options.redstonerender.tip.restart": "Requires a restart to take effect.",
   "options.redstonerender.section.rendering": "Rendering",
   "options.redstonerender.section.rt": "Ray-Traced Sun Shadows",

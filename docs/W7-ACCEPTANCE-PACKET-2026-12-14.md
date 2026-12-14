@@ -206,7 +206,7 @@ state; 9–12 are the release gates that ride along. None is a code change a swa
 
 | # | Item | State | What closes it | Who |
 |---|---|---|---|---|
-| 1 | **Final name** (D1/Q3) | **deferred**: keep "Redstone Render" for a closed v1; pick a neutral name before the first public post. No trigger date set. 37 non-doc files carry the identity + a second config-migration hop | name choice **and** the trigger date | owner |
+| 1 | **Final name** (D1/Q3) | **deferred**: final **Redstone Renderer** (owner 2026-12-14); pick a neutral name before the first public post. No trigger date set. 37 non-doc files carry the identity + a second config-migration hop | name choice **and** the trigger date | owner |
 | 2 | **v1 scope** (D2/D6/Q6, Q4) | **decided for v1** (all-on, NRC on, FG on, HDR auto, no async switch, no presets) and **already in code** (§4.3); **Q4 open**: is W7 gated on the 720p baseline or on `PRODUCT.md` §4 item 4's ≥ 60 fps at 1440p all-on (unmeasured on both builds)? | Q4 answer | owner |
 | 3 | **AMD DLL legal confirmation** (D8/Q2) | **decided to bundle**; **confirmation open**. Bundling is supportable on the vendored exception grant (lines 37–982, MIT-style grant 983–992) but `docs/DLL-BUNDLE-NOTICES.md` §6 lists five unanswered questions; the record is engineering, not legal advice | AMD/legal confirmation, or a written risk acceptance | owner + legal |
 | 4 | **Code signing** | **open**: `dx12_mc.dll` is `NotSigned` and has no `FileVersion`/`ProductVersion`; the jar has 0 `META-INF/*.SF|RSA|DSA|EC` entries; no `signtool`/`jarsigner`/`Set-AuthenticodeSignature` anywhere in `scripts/`; the dry-run tag is annotated but **not GPG-signed** | a signing decision (certificate, identity, SmartScreen) + a reproducible signing step | owner |
@@ -302,7 +302,7 @@ names what a "no" blocks.
 |---|---|---|
 | G5 | Accept **G5 (LOD)** as `lod_enabled=0` for v1, with the 27 % LOD-on residual and the multidraw correctness bug recorded as post-v1 work? | v1 must claim LOD-on parity → blocks on the 66.1-vs-91.1 gap and the chunk-loss fix |
 | G6 | Accept **G6 (820)** with a written perf-only policy: "0 errors is the gate; 820 clear-hint advisories are W2 debt, counted every acceptance run, never reported as 'validation clean'"? | The 820 class must be driven to zero on a full matrix before acceptance |
-| G7a | Ratify **D1**: keep "Redstone Render" for the closed v1, and set the neutral-name trigger date | Rename before merge (37 files, config migration hop) |
+| G7a | Ratify **D1**: final **Redstone Renderer** (owner 2026-12-14), and set the neutral-name trigger date | Rename before merge (37 files, config migration hop) |
 | G7b | Ratify **D2/D3/D7 scope**: all-on default including NRC, with the RR-pop-in and dynamic-NRC residuals waived in writing in `PRODUCT.md` §4.2 | Revert the default to the clean profile (`632e38b` revert) — and re-record the baseline |
 | G7c | Ratify **D8**: bundle the five AMD signed DLLs in the release artifact with notices, pending legal | Switch to the user-supplied staging option; "one install" becomes "read the install page" |
 | G8 | Accept the **reduced mask gate** with an owner-approved reason string (printed on every run), or fund the mask-handle fix? | `check.ps1` fails by design at step 10; the baseline cannot be recorded |

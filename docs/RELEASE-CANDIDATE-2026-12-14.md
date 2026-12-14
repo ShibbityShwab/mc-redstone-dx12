@@ -5,7 +5,7 @@
 | Date | 2026-12-14, Asia/Bangkok (13:03-13:12) |
 | Branch / commit | `swarm/release` @ `c039e8b1ea2e099a0f69ccfbc26f7ac3bc1b4e9a` (`cpp-reference-2026-12-13-149-gc039e8b`) |
 | Base | `redstone-render` tip (same commit); `main` is **not** the Rust tree (see §7.4) |
-| Product | Redstone Render 1.6, Rust renderer `renderer/` (frozen C++ `native/` deleted at W7; the oracle is tag `cpp-reference-2026-12-13` only) |
+| Product | Redstone Renderer 1.6, Rust renderer `renderer/` (frozen C++ `native/` deleted at W7; the oracle is tag `cpp-reference-2026-12-13` only) |
 | Scope | build + package + mechanical release verification only. No Minecraft launch, no GPU work, no client lease |
 | Verdict | **Packaging PASS / release BLOCKED** (blockers in §7) |
 

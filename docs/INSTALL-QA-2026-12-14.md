@@ -1,4 +1,4 @@
-# Release install QA - Redstone Render 1.6 (Rust), non-client lane
+# Release install QA - Redstone Renderer 1.6 (Rust), non-client lane
 
 | | |
 |---|---|

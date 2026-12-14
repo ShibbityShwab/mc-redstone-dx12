@@ -217,7 +217,7 @@ regenerated, and the owner/legal/signing items in §6 are not code changes a swa
 
 | # | Item | State | What closes it |
 |---|---|---|---|
-| 1 | **Final public name (D1/Q3)** | "Redstone Render" for a closed v1; neutral-name trigger date not set | owner picks the name and the date; 37 non-doc files carry the identity plus a config-migration hop |
+| 1 | **Final public name (D1/Q3)** | **Redstone Renderer** (owner 2026-12-14); internal id/package retained | owner picks the name and the date; 37 non-doc files carry the identity plus a config-migration hop |
 | 2 | **W7 gate basis (Q4)** | unanswered: 720p baseline parity vs `PRODUCT.md` §4 item 4's >=60 fps at 1440p all-on (unmeasured on both builds) | owner answer |
 | 3 | **Dynamic all-on residual (Q5)** | **explicitly NOT waived**: clouds carry 56.7% of the squared error, foliage 21.5%; fresh masked gate **FAIL** (kept region 35.53 dB vs 41.5 bound, MAE 0.00288 vs 0.0028, 5/9 valid pairs); registration prerequisite outstanding | owner waiver or a fixed/registered cloud-excluded gate |
 | 4 | **LOD (G5)** | `lod_enabled=0` ships; LOD-on is **62.9 fps vs C++ 91.1**, `drawIndexed` 2.22 ms vs 1.24; the v2 batch path exists but the 1,188-draw client terrain measurement is still pending | owner call; post-v1 batching/Java-side work |

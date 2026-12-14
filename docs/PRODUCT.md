@@ -4,7 +4,7 @@
 DLL distribution remain open (§10). This file is the single source of truth; the product statements in
 `README.md`, `AGENTS.md` and `docs/STRATEGY-REALMS-AMD-REMIX-LOOK.md` are reduced to links to this file.
 
-Working name: **Redstone Render** (adopted for code/docs; final public name TBD). It collides with
+Public name: **Redstone Renderer** (owner decision 2026-12-14; internal id/package retained). It collides with
 Minecraft's redstone mechanic and with AMD's "Redstone" codename, so any public release carries a
 "not affiliated with AMD" note and may switch to a neutral public name.
 
@@ -32,7 +32,7 @@ Minecraft's redstone mechanic and with AMD's "Redstone" codename, so any public 
 
 ## 1. One paragraph
 
-Redstone Render is the **AMD-native graphics stack for Minecraft: Java Edition**. It is a client-side
+Redstone Renderer is the **AMD-native graphics stack for Minecraft: Java Edition**. It is a client-side
 Fabric mod that swaps the official 26.4 client's GPU backend for our own native D3D12 renderer through
 Mojang's `renderpearl` abstraction, and implements the full AMD FidelityFX "Redstone" stack — FSR 4
 upscaling, Frame Generation, Ray Regeneration and Radiance Caching — plus our own hardware ray-traced
@@ -166,7 +166,7 @@ maintainability and agent throughput, not by "the compiler will fix our D3D12 bu
 
 ```
 Minecraft Java 26.4 official client
-  └─ Fabric mod: renderpearl backend + mixins + settings UI   (Java, thin; Redstone Render identity)
+  └─ Fabric mod: renderpearl backend + mixins + settings UI   (Java, thin; Redstone Renderer identity)
        └─ stable JNI ABI v1 (199 exports, generated + CI symbol-diffed)
             └─ dx12_mc.dll  (Rust cdylib; same exports, same Java contract)
                  renderer/ workspace:
@@ -229,7 +229,7 @@ the build lane (W7).
 2. **Tools are unversioned**: `build-renderer.ps1`, `deploy.ps1` (Minecraft/Fabric versions come from
    `java-mod/gradle.properties`, not filenames). No `v1/v2/v3` suffixes except third-party SDK
    versions; history lives in git.
-3. **One product identity**: mod id `redstonerender`, name "Redstone Render", jar
+3. **One product identity**: mod id `redstonerender`, name "Redstone Renderer", jar
    `redstonerender-<version>.jar`, config `redstonerender.properties` (with one-time migration from
    `gl4dx12.properties`), asset/lang/mixin namespaces renamed. Remove `gl4dx12`, `DirectXmod`,
    `xgdt` branding from user-visible surfaces (§10 for naming).
@@ -277,8 +277,8 @@ Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency 
    fallback/dispatch shim; Rust native tree from scratch. One MSVC-compiled SEH exception-boundary TU
    (`renderer/crates/ffx/shim/ffx_guard.cpp`) is the only C++ in the shipped DLL; its waiver is
    [`FFX-SEH-WAIVER-2026-12-14.md`](FFX-SEH-WAIVER-2026-12-14.md) and owner sign-off is still open.
-3. **Name — working name Redstone Render adopted; final public name TBD** (neutral alternative remains
-   possible before public release).
+3. **Name — final public name Redstone Renderer** (owner decision 2026-12-14; `redstonerender` id/package retained).
+   A neutral public alias can still be published later without an internal rename.
 4. **v1 scope — TBD.** Default: Rust parity with the current feature set and stability first; new
    RTX-look features after parity.
 5. **AMD DLL distribution — TBD:** bundle the signed DLLs with notices for one-click install, or keep

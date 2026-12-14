@@ -1,4 +1,4 @@
-# Minecraft AMD "Redstone" — a native Direct3D 12 renderer for Minecraft Java 26.4
+# Redstone Renderer — a native Direct3D 12 renderer for Minecraft Java 26.4
 
 A **D3D12 renderer for Minecraft Java 26.4**, with AMD's FSR "Redstone" stack integrated into the native layer:
 FSR 4 upscaling, FSR Ray Regeneration, FSR Frame Generation and FSR Radiance Caching, plus our own

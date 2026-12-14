@@ -1,4 +1,4 @@
-# STATUS - Redstone Render
+# STATUS - Redstone Renderer
 
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
@@ -94,7 +94,7 @@ Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one can
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
 packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java
 AMD-only settings surface; `6a182ad` jar notices; `dc2c242` AGENTS context diet; `2187817` canonical
-STATUS; `5d63c25` W2 device; `d6b774d` Redstone Render rebrand; `4819bf4` W2 resources; `3c3ca8d` W2
+STATUS; `5d63c25` W2 device; `d6b774d` Redstone Renderer rebrand; `4819bf4` W2 resources; `3c3ca8d` W2
 swapchain/surface; `7064dfa` internal identity rename; `c30d9bf` W2 command/pipeline; `47a3b93` W3 JNI
 device/resource bridge; `93f34df` W3 command bridge; `59b6644` W3 surface bridge; `a52e930` W3 graphics
 pipeline; `df8de65` W3 render pass/draw; `4bcbf3f` rasterizer cull fix; `16993b2` query pool;
@@ -667,10 +667,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 | Decision | State / options | Impact |
 |---|---|---|
-| Final public name (D1/Q3) | working name "Redstone Render" for a closed v1; neutral-name trigger date not set | public identity, not code |
-| v1 scope / W7 gate basis (Q4) | all-on is decided (D2/D3/D7); open: is W7 gated on the 720p baseline or on `PRODUCT.md` §4 item 4's >=60 fps at 1440p all-on (unmeasured on both builds)? | cutover gate |
-| AMD DLL distribution (D8/Q2) | bundle the five signed FSR 2.4 DLLs with notices; AMD/legal confirmation still open | legal + install friction |
-| Dynamic all-on residual (Q5) | **not waived**: clouds 56.7% / foliage 21.5% of the squared error; masked gate still FAIL | blocks cutover until waived or fixed |
+| Final public name (D1/Q3) | **Redstone Renderer** (owner decision 2026-12-14); `redstonerender` id/package retained | public identity, not code |
+| v1 scope / W7 gate basis (Q4) | owner selected **1440p, ≥60 fps all-on**; 1440p is not yet measured, so the gate is not yet evidenced | cutover gate |
+| AMD DLL distribution (D8/Q2) | bundle the five signed FSR 2.4 DLLs with notices; owner accepted private unsigned distribution and waived separate legal review | legal + install friction |
+| Dynamic all-on residual (Q5) | **accepted as documented residual** (owner 2026-12-14); clouds 56.7% / foliage 21.5% of squared error; masked gate FAIL is disclosed, not parity | known limitation |
 | Code signing | open: unsigned DLL/jar/tags; no signing step or certificate decision | public release |
 | LOD (G5) / mask (G8) / Rust baseline | `lod_enabled=0` ships (62.9 vs C++ 91.1 fps); Rust mask columns are empty; the committed baseline is still C++ | post-v1 perf and post-cutover evidence |
 
