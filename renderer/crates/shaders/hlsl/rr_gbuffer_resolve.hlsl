@@ -35,34 +35,35 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     const int2 px = int2((int)tid.x, (int)tid.y);
 
     // Rebuild the EXPECTED LIT radiance exactly the way the prepare pass built
-    // the input, minus the visibility term. The prepare feeds the unmodulated
-    // DIRECT_DIFFUSE radiance (the first-bounce albedo is absent, per
-    // denoising.md 5.1.1), so the expected model contains no albedo either.
-    // Legacy mode: the scalar N.L*vis*sun is replicated across RGB, hence the
-    // 3x in the channel-sum domain. Radiance mode: the RTGI reference is RGB,
-    // so the expected value is its channel sum.
+    // the input, minus the visibility term. The legacy branch uses
+    // albedo*N.L*sun; radiance mode uses dot(albedo, referenceRadiance) because
+    // the prepare fed albedo * (the RTGI radiance pass's shadowed radiance).
+    // Either way denoised_radiance / expected is the visibility the denoiser
+    // reconstructed and the albedo cancels exactly.
     const float4 g = tNormals.Load(int3(px, 0));
     const float3 N = NormalFromOctahedronUv(g.rg);
     const float3 S = normalize(gSun.xyz);
     const float ndl = saturate(dot(N, S));
+    float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
+    albedo = albedo * albedo;
     const float radianceMode = gParams.w;
     float expected;
     if (radianceMode > 0.5)
     {
         const float3 refL = max(tReference.Load(int3(px, 0)).rgb, 0.0);
-        expected = refL.r + refL.g + refL.b;
+        expected = albedo.r * refL.r + albedo.g * refL.g + albedo.b * refL.b;
     }
     else
     {
-        expected = 3.0 * ndl * gSun.w;
+        expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;
     }
 
     const float3 den = tDenRad.Load(int3(px, 0)).rgb;
     const float denL = den.r + den.g + den.b;
 
-    // Facing away from the sun: the forward model is not invertible. Keep the
-    // raw mask so those pixels are untouched, exactly the behaviour of the
-    // previous mapping in its fallback. In radiance mode the
+    // Facing away from the sun (or albedo 0): the forward model is not
+    // invertible. Keep the raw mask so those pixels are untouched, exactly the
+    // behaviour of the previous mapping in its fallback. In radiance mode the
     // raw mask is not the signal (t2 is only a placeholder there), so the safe
     // fallback is "untouched" (1.0) whenever the reference is zero.
     const float v0 = saturate(tVis.Load(int3(px, 0)).x);

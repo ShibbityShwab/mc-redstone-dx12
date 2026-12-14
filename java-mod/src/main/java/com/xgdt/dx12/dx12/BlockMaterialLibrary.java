@@ -107,14 +107,8 @@ public final class BlockMaterialLibrary {
     }
 
 
-    /** Per-row LabPBR flag bits (shared with the native `FLAG_*` constants). */
-    private static final int FLAG_GLASS = 4;
-    /** Bit 3 = foliage/cutout leaves; the G-buffer maps it to material id 1. */
-    private static final int FLAG_FOLIAGE = 8;
-
     /** One-shot upload of the compact block material table to native (LabPBR 1b foundation). */
     private static final int[] glassRows = new int[1];
-    private static final int[] foliageRows = new int[1];
 
     public static void pushToNative() {
         if (pushed) {
@@ -134,23 +128,15 @@ public final class BlockMaterialLibrary {
                     Identifier key = BuiltInRegistries.BLOCK.getKey(block);
                     final String blockKey = key == null ? "" : key.toString();
                     // Bit 2 = glass-like (reflective surface); consumed by the RT glass path.
-                    // Bit 3 = foliage/cutout leaves; the G-buffer's material class 1
-                    // (AMD denoising.md 5.4) so Ray Regeneration can reject leaf/background
-                    // mixing. Both bits are additive: an old native DLL ignores unknown bits.
                     final boolean glassLike = blockKey.contains("glass");
-                    final boolean foliageLike = blockKey.contains("leaves");
                     if (glassLike) {
                         glassRows[0]++;
-                    }
-                    if (foliageLike) {
-                        foliageRows[0]++;
                     }
                     ids.add(key == null ? block.hashCode() : blockKey.hashCode());
                     colours.add(m.r());
                     colours.add(m.g());
                     colours.add(m.b());
-                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0)
-                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0));
+                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0) | (glassLike ? 4 : 0));
                 } catch (Throwable ignored) {
                     // one bad block must not abort the table
                 }
@@ -176,8 +162,7 @@ public final class BlockMaterialLibrary {
                 nativeCount = -1;
             }
             System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
-                + " (" + ms + " ms) glassRows=" + glassRows[0]
-                + " foliageRows=" + foliageRows[0] + " | " + summary());
+                + " (" + ms + " ms) | " + summary());
             System.err.flush();
         } catch (Throwable t) {
             System.err.println("[rt-materials] upload failed: " + t);

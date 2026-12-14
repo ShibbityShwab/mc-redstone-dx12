@@ -38,7 +38,7 @@ pass + **NRC as seven per-entry `cs_6_5` artifacts** since W5.7); the nine prese
 |---|---|---|---|
 | Authored RT/NRC HLSL | `native/shaders/rt_sun_cone_shadow.hlsl`, `rt_lighting.hlsl`, `rt_reflections.hlsl`; NRC is pinned at `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (= the frozen `native/shaders/nrc_gi.hlsl`) | `native/src/rt_*_hlsl.h`, `nrc_gi_hlsl.h` via `embed-hlsl.ps1` / `embed-nrc.ps1` (the NRC header is stale; the Rust copy is not generated from it) | **embedded** (`include_str!`) in `ALL_SHADERS`, hashed, entry/profile typed |
 | Blit / HUD / HDR10 / CAS / custom frame-gen | **`renderer/crates/shaders/hlsl/blit*.hlsl` + `framegen*.hlsl`** (extracted 2026-12-14 from `native/src/dx12_blit_shaders.h`) | `D3DCompile` at lazy pipeline init (`dx12_device.cpp:6293-6312`, `:6707-6708`); the C++ literals remain the parity oracle | **`ALL_SHADERS`** (9 rows, `RuntimeD3DCompile`, `vs_5_1`/`ps_5_1`), consumed by `redstone-native::blit` via `descriptor`/`source` |
-| Inline compute shaders | C++ string literals in `rt_gbuffer.cpp`, `rt_hand_denoise.cpp`, `fsr_ray_regeneration.cpp`, `ngx_dlss_render.cpp` | `D3DCompile … cs_5_1` from those files | the legacy RR prepare + MV are **embedded verbatim**; the G-buffer/hand-denoiser stages and the **direct-diffuse prepare/resolve** are authored **rewrites** (`RtGbuffer`, `HandDenoiseSpatial`, `HandDenoiseTemporal`, `RrGbufferPrepare`, `RrGbufferResolve`) whose C++ literals stay pinned oracle references (`PendingDisposition::AuthoredRewrite` for the first three; `tests/parity.rs` pins the RR pair directly) |
+| Inline compute shaders | C++ string literals in `rt_gbuffer.cpp`, `rt_hand_denoise.cpp`, `fsr_ray_regeneration.cpp`, `ngx_dlss_render.cpp` | `D3DCompile … cs_5_1` from those files | RR + MV are **embedded verbatim**; the G-buffer/hand-denoiser stages are authored **rewrites** (`RtGbuffer`, `HandDenoiseSpatial`, `HandDenoiseTemporal`) whose C++ literals stay in `PENDING_SHADERS` as pinned oracle references (`PendingDisposition::AuthoredRewrite`) |
 | Fallback DXIL blobs | `native/src/rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | bound as `D3D12_DXIL_LIBRARY_DESC` | **`PENDING_SHADERS`** (`EmbeddedDxil`) — pinned by decoded bytes, never embedded/edited; `Dropped` (shadow fallback) or `ReplaceOrDrop` (DXR diagnostics) |
 | Vanilla `RenderPipeline` HLSL | Java `Dx12ShaderCompiler` (SPIR-V → spvc → HLSL text) at run time | `D3DCompile` (`dx12_device.cpp:4097-4100`) | **not catalogued**: source is generated per pipeline at run time; W3's bridge hashes the incoming text |
 | Shader-pack HLSL | Java `Dx12ShaderPackRenderer` (+ injected `b0` header) at run time | `D3DCompile` (`dx12_device.cpp:4924`) | **not catalogued**: user content, generated per pack |
@@ -69,11 +69,11 @@ Each row is a `ShaderDesc` with `id`, `display_name`, `source_path`, embedded `s
 | `RtReflections` | `native/shaders/rt_reflections.hlsl` (4,993 B) | `ReflectionRayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::reflections` (W4.5) |
 | `NrcGi` | `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (51,530 B, pinned copy of the frozen source; SHA-256 `ba30a880…`) | 7 compute entries, one compile each (PerEntry): `NrcClearCounters`, `NrcEmitGrid`, `NrcTraceSamples`, `NrcMetric`, `NrcCopyPredictions`, `NrcGiCalib`, `NrcGiModulate` | `cs_6_5` | **build-time DXC**, one `-E <entry>` artifact per kernel | `redstone-ffx::radiance_cache` (W5.5/W5.7) |
 | `RrPrepare` | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` (6,624 B, verbatim `kPrepareShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
-| `RrGbufferPrepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` (2,433 B, 2026-12-14 rewrite of `kGbPrepareShader`: unmodulated DIRECT_DIFFUSE radiance) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
-| `RrGbufferResolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` (3,640 B, 2026-12-14 rewrite of `kGbResolveShader`: albedo-free expected radiance) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
+| `RrGbufferPrepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` (2,446 B, verbatim `kGbPrepareShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
+| `RrGbufferResolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` (3,732 B, verbatim `kGbResolveShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
 | `DxrSmoke` | `renderer/crates/shaders/hlsl/dxr_smoke.hlsl` (2,195 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::dxr` (W4.0) |
 | `SunMaskProbe` | `renderer/crates/shaders/hlsl/sun_mask_probe.hlsl` (2,020 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::sun_mask::probe` (W4.1 numeric test) |
-| `RtGbuffer` | `renderer/crates/shaders/hlsl/rt_gbuffer.hlsl` (16,140 B, W4.7 port of `kGbufShader`; 2026-12-14: normalized material id/3, foliage flag) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::gbuffer` (W4.7) |
+| `RtGbuffer` | `renderer/crates/shaders/hlsl/rt_gbuffer.hlsl` (13,644 B, W4.7 port of `kGbufShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::gbuffer` (W4.7) |
 | `HandDenoiseSpatial` | `renderer/crates/shaders/hlsl/rt_hand_denoise_spatial.hlsl` (4,618 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
 | `HandDenoiseTemporal` | `renderer/crates/shaders/hlsl/rt_hand_denoise_temporal.hlsl` (4,487 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
 | `MvCs` | `renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl` (W5.2 port of `kMvShader`; moved from `crates/ffx/shaders` in the W6 audit) | `main` (PerEntry) | `cs_6_0` | build-time DXC (`-E main`) | `redstone-ffx::capture` (W5.2) |
@@ -112,8 +112,8 @@ rt_lighting            lib_6_3  build-time-dxc RadianceRayGen,ClosestHit,Miss 0x
 rt_reflections         lib_6_3  build-time-dxc ReflectionRayGen,ClosestHit,Miss 0xc5331fbec39feb4b a97c110555e21d90 in-sync
 nrc_gi                 cs_6_5   build-time-dxc NrcClearCounters,+6 more      0xdabfb5285297405d ba30a88076ae4fbf STALE
 rr_prepare             cs_6_0   build-time-dxc CSMain                          0x…                8ea9474497eeab08 n/a
-rr_gbuffer_prepare     cs_6_0   build-time-dxc CSMain                          0x…                ed375365eab7d264 n/a
-rr_gbuffer_resolve     cs_6_0   build-time-dxc CSMain                          0x…                f4378ac7ff212de1 n/a
+rr_gbuffer_prepare     cs_6_0   build-time-dxc CSMain                          0x…                44eb7d598cea7102 n/a
+rr_gbuffer_resolve     cs_6_0   build-time-dxc CSMain                          0x…                3a8301e601865f96 n/a
 dxr_smoke              lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
 sun_mask_probe         lib_6_3  build-time-dxc RayGen,ClosestHit,Miss          ...                ...              n/a
 rt_gbuffer             cs_6_0   build-time-dxc CSMain                           ...                ...              n/a
@@ -331,12 +331,11 @@ catalogued shader uses it now.
 
 **W5.6 RR compute artifacts (landed).** `rr_prepare`, `rr_gbuffer_prepare` and
 `rr_gbuffer_resolve` are compiled by the same `build.rs` pipeline with `-T cs_6_0 -O3 -HV 2018 -E
-CSMain` (one artifact each, no defines). `rr_prepare` still re-reads the frozen C++ literal, renames
-`main` → `CSMain`, and compares byte-for-byte. The direct-diffuse pair is a documented 2026-12-14
-rewrite (unmodulated radiance; see `docs/PRIOR-ART-RT-2026-12-14.md` §9.3), so the parity test pins
-the frozen literal and the authored SHA-256 and asserts they differ on purpose. A build without DXC
-leaves the table empty and `redstone-ffx` reports the missing artifact once; the live RR route then
-falls back to the raw composite instead of crashing.
+CSMain` (one artifact each, no defines). The extraction test re-reads the frozen C++
+`R"(...)"` literals, renames `main` → `CSMain`, and compares the result to the authored file
+byte-for-byte, so a hand edit cannot silently diverge from the oracle. A build without DXC leaves
+the table empty and `redstone-ffx` reports the missing artifact once; the live RR route then falls
+back to the raw composite instead of crashing.
 
 **RT/NRC target decision (`PORTING-MANIFEST-rt.md` §6).** Compile at **build time** with
 `dxc.exe -T <target> -O3 -HV 2018` plus the define set above, one artifact per define set, instead of the

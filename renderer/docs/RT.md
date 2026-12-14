@@ -874,10 +874,9 @@ GPU probes:
   camera-relative position probes section `(0,0,0)` and misses: before the fix the band albedo was
   **0.521** (a blend of the estimate and the table) instead of the table's **0.691**.
 
-Both defects feed the FSR Ray Regeneration direct-diffuse signal (`N·L * visibility * sun` in the
-legacy route, the RTGI radiance in radiance mode; the first-bounce albedo is a separate guide, per
-AMD's `denoising.md` §5.1.1), so they bias the C++/Rust radiance comparison by an amount that
-depends on where the camera stands in the world — the parity evidence
+Both defects feed the FSR Ray Regeneration direct-diffuse signal (`albedo * N·L * visibility` in
+the legacy route, `albedo * RTGI radiance` in radiance mode), so they bias the C++/Rust radiance
+comparison by an amount that depends on where the camera stands in the world — the parity evidence
 showed the wall image matching while the raw radiance mean moved.
 
 The normals now use the oracle's exact per-axis nearest-neighbour silhouette guard
@@ -904,7 +903,7 @@ GPU probe (`rt/tests/gbuffer_gpu.rs`): a 64×64 orthographic plane whose top 8 r
 ```text
 gbuffer guides slot=0 64x64 frames=30 | albedo(INPUT) encMean=0.437 encMax=1.000 linMean=0.246
   linRGB=0.313/0.240/0.186 cover=100.0% | normals meanNdotL=0.833 pos=85.5% rough mean=0.74
-  min=0.70 max=1.00 mat0=100.0% mat1=0.0% mat2=0.0% | linZ min=0.00 mean=0.88 max=1.00 sky=12.5% |
+  min=0.70 max=1.00 mat0=100.0% mat2=0.0% | linZ min=0.00 mean=0.88 max=1.00 sky=12.5% |
   motion meanPx=0.00 maxPx=0.00 meanZ=0.000 | spec mean=0.159 | hit=0.0% |
   sun=(-0.000,-0.000,1.000) strength=0.85 |
   bands=[y6 alb=1.000 linZ=0.000 sky=100.0% y19 alb=0.351 linZ=1.000 sky=0.0% …]
@@ -1061,14 +1060,6 @@ The five bands all read `alb=0.691` = `mean(sqrt(0.25, 0.5, 0.75))` and the line
 exactly the table row `0.250/0.500/0.749` (half rounding), not the illuminant estimate `0.341` the
 material-less probe produces.
 
-**Material type is AMD's normalized id/3 (2026-12-14).** The lookup also reads the row's flag word
-(`MaterialFlags[hashEntry.y]`): bit 3 (the Java `BlockMaterialLibrary` `FLAG_FOLIAGE`, set for
-block ids containing `leaves`) writes material id 1, water writes id 2, and every other/unknown
-pixel keeps id 0. `normals.a` stores `id / 3` (`0`, `1/3`, `2/3`), matching `denoising.md` §5.4;
-the C++ oracle stored the raw id. The readback classifies the half-quantized fractions back into
-`mat0`/`mat1`/`mat2`, so a water frame still reports `mat2` and a leaf frame reports `mat1`.
-`[rt-materials] table: … glassRows=… foliageRows=…` is the Java-side proof that the signal exists.
-
 ### 18.3 Block lights (`rt::lights`, radiance `t2/t3`)
 
 `LightStore` mirrors `rtx_lights.h`: 256 × 8 floats, a cap, the camera-centred 16³ grid of 8-block
@@ -1097,8 +1088,7 @@ measurement plan (W4.9/`dx12host` + the factory client tier):
 
 1. **Materials/glass** — one pose over a glass-heavy build; require
    `[shaderpack] RT material grid uploaded: … sections=… filled=… roundTrip=…` (Java),
-   `[rt-materials] table uploaded: entries=… glass=…`, `[rt-materials] table: … foliageRows=…`
-   (Java), `[rt-glass] collected: triangles>0
+   `[rt-materials] table uploaded: entries=… glass=…`, `[rt-glass] collected: triangles>0
    sections>0`, `dx12RtGlassMask` coverage > 0 in the driver's `glass mask covered=… px` line, and
    `MASK GBUFFER … labpbr=REAL(rows=…, glass=…)` in `latest.log`. A/B: `rt_lighting=0,1` with the
    same pose must change the guide albedo bands (PGM/5-band readback) and leave the mask path

@@ -7,9 +7,7 @@
 //!   with `FP16_MAX` meaning fully exposed, output is visibility in `[0,1]`, and `angularRadius`
 //!   sets the penumbra width;
 //! * `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE` (the shipped G-buffer route): input/output are RGBA16F
-//!   unmodulated radiance (`N.L * visibility * sun`; the first-bounce albedo is a separate guide,
-//!   per AMD's `denoising.md` 5.1.1), resolved back to a visibility multiplier by a second
-//!   compute pass that also divides by the albedo-free reference.
+//!   radiance, resolved back to a visibility multiplier by a second compute pass.
 //!
 //! W5.6 lands the **live route**: the three prepare/resolve compute passes are build-time DXIL
 //! artifacts in `redstone-shaders`, the runtime records prepare → SEH-guarded denoiser → resolve
@@ -1977,14 +1975,12 @@ pub enum LiveRoute {
     /// No shared G-buffer: the frozen `kPrepareShader` derives the guides from the FSR4 capture
     /// depth/MVs and the configured standalone visibility signal (dominant light by default).
     Legacy,
-    /// Shared G-buffer present: `rr_gbuffer_prepare` builds unmodulated direct-diffuse radiance
-    /// from the guides, the denoiser runs `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE`, and
-    /// `rr_gbuffer_resolve` turns the denoised radiance back into the visibility multiplier the
-    /// Java composite reads.
+    /// Shared G-buffer present: `kGbPrepareShader` builds direct-diffuse radiance from the guides,
+    /// the denoiser runs `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE`, and `kGbResolveShader` turns the
+    /// denoised radiance back into the visibility multiplier the Java composite reads.
     DirectDiffuse,
     /// Same G-buffer contract, but the signal is the RTGI pass's shadowed radiance and the resolve
-    /// divides by the channel sum of the reference radiance, with no albedo factor
-    /// (`rt_lighting=1` + `rt_denoise=1`).
+    /// divides by `dot(albedo, reference)` (`rt_lighting=1` + `rt_denoise=1`).
     Radiance,
 }
 
@@ -4567,52 +4563,5 @@ mod tests {
         let resolve = redstone_shaders::source(ShaderId::RrGbufferResolve);
         assert!(resolve.contains("abs(linZ) > 1e-6"));
         assert!(resolve.contains("isSky ? 1.0 : v"));
-    }
-
-    #[test]
-    fn the_direct_diffuse_prepare_feeds_unmodulated_radiance() {
-        // AMD's DIRECT_DIFFUSE contract (denoising.md 5.1.1): the radiance must not contain the
-        // first-bounce albedo. The albedo is a separate guide and is multiplied back after
-        // denoising, so a signal that already contains it makes the ML filter operate on an
-        // albedo-modulated field.
-        let prepare = redstone_shaders::source(ShaderId::RrGbufferPrepare);
-        assert!(
-            !prepare.contains("albedo * L"),
-            "first-bounce albedo must be absent"
-        );
-        assert!(!prepare.contains("albedo * tRadiance"));
-        assert!(prepare.contains("L = ndl * vis * gSun.w;"));
-        assert!(prepare.contains("L = max(tRadiance.Load(int3(px, 0)).rgb, 0.0);"));
-        assert!(prepare.contains("uRad[px] = float4(L, 1.0);"));
-        // The diffuse-albedo guide is still bound for the provider; only the signal changed.
-        assert!(prepare.contains("Texture2D<float4> tDiffAlb  : register(t1);"));
-    }
-
-    #[test]
-    fn the_direct_diffuse_resolve_does_not_divide_by_albedo() {
-        let resolve = redstone_shaders::source(ShaderId::RrGbufferResolve);
-        assert!(!resolve.contains("albedo.r * refL.r"));
-        assert!(!resolve.contains("albedo.r + albedo.g + albedo.b"));
-        // Legacy mode: the prepare replicates the scalar N.L*vis*sun across RGB, so the
-        // expected unshadowed channel sum is 3 * N.L * sun.
-        assert!(resolve.contains("expected = 3.0 * ndl * gSun.w;"));
-        // Radiance mode: the reference is RGB, so the expected value is its plain channel sum.
-        assert!(resolve.contains("expected = refL.r + refL.g + refL.b;"));
-        assert!(resolve.contains("const float denL = den.r + den.g + den.b;"));
-    }
-
-    #[test]
-    fn the_unmodulated_resolve_recovers_the_same_visibility() {
-        // Algebra check for the legacy branch: the denoised signal is the replicated radiance
-        // (3 channels), so denL/expected divides back to exactly the visibility the old
-        // albedo-modulated pair produced.
-        let (ndl, sun, gain) = (0.8f32, 1.3f32, 1.0f32);
-        for vis in [0.0f32, 0.1, 0.5, 1.0] {
-            let signal = ndl * vis * sun;
-            let den_l = 3.0 * signal;
-            let expected = 3.0 * ndl * sun;
-            let v = (gain * den_l / expected).clamp(0.0, 1.0);
-            assert!((v - vis).abs() < 1e-6, "vis={vis} recovered={v}");
-        }
     }
 }
