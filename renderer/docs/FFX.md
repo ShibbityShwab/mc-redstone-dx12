@@ -78,9 +78,11 @@ provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A�
   quality enum, `ffxApiGetResourceDX12` and the DXGI→FFX surface-format map. All structs are
   `#[repr(C)]` and pinned by size/offset tests.
 * `src/loader.rs` — `DllSpec` table for the five signed binaries, candidate construction, Win32
-  loading (`LoadLibraryW`/`GetProcAddress`/`GetModuleHandleExW`), `FfxLibrary` entry points,
-  `GetVersions` and provider-version queries, `UpscaleContext` ownership.
-* `src/guarded.rs` — the one SEH-guarded `ffxDispatch` call.
+  loading (`LoadLibraryExW` with DLL-dir + System32 dependency search, loaded-path confirmation,
+  `GetProcAddress`/`GetModuleHandleExW`), `FfxLibrary` entry points, `GetVersions` and
+  provider-version queries, `UpscaleContext` ownership.
+* `src/guarded.rs` — the one SEH boundary shared by every `ffxDispatch` **and** every
+  `ffxCreateContext` (upscaler, FG, RR, NRC).
 * `src/capture.rs` — the 98-float camera contract, R32F depth copy + R16G16F MV compute pass
   (build-time DXC `cs_6_0`), three slot resources, prev/cur matrix handling and the depth-only
   fallback. The JNI names stay `dx12Dlss*` for ABI v1, but the module is AMD-neutral.
@@ -137,20 +139,31 @@ file name(s), in this order:
 
 Candidates are ordered by **location first, file name second**: every environment directory for
 all accepted file names, then the directory of the module containing this code (`dx12_mc.dll`) for
-all file names, then - opt-in only - the bare file names on the system search path. Env and
-module-directory candidates are absolute paths, so a same-named DLL on `PATH` cannot win. A path
-that appears twice (same env and module directory) is loaded once.
+all file names. There is **no** bare-name/`PATH`/`System32`/CWD candidate and no opt-in that adds
+one: the release installs the five signed DLLs, so `C:\Windows\System32\amd_fidelityfx_dx12.dll`
+(installed by the AMD driver, a different version from the SDK 2.4 bundle) is a version skew, not a
+fallback. The 2026-12-14 install QA proved the old file-name-first order let that driver copy shadow
+a bundle that carried only the canonical `amd_fidelityfx_loader_dx12.dll` name
+(`docs/INSTALL-QA-2026-12-14.md` F3). Only **absolute** environment directories are candidates; a
+relative override would be resolved against the process working directory (the JVM's instance
+directory), so it is ignored. A path that appears twice (same env and module directory) is loaded
+once.
 
-The bare-name (system search path) fallback is **off unless `DX12_ALLOW_SYSTEM_FFX=1`**. The
-release ships and hash-verifies the five signed DLLs, so `C:\Windows\System32\amd_fidelityfx_dx12.dll`
-(installed by the AMD driver, a different version from the pinned SDK 2.4.0 bundle) must not be
-able to shadow them. The 2026-12-14 install QA proved the old file-name-first order did exactly
-that for a bundle that carried only the canonical `amd_fidelityfx_loader_dx12.dll` name
-(`docs/INSTALL-QA-2026-12-14.md` F3). With the fallback off, a missing provider fails as the typed
-`DllNotFound` whose `searched` list ends with `system search path (skipped: DX12_ALLOW_SYSTEM_FFX=1
-allows a driver copy)`. The loader DLL and the upscaler are the only modules loaded by the normal
-path; `probe_redstone_dlls()` is the explicit "all five" gate used by the probe/offline harness,
-because preloading 37 MB of providers for a disabled feature would repeat the oracle's mistake.
+Every load is `LoadLibraryExW(absolute_path, None, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+LOAD_LIBRARY_SEARCH_SYSTEM32)`: the module's own imports resolve from that module's directory plus
+`System32`, not the process search order. The flags are scoped to the load; the loader never calls
+`SetDefaultDllDirectories`/`SetDllDirectory`, because the process belongs to the JVM and other mods.
+After the load the loader reads the module's own path with `GetModuleFileNameW` and requires it to
+equal the requested absolute path (case-insensitive, `/` == `\`, trailing separators ignored; a
+canonicalisation fallback accepts the same file via an 8.3 alias or symlinked directory). A
+mismatch is `FfxError::LoadPathMismatch` and the load is refused — there is no fall-through to
+another location and no `System32` fallback. This is a **path-identity** check, not a
+signature/hash/version trust gate: bundle hashing and Authenticode remain deploy/release QA
+(`docs/DLL-BUNDLE-NOTICES.md`). A missing provider fails as the typed `DllNotFound` whose
+`searched` list names every absolute candidate. The loader DLL and the upscaler are the only modules
+loaded by the normal path; `probe_redstone_dlls()` is the explicit "all five" gate used by the
+probe/offline harness, because preloading 37 MB of providers for a disabled feature would repeat
+the oracle's mistake.
 
 The loader preloads `amd_fidelityfx_upscaler_dx12.dll` from the same directory before
 `ffxCreateContext`, pinning provider resolution to the signed binary we found. The loader DLL's

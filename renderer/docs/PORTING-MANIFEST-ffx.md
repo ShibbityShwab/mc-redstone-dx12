@@ -155,12 +155,19 @@ files + 14 lang entries. After removal the build must not mention NGX, `nvidia`,
 - Search order to preserve: `DX12_FSR4_DLL_DIR` / `DX12_NRC_DLL_DIR` → directory of `dx12_mc.dll` →
   bare name on the system path (`fsr4_upscale.cpp:267-286`). Load by absolute path so a PATH copy cannot win.
   **Update 2026-12-14:** the product orders candidates by *location* (every environment directory for
-  every accepted file name, then the `dx12_mc.dll` directory for every name) and the bare-name
-  system-path step is opt-in (`DX12_ALLOW_SYSTEM_FFX=1`). Install QA finding F3 proved the C++
+  every accepted file name, then the `dx12_mc.dll` directory for every name) and has **no**
+  bare-name/`PATH`/`System32`/CWD candidate at all (the old `DX12_ALLOW_SYSTEM_FFX` opt-in was
+  retired). Install QA finding F3 proved the C++
   file-name-first loop resolved `C:\Windows\System32\amd_fidelityfx_dx12.dll` before
   `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll`
   ([INSTALL-QA-2026-12-14.md](../../docs/INSTALL-QA-2026-12-14.md)). The C++ oracle keeps the old
   order; the deviation is documented in [FFX.md](FFX.md) §3.
+- Hardened load (P0.2): every candidate is an absolute path and is loaded with
+  `LoadLibraryExW(path, None, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`;
+  after the load `GetModuleFileNameW(handle)` must equal the requested path (case/separator
+  normalised), otherwise `FfxError::LoadPathMismatch` fails the load closed. Flags are per-load;
+  never call `SetDefaultDllDirectories` from inside the JVM. This is path identity only — no
+  runtime Authenticode/hash/version gate (the deploy/release scripts own that).
 - Never `FreeLibrary` on shutdown: the AMD backend keeps threads and unloading can crash
   (`fsr4_upscale.cpp:1276-1277`). Rust: `HMODULE` deliberately leaked in a `static`.
 - DX12-only modules: `denoiser_dx12` and `radiancecache_dx12` have no Vulkan equivalent (PRODUCT §2), so
