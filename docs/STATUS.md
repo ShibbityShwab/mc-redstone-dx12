@@ -196,6 +196,13 @@ is a user-facing configuration, not a baseline.
     **87.5/86.94 fps**, four-signal RR dispatch active, mechanical COMPLETE; smoke
     `RUN-20261214-193744-9771e5` **PASS 10/10**. The fence mechanism is strongly supported, though
     not proven by a last-use trace; C8 two-bounce TIR remains reverted/unverified.
+  - **Path-trace RR-output lifetime fix (2026-12-14, `624b82e`):** on an RR-output size change the
+    four replacement RGBA16F textures are created first, then `device.wait_idle` runs before old
+    outputs are dropped; creation/wait failure keeps old outputs and falls back to raw signals.
+    Unit test `path_trace_rr_outputs_reuse_only_on_a_matching_size` passes (1/1); native build and
+    deploy pass. Same-class retire audit recorded in `docs/DEVLOSS-HYBRID-2026-12-14.md`; residual
+    non-UAF upload/heap races (G-buffer material upload, NRC single descriptor heap) are noted as
+    untested hazards, not fixed here.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
