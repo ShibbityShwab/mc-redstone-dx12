@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12Native;
+import com.xgdt.dx12.dx12.Dx12RtScene;
 import com.xgdt.dx12.dx12.Dx12RtShadowDriver;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -62,7 +63,13 @@ import net.minecraft.server.permissions.PermissionSet;
  * <p>Determinism contract: the world is frozen (advance_time/advance_weather
  * off, weather clear), the camera is re-locked to the scenario pose on every
  * tick, the TLAS must stop growing before sampling starts, and the mask series
- * starts only after a warm-up. Two rows for the same scenario id in one run,
+ * starts only after a warm-up. The default settle only watches the native
+ * {@code built} count; the opt-in {@code bench_settle=stable} mode instead waits
+ * for every RT counter the bench can see (sections/built/tris/TLAS plus the
+ * Java-side RT upload byte/counter totals) to stop moving for K checks, bounded
+ * by frames and wall time, and records the start/end/delta of those counters
+ * per row so a parity capture can prove the scene was quiescent. Two rows for
+ * the same scenario id in one run,
  * or the same scenario id across two launches, must agree on the mask
  * statistics; the report script enforces that and fails loudly if they do not.
  */
@@ -106,6 +113,17 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private int sampleCount = 5;
     private boolean captureEnabled = true;
     private int maxPhaseSeconds = 45;
+    // ---- settle mode (opt-in stable settle) ---------------------------
+    // Default "built" is the historic behaviour: the native `built` count must
+    // repeat 3 checks in a row. "stable" additionally requires sections/tris and
+    // the Java RT upload counters to hold still for `settleChecks` consecutive
+    // checks, bounded by frames and wall time.
+    private String settleMode = "built";
+    private int settleChecks = 5;
+    private int settleCheckFrames = 10;
+    private int settleEpsilon;
+    private int settleTimeoutFrames = 1800;
+    private int settleWallSec = 30;
 
     // ---- plan ----------------------------------------------------------
     private List<Scenario> plan = new ArrayList<>();
@@ -142,6 +160,20 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private String camPose = "n/a";
     private String poseRequested = "n/a";
     private int builtAtFinish;
+    private SceneCounters settleStartCounters;
+    private SceneCounters settleEndCounters;
+    private SceneCounters settleAnchor;
+    private SceneCounters lastCounters;
+    private int settleAnchorFrame;
+    private int settleFrames;
+    private int settleChecksDone;
+    private int settleStableWindowFrames;
+    private long settleElapsedMs;
+    private boolean settleStableReached;
+    private boolean settleTimedOut;
+    private SceneCounters sampleStartCounters;
+    private SceneCounters sampleEndCounters;
+    private SceneCounters captureCounters;
     private final StringBuilder rawSeries = new StringBuilder();
     private final StringBuilder handSeries = new StringBuilder();
     private final StringBuilder denSeries = new StringBuilder();
@@ -282,6 +314,21 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.sampleCount = clamp(readInt(text, "bench_samples", 5), 1, 8);
             this.captureEnabled = readInt(text, "bench_capture", 1) == 1;
             this.maxPhaseSeconds = clamp(readInt(text, "bench_phase_timeout_sec", 45), 5, 300);
+            // Stable settle is opt-in: no key (or bench_settle=built) keeps the
+            // historic 3-check `built` contract, byte for byte.
+            String settle = readString(text, "bench_settle", "built");
+            this.settleMode = settle != null && settle.trim().equalsIgnoreCase("stable")
+                ? "stable" : "built";
+            this.settleChecks = clamp(readInt(text, "bench_settle_k", 5), 2, 60);
+            this.settleCheckFrames = clamp(readInt(text, "bench_settle_check", 10), 1, 60);
+            this.settleEpsilon = clamp(readInt(text, "bench_settle_epsilon", 0), 0, 10_000_000);
+            this.settleTimeoutFrames =
+                clamp(readInt(text, "bench_settle_timeout", 1800), 40, 20_000);
+            // Keep the bounded wall timeout strictly below the phase timeout so a
+            // settle that never quiesces warns and proceeds instead of turning the
+            // whole row into a FATAL row loss.
+            this.settleWallSec = clamp(readInt(text, "bench_settle_wall_sec", 30), 1,
+                Math.max(1, this.maxPhaseSeconds - 1));
             String ad = readString(text, "bench_adapter", null);
             if (ad != null && !ad.isEmpty()) {
                 this.adapterName = ad;
@@ -291,7 +338,12 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             }
             log("matrix gate: tag=" + this.tag + " scenarios=" + this.scenariosPath
                 + " instance=" + this.instance + " parallel=" + this.parallel
-                + " out=" + this.outDir);
+                + " out=" + this.outDir + " settleDefault=" + this.settleMode
+                + ("stable".equals(this.settleMode)
+                    ? "(k=" + this.settleChecks + " check=" + this.settleCheckFrames
+                        + " eps=" + this.settleEpsilon + " timeout="
+                        + this.settleTimeoutFrames + "f/" + this.settleWallSec + "s)"
+                    : "(legacy)"));
         } catch (Throwable t) {
             this.enabled = false;
             log("gate read failed (ignored): " + t);
@@ -371,6 +423,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             if (root.has("profile")) {
                 baseProfile.putAll(profileOf(root.getAsJsonObject("profile")));
             }
+            // Top-level "settle" is the default settle mode for every row;
+            // a row may override it with "settle"/"settleStable".
+            String baseSettle = settleValue(root.get("settle"));
             double[] basePose = root.has("pose") ? poseOf(root.getAsJsonArray("pose")) : null;
             JsonArray arr = root.getAsJsonArray("scenarios");
             if (arr == null || arr.isEmpty()) {
@@ -399,6 +454,25 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 if (o.has("warmup")) {
                     s.warmup = o.get("warmup").getAsInt();
                 }
+                s.settle = baseSettle;
+                if (o.has("settle")) {
+                    s.settle = settleValue(o.get("settle"));
+                }
+                if (o.has("settleStable")) {
+                    s.settleStable = o.get("settleStable").getAsBoolean();
+                }
+                if (o.has("settleK")) {
+                    s.settleK = o.get("settleK").getAsInt();
+                }
+                if (o.has("settleEpsilon")) {
+                    s.settleEpsilon = o.get("settleEpsilon").getAsInt();
+                }
+                if (o.has("settleTimeoutFrames")) {
+                    s.settleTimeoutFrames = o.get("settleTimeoutFrames").getAsInt();
+                }
+                if (o.has("settleWallSec")) {
+                    s.settleWallSec = o.get("settleWallSec").getAsInt();
+                }
                 s.profile.putAll(baseProfile);
                 if (o.has("profile")) {
                     s.profile.putAll(profileOf(o.getAsJsonObject("profile")));
@@ -411,7 +485,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 list.add(s);
             }
             this.plan = list;
-            log("loaded " + list.size() + " scenarios from " + p);
+            int stableRows = 0;
+            for (Scenario s : list) {
+                if (stableSettleFor(s)) {
+                    stableRows++;
+                }
+            }
+            log("loaded " + list.size() + " scenarios from " + p
+                + (stableRows > 0 ? " (settle=stable rows: " + stableRows + ")" : ""));
             return true;
         } catch (Throwable t) {
             fail("scenario file parse failed: " + t);
@@ -425,6 +506,17 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             m.put(e.getKey(), e.getValue().getAsString());
         }
         return m;
+    }
+
+    /** "settle" accepts "stable"/"built" or the boolean shorthand. */
+    private static String settleValue(JsonElement e) {
+        if (e == null || e.isJsonNull()) {
+            return null;
+        }
+        if (e.getAsJsonPrimitive().isBoolean()) {
+            return e.getAsBoolean() ? "stable" : "built";
+        }
+        return e.getAsString();
     }
 
     private static double[] poseOf(JsonArray a) {
@@ -584,6 +676,20 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.builtAtFinish = 0;
         this.warnings.clear();
         this.overridesActive = false;
+        this.settleStartCounters = SceneCounters.read();
+        this.settleEndCounters = null;
+        this.settleAnchor = null;
+        this.lastCounters = null;
+        this.settleAnchorFrame = this.frames;
+        this.settleFrames = 0;
+        this.settleChecksDone = 0;
+        this.settleStableWindowFrames = 0;
+        this.settleElapsedMs = 0L;
+        this.settleStableReached = false;
+        this.settleTimedOut = false;
+        this.sampleStartCounters = null;
+        this.sampleEndCounters = null;
+        this.captureCounters = null;
 
         log("scenario[" + i + "] '" + s.id + "' apply");
         applyOverrides(client, s);
@@ -737,32 +843,112 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
 
     private void tickSettle(Minecraft client) {
         lockPose(client);
+        Scenario s = this.plan.get(this.index);
+        boolean stable = stableSettleFor(s);
         int since = this.frames - this.scenarioStartFrame;
+        int checkFrames = stable ? settleCheckFramesFor(s) : 10;
         if (since >= 40 && this.frames >= this.nextCheckFrame) {
-            this.nextCheckFrame = this.frames + 10;
-            int built = parseBuilt();
-            if (built > 0 && built == this.lastBuilt) {
-                this.stableCount++;
+            this.nextCheckFrame = this.frames + checkFrames;
+            if (stable) {
+                // Every counter the bench can see must hold still against the
+                // anchor snapshot (first check of the current candidate window).
+                SceneCounters c = SceneCounters.read();
+                this.lastCounters = c;
+                if (this.settleAnchor == null
+                    || !c.within(this.settleAnchor, settleEpsilonFor(s))) {
+                    this.settleAnchor = c;
+                    this.settleAnchorFrame = this.frames;
+                    this.stableCount = 1;
+                } else {
+                    this.stableCount++;
+                }
+                boolean rtReady = !rtSceneExpected() || (c.built > 0 && c.tlas);
+                if (this.stableCount >= settleChecksFor(s) && rtReady) {
+                    finishSettle(since, true, "stable");
+                    return;
+                }
             } else {
-                this.stableCount = 0;
-                this.lastBuilt = built;
-            }
-            if (this.stableCount >= 3) {
-                this.warmupStartFrame = this.frames;
-                this.builtAtFinish = built;
-                this.phase = P_WARMUP;
-                log("scenario[" + this.index + "] settled built=" + built
-                    + " after " + since + " frames");
-                return;
+                int built = parseBuilt();
+                if (built > 0 && built == this.lastBuilt) {
+                    this.stableCount++;
+                } else {
+                    this.stableCount = 0;
+                    this.lastBuilt = built;
+                }
+                if (this.stableCount >= 3) {
+                    finishSettle(since, false, "built=" + built);
+                    return;
+                }
             }
         }
-        if (since > 600) {
-            this.warmupStartFrame = this.frames;
-            this.warnings.add("settle timeout (TLAS never stopped growing)");
-            this.phase = P_WARMUP;
+        if (stable) {
+            boolean timedOut = since > settleTimeoutFramesFor(s)
+                || (System.nanoTime() - this.scenarioStartNanos)
+                    > settleWallSecFor(s) * 1_000_000_000L;
+            if (timedOut) {
+                finishSettle(since, true, "timeout");
+            } else if (phaseTimedOut()) {
+                fail("settle phase timed out");
+            }
+        } else if (since > 600) {
+            finishSettle(since, false, "timeout");
         } else if (phaseTimedOut()) {
             fail("settle phase timed out");
         }
+    }
+
+    /**
+     * Leave the settle phase. Success logs the stability proof; a bounded
+     * timeout warns and proceeds (the historic behaviour), because a partial
+     * row with an explicit warning is more useful than losing the row.
+     */
+    private void finishSettle(int since, boolean stable, String detail) {
+        Scenario s = this.plan.get(this.index);
+        this.warmupStartFrame = this.frames;
+        this.settleFrames = since;
+        this.settleChecksDone = this.stableCount;
+        this.settleElapsedMs = Math.round(
+            (System.nanoTime() - this.scenarioStartNanos) / 1.0e6);
+        this.settleEndCounters = SceneCounters.read();
+        this.builtAtFinish = (int) Math.min(Integer.MAX_VALUE, this.settleEndCounters.built);
+        this.phase = P_WARMUP;
+        if (!stable) {
+            if ("timeout".equals(detail)) {
+                this.settleTimedOut = true;
+                warn("settle timeout (TLAS never stopped growing)");
+            } else {
+                log("scenario[" + this.index + "] settled " + detail
+                    + " after " + since + " frames");
+            }
+            return;
+        }
+        if ("timeout".equals(detail)) {
+            this.settleTimedOut = true;
+            warn(stableSettleTimeoutMessage(s, since));
+        } else {
+            this.settleStableReached = true;
+            this.settleStableWindowFrames = this.frames - this.settleAnchorFrame;
+            log("scenario[" + this.index + "] settled stable after " + since
+                + " frames (checks=" + settleChecksFor(s) + " stableWindowFrames="
+                + this.settleStableWindowFrames + " eps=" + settleEpsilonFor(s)
+                + " built=" + this.builtAtFinish + "); movedSinceStart["
+                + countersDeltaBrief(this.settleStartCounters, this.settleEndCounters)
+                + "] lastWindow["
+                + countersDeltaBrief(this.settleAnchor, this.lastCounters) + "]");
+        }
+    }
+
+    private String stableSettleTimeoutMessage(Scenario s, int since) {
+        SceneCounters last = this.lastCounters != null ? this.lastCounters
+            : SceneCounters.read();
+        long wallMs = Math.round((System.nanoTime() - this.scenarioStartNanos) / 1.0e6);
+        return String.format(Locale.ROOT,
+            "stable settle timeout after %d frames (%.1fs; limit %df/%ds): RT scene never"
+                + " quiesced - lastWindow[%s] sinceStart[%s]; sampling starts on an"
+                + " UNSTABLE scene state, so a parity capture is NOT proven",
+            since, wallMs / 1000.0, settleTimeoutFramesFor(s), settleWallSecFor(s),
+            countersDeltaBrief(this.settleAnchor, last),
+            countersDeltaBrief(this.settleStartCounters, last));
     }
 
     private int warmupFor(Scenario s) {
@@ -773,10 +959,64 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return s != null && s.samples > 0 ? clamp(s.samples, 1, 8) : this.sampleCount;
     }
 
+    /** Opt-in stable settle: per-row "settle"/"settleStable", else the gate default. */
+    private boolean stableSettleFor(Scenario s) {
+        if (s != null) {
+            if (s.settleStable != null) {
+                return s.settleStable;
+            }
+            if (s.settle != null && !s.settle.isBlank()) {
+                return s.settle.trim().equalsIgnoreCase("stable");
+            }
+        }
+        return "stable".equals(this.settleMode);
+    }
+
+    private int settleChecksFor(Scenario s) {
+        return s != null && s.settleK > 0 ? clamp(s.settleK, 2, 60) : this.settleChecks;
+    }
+
+    private int settleCheckFramesFor(Scenario s) {
+        return this.settleCheckFrames;
+    }
+
+    private int settleEpsilonFor(Scenario s) {
+        return s != null && s.settleEpsilon >= 0 ? s.settleEpsilon : this.settleEpsilon;
+    }
+
+    private int settleTimeoutFramesFor(Scenario s) {
+        return s != null && s.settleTimeoutFrames > 0
+            ? clamp(s.settleTimeoutFrames, 40, 20_000) : this.settleTimeoutFrames;
+    }
+
+    private int settleWallSecFor(Scenario s) {
+        int wall = s != null && s.settleWallSec > 0 ? s.settleWallSec : this.settleWallSec;
+        // Strictly under the phase timeout: the stable timeout must be able to
+        // warn + proceed before phaseTimedOut() turns the row into a FATAL.
+        return Math.max(1, Math.min(wall, Math.max(1, this.maxPhaseSeconds - 1)));
+    }
+
+    /** Does this scenario expect an RT scene at all? (rt_shadows=0 has none.) */
+    private static boolean rtSceneExpected() {
+        try {
+            return Dx12Config.getInstance().isRtShadowActive();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
     private void tickWarmup(Minecraft client) {
         lockPose(client);
         Scenario s = this.plan.get(this.index);
         if (this.frames - this.warmupStartFrame >= warmupFor(s)) {
+            this.sampleStartCounters = SceneCounters.read();
+            if (stableSettleFor(s) && this.settleEndCounters != null
+                && !this.sampleStartCounters.within(this.settleEndCounters,
+                    settleEpsilonFor(s))) {
+                warn("scene changed during warmup ("
+                    + countersDeltaBrief(this.settleEndCounters, this.sampleStartCounters)
+                    + "); the sample series does not start from the settled counters");
+            }
             this.nextSampleFrame = this.frames;
             this.samplesTaken = 0;
             this.phase = P_SAMPLE;
@@ -795,6 +1035,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.nextSampleFrame = this.frames + this.sampleStride;
         }
         if (this.samplesTaken >= want) {
+            this.sampleEndCounters = SceneCounters.read();
+            if (stableSettleFor(s) && this.sampleStartCounters != null
+                && !this.sampleEndCounters.within(this.sampleStartCounters,
+                    settleEpsilonFor(s))) {
+                warn("scene changed during the sample series ("
+                    + countersDeltaBrief(this.sampleStartCounters, this.sampleEndCounters)
+                    + "); mask/image parity is NOT proven");
+            }
             this.sunMeasured = readSunDeg();
             this.camPose = readCamPose();
             if (this.poseActive) {
@@ -868,6 +1116,15 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         if (!this.captureStarted) {
             this.captureStarted = true;
             this.captureStartFrame = this.frames;
+            this.captureCounters = SceneCounters.read();
+            Scenario s = this.plan.get(this.index);
+            if (stableSettleFor(s) && this.sampleEndCounters != null
+                && !this.captureCounters.within(this.sampleEndCounters,
+                    settleEpsilonFor(s))) {
+                warn("scene changed between sampling and capture ("
+                    + countersDeltaBrief(this.sampleEndCounters, this.captureCounters)
+                    + "); the captured PNG is not provably the sampled scene state");
+            }
             startCapture(client);
             return;
         }
@@ -1162,6 +1419,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         row.put("warmupFrames", warmupFor(s));
         row.put("sampleCount", samplesFor(s));
         row.put("sampleStride", this.sampleStride);
+        row.put("settle", settleJson(s));
+        row.put("scene", sceneJson());
         row.put("maskRaw", this.rawSeries.toString());
         row.put("maskHand", this.handSeries.toString());
         row.put("maskResolved", this.denSeries.toString());
@@ -1200,6 +1459,15 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 : String.format(Locale.ROOT, "%.3f", this.sunMeasured),
             briefSeries(this.rawSeries), briefSeries(this.handSeries),
             briefSeries(this.denSeries)));
+        if (stableSettleFor(s)) {
+            log(String.format(Locale.ROOT,
+                "scenario '%s' settle mode=stable settled=%s timedOut=%s frames=%d"
+                    + " checks=%d sampleDelta[%s] captureDelta[%s]",
+                s.id, this.settleStableReached, this.settleTimedOut, this.settleFrames,
+                this.settleChecksDone,
+                countersDeltaBrief(this.sampleStartCounters, this.sampleEndCounters),
+                countersDeltaBrief(this.sampleEndCounters, this.captureCounters)));
+        }
         if (!this.warnings.isEmpty()) {
             log("scenario '" + s.id + "' warnings: " + this.warnings);
         }
@@ -1523,6 +1791,70 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return sb.length() == 0 ? "(none)" : sb.toString();
     }
 
+    /** Compact human-readable movement between two counter snapshots. */
+    private static String countersDeltaBrief(SceneCounters from, SceneCounters to) {
+        if (from == null || to == null) {
+            return "counters unavailable";
+        }
+        return "dSections=" + (to.sections - from.sections)
+            + " dBuilt=" + (to.built - from.built)
+            + " dTris=" + (to.tris - from.tris)
+            + " tlasChanged=" + (to.tlas != from.tlas)
+            + " dUploads(try=" + (to.uploadTry - from.uploadTry)
+            + " ok=" + (to.uploadOk - from.uploadOk)
+            + " reject=" + (to.uploadRejected - from.uploadRejected)
+            + " bytes=" + (to.uploadBytes - from.uploadBytes) + ")"
+            + " dRemoved=" + (to.removed - from.removed);
+    }
+
+    /** The settle phase as recorded on the row: mode, bounds, and the counters. */
+    private LinkedHashMap<String, Object> settleJson(Scenario s) {
+        LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+        boolean stable = stableSettleFor(s);
+        o.put("mode", stable ? "stable" : "built");
+        o.put("k", stable ? settleChecksFor(s) : 3);
+        o.put("checkFrames", stable ? settleCheckFramesFor(s) : 10);
+        o.put("epsilon", stable ? settleEpsilonFor(s) : 0);
+        o.put("timeoutFrames", stable ? settleTimeoutFramesFor(s) : 600);
+        // Legacy mode has a frame fallback only; 0 = no wall-clock bound.
+        o.put("wallSec", stable ? settleWallSecFor(s) : 0);
+        o.put("frames", this.settleFrames);
+        o.put("elapsedMs", this.settleElapsedMs);
+        o.put("checks", this.settleChecksDone);
+        o.put("settled", stable ? this.settleStableReached : this.stableCount >= 3);
+        o.put("timedOut", this.settleTimedOut);
+        o.put("stableWindowFrames", this.settleStableWindowFrames);
+        o.put("start", this.settleStartCounters == null ? null
+            : this.settleStartCounters.json());
+        o.put("end", this.settleEndCounters == null ? null
+            : this.settleEndCounters.json());
+        o.put("delta", this.settleStartCounters == null || this.settleEndCounters == null
+            ? null : this.settleEndCounters.deltaJson(this.settleStartCounters));
+        // The stability proof: the anchor snapshot and the last check of the
+        // window must agree within epsilon for "settled" to be true.
+        o.put("anchor", this.settleAnchor == null ? null : this.settleAnchor.json());
+        o.put("lastCheck", this.lastCounters == null ? null : this.lastCounters.json());
+        o.put("windowDelta", this.settleAnchor == null || this.lastCounters == null
+            ? null : this.lastCounters.deltaJson(this.settleAnchor));
+        return o;
+    }
+
+    /** Counter snapshots at the sampling/capture boundaries (parity evidence). */
+    private LinkedHashMap<String, Object> sceneJson() {
+        LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+        o.put("atFirstSample", this.sampleStartCounters == null ? null
+            : this.sampleStartCounters.json());
+        o.put("atLastSample", this.sampleEndCounters == null ? null
+            : this.sampleEndCounters.json());
+        o.put("atCapture", this.captureCounters == null ? null
+            : this.captureCounters.json());
+        o.put("sampleDelta", this.sampleStartCounters == null || this.sampleEndCounters == null
+            ? null : this.sampleEndCounters.deltaJson(this.sampleStartCounters));
+        o.put("captureDelta", this.sampleEndCounters == null || this.captureCounters == null
+            ? null : this.captureCounters.deltaJson(this.sampleEndCounters));
+        return o;
+    }
+
     private Path configPath() {
         try {
             return Dx12Config.getInstance().configPathForDiagnostics();
@@ -1701,9 +2033,161 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         Integer time;
         int samples = -1;
         int warmup = -1;
+        String settle;
+        Boolean settleStable;
+        int settleK = -1;
+        int settleEpsilon = -1;
+        int settleTimeoutFrames = -1;
+        int settleWallSec = -1;
         Boolean capture;
         final LinkedHashMap<String, String> profile = new LinkedHashMap<>();
         /** Optional server commands executed when the row is applied (e.g. summon). */
         final java.util.List<String> commands = new java.util.ArrayList<>();
+    }
+
+    /**
+     * Immutable snapshot of every RT scene counter the bench can read: the
+     * native {@code dx12RtStats} line (sections/built/tris/TLAS) plus the Java
+     * RT upload totals from {@link Dx12RtScene#debugSummary()}. Two snapshots
+     * are stable when every numeric field differs by at most epsilon and the
+     * TLAS-ready flag is unchanged.
+     */
+    private static final class SceneCounters {
+        final long sections;
+        final long built;
+        final long tris;
+        final boolean tlas;
+        final long uploadTry;
+        final long uploadOk;
+        final long uploadRejected;
+        final long uploadBytes;
+        final long placeholderIdx;
+        final long removed;
+        final long skipLayer;
+        final long skipMissing;
+        final long skipSmall;
+
+        private SceneCounters(long sections, long built, long tris, boolean tlas,
+                long uploadTry, long uploadOk, long uploadRejected, long uploadBytes,
+                long placeholderIdx, long removed, long skipLayer, long skipMissing,
+                long skipSmall) {
+            this.sections = sections;
+            this.built = built;
+            this.tris = tris;
+            this.tlas = tlas;
+            this.uploadTry = uploadTry;
+            this.uploadOk = uploadOk;
+            this.uploadRejected = uploadRejected;
+            this.uploadBytes = uploadBytes;
+            this.placeholderIdx = placeholderIdx;
+            this.removed = removed;
+            this.skipLayer = skipLayer;
+            this.skipMissing = skipMissing;
+            this.skipSmall = skipSmall;
+        }
+
+        /** Read both counter sources; an unavailable source contributes zeros. */
+        static SceneCounters read() {
+            String rt = null;
+            try {
+                rt = Dx12Native.dx12RtStats();
+            } catch (Throwable ignored) {
+                // Native not loaded yet: zeros are the honest snapshot.
+            }
+            String up = null;
+            try {
+                up = Dx12RtScene.debugSummary();
+            } catch (Throwable ignored) {
+                // Java counters unavailable; native counters still work.
+            }
+            return new SceneCounters(
+                num(rt, "sections=(\\d+)"),
+                num(rt, "built=(\\d+)"),
+                num(rt, "tris=(\\d+)"),
+                rt != null && rt.contains("tlas=yes"),
+                num(up, "uploads\\[try=(\\d+)"),
+                num(up, " ok=(\\d+)"),
+                num(up, " nativeFalse=(\\d+)"),
+                num(up, " bytes=(\\d+)"),
+                num(up, " placeholderIdx=(\\d+)"),
+                num(up, " removed=(\\d+)"),
+                num(up, "layer=(\\d+)"),
+                num(up, " miss=(\\d+)"),
+                num(up, " small=(\\d+)"));
+        }
+
+        /** True when this snapshot is the same scene state as {@code o} within eps. */
+        boolean within(SceneCounters o, int epsilon) {
+            if (o == null) {
+                return false;
+            }
+            return Math.abs(sections - o.sections) <= epsilon
+                && Math.abs(built - o.built) <= epsilon
+                && Math.abs(tris - o.tris) <= epsilon
+                && this.tlas == o.tlas
+                && Math.abs(uploadTry - o.uploadTry) <= epsilon
+                && Math.abs(uploadOk - o.uploadOk) <= epsilon
+                && Math.abs(uploadRejected - o.uploadRejected) <= epsilon
+                && Math.abs(uploadBytes - o.uploadBytes) <= epsilon
+                && Math.abs(placeholderIdx - o.placeholderIdx) <= epsilon
+                && Math.abs(removed - o.removed) <= epsilon
+                && Math.abs(skipLayer - o.skipLayer) <= epsilon
+                && Math.abs(skipMissing - o.skipMissing) <= epsilon
+                && Math.abs(skipSmall - o.skipSmall) <= epsilon;
+        }
+
+        LinkedHashMap<String, Object> json() {
+            LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+            o.put("sections", this.sections);
+            o.put("built", this.built);
+            o.put("tris", this.tris);
+            o.put("tlas", this.tlas);
+            o.put("uploadTry", this.uploadTry);
+            o.put("uploadOk", this.uploadOk);
+            o.put("uploadRejected", this.uploadRejected);
+            o.put("uploadBytes", this.uploadBytes);
+            o.put("placeholderIdx", this.placeholderIdx);
+            o.put("removed", this.removed);
+            o.put("skipLayer", this.skipLayer);
+            o.put("skipMissing", this.skipMissing);
+            o.put("skipSmall", this.skipSmall);
+            return o;
+        }
+
+        LinkedHashMap<String, Object> deltaJson(SceneCounters base) {
+            LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+            if (base == null) {
+                return o;
+            }
+            o.put("sections", this.sections - base.sections);
+            o.put("built", this.built - base.built);
+            o.put("tris", this.tris - base.tris);
+            o.put("tlasChanged", this.tlas != base.tlas);
+            o.put("uploadTry", this.uploadTry - base.uploadTry);
+            o.put("uploadOk", this.uploadOk - base.uploadOk);
+            o.put("uploadRejected", this.uploadRejected - base.uploadRejected);
+            o.put("uploadBytes", this.uploadBytes - base.uploadBytes);
+            o.put("placeholderIdx", this.placeholderIdx - base.placeholderIdx);
+            o.put("removed", this.removed - base.removed);
+            o.put("skipLayer", this.skipLayer - base.skipLayer);
+            o.put("skipMissing", this.skipMissing - base.skipMissing);
+            o.put("skipSmall", this.skipSmall - base.skipSmall);
+            return o;
+        }
+
+        private static long num(String text, String pattern) {
+            if (text == null) {
+                return 0L;
+            }
+            Matcher m = Pattern.compile(pattern).matcher(text);
+            if (!m.find()) {
+                return 0L;
+            }
+            try {
+                return Long.parseLong(m.group(1));
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
     }
 }

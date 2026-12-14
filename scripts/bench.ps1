@@ -13,6 +13,7 @@
 #   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -Tag sun1
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
+#   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\parity-dynamic.json -StableSettle -Tag parity
 #   .\bench.ps1 -Mode matrix -Scenarios ... -NoBuild -DllPath renderer\out\dx12_mc.dll -PidScoped -InstanceId DX12-26.4-factory
 #   .\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 #   .\bench.ps1 -Mode matrix -Scenarios ... -DryRun
@@ -44,6 +45,14 @@ param(
     [switch]$KeepClient,
     [switch]$UpdateBaseline,
     [switch]$Determinism,
+    # Opt-in stable settle: wait until every RT scene counter the bench can see
+    # (sections/built/tris/TLAS + RT upload counters) stops moving for K checks
+    # before warm-up. Default off = the historic 3-check `built` contract.
+    [switch]$StableSettle,
+    [int]$SettleK = 5,
+    [int]$SettleEpsilon = 0,
+    [int]$SettleTimeoutFrames = 1800,
+    [int]$SettleWallSec = 30,
     [switch]$NoBuild,
     [string]$DllPath = '',
     [switch]$DryRun,
@@ -177,6 +186,22 @@ if ($Overrides) {
     }
     Log ("overrides: " + (($runProfile.GetEnumerator() | Where-Object { $_.Name -in ($Overrides -replace '\s','' -split ';' | ForEach-Object { ($_ -split '=')[0] }) } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
 }
+if ($StableSettle) {
+    if ($SettleK -lt 2 -or $SettleK -gt 60) { Die "-SettleK must be 2..60 (got $SettleK)" }
+    if ($SettleEpsilon -lt 0) { Die "-SettleEpsilon must be >= 0 (got $SettleEpsilon)" }
+    if ($SettleTimeoutFrames -lt 40 -or $SettleTimeoutFrames -gt 20000) {
+        Die "-SettleTimeoutFrames must be 40..20000 (got $SettleTimeoutFrames)"
+    }
+    if ($SettleWallSec -lt 1) { Die "-SettleWallSec must be >= 1 (got $SettleWallSec)" }
+}
+# Harness knobs handed to Write-Profile through script scope (same style as
+# $script:adapterName). Written on EVERY run so a leftover bench_settle=stable
+# from an earlier run can never silently change a default run.
+$script:settleMode = if ($StableSettle) { 'stable' } else { 'built' }
+$script:settleK = $SettleK
+$script:settleEpsilon = $SettleEpsilon
+$script:settleTimeoutFrames = $SettleTimeoutFrames
+$script:settleWallSec = $SettleWallSec
 
 function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep = '=') {
     if (-not (Test-Path $path)) { return }
@@ -232,6 +257,12 @@ function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$insta
     Set-KeyFile $cfg 'bench_samples' '5'
     Set-KeyFile $cfg 'bench_sample_stride' '14'
     Set-KeyFile $cfg 'bench_adapter' $script:adapterName
+    Set-KeyFile $cfg 'bench_settle' $script:settleMode
+    Set-KeyFile $cfg 'bench_settle_check' '10'
+    Set-KeyFile $cfg 'bench_settle_k' "$script:settleK"
+    Set-KeyFile $cfg 'bench_settle_epsilon' "$script:settleEpsilon"
+    Set-KeyFile $cfg 'bench_settle_timeout' "$script:settleTimeoutFrames"
+    Set-KeyFile $cfg 'bench_settle_wall_sec' "$script:settleWallSec"
 }
 
 $script:origInactivity = @{}
@@ -495,6 +526,11 @@ for ($i = 1; $i -le $Instances; $i++) { $slots += (Get-Slot $i) }
 Log ("=== bench mode={0} profile={1} tag={2} scenarios={3} {4} ===" -f `
         $Mode, $Profile, $Tag, (Split-Path $Scenarios -Leaf), (Get-Date -Format s))
 Log ("profile   : " + (($runProfile.Keys | ForEach-Object { "$_=$($runProfile[$_])" }) -join ' '))
+Log ("settle    : " + $(if ($script:settleMode -eq 'stable') {
+            "stable (k=$SettleK eps=$SettleEpsilon timeout=${SettleTimeoutFrames}f/${SettleWallSec}s; scenario rows may override via settle/settleStable)"
+        } else {
+            "built-count (legacy; pass -StableSettle to wait for RT scene quiescence)"
+        }))
 if ($Mode -eq 'parallel') {
     Log "mode note : parallel rows are valid for IMAGE/MASK comparison only. fps is not measured and"
     Log "            must not be compared between instances: they share one GPU, so any timing delta"
@@ -605,6 +641,7 @@ function Restore-Shipped([string]$cfg) {
     foreach ($k in $profileKeys.Keys) { Set-KeyFile $cfg $k $profileKeys[$k] }
     Set-KeyFile $cfg 'dx12_bench' '0'
     Set-KeyFile $cfg 'bench_matrix' '0'
+    Set-KeyFile $cfg 'bench_settle' 'built'
 }
 foreach ($s in $slots) { Restore-Shipped (Resolve-ConfigPath $s.Mc) }
 foreach ($k in $script:origInactivity.Keys) {
