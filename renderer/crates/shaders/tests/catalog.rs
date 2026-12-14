@@ -9,9 +9,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use redstone_shaders::{
-    ALL_SHADERS, CPP_RT_LIBRARY_COUNT, HeaderSync, PENDING_SHADERS, ShaderId, compile_path,
-    descriptor, entry, fnv1a64, hash, manifest, normalize_newlines, oracle_header_sync,
-    rt_library_count, sha256_hex, source, source_sha256, target,
+    ALL_SHADERS, CPP_RT_LIBRARY_COUNT, CompilePath, HeaderSync, PENDING_SHADERS, ShaderId,
+    compile_path, descriptor, entry, fnv1a64, hash, manifest, normalize_newlines,
+    oracle_header_sync, rt_library_count, sha256_hex, source, source_sha256, target,
 };
 
 fn repo_root() -> PathBuf {
@@ -40,8 +40,12 @@ fn header_recorded_sha256(relative: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 13, "authored shader count");
-    assert_eq!(PENDING_SHADERS.len(), 15, "pending (C++-only) shader count");
+    assert_eq!(ALL_SHADERS.len(), 22, "authored shader count");
+    assert_eq!(
+        PENDING_SHADERS.len(),
+        6,
+        "pending (oracle-only) shader count"
+    );
     assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
     assert_eq!(
         ALL_SHADERS
@@ -61,7 +65,16 @@ fn catalog_sizes_are_pinned() {
             "rt_gbuffer",
             "rt_hand_denoise_spatial",
             "rt_hand_denoise_temporal",
-            "mv_cs"
+            "mv_cs",
+            "blit_vs",
+            "blit_ps",
+            "blit_hud_ps",
+            "blit_sharpen_ps",
+            "blit_hdr_ps",
+            "blit_hdr_sharpen_ps",
+            "blit_hdr_hud_ps",
+            "framegen_ps",
+            "framegen_hdr_ps"
         ]
     );
 }
@@ -82,7 +95,17 @@ fn every_authored_shader_is_embedded_and_hashed() {
             shader.id.slug()
         );
         assert_eq!(source_sha256(shader.id).len(), 64);
-        assert!(target(shader.id).is_dxil());
+        // The profile must match the compiler that produces the artifact: DXC targets are DXIL
+        // (SM 6.x), `D3DCompile` targets are DXBC (SM 5.1). The present family is the latter.
+        match compile_path(shader.id) {
+            CompilePath::BuildTimeDxc | CompilePath::RuntimeDxc => {
+                assert!(target(shader.id).is_dxil(), "{}", shader.id.slug());
+            }
+            CompilePath::RuntimeD3DCompile => {
+                assert!(!target(shader.id).is_dxil(), "{}", shader.id.slug());
+            }
+            other => panic!("{} uses {other:?}", shader.id.slug()),
+        }
         assert!(!target(shader.id).as_str().is_empty());
         assert!(!entry(shader.id).names.is_empty());
         assert!(!compile_path(shader.id).as_str().is_empty());
@@ -498,7 +521,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=13 pending=15 rt_libraries=3"));
+    assert!(first.contains("authored=22 pending=6 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }

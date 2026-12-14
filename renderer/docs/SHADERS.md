@@ -1,27 +1,32 @@
 # Shader catalog and embedding (`redstone-shaders`)
 
 Status: **W1 deliverable, extended by W4.2, the W5.4 NRC resync, the W5.6 RR shader
-extraction and the W6 shader-parity audit** (2026-12-14, branch `swarm/shader-audit`). This document is the contract for
-`renderer/crates/shaders`; the C++ tree `native/` at tag `cpp-reference-2026-12-13` is the behavioural
-oracle and is read-only. Read alongside `renderer/README.md`,
-`renderer/docs/PORTING-MANIFEST-support.md` §4, `renderer/docs/PORTING-MANIFEST-rt.md` §6 and
-`renderer/docs/PORTING-MANIFEST-ffx.md` §10.
+extraction, the W6 shader-parity audit and its same-day follow-up extraction** (2026-12-14, branch
+`swarm/shader-followup`). This document is the contract for `renderer/crates/shaders`; the C++ tree
+`native/` at tag `cpp-reference-2026-12-13` is the behavioural oracle and is read-only. Read
+alongside `renderer/README.md`, `renderer/docs/PORTING-MANIFEST-support.md` §4,
+`renderer/docs/PORTING-MANIFEST-rt.md` §6 and `renderer/docs/PORTING-MANIFEST-ffx.md` §10.
 
 The W6 parity audit (`renderer/docs/SHADER-PARITY-AUDIT-2026-12-14.md`) re-derived every recorded
-hash and the C++ literal inventory; `tests/parity.rs` is the executable form of that audit.
+hash and the C++ literal inventory; `tests/parity.rs` is the executable form of that audit. The
+follow-up (§4.5 of the audit) moved the nine blit/HUD/HDR10/CAS/custom-frame-generation rows into
+authored `.hlsl`, so **no pending row names a text that exists only in `native/`**.
 
 The crate knows **which shaders exist, where their source lives, how each is compiled, and what content
-hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**: the RT libraries are
-compiled at build time by `dxc.exe` (`-T lib_6_3`, one artifact per define set) when the machine has one,
-and the runtime DXC loader stays as the diagnostic/live-tuning fallback (§5).
+hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**: the DXIL libraries are
+compiled at build time by `dxc.exe` (`-T lib_6_3`/`cs_6_0`/`cs_6_5`, one artifact per define set) when
+the machine has one, and the runtime DXC loader stays as the diagnostic/live-tuning fallback (§5).
 
-Counts: **13 authored** shaders embedded (3 RT libraries + NRC + 3 Ray Regeneration compute passes
-+ the capture MV pass + 2 renderer-owned RT snapshots + 3 compute guide/denoise passes), **15 pending** shaders
-catalogued (C++-only, no `.hlsl`), and **3 C++-oracle `lib_6_3` RT libraries**, matching the C++
-oracle's three `CreateStateObject` calls. **All thirteen are baked at build time** (the three RT
-libraries + the two snapshots + the three guide/denoise `cs_6_0` passes + the three RR `cs_6_0`
-passes + the capture MV `cs_6_0` pass + **NRC as seven per-entry `cs_6_5` artifacts** since W5.7).
-The NRC source is the one
+Counts: **22 authored** shaders embedded (3 RT libraries + NRC + 3 Ray Regeneration compute passes
++ the capture MV pass + 2 renderer-owned RT snapshots + 3 compute guide/denoise passes + the
+**9 present/HUD/HDR/CAS/custom-frame-generation rows** extracted on 2026-12-14), **6 pending**
+shaders catalogued (3 authored-rewrite oracle references + 3 embedded DXIL blobs), and **3
+C++-oracle `lib_6_3` RT libraries**, matching the C++ oracle's three `CreateStateObject` calls.
+**Thirteen of the twenty-two are baked at build time** (the three RT libraries + the two snapshots
++ the three guide/denoise `cs_6_0` passes + the three RR `cs_6_0` passes + the capture MV `cs_6_0`
+pass + **NRC as seven per-entry `cs_6_5` artifacts** since W5.7); the nine present-family rows are
+`vs_5_1`/`ps_5_1` DXBC compiled by `D3DCompile` at lazy PSO init, exactly as the oracle does
+(DXC has no SM 5.1 target). The NRC source is the one
 `PerEntry` source with several artifacts per `ShaderId`; the build keys each by
 `BakedArtifact::entry` and the frame path looks it up with `find_shader_entry`.
 
@@ -32,9 +37,9 @@ The NRC source is the one
 | Kind | Authoritative source | Generated consumer | Rust representation |
 |---|---|---|---|
 | Authored RT/NRC HLSL | `native/shaders/rt_sun_cone_shadow.hlsl`, `rt_lighting.hlsl`, `rt_reflections.hlsl`; NRC is pinned at `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (= the frozen `native/shaders/nrc_gi.hlsl`) | `native/src/rt_*_hlsl.h`, `nrc_gi_hlsl.h` via `embed-hlsl.ps1` / `embed-nrc.ps1` (the NRC header is stale; the Rust copy is not generated from it) | **embedded** (`include_str!`) in `ALL_SHADERS`, hashed, entry/profile typed |
-| Blit / HUD / custom frame-gen | C++ string literals in `native/src/dx12_blit_shaders.h` | `D3DCompile` at lazy pipeline init (`dx12_device.cpp:6293-6312`, `:6707-6708`) | **`PENDING_SHADERS`** — name/path/symbol only, not copied |
-| Inline compute shaders | C++ string literals in `rt_gbuffer.cpp`, `rt_hand_denoise.cpp`, `fsr_ray_regeneration.cpp`, `ngx_dlss_render.cpp` | `D3DCompile … cs_5_1` from those files | **`PENDING_SHADERS`** — name/path/symbol only, not copied |
-| Fallback DXIL blobs | `native/src/rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | bound as `D3D12_DXIL_LIBRARY_DESC` | **`PENDING_SHADERS`** (`EmbeddedDxil`) — catalogued, never edited, drop/replace |
+| Blit / HUD / HDR10 / CAS / custom frame-gen | **`renderer/crates/shaders/hlsl/blit*.hlsl` + `framegen*.hlsl`** (extracted 2026-12-14 from `native/src/dx12_blit_shaders.h`) | `D3DCompile` at lazy pipeline init (`dx12_device.cpp:6293-6312`, `:6707-6708`); the C++ literals remain the parity oracle | **`ALL_SHADERS`** (9 rows, `RuntimeD3DCompile`, `vs_5_1`/`ps_5_1`), consumed by `redstone-native::blit` via `descriptor`/`source` |
+| Inline compute shaders | C++ string literals in `rt_gbuffer.cpp`, `rt_hand_denoise.cpp`, `fsr_ray_regeneration.cpp`, `ngx_dlss_render.cpp` | `D3DCompile … cs_5_1` from those files | RR + MV are **embedded verbatim**; the G-buffer/hand-denoiser stages are authored **rewrites** (`RtGbuffer`, `HandDenoiseSpatial`, `HandDenoiseTemporal`) whose C++ literals stay in `PENDING_SHADERS` as pinned oracle references (`PendingDisposition::AuthoredRewrite`) |
+| Fallback DXIL blobs | `native/src/rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | bound as `D3D12_DXIL_LIBRARY_DESC` | **`PENDING_SHADERS`** (`EmbeddedDxil`) — pinned by decoded bytes, never embedded/edited; `Dropped` (shadow fallback) or `ReplaceOrDrop` (DXR diagnostics) |
 | Vanilla `RenderPipeline` HLSL | Java `Dx12ShaderCompiler` (SPIR-V → spvc → HLSL text) at run time | `D3DCompile` (`dx12_device.cpp:4097-4100`) | **not catalogued**: source is generated per pipeline at run time; W3's bridge hashes the incoming text |
 | Shader-pack HLSL | Java `Dx12ShaderPackRenderer` (+ injected `b0` header) at run time | `D3DCompile` (`dx12_device.cpp:4924`) | **not catalogued**: user content, generated per pack |
 
@@ -68,10 +73,19 @@ Each row is a `ShaderDesc` with `id`, `display_name`, `source_path`, embedded `s
 | `RrGbufferResolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` (3,732 B, verbatim `kGbResolveShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-ffx::rayregen` (W5.6) |
 | `DxrSmoke` | `renderer/crates/shaders/hlsl/dxr_smoke.hlsl` (2,195 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::dxr` (W4.0) |
 | `SunMaskProbe` | `renderer/crates/shaders/hlsl/sun_mask_probe.hlsl` (2,020 B, moved from `redstone-rt` in W4.2) | `RayGen`, `ClosestHit`, `Miss` (Library) | `lib_6_3` | build-time DXC (define-free) + runtime fallback | `redstone-rt::sun_mask::probe` (W4.1 numeric test) |
-| `RtGbuffer` | `renderer/crates/shaders/hlsl/rt_gbuffer.hlsl` (12,003 B, W4.7 port of `kGbufShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::gbuffer` (W4.7) |
-| `HandDenoiseSpatial` | `renderer/crates/shaders/hlsl/rt_hand_denoise_spatial.hlsl` (4,724 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
-| `HandDenoiseTemporal` | `renderer/crates/shaders/hlsl/rt_hand_denoise_temporal.hlsl` (4,590 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
+| `RtGbuffer` | `renderer/crates/shaders/hlsl/rt_gbuffer.hlsl` (13,644 B, W4.7 port of `kGbufShader`) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::gbuffer` (W4.7) |
+| `HandDenoiseSpatial` | `renderer/crates/shaders/hlsl/rt_hand_denoise_spatial.hlsl` (4,618 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
+| `HandDenoiseTemporal` | `renderer/crates/shaders/hlsl/rt_hand_denoise_temporal.hlsl` (4,487 B, W4.8 port) | `CSMain` (PerEntry) | `cs_6_0` | build-time DXC (`-E CSMain`) | `redstone-rt::hand_denoise` (W4.8) |
 | `MvCs` | `renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl` (W5.2 port of `kMvShader`; moved from `crates/ffx/shaders` in the W6 audit) | `main` (PerEntry) | `cs_6_0` | build-time DXC (`-E main`) | `redstone-ffx::capture` (W5.2) |
+| `BlitVs` | `hlsl/blit_vs.hlsl` (269 B; fullscreen triangle from `SV_VertexID`, the one intentional difference from `kBlitVS`) | `main` (PerEntry) | `vs_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W3) |
+| `BlitPs` | `hlsl/blit_ps.hlsl` (251 B, byte-identical `kBlitPS`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W3/W5.8) |
+| `BlitHudPs` | `hlsl/blit_hud_ps.hlsl` (251 B, byte-identical `kBlitHudPS`; same text as `BlitPs`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W5.8) |
+| `BlitSharpenPs` | `hlsl/blit_sharpen_ps.hlsl` (844 B, byte-identical `kBlitSharpenPS`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W5.8) |
+| `BlitHdrPs` | `hlsl/blit_hdr_ps.hlsl` (1,445 B, `kHdrPrelude`+`kBlitHdrBody`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W5.8) |
+| `BlitHdrSharpenPs` | `hlsl/blit_hdr_sharpen_ps.hlsl` (2,029 B, `kHdrPrelude`+`kBlitHdrSharpenBody`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W5.8) |
+| `BlitHdrHudPs` | `hlsl/blit_hdr_hud_ps.hlsl` (1,571 B, `kHdrPrelude`+`kBlitHdrHudBody`) | `main` | `ps_5_1` | runtime `D3DCompile` | `redstone-native::blit` (W5.8) |
+| `FrameGenPs` | `hlsl/framegen_ps.hlsl` (488 B, byte-identical `kFrameGenPS`) | `main` | `ps_5_1` | runtime `D3DCompile` | none yet (manifest-core C14) |
+| `FrameGenHdrPs` | `hlsl/framegen_hdr_ps.hlsl` (1,377 B, byte-identical `kFrameGenHdrPS`) | `main` | `ps_5_1` | runtime `D3DCompile` | none yet (C14) |
 
 `EntryKind::Library` means one DXIL library compile; the names are HLSL functions exported from the
 container. `HitGroup` is **not** an HLSL function: the C++ composes it from `ClosestHit` in
@@ -84,12 +98,12 @@ The NRC entries are `NrcClearCounters`, `NrcEmitGrid`, `NrcTraceSamples`, `NrcMe
 ### Probe output
 
 `manifest()` is the diagnostic inventory (deterministic; call it at startup and log it once). At
-the W6 audit it prints the following (abridged: the 15 pending rows are elided and the NOTES line is
+the follow-up it prints the following (abridged: the 6 pending rows are elided and the NOTES line is
 wrapped here):
 
 ```text
 redstone-shaders catalog v1
-authored=13 pending=15 rt_libraries=3 (C++ oracle builds 3)
+authored=22 pending=6 rt_libraries=3 (C++ oracle builds 3)
 
 AUTHORED (include_str!; native/shaders/*.hlsl stay read-only)
 id                     target   compile      entries                          fnv1a64            sha256[:16]      header
@@ -106,9 +120,18 @@ rt_gbuffer             cs_6_0   build-time-dxc CSMain                           
 rt_hand_denoise_spatial cs_6_0  build-time-dxc CSMain                           ...                ...              n/a
 rt_hand_denoise_temporal cs_6_0 build-time-dxc CSMain                           ...                ...              n/a
 mv_cs                  cs_6_0   build-time-dxc main                             ...                ...              n/a
+blit_vs                vs_5_1   d3dcompile     main                             0x…                b71c06383eb35111 n/a
+blit_ps                ps_5_1   d3dcompile     main                             0x…                14ce32f0630db6e6 n/a
+blit_hud_ps            ps_5_1   d3dcompile     main                             0x…                14ce32f0630db6e6 n/a
+blit_sharpen_ps        ps_5_1   d3dcompile     main                             0x…                ca32784f83444d91 n/a
+blit_hdr_ps            ps_5_1   d3dcompile     main                             0x…                5eb6fa5eb85aae79 n/a
+blit_hdr_sharpen_ps    ps_5_1   d3dcompile     main                             0x…                46e398735da41ff6 n/a
+blit_hdr_hud_ps        ps_5_1   d3dcompile     main                             0x…                3619fcda5724d0e8 n/a
+framegen_ps            ps_5_1   d3dcompile     main                             0x…                706fc287d2fe3b43 n/a
+framegen_hdr_ps        ps_5_1   d3dcompile     main                             0x…                ee419c14705210e7 n/a
 
-PENDING (no authored .hlsl; catalogued by path/symbol, not embedded)
-... (15 rows: one per shader, see `PENDING_SHADERS`)
+PENDING (no authored .hlsl; disposition + pinned oracle reference)
+... (6 rows: 3 `authored-rewrite` oracle references + 3 `replace-or-drop`/`dropped` DXIL blobs)
 
 NOTES
 - nrc_gi: generated header native/src/nrc_gi_hlsl.h is STALE (recorded eba62f2b96d16632,
@@ -135,64 +158,59 @@ fnv1a64=0x97a7a89cdcc0e0ca header=in-sync
 
 ---
 
-## 3. Pending catalog (`PENDING_SHADERS`, 15)
+## 3. Pending catalog (`PENDING_SHADERS`, 6)
 
-No embedded text: the C++ literal/blob remains the source of truth until the owning wave extracts it into
-a real `.hlsl`. Every row records the TODO; the integration tests assert the path exists **and** that the
-named C++ symbol is still in it, so a refactor that moves a literal fails the catalog test instead of
-silently losing a shader.
+No embedded text: every row is either a stage **already implemented** as a documented Rust rewrite
+(the C++ literal is the pinned oracle comparison) or a checked-in DXIL blob with no committed
+generator. Each row records a `PendingDisposition`, a re-derivable `PendingPin` and a `follow_up`;
+the integration tests assert the C++ path/symbol still exists, the pin still re-derives from the
+frozen tree, and the disposition matches the compile path.
 
-| Slug | Source of truth (symbol) | Target | Entry | Retirement |
-|---|---|---|---|---|
-| `blit_vs` | `dx12_blit_shaders.h` (`kBlitVS`; also compiled as `framegen_vs`) | `vs_5_1` | `main` | W3 `redstone-passes::blit` |
-| `blit_ps` | `dx12_blit_shaders.h` (`kBlitPS`) | `ps_5_1` | `main` | W3 |
-| `blit_sharpen_ps` | `dx12_blit_shaders.h` (`kBlitSharpenPS`) | `ps_5_1` | `main` | **implemented W5.8** in `native/src/blit.rs`; catalog extraction W6 |
-| `blit_hud_ps` | `dx12_blit_shaders.h` (`kBlitHudPS`) | `ps_5_1` | `main` | W3 |
-| `blit_hdr_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_PS`); catalog extraction W6 |
-| `blit_hdr_sharpen_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrSharpenBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_SHARPEN_PS`); catalog extraction W6 |
-| `blit_hdr_hud_ps` | `dx12_blit_shaders.h` (`kHdrPrelude`+`kBlitHdrHudBody`) | `ps_5_1` | `main` | **implemented W5.8** (`HDR_PRELUDE`+`HDR_HUD_PS`); catalog extraction W6 |
-| `framegen_ps` | `dx12_blit_shaders.h` (`kFrameGenPS`) | `ps_5_1` | `main` | W3 |
-| `framegen_hdr_ps` | `dx12_blit_shaders.h` (`kFrameGenHdrPS`) | `ps_5_1` | `main` | W3 |
-| `rt_gbuffer_cs` | `rt_gbuffer.cpp:194` (`kGbufShader`) | `cs_5_1` | `main` | **ported as a deliberate rewrite W4.7** (`RtGbuffer`, fixes the merged-table UAV base); the C++ literal stays the oracle reference |
-| `rt_hand_denoise_spatial_cs` | `rt_hand_denoise.cpp:224` (`kSpatialShader`+`kCbuffer`) | `cs_5_1` | `main` | **ported as a deliberate rewrite W4.8** (`HandDenoiseSpatial`); the C++ literal stays the oracle reference |
-| `rt_hand_denoise_temporal_cs` | `rt_hand_denoise.cpp:293` (`kTemporalShader`+`kCbuffer`) | `cs_5_1` | `main` | **ported as a deliberate rewrite W4.8** (`HandDenoiseTemporal`); the C++ literal stays the oracle reference |
-| `rt_shadow_fallback_lib` | `rt_shadow_bytes.h:444` (`g_rtShadowLib`) | `lib_6_3` | RG/CH/Miss | **drop** (`PORTING-MANIFEST-rt.md` §5) |
-| `dxr_smoke_lib` | `dxr_shader_bytes.h:141` (`g_dxrSmokeLib`) | `lib_6_3` | RG/CH/Miss | replace with build-time DXC or drop |
-| `dxr_demo_lib` | `dxr_demo_bytes.h:417` (`g_dxrDemoLib`) | `lib_6_3` | RG/CH/Miss/AnyHit | replace with build-time DXC or drop |
+| Slug | Source of truth (symbol) | Target | Disposition | Pin | Follow-up |
+|---|---|---|---|---|---|
+| `rt_gbuffer_cs` | `rt_gbuffer.cpp:194` (`kGbufShader`) | `cs_5_1` | `AuthoredRewrite` → `RtGbuffer` | text SHA-256 `271b29b1…` | none: the W4.7 rewrite owns the stage; the literal is the oracle reference |
+| `rt_hand_denoise_spatial_cs` | `rt_hand_denoise.cpp:224` (`kSpatialShader`+`kCbuffer`) | `cs_5_1` | `AuthoredRewrite` → `HandDenoiseSpatial` | text SHA-256 `01eef108…` (prefix+body) | none: W4.8 owns the stage |
+| `rt_hand_denoise_temporal_cs` | `rt_hand_denoise.cpp:293` (`kTemporalShader`+`kCbuffer`) | `cs_5_1` | `AuthoredRewrite` → `HandDenoiseTemporal` | text SHA-256 `7f9ad7da…` (prefix+body) | none: W4.8 owns the stage |
+| `rt_shadow_fallback_lib` | `rt_shadow_bytes.h:444` (`g_rtShadowLib`) | `lib_6_3` | `Dropped` → `RtSunConeShadow` | 8,640 B, SHA-256 `9d938801…` | delete with `native/`; the Rust mask compiles the authored library |
+| `dxr_smoke_lib` | `dxr_shader_bytes.h:141` (`g_dxrSmokeLib`) | `lib_6_3` | `ReplaceOrDrop` | 5,188 B, SHA-256 `67f8494e…` | compile from authored HLSL in `dx12host`, or drop |
+| `dxr_demo_lib` | `dxr_demo_bytes.h:417` (`g_dxrDemoLib`) | `lib_6_3` | `ReplaceOrDrop` (has `AnyHit`) | 8,440 B, SHA-256 `5f304307…` | compile from authored HLSL in `dx12host`, or drop |
 
-**TODO convention.** A `PendingShader.todo` names the owning wave and crate plus the required follow-up.
-When a shader moves to an authored `.hlsl`, delete its pending row, add a `ShaderDesc` row, and update the
-counts pinned by `tests/catalog.rs`. Never paste C++ literal text into Rust as an intermediate step: the
-literal is not a shader file, so it would become a second, unversioned source of truth.
+**Convention.** A `PendingShader.follow_up` names the owning wave and crate plus the required
+follow-up, or says why the row is permanent. When a shader's text becomes authored, delete its
+pending row, add a `ShaderDesc` row, and update the counts pinned by `tests/catalog.rs`. Never paste
+C++ literal text into Rust as an intermediate step: move it to a real `.hlsl` (as the blit family
+did) or leave it as an oracle reference with a pin. The three compute rows are deliberately the
+latter — copying them would re-create the two-sources defect the catalog exists to prevent.
 
-### 3.1 W5.8 present variants (implemented, text pinned, not yet catalogued)
+### 3.1 Present family (extracted 2026-12-14; no longer pending)
 
-The fullscreen present family is the one place the runtime needs the oracle's exact text at record
-time (it is compiled lazily with `D3DCompile` in `native/src/blit.rs`, like the oracle). W5.8 added
-the three HDR10 bodies and the CAS body, all copied verbatim from `dx12_blit_shaders.h`:
+The fullscreen present family needs the oracle's exact text at record time (it is compiled lazily
+with `D3DCompile` from `renderer/crates/native/src/blit.rs`, like the oracle). W5.8 added the three
+HDR10 bodies and the CAS body; the 2026-12-14 follow-up moved all of them into authored `.hlsl` and
+left `blit.rs` with no HLSL at all — it maps a `BlitVariant` to a `ShaderId` and compiles
+`source(id)`:
 
-| Body | Rust constant | Oracle symbol | Used by |
+| Variant (`BlitVariant`) | Catalog row | Oracle literal(s) | Used by |
 |---|---|---|---|
-| bilinear | `FULLSCREEN_PS` | `kBlitPS` (and `kBlitHudPS`, character-identical) | `pso` / `psoHud` |
-| CAS | `SHARPEN_PS` | `kBlitSharpenPS` | `psoSharpen` |
-| HDR10 | `HDR_PRELUDE` + `HDR_PS` | `kHdrPrelude` + `kBlitHdrBody` | `psoHdr` |
-| HDR10 + CAS | `HDR_PRELUDE` + `HDR_SHARPEN_PS` | `kHdrPrelude` + `kBlitHdrSharpenBody` | `psoHdrSharpen` |
-| HDR10 HUD | `HDR_PRELUDE` + `HDR_HUD_PS` | `kHdrPrelude` + `kBlitHdrHudBody` | `psoHdrHud` |
+| `Present` | `BlitPs` | `kBlitPS` | `pso` |
+| `PresentSharpen` | `BlitSharpenPs` | `kBlitSharpenPS` | `psoSharpen` |
+| `PresentHdr` | `BlitHdrPs` | `kHdrPrelude` + `kBlitHdrBody` | `psoHdr` |
+| `PresentHdrSharpen` | `BlitHdrSharpenPs` | `kHdrPrelude` + `kBlitHdrSharpenBody` | `psoHdrSharpen` |
+| `Hud` | `BlitHudPs` | `kBlitHudPS` (character-identical to `kBlitPS`) | `psoHud` |
+| `HudHdr` | `BlitHdrHudPs` | `kHdrPrelude` + `kBlitHdrHudBody` | `psoHdrHud` |
+| (vertex stage) | `BlitVs` | `kBlitVS` — **intentional difference**: fullscreen triangle from `SV_VertexID` instead of the oracle's POSITION/TEXCOORD quad | all six |
 
+The three HDR rows embed `kHdrPrelude` + body as one text: that concatenation is the translation
+unit `initBlitPipeline` compiles, and `tests/parity.rs` re-derives the split from the frozen header.
 The two root-constant payloads are bound as **root CBVs** in this port (`b0` sharpen/texel size,
 `b1` paper white/peak/hdrEnabled); the cbuffer declarations and the float order are the oracle's,
-so the shader text is unchanged. `blit::tests` pin each body's transfer shape (exactly one
-`SdrToPq2020` call, the sRGB decode step, the ±0.15 ring clamp) and the six `CreateInfo` identities.
-Moving the text into `renderer/crates/shaders/hlsl/blit*.hlsl` with `ShaderDesc` rows is the W6
-follow-up (§6 step 2); until then the rows above stay in `PENDING_SHADERS`.
+so the shader text is unchanged. `blit::tests` pin each body's transfer shape (one `SdrToPq2020`
+definition plus one call, the sRGB decode step, the ±0.15 ring clamp) and the six `CreateInfo`
+identities.
 
-The 2026-12-14 audit re-derived the text from `dx12_blit_shaders.h` and compared it byte-for-byte:
-all six ported bodies (`FULLSCREEN_PS`, `SHARPEN_PS`, `HDR_PRELUDE`, `HDR_PS`,
-`HDR_SHARPEN_PS`, `HDR_HUD_PS`) are identical, `kBlitHudPS` is identical to `kBlitPS`, and
-`FULLSCREEN_VS` is the one **intentional** difference (fullscreen triangle from `SV_VertexID`
-instead of the oracle's POSITION/TEXCOORD quad). `tests/parity.rs` now pins all of that, plus
-the fact that the two frame-generation shaders are still unported. The catalog extraction
-(moving the literals to `hlsl/` and adding `ShaderDesc` rows) remains the W6 follow-up.
+The custom frame-generation pair (`FrameGenPs`, `FrameGenHdrPs`) is catalogued and byte-identical
+to `kFrameGenPS`/`kFrameGenHdrPS` but has **no Rust consumer**: the legacy linear interpolator is
+manifest-core C14 and unscheduled. It is text-preserved so deleting `native/` cannot lose it.
 
 ---
 
@@ -204,10 +222,10 @@ From `PORTING-MANIFEST-support.md` §4; do not collapse the paths.
 |---|---|---|---|---|
 | A | Vanilla `RenderPipeline` | Java shaderc → SPIR-V → spvc HLSL → `D3DCompile` (`dx12_device.cpp:3923-3939, 4097-4100`) | `vs_5_1`/`ps_5_1` | not catalogued (runtime text); W3 shader bridge hashes the HLSL it receives |
 | B | Shader-pack HLSL | Java injects `b0` header, native `D3DCompile` (`dx12_device.cpp:4924`) | `vs_5_1`/`ps_5_1`/`cs_5_1` | not catalogued (user content); W3 |
-| C | Blit / HUD / HDR10 / custom FG | C++ literals `dx12_blit_shaders.h` → lazy `D3DCompile` | `vs_5_1`/`ps_5_1` | the blit/HDR/CAS/HUD family is **implemented as Rust literals** in `native/src/blit.rs` (W3 + W5.8), still listed in `PENDING_SHADERS` because no `.hlsl` file exists; extraction is the W6 follow-up |
+| C | Blit / HUD / HDR10 / custom FG | C++ literals `dx12_blit_shaders.h` → lazy `D3DCompile` | `vs_5_1`/`ps_5_1` | **`ALL_SHADERS` (9 rows)** under `hlsl/`, byte-identical to the oracle (the VS is the intentional fullscreen-triangle port), consumed by `redstone-native::blit` (W3 + W5.8 + 2026-12-14 extraction) |
 | D | RT mask / radiance / reflections | `embed-hlsl.ps1` headers → runtime DXC `lib_6_3` | `lib_6_3` | `ALL_SHADERS` (3) → W4 `redstone-rt` |
 | D | NRC GI | `embed-nrc.ps1` header → runtime DXC `cs_6_5 -E` | `cs_6_5` | `ALL_SHADERS` (1) → W5 `redstone-ffx` |
-| E | Fallback DXIL | `rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | `lib_6_3` | `PENDING_SHADERS` (3); no generator committed → drop/replace |
+| E | Fallback DXIL | `rt_shadow_bytes.h`, `dxr_shader_bytes.h`, `dxr_demo_bytes.h` | `lib_6_3` | `PENDING_SHADERS` (3), pinned by decoded bytes; no generator committed → drop/replace |
 
 Compiler loaders (do not link either compiler):
 
@@ -335,14 +353,18 @@ values, same "no fallback" rule for radiance/reflections.
 
 **SM 5.1 raster (paths A/B/C).** Keep `D3DCompile` parity in W3 for Java-produced HLSL; that text is
 runtime input, so it must be hashed (and logged once) per compiled variant. Do not pre-compile user shader
-packs. The blit/HUD/HDR/CAS bodies are implemented as Rust literals in `native/src/blit.rs` and
-byte-checked against the oracle by `tests/parity.rs`; catalog extraction (`.hlsl` + `ShaderDesc`) is
-the remaining W6 follow-up. The two custom frame-generation shaders are still unported.
+packs. The blit/HUD/HDR/CAS bodies are catalog rows (`hlsl/blit*_ps.hlsl`), byte-checked against the
+oracle by `tests/parity.rs`; `redstone-native::blit` compiles `source(id)` with `D3DCompile`, so the
+catalog owns the text and the runtime owns the compile. They are deliberately **not** build-time
+specs: DXC has no `vs_5_1`/`ps_5_1` target, and re-targeting them to `ps_6_0` would change the
+compiled bytes relative to the oracle. The two custom frame-generation shaders are catalogued but
+unported (C14).
 
 **Where the compiler lives.** `crates/shaders/build.rs` (build-time) and `redstone-rt::dxr::dxc`
-(runtime fallback). `redstone-passes`/`redstone-rt`/`redstone-ffx` must call the catalog accessors and
-never hardcode shader text. Unit tests in this crate stay compiler-free (the build script's presence does
-not change that: a test binary built without DXC has an empty artifact table and still runs).
+(runtime fallback). `redstone-passes`/`redstone-rt`/`redstone-ffx`/`redstone-native` must call the
+catalog accessors and never hardcode shader text. Unit tests in this crate stay compiler-free (the
+build script's presence does not change that: a test binary built without DXC has an empty artifact
+table and still runs).
 
 ---
 
@@ -370,19 +392,21 @@ port work):
 4. Run `cargo fmt --all`, `cargo test -p redstone-shaders`,
    `cargo clippy -p redstone-shaders --all-targets -- -D warnings`.
 
-**Extract a pending shader** (W3/W4/W5):
+**Extract a pending shader** (pattern: the 2026-12-14 present-family extraction, audit §4.5):
 
-1. Move the C++ literal into a real `.hlsl` in the owning crate and add a `ShaderDesc` row; delete the
-   `PendingShader` row and keep `tests/catalog.rs` counts in sync.
-2. If the text must stay byte-identical for the A/B with the C++ oracle (the blit/HDR/CAS/HUD family
-   especially — see §3.1), add a test comparing the Rust HLSL against the C++ literal/header text
-   before switching the runtime over. W5.8's `blit::tests` pin the transfer/clamp shape and parameter
-   layout, and `tests/parity.rs` byte-diffs all six ported bodies against `dx12_blit_shaders.h`; only
-   the catalog extraction itself remains.
-3. Replace `RuntimeD3DCompile` with the build-time path only after the differential capture passes.
+1. Move the C++ literal into a real `.hlsl` under `renderer/crates/shaders/hlsl/` and add a
+   `ShaderDesc` row with target/entry/compile path/flags/defines/owner; delete the `PendingShader` row
+   and keep `tests/catalog.rs` counts in sync.
+2. Add a `tests/parity.rs` assertion that re-derives the C++ literal (or `prefix + body` concatenation)
+   and compares it byte-for-byte with `source(id)` before the runtime switches over. The present family
+   does this for all ten literals and pins the one intentional VS deviation.
+3. Switch the consumer to `source(id)`/`descriptor(id)` and delete the inline copy — a second copy is the
+   two-sources defect the catalog exists to prevent. Replace `RuntimeD3DCompile` with a build-time path
+   only after a differential capture proves the artifact equal.
 
 **Rule of thumb:** a `ShaderDesc` row means "this exact text is embedded and hashable"; a `PendingShader`
-row means "this shader exists, its text is still C++". There is no third state.
+row means "no authored text belongs here": either the stage is an authored rewrite (its C++ literal is a
+pinned oracle reference) or it is a generated blob to replace or drop. There is no third state.
 
 ---
 
@@ -394,8 +418,9 @@ row means "this shader exists, its text is still C++". There is no third state.
   **outputs**. Editing them by hand creates a source that no generator reproduces — the exact failure this
   catalog is built to detect.
 * The Rust crate contains **no** generated shader bytes. If a blob must ship as a temporary crutch it goes
-  in `PENDING_SHADERS` with `CompilePath::EmbeddedDxil` and a no-generator TODO; it is catalogued, not
-  copied, and it is deleted as soon as a compile step can replace it.
+  in `PENDING_SHADERS` with `CompilePath::EmbeddedDxil`, a `PendingPin::DxilBytes` pin and a
+  replace-or-drop `follow_up`; it is catalogued, not copied, `tests/parity.rs` re-parses the committed
+  byte array to re-derive the pin, and it is deleted as soon as a compile step can replace it.
 * Evidence this rule is load-bearing: `native/src/nrc_gi_hlsl.h` is **stale** relative to
   `native/shaders/nrc_gi.hlsl` (recorded SHA-256 `eba62f2b…`, source `ba30a880…`). The header is
   an older *self-consistent* revision: its recorded hash equals the SHA-256 of the exact C++
@@ -425,9 +450,16 @@ row means "this shader exists, its text is still C++". There is no third state.
   today; `nrc_pinned_copy_and_stale_header_are_documented` and `tests/parity.rs` re-extract the
   chunked `R"NzRcGi(...)NzRcGi"` literals, and the parity test requires `sha(body) == recorded`
   for every generated header (including the stale NRC one).
-* `manifest()` — deterministic inventory (authored + pending + stale-header notes). Log once at startup.
+* `manifest()` — deterministic inventory (authored + pending with disposition + stale-header notes).
+  Log once at startup.
 * `provenance_line(id)` — one line per authored shader with path, bytes, entries, target, compile path,
   `sha256`, `fnv1a64` and header state.
+* `PendingShader::pin` — `PendingPin::CppText { sha256 }` (a frozen C++ literal, or the
+  `kCbuffer + body` concatenation) or `PendingPin::DxilBytes { sha256, bytes }` (a decoded blob).
+  `tests/parity.rs` re-derives both from the frozen tree on every run, so a pending row cannot rot
+  into a stale name or a silently changed reference.
+* `PendingShader::disposition` — why the row is not authored (`AuthoredRewrite` / `Dropped` /
+  `ReplaceOrDrop`); `manifest()` prints it, and `tests/catalog.rs` pins the 3+1+2 split.
 * Keep the C++ log prefix contract when the consuming wave logs the compile result: the harness greps
   `sha256=` (first 16 hex) on the RT ready lines. The Rust line must carry the same fields.
 
@@ -442,9 +474,17 @@ No GPU, no Minecraft. Run from `renderer/`:
 
 ```text
 cargo fmt --all                                                   # clean
-cargo test -p redstone-shaders                                    # 25 unit + 12 catalog + 8 parity + 1 doctest, all pass
+cargo test -p redstone-shaders                                    # 26 unit + 12 catalog + 8 parity + 1 doctest, all pass
 cargo clippy -p redstone-shaders --all-targets -- -D warnings     # clean
+cargo clippy -p redstone-native --all-targets -- -D warnings      # clean (blit.rs now consumes the catalog)
+cargo check --workspace                                           # clean
+cargo test -p redstone-native --lib blit                           # 14 passed, 2 ignored (GPU lease)
 ```
+
+The follow-up's evidence (2026-12-14): the nine extracted files were first SHA-256-compared against a
+parse of `dx12_blit_shaders.h` (8 byte-identical pixel bodies, 1 intentional VS), then
+`tests/parity.rs` re-derives the same comparison from the frozen header; the native `blit::tests` pass
+against the catalog text with no GPU.
 
 On a machine with DXC the build emits the RT libraries, the two snapshots, the seven `cs_6_0`
 passes (G-buffer, hand spatial/temporal, RR prepare/prepare/resolve, capture MV) and **the seven
@@ -452,20 +492,26 @@ NRC per-entry artifacts** (W5.7: `nrc_gi_clear_counters.dxil`,
 `nrc_gi_emit_grid.dxil`, `nrc_gi_trace_samples.dxil`, `nrc_gi_metric.dxil`,
 `nrc_gi_copy_predictions.dxil`, `nrc_gi_gi_calib.dxil`, `nrc_gi_gi_modulate.dxil`), and the
 `artifacts`/catalog tests check that the table is coherent in both the DXC-present and DXC-absent
-cases. `cargo check --workspace` stays clean.
+cases. The nine present-family rows produce **no** artifact (runtime `D3DCompile`, SM 5.1).
+`cargo check --workspace` stays clean.
 
-Test coverage: non-empty/mostly-plausible HLSL for every authored shader; exact entry/kind/profile/compile
-path table (thirteen rows, including the two renderer-owned snapshots, NRC's seven per-entry row,
-the three RR extraction rows and the capture MV); the seven NRC entry names + artifact sizes; RT library set == the C++ three; no
-duplicate ids/slugs/paths; pending entries complete and their C++ symbols still present; `defines` still
-carry the artifact-key values; recorded C++ SHA-256 length and hex; the catalog's C++ hash snapshot equals
-the generated header's recorded hash; RT trio headers in sync; FNV/SHA known-answer vectors; a pinned FNV
-snapshot for `rt_sun_cone_shadow`; manifest determinism and coverage; the `(samples, angle, pattern)`
-define-key canonicalisation/clamping; and the 512-byte `FrameUniforms` layout (336-byte mask prefix, every
-byte offset, ring constants). `tests/parity.rs` additionally pins the C++-literal/header inventory,
-the blit-family byte parity, the inline-literal mappings, the embedded-DXIL pending set, and the
-artifact profile/entry/defines/source-hash identity. The tests construct no compiler and do not
-need `dxcompiler.dll`.
+Test coverage: non-empty/mostly-plausible HLSL for every authored shader (a 1 KiB floor for the
+generated-header libraries, 200 B for the small SM 5.1 bodies); exact entry/kind/profile/compile
+path table (twenty-two rows, including the two renderer-owned snapshots, NRC's seven per-entry row,
+the three RR extraction rows, the capture MV and the nine present-family rows); the seven NRC entry
+names + artifact sizes; RT library set == the C++ three; no duplicate ids/slugs/paths (the
+`blit_ps`/`blit_hud_ps` text duplicate is intentional and pinned); pending entries complete with
+disposition/pin-kind checks and their C++ symbols still present; `defines` still carry the
+artifact-key values; recorded C++ SHA-256 length and hex; the catalog's C++ hash snapshot equals the
+generated header's recorded hash; RT trio headers in sync; FNV/SHA known-answer vectors; a pinned
+FNV snapshot for `rt_sun_cone_shadow`; manifest determinism and coverage; the `(samples, angle,
+pattern)` define-key canonicalisation/clamping; and the 512-byte `FrameUniforms` layout (336-byte
+mask prefix, every byte offset, ring constants). `tests/parity.rs` additionally pins the
+C++-literal/header inventory, the extracted present-family byte parity (9 rows / 10 literals plus
+the intentional VS deviation), the inline-literal mappings and their re-derived pins, the
+decoded-byte pins of the embedded DXIL blobs and their dispositions, and the artifact
+profile/entry/defines/source-hash identity. The tests construct no compiler and do not need
+`dxcompiler.dll`.
 
 ---
 
@@ -480,15 +526,16 @@ need `dxcompiler.dll`.
    the 44-12-4 buffer contract and the synthetic inference dispatch; **W5.7 landed the seven
    per-entry `cs_6_5` artifacts and the live A–D frame path** (`FFX.md` §8.7). The stale header
    only affects the C++ tree.
-2. **Blit/HUD/frame-gen and three inline compute literals have no `.hlsl`.** The three Ray
-   Regeneration passes were extracted in W5.6, the capture MV was extracted in W5.2 and catalogued
-   in the W6 audit, and the G-buffer/hand-denoiser sources are authored rewrites. The blit family
-   is implemented as byte-identical Rust literals in `native/src/blit.rs` but has no `.hlsl` file
-   yet (extraction remains the W6 follow-up); the two custom frame-generation shaders are still
-   unported. `tests/parity.rs` keeps all of those facts visible.
+2. **No inline shader literal is left unowned.** The nine blit/HUD/HDR/CAS/frame-generation rows
+   were extracted on 2026-12-14 (byte-identical to the oracle but for the vertex shader's
+   fullscreen-triangle port), and `blit.rs` no longer carries HLSL. The three inline compute rows in
+   `PENDING_SHADERS` are **permanent oracle references** for stages that are authored Rust rewrites
+   (`RtGbuffer`, `HandDenoiseSpatial`, `HandDenoiseTemporal`) — copying them would create a second
+   source of truth, so they stay pinned by `PendingPin::CppText`. The two custom frame-generation
+   shaders are catalogued text-first but their stage is unported (C14).
 3. **Fallback DXIL blobs have no committed generator.** `rt_shadow_bytes.h` is to be dropped; the DXR
-   smoke/demo blobs are diagnostic-only. Their provenance cannot be reproduced, which is why they are not
-   embedded.
+   smoke/demo blobs are diagnostic-only and are `ReplaceOrDrop`. Their provenance cannot be
+   reproduced, which is why they are pinned by decoded bytes and not embedded.
 4. **Paths A/B are runtime HLSL** produced by Java. They are not catalogued by design; the W3 bridge must
    hash and log the text it compiles.
 5. **`RT_SUN_DYNAMIC_PATTERN` is inert** (passed, never referenced). Keep for parity or remove with an
@@ -496,7 +543,8 @@ need `dxcompiler.dll`.
 6. **Reflections descriptor naming drift.** `dx12_rt_scene.cpp:3210` calls t2 “water mask”, but
    `rt_reflections.hlsl` declares `WaterScene` (a TLAS) at t2 and `SceneColor` at t3. The HLSL is
    authoritative; the catalog note records it.
-7. **Build-time DXC exists for all thirteen authored shaders** (W4.2's eight + W5.6's
-   three RR passes + W5.2's capture MV + W5.7's seven NRC per-entry artifacts). The runtime-DXC path remains the
-   parity/fallback reference; no catalogued shader is `SourceOnly` any more. The build-time
-   decision is recorded in §5 and `PORTING-MANIFEST-rt.md` §6.
+7. **Build-time DXC exists for the thirteen DXIL authored shaders** (W4.2's eight + W5.6's
+   three RR passes + W5.2's capture MV + W5.7's seven NRC per-entry artifacts). The nine
+   present-family rows are deliberately runtime `D3DCompile` DXBC (SM 5.1 has no DXC target). The
+   runtime-DXC path remains the parity/fallback reference; no catalogued shader is `SourceOnly` any
+   more. The build-time decision is recorded in §5 and `PORTING-MANIFEST-rt.md` §6.

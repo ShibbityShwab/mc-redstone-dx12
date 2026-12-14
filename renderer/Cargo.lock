@@ -165,6 +165,7 @@ dependencies = [
  "redstone-ffx",
  "redstone-gpu",
  "redstone-rt",
+ "redstone-shaders",
  "thiserror",
  "windows",
 ]

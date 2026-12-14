@@ -16,9 +16,12 @@
 //! are *not* embedded; [`oracle_header_sync`] compares their recorded SHA-256
 //! against the embedded source instead.
 //!
-//! Shaders the C++ build compiles from inline C++ literals or ships as checked-in
-//! DXIL blobs have no `.hlsl` source. They are catalogued by name/path in
-//! [`PENDING_SHADERS`] — not copied — with the TODO that retires each one. See
+//! Shaders the C++ build compiles from inline C++ literals have been extracted into
+//! `renderer/crates/shaders/hlsl/` (the W3 present family, W5.6 Ray Regeneration, W5.2 capture MV,
+//! and the 2026-12-14 blit/HDR/CAS/frame-generation extraction), so the Rust tree owns every shader
+//! text W7 needs. [`PENDING_SHADERS`] now holds only stages that are already Rust rewrites (their
+//! C++ literal is the pinned oracle reference) and checked-in DXIL blobs to replace or drop; each
+//! row carries a [`PendingDisposition`] and a re-derivable [`PendingPin`]. See
 //! `renderer/docs/SHADERS.md` for the policy and the per-shader mapping.
 //!
 //! # Build-time compilation (W4.2)
@@ -62,8 +65,9 @@ pub use artifacts::{
 };
 pub use catalog::{
     ALL_SHADERS, CPP_RT_LIBRARY_COUNT, CompilePath, EntryKind, EntryPoint, HeaderSync,
-    PENDING_SHADERS, PendingShader, ShaderDesc, ShaderId, compile_path, descriptor, entry, hash,
-    manifest, oracle_header_sync, provenance_line, rt_library_count, source, source_sha256, target,
+    PENDING_SHADERS, PendingDisposition, PendingPin, PendingShader, ShaderDesc, ShaderId,
+    compile_path, descriptor, entry, hash, manifest, oracle_header_sync, provenance_line,
+    rt_library_count, source, source_sha256, target,
 };
 pub use digest::{fnv1a64, normalize_newlines, sha256, sha256_hex};
 pub use uniforms::{

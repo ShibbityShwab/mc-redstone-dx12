@@ -19,6 +19,9 @@ redstone-ffx = { path = "../ffx" }
 # BLAS/TLAS/RTPSO/SBT/dispatch/readback). The RT crate owns the DXR objects; this crate keeps the
 # JNI marshalling and the session device.
 redstone-rt = { path = "../rt" }
+# The present/HUD HDR10/CAS HLSL bodies are catalog-owned (`hlsl/blit*.hlsl`): `src/blit.rs`
+# compiles the catalog text with D3DCompile instead of carrying a second inline copy.
+redstone-shaders = { path = "../shaders" }
 thiserror.workspace = true
 # The swapchain back buffer is an `ID3D12Resource` owned by `redstone-gpu::Surface`, not a
 # `Texture`, so the surface exports record their clear/copy/readback commands on the raw

@@ -1176,7 +1176,7 @@ oracle's P22 fullscreen draw (`dx12_surface.cpp:1497-1617`, `initBlitPipeline` 6
 
 | Piece | Implementation | Oracle |
 |---|---|---|
-| VS/PS | embedded HLSL literals in `blit.rs`, `D3DCompile`d through the existing `graphics::compile_stage` (`vs_5_1`/`ps_5_1`, entry `main`, flags 0). Six PS variants (W5.8): `FULLSCREEN_PS`, `SHARPEN_PS`, `HDR_PS`, `HDR_SHARPEN_PS`, `HDR_HUD_PS` (+ the SDR HUD reusing the bilinear body) | `kBlitVS` + `kBlitPS`/`kBlitSharpenPS`/`kBlitHudPS` and `kHdrPrelude`+`kBlitHdrBody`/`kBlitHdrSharpenBody`/`kBlitHdrHudBody` in `dx12_blit_shaders.h` |
+| VS/PS | **catalog-owned HLSL** (`redstone-shaders` rows `BlitVs` + `BlitPs`/`BlitHudPs`/`BlitSharpenPs`/`BlitHdrPs`/`BlitHdrSharpenPs`/`BlitHdrHudPs`, in `crates/shaders/hlsl/`), `D3DCompile`d through the existing `graphics::compile_stage` (`vs_5_1`/`ps_5_1`, entry `main`, flags 0). `blit.rs` only maps a `BlitVariant` to its `ShaderId`; the 2026-12-14 follow-up removed its inline copies | `kBlitVS` + `kBlitPS`/`kBlitSharpenPS`/`kBlitHudPS` and `kHdrPrelude`+`kBlitHdrBody`/`kBlitHdrSharpenBody`/`kBlitHdrHudBody` in `dx12_blit_shaders.h` |
 | Geometry | fullscreen **triangle** from `SV_VertexID` (`(-1,1)`, `(3,1)`, `(-1,-3)`), `DrawInstanced(3,1,0,0)`, no vertex/index buffer | 4-vertex quad + 6 indices, `DrawIndexedInstanced(6,1,0,0)` |
 | UV | `tc` is `(0,0)` at the attachment top-left; the source is presented upright (no Y flip) | the quad's `(-1,1)→(0,0)` / `(1,-1)→(1,1)` mapping |
 | Sampler | `BindingKind::SampledImage` → the W2 root signature's static `MIN_MAG_MIP_LINEAR` + `CLAMP` sampler (`s0`); `t0` is the one SRV table | the `D3D12_FILTER_MIN_MAG_MIP_LINEAR`/`CLAMP` static sampler, `t0` table |

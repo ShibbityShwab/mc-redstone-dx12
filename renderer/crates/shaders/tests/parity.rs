@@ -7,12 +7,12 @@
 //!
 //! Categories:
 //! * authored `.hlsl` files in `native/shaders/` -> [`ALL_SHADERS`];
-//! * inline `const char* k... = R"(...)` literals -> authored (verbatim or documented port)
-//!   or a `PENDING_SHADERS` row;
-//! * the blit/HDR/CAS/HUD/frame-generation literals in `dx12_blit_shaders.h` -> pending rows
-//!   plus the inline Rust copies in `redstone-native::blit` (byte-identical for the six
-//!   ported bodies, deliberately different for the fullscreen-triangle VS);
-//! * checked-in DXIL blobs (`*_bytes.h`) -> pending `EmbeddedDxil` rows;
+//! * inline `const char* k... = R"(...)` literals -> authored (verbatim or documented port) or a
+//!   `PENDING_SHADERS` row carrying a re-derivable content pin;
+//! * the blit/HDR/CAS/HUD/frame-generation literals in `dx12_blit_shaders.h` -> nine authored
+//!   rows whose text is byte-identical to the oracle translation unit (the fullscreen-triangle VS
+//!   is the one intentional difference);
+//! * checked-in DXIL blobs (`*_bytes.h`) -> pending `EmbeddedDxil` rows with decoded-byte pins;
 //! * build-time `BakedArtifact` rows -> catalog `ShaderId`/target/entry/defines/source hash.
 //!
 //! Evidence and the remaining gaps are in
@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use redstone_shaders::{
-    ALL_SHADERS, CompilePath, EntryKind, HeaderSync, PENDING_SHADERS, ShaderId, baked_artifacts,
-    baked_dxc, compile_path, descriptor, entry, hash, normalize_newlines, oracle_header_sync,
-    sha256_hex, source, source_sha256, target,
+    ALL_SHADERS, CompilePath, EntryKind, HeaderSync, PENDING_SHADERS, PendingDisposition,
+    PendingPin, ShaderId, baked_artifacts, baked_dxc, compile_path, descriptor, entry, hash,
+    normalize_newlines, oracle_header_sync, sha256_hex, source, source_sha256, target,
 };
 
 fn repo_root() -> PathBuf {
@@ -194,19 +194,56 @@ fn cpp_blit_literal(symbol: &str) -> String {
     string_literals(&text[start..end])
 }
 
-/// One `const NAME: &str = concat!("..."...);` constant from `blit.rs`.
-fn rust_blit_literal(symbol: &str) -> String {
-    let text = normalize_newlines(&read("renderer/crates/native/src/blit.rs")).into_owned();
-    let marker = format!("const {symbol}: &str = concat!(");
+/// Every `inline constexpr char NAME[] =` symbol in `dx12_blit_shaders.h`.
+fn cpp_blit_symbols() -> BTreeSet<String> {
+    let text = read("native/src/dx12_blit_shaders.h");
+    let mut symbols = BTreeSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("inline constexpr char ") else {
+            continue;
+        };
+        let Some(symbol) = rest.split('[').next() else {
+            continue;
+        };
+        if rest.contains("[] =") && !symbol.is_empty() {
+            symbols.insert(symbol.to_owned());
+        }
+    }
+    symbols
+}
+
+/// The decoded bytes of `const unsigned char NAME[] = { 0x.., ... };` in a `*_bytes.h` header.
+///
+/// This is a pure parse of the committed array: the pin a `PendingShader` records is what a
+/// rebuild would have to reproduce, so the test must read the bytes, not trust the header.
+fn cpp_byte_array(relative: &str, symbol: &str) -> Vec<u8> {
+    let text = read(relative);
+    let marker = format!("const unsigned char {symbol}[] = {{");
     let start = text
         .find(&marker)
-        .unwrap_or_else(|| panic!("blit.rs has no {symbol}"))
+        .unwrap_or_else(|| panic!("{relative} has no {symbol} byte array"))
         + marker.len();
     let end = text[start..]
-        .find("\n);")
+        .find("};")
         .map(|offset| start + offset)
-        .unwrap_or_else(|| panic!("{symbol} literal is unterminated"));
-    string_literals(&text[start..end])
+        .unwrap_or_else(|| panic!("{relative}: {symbol} array is unterminated"));
+    let mut bytes = Vec::new();
+    for token in text[start..end].split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let hex = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or_else(|| panic!("{relative}: {symbol} has a non-hex byte {token:?}"));
+        bytes.push(
+            u8::from_str_radix(hex, 16)
+                .unwrap_or_else(|error| panic!("{relative}: {symbol} byte {token:?}: {error}")),
+        );
+    }
+    bytes
 }
 
 /// Comment-only and blank lines removed, so a ported shader can be compared by code.
@@ -453,38 +490,44 @@ fn inline_cpp_literals_are_accounted_for() {
 
     // G-buffer / hand denoiser: deliberate rewrites (documented in the catalog notes), so the
     // C++ literal remains the oracle reference in PENDING_SHADERS while the Rust source is the
-    // authored row. Pin both sides so an accidental copy or silent rewrite is visible.
+    // authored row. The pending row's `PendingPin::CppText` is re-derived here, so a moved
+    // literal fails the test instead of silently unpinning the reference, and the authored
+    // SHA-256 pins make a silent rewrite visible.
     let hand_cbuffer = cpp_raw_literal("native/src/rt_hand_denoise.cpp", "kCbuffer");
-    assert_eq!(
-        sha(&cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader")),
-        "271b29b1eef41b36c7405e0a7416afbbb788da5c83adff03058185f2449247c6"
-    );
+    let gbuf_literal = cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader");
     assert_eq!(
         source_sha256(ShaderId::RtGbuffer),
         "6be3a3a77c9c5b79f660b32b8c8a84c51e79ed358c086f7dc6dfea7b9a6cfd3c"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),
-        normalize_newlines(&cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader")),
+        normalize_newlines(&gbuf_literal),
         "RtGbuffer is a documented rewrite, not a verbatim extraction"
     );
-    let hand_spatial = cpp_raw_literal("native/src/rt_hand_denoise.cpp", "kSpatialShader");
     assert_eq!(
-        sha(&(hand_cbuffer.clone() + hand_spatial.as_str())),
-        "01eef108a18d8df84080f429e157cd8ea3e9bac4f78ad423d2114d1b6bbea954"
+        pending("rt_gbuffer_cs").pin.sha256(),
+        sha(&gbuf_literal),
+        "the rt_gbuffer_cs pin no longer matches the frozen kGbufShader literal"
     );
+    let hand_spatial = cpp_raw_literal("native/src/rt_hand_denoise.cpp", "kSpatialShader");
     assert_eq!(
         source_sha256(ShaderId::HandDenoiseSpatial),
         "dda5c43e90849105a5cd02f6f7c49b0260c83037c256ff2763fe3fd9e4cba946"
     );
-    let hand_temporal = cpp_raw_literal("native/src/rt_hand_denoise.cpp", "kTemporalShader");
     assert_eq!(
-        sha(&(hand_cbuffer.clone() + hand_temporal.as_str())),
-        "7f9ad7dada7f89955cd48c76e8327a99d75ae36d5fb4c0bd1dc5ccd93395762a"
+        pending("rt_hand_denoise_spatial_cs").pin.sha256(),
+        sha(&(hand_cbuffer.clone() + hand_spatial.as_str())),
+        "the spatial pin no longer matches kCbuffer + kSpatialShader"
     );
+    let hand_temporal = cpp_raw_literal("native/src/rt_hand_denoise.cpp", "kTemporalShader");
     assert_eq!(
         source_sha256(ShaderId::HandDenoiseTemporal),
         "41ff80f34a8f1b3f5244e075f12fc24b8178af50722727b2b59b32ed6bcf1952"
+    );
+    assert_eq!(
+        pending("rt_hand_denoise_temporal_cs").pin.sha256(),
+        sha(&(hand_cbuffer.clone() + hand_temporal.as_str())),
+        "the temporal pin no longer matches kCbuffer + kTemporalShader"
     );
     for (slug, id, has_cbuffer_prefix) in [
         ("rt_gbuffer_cs", ShaderId::RtGbuffer, false),
@@ -500,6 +543,12 @@ fn inline_cpp_literals_are_accounted_for() {
         ),
     ] {
         let row = pending(slug);
+        assert_eq!(
+            row.disposition,
+            PendingDisposition::AuthoredRewrite { authored: id },
+            "{slug}: the pending row must name the authored rewrite that owns the stage"
+        );
+        assert!(matches!(row.pin, PendingPin::CppText { .. }), "{slug}");
         if has_cbuffer_prefix {
             assert!(
                 row.definition.contains("kCbuffer"),
@@ -519,97 +568,173 @@ fn inline_cpp_literals_are_accounted_for() {
 }
 
 #[test]
-fn blit_family_parity_is_pinned() {
-    let blit_symbols = [
-        "kBlitVS",
-        "kBlitPS",
-        "kBlitSharpenPS",
-        "kBlitHudPS",
-        "kHdrPrelude",
-        "kBlitHdrBody",
-        "kBlitHdrSharpenBody",
-        "kBlitHdrHudBody",
-        "kFrameGenPS",
-        "kFrameGenHdrPS",
+fn blit_family_is_extracted_byte_for_byte() {
+    // The 2026-12-14 follow-up: every literal in dx12_blit_shaders.h has an authored row. The
+    // oracle compiles a prefix + body pair for the HDR variants, so the catalog embeds the exact
+    // *translation unit* it compiles, not the two literals separately.
+    let prelude = cpp_blit_literal("kHdrPrelude");
+    let expected: [(&str, ShaderId, String); 8] = [
+        ("kBlitPS", ShaderId::BlitPs, cpp_blit_literal("kBlitPS")),
+        (
+            "kBlitHudPS",
+            ShaderId::BlitHudPs,
+            cpp_blit_literal("kBlitHudPS"),
+        ),
+        (
+            "kBlitSharpenPS",
+            ShaderId::BlitSharpenPs,
+            cpp_blit_literal("kBlitSharpenPS"),
+        ),
+        (
+            "kBlitHdrBody",
+            ShaderId::BlitHdrPs,
+            format!("{prelude}{}", cpp_blit_literal("kBlitHdrBody")),
+        ),
+        (
+            "kBlitHdrSharpenBody",
+            ShaderId::BlitHdrSharpenPs,
+            format!("{prelude}{}", cpp_blit_literal("kBlitHdrSharpenBody")),
+        ),
+        (
+            "kBlitHdrHudBody",
+            ShaderId::BlitHdrHudPs,
+            format!("{prelude}{}", cpp_blit_literal("kBlitHdrHudBody")),
+        ),
+        (
+            "kFrameGenPS",
+            ShaderId::FrameGenPs,
+            cpp_blit_literal("kFrameGenPS"),
+        ),
+        (
+            "kFrameGenHdrPS",
+            ShaderId::FrameGenHdrPs,
+            cpp_blit_literal("kFrameGenHdrPS"),
+        ),
     ];
-    let header = read("native/src/dx12_blit_shaders.h");
-    for symbol in blit_symbols {
-        assert!(header.contains(symbol), "dx12_blit_shaders.h lost {symbol}");
-    }
-    assert_eq!(
-        cpp_blit_literal("kBlitPS"),
-        cpp_blit_literal("kBlitHudPS"),
-        "kBlitHudPS is character-identical to kBlitPS in the oracle"
-    );
-
-    // Six ported bodies are byte-identical to the Rust inline copies in blit.rs.
-    let pairs = [
-        ("FULLSCREEN_PS", "kBlitPS"),
-        ("SHARPEN_PS", "kBlitSharpenPS"),
-        ("HDR_PRELUDE", "kHdrPrelude"),
-        ("HDR_PS", "kBlitHdrBody"),
-        ("HDR_SHARPEN_PS", "kBlitHdrSharpenBody"),
-        ("HDR_HUD_PS", "kBlitHdrHudBody"),
-    ];
-    for (rust, cpp) in pairs {
+    for (symbol, id, oracle_text) in expected {
         assert_eq!(
-            rust_blit_literal(rust),
-            cpp_blit_literal(cpp),
-            "blit::{rust} drifted from dx12_blit_shaders.h::{cpp}"
+            normalize_newlines(source(id)),
+            normalize_newlines(&oracle_text),
+            "{symbol} -> {}: the authored HLSL is not the text the oracle compiles",
+            id.slug()
+        );
+        assert_eq!(
+            descriptor(id).source_path,
+            format!("renderer/crates/shaders/hlsl/{}.hlsl", id.slug())
+        );
+        let profile = if id == ShaderId::BlitVs {
+            "vs_5_1"
+        } else {
+            "ps_5_1"
+        };
+        assert_eq!(target(id).as_str(), profile, "{}", id.slug());
+        assert_eq!(compile_path(id), CompilePath::RuntimeD3DCompile);
+        assert_eq!(entry(id).names, &["main"]);
+        assert_eq!(descriptor(id).flags, &["-E main"] as &[&str]);
+        // DXC has no SM 5.1 target, so these rows must never produce a DXIL artifact.
+        assert!(
+            baked_artifacts()
+                .iter()
+                .all(|artifact| artifact.shader != id),
+            "{}: a DXBC row appeared in the build-time DXIL table",
+            id.slug()
+        );
+        assert!(
+            descriptor(id).cpp_header.is_none(),
+            "{}: the present family has no generated C++ header",
+            id.slug()
         );
     }
+    // The oracle's kBlitHudPS is character-identical to kBlitPS; the catalog keeps one authored
+    // file per C++ symbol and pins the equality so a divergence in either fails.
+    assert_eq!(source(ShaderId::BlitHudPs), source(ShaderId::BlitPs));
+    // The three HDR rows embed prelude + body, so each starts with the prelude's first line.
+    for id in [
+        ShaderId::BlitHdrPs,
+        ShaderId::BlitHdrSharpenPs,
+        ShaderId::BlitHdrHudPs,
+    ] {
+        assert!(source(id).starts_with(&prelude), "{}", id.slug());
+    }
+
     // The vertex shader is deliberately different: the port draws a fullscreen triangle from
     // SV_VertexID (no vertex buffer) where the oracle consumes a POSITION/TEXCOORD quad.
-    let rust_vs = rust_blit_literal("FULLSCREEN_VS");
+    let rust_vs = normalize_newlines(source(ShaderId::BlitVs)).into_owned();
     let cpp_vs = cpp_blit_literal("kBlitVS");
     assert_ne!(rust_vs, cpp_vs);
     assert!(rust_vs.contains("SV_VertexID"));
-    assert!(!cpp_vs.contains("SV_VertexID"));
+    assert!(!rust_vs.contains("POSITION"));
+    assert!(cpp_vs.contains("POSITION"));
+    // Top-left UV orientation, matching the oracle quad's winding (dx12_device.cpp:6416-6421).
+    assert!(
+        rust_vs.contains("o.pos = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 0.0f, 1.0f);")
+    );
 
-    let expected_blit_pending = [
+    // The literal inventory is exact: a new literal in the header must be mapped, and a deleted
+    // one must not leave a row behind.
+    assert_eq!(
+        cpp_blit_symbols(),
+        BTreeSet::from([
+            "kBlitVS".to_owned(),
+            "kBlitPS".to_owned(),
+            "kBlitSharpenPS".to_owned(),
+            "kBlitHudPS".to_owned(),
+            "kHdrPrelude".to_owned(),
+            "kBlitHdrBody".to_owned(),
+            "kBlitHdrSharpenBody".to_owned(),
+            "kBlitHdrHudBody".to_owned(),
+            "kFrameGenPS".to_owned(),
+            "kFrameGenHdrPS".to_owned(),
+        ]),
+        "the oracle's blit literal inventory moved; map the new literal in the catalog"
+    );
+    // No blit/framegen row is "pending" any more.
+    for slug in [
         "blit_vs",
         "blit_ps",
-        "blit_sharpen_ps",
         "blit_hud_ps",
+        "blit_sharpen_ps",
         "blit_hdr_ps",
         "blit_hdr_sharpen_ps",
         "blit_hdr_hud_ps",
         "framegen_ps",
         "framegen_hdr_ps",
-    ];
-    for slug in expected_blit_pending {
-        assert_eq!(
-            pending(slug).source_of_truth,
-            "native/src/dx12_blit_shaders.h"
-        );
-    }
-    // Every literal is named by at least one pending row, including the shared HDR prelude.
-    let mut named = BTreeSet::new();
-    for row in PENDING_SHADERS {
-        for symbol in row
-            .definition
-            .split(" (")
-            .next()
-            .unwrap_or_default()
-            .split(" + ")
-        {
-            named.insert(symbol.to_owned());
-        }
-    }
-    for symbol in blit_symbols {
+    ] {
         assert!(
-            named.contains(symbol),
-            "{symbol} is not named by a pending row"
+            !PENDING_SHADERS.iter().any(|row| row.slug == slug),
+            "{slug} is authored now; the pending row must be retired"
         );
     }
-    // The two legacy frame-generation shaders are still C++-only: the port has no equivalent.
+    // `native/src/blit.rs` consumes the catalog; no HLSL body may remain inline. The doc comments
+    // may still name the oracle symbols (the variant table is the mapping contract), so the check
+    // is on the production half: no string-chunk composition and no HLSL body text.
     let blit_rs = read("renderer/crates/native/src/blit.rs");
+    let production = blit_rs.split("#[cfg(test)]").next().unwrap_or_default();
+    assert!(
+        !production.contains("concat!("),
+        "blit.rs still builds shader text from string chunks"
+    );
+    for needle in [
+        "Texture2D<float4>",
+        "cbuffer HdrParams",
+        "cbuffer BlitParams",
+        "SdrToPq2020",
+        "struct VS_OUT",
+    ] {
+        assert!(
+            !production.contains(needle),
+            "blit.rs still inlines HLSL: {needle}"
+        );
+    }
+    assert!(production.contains("descriptor(pixel_shader_id(variant))"));
+    assert!(production.contains("source(ShaderId::BlitVs)"));
+    // The custom frame-generation stage has no Rust consumer at all (C14).
     assert!(!blit_rs.contains("PqToLinear1"));
     assert!(!blit_rs.contains("kFrameGen"));
 }
 
 #[test]
-fn embedded_dxil_blobs_are_catalogued_as_pending() {
+fn embedded_dxil_blobs_are_catalogued_and_pinned() {
     let mut blobs = BTreeSet::new();
     for entry in std::fs::read_dir(repo_root().join("native/src")).expect("native/src") {
         let path = entry.expect("dir entry").path();
@@ -634,26 +759,67 @@ fn embedded_dxil_blobs_are_catalogued_as_pending() {
             "rt_shadow_fallback_lib",
             "native/src/rt_shadow_bytes.h",
             "g_rtShadowLib",
+            PendingDisposition::Dropped {
+                superseded_by: ShaderId::RtSunConeShadow,
+            },
         ),
         (
             "dxr_smoke_lib",
             "native/src/dxr_shader_bytes.h",
             "g_dxrSmokeLib",
+            PendingDisposition::ReplaceOrDrop,
         ),
         (
             "dxr_demo_lib",
             "native/src/dxr_demo_bytes.h",
             "g_dxrDemoLib",
+            PendingDisposition::ReplaceOrDrop,
         ),
     ];
-    for (slug, path, symbol) in expected {
+    for (slug, path, symbol, disposition) in expected {
         let row = pending(slug);
         assert_eq!(row.source_of_truth, path);
         assert_eq!(row.compile_path, CompilePath::EmbeddedDxil);
+        assert_eq!(
+            row.disposition, disposition,
+            "{slug}: the replace-or-drop decision is part of the contract"
+        );
         assert!(
             read(path).contains(symbol),
             "{path} no longer defines {symbol}"
         );
+        let header = normalize_newlines(&read(path)).into_owned();
+        // The pin is the decoded bytes a rebuild would have to reproduce, taken from the committed
+        // array rather than trusted from the catalog row.
+        let bytes = cpp_byte_array(path, symbol);
+        match row.pin {
+            PendingPin::DxilBytes {
+                sha256,
+                bytes: pinned,
+            } => {
+                assert_eq!(bytes.len(), pinned, "{slug}: byte-length pin moved");
+                assert_eq!(sha256_hex(&bytes), sha256, "{slug}: blob bytes moved");
+            }
+            other => panic!("{slug}: expected a DxilBytes pin, got {other:?}"),
+        }
+        // A DXIL library container generated by a compiler, and a captured FXC dump: the header
+        // is output, never hand-written HLSL.
+        assert!(bytes.starts_with(b"DXBC"), "{slug} is not a DXIL container");
+        assert!(
+            header.starts_with("#if 0\n; shader hash: "),
+            "{path}: unexpected header layout (expected the captured FXC dump banner)"
+        );
+        // No committed generator: neither embed script names the blob, so the bytes are not
+        // reproducible from this tree. That is why the row is replace-or-drop, not an extraction.
+        for script in [
+            "native/shaders/embed-hlsl.ps1",
+            "native/shaders/embed-nrc.ps1",
+        ] {
+            assert!(
+                !read(script).contains(symbol),
+                "{script} generates {symbol}; the pending row could be extracted"
+            );
+        }
     }
     assert_eq!(
         PENDING_SHADERS
@@ -661,6 +827,14 @@ fn embedded_dxil_blobs_are_catalogued_as_pending() {
             .filter(|shader| shader.compile_path == CompilePath::EmbeddedDxil)
             .count(),
         3
+    );
+    assert_eq!(
+        PENDING_SHADERS
+            .iter()
+            .filter(|shader| shader.disposition == PendingDisposition::ReplaceOrDrop)
+            .count(),
+        2,
+        "the two DXR diagnostic blobs have no superseding authored row; the shadow fallback does"
     );
 }
 
@@ -677,8 +851,12 @@ fn pending_categories_and_source_only_are_pinned() {
             .iter()
             .all(|shader| shader.compile_path != CompilePath::SourceOnly)
     );
-    assert_eq!(ALL_SHADERS.len(), 13);
-    assert_eq!(PENDING_SHADERS.len(), 15);
+    assert_eq!(ALL_SHADERS.len(), 22);
+    assert_eq!(
+        PENDING_SHADERS.len(),
+        6,
+        "the 2026-12-14 follow-up retired the nine blit/HDR/CAS/custom-FG rows"
+    );
     let runtime = PENDING_SHADERS
         .iter()
         .filter(|shader| shader.compile_path == CompilePath::RuntimeD3DCompile)
@@ -689,8 +867,8 @@ fn pending_categories_and_source_only_are_pinned() {
         .count();
     assert_eq!(
         (runtime, embedded),
-        (12, 3),
-        "9 blit/framegen + 3 inline compute, plus 3 embedded DXIL"
+        (3, 3),
+        "3 authored-rewrite oracle references + 3 embedded DXIL blobs"
     );
     let by_source: BTreeMap<&str, usize> =
         PENDING_SHADERS
@@ -702,13 +880,29 @@ fn pending_categories_and_source_only_are_pinned() {
     assert_eq!(
         by_source,
         BTreeMap::from([
-            ("native/src/dx12_blit_shaders.h", 9),
             ("native/src/dxr_demo_bytes.h", 1),
             ("native/src/dxr_shader_bytes.h", 1),
             ("native/src/rt_gbuffer.cpp", 1),
             ("native/src/rt_hand_denoise.cpp", 2),
             ("native/src/rt_shadow_bytes.h", 1),
         ])
+    );
+    // Nothing left in the pending tier is an inline blit literal, and every authored row that is
+    // DXBC is one of the nine extracted present/frame-generation shaders.
+    for row in PENDING_SHADERS {
+        assert_ne!(
+            row.source_of_truth, "native/src/dx12_blit_shaders.h",
+            "{}: the blit family is authored now",
+            row.slug
+        );
+        assert!(!row.pin.sha256().is_empty(), "{}", row.slug);
+    }
+    assert_eq!(
+        ALL_SHADERS
+            .iter()
+            .filter(|shader| shader.compile_path == CompilePath::RuntimeD3DCompile)
+            .count(),
+        9
     );
 }
 

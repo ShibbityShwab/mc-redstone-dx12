@@ -48,9 +48,12 @@
 //! | [`BlitVariant::Hud`] | `kBlitHudPS` | `R8G8B8A8_UNORM` | premult `over` | SRV table |
 //! | [`BlitVariant::HudHdr`] | `kBlitHdrHudBody` | `R10G10B10A2_UNORM` | premult `over` | `b1` + SRV table |
 //!
-//! The SDR bodies are byte-identical to the frozen oracle (`FULLSCREEN_PS` is unchanged from the
-//! W3 port), so the SDR present path is unchanged. The HDR10 bodies are the oracle's
-//! `kHdrPrelude` + `kBlitHdrBody`/`kBlitHdrSharpenBody`/`kBlitHdrHudBody`:
+//! The six pixel-shader bodies are authored catalog sources (`redstone-shaders::ShaderId::BlitPs`
+//! … `BlitHdrHudPs`) whose embedded text is the oracle's, byte for byte; the three HDR rows embed
+//! the exact `kHdrPrelude` + body translation unit `initBlitPipeline` compiles. The 2026-12-14
+//! shader follow-up moved that text out of this module so `native/` can be deleted without losing
+//! it; `redstone-shaders/tests/parity.rs` re-derives the comparison against
+//! `dx12_blit_shaders.h`. The pipeline order is:
 //!
 //! 1. sRGB EOTF decode (the world/render target is SDR-encoded, so this is **not** a second
 //!    gamma: it is the inverse of the encode the world shaders already applied);
@@ -97,6 +100,7 @@ use redstone_gpu::{
     PrimitiveTopology, RING_SLOTS, RasterizerState, ResourceState, ResourceUse, RootSignatureCache,
     ShaderBinding, Texture,
 };
+use redstone_shaders::{ShaderId, descriptor, source};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_DESC,
@@ -113,166 +117,11 @@ use crate::graphics;
 use crate::state::BridgeError;
 use crate::surface_raw;
 
-/// The HLSL fullscreen-triangle vertex shader.
-///
-/// Three `SV_VertexID` vertices cover the whole attachment (`(-1,1)`, `(3,1)`, `(-1,-3)`), so
-/// the draw needs no vertex or index buffer (`DrawInstanced(3, 1, 0, 0)`). `tc` is the
-/// interpolated `(0,0)`..`(1,1)` corner UV: `(0,0)` is the **top-left** of the target, the D3D
-/// texture convention and the oracle quad's orientation.
-pub(crate) const FULLSCREEN_VS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "VS_OUT main(uint id : SV_VertexID) {\n",
-    "    float2 uv = float2((id << 1) & 2, id & 2);\n",
-    "    VS_OUT o;\n",
-    "    o.pos = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 0.0f, 1.0f);\n",
-    "    o.tc = uv;\n",
-    "    return o;\n",
-    "}\n",
-);
-
-/// The HLSL bilinear present pixel shader (SDR), **unchanged** from the W3 port.
-///
-/// `t0`/`s0` are the source SRV and the root signature's `LINEAR`/`CLAMP` static sampler (the
-/// oracle's `D3D12_FILTER_MIN_MAG_MIP_LINEAR` + `CLAMP`, `dx12_device.cpp:6249-6262`, selected
-/// here by [`BindingKind::SampledImage`]). The GPU rasterizer/ROPs convert the sampled float4
-/// into the back-buffer format, which is why a format-mismatched source (`R32G32B32A32_FLOAT`
-/// world target -> `R8G8B8A8_UNORM` back buffer) is handled by one draw.
-///
-/// The `hud_native` overlay samples through this **same** shader: the oracle's `kBlitHudPS` is
-/// character-for-character `kBlitPS` (`dx12_blit_shaders.h:60-66`), because the GUI target's RGB
-/// is already premultiplied and the blend state does the composite.
-pub(crate) const FULLSCREEN_PS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "Texture2D<float4> srcTex : register(t0, space0);\n",
-    "SamplerState blitSampler : register(s0, space0);\n",
-    "float4 main(VS_OUT IN) : SV_Target {\n",
-    "    return srcTex.Sample(blitSampler, IN.tc);\n",
-    "}\n",
-);
-
-/// The SDR CAS/unsharp pixel shader — the oracle's `kBlitSharpenPS` verbatim
-/// (`dx12_blit_shaders.h:36-54`): a 5-tap unsharp mask in **source-texel** units, clamped to
-/// ±0.15 so a hard edge cannot ring, output saturated.
-///
-/// `b0`/`space0` is `{ float sharpness; float2 texelSize; float pad; }`. The oracle binds it as
-/// root constants; this port binds the identical cbuffer through a root CBV (see the module doc).
-pub(crate) const SHARPEN_PS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "Texture2D<float4> srcTex : register(t0, space0);\n",
-    "SamplerState blitSampler : register(s0, space0);\n",
-    "cbuffer BlitParams : register(b0, space0) {\n",
-    "    float sharpness;\n",
-    "    float2 texelSize;\n",
-    "    float pad;\n",
-    "};\n",
-    "float4 main(VS_OUT IN) : SV_Target {\n",
-    "    float4 c = srcTex.Sample(blitSampler, IN.tc);\n",
-    "    float3 n = srcTex.Sample(blitSampler, IN.tc + float2(0.0, -texelSize.y)).rgb;\n",
-    "    float3 s = srcTex.Sample(blitSampler, IN.tc + float2(0.0,  texelSize.y)).rgb;\n",
-    "    float3 e = srcTex.Sample(blitSampler, IN.tc + float2( texelSize.x, 0.0)).rgb;\n",
-    "    float3 w = srcTex.Sample(blitSampler, IN.tc + float2(-texelSize.x, 0.0)).rgb;\n",
-    "    float3 blur = (n + s + e + w) * 0.25;\n",
-    "    float3 diff = clamp((c.rgb - blur) * sharpness, -0.15, 0.15);\n",
-    "    return float4(saturate(c.rgb + diff), c.a);\n",
-    "}\n",
-);
-
-/// The HDR10 prelude — the oracle's `kHdrPrelude` verbatim (`dx12_blit_shaders.h:81-113`).
-///
-/// `b1`/`space0` is `{ float paperWhiteNits; float displayPeakNits; float hdrEnabled; float
-/// hdrPad; }` (the shipped shader reads only `paperWhiteNits`; the other three keep the oracle's
-/// 16-byte block shape and are reported honestly by the caller). `SdrToPq2020` is the exact
-/// pipeline in the module doc: sRGB EOTF → Rec.709/2020 matrix → × paper white → ST 2084.
-pub(crate) const HDR_PRELUDE: &str = concat!(
-    "cbuffer HdrParams : register(b1, space0) {\n",
-    "    float paperWhiteNits;\n",
-    "    float displayPeakNits;\n",
-    "    float hdrEnabled;\n",
-    "    float hdrPad;\n",
-    "};\n",
-    "float3 SrgbToLinear(float3 c) {\n",
-    "    float3 lo = c / 12.92;\n",
-    "    float3 hi = pow((c + 0.055) / 1.055, 2.4);\n",
-    "    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));\n",
-    "}\n",
-    "float3 Rec709ToRec2020(float3 c) {\n",
-    "    return float3(dot(c, float3(0.6274040, 0.3292820, 0.0433136)),\n",
-    "                  dot(c, float3(0.0690970, 0.9195400, 0.0113612)),\n",
-    "                  dot(c, float3(0.0163916, 0.0880132, 0.8955950)));\n",
-    "}\n",
-    "float LinearToPqScalar(float nits) {\n",
-    "    const float m1 = 0.1593017578125;\n",
-    "    const float m2 = 78.84375;\n",
-    "    const float c1 = 0.8359375;\n",
-    "    const float c2 = 18.8515625;\n",
-    "    const float c3 = 18.6875;\n",
-    "    float y = max(nits, 0.0) / 10000.0;\n",
-    "    float yp = pow(y, m1);\n",
-    "    return pow(max((c1 + c2 * yp) / (1.0 + c3 * yp), 0.0), m2);\n",
-    "}\n",
-    "float3 SdrToPq2020(float3 c) {\n",
-    "    float3 lin2020 = Rec709ToRec2020(SrgbToLinear(saturate(c)));\n",
-    "    float3 nits = lin2020 * paperWhiteNits;\n",
-    "    return float3(LinearToPqScalar(nits.r), LinearToPqScalar(nits.g),\n",
-    "                  LinearToPqScalar(nits.b));\n",
-    "}\n",
-);
-
-/// The HDR10 world present — the oracle's `kBlitHdrBody` verbatim (`:115-122`).
-pub(crate) const HDR_PS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "Texture2D<float4> srcTex : register(t0, space0);\n",
-    "SamplerState blitSampler : register(s0, space0);\n",
-    "float4 main(VS_OUT IN) : SV_Target {\n",
-    "    float4 s = srcTex.Sample(blitSampler, IN.tc);\n",
-    "    return float4(SdrToPq2020(s.rgb), s.a);\n",
-    "}\n",
-);
-
-/// The HDR10 + CAS present — the oracle's `kBlitHdrSharpenBody` verbatim (`:124-143`).
-///
-/// The sharpen happens in **SDR-encoded** space (before the transfer function), exactly like the
-/// oracle: sharpening PQ codes directly would shift mid-tones. The prelude's `b1` and this body's
-/// `b0` are the same two blocks the SDR/SDR-sharpen variants use.
-pub(crate) const HDR_SHARPEN_PS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "Texture2D<float4> srcTex : register(t0, space0);\n",
-    "SamplerState blitSampler : register(s0, space0);\n",
-    "cbuffer BlitParams : register(b0, space0) {\n",
-    "    float sharpness;\n",
-    "    float2 texelSize;\n",
-    "    float pad;\n",
-    "};\n",
-    "float4 main(VS_OUT IN) : SV_Target {\n",
-    "    float4 c = srcTex.Sample(blitSampler, IN.tc);\n",
-    "    float3 n = srcTex.Sample(blitSampler, IN.tc + float2(0.0, -texelSize.y)).rgb;\n",
-    "    float3 s = srcTex.Sample(blitSampler, IN.tc + float2(0.0,  texelSize.y)).rgb;\n",
-    "    float3 e = srcTex.Sample(blitSampler, IN.tc + float2( texelSize.x, 0.0)).rgb;\n",
-    "    float3 w = srcTex.Sample(blitSampler, IN.tc + float2(-texelSize.x, 0.0)).rgb;\n",
-    "    float3 blur = (n + s + e + w) * 0.25;\n",
-    "    float3 diff = clamp((c.rgb - blur) * sharpness, -0.15, 0.15);\n",
-    "    float3 sharp = saturate(c.rgb + diff);\n",
-    "    return float4(SdrToPq2020(sharp), c.a);\n",
-    "}\n",
-);
-
-/// The HDR10 HUD overlay — the oracle's `kBlitHdrHudBody` verbatim (`:145-158`).
-///
-/// The GUI target is premultiplied SDR: de-premultiply, convert straight SDR to PQ at the paper
-/// white, then re-premultiply so the `(ONE, INV_SRC_ALPHA)` over-blend still composites correctly
-/// (opaque pixels are exact; AA edges blend in PQ space, the documented approximation).
-pub(crate) const HDR_HUD_PS: &str = concat!(
-    "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n",
-    "Texture2D<float4> srcTex : register(t0, space0);\n",
-    "SamplerState blitSampler : register(s0, space0);\n",
-    "float4 main(VS_OUT IN) : SV_Target {\n",
-    "    float4 c = srcTex.Sample(blitSampler, IN.tc);\n",
-    "    float a = saturate(c.a);\n",
-    "    float3 straight = (a > 1e-5) ? (c.rgb / a) : float3(0.0, 0.0, 0.0);\n",
-    "    float3 pq = SdrToPq2020(straight);\n",
-    "    return float4(pq * a, a);\n",
-    "}\n",
-);
+// The fullscreen present shaders are **not** defined in this module: `redstone-shaders` owns the
+// text (`hlsl/blit_vs.hlsl` and the six `hlsl/blit*_ps.hlsl` bodies, extracted byte-for-byte from
+// `native/src/dx12_blit_shaders.h` by the 2026-12-14 shader follow-up). This module turns a
+// `BlitVariant` into its catalog `ShaderId`, composes the PSO state and records the draw;
+// `redstone-shaders/tests/parity.rs` pins every body against the frozen C++ literal.
 
 /// The oracle's premultiplied-alpha `over` blend (`CreateBlitPso(…, blend = true, …)`).
 ///
@@ -395,29 +244,27 @@ impl BlitVariant {
     }
 }
 
-/// Assemble the exact source the oracle compiles for one variant.
+/// The catalog row that owns each variant's pixel shader.
 ///
-/// SDR bodies are used verbatim; HDR bodies are `kHdrPrelude + body`, exactly like
-/// `initBlitPipeline`'s `prelude + kBlitHdrBody` (`dx12_device.cpp:6298-6313`).
-fn compose_pixel_shader(variant: BlitVariant) -> String {
+/// The present family lives in `redstone-shaders`; the three HDR rows already embed the
+/// `kHdrPrelude` prefix, because that concatenation is the translation unit `initBlitPipeline`
+/// compiles (`dx12_device.cpp:6298-6313`). Keeping one text per compiled stage is why there is no
+/// `prelude + body` composition here any more: the catalog would otherwise hold a second copy.
+pub(crate) const fn pixel_shader_id(variant: BlitVariant) -> ShaderId {
     match variant {
-        BlitVariant::Present | BlitVariant::Hud => FULLSCREEN_PS.to_owned(),
-        BlitVariant::PresentSharpen => SHARPEN_PS.to_owned(),
-        BlitVariant::PresentHdr => format!("{HDR_PRELUDE}{HDR_PS}"),
-        BlitVariant::PresentHdrSharpen => format!("{HDR_PRELUDE}{HDR_SHARPEN_PS}"),
-        BlitVariant::HudHdr => format!("{HDR_PRELUDE}{HDR_HUD_PS}"),
+        BlitVariant::Present => ShaderId::BlitPs,
+        BlitVariant::PresentSharpen => ShaderId::BlitSharpenPs,
+        BlitVariant::PresentHdr => ShaderId::BlitHdrPs,
+        BlitVariant::PresentHdrSharpen => ShaderId::BlitHdrSharpenPs,
+        BlitVariant::Hud => ShaderId::BlitHudPs,
+        BlitVariant::HudHdr => ShaderId::BlitHdrHudPs,
     }
 }
 
 /// The `(source, label)` of a variant's pixel shader.
 fn pixel_shader_source(variant: BlitVariant) -> (&'static str, &'static str) {
-    match variant {
-        BlitVariant::Present | BlitVariant::Hud => (FULLSCREEN_PS, "blit_ps"),
-        BlitVariant::PresentSharpen => (SHARPEN_PS, "blit_sharpen_ps"),
-        BlitVariant::PresentHdr => (HDR_PS, "blit_hdr_ps"),
-        BlitVariant::PresentHdrSharpen => (HDR_SHARPEN_PS, "blit_hdr_sharpen_ps"),
-        BlitVariant::HudHdr => (HDR_HUD_PS, "blit_hdr_hud_ps"),
-    }
+    let shader = descriptor(pixel_shader_id(variant));
+    (shader.source, shader.id.slug())
 }
 
 /// The `GpuFormat` ordinal of a supported back-buffer DXGI format.
@@ -811,7 +658,7 @@ impl BlitPipelines {
             if let Some(error) = &self.compile_error {
                 return Err(BlitError::Compile(error.clone()));
             }
-            match graphics::compile_stage("vertex", FULLSCREEN_VS.as_bytes(), "vs_5_1") {
+            match graphics::compile_stage("vertex", source(ShaderId::BlitVs).as_bytes(), "vs_5_1") {
                 Ok(vs) => self.vs_bytecode = Some(vs),
                 Err(error) => {
                     let text = error.to_string();
@@ -833,8 +680,7 @@ impl BlitPipelines {
             if let Some(error) = &self.compile_error {
                 return Err(BlitError::Compile(error.clone()));
             }
-            let (_, label) = pixel_shader_source(variant);
-            let text = compose_pixel_shader(variant);
+            let (text, label) = pixel_shader_source(variant);
             match graphics::compile_stage("fragment", text.as_bytes(), "ps_5_1") {
                 Ok(ps) => {
                     self.ps_bytecode.insert(variant, ps);
@@ -1404,6 +1250,11 @@ mod tests {
         fullscreen_pipeline_desc(format, vec![1, 2, 3], vec![4, 5, 6], target, variant)
     }
 
+    /// The catalog source a variant compiles.
+    fn ps(variant: BlitVariant) -> &'static str {
+        pixel_shader_source(variant).0
+    }
+
     #[test]
     fn only_the_two_swapchain_formats_have_a_blit_pso() {
         assert_eq!(
@@ -1462,9 +1313,9 @@ mod tests {
         assert_eq!(plan.layout().root_constants, None);
         // Cull is off (the oracle's fullscreen quad) and the PSO's rasterizer sees it.
         assert_eq!(desc.rasterizer().cull, CullMode::None);
-        // The world present always uses the bilinear body; `compose_pixel_shader` is identity
-        // for the SDR present/HUD variants.
-        assert_eq!(compose_pixel_shader(BlitVariant::Present), FULLSCREEN_PS);
+        // The world present always uses the bilinear catalog body.
+        assert_eq!(pixel_shader_id(BlitVariant::Present), ShaderId::BlitPs);
+        assert_eq!(ps(BlitVariant::Present), source(ShaderId::BlitPs));
     }
 
     #[test]
@@ -1540,66 +1391,105 @@ mod tests {
     fn the_fullscreen_vertex_shader_covers_the_attachment_without_vertex_buffers() {
         // The triangle is three SV_VertexID vertices; the shader must not declare an input
         // layout the W2 PSO would need a vertex buffer for.
-        assert!(FULLSCREEN_VS.contains("SV_VertexID"));
-        assert!(!FULLSCREEN_VS.contains("POSITION"));
+        let vs = source(ShaderId::BlitVs);
+        assert!(vs.contains("SV_VertexID"));
+        assert!(!vs.contains("POSITION"));
         // Top-left texture orientation: uv 0,0 must produce clip-space top-left (-1, +1).
-        assert!(FULLSCREEN_VS.contains("1.0f - uv.y * 2.0f"));
-        assert!(FULLSCREEN_PS.contains("register(t0, space0)"));
-        assert!(FULLSCREEN_PS.contains("register(s0, space0)"));
-        assert!(FULLSCREEN_PS.contains("Sample(blitSampler, IN.tc)"));
+        assert!(vs.contains("1.0f - uv.y * 2.0f"));
+        let blit = source(ShaderId::BlitPs);
+        assert!(blit.contains("register(t0, space0)"));
+        assert!(blit.contains("register(s0, space0)"));
+        assert!(blit.contains("Sample(blitSampler, IN.tc)"));
         // No Y-flip in the sampling UV (the oracle presents the source upright).
-        assert!(!FULLSCREEN_PS.contains("1.0f - IN.tc.y"));
+        assert!(!blit.contains("1.0f - IN.tc.y"));
+        // The oracle's `kBlitHudPS` is character-identical to `kBlitPS`; the two catalog rows keep
+        // that equality because the C++ symbols are separate.
+        assert_eq!(source(ShaderId::BlitHudPs), blit);
     }
 
     #[test]
     fn the_hdr_variants_apply_exactly_one_transfer_and_one_gamma_decode() {
-        // The oracle's prelude, verbatim (`dx12_blit_shaders.h:81-113`).
+        // Each HDR row embeds the oracle's `kHdrPrelude` + body translation unit verbatim.
+        let bodies = [
+            source(ShaderId::BlitHdrPs),
+            source(ShaderId::BlitHdrSharpenPs),
+            source(ShaderId::BlitHdrHudPs),
+        ];
         for needle in [
             "cbuffer HdrParams : register(b1, space0)",
             "float paperWhiteNits;",
             "SrgbToLinear",
             "Rec709ToRec2020",
             "float LinearToPqScalar(float nits)",
-            "SdrToPq2020",
             "step(c, float3(0.04045, 0.04045, 0.04045))",
         ] {
-            assert!(HDR_PRELUDE.contains(needle), "prelude missing {needle}");
+            for body in bodies {
+                assert!(body.contains(needle), "HDR body missing {needle}");
+            }
         }
-        assert!(HDR_PS.contains("SdrToPq2020(s.rgb)"));
-        assert!(HDR_HUD_PS.contains("float3 straight = "));
-        assert!(HDR_HUD_PS.contains("c.rgb / a"));
-        assert!(HDR_HUD_PS.contains("pq * a"));
-        assert!(HDR_SHARPEN_PS.contains("SdrToPq2020(sharp)"));
-        assert!(HDR_SHARPEN_PS.contains("clamp((c.rgb - blur) * sharpness"));
-        // No double gamma: the transfer is applied exactly once (one SdrToPq2020 call in each
-        // body), and the source is *not* pre-multiplied by the paper white.
-        for (body, expected) in [(HDR_PS, 1usize), (HDR_SHARPEN_PS, 1), (HDR_HUD_PS, 1)] {
-            assert_eq!(body.matches("SdrToPq2020(").count(), expected);
+        assert!(source(ShaderId::BlitHdrPs).contains("SdrToPq2020(s.rgb)"));
+        let hud = source(ShaderId::BlitHdrHudPs);
+        assert!(hud.contains("float3 straight = "));
+        assert!(hud.contains("c.rgb / a"));
+        assert!(hud.contains("pq * a"));
+        assert!(source(ShaderId::BlitHdrSharpenPs).contains("SdrToPq2020(sharp)"));
+        assert!(source(ShaderId::BlitHdrSharpenPs).contains("clamp((c.rgb - blur) * sharpness"));
+        // No double gamma: the transfer is defined once and called once per translation unit, and
+        // the source is *not* pre-multiplied by the paper white before the transfer.
+        for body in bodies {
+            assert_eq!(
+                body.matches("float3 SdrToPq2020(float3 c) {").count(),
+                1,
+                "the prelude must appear exactly once"
+            );
+            assert_eq!(
+                body.matches("SdrToPq2020(").count(),
+                2,
+                "one definition + one call: the transfer is applied exactly once"
+            );
             assert!(!body.contains("pow(sharp"));
+            assert!(body.starts_with("cbuffer HdrParams"));
         }
-        // The compiled translation unit is prelude + body, exactly like the oracle.
-        let composed = compose_pixel_shader(BlitVariant::PresentHdr);
-        assert!(composed.starts_with("cbuffer HdrParams"));
-        assert!(composed.ends_with(HDR_PS));
         // The SDR bodies stay free of the PQ transfer (no accidental gamma on the SDR path).
-        for body in [FULLSCREEN_PS, SHARPEN_PS] {
+        for body in [
+            source(ShaderId::BlitPs),
+            source(ShaderId::BlitSharpenPs),
+            source(ShaderId::BlitHudPs),
+        ] {
             assert!(!body.contains("LinearToPq"));
             assert!(!body.contains("Rec709ToRec2020"));
             assert!(!body.contains("paperWhiteNits"));
+        }
+        // The variant -> catalog-row map is the oracle's six-PSO set.
+        for (variant, id) in [
+            (BlitVariant::Present, ShaderId::BlitPs),
+            (BlitVariant::PresentSharpen, ShaderId::BlitSharpenPs),
+            (BlitVariant::PresentHdr, ShaderId::BlitHdrPs),
+            (BlitVariant::PresentHdrSharpen, ShaderId::BlitHdrSharpenPs),
+            (BlitVariant::Hud, ShaderId::BlitHudPs),
+            (BlitVariant::HudHdr, ShaderId::BlitHdrHudPs),
+        ] {
+            assert_eq!(pixel_shader_id(variant), id, "{variant:?}");
+            assert_eq!(ps(variant), source(id), "{variant:?}");
         }
     }
 
     #[test]
     fn the_cas_body_is_the_oracle_five_tap_unsharp_mask() {
-        assert!(SHARPEN_PS.contains("cbuffer BlitParams : register(b0, space0)"));
+        let sharpen = source(ShaderId::BlitSharpenPs);
+        assert!(sharpen.contains("cbuffer BlitParams : register(b0, space0)"));
         for tap in ["-texelSize.y", "texelSize.y", "texelSize.x", "-texelSize.x"] {
-            assert!(SHARPEN_PS.contains(tap), "tap {tap} missing");
+            assert!(sharpen.contains(tap), "tap {tap} missing");
         }
-        assert!(SHARPEN_PS.contains("(n + s + e + w) * 0.25"));
+        assert!(sharpen.contains("(n + s + e + w) * 0.25"));
         // ±0.15 ring clamp and a saturated result, exactly as the oracle.
-        assert!(SHARPEN_PS.contains("clamp((c.rgb - blur) * sharpness, -0.15, 0.15)"));
-        assert!(SHARPEN_PS.contains("saturate(c.rgb + diff)"));
-        assert!(SHARPEN_PS.contains("return float4(saturate(c.rgb + diff), c.a);"));
+        assert!(sharpen.contains("clamp((c.rgb - blur) * sharpness, -0.15, 0.15)"));
+        assert!(sharpen.contains("saturate(c.rgb + diff)"));
+        assert!(sharpen.contains("return float4(saturate(c.rgb + diff), c.a);"));
+        // The HDR + CAS body is the same mask, applied before the transfer.
+        assert!(
+            source(ShaderId::BlitHdrSharpenPs).contains("return float4(SdrToPq2020(sharp), c.a);")
+        );
     }
 
     #[test]
@@ -1762,10 +1652,8 @@ mod tests {
             1
         );
         assert_eq!(hud_hdr.name(), Some("dx12BlitHudHdr rt=R10G10B10A2_UNORM"));
-        assert_eq!(
-            compose_pixel_shader(BlitVariant::HudHdr),
-            format!("{HDR_PRELUDE}{HDR_HUD_PS}")
-        );
+        assert_eq!(pixel_shader_id(BlitVariant::HudHdr), ShaderId::BlitHdrHudPs);
+        assert_eq!(ps(BlitVariant::HudHdr), source(ShaderId::BlitHdrHudPs));
     }
 
     #[test]
@@ -1784,8 +1672,8 @@ mod tests {
             hud.root_signature_plan().expect("hud plan").layout()
         );
         // The overlay samples the same t0 with the same static LINEAR/CLAMP sampler.
-        assert!(FULLSCREEN_PS.contains("Sample(blitSampler, IN.tc)"));
-        assert_eq!(compose_pixel_shader(BlitVariant::Hud), FULLSCREEN_PS);
+        assert!(source(ShaderId::BlitHudPs).contains("Sample(blitSampler, IN.tc)"));
+        assert_eq!(ps(BlitVariant::Hud), source(ShaderId::BlitPs));
     }
 
     #[test]

@@ -2,26 +2,32 @@
 //!
 //! # Two tiers
 //!
-//! * [`ALL_SHADERS`] — **authored** HLSL that exists as a real `.hlsl` file in
-//!   the frozen C++ tree and is embedded here with [`include_str!`]. The
-//!   catalog exposes its source, entry points, profile, compile path and a
-//!   stable content hash. The files are read-only oracle inputs: this crate
-//!   never edits `native/`.
-//! * [`PENDING_SHADERS`] — shaders the C++ build compiles from C++ string
-//!   literals or ships as checked-in DXIL blobs. They have **no** `.hlsl`
-//!   source, so they are catalogued by name/path/symbol only: no text is
-//!   copied into Rust, and each entry carries the TODO that will retire it.
+//! * [`ALL_SHADERS`] — **authored** HLSL embedded with [`include_str!`]. Three
+//!   RT libraries still live in the frozen C++ tree (`native/shaders/*.hlsl`,
+//!   read-only oracle inputs); every other row is a renderer-owned source under
+//!   `renderer/crates/shaders/hlsl/`, including the present/HUD/HDR/CAS/custom
+//!   frame-generation family that the 2026-12-14 follow-up extracted from the
+//!   inline C++ literals. The catalog exposes each source's entry points,
+//!   profile, compile path and a stable content hash.
+//! * [`PENDING_SHADERS`] — stages and artifacts that deliberately have **no**
+//!   authored `.hlsl` here. Either the stage is already a documented Rust
+//!   rewrite (the C++ literal stays the pinned oracle reference; copying it
+//!   would create a second source of truth) or it is a checked-in DXIL blob with
+//!   no generator that must be replaced or dropped. Each row carries a
+//!   [`PendingDisposition`] and a re-derivable [`PendingPin`].
 //!
 //! # Source of truth
 //!
-//! The authored shader sources are `native/shaders/*.hlsl`, and the C++ build
-//! consumes generated copies:
+//! The authored shader sources are `native/shaders/*.hlsl` (the three RT libraries), the
+//! renderer-owned copies in `renderer/crates/shaders/hlsl/`, and the C++ build consumes generated
+//! copies:
 //!
 //! ```text
 //! native/shaders/rt_sun_cone_shadow.hlsl --embed-hlsl.ps1--> native/src/rt_sun_cone_hlsl.h
 //! native/shaders/rt_lighting.hlsl        --embed-hlsl.ps1--> native/src/rt_lighting_hlsl.h
 //! native/shaders/rt_reflections.hlsl     --embed-hlsl.ps1--> native/src/rt_reflections_hlsl.h
 //! native/shaders/nrc_gi.hlsl             --embed-nrc.ps1-->  native/src/nrc_gi_hlsl.h
+//! native/src/dx12_blit_shaders.h         --(2026-12-14)-->   renderer/crates/shaders/hlsl/blit*.hlsl
 //! ```
 //!
 //! Each generated header records `source sha256 = <64 hex>`.
@@ -72,11 +78,36 @@ pub enum ShaderId {
     HandDenoiseTemporal,
     /// Shared capture motion-vector + depth-copy compute (`hlsl/ffx/mv_cs.hlsl`, W5.2).
     MvCs,
+    /// Fullscreen-triangle vertex shader for the present/HUD draws (`hlsl/blit_vs.hlsl`, W3).
+    ///
+    /// The oracle's `kBlitVS` consumes a POSITION/TEXCOORD quad; the port feeds the same
+    /// interpolation from three `SV_VertexID` vertices. That is the one **intentional** text
+    /// difference in the present family (`tests/parity.rs` pins it as such).
+    BlitVs,
+    /// SDR bilinear present pixel shader (`hlsl/blit_ps.hlsl`, W3) — the oracle's `kBlitPS`.
+    BlitPs,
+    /// SDR premultiplied-alpha HUD overlay (`hlsl/blit_hud_ps.hlsl`, W5.8).
+    ///
+    /// Byte-identical to [`Self::BlitPs`] (the oracle's `kBlitHudPS` is character-for-character
+    /// `kBlitPS`); only the PSO's `(ONE, INV_SRC_ALPHA)` blend state differs.
+    BlitHudPs,
+    /// SDR 5-tap CAS/unsharp upscale (`hlsl/blit_sharpen_ps.hlsl`, W5.8).
+    BlitSharpenPs,
+    /// HDR10 (PQ/Rec.2020) present (`hlsl/blit_hdr_ps.hlsl`, W5.8).
+    BlitHdrPs,
+    /// HDR10 + CAS present (`hlsl/blit_hdr_sharpen_ps.hlsl`, W5.8).
+    BlitHdrSharpenPs,
+    /// HDR10 premultiplied-alpha HUD overlay (`hlsl/blit_hdr_hud_ps.hlsl`, W5.8).
+    BlitHdrHudPs,
+    /// Custom SDR frame-generation lerp (`hlsl/framegen_ps.hlsl`; no Rust consumer yet).
+    FrameGenPs,
+    /// Custom HDR10 frame-generation PQ-space lerp (`hlsl/framegen_hdr_ps.hlsl`; no consumer yet).
+    FrameGenHdrPs,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 22] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
@@ -90,6 +121,17 @@ impl ShaderId {
         Self::HandDenoiseSpatial,
         Self::HandDenoiseTemporal,
         Self::MvCs,
+        // The present/HUD/frame-generation family, extracted from `dx12_blit_shaders.h` by the
+        // 2026-12-14 shader-followup so deleting `native/` no longer loses their text.
+        Self::BlitVs,
+        Self::BlitPs,
+        Self::BlitHudPs,
+        Self::BlitSharpenPs,
+        Self::BlitHdrPs,
+        Self::BlitHdrSharpenPs,
+        Self::BlitHdrHudPs,
+        Self::FrameGenPs,
+        Self::FrameGenHdrPs,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -109,6 +151,15 @@ impl ShaderId {
             Self::HandDenoiseSpatial => "rt_hand_denoise_spatial",
             Self::HandDenoiseTemporal => "rt_hand_denoise_temporal",
             Self::MvCs => "mv_cs",
+            Self::BlitVs => "blit_vs",
+            Self::BlitPs => "blit_ps",
+            Self::BlitHudPs => "blit_hud_ps",
+            Self::BlitSharpenPs => "blit_sharpen_ps",
+            Self::BlitHdrPs => "blit_hdr_ps",
+            Self::BlitHdrSharpenPs => "blit_hdr_sharpen_ps",
+            Self::BlitHdrHudPs => "blit_hdr_hud_ps",
+            Self::FrameGenPs => "framegen_ps",
+            Self::FrameGenHdrPs => "framegen_hdr_ps",
         }
     }
 }
@@ -286,12 +337,83 @@ pub struct ShaderDesc {
     pub notes: &'static str,
 }
 
-/// One shader known to the oracle that has **no authored `.hlsl`** yet.
+/// Why a shader is still in [`PENDING_SHADERS`].
 ///
-/// These are catalogued (name, path, C++ symbol, profile) so the porting work is
-/// visible and cannot silently drop a stage. Their text is deliberately not
-/// copied into Rust: the C++ literal/blob remains the source of truth until the
-/// owning wave moves it to a real `.hlsl`.
+/// The word "pending" hides two very different states, so every row names its own. Neither state
+/// is lost work: an [`Self::AuthoredRewrite`] stage is already ported (the C++ literal is the
+/// frozen oracle reference), and a [`Self::ReplaceOrDrop`] blob must never be ported at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingDisposition {
+    /// The stage is **already implemented** by an authored Rust shader; this row keeps the C++
+    /// literal as the pinned oracle reference so the mapping stays visible and a rewrite cannot
+    /// silently drift from the text it replaces. There is no extraction work left.
+    AuthoredRewrite {
+        /// The authored catalog row that owns the behaviour.
+        authored: ShaderId,
+    },
+    /// The oracle stage is **dropped**: the authored Rust shader supersedes it and the blob must
+    /// not be ported (the C++ fallback is the degraded path the rewrite exists to remove).
+    Dropped {
+        /// The authored catalog row that supersedes the blob.
+        superseded_by: ShaderId,
+    },
+    /// A checked-in DXIL blob with no committed generator. Replace it with a build-time artifact
+    /// from authored HLSL, or delete it; never hand-edit the header. Not usable by the Rust tree.
+    ReplaceOrDrop,
+}
+
+impl PendingDisposition {
+    /// Short diagnostic label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AuthoredRewrite { .. } => "authored-rewrite",
+            Self::Dropped { .. } => "dropped",
+            Self::ReplaceOrDrop => "replace-or-drop",
+        }
+    }
+
+    /// The authored row that owns (or supersedes) the stage, when there is one.
+    #[must_use]
+    pub const fn authored(self) -> Option<ShaderId> {
+        match self {
+            Self::AuthoredRewrite { authored } => Some(authored),
+            Self::Dropped { superseded_by } => Some(superseded_by),
+            Self::ReplaceOrDrop => None,
+        }
+    }
+}
+
+/// The immutable pin that makes a pending row's C++ text/blob content-addressed.
+///
+/// A pin is what a test re-derives from the frozen tree, so a pending row cannot rot into a stale
+/// name: if the C++ text or blob bytes move, the test fails and names the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingPin {
+    /// SHA-256 of the exact C++ literal text (newline-normalised; several literals concatenated
+    /// when the oracle compiles a prefix + body pair).
+    CppText { sha256: &'static str },
+    /// SHA-256 of the embedded DXIL blob's **decoded bytes**, plus its byte length. This is the
+    /// binary identity a rebuild would have to reproduce, not a text hash.
+    DxilBytes { sha256: &'static str, bytes: usize },
+}
+
+impl PendingPin {
+    /// The pinned SHA-256 (64 lower-case hex).
+    #[must_use]
+    pub const fn sha256(self) -> &'static str {
+        match self {
+            Self::CppText { sha256 } | Self::DxilBytes { sha256, .. } => sha256,
+        }
+    }
+}
+
+/// One shader known to the oracle that has **no authored `.hlsl`** in this tree.
+///
+/// These are catalogued (name, path, C++ symbol, profile, disposition, content pin) so no stage
+/// and no source text can be silently lost. Their text is deliberately not copied into Rust
+/// unless the row is an [`PendingDisposition::AuthoredRewrite`], whose Rust implementation lives
+/// in its own authored row; the C++ literal/blob stays the frozen oracle reference.
 #[derive(Clone, Copy, Debug)]
 pub struct PendingShader {
     /// Stable snake_case slug (`"blit_ps"`).
@@ -308,8 +430,12 @@ pub struct PendingShader {
     pub target: TargetProfile,
     /// How the C++ build produces the artifact today.
     pub compile_path: CompilePath,
-    /// The TODO that retires this entry (owner + required follow-up).
-    pub todo: &'static str,
+    /// Whether this row is a permanent oracle reference, a dropped stage, or a replace-or-drop blob.
+    pub disposition: PendingDisposition,
+    /// The re-derivable content pin for the C++ text/blob.
+    pub pin: PendingPin,
+    /// The follow-up that retires this entry, or why it is permanent (see [`Self::disposition`]).
+    pub follow_up: &'static str,
 }
 
 const MAIN_ENTRY: EntryPoint = EntryPoint {
@@ -389,6 +515,22 @@ const HAND_DENOISE_TEMPORAL_HLSL: &str = include_str!("../hlsl/rt_hand_denoise_t
 /// module owns the consumer, but the catalog owns the source and the build-time artifact
 /// (`PORTING-MANIFEST-ffx.md` §10).
 const MV_CS_HLSL: &str = include_str!("../hlsl/ffx/mv_cs.hlsl");
+
+// The present/HUD/custom-frame-generation family, extracted byte-for-byte from
+// `native/src/dx12_blit_shaders.h` by the 2026-12-14 shader-followup. The oracle builds these
+// with `D3DCompile` at lazy PSO init (`vs_5_1`/`ps_5_1`), so their catalog rows are
+// `CompilePath::RuntimeD3DCompile` and deliberately have **no** build-time DXC spec: DXC has no
+// SM 5.1 target, and re-targeting them to SM 6.0 would change the compiled bytes relative to the
+// oracle. `tests/parity.rs` pins the text against the C++ literals and the absence of an artifact.
+const BLIT_VS_HLSL: &str = include_str!("../hlsl/blit_vs.hlsl");
+const BLIT_PS_HLSL: &str = include_str!("../hlsl/blit_ps.hlsl");
+const BLIT_HUD_PS_HLSL: &str = include_str!("../hlsl/blit_hud_ps.hlsl");
+const BLIT_SHARPEN_PS_HLSL: &str = include_str!("../hlsl/blit_sharpen_ps.hlsl");
+const BLIT_HDR_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_ps.hlsl");
+const BLIT_HDR_SHARPEN_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_sharpen_ps.hlsl");
+const BLIT_HDR_HUD_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_hud_ps.hlsl");
+const FRAMEGEN_PS_HLSL: &str = include_str!("../hlsl/framegen_ps.hlsl");
+const FRAMEGEN_HDR_PS_HLSL: &str = include_str!("../hlsl/framegen_hdr_ps.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -690,113 +832,215 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
                 pipeline consumes the DXIL directly, so no runtime `D3DCompile`). \
                 `tests/parity.rs` pins the code-only equivalence to the frozen literal.",
     },
-];
-
-/// Every shader the oracle compiles/ships that has no authored `.hlsl` in this
-/// tree, catalogued by path/symbol only. Table order is diagnostic order.
-pub static PENDING_SHADERS: &[PendingShader] = &[
-    // --- Path C: blit / HUD / custom frame generation (dx12_blit_shaders.h) ---
-    PendingShader {
-        slug: "blit_vs",
-        display_name: "Blit / frame-generation full-screen vertex shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kBlitVS (dx12_blit_shaders.h:15); also compiled as `framegen_vs`",
+    // --- Path C: the present / HUD / HDR10 / CAS / custom frame-generation family ---
+    // Extracted by the 2026-12-14 shader-followup (`SHADER-PARITY-AUDIT-2026-12-14.md` §4.5).
+    // Every text below is the exact translation unit the oracle compiles; the six present bodies
+    // are byte-identical to it, the vertex shader is the documented fullscreen-triangle port.
+    ShaderDesc {
+        id: ShaderId::BlitVs,
+        display_name: "Fullscreen present vertex shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_vs.hlsl",
+        source: BLIT_VS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Vs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::blit: move the literal to a real .hlsl in \
-               renderer/crates/shaders, then embed/hash it here.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W3)",
+        notes: "The oracle's `kBlitVS` (dx12_blit_shaders.h:15; also compiled as `framegen_vs`) \
+                consumes a POSITION/TEXCOORD quad. This port draws a fullscreen triangle from \
+                `SV_VertexID` instead (`DrawInstanced(3,1,0,0)`, no vertex buffer), the one \
+                intentional text difference in the family; `tests/parity.rs` asserts it.",
     },
-    PendingShader {
-        slug: "blit_ps",
-        display_name: "SDR blit pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kBlitPS (dx12_blit_shaders.h:26)",
+    ShaderDesc {
+        id: ShaderId::BlitPs,
+        display_name: "SDR bilinear present pixel shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_ps.hlsl",
+        source: BLIT_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::blit: authored .hlsl + catalog entry; keep the \
-               linear-sampler contract.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W3/W5.8)",
+        notes: "Verbatim `kBlitPS` (dx12_blit_shaders.h:26). One SRV `t0` plus the root \
+                signature's static LINEAR/CLAMP `s0`; the GPU ROPs convert the sampled float4 \
+                into the back-buffer format, so a format-mismatched source still needs one draw.",
     },
-    PendingShader {
-        slug: "blit_sharpen_ps",
-        display_name: "SDR sharpened-upscale pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kBlitSharpenPS (dx12_blit_shaders.h:36)",
-        entry: MAIN_ENTRY,
-        target: TargetProfile::Ps5_1,
-        compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::blit: 5-tap unsharp mask used when \
-               render_scale < 100; root constants b0.",
-    },
-    PendingShader {
-        slug: "blit_hud_ps",
+    ShaderDesc {
+        id: ShaderId::BlitHudPs,
         display_name: "SDR premultiplied-alpha HUD overlay pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kBlitHudPS (dx12_blit_shaders.h:60)",
+        source_path: "renderer/crates/shaders/hlsl/blit_hud_ps.hlsl",
+        source: BLIT_HUD_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::hud: must keep the (ONE, INV_SRC_ALPHA) over \
-               blend contract.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W3/W5.8)",
+        notes: "Verbatim `kBlitHudPS` (dx12_blit_shaders.h:60); character-identical to `kBlitPS`, \
+                and `tests/parity.rs` pins that. The premultiplied `(ONE, INV_SRC_ALPHA)` over \
+                blend lives in the PSO, not the HLSL: the GUI target is already premultiplied, so \
+                a second alpha multiply would darken text/icon edges.",
     },
-    PendingShader {
-        slug: "blit_hdr_ps",
-        display_name: "HDR10 (PQ) blit pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kHdrPrelude + kBlitHdrBody (dx12_device.cpp:6300)",
+    ShaderDesc {
+        id: ShaderId::BlitSharpenPs,
+        display_name: "SDR sharpened-upscale (CAS) pixel shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_sharpen_ps.hlsl",
+        source: BLIT_SHARPEN_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::blit: the SDR->Rec.2020/PQ transfer function is \
-               golden-tested by native/tests/hdr_swapchain_harness.cpp; keep the \
-               same text when moving it to .hlsl.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W3/W5.8)",
+        notes: "Verbatim `kBlitSharpenPS` (dx12_blit_shaders.h:36): a 5-tap unsharp mask in \
+                **source-texel** units, ±0.15 ring clamp, saturated result. `b0` is \
+                `{ sharpness, texelSize.xy, pad }`; the port binds the identical cbuffer as a root \
+                CBV where the oracle used root constants (same layout, hazard-table preference).",
     },
-    PendingShader {
-        slug: "blit_hdr_sharpen_ps",
-        display_name: "HDR10 (PQ) sharpened-upscale pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kHdrPrelude + kBlitHdrSharpenBody (dx12_device.cpp:6309)",
+    ShaderDesc {
+        id: ShaderId::BlitHdrPs,
+        display_name: "HDR10 (PQ/Rec.2020) blit pixel shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_hdr_ps.hlsl",
+        source: BLIT_HDR_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::blit: sharpness applied before PQ encoding.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W5.8)",
+        notes: "`kHdrPrelude` + `kBlitHdrBody` (dx12_blit_shaders.h:81-122), i.e. exactly the \
+                translation unit the oracle compiles: sRGB EOTF -> Rec.709/2020 -> x paper white \
+                (`b1`) -> SMPTE ST 2084 PQ into R10G10B10A2. The prelude is inlined in each HDR \
+                file so the embedded text is the compiled text; `tests/parity.rs` re-derives the \
+                literal split. The golden SDR->HDR10 harness (native/tests/hdr_swapchain_harness.cpp) \
+                compiled this same text.",
     },
-    PendingShader {
-        slug: "blit_hdr_hud_ps",
-        display_name: "HDR10 (PQ) premultiplied-alpha HUD overlay pixel shader",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kHdrPrelude + kBlitHdrHudBody (dx12_device.cpp:6311)",
+    ShaderDesc {
+        id: ShaderId::BlitHdrSharpenPs,
+        display_name: "HDR10 (PQ/Rec.2020) sharpened-upscale pixel shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_hdr_sharpen_ps.hlsl",
+        source: BLIT_HDR_SHARPEN_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes::hud: unpremultiply -> PQ -> re-premultiply; \
-               opaque pixels are exact.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W5.8)",
+        notes: "`kHdrPrelude` + `kBlitHdrSharpenBody` (dx12_blit_shaders.h:81-143). The sharpen \
+                runs in SDR-encoded space before the transfer function, exactly like the oracle; \
+                sharpening PQ codes directly would shift mid-tones. Declares both `b0` and `b1`.",
     },
-    PendingShader {
-        slug: "framegen_ps",
+    ShaderDesc {
+        id: ShaderId::BlitHdrHudPs,
+        display_name: "HDR10 (PQ/Rec.2020) premultiplied-alpha HUD overlay pixel shader",
+        source_path: "renderer/crates/shaders/hlsl/blit_hdr_hud_ps.hlsl",
+        source: BLIT_HDR_HUD_PS_HLSL,
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Ps5_1,
+        compile_path: CompilePath::RuntimeD3DCompile,
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "redstone-native::blit (W5.8)",
+        notes: "`kHdrPrelude` + `kBlitHdrHudBody` (dx12_blit_shaders.h:81-158). De-premultiplies \
+                the GUI target's RGB, converts straight SDR to PQ at the paper white, then \
+                re-premultiplies so the `(ONE, INV_SRC_ALPHA)` over-blend still composites \
+                (opaque pixels exact; AA edges blend in PQ space, the documented approximation).",
+    },
+    ShaderDesc {
+        id: ShaderId::FrameGenPs,
         display_name: "Custom linear-interpolation frame generation (SDR)",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kFrameGenPS (dx12_blit_shaders.h:168)",
+        source_path: "renderer/crates/shaders/hlsl/framegen_ps.hlsl",
+        source: FRAMEGEN_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes: custom frame-gen lerp, unrelated to AMD FSR FG. \
-               The C++ stage name is also `framegen_ps`; the HDR variant is \
-               selected by format at dx12_device.cpp:6707-6708.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "none yet (manifest-core C14, legacy CPU interpolator)",
+        notes: "Verbatim `kFrameGenPS` (dx12_blit_shaders.h:168): a two-texture lerp of the \
+                previous and current frame at the pushed `weight`, unrelated to AMD FSR FG. No \
+                Rust consumer yet: the legacy interpolator is C14 and unscheduled. The text is \
+                catalogued so the W7 `native/` deletion cannot lose it; `tests/parity.rs` pins it \
+                and asserts no consumer claims it.",
     },
-    PendingShader {
-        slug: "framegen_hdr_ps",
+    ShaderDesc {
+        id: ShaderId::FrameGenHdrPs,
         display_name: "Custom linear-interpolation frame generation (HDR10)",
-        source_of_truth: "native/src/dx12_blit_shaders.h",
-        definition: "kFrameGenHdrPS (dx12_blit_shaders.h:183)",
+        source_path: "renderer/crates/shaders/hlsl/framegen_hdr_ps.hlsl",
+        source: FRAMEGEN_HDR_PS_HLSL,
         entry: MAIN_ENTRY,
         target: TargetProfile::Ps5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W3 redstone-passes: decode PQ -> blend in linear light -> re-encode; \
-               a straight PQ-code lerp darkens midtones.",
+        defines: &[],
+        flags: &["-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W3",
+        owner: "none yet (manifest-core C14, legacy CPU interpolator)",
+        notes: "Verbatim `kFrameGenHdrPS` (dx12_blit_shaders.h:183): decodes both PQ inputs to \
+                linear light, lerps there and re-encodes (a straight PQ-code lerp darkens \
+                mid-tones). No Rust consumer yet (C14); catalogued so W7 keeps the text.",
     },
-    // --- Path B/D: compute shaders embedded in C++ sources ---
+];
+
+/// Every shader the oracle compiles/ships that has no authored `.hlsl` in this
+/// tree, catalogued by path/symbol/disposition and content pin. Table order is
+/// diagnostic order.
+///
+/// The 2026-12-14 shader-followup retired the nine blit/HUD/HDR/CAS/custom-FG rows: their text is
+/// now embedded from `hlsl/blit*.hlsl` and `hlsl/framegen*.hlsl` in [`ALL_SHADERS`]. What remains
+/// is deliberately not extractable:
+///
+/// * [`PendingDisposition::AuthoredRewrite`] — the stage is already a Rust rewrite; the C++ literal
+///   stays the pinned oracle comparison (copying it would create a second source of truth);
+/// * [`PendingDisposition::ReplaceOrDrop`] — checked-in DXIL blobs with no generator, to replace or
+///   delete, never to port.
+pub static PENDING_SHADERS: &[PendingShader] = &[
+    // --- Path B/D: compute shaders embedded in C++ sources (authored rewrites) ---
     PendingShader {
         slug: "rt_gbuffer_cs",
         display_name: "G-buffer guide generation compute shader",
@@ -805,9 +1049,16 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "No extraction planned: the stage is the authored `RtGbuffer` rewrite (W4.7), \
-               which fixes the oracle's merged-table UAV base. The literal stays the oracle \
-               reference; tests/parity.rs pins both texts.",
+        disposition: PendingDisposition::AuthoredRewrite {
+            authored: ShaderId::RtGbuffer,
+        },
+        pin: PendingPin::CppText {
+            sha256: "271b29b1eef41b36c7405e0a7416afbbb788da5c83adff03058185f2449247c6",
+        },
+        follow_up: "Permanent oracle reference, no extraction work left: the stage is the authored \
+                    `RtGbuffer` rewrite (W4.7), which fixes the oracle's merged-table UAV base. \
+                    Copying the literal would re-create the two-sources defect the catalog exists \
+                    to prevent; `tests/parity.rs` pins both texts and proves they differ.",
     },
     PendingShader {
         slug: "rt_hand_denoise_spatial_cs",
@@ -817,8 +1068,16 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "No extraction planned: the stage is the authored `HandDenoiseSpatial` rewrite \
-               (W4.8). The literal stays the oracle reference; tests/parity.rs pins both texts.",
+        disposition: PendingDisposition::AuthoredRewrite {
+            authored: ShaderId::HandDenoiseSpatial,
+        },
+        pin: PendingPin::CppText {
+            sha256: "01eef108a18d8df84080f429e157cd8ea3e9bac4f78ad423d2114d1b6bbea954",
+        },
+        follow_up: "Permanent oracle reference: the stage is the authored `HandDenoiseSpatial` \
+                    rewrite (W4.8), which fixes the oracle's merged-table UAV base. The pin is the \
+                    SHA-256 of `kCbuffer + kSpatialShader`; `tests/parity.rs` re-derives it and \
+                    proves the authored text differs on purpose.",
     },
     PendingShader {
         slug: "rt_hand_denoise_temporal_cs",
@@ -828,8 +1087,15 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "No extraction planned: the stage is the authored `HandDenoiseTemporal` rewrite \
-               (W4.8). The literal stays the oracle reference; tests/parity.rs pins both texts.",
+        disposition: PendingDisposition::AuthoredRewrite {
+            authored: ShaderId::HandDenoiseTemporal,
+        },
+        pin: PendingPin::CppText {
+            sha256: "7f9ad7dada7f89955cd48c76e8327a99d75ae36d5fb4c0bd1dc5ccd93395762a",
+        },
+        follow_up: "Permanent oracle reference: the stage is the authored `HandDenoiseTemporal` \
+                    rewrite (W4.8). The pin is the SHA-256 of `kCbuffer + kTemporalShader`; \
+                    `tests/parity.rs` re-derives it and proves the authored text differs on purpose.",
     },
     // --- Path E: checked-in DXIL blobs (no generator committed) ---
     PendingShader {
@@ -840,9 +1106,18 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: DXIL_LIBRARY_ENTRY,
         target: TargetProfile::Lib6_3,
         compile_path: CompilePath::EmbeddedDxil,
-        todo: "Drop, do not port (PORTING-MANIFEST-rt.md §5): hand-captured DXIL \
-               plus an `#if 0` asm dump, with no committed generator. The Rust \
-               build compiles rt_sun_cone_shadow.hlsl instead.",
+        disposition: PendingDisposition::Dropped {
+            superseded_by: ShaderId::RtSunConeShadow,
+        },
+        pin: PendingPin::DxilBytes {
+            sha256: "9d938801238f9de7b72d8d5fc16ef3e14dcaf9c0b63a0618c02bf9435393153f",
+            bytes: 8_640,
+        },
+        follow_up: "Drop, do not port (PORTING-MANIFEST-rt.md §5): hand-captured DXIL plus an \
+                    `#if 0` FXC dump, no committed generator. The Rust mask compiles the authored \
+                    `rt_sun_cone_shadow.hlsl` instead and skips the dispatch with a WARN on \
+                    failure; the degraded hard-shadow fallback does not survive the rewrite. \
+                    Delete the header with `native/`; never hand-edit it.",
     },
     PendingShader {
         slug: "dxr_smoke_lib",
@@ -852,8 +1127,15 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: DXIL_LIBRARY_ENTRY,
         target: TargetProfile::Lib6_3,
         compile_path: CompilePath::EmbeddedDxil,
-        todo: "Diagnostic only (native/src/dx12_raytracing.cpp:299). Replace with \
-               a dx12host compile from authored HLSL or drop; never hand-edit.",
+        disposition: PendingDisposition::ReplaceOrDrop,
+        pin: PendingPin::DxilBytes {
+            sha256: "67f8494e2a7fc2234d72b524a44851c07fdee091d6b66a8da969fe7031ada607",
+            bytes: 5_188,
+        },
+        follow_up: "Replace or drop; never hand-edit. Diagnostic only \
+                    (native/src/dx12_raytracing.cpp:299) and it has no committed generator: the \
+                    bytes cannot be reproduced from this tree. The Rust smoke test compiles its own \
+                    `dxr_smoke.hlsl` through the catalog, so this blob is not on any live path.",
     },
     PendingShader {
         slug: "dxr_demo_lib",
@@ -863,8 +1145,15 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: DXIL_DEMO_ENTRY,
         target: TargetProfile::Lib6_3,
         compile_path: CompilePath::EmbeddedDxil,
-        todo: "Diagnostic only (native/src/dx12_raytracing.cpp:887); has an AnyHit \
-               export. Replace with a dx12host compile from authored HLSL or drop.",
+        disposition: PendingDisposition::ReplaceOrDrop,
+        pin: PendingPin::DxilBytes {
+            sha256: "5f30430787c1756ab7e3d170d043532f01f44ca2226fb3a0ce63f36ebd4352c6",
+            bytes: 8_440,
+        },
+        follow_up: "Replace or drop; never hand-edit. Diagnostic only \
+                    (native/src/dx12_raytracing.cpp:887) and has an `AnyHit` export with no \
+                    committed generator. If a demo harness still needs it, compile it from \
+                    authored HLSL in `dx12host`; otherwise delete it with `native/`.",
     },
 ];
 
@@ -1044,20 +1333,21 @@ pub fn manifest() -> String {
     }
 
     out.push('\n');
-    out.push_str("PENDING (no authored .hlsl; catalogued by path/symbol, not embedded)\n");
+    out.push_str("PENDING (no authored .hlsl; disposition + pinned oracle reference)\n");
     let _ = writeln!(
         out,
-        "{:<28} {:<8} {:<12} {:<26} {:<36} symbol",
-        "slug", "target", "compile", "entry", "source-of-truth"
+        "{:<28} {:<8} {:<12} {:<26} {:<18} {:<36} symbol",
+        "slug", "target", "compile", "entry", "disposition", "source-of-truth"
     );
     for shader in PENDING_SHADERS {
         let _ = writeln!(
             out,
-            "{:<28} {:<8} {:<12} {:<26} {:<36} {}",
+            "{:<28} {:<8} {:<12} {:<26} {:<18} {:<36} {}",
             shader.slug,
             shader.target.as_str(),
             shader.compile_path.as_str(),
             entries_summary(shader.entry),
+            shader.disposition.as_str(),
             shader.source_of_truth,
             definition_symbol(shader.definition)
         );
@@ -1116,13 +1406,21 @@ mod tests {
                 shader.id.slug()
             );
             assert!(
-                shader.source.contains("void "),
+                shader.source.contains("void ") || shader.source.contains("main("),
                 "{} does not look like HLSL (no function definition)",
                 shader.id.slug()
             );
+            // A 1 KiB floor guards the generated-header libraries against a truncated
+            // extraction. Renderer-owned SM 5.1 present bodies are legitimately small (the SDR
+            // bilinear body is 251 B), so their floor only catches an empty/one-line file.
+            let floor = if shader.cpp_header.is_some() {
+                1024
+            } else {
+                200
+            };
             assert!(
-                shader.source.len() > 1024,
-                "{} is suspiciously small ({} B)",
+                shader.source.len() > floor,
+                "{} is suspiciously small ({} B, floor {floor})",
                 shader.id.slug(),
                 shader.source.len()
             );
@@ -1257,6 +1555,72 @@ mod tests {
                 &["main"],
                 CompilePath::BuildTimeDxc,
             ),
+            // The present/HUD/HDR/CAS/custom-frame-generation family: DXBC SM 5.1 through
+            // `D3DCompile`, exactly like the oracle, so these are the only `RuntimeD3DCompile`
+            // authored rows and they never produce a `BakedArtifact`.
+            (
+                ShaderId::BlitVs,
+                TargetProfile::Vs5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitHudPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitSharpenPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitHdrPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitHdrSharpenPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::BlitHdrHudPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::FrameGenPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
+            (
+                ShaderId::FrameGenHdrPs,
+                TargetProfile::Ps5_1,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::RuntimeD3DCompile,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -1314,8 +1678,9 @@ mod tests {
     fn pending_entries_are_complete() {
         assert_eq!(
             PENDING_SHADERS.len(),
-            9 + 3 + 3,
-            "expected 9 blit/framegen, 3 inline compute, 3 embedded DXIL entries"
+            6,
+            "expected 3 authored-rewrite oracle references and 3 embedded DXIL blobs; the \
+             blit/framegen text is authored now"
         );
         for shader in PENDING_SHADERS {
             assert!(!shader.slug.is_empty());
@@ -1328,7 +1693,68 @@ mod tests {
             );
             assert!(!shader.definition.is_empty(), "{}", shader.slug);
             assert!(!shader.entry.names.is_empty(), "{}", shader.slug);
-            assert!(!shader.todo.is_empty(), "{}", shader.slug);
+            assert!(!shader.follow_up.is_empty(), "{}", shader.slug);
+            let pin = shader.pin.sha256();
+            assert_eq!(pin.len(), 64, "{} pin length", shader.slug);
+            assert!(
+                pin.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{} pin is not hex",
+                shader.slug
+            );
+            // The pin kind must match how the oracle produces the artifact: a compiled literal is
+            // text, a checked-in blob is bytes.
+            match (shader.compile_path, shader.pin) {
+                (CompilePath::RuntimeD3DCompile, PendingPin::CppText { .. }) => {}
+                (
+                    CompilePath::EmbeddedDxil,
+                    PendingPin::DxilBytes {
+                        bytes: blob_bytes, ..
+                    },
+                ) => assert!(blob_bytes > 0, "{} pins zero blob bytes", shader.slug),
+                (path, pin) => panic!(
+                    "{}: {:?} disposition has a {} pin",
+                    shader.slug,
+                    path,
+                    match pin {
+                        PendingPin::CppText { .. } => "text",
+                        PendingPin::DxilBytes { .. } => "byte",
+                    }
+                ),
+            }
+            // Every referenced authored row must exist.
+            if let Some(authored) = shader.disposition.authored() {
+                assert!(
+                    ALL_SHADERS.iter().any(|row| row.id == authored),
+                    "{}: {} has no ALL_SHADERS row",
+                    shader.slug,
+                    authored.slug()
+                );
+            }
+            match shader.disposition {
+                PendingDisposition::AuthoredRewrite { authored } => {
+                    assert_eq!(shader.compile_path, CompilePath::RuntimeD3DCompile);
+                    assert_ne!(
+                        target(authored),
+                        shader.target,
+                        "{}: the authored rewrite already compiles the oracle profile; the pending \
+                         row would be redundant",
+                        shader.slug
+                    );
+                }
+                PendingDisposition::Dropped { superseded_by } => {
+                    assert_eq!(shader.compile_path, CompilePath::EmbeddedDxil);
+                    assert_eq!(
+                        superseded_by,
+                        ShaderId::RtSunConeShadow,
+                        "{}: the authored mask supersedes the hard-shadow fallback",
+                        shader.slug
+                    );
+                    assert_eq!(target(superseded_by), shader.target);
+                }
+                PendingDisposition::ReplaceOrDrop => {
+                    assert_eq!(shader.compile_path, CompilePath::EmbeddedDxil);
+                }
+            }
             // A pending shader has no embedded text by definition.
             let embedded = ALL_SHADERS
                 .iter()
@@ -1338,6 +1764,71 @@ mod tests {
                 "{} points at an embedded source; it belongs in ALL_SHADERS",
                 shader.slug
             );
+        }
+        // The disposition split is exact, so a tolerated state cannot appear unnoticed.
+        let mut rewrites = 0;
+        let mut dropped = 0;
+        let mut replace_or_drop = 0;
+        for shader in PENDING_SHADERS {
+            match shader.disposition {
+                PendingDisposition::AuthoredRewrite { .. } => rewrites += 1,
+                PendingDisposition::Dropped { .. } => dropped += 1,
+                PendingDisposition::ReplaceOrDrop => replace_or_drop += 1,
+            }
+        }
+        assert_eq!(
+            (rewrites, dropped, replace_or_drop),
+            (3, 1, 2),
+            "3 authored rewrites, 1 dropped fallback, 2 replace-or-drop blobs"
+        );
+    }
+
+    #[test]
+    fn authored_sources_split_between_dxil_and_dxbc() {
+        // The build plan is the `BuildTimeDxc` rows only. The present family is DXBC through
+        // `D3DCompile` (DXC has no SM 5.1 target), so it must never appear in the artifact table.
+        let dxbc: Vec<ShaderId> = ALL_SHADERS
+            .iter()
+            .filter(|shader| shader.compile_path == CompilePath::RuntimeD3DCompile)
+            .map(|shader| shader.id)
+            .collect();
+        assert_eq!(
+            dxbc,
+            vec![
+                ShaderId::BlitVs,
+                ShaderId::BlitPs,
+                ShaderId::BlitHudPs,
+                ShaderId::BlitSharpenPs,
+                ShaderId::BlitHdrPs,
+                ShaderId::BlitHdrSharpenPs,
+                ShaderId::BlitHdrHudPs,
+                ShaderId::FrameGenPs,
+                ShaderId::FrameGenHdrPs,
+            ],
+            "only the blit/framegen family is runtime D3DCompile"
+        );
+        for shader in ALL_SHADERS {
+            match shader.compile_path {
+                CompilePath::BuildTimeDxc | CompilePath::RuntimeDxc => {
+                    assert!(shader.target.is_dxil(), "{}", shader.id.slug());
+                }
+                CompilePath::RuntimeD3DCompile => {
+                    assert!(!shader.target.is_dxil(), "{}", shader.id.slug());
+                }
+                CompilePath::SourceOnly => panic!("{} is SourceOnly", shader.id.slug()),
+                CompilePath::EmbeddedDxil => {
+                    panic!(
+                        "{} is an authored row with an embedded blob",
+                        shader.id.slug()
+                    )
+                }
+            }
+        }
+        // The frame-generation pair has no Rust consumer yet: C14 owns that stage. The text is
+        // catalogued anyway so deleting `native/` cannot lose it.
+        for id in [ShaderId::FrameGenPs, ShaderId::FrameGenHdrPs] {
+            assert!(source(id).contains("FrameGenParams"), "{}", id.slug());
+            assert!(descriptor(id).owner.contains("C14"), "{}", id.slug());
         }
     }
 
@@ -1434,8 +1925,15 @@ mod tests {
 
     #[test]
     fn hash_is_deterministic_and_ids_differ() {
+        // `blit_ps` and `blit_hud_ps` are intentionally byte-identical (the oracle's `kBlitHudPS`
+        // is character-for-character `kBlitPS`); every other pair must hash differently so a
+        // catalog row cannot silently alias another shader.
         let mut hashes = HashSet::new();
         for id in ShaderId::ALL {
+            if id == ShaderId::BlitHudPs {
+                assert_eq!(hash(id), hash(ShaderId::BlitPs));
+                continue;
+            }
             assert_eq!(hash(id), hash(id));
             assert!(hashes.insert(hash(id)), "hash collision for {}", id.slug());
             assert_eq!(source_sha256(id), source_sha256(id));
@@ -1446,8 +1944,8 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=13"));
-        assert!(first.contains("pending=15"));
+        assert!(first.contains("authored=22"));
+        assert!(first.contains("pending=6"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {
             assert!(
