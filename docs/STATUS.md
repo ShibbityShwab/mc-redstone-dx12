@@ -235,6 +235,10 @@ is a user-facing configuration, not a baseline.
     shader errors; stage-on **90.71 fps**, on-b 86.38, luma **0.518** vs hybrid .488, mechanical
     COMPLETE. **Partial:** accumulates the post-RR guided composite, not four separately reprojected
     linear-HDR signal buffers; carrier remains 8-bit sRGB decoded to linear; no NRC retraining.
+  - **C11 history contract tests (2026-12-14, `20145f8`):** Java `accumulateHistoryLinear` mirrors the
+    relative HDR clamp/mix formula; `PathTraceToneMapTest` now has 4 deterministic tests (local and
+    main-tree Gradle pass). Test-only slice: no new renderer behavior; NRC retraining and separate
+    four-signal HDR histories remain open.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
