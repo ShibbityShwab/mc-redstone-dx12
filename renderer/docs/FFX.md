@@ -1063,15 +1063,19 @@ says so.
 Lease: factory GPU lease `6b258bf8c41946fc8088740de652bb32`, owner `w5-rr-live`, RX 9070 XT,
 `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir.
 
-The three compute passes were extracted **verbatim** from the frozen C++ literals (the only change
-is the entry rename `void main` → `void CSMain` for the build-time `-E CSMain` path); the catalog
-test re-extracts the literals and compares byte-for-byte:
+`rr_prepare` is extracted **verbatim** from the frozen C++ literal (the only change is the entry
+rename `void main` → `void CSMain` for the build-time `-E CSMain` path); the catalog test re-extracts
+the literal and compares byte-for-byte. The G-buffer direct-diffuse pair is a **deliberate
+2026-12-14 rewrite**: AMD requires the first-bounce albedo to be absent from the DIRECT_DIFFUSE
+radiance (`denoising.md` §5.1.1), so the prepare writes `N·L·visibility·sun` unmodulated and the
+resolve divides by the albedo-free reference. The frozen literals stay pinned as the oracle
+reference and the authored hashes are pinned separately:
 
 | Shader | Source | Bytes | Lines | SHA-256 | DXIL |
 |---|---|---|---|---|---|
 | `rr_prepare` (legacy) | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` | 6,624 | 137 | `8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8` | 8,604 B |
-| `rr_gbuffer_prepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` | 2,446 | 65 | `44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26` | 4,792 B |
-| `rr_gbuffer_resolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` | 3,732 | 83 | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 5,248 B |
+| `rr_gbuffer_prepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` | 2,433 | 64 | `ed375365eab7d264ae5df518c55537c9d4fa862cf8c3c2e5cfc542aaee3636b8` | 4,612 B |
+| `rr_gbuffer_resolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` | 3,640 | 82 | `f4378ac7ff212de1c5dd2b3d2f171a01be150242b6f4bf6b0fda3664d9088697` | 5,076 B |
 
 `build.rs` compiles them with `-T cs_6_0 -O3 -HV 2018 -E CSMain`; the legacy `PENDING_SHADERS`
 rows are gone. The runtime records **one dispatch per frame** in this order (all on the game's open
@@ -1081,12 +1085,15 @@ list, with the W2 state tracker):
    depth, radiance/reference; UAV u0 = `signalRad`) or `rr_prepare` (SRV t0..t2 = capture depth,
    capture MVs, mask; UAV u0..u5 = the six legacy guides);
 2. explicit texture UAV barrier + SRV transitions for the written guides;
-3. the denoiser through the SEH shim (`DIRECT_DIFFUSE` for the G-buffer route with
-   sqrt-encoded albedo; the configured standalone signal for the legacy route), wrapped in
+3. the denoiser through the SEH shim (`DIRECT_DIFFUSE` for the G-buffer route with the sqrt-encoded
+   diffuse-albedo **guide** and an unmodulated radiance signal; the configured standalone signal
+   for the legacy route), wrapped in
    `ForeignDispatch` so the provider's root signature/heap are rebound on drop;
 4. `rr_gbuffer_resolve` (SRV t0/t1/t2/t4/t5/t7, UAV u1 = the caller's R16F output) and the final
-   UAV barrier + `PIXEL|NON_PIXEL_SHADER_RESOURCE` transition. The resolve forces visibility 1 on
-   the G-buffer linear-depth 0 sky sentinel.
+   UAV barrier + `PIXEL|NON_PIXEL_SHADER_RESOURCE` transition. It divides by the unmodulated
+   expected radiance (`3·N·L·sun` in the replicated-scalar legacy mode, the channel sum of the
+   reference in radiance mode), forces visibility 1 on the G-buffer linear-depth 0 sky sentinel,
+   and never divides by the first-bounce albedo.
 
 The per-frame guide ring is 3 slots (one per command-list slot), each pass owns its own descriptor
 heap, and every size/route gets its own set of textures (old sets are kept alive rather than freed

@@ -685,9 +685,12 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         generator: None,
         wave: "W5",
         owner: "redstone-ffx::rayregen (W5.6 live path)",
-        notes: "Extracted verbatim from kGbPrepareShader (fsr_ray_regeneration.cpp:902-968). \
-                Reads the shared G-buffer normals/albedo/visibility (or the RTGI radiance pair in \
-                radiance mode) and writes direct-diffuse radiance RGBA16F. 16 root-constant \
+        notes: "Authored rewrite of kGbPrepareShader (fsr_ray_regeneration.cpp:902-968), which \
+                remains the pinned oracle reference. Reads the shared G-buffer \
+                normals/albedo/visibility (or the RTGI radiance pair in radiance mode) and writes \
+                the UNMODULATED direct-diffuse radiance RGBA16F: the first-bounce albedo is a \
+                separate guide and must be absent from the signal (AMD denoising.md 5.1.1). The \
+                2026-12-14 direct-diffuse fix changed only that modulation; 16 root-constant \
                 DWORDs; 8 SRV / 2 UAV. The UAV range starts at its own table, not the C++ \
                 `kGbUavBase=8` offset that clobbered SRVs before the P2 fix.",
     },
@@ -707,11 +710,14 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         generator: None,
         wave: "W5",
         owner: "redstone-ffx::rayregen (W5.6 live path)",
-        notes: "Extracted verbatim from kGbResolveShader (fsr_ray_regeneration.cpp:970-1054). \
-                Divides the denoised radiance by the expected lit radiance rebuilt from the same \
-                guides (`albedo*N.L*sun`, or dot(albedo,reference) in radiance mode), falls back \
-                to the raw mask where the model is not invertible, and forces visibility 1 on the \
-                G-buffer linear-depth 0 sky sentinel. Same 8/2 descriptor layout as the prepare.",
+        notes: "Authored rewrite of kGbResolveShader (fsr_ray_regeneration.cpp:970-1054), which \
+                remains the pinned oracle reference. Divides the denoised radiance by the \
+                albedo-free expected lit radiance rebuilt from the same guides (3*N.L*sun for the \
+                replicated scalar signal, or the channel sum of the RTGI reference in radiance \
+                mode), falls back to the raw mask where the model is not invertible, and forces \
+                visibility 1 on the G-buffer linear-depth 0 sky sentinel. The 2026-12-14 \
+                direct-diffuse fix removed the first-bounce albedo from both the signal and the \
+                expected model. Same 8/2 descriptor layout as the prepare.",
     },
     ShaderDesc {
         id: ShaderId::DxrSmoke,

@@ -7,7 +7,7 @@
 // slot is addressed by name, never by arithmetic on a base offset.
 //
 // Outputs (one 3-slot frame ring; each is left in NON_PIXEL_SHADER_RESOURCE):
-//   u0 normals       RGBA16F  octahedral RG in [0,1] | roughness | material type
+//   u0 normals       RGBA16F  octahedral RG in [0,1] | roughness | material type id/3
 //   u1 diffuseAlbedo RGBA16F  sqrt-encoded rgb (the oracle stores linear albedo)
 //   u2 specularAlbedo RGBA16F sqrt-encoded rgb
 //   u3 linearDepth   R32F     0 = sky / no surface
@@ -30,8 +30,9 @@
 // Guide provenance: normal = DERIVED from REAL depth (silhouette-guarded);
 // albedo = ESTIMATED from the rendered colour divided by the illuminant model
 // (real N.L, real sun visibility, ambient); roughness/material = TABLE (water mask
-// class 2). The REAL depth is the texture the mask dispatch already received and the
-// REAL motion is the same frame's shared FSR4 capture MV texture (the exact resource
+// class 2, LabPBR leaves flag class 1). The REAL depth is the texture the mask dispatch
+// already received and the REAL motion is the same frame's shared FSR4 capture MV texture
+// (the exact resource
 // native/src/rt_gbuffer.cpp consumes); when no capture exists for the frame the motion
 // guide is zero and the provenance line reports `motion=MISSING`.
 
@@ -60,7 +61,7 @@ StructuredBuffer<uint4> MaterialTable : register(t5);       // (blockId, r, g, b
 StructuredBuffer<uint4> MaterialTableHash : register(t6);   // (blockId, row, 0, valid)
 StructuredBuffer<uint> MaterialGrids : register(t7);        // 16^3 cell ids per section
 StructuredBuffer<uint4> MaterialSectionHash : register(t8); // (nodeLo, nodeHi, gridIndex, valid)
-StructuredBuffer<uint> MaterialFlags : register(t9);        // per-row LabPBR flags (bit2 = glass)
+StructuredBuffer<uint> MaterialFlags : register(t9);        // per-row LabPBR flags (bit2 = glass, bit3 = foliage)
 
 RWTexture2D<float4> NormalsOut : register(u0);
 RWTexture2D<float4> DiffuseOut : register(u1);
@@ -82,7 +83,14 @@ RWTexture2D<float> HitCountOut : register(u5);
 #define GBUF_AMBIENT 0.30
 #define GBUF_ROUGHNESS_DEFAULT 0.70
 #define GBUF_ROUGHNESS_WATER 0.05
-#define GBUF_MATERIAL_WATER 2.0
+// Material type IDs (AMD denoising.md 5.4): 0 = opaque/unknown, 1 = foliage,
+// 2 = water. The guide's normals.a stores the normalized fraction id/3 in
+// [0,1]; the C++ oracle stored the raw id (2.0) instead.
+#define GBUF_MATERIAL_DEFAULT 0.0
+#define GBUF_MATERIAL_FOLIAGE (1.0 / 3.0)
+#define GBUF_MATERIAL_WATER (2.0 / 3.0)
+// Java BlockMaterialLibrary flag bit 3: the block is a leaves/cutout material.
+#define GBUF_MATERIAL_FLAG_FOLIAGE 8u
 
 float3 WorldFromDepth(int2 px, float depth)
 {
@@ -218,7 +226,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool isWater = water > 0.0 && water >= depth;
 
     const float roughness = isWater ? GBUF_ROUGHNESS_WATER : GBUF_ROUGHNESS_DEFAULT;
-    const float materialType = isWater ? GBUF_MATERIAL_WATER : 0.0;
+    // Unknown/opaque stays class 0. Foliage is only classified from the LabPBR
+    // row flag below (never guessed from depth); water wins over foliage.
+    uint materialId = 0u;
 
     // Albedo estimate: a lit pixel is sun * N.L * visibility + ambient, so dividing
     // the de-gamma'd rendered colour by that model recovers a reflectance field with
@@ -280,6 +290,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                     {
                         const uint4 row = MaterialTable[hashEntry.y];
                         albedo = float3(asfloat(row.y), asfloat(row.z), asfloat(row.w));
+                        if ((MaterialFlags[hashEntry.y] & GBUF_MATERIAL_FLAG_FOLIAGE) != 0u)
+                        {
+                            materialId = 1u;
+                        }
                         break;
                     }
                     tslot = (tslot + 1u) & (tableHashSlots - 1u);
@@ -287,6 +301,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             }
         }
     }
+
+    if (isWater) materialId = 2u;
+    const float materialType = materialId == 2u ? GBUF_MATERIAL_WATER
+                            : materialId == 1u ? GBUF_MATERIAL_FOLIAGE
+                            : GBUF_MATERIAL_DEFAULT;
 
     // Signed linear view depth (the oracle's `dot(gCurW, (P,1))`; no clamp: a surface
     // behind the camera stays outside the denoiser's absolute bounds and passes through).

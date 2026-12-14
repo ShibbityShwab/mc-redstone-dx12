@@ -40,16 +40,15 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     const float3 S = normalize(gSun.xyz);
     const float ndl = saturate(dot(N, S));
 
-    // The guide stores sqrt(albedo) so an 8-bit format would keep precision;
-    // the radiance needs the linear value.
-    float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
-    albedo = albedo * albedo;
-
+    // AMD's DIRECT_DIFFUSE contract: the radiance signal must NOT contain the
+    // first-bounce albedo (denoising.md 5.1.1). The albedo is a separate guide
+    // (t1, bound by the caller) and the consumer multiplies it back in after
+    // denoising; the resolve below therefore inverts an albedo-free model.
+    // tDiffAlb stays declared because the fixed 8-SRV table still binds it.
+    //
     // gParams.w = 1 selects the radiance mode: the RTGI pass already integrated
-    // ALL light sources (sun cone + sky dome + block lights) into t6. The only
-    // thing the DIRECT_DIFFUSE contract still needs is the same albedo
-    // modulation it applies in the legacy branch, so the denoiser sees a
-    // contract-correct radiance and the resolve can cancel the albedo exactly.
+    // ALL light sources (sun cone + sky dome + block lights) into t6, and that
+    // radiance is already unmodulated.
     const float radianceMode = gParams.w;
     float3 L;
     if (radianceMode > 0.5)
@@ -61,5 +60,5 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         const float vis = saturate(tVis.Load(int3(px, 0)).x);
         L = ndl * vis * gSun.w;
     }
-    uRad[px] = float4(albedo * L, 1.0);
+    uRad[px] = float4(L, 1.0);
 }

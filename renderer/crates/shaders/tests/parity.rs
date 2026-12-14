@@ -418,38 +418,59 @@ fn inline_cpp_literals_are_accounted_for() {
         );
     }
 
-    // Ray Regeneration: verbatim + the single entry rename `main` -> `CSMain`.
-    let rr = [
-        (
-            "kPrepareShader",
-            "rr_prepare",
-            ShaderId::RrPrepare,
-            "360404a8aa656d9a9c8fe80648da2ea54029840964d09ef7989eb916f1b1fa67",
-            "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
-        ),
+    // Ray Regeneration: `rr_prepare` stays a verbatim extraction (the only change is the
+    // compute entry rename `main` -> `CSMain`).
+    let (symbol, slug, id, cpp_sha, rust_sha) = (
+        "kPrepareShader",
+        "rr_prepare",
+        ShaderId::RrPrepare,
+        "360404a8aa656d9a9c8fe80648da2ea54029840964d09ef7989eb916f1b1fa67",
+        "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
+    );
+    let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
+    assert_eq!(sha(&literal), cpp_sha, "{slug}: C++ literal moved");
+    let expected = literal.replace("void main(", "void CSMain(");
+    assert_eq!(
+        normalize_newlines(&read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"))),
+        normalize_newlines(&expected),
+        "{slug}: authored HLSL drifted from the frozen literal"
+    );
+    assert_eq!(
+        source_sha256(id),
+        rust_sha,
+        "{slug}: update the pin deliberately"
+    );
+    assert_eq!(target(id).as_str(), "cs_6_0");
+    assert_eq!(entry(id).names, &["CSMain"]);
+
+    // The direct-diffuse pair is a deliberate 2026-12-14 rewrite: the radiance signal is
+    // unmodulated and the resolve no longer divides by the first-bounce albedo
+    // (AMD `denoising.md` 5.1.1). The frozen C++ literal stays the pinned oracle reference;
+    // the authored text must diverge on purpose, not silently drift.
+    for (symbol, slug, id, cpp_sha, rust_sha) in [
         (
             "kGbPrepareShader",
             "rr_gbuffer_prepare",
             ShaderId::RrGbufferPrepare,
             "cca5316a85d87de6510dfcdc954947b3648f04e5a7d26ff56c1992942cb1a3e8",
-            "44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26",
+            "ed375365eab7d264ae5df518c55537c9d4fa862cf8c3c2e5cfc542aaee3636b8",
         ),
         (
             "kGbResolveShader",
             "rr_gbuffer_resolve",
             ShaderId::RrGbufferResolve,
             "3fa7b8d4b6dcc46e0022cfc0554d84aefdc1d4ebd50ce6b0ff4e0d867bb53c59",
-            "3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d",
+            "f4378ac7ff212de1c5dd2b3d2f171a01be150242b6f4bf6b0fda3664d9088697",
         ),
-    ];
-    for (symbol, slug, id, cpp_sha, rust_sha) in rr {
+    ] {
         let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
         assert_eq!(sha(&literal), cpp_sha, "{slug}: C++ literal moved");
-        let expected = literal.replace("void main(", "void CSMain(");
-        assert_eq!(
-            normalize_newlines(&read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"))),
-            normalize_newlines(&expected),
-            "{slug}: authored HLSL drifted from the frozen literal"
+        let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
+        let authored = normalize_newlines(&raw);
+        assert_ne!(
+            authored,
+            normalize_newlines(&literal.replace("void main(", "void CSMain(")),
+            "{slug}: the direct-diffuse contract rewrite must stay deliberate"
         );
         assert_eq!(
             source_sha256(id),
@@ -458,6 +479,32 @@ fn inline_cpp_literals_are_accounted_for() {
         );
         assert_eq!(target(id).as_str(), "cs_6_0");
         assert_eq!(entry(id).names, &["CSMain"]);
+        // The frozen literal still has the albedo-modulated model; the authored pair must not.
+        if slug == "rr_gbuffer_prepare" {
+            assert!(
+                literal.contains("uRad[px] = float4(albedo * L, 1.0);"),
+                "the oracle prepare lost its albedo modulation"
+            );
+            assert!(!authored.contains("albedo * L"), "{slug}");
+            assert!(
+                authored.contains("uRad[px] = float4(L, 1.0);"),
+                "{slug}: the signal must be unmodulated radiance"
+            );
+        } else {
+            assert!(
+                literal.contains("expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;"),
+                "the oracle resolve lost its albedo division"
+            );
+            assert!(!authored.contains("albedo.r * refL.r"), "{slug}");
+            assert!(
+                authored.contains("expected = 3.0 * ndl * gSun.w;"),
+                "{slug}"
+            );
+            assert!(
+                authored.contains("expected = refL.r + refL.g + refL.b;"),
+                "{slug}"
+            );
+        }
     }
 
     // Capture MV: code-identical port with translated comments; catalogued as ShaderId::MvCs.
@@ -500,7 +547,9 @@ fn inline_cpp_literals_are_accounted_for() {
         // 2026-12-14 (swarm/rr-cloud): the no-surface classification is the shared
         // SkyDepth::FAR_EPSILON (3e-4) instead of 1e-6, the motion guide writes the FFX
         // linear-depth delta from the new PrevW constant, and the block is 56 DWORDs.
-        "864a7706abb004ecd08323eef714000c2240f800bcf7649ddeea648ecc29abe8"
+        // 2026-12-14 (swarm/rt-composite): material types are AMD's normalized id/3
+        // (water 2/3, foliage 1/3 via the LabPBR leaves flag, unknown 0).
+        "54a7299a84c0e9517ab4e19739d35e85ac3f51e8d3375f885215ac9f26beef61"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),

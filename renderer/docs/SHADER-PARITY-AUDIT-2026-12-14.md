@@ -64,11 +64,11 @@ it embeds (1,281 lines), which is *older* than the current 1,303-line source.
 | Shader | Source | SHA-256 (LF) | Bytes / lines | Provenance |
 |---|---|---|---|---|
 | `rr_prepare` | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` | `8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8` | 6,624 / 137 | verbatim `kPrepareShader`, `main`→`CSMain` |
-| `rr_gbuffer_prepare` | `.../rr_gbuffer_prepare.hlsl` | `44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26` | 2,446 / 65 | verbatim `kGbPrepareShader`, `main`→`CSMain` |
-| `rr_gbuffer_resolve` | `.../rr_gbuffer_resolve.hlsl` | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 3,732 / 83 | verbatim `kGbResolveShader`, `main`→`CSMain` |
+| `rr_gbuffer_prepare` | `.../rr_gbuffer_prepare.hlsl` | `ed375365eab7d264ae5df518c55537c9d4fa862cf8c3c2e5cfc542aaee3636b8` | 2,433 / 64 | **deliberate rewrite** of `kGbPrepareShader` (2026-12-14: unmodulated DIRECT_DIFFUSE radiance, albedo only as a guide) |
+| `rr_gbuffer_resolve` | `.../rr_gbuffer_resolve.hlsl` | `f4378ac7ff212de1c5dd2b3d2f171a01be150242b6f4bf6b0fda3664d9088697` | 3,640 / 82 | **deliberate rewrite** of `kGbResolveShader` (2026-12-14: albedo-free expected radiance) |
 | `dxr_smoke` | `.../dxr_smoke.hlsl` | `ac12249aa5d171f9c40076dec466edfc9fc709cede2079045071ea21c14d4346` | 2,192 / 64 | moved out of `redstone-rt` in W4.2; no C++ `.hlsl` |
 | `sun_mask_probe` | `.../sun_mask_probe.hlsl` | `a0c77e759dd7be3c89d52b8de37519f733da90c36e59bce8e275c44958bc51e3` | 2,018 / 62 | diagnostic self-test; no C++ `.hlsl` |
-| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `864a7706abb004ecd08323eef714000c2240f800bcf7649ddeea648ecc29abe8` | 15,143 / 311 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: shared `SkyDepth` no-surface rule, `PrevW` motion-z, 56-DWORD block) |
+| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `54a7299a84c0e9517ab4e19739d35e85ac3f51e8d3375f885215ac9f26beef61` | 16,140 / 330 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: shared `SkyDepth` no-surface rule, `PrevW` motion-z, 56-DWORD block, normalized material id/3 with the foliage flag) |
 | `rt_hand_denoise_spatial` | `.../rt_hand_denoise_spatial.hlsl` | `dda5c43e90849105a5cd02f6f7c49b0260c83037c256ff2763fe3fd9e4cba946` | 4,618 / 106 | **deliberate rewrite** of `kCbuffer+kSpatialShader` (W4.8) |
 | `rt_hand_denoise_temporal` | `.../rt_hand_denoise_temporal.hlsl` | `41ff80f34a8f1b3f5244e075f12fc24b8178af50722727b2b59b32ed6bcf1952` | 4,487 / 103 | **deliberate rewrite** of `kCbuffer+kTemporalShader` (W4.8) |
 | `mv_cs` | `.../hlsl/ffx/mv_cs.hlsl` | `f990af68f267ee9d1ffb909d094afc0883036d0ef17976331006536072f7023a` | 1,535 / 49 | **code-identical** port of `kMvShader`; comments translated, `uint2` warning comment dropped |
@@ -279,8 +279,8 @@ records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler
 | `rt_reflections_shipped` | lib_6_3 | — | 9,412 | `f4436189ea527208eba8032df0cc93af4f7cb18974012341142d41efe87af302` |
 | `rt_gbuffer` | cs_6_0 | CSMain | 10,272 | `eb939378e0f1611852f49c1a0d47f2825348664a00dbf69ecb2d6c2dd09619e4` |
 | `rr_prepare` | cs_6_0 | CSMain | 8,588 | `cd1a4b8bac9726f348719c5c10a0b491efe17823328bfab147880c90bade4e74` |
-| `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,780 | `c20c7fb0978da60ebd1e5383c82dea05872662d16141bef1caeda17dba542c29` |
-| `rr_gbuffer_resolve` | cs_6_0 | CSMain | 5,232 | `f0ff2391425eea8776a13798867d220363c2641dcb54061226db8b466d946203` |
+| `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,612 | `25891d87b25fa583ae383c6516b8061c2231a4308fdbfa5d67d1409da86b6367` |
+| `rr_gbuffer_resolve` | cs_6_0 | CSMain | 5,076 | `09e74609011d6e549dd7329629476c2580b0b9cdbba9adfac8d6c54384c6e66a` |
 | `rt_hand_denoise_spatial` | cs_6_0 | CSMain | 5,688 | `f9de14a4b282d6ca3d797e96f5076768b0e2189ec2ee301f14c3a480092b5e56` |
 | `rt_hand_denoise_temporal` | cs_6_0 | CSMain | 5,976 | `70ee59aa579601fd9ce5d2df67838f341cbe7e0420c42c1e1766bf5254e39685` |
 | `mv_cs` | cs_6_0 | main | 5,084 | `17007291f388776766c92a917e6b4cae98f33e78c47ba0692e64da694168e12a` |

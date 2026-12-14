@@ -241,38 +241,57 @@ fn cpp_raw_literal(relative: &str, symbol: &str) -> String {
 }
 
 #[test]
-fn rr_compute_shaders_are_verbatim_literals_with_pinned_hashes() {
-    // W5.6 deliverable 1: the three RR passes are extracted from the frozen C++ literals, not
+fn rr_compute_shaders_keep_their_pinned_text() {
+    // W5.6 deliverable 1: the legacy prepare is extracted from the frozen C++ literal, not
     // rewritten. The only permitted difference is the compute entry rename `main` → `CSMain`
     // (the build-time cs_6_0 artifacts use `-E CSMain`). A hash change means the HLSL moved.
-    let cases = [
-        (
-            "kPrepareShader",
-            "rr_prepare",
-            "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
-            ShaderId::RrPrepare,
-        ),
+    let (symbol, slug, pinned_sha, id) = (
+        "kPrepareShader",
+        "rr_prepare",
+        "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
+        ShaderId::RrPrepare,
+    );
+    let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
+    let expected = literal.replace("void main(", "void CSMain(");
+    let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
+    let authored = normalize_newlines(&raw).into_owned();
+    assert_eq!(
+        authored, expected,
+        "{slug}: the authored HLSL drifted from the frozen C++ literal"
+    );
+    assert_eq!(
+        source_sha256(id),
+        pinned_sha,
+        "{slug}: update the pin deliberately"
+    );
+    assert_eq!(compile_path(id).as_str(), "build-time-dxc");
+    assert_eq!(target(id).as_str(), "cs_6_0");
+    assert_eq!(entry(id).names, &["CSMain"]);
+
+    // The G-buffer direct-diffuse pair is a deliberate 2026-12-14 rewrite of the frozen
+    // literals (unmodulated radiance per AMD `denoising.md` 5.1.1), so the authored text must
+    // differ from the oracle and carry its own pin.
+    for (symbol, slug, pinned_sha, id) in [
         (
             "kGbPrepareShader",
             "rr_gbuffer_prepare",
-            "44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26",
+            "ed375365eab7d264ae5df518c55537c9d4fa862cf8c3c2e5cfc542aaee3636b8",
             ShaderId::RrGbufferPrepare,
         ),
         (
             "kGbResolveShader",
             "rr_gbuffer_resolve",
-            "3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d",
+            "f4378ac7ff212de1c5dd2b3d2f171a01be150242b6f4bf6b0fda3664d9088697",
             ShaderId::RrGbufferResolve,
         ),
-    ];
-    for (symbol, slug, pinned_sha, id) in cases {
+    ] {
         let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
-        let expected = literal.replace("void main(", "void CSMain(");
         let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
         let authored = normalize_newlines(&raw).into_owned();
-        assert_eq!(
-            authored, expected,
-            "{slug}: the authored HLSL drifted from the frozen C++ literal"
+        assert_ne!(
+            authored,
+            normalize_newlines(&literal.replace("void main(", "void CSMain(")),
+            "{slug}: the direct-diffuse contract rewrite must stay deliberate"
         );
         assert_eq!(
             source_sha256(id),

@@ -19,7 +19,7 @@
 //!   `SectionPos.asLong` = `x<<42 | z<<20 | y` (22/22/20 bits). The same split the G-buffer shader
 //!   recomputes from the world position: `lo = (z22<<20)|y20`, `hi = (x22<<10)|(z22>>12)`.
 //! * **flags** — one `u32` per table row; bit 2 marks a glass-like block (the translucent
-//!   classifier's input).
+//!   classifier's input) and bit 3 marks foliage/cutout leaves (the G-buffer's material class 1).
 //!
 //! Empty stores are legal: the G-buffer binds 1-element zero buffers and sets the counts to 0, so
 //! the shader's lookup is skipped exactly like the oracle's `gMaterialRows == 0` guard.
@@ -41,6 +41,9 @@ pub const FLAG_NORMAL: u32 = 1;
 pub const FLAG_SPECULAR: u32 = 2;
 /// Glass-like block flag (`rtx_material_probe.h`'s `flags & 4`).
 pub const FLAG_GLASS: u32 = 4;
+/// Foliage/cutout leaves flag (the Java `BlockMaterialLibrary` bit 3); the G-buffer turns it into
+/// AMD's material id 1 for Ray Regeneration.
+pub const FLAG_FOLIAGE: u32 = 8;
 
 /// The multiply-shift constant both hashes use (`2654435761u`).
 const HASH_MULTIPLIER: u32 = 2_654_435_761;
@@ -69,6 +72,11 @@ impl BlockMaterial {
     /// Whether this row is glass-like.
     pub const fn is_glass(&self) -> bool {
         self.flags & FLAG_GLASS != 0
+    }
+
+    /// Whether this row is foliage/cutout leaves.
+    pub const fn is_foliage(&self) -> bool {
+        self.flags & FLAG_FOLIAGE != 0
     }
 }
 
@@ -492,6 +500,27 @@ mod tests {
             assert!(found.is_some(), "id {id} not hashed");
         }
         assert!(!MaterialStore::new().snapshot().is_usable());
+    }
+
+    #[test]
+    fn the_foliage_flag_is_bit_three_and_independent_of_glass() {
+        assert_eq!(FLAG_FOLIAGE, 8);
+        let leaves = BlockMaterial {
+            flags: FLAG_FOLIAGE | FLAG_NORMAL,
+            ..BlockMaterial::opaque(7, [0.2, 0.4, 0.1])
+        };
+        assert!(leaves.is_foliage());
+        assert!(!leaves.is_glass());
+        let glass = BlockMaterial {
+            flags: FLAG_GLASS,
+            ..BlockMaterial::opaque(9, [0.1, 0.1, 0.1])
+        };
+        assert!(glass.is_glass());
+        assert!(!glass.is_foliage());
+        // A store round-trips the additive bit through the snapshot the G-buffer binds.
+        let mut store = MaterialStore::new();
+        assert!(store.set_table(&[7], &[0.2, 0.4, 0.1], &[FLAG_FOLIAGE as i32]));
+        assert_eq!(store.snapshot().flags, vec![FLAG_FOLIAGE]);
     }
 
     #[test]

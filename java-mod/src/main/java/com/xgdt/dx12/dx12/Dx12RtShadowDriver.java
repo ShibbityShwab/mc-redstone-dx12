@@ -86,7 +86,10 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Visibility.Sample(InSampler, uv).r);
+            // Visibility is render-resolution and this target is 1:1: Load the exact
+            // pixel instead of a filtered sample, so no sampler state can bleed the
+            // mask across a foliage/water/cloud silhouette.
+            float visible = saturate(Visibility.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             return float4(scene.rgb * (1.0 - occlusion), scene.a);
         }
@@ -109,10 +112,10 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Visibility.Sample(InSampler, uv).r);
+            float visible = saturate(Visibility.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             float3 color = scene.rgb * (1.0 - occlusion);
-            float4 refl = Reflections.Sample(InSampler, uv);
+            float4 refl = Reflections.Load(int3((int2)position.xy, 0));
             float fresnel = saturate(refl.a);
             color = color * (1.0 - fresnel) + refl.rgb;
             return float4(color, scene.a);
@@ -161,7 +164,7 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float visible = saturate(Denoised.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             float gamma = max(Misc.x, 1.0);
             float3 lin = pow(max(scene.rgb, 0.0), gamma);
@@ -184,13 +187,13 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float visible = saturate(Denoised.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             float gamma = max(Misc.x, 1.0);
             float3 lin = pow(max(scene.rgb, 0.0), gamma);
             lin *= (1.0 - occlusion);
             float3 outDisp = pow(max(lin, 0.0), 1.0 / gamma);
-            float4 refl = Reflections.Sample(InSampler, uv);
+            float4 refl = Reflections.Load(int3((int2)position.xy, 0));
             float fresnel = saturate(refl.a);
             return float4(outDisp * (1.0 - fresnel) + refl.rgb, scene.a);
         }
@@ -371,8 +374,8 @@ public final class Dx12RtShadowDriver {
 
     private static String nrcCompositeShader(boolean denoised, boolean linear, boolean reflections) {
         String shadowRead = denoised
-            ? "float visible = saturate(Denoised.Sample(InSampler, uv).r);"
-            : "float visible = saturate(Visibility.Sample(InSampler, uv).r);";
+            ? "float visible = saturate(Denoised.Load(int3((int2)position.xy, 0)).r);"
+            : "float visible = saturate(Visibility.Load(int3((int2)position.xy, 0)).r);";
         String shadowDecl = denoised
             ? "Texture2D<float> Denoised : register(t1);"
             : "Texture2D<float4> Visibility : register(t1);";
@@ -399,7 +402,7 @@ public final class Dx12RtShadowDriver {
             + "    float3 outLin = baseLin * saturate(gi.a) + max(gi.rgb, 0.0);\n"
             + "    float3 outDisp = pow(max(outLin, 0.0), 1.0 / gamma);\n"
             + (reflections
-                ? "    float4 reflR = Reflections.Sample(InSampler, uv);\n"
+                ? "    float4 reflR = Reflections.Load(int3((int2)position.xy, 0));\n"
                   + "    float fresnel = saturate(reflR.a);\n"
                   + "    return float4(outDisp * (1.0 - fresnel) + reflR.rgb, scene.a);\n"
                 : "    return float4(outDisp, scene.a);\n")
@@ -426,7 +429,7 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float visible = saturate(Denoised.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             return float4(scene.rgb * (1.0 - occlusion), scene.a);
         }
@@ -445,10 +448,10 @@ public final class Dx12RtShadowDriver {
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             float4 scene = SceneColor.Sample(InSampler, uv);
-            float visible = saturate(Denoised.Sample(InSampler, uv).r);
+            float visible = saturate(Denoised.Load(int3((int2)position.xy, 0)).r);
             float occlusion = (1.0 - visible) * saturate(PassParams.x);
             float3 color = scene.rgb * (1.0 - occlusion);
-            float4 refl = Reflections.Sample(InSampler, uv);
+            float4 refl = Reflections.Load(int3((int2)position.xy, 0));
             float fresnel = saturate(refl.a);
             color = color * (1.0 - fresnel) + refl.rgb;
             return float4(color, scene.a);
@@ -1110,6 +1113,20 @@ public final class Dx12RtShadowDriver {
             shadowTex = this.visibility;
             shadowView = this.visibilityView;
             shadowFormat = GpuFormat.RGBA16_FLOAT.ordinal();
+        }
+        // The composite's inputs are fetched with `Load` (exact texel, no sampler), which is
+        // only correct at 1:1. Every producer is allocated at colorWidth x colorHeight; if one
+        // ever is not, skip the composite instead of reading out of bounds and leaving the
+        // caller with a partial frame.
+        if (!compositeInputIsOneToOne(sceneTex, colorWidth, colorHeight)
+                || !compositeInputIsOneToOne(shadowTex, colorWidth, colorHeight)
+                || ((useReflectionsComposite || nrcReflections)
+                    && !compositeInputIsOneToOne(this.reflectionTex, colorWidth, colorHeight))) {
+            noteFailure("composite input size mismatch: Load requires 1:1 textures ("
+                + sceneTex.getWidth(0) + "x" + sceneTex.getHeight(0) + " scene, "
+                + shadowTex.getWidth(0) + "x" + shadowTex.getHeight(0) + " shadow vs "
+                + colorWidth + "x" + colorHeight + " target)");
+            return;
         }
         if (pipeline == 0L) {
             noteFailure("composite pipeline creation failed");
@@ -1887,6 +1904,12 @@ public final class Dx12RtShadowDriver {
     // ------------------------------------------------------------------
     // GPU 资源
     // ------------------------------------------------------------------
+
+    /** True when a composite input is exactly the render-target size (`Load` reads texels). */
+    private static boolean compositeInputIsOneToOne(Dx12GpuTexture texture, int width,
+                                                     int height) {
+        return texture != null && texture.getWidth(0) == width && texture.getHeight(0) == height;
+    }
 
     private void ensureTargets(Dx12GpuTexture color, Dx12GpuTexture depth,
                                int colorWidth, int colorHeight) {
