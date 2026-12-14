@@ -395,6 +395,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   starts 8 workers + 512 pairs with no Java call sites; the descriptor mirror writes every entry twice.
   `swarm-pso-cache`, `d3d12-caps`, and `bundle-cleanup` are implementing the low-risk parts. Agility
   version selection is host-gated by `javaw.exe`, so preview/RDNA4-only features stay out.
+- Opt-in PSO disk cache integrated (2026-12-14, `03b8b19`): `DX12_PSO_CACHE=1` (default off)
+  opens a versioned `ID3D12PipelineLibrary` keyed by the existing `PipelineKey`, with LUID/driver/
+  runtime/SM/compiler/renderer header invalidation, atomic writes and in-memory fallback. 251 GPU and
+  83 native lib tests pass; the ignored `pso_library_gpu` probe has not run.
 - 26.4 DXGI surface fix integrated (2026-12-14, `7493e04`): `preferDXGI` is separate from vsync,
   `isDXGI()` reports the actual surface, present modes are `{IMMEDIATE,MAILBOX,FIFO}` tear-aware, and
   `FIFO_RELAXED` is never selectable. Java 30 tests/build pass; Rust 237/85 lib tests pass; 36/36
