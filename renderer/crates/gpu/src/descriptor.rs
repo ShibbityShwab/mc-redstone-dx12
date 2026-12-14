@@ -26,6 +26,14 @@
 //! fill plan (real descriptors, then the NULL tail) and [`DescriptorWriter::write_null_srv`] /
 //! [`DescriptorWriter::write_null_uav`] write it.
 //!
+//! **ERROR 654 (unreadable copy source).** A shader-visible heap is CPU write-only, so
+//! `CopyDescriptorsSimple` may not read one as its source. The W2 `push_descriptors` texture path
+//! copied out of the session's shader-visible heap and produced millions of ERROR 654s per session.
+//! [`CbvSrvUavHeap`] now also owns the oracle's CPU mirror (`srvCpuHeap`, `:1851-1900`); each view
+//! is written to both heaps, and [`TextureView::copy_source`] hands out a
+//! [`CpuReadableDescriptor`] minted only by a non-shader-visible heap, which is what
+//! [`DescriptorWriter::copy_from`] takes. The invalid copy has no safe spelling any more.
+//!
 //! The caller still owns the binding table; this layer owns the descriptor heap, the slot, and the
 //! four `Create*View` calls.
 
@@ -55,8 +63,8 @@ use crate::device::Device;
 use crate::error::GpuError;
 use crate::footprint::DxgiFormat;
 use crate::heap::{
-    DescriptorHeap, DescriptorHeapType, FrameSlotSpace, HeapError, HeapSlot, PushRing,
-    PushTableLayout, SAMPLER_HEAP_SLOTS, SRV_CBV_UAV_HEAP_SLOTS, SlotAllocator,
+    CpuReadableDescriptor, DescriptorHeap, DescriptorHeapType, FrameSlotSpace, HeapError, HeapSlot,
+    PushRing, PushTableLayout, SAMPLER_HEAP_SLOTS, SRV_CBV_UAV_HEAP_SLOTS, SlotAllocator,
     evidence_per_context_heap,
 };
 use crate::resource::{
@@ -120,6 +128,16 @@ pub enum DescriptorError {
     /// An acceleration-structure SRV was requested with a null GPU address.
     #[error("acceleration-structure SRV needs a non-zero GPU virtual address")]
     NullAccelerationStructure,
+
+    /// A `push_descriptors` texture copy has no CPU-readable mirror to stage from.
+    #[error(
+        "texture view slot {slot:?} has no CPU-readable descriptor mirror; \
+         create the SRV/UAV heap with a CPU mirror (ERROR 654 would otherwise be unavoidable)"
+    )]
+    MissingCpuMirror {
+        /// The view's heap-local slot.
+        slot: HeapSlot,
+    },
 }
 
 impl DescriptorError {
@@ -138,6 +156,7 @@ impl DescriptorError {
             | Self::NotShaderVisible { .. }
             | Self::MissingHeap { .. }
             | Self::ProbeMismatch { .. }
+            | Self::MissingCpuMirror { .. }
             | Self::NullAccelerationStructure => None,
         }
     }
@@ -152,6 +171,7 @@ impl DescriptorError {
             | Self::NotShaderVisible { .. }
             | Self::MissingHeap { .. }
             | Self::ProbeMismatch { .. }
+            | Self::MissingCpuMirror { .. }
             | Self::NullAccelerationStructure => false,
         }
     }
@@ -219,17 +239,20 @@ pub struct TextureView {
     heap_slot: HeapSlot,
     cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
     gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
+    copy_source: Option<CpuReadableDescriptor>,
     resource: ResourceId,
     format: DXGI_FORMAT,
 }
 
 impl TextureView {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         kind: ViewKind,
         slot: DescriptorSlot,
         heap_slot: HeapSlot,
         cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
         gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
+        copy_source: Option<CpuReadableDescriptor>,
         resource: ResourceId,
         format: DXGI_FORMAT,
     ) -> Self {
@@ -239,6 +262,7 @@ impl TextureView {
             heap_slot,
             cpu,
             gpu,
+            copy_source,
             resource,
             format,
         }
@@ -259,9 +283,24 @@ impl TextureView {
         self.heap_slot
     }
 
-    /// CPU handle to copy from (the oracle's `CopyDescriptorsSimple` source, `dx12_device.cpp:5411`).
+    /// CPU handle of the shader-visible slot.
+    ///
+    /// **Not a copy source.** A shader-visible heap is CPU write-only; reading it with
+    /// `CopyDescriptorsSimple` is debug-layer ERROR 654. Use [`Self::copy_source`] for the
+    /// `push_descriptors` staging copy.
     pub const fn cpu_handle(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         self.cpu
+    }
+
+    /// The CPU-readable descriptor a `push_descriptors` copy stages this view from.
+    ///
+    /// This is the oracle's `CopyDescriptorsSimple` source (`dx12_device.cpp:5411`) taken from the
+    /// `srvCpuHeap` mirror rather than from the shader-visible heap. `None` means the view's heap
+    /// has no CPU mirror, so there is no legal copy source: a caller that needs one (the texture
+    /// path of `push_descriptors`) must get a typed error, never fall back to
+    /// [`Self::cpu_handle`] (which is ERROR 654).
+    pub const fn copy_source(&self) -> Option<CpuReadableDescriptor> {
+        self.copy_source
     }
 
     /// GPU handle for a root descriptor table.
@@ -490,19 +529,24 @@ impl<'a> DescriptorWriter<'a> {
 
     /// Copy one descriptor from `source` into `slot` (`CopyDescriptorsSimple`, the oracle's
     /// `pushDescriptors` SRV path, `dx12_device.cpp:5411`).
+    ///
+    /// `source` is a [`CpuReadableDescriptor`], so it provably lives in a non-shader-visible heap.
+    /// A shader-visible source is debug-layer ERROR 654 (millions per session in the W2 build), and
+    /// the type system now rejects it.
     pub fn copy_from(
         &self,
         slot: HeapSlot,
-        source: D3D12_CPU_DESCRIPTOR_HANDLE,
+        source: CpuReadableDescriptor,
     ) -> Result<(), DescriptorError> {
         let destination = self.cpu_handle(slot)?;
-        // SAFETY: `source` is a live descriptor of a heap of the same type; the destination slot
-        // belongs to this heap.
+        // SAFETY: `source` is a live descriptor of a CPU-readable heap of the same type (the type
+        // is minted only by `DescriptorHeap::cpu_readable_handle`); the destination slot belongs
+        // to this heap.
         unsafe {
             self.device.raw_device().CopyDescriptorsSimple(
                 1,
                 destination,
-                source,
+                source.handle(),
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             )
         };
@@ -517,11 +561,16 @@ impl<'a> DescriptorWriter<'a> {
 
 /// The persistent shader-visible SRV/UAV heap plus its slot allocator.
 ///
-/// The optional CPU mirror reproduces the oracle's `srvCpuHeap` (`dx12_device.cpp:1851-1860`): it
-/// existed because `pushDescriptors` copies with `CopyDescriptorsSimple` from a non-shader-visible
-/// source. `PORTING-MANIFEST-core.md` §6.3 lists removing it as an open question, so it is **off by
-/// default**; a caller that wants to copy into the draw ring instead of writing views directly asks
-/// for it through [`Self::create_with_cpu_mirror`].
+/// Every view is written twice: once into the shader-visible heap (GPU handles) and once into the
+/// CPU mirror. The mirror is the oracle's `srvCpuHeap` (`dx12_device.cpp:1851-1860`), and it exists
+/// because `pushDescriptors` stages descriptors with `CopyDescriptorsSimple`, whose source must be
+/// readable by the CPU. A shader-visible heap is CPU write-only, so using it as the source is
+/// debug-layer ERROR 654 — the W2 build did that for every textured draw.
+///
+/// [`Self::create`] (the shipped session heap) includes the mirror, so the safe copy source exists
+/// wherever `push_descriptors` can run. [`Self::create_view_only`] is the explicit opt-out: its
+/// views report no [`TextureView::copy_source`], and the push texture path fails with a typed error
+/// instead of silently copying out of an unreadable heap.
 #[derive(Debug)]
 pub struct CbvSrvUavHeap {
     heap: DescriptorHeap,
@@ -530,14 +579,17 @@ pub struct CbvSrvUavHeap {
 }
 
 impl CbvSrvUavHeap {
-    /// Create the shipped 262,144-slot shader-visible heap.
+    /// Create the shipped 262,144-slot shader-visible heap **and** its CPU mirror.
     pub fn create(device: &Device) -> Result<Self, DescriptorError> {
-        Self::create_with_slots(device, SRV_CBV_UAV_HEAP_SLOTS, false)
+        Self::create_with_slots(device, SRV_CBV_UAV_HEAP_SLOTS, true)
     }
 
-    /// Create the shipped heap plus the CPU-only mirror the oracle used as a copy source.
-    pub fn create_with_cpu_mirror(device: &Device) -> Result<Self, DescriptorError> {
-        Self::create_with_slots(device, SRV_CBV_UAV_HEAP_SLOTS, true)
+    /// Create the shipped heap **without** a CPU mirror.
+    ///
+    /// A view from this heap has no `push_descriptors` copy source; that path reports
+    /// `CommandError::UnreadableCopySource` instead of copying out of the shader-visible heap.
+    pub fn create_view_only(device: &Device) -> Result<Self, DescriptorError> {
+        Self::create_with_slots(device, SRV_CBV_UAV_HEAP_SLOTS, false)
     }
 
     /// Create a heap with an explicit slot count and optional CPU mirror.
@@ -631,7 +683,8 @@ impl CbvSrvUavHeap {
     /// Create a texture SRV and return its [`TextureView`].
     ///
     /// Writes the view into the shader-visible heap and, when present, into the CPU mirror at the same
-    /// slot (the oracle created the same descriptor twice, `dx12_device.cpp:1898-1900`).
+    /// slot (the oracle created the same descriptor twice, `dx12_device.cpp:1898-1900`). The
+    /// mirror copy is what [`TextureView::copy_source`] returns for `push_descriptors`.
     pub fn create_texture_srv(
         &mut self,
         device: &Device,
@@ -653,12 +706,14 @@ impl CbvSrvUavHeap {
         }
         let cpu = self.heap.cpu_handle(heap_slot)?;
         let gpu = self.heap.gpu_handle(heap_slot)?;
+        let copy_source = self.copy_source(self.mirror.as_ref(), heap_slot)?;
         Ok(TextureView::new(
             ViewKind::Srv,
             slot,
             heap_slot,
             cpu,
             gpu,
+            copy_source,
             texture.id(),
             description.format(),
         ))
@@ -684,15 +739,29 @@ impl CbvSrvUavHeap {
         }
         let cpu = self.heap.cpu_handle(heap_slot)?;
         let gpu = self.heap.gpu_handle(heap_slot)?;
+        let copy_source = self.copy_source(self.mirror.as_ref(), heap_slot)?;
         Ok(TextureView::new(
             ViewKind::Uav,
             slot,
             heap_slot,
             cpu,
             gpu,
+            copy_source,
             texture.id(),
             description.format(),
         ))
+    }
+
+    /// The CPU-readable copy source for `slot`, when a mirror exists.
+    fn copy_source(
+        &self,
+        mirror: Option<&DescriptorHeap>,
+        slot: HeapSlot,
+    ) -> Result<Option<CpuReadableDescriptor>, DescriptorError> {
+        match mirror {
+            Some(mirror) => Ok(Some(mirror.cpu_readable_handle(slot)?)),
+            None => Ok(None),
+        }
     }
 }
 

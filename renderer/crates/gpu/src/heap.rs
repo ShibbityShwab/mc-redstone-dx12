@@ -21,6 +21,17 @@
 //!    table does not cover must be filled with a NULL descriptor in lockstep, or the table tail
 //!    points at another draw's descriptors).
 //!
+//! # Copy sources are typed (ERROR 654)
+//!
+//! A shader-visible heap is **CPU write-only**: the CPU writes descriptors into it, and it cannot be
+//! read back. `ID3D12Device::CopyDescriptorsSimple` reads its source descriptors on the CPU, so a
+//! shader-visible source is invalid and the debug layer reports ERROR 654
+//! (`SrcDescriptorRangeStart points to a descriptor heap type that is CPU write only`). The W2
+//! `push_descriptors` texture path did exactly that and produced millions of errors per session.
+//! [`CpuReadableDescriptor`] is the fix as a type: only [`DescriptorHeap::cpu_readable_handle`] can
+//! mint it, and that method rejects a shader-visible heap, so a copy source that the debug layer
+//! rejects cannot be produced through the safe API.
+//!
 //! # Deliberately absent: a global frame RTV/DSV heap
 //!
 //! The oracle's `gCtx.frameRtvHeap`/`dsvHeap` (256 slots each, created at `:1361`/`:1363`) are the
@@ -206,6 +217,21 @@ pub enum HeapError {
     /// A GPU descriptor handle was requested from a CPU-only heap.
     #[error("descriptor heap {kind} is not shader visible; it has no GPU handle")]
     NotShaderVisible {
+        /// Heap type.
+        kind: DescriptorHeapType,
+    },
+
+    /// A descriptor handle was requested as a CPU-readable copy source from a shader-visible heap.
+    ///
+    /// A shader-visible heap is CPU write-only, so `CopyDescriptorsSimple` may not read it (the
+    /// debug layer's ERROR 654). The caller must copy from a CPU (non-shader-visible) mirror
+    /// instead; [`crate::descriptor::CbvSrvUavHeap`] owns one and hands out
+    /// [`CpuReadableDescriptor`] handles for it.
+    #[error(
+        "descriptor heap {kind} is shader visible (CPU write-only); it cannot be a \
+         CopyDescriptorsSimple source (debug-layer ERROR 654)"
+    )]
+    ShaderVisibleCopySource {
         /// Heap type.
         kind: DescriptorHeapType,
     },
@@ -473,6 +499,26 @@ impl fmt::Display for HeapSlot {
     }
 }
 
+/// A CPU descriptor handle that is legal as a `CopyDescriptorsSimple` **source**.
+///
+/// `CopyDescriptorsSimple` reads the source descriptor on the CPU. A shader-visible heap is CPU
+/// write-only, so reading one is debug-layer ERROR 654 — the W2 `push_descriptors` texture path did
+/// that for every textured draw (millions of errors per session). The only constructor is
+/// [`DescriptorHeap::cpu_readable_handle`], which requires a non-shader-visible heap: the copy
+/// source is either a CPU mirror (`CbvSrvUavHeap`'s, the oracle's `srvCpuHeap`) or a heap the
+/// caller created CPU-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuReadableDescriptor {
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+}
+
+impl CpuReadableDescriptor {
+    /// The raw handle to pass to `CopyDescriptorsSimple`.
+    pub const fn handle(self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.handle
+    }
+}
+
 /// One owned `ID3D12DescriptorHeap` plus its handle arithmetic.
 ///
 /// The only constructor validates the slot count against the D3D12 caps, so a 4096-slot sampler
@@ -600,6 +646,10 @@ impl DescriptorHeap {
     }
 
     /// CPU handle for one slot.
+    ///
+    /// This is the handle every `Create*View`/`CreateSampler` call writes to. For a
+    /// shader-visible heap it is **write-only** — use [`Self::cpu_readable_handle`] when the handle
+    /// is a `CopyDescriptorsSimple` source (ERROR 654).
     pub fn cpu_handle(&self, slot: HeapSlot) -> Result<D3D12_CPU_DESCRIPTOR_HANDLE, HeapError> {
         if slot.index() >= self.slots {
             return Err(HeapError::SlotOutOfRange {
@@ -611,6 +661,24 @@ impl DescriptorHeap {
         let mut handle = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
         handle.ptr += slot.index() as usize * self.increment as usize;
         Ok(handle)
+    }
+
+    /// CPU handle for one slot of a **non-shader-visible** heap, typed as a legal copy source.
+    ///
+    /// A shader-visible heap is CPU write-only, so `CopyDescriptorsSimple` must not read it: the
+    /// debug layer reports ERROR 654 for it. This is the only constructor of
+    /// [`CpuReadableDescriptor`], and it rejects a shader-visible heap, so the invalid copy cannot
+    /// be expressed through the safe API.
+    pub fn cpu_readable_handle(
+        &self,
+        slot: HeapSlot,
+    ) -> Result<CpuReadableDescriptor, HeapError> {
+        if self.shader_visible {
+            return Err(HeapError::ShaderVisibleCopySource { kind: self.kind });
+        }
+        Ok(CpuReadableDescriptor {
+            handle: self.cpu_handle(slot)?,
+        })
     }
 
     /// GPU handle for one slot of a shader-visible heap.

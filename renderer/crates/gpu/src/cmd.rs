@@ -2810,7 +2810,12 @@ impl CommandContext {
                                 declared: layout.total() as usize,
                             })?;
                     self.transition_texture(texture, ResourceUse::ShaderRead)?;
-                    writer.copy_from(HeapSlot::new(slot), view.cpu_handle())?;
+                    let source = view
+                        .copy_source()
+                        .ok_or(DescriptorError::MissingCpuMirror {
+                            slot: HeapSlot::new(slot),
+                        })?;
+                    writer.copy_from(HeapSlot::new(slot), source)?;
                     srv_index += 1;
                 }
                 DrawBinding::TexelBuffer {
