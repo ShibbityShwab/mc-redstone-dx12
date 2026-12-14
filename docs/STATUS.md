@@ -142,6 +142,11 @@ is a user-facing configuration, not a baseline.
     **95.18 fps**, on-b 102.46, luma .529 vs hybrid pt-off .491; no validation errors, bright contact.
     Still Stage-C partial: block-average albedo only, no per-hit normal/roughness/emissive, entities
     outside TLAS, no water/glass transport, display-space history only, full 27-row run pending.
+  - **Stage-C4 material flags (2026-12-14, `52e590d`):** LabPBR sidecar presence bits now drive bounded
+    roughness/F0 stratification (specular roughness≤0.38/F0≥0.055; glass ≤0.14/F0≥0.07). In-client:
+    `path-trace lookup uploaded rows=738 flagRows=738 glassRows=35`; four-signal RR still dispatches;
+    stage-on 92.71 fps, on-b 87.79; no validation errors. **Not real per-hit texture maps** — albedo
+    remains block-average, normals are not perturbed, no metal/emissive values exist yet.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
