@@ -445,7 +445,7 @@ device object except the per-context frame RTV/DSV views, which W2's `FrameViewA
 | `dx12SetScissor` | `Dx12RenderPassBackend.enableScissor` / `disableScissor`, the render-area re-apply in `createRenderPass` | `set_scissor` after clamping the rect like the D3D12 runtime (`max(0, x/y)`, empty → skipped, §7.2 gap 8); the viewport is never touched |
 | `dx12SetVertexBuffer` | `Dx12RenderPassBackend.setVertexBuffer` | `set_vertex_buffer(slot, buffer, offset)`; **W2 derives the stride from the bound pipeline layout**, so Java's `stride` argument is logged only (the P25 fix, §7.2 gap 9) |
 | `dx12SetIndexBuffer` | `Dx12RenderPassBackend.setIndexBuffer` | `set_index_buffer(buffer, indexType == 1)`; `indexType` outside `{0, 1}` is rejected by name |
-| `dx12PushDescriptors` | `Dx12RenderPassBackend.pushDescriptors`, `Dx12ShaderPackRenderer.pushDescriptors` | flattens the six parallel arrays (`count` authoritative; arrays may be longer), maps type `0 → DrawBinding::ConstantBuffer`, `1/3/4/7 → Texture`, `2 → TexelBuffer`, `6 → StructuredBuffer`, `5 → StorageBuffer`, then `CommandContext::push_descriptors`: class/count validation, push-ring reservation, real descriptors + reflected NULL tail, root-table bind at the ring's real GPU offset, and the UAV barriers |
+| `dx12PushDescriptors` | `Dx12RenderPassBackend.pushDescriptors`, `Dx12ShaderPackRenderer.pushDescriptors` | flattens the six parallel arrays (`count` authoritative; arrays may be longer), maps type `0 → DrawBinding::ConstantBuffer`, `1/3/4/7 → Texture`, `2 → TexelBuffer`, `6 → StructuredBuffer`, `5 → StorageBuffer`, then `CommandContext::push_descriptors`: class/count validation, push-ring reservation, real descriptors + reflected NULL tail, root-table bind at the ring's real GPU offset, and the UAV barriers. The marshalling scratch and the per-draw fast path are §4.6.1 |
 | `dx12Draw` | `Dx12RenderPassBackend.draw`, `Dx12RtShadowDriver` (fullscreen triangle) | `draw_instanced` (requires the open pass) |
 | `dx12DrawIndexed` | `Dx12RenderPassBackend.drawIndexed` (the whole GUI/terrain hot path) | `draw_indexed_instanced`; `baseVertex` stays signed like D3D12 |
 | `dx12DrawIndexedIndirect` | `Dx12LodRenderer.quadMode` (compute-written LOD index count), `Dx12RenderPassBackend.drawIndexedIndirect` | `CommandContext::draw_indexed_indirect`: open-list + open-pass checks, `commands` must be a buffer, `offset % 4 == 0` and `offset + drawCount * 20 <= size`, the args buffer transitioned to `INDIRECT_ARGUMENT` through the tracker, then `ExecuteIndirect(sigIndexed, drawCount, args, offset, null, 0)`; a zero `drawCount` is a successful no-op |
@@ -489,6 +489,33 @@ Semantics this layer reproduces (each one is a hazard from `AGENTS.md` §6):
   returns the args (and count) buffer from `INDIRECT_ARGUMENT` to `COMMON` through the normal
   tracker restore.
 * **Deferred frees.** Nothing here destroys a resource; the destroy paths stay in §4.1/§4.5.
+
+### 4.6.1 Per-draw marshalling and recording (LOD draw-throughput work)
+
+The LOD profile (1188 `dx12PushDescriptors` + `dx12DrawIndexed` pairs per frame) put the
+Rust-vs-C++ gap in this serial pair. `renderer/docs/COMMAND.md` §7.2 covers the command-layer
+half; this is the JNI half:
+
+* **A per-thread `PushScratch` replaces the seven per-push allocations.** The six parallel
+  arrays are read into reusable `Vec`s (`read_ints_exact`/`read_longs_exact` resize, never
+  reallocate in steady state), and `PushBindingRequest` entries are rebuilt in
+  `scratch.requests` and passed to the state layer as a slice.
+* **Only the arrays the present binding kinds use are copied.** Every one of the six lengths is
+  still checked against `count` first (the oracle's caller-error contract, unchanged error
+  text), then `buffers`/`offsets` are read only when a CBV/texel/structured/UAV entry exists,
+  `lengths`/`texelFormats` only for texel/structured/UAV entries, and `views` only for texture
+  entries. The LOD/terrain shape (CBV + texture) therefore skips two `Get*ArrayRegion` calls.
+  A negative offset/length on a binding that does not read that field is no longer rejected —
+  the value is not part of the binding's semantics, and the frozen oracle ignored it too.
+* **The recording calls no longer clone the COM list to validate it.** `transition` uses a
+  bool open-list check, and `draw_indexed_instanced`/`draw_instanced` borrow the list
+  directly instead of one `AddRef`/`Release` per draw.
+
+Measured with the leased GPU profile (`crates/gpu/tests/draw_path_perf_gpu.rs`, release,
+1188-draw rounds, median of 12): LOD-shape push+draw 374–384 → 127–144 ns/draw; terrain-shape
+(4 CBV + 3 SRV) 886 → 166–188 ns/draw. The process-wide bridge lock is 8 ns and a handle
+lookup 1.2 ns (`state::tests::bridge_lock_and_handle_lookup_profile`), so the remaining
+Rust-only JNI overhead is the array-region calls, not the mutex or the registry.
 
 ### 4.7 Wired timestamp query pools (W3.6)
 

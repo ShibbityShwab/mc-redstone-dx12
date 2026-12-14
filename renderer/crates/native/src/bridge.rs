@@ -21,6 +21,8 @@ use jni::{JValue, jni_sig, jni_str};
 
 use redstone_rt::scene::{RtKey, SectionUpload};
 
+use std::cell::RefCell;
+
 use crate::state::{self, BridgeError, ColorPassRequest, DepthPassRequest, PushBindingRequest};
 
 /// The exception class the frozen JNI bridge used (`native/src/jni_bridge.cpp:27`).
@@ -1594,10 +1596,92 @@ pub(crate) fn set_index_buffer(
     }
 }
 
-/// Flatten `dx12PushDescriptors`' parallel arrays into the state layer's requests.
+/// The per-thread scratch arrays for `dx12PushDescriptors`.
 ///
-/// `count` is authoritative: Java reuses oversized scratch arrays, so the array lengths are only
-/// checked against `count` (the oracle's rule) and are never used to infer the table size.
+/// The push path runs ~1.2k times per frame and the Java side already reuses its parallel arrays;
+/// allocating six `Vec`s plus the request list on every push was measurable. The buffers persist
+/// across pushes (capacity is retained) and the request list is handed to the state layer as a
+/// slice, never cloned.
+#[derive(Default)]
+struct PushScratch {
+    types: Vec<i32>,
+    buffers: Vec<i64>,
+    offsets: Vec<i64>,
+    lengths: Vec<i64>,
+    texel_formats: Vec<i32>,
+    views: Vec<i64>,
+    requests: Vec<PushBindingRequest>,
+}
+
+thread_local! {
+    static PUSH_SCRATCH: RefCell<PushScratch> = RefCell::new(PushScratch::default());
+}
+
+/// `jintArray` length, treating a null array as length 0 (the length check then reports the
+/// caller error exactly like the frozen bridge's `GetArrayLength` loop).
+fn jni_array_len_int(env: &Env<'_>, raw: jintArray) -> Result<usize, String> {
+    if raw.is_null() {
+        return Ok(0);
+    }
+    // SAFETY: `raw` is this export's array argument, a live local reference for the call.
+    let array = unsafe { JIntArray::from_raw(env, raw) };
+    array
+        .len(env)
+        .map_err(|error| format!("dx12PushDescriptors: array length is unreadable ({error})"))
+}
+
+/// `jlongArray` length, treating a null array as length 0.
+fn jni_array_len_long(env: &Env<'_>, raw: jlongArray) -> Result<usize, String> {
+    if raw.is_null() {
+        return Ok(0);
+    }
+    // SAFETY: as in `jni_array_len_int`.
+    let array = unsafe { JLongArray::from_raw(env, raw) };
+    array
+        .len(env)
+        .map_err(|error| format!("dx12PushDescriptors: array length is unreadable ({error})"))
+}
+
+/// Read `count` entries of a `jintArray` into `out` (capacity retained across pushes).
+fn read_ints_exact(
+    env: &Env<'_>,
+    raw: jintArray,
+    count: usize,
+    what: &str,
+    out: &mut Vec<i32>,
+) -> Result<(), String> {
+    // SAFETY: `raw` is this export's array argument, a live local reference for the call.
+    let array = unsafe { JIntArray::from_raw(env, raw) };
+    out.clear();
+    out.resize(count, 0);
+    array
+        .get_region(env, 0, &mut out[..count])
+        .map_err(|error| format!("{what}: array read failed ({error})"))
+}
+
+/// Read `count` entries of a `jlongArray` into `out` (capacity retained across pushes).
+fn read_longs_exact(
+    env: &Env<'_>,
+    raw: jlongArray,
+    count: usize,
+    what: &str,
+    out: &mut Vec<i64>,
+) -> Result<(), String> {
+    // SAFETY: as in `read_ints_exact`.
+    let array = unsafe { JLongArray::from_raw(env, raw) };
+    out.clear();
+    out.resize(count, 0);
+    array
+        .get_region(env, 0, &mut out[..count])
+        .map_err(|error| format!("{what}: array read failed ({error})"))
+}
+
+/// Flatten `dx12PushDescriptors`' parallel arrays into `scratch.requests`.
+///
+/// `count` is authoritative: Java reuses oversized scratch arrays, so every array length is
+/// checked against `count` (the oracle's rule) and the table size is never inferred from a length.
+/// Only the arrays the present binding kinds actually read are copied: a CBV+texture table never
+/// reads `lengths` or `texelFormats`, which is exactly the LOD/terrain shape.
 #[allow(clippy::too_many_arguments)]
 fn build_push_requests(
     env: &Env<'_>,
@@ -1608,7 +1692,8 @@ fn build_push_requests(
     lengths: jlongArray,
     texel_formats: jintArray,
     views: jlongArray,
-) -> Result<Vec<PushBindingRequest>, String> {
+    scratch: &mut PushScratch,
+) -> Result<(), String> {
     const EXPORT: &str = "dx12PushDescriptors";
     if count < 0 {
         return Err(format!(
@@ -1616,23 +1701,20 @@ fn build_push_requests(
         ));
     }
     let count = count as usize;
+    scratch.requests.clear();
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let types = read_ints(env, types, EXPORT)?;
-    let buffers = read_longs(env, buffers, EXPORT)?;
-    let offsets = read_longs(env, offsets, EXPORT)?;
-    let lengths = read_longs(env, lengths, EXPORT)?;
-    let texel_formats = read_ints(env, texel_formats, EXPORT)?;
-    let views = read_longs(env, views, EXPORT)?;
-    for (name, len) in [
-        ("types", types.len()),
-        ("buffers", buffers.len()),
-        ("offsets", offsets.len()),
-        ("lengths", lengths.len()),
-        ("texelFormats", texel_formats.len()),
-        ("views", views.len()),
-    ] {
+    // The oracle checked every parallel array before reading any of them; keep that contract.
+    let lengths_of = [
+        ("types", jni_array_len_int(env, types)?),
+        ("buffers", jni_array_len_long(env, buffers)?),
+        ("offsets", jni_array_len_long(env, offsets)?),
+        ("lengths", jni_array_len_long(env, lengths)?),
+        ("texelFormats", jni_array_len_int(env, texel_formats)?),
+        ("views", jni_array_len_long(env, views)?),
+    ];
+    for (name, len) in lengths_of {
         if len < count {
             return Err(format!(
                 "dx12PushDescriptors: parallel array {name} has {len} entry/entries but count is \
@@ -1640,29 +1722,110 @@ fn build_push_requests(
             ));
         }
     }
-    let mut requests = Vec::with_capacity(count);
-    for index in 0..count {
-        let ordinal = types[index];
-        let kind = state::push_binding_kind(ordinal).ok_or_else(|| {
+    read_ints_exact(env, types, count, EXPORT, &mut scratch.types)?;
+    let mut needs_buffers = false;
+    let mut needs_lengths = false;
+    let mut needs_views = false;
+    for (index, ordinal) in scratch.types[..count].iter().enumerate() {
+        let kind = state::push_binding_kind(*ordinal).ok_or_else(|| {
             format!(
                 "dx12PushDescriptors: binding {index} has type {ordinal}, expected 0 (CBV), \
-                 1/3/4/7 (texture SRV), 2 (texel SRV), 5 (structured UAV) or 6 (structured SRV)"
+                 1/3/4/7 (texture SRV), 2 (texel SRV), 5 (structured UAV) or 6 (structured SRV)",
             )
         })?;
-        let offset = u64::try_from(offsets[index]).map_err(|_| {
-            format!(
-                "dx12PushDescriptors: binding {index} offset must not be negative (got {})",
-                offsets[index]
-            )
-        })?;
-        let length = u64::try_from(lengths[index]).map_err(|_| {
-            format!(
-                "dx12PushDescriptors: binding {index} length must not be negative (got {})",
-                lengths[index]
-            )
-        })?;
-        let buffer = state::as_handle(buffers[index]);
-        let view = state::as_handle(views[index]);
+        needs_buffers |= matches!(
+            kind,
+            state::PushBindingKind::ConstantBuffer
+                | state::PushBindingKind::TexelBuffer
+                | state::PushBindingKind::StructuredBuffer
+                | state::PushBindingKind::StorageBuffer
+        );
+        needs_lengths |= matches!(
+            kind,
+            state::PushBindingKind::TexelBuffer
+                | state::PushBindingKind::StructuredBuffer
+                | state::PushBindingKind::StorageBuffer
+        );
+        needs_views |= kind == state::PushBindingKind::Texture;
+    }
+    if needs_buffers {
+        read_longs_exact(
+            env,
+            buffers,
+            count,
+            "dx12PushDescriptors buffers",
+            &mut scratch.buffers,
+        )?;
+        read_longs_exact(
+            env,
+            offsets,
+            count,
+            "dx12PushDescriptors offsets",
+            &mut scratch.offsets,
+        )?;
+    }
+    if needs_lengths {
+        read_longs_exact(
+            env,
+            lengths,
+            count,
+            "dx12PushDescriptors lengths",
+            &mut scratch.lengths,
+        )?;
+        read_ints_exact(
+            env,
+            texel_formats,
+            count,
+            "dx12PushDescriptors texelFormats",
+            &mut scratch.texel_formats,
+        )?;
+    }
+    if needs_views {
+        read_longs_exact(
+            env,
+            views,
+            count,
+            "dx12PushDescriptors views",
+            &mut scratch.views,
+        )?;
+    }
+    for index in 0..count {
+        // Already validated above; re-decoding avoids a per-push kinds vector.
+        let Some(kind) = state::push_binding_kind(scratch.types[index]) else {
+            return Err(format!(
+                "dx12PushDescriptors: binding {index} has an invalid type ordinal"
+            ));
+        };
+        let offset = if needs_buffers {
+            u64::try_from(scratch.offsets[index]).map_err(|_| {
+                format!(
+                    "dx12PushDescriptors: binding {index} offset must not be negative (got {})",
+                    scratch.offsets[index]
+                )
+            })?
+        } else {
+            0
+        };
+        let length = if needs_lengths {
+            u64::try_from(scratch.lengths[index]).map_err(|_| {
+                format!(
+                    "dx12PushDescriptors: binding {index} length must not be negative (got {})",
+                    scratch.lengths[index]
+                )
+            })?
+        } else {
+            0
+        };
+        let buffer = if needs_buffers {
+            state::as_handle(scratch.buffers[index])
+        } else {
+            0
+        };
+        let view = if needs_views {
+            state::as_handle(scratch.views[index])
+        } else {
+            0
+        };
         let needs_buffer = matches!(
             kind,
             state::PushBindingKind::ConstantBuffer
@@ -1672,25 +1835,28 @@ fn build_push_requests(
         );
         if needs_buffer && buffer == 0 {
             return Err(format!(
-                "dx12PushDescriptors: binding {index} (type {ordinal}) has a null buffer handle"
+                "dx12PushDescriptors: binding {index} has a null buffer handle"
             ));
         }
         if kind == state::PushBindingKind::Texture && view == 0 {
             return Err(format!(
-                "dx12PushDescriptors: binding {index} (type {ordinal}) has a null texture view \
-                 handle"
+                "dx12PushDescriptors: binding {index} has a null texture view handle"
             ));
         }
-        requests.push(PushBindingRequest {
+        scratch.requests.push(PushBindingRequest {
             kind,
             buffer,
             offset,
             length,
-            texel_format: texel_formats[index],
+            texel_format: if needs_lengths {
+                scratch.texel_formats[index]
+            } else {
+                0
+            },
             view,
         });
     }
-    Ok(requests)
+    Ok(())
 }
 
 /// `dx12PushDescriptors`: the typed reason is thrown back (the oracle's Issue #10 fix), and the
@@ -1708,23 +1874,24 @@ pub(crate) fn push_descriptors(
     texel_formats: jintArray,
     views: jlongArray,
 ) -> JniResult<jboolean> {
-    let requests = match build_push_requests(
-        env,
-        count,
-        types,
-        buffers,
-        offsets,
-        lengths,
-        texel_formats,
-        views,
-    ) {
-        Ok(requests) => requests,
-        Err(message) => {
-            fail(env, BridgeError::Argument { message })?;
-            return Ok(JNI_FALSE);
+    let outcome = PUSH_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        match build_push_requests(
+            env,
+            count,
+            types,
+            buffers,
+            offsets,
+            lengths,
+            texel_formats,
+            views,
+            &mut scratch,
+        ) {
+            Ok(()) => state::push_descriptors(state::as_handle(ctx), &scratch.requests),
+            Err(message) => Err(BridgeError::Argument { message }),
         }
-    };
-    match state::push_descriptors(state::as_handle(ctx), &requests) {
+    });
+    match outcome {
         Ok(()) => Ok(JNI_TRUE),
         Err(error) => {
             fail(env, error)?;

@@ -529,6 +529,10 @@ pub struct DescriptorHeap {
     kind: DescriptorHeapType,
     slots: u32,
     increment: u32,
+    /// Cached `GetCPUDescriptorHandleForHeapStart`, which never changes for a live heap.
+    cpu_start: D3D12_CPU_DESCRIPTOR_HANDLE,
+    /// Cached `GetGPUDescriptorHandleForHeapStart` for a shader-visible heap.
+    gpu_start: D3D12_GPU_DESCRIPTOR_HANDLE,
     shader_visible: bool,
     debug_name: String,
 }
@@ -585,6 +589,17 @@ impl DescriptorHeap {
                 .raw_device()
                 .GetDescriptorHandleIncrementSize(kind.d3d12())
         };
+        // The heap-start handles are immutable for a live heap; fetching them once here turns the
+        // per-descriptor handle arithmetic on the draw path into pure pointer math. The draw path
+        // writes/copies several descriptors per draw, so a COM call per descriptor was measurable.
+        // SAFETY: the heap is live; both getters return by value and take no pointers.
+        let cpu_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
+        let gpu_start = if shader_visible {
+            // SAFETY: as above; the GPU handle is only meaningful for a shader-visible heap.
+            unsafe { heap.GetGPUDescriptorHandleForHeapStart() }
+        } else {
+            D3D12_GPU_DESCRIPTOR_HANDLE::default()
+        };
         let debug_name = format!(
             "dx12-desc-heap type={} flags=0x{:x} count={}",
             kind.legacy_name(),
@@ -610,6 +625,8 @@ impl DescriptorHeap {
             kind,
             slots,
             increment,
+            cpu_start,
+            gpu_start,
             shader_visible,
             debug_name,
         })
@@ -657,8 +674,7 @@ impl DescriptorHeap {
                 next: self.slots,
             });
         }
-        // SAFETY: the heap is live and the slot is inside its capacity.
-        let mut handle = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
+        let mut handle = self.cpu_start;
         handle.ptr += slot.index() as usize * self.increment as usize;
         Ok(handle)
     }
@@ -689,8 +705,7 @@ impl DescriptorHeap {
                 next: self.slots,
             });
         }
-        // SAFETY: the heap is live, shader visible and the slot is inside its capacity.
-        let mut handle = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
+        let mut handle = self.gpu_start;
         handle.ptr += slot.index() as u64 * self.increment as u64;
         Ok(handle)
     }

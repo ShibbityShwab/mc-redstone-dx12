@@ -102,6 +102,10 @@ use crate::resource::{
 /// Depth of the command ring: three frames in flight (`RING_SLOTS`).
 pub const RING_SLOTS: usize = 3;
 
+/// Entries in the per-context direct-mapped transition cache. Eight covers the handful of
+/// uniform buffers and textures a draw's binding table touches.
+const STATE_CACHE_SLOTS: usize = 8;
+
 /// Bounded wait for a per-slot fence before `Reset` (oracle: 5 s).
 ///
 /// A GPU stuck for longer is a hang; waiting forever would freeze the client with no evidence.
@@ -1020,6 +1024,10 @@ pub struct DrawState {
     current_pipeline: Option<Arc<GraphicsPipeline>>,
     cached: Option<BoundState>,
     heaps_bound: bool,
+    /// The pipeline-derived constants `push_descriptors` used to recompute on every draw.
+    push_plan: Option<PushPlan>,
+    /// The last SRV table staged in this list, for the repeated-texture draw pattern.
+    srv_cache: SrvTableCache,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1046,6 +1054,160 @@ impl DrawState {
         self.current_pipeline = None;
         self.cached = None;
         self.heaps_bound = false;
+        self.push_plan = None;
+        self.srv_cache = SrvTableCache::default();
+    }
+}
+
+/// The largest binding table [`PushPlan`] caches. A pipeline with more bindings falls back to the
+/// per-draw validation path, which is exactly what every push did before the plan existed.
+const MAX_PUSH_BINDINGS: usize = 24;
+/// The largest SRV sequence the per-list descriptor reuse cache keys.
+const MAX_CACHED_SRVS: usize = 8;
+
+/// The constant part of one pipeline's `pushDescriptors` contract.
+///
+/// Every field is a pure function of [`GraphicsPipeline`], so computing it once in `set_pipeline`
+/// removes three binding-class scans, the count arithmetic and a `PushTableLayout` construction
+/// from each of the frame's draws. The per-draw class check itself stays: it is what turns a
+/// mismatched Java binding table into a typed error instead of a wrong descriptor slot.
+#[derive(Debug, Clone, Copy)]
+struct PushPlan {
+    layout: PushTableLayout,
+    classes: [BindingClass; MAX_PUSH_BINDINGS],
+    class_len: usize,
+    srv_table: Option<u32>,
+    uav_table: Option<u32>,
+}
+
+impl PushPlan {
+    /// Derive the plan, or `None` when the pipeline must use the full per-draw validation path
+    /// (more than [`MAX_PUSH_BINDINGS`] bindings, a CBV/layout disagreement, or a layout overflow).
+    fn for_pipeline(pipeline: &GraphicsPipeline) -> Option<Self> {
+        let declared = pipeline.description().bindings();
+        if declared.len() > MAX_PUSH_BINDINGS {
+            return None;
+        }
+        let mut classes = [BindingClass::ConstantBuffer; MAX_PUSH_BINDINGS];
+        let mut cbv = 0u32;
+        let mut srv = 0u32;
+        let mut uav = 0u32;
+        for (index, binding) in declared.iter().enumerate() {
+            let class = binding.kind.class();
+            classes[index] = class;
+            match class {
+                BindingClass::ConstantBuffer => cbv += 1,
+                BindingClass::Texture
+                | BindingClass::TexelBuffer
+                | BindingClass::StructuredBuffer => srv += 1,
+                BindingClass::StorageBuffer => uav += 1,
+            }
+        }
+        let root = pipeline.layout();
+        if cbv != root.cbv_count {
+            return None;
+        }
+        let layout = PushTableLayout::new(
+            srv,
+            uav,
+            pipeline.extra_srv_registers().len() as u32,
+            pipeline.extra_uav_registers().len() as u32,
+        )
+        .ok()?;
+        Some(Self {
+            layout,
+            classes,
+            class_len: declared.len(),
+            srv_table: root.srv_table,
+            uav_table: root.uav_table,
+        })
+    }
+}
+
+/// One list's last staged SRV table: `(srv_count, extra_srv, views, first slot)`.
+///
+/// Vanilla's terrain draws repeat the same atlas/lightmap/overlay views for every chunk section,
+/// so staging the identical descriptors again per draw is pure cost. A ring slot is only ever
+/// written once per list (the bump allocator never returns to an earlier slot), so a cached table
+/// stays byte-identical for the list's lifetime. [`DrawState::invalidate`] clears the cache at
+/// `begin` (a new list selects a new ring section), so a cached slot can never outlive its
+/// content. UAV tables are deliberately not cached (their barriers are per draw).
+#[derive(Debug, Clone, Copy)]
+struct SrvTableCache {
+    valid: bool,
+    srv_count: u32,
+    extra_srv: u32,
+    /// `(descriptor gpu handle, backing resource)` per SRV. The resource id makes a heap-slot
+    /// reuse by a different texture a miss; a view's descriptor is immutable for its lifetime.
+    views: [Option<(u64, ResourceId)>; MAX_CACHED_SRVS],
+    first_slot: u32,
+}
+
+impl Default for SrvTableCache {
+    fn default() -> Self {
+        Self {
+            valid: false,
+            srv_count: 0,
+            extra_srv: 0,
+            views: [None; MAX_CACHED_SRVS],
+            first_slot: 0,
+        }
+    }
+}
+
+impl SrvTableCache {
+    /// The cached table's first slot when `layout` and the texture-view sequence match it exactly.
+    fn matches(&self, layout: PushTableLayout, bindings: &[DrawBinding<'_>]) -> Option<u32> {
+        if !self.valid
+            || layout.uav_count() != 0
+            || layout.extra_uav_count() != 0
+            || layout.srv_count() + layout.extra_srv_count() == 0
+            || self.srv_count != layout.srv_count()
+            || self.extra_srv != layout.extra_srv_count()
+            || self.srv_count as usize > MAX_CACHED_SRVS
+        {
+            return None;
+        }
+        let mut index = 0usize;
+        for binding in bindings {
+            if let DrawBinding::Texture { view, .. } = binding {
+                if index >= self.srv_count as usize
+                    || self.views[index] != Some((view.gpu_handle().ptr, view.resource()))
+                {
+                    return None;
+                }
+                index += 1;
+            }
+        }
+        if index != self.srv_count as usize {
+            return None;
+        }
+        Some(self.first_slot)
+    }
+
+    fn store(&mut self, layout: PushTableLayout, bindings: &[DrawBinding<'_>], first_slot: u32) {
+        if layout.uav_count() != 0
+            || layout.extra_uav_count() != 0
+            || layout.srv_count() as usize > MAX_CACHED_SRVS
+        {
+            self.valid = false;
+            return;
+        }
+        let mut index = 0usize;
+        for binding in bindings {
+            if let DrawBinding::Texture { view, .. } = binding {
+                if index >= MAX_CACHED_SRVS {
+                    self.valid = false;
+                    return;
+                }
+                self.views[index] = Some((view.gpu_handle().ptr, view.resource()));
+                index += 1;
+            }
+        }
+        self.srv_count = layout.srv_count();
+        self.extra_srv = layout.extra_srv_count();
+        self.first_slot = first_slot;
+        self.valid = index as u32 == layout.srv_count();
     }
 }
 
@@ -1314,6 +1476,13 @@ pub struct CommandContext {
     submits: u64,
     last_submit: FenceTicket,
     tracker: ResourceStateTracker,
+    /// Direct-mapped `ResourceId -> last state` mirror of the tracker for the draw path.
+    ///
+    /// A `HashMap` lookup per transition is small next to a barrier, but the draw path performs a
+    /// same-state transition per CBV per draw (~5 per terrain draw), where it is the only work.
+    /// The cache is cleared at list begin/end and updated by every state change (including the
+    /// render-pass attachment restore), so it can never disagree with the tracker.
+    state_cache: [Option<(ResourceId, ResourceState)>; STATE_CACHE_SLOTS],
     resources: HashMap<ResourceId, ID3D12Resource>,
     frame_views: FrameViewAllocator,
     draw_heap: Option<Arc<DrawHeap>>,
@@ -1352,6 +1521,7 @@ impl CommandContext {
             submits: 0,
             last_submit: FenceTicket::new(0),
             tracker: ResourceStateTracker::new(),
+            state_cache: [None; STATE_CACHE_SLOTS],
             resources: HashMap::new(),
             frame_views: FrameViewAllocator::new(),
             draw_heap: None,
@@ -1415,6 +1585,9 @@ impl CommandContext {
     pub fn set_draw_heap(&mut self, heap: Arc<DrawHeap>) {
         self.draw_heap = Some(heap);
         self.draw.heaps_bound = false;
+        // The cached SRV table's slots belong to the previous heap; a later push must stage
+        // against the new heap instead of binding the old slot numbers on it.
+        self.draw.srv_cache = SrvTableCache::default();
     }
 
     /// The open list as an owned reference.
@@ -1427,6 +1600,19 @@ impl CommandContext {
             return Err(CommandError::NoOpenList { op });
         }
         Ok(self.ring.list().clone())
+    }
+
+    /// Validate that a list is open without cloning the COM interface.
+    ///
+    /// The recording methods that only *check* the list (state transitions, descriptors) do not
+    /// need an owned reference; an `AddRef`/`Release` pair per transition was measurable on the
+    /// draw path (several transitions per draw).
+    fn require_open(&self, op: &'static str) -> Result<(), CommandError> {
+        if self.list_open {
+            Ok(())
+        } else {
+            Err(CommandError::NoOpenList { op })
+        }
     }
 
     fn open_list_clone(&self) -> Option<ID3D12GraphicsCommandList> {
@@ -1489,6 +1675,7 @@ impl CommandContext {
         self.in_render_pass = false;
         self.sync.begin_list();
         self.tracker.begin_list();
+        self.state_cache = [None; STATE_CACHE_SLOTS];
         self.frame_views.begin_list();
         self.resources.clear();
         self.copy_scratch.begin_list();
@@ -1528,6 +1715,7 @@ impl CommandContext {
         // DEPTH_WRITE do not decay when a list completes, which is why this restore is
         // mandatory (2713-2739; skipping it produced a per-frame validation ERROR and a TDR).
         let barriers = self.tracker.finish_list();
+        self.state_cache = [None; STATE_CACHE_SLOTS];
         for barrier in barriers {
             let Some(raw) = self.resources.get(&barrier.resource()).cloned() else {
                 diag!(
@@ -1827,7 +2015,16 @@ impl CommandContext {
         raw: &ID3D12Resource,
         target: ResourceUse,
     ) -> Result<(), CommandError> {
-        self.require_list("transition")?;
+        self.require_open("transition")?;
+        let to = target.state();
+        let cache_slot = (id.get() as usize) & (STATE_CACHE_SLOTS - 1);
+        if let Some((cached, state)) = self.state_cache[cache_slot] {
+            if cached == id && state == to {
+                // The tracker is the authority; this mirror only skips its lookup when the last
+                // transition of this resource (in this list) already reached `to`.
+                return Ok(());
+            }
+        }
         self.track(id, raw);
         let request = TransitionRequest {
             resource: id,
@@ -1836,8 +2033,14 @@ impl CommandContext {
             initial_state,
             target,
         };
-        if let TransitionOutcome::Barrier(barrier) = self.tracker.transition(request)? {
+        let outcome = self.tracker.transition(request)?;
+        if let TransitionOutcome::Barrier(barrier) = outcome {
             self.encode_barrier(barrier, raw)?;
+        }
+        if heap.allows_transition() {
+            self.state_cache[cache_slot] = Some((id, to));
+        } else {
+            self.state_cache[cache_slot] = None;
         }
         Ok(())
     }
@@ -2588,6 +2791,8 @@ impl CommandContext {
         if let TransitionOutcome::Barrier(barrier) = self.tracker.transition(request)? {
             self.encode_barrier(barrier, &attachment.raw)?;
         }
+        let cache_slot = (attachment.id.get() as usize) & (STATE_CACHE_SLOTS - 1);
+        self.state_cache[cache_slot] = Some((attachment.id, ResourceState::COMMON));
         Ok(())
     }
 
@@ -2622,6 +2827,7 @@ impl CommandContext {
         };
         if self.draw.cached == Some(bound) {
             self.draw.current_pipeline = Some(Arc::clone(pipeline));
+            self.draw.push_plan = PushPlan::for_pipeline(pipeline);
             self.stats.pipeline_fast_paths += 1;
             return Ok(());
         }
@@ -2636,6 +2842,7 @@ impl CommandContext {
         }
         self.draw.cached = Some(bound);
         self.draw.current_pipeline = Some(Arc::clone(pipeline));
+        self.draw.push_plan = PushPlan::for_pipeline(pipeline);
         counter!("gpu.cmd.pipeline.bound").inc();
         Ok(())
     }
@@ -2744,7 +2951,278 @@ impl CommandContext {
     /// The binding list must be the pipeline's captured binding table in the same order: the
     /// table slot of the `k`-th SRV is the `k`-th SRV range, which only holds when the order
     /// matches. A mismatch is a hard error (the oracle silently bound the wrong slot).
+    ///
+    /// This is the fast path. The pipeline-derived plan (layout, class table, root-table indices)
+    /// is computed once in `set_pipeline`, and the last staged SRV table is reused when the next
+    /// draw binds the same texture views — the vanilla per-chunk-section pattern. Every per-draw
+    /// safety check stays: count/class mismatches are still typed errors, every texture is still
+    /// transition-tracked, and a UAV table is never reused.
     pub fn push_descriptors(
+        &mut self,
+        device: &Device,
+        bindings: &[DrawBinding<'_>],
+    ) -> Result<(), CommandError> {
+        const OP: &str = "pushDescriptors";
+        if !self.list_open {
+            return Err(CommandError::NoOpenList { op: OP });
+        }
+        let Some(plan) = self.draw.push_plan else {
+            // A pipeline with more bindings than the plan caches keeps the full per-draw path.
+            return self.push_descriptors_unplanned(device, bindings);
+        };
+        if bindings.len() != plan.class_len {
+            return Err(CommandError::BindingCountMismatch {
+                op: OP,
+                bindings: bindings.len(),
+                declared: plan.class_len,
+            });
+        }
+        for (index, binding) in bindings.iter().enumerate() {
+            let expected = plan.classes[index];
+            if binding.class() != expected {
+                return Err(CommandError::BindingClassMismatch {
+                    op: OP,
+                    index,
+                    expected: binding_class_name(expected),
+                    actual: binding_class_name(binding.class()),
+                });
+            }
+        }
+        let layout = plan.layout;
+        let heap = self.ensure_draw_heap(device)?;
+        let srv_total = layout.srv_count() + layout.extra_srv_count();
+        let cached_first = if srv_total > 0 {
+            self.draw.srv_cache.matches(layout, bindings)
+        } else {
+            None
+        };
+        let allocation = if cached_first.is_some() {
+            None
+        } else {
+            Some(heap.reserve(&layout)?)
+        };
+        let writer = allocation
+            .as_ref()
+            .map(|_| DescriptorWriter::new(device, heap.descriptor_heap()));
+        let skip_srv_copy = cached_first.is_some();
+        let mut cbv_index = 0u32;
+        let mut srv_index = 0u32;
+        let mut uav_index = 0u32;
+        let mut uav_buffers: Vec<&Buffer> = Vec::new();
+        for binding in bindings {
+            match binding {
+                DrawBinding::ConstantBuffer { buffer, offset } => {
+                    self.transition_buffer(buffer, ResourceUse::VertexOrConstant)?;
+                    let address = buffer.gpu_virtual_address() + offset;
+                    // A CBV is a root descriptor: its parameter index is the dense CBV index
+                    // and it consumes no ring slot (oracle 5307-5350).
+                    // SAFETY: the list is open and the address points into a live buffer.
+                    unsafe {
+                        self.ring
+                            .list()
+                            .SetGraphicsRootConstantBufferView(cbv_index, address)
+                    };
+                    cbv_index += 1;
+                }
+                DrawBinding::Texture { texture, view } => {
+                    if !skip_srv_copy {
+                        let allocation = allocation
+                            .as_ref()
+                            .ok_or(CommandError::NoPipeline { op: OP })?;
+                        let slot = allocation.slot(srv_index).ok_or(
+                            CommandError::BindingCountMismatch {
+                                op: OP,
+                                bindings: layout.srv_count() as usize,
+                                declared: layout.total() as usize,
+                            },
+                        )?;
+                        let writer = writer.as_ref().ok_or(CommandError::NoPipeline { op: OP })?;
+                        let source =
+                            view.copy_source()
+                                .ok_or(DescriptorError::MissingCpuMirror {
+                                    slot: HeapSlot::new(slot),
+                                })?;
+                        writer.copy_from(HeapSlot::new(slot), source)?;
+                    }
+                    // The state transition is per draw even when the descriptor is reused: a
+                    // texture used as an attachment between two pushes must come back to SRV.
+                    self.transition_texture(texture, ResourceUse::ShaderRead)?;
+                    srv_index += 1;
+                }
+                DrawBinding::TexelBuffer {
+                    buffer,
+                    offset,
+                    length,
+                    format,
+                } => {
+                    let allocation = allocation
+                        .as_ref()
+                        .ok_or(CommandError::NoPipeline { op: OP })?;
+                    let slot =
+                        allocation
+                            .slot(srv_index)
+                            .ok_or(CommandError::BindingCountMismatch {
+                                op: OP,
+                                bindings: layout.srv_count() as usize,
+                                declared: layout.total() as usize,
+                            })?;
+                    self.transition_buffer(buffer, ResourceUse::ShaderRead)?;
+                    let view = SrvViewDescription::for_texel_buffer(*format, *offset, *length)?;
+                    let writer = writer.as_ref().ok_or(CommandError::NoPipeline { op: OP })?;
+                    writer.write_buffer_srv(HeapSlot::new(slot), buffer, &view)?;
+                    srv_index += 1;
+                }
+                DrawBinding::StructuredBuffer {
+                    buffer,
+                    offset,
+                    length,
+                    stride,
+                } => {
+                    let allocation = allocation
+                        .as_ref()
+                        .ok_or(CommandError::NoPipeline { op: OP })?;
+                    let slot =
+                        allocation
+                            .slot(srv_index)
+                            .ok_or(CommandError::BindingCountMismatch {
+                                op: OP,
+                                bindings: layout.srv_count() as usize,
+                                declared: layout.total() as usize,
+                            })?;
+                    self.transition_buffer(buffer, ResourceUse::ShaderRead)?;
+                    let view =
+                        SrvViewDescription::for_structured_buffer(*stride, *offset, *length)?;
+                    let writer = writer.as_ref().ok_or(CommandError::NoPipeline { op: OP })?;
+                    writer.write_buffer_srv(HeapSlot::new(slot), buffer, &view)?;
+                    srv_index += 1;
+                }
+                DrawBinding::StorageBuffer {
+                    buffer,
+                    offset,
+                    length,
+                    stride,
+                } => {
+                    let allocation = allocation
+                        .as_ref()
+                        .ok_or(CommandError::NoPipeline { op: OP })?;
+                    let slot = allocation.slot(uav_index + layout.uav_start()).ok_or(
+                        CommandError::BindingCountMismatch {
+                            op: OP,
+                            bindings: layout.uav_count() as usize,
+                            declared: layout.total() as usize,
+                        },
+                    )?;
+                    self.transition_buffer(buffer, ResourceUse::UnorderedAccess)?;
+                    let view =
+                        UavViewDescription::for_structured_buffer(*stride, *offset, *length)?;
+                    let writer = writer.as_ref().ok_or(CommandError::NoPipeline { op: OP })?;
+                    writer.write_buffer_uav(HeapSlot::new(slot), buffer, &view)?;
+                    uav_buffers.push(buffer);
+                    uav_index += 1;
+                }
+            }
+        }
+        if let (Some(allocation), Some(writer)) = (allocation.as_ref(), writer.as_ref()) {
+            // ERROR 690 pair: the reflected registers at the table tail get NULL descriptors in
+            // exactly the order the root signature ranges were appended.
+            for index in 0..layout.extra_srv_count() {
+                let slot = allocation.slot(layout.null_srv_start() + index).ok_or(
+                    CommandError::BindingCountMismatch {
+                        op: OP,
+                        bindings: layout.srv_count() as usize,
+                        declared: layout.total() as usize,
+                    },
+                )?;
+                writer.write_null_srv(HeapSlot::new(slot))?;
+            }
+            for index in 0..layout.extra_uav_count() {
+                let slot = allocation.slot(layout.null_uav_start() + index).ok_or(
+                    CommandError::BindingCountMismatch {
+                        op: OP,
+                        bindings: layout.uav_count() as usize,
+                        declared: layout.total() as usize,
+                    },
+                )?;
+                writer.write_null_uav(HeapSlot::new(slot))?;
+            }
+        }
+        if srv_total > 0 {
+            let Some(table) = plan.srv_table else {
+                return Err(CommandError::NoPipeline { op: OP });
+            };
+            let first = match cached_first {
+                Some(slot) => slot,
+                None => allocation
+                    .as_ref()
+                    .ok_or(CommandError::NoPipeline { op: OP })?
+                    .first_slot(),
+            };
+            let gpu = heap.gpu_handle(first)?;
+            // SAFETY: the table points inside the ring reservation (or the cached identical
+            // reservation) and the heap is bound.
+            unsafe { self.ring.list().SetGraphicsRootDescriptorTable(table, gpu) };
+        }
+        if layout.uav_count() > 0 || layout.extra_uav_count() > 0 {
+            let Some(table) = plan.uav_table else {
+                return Err(CommandError::NoPipeline { op: OP });
+            };
+            let allocation = allocation
+                .as_ref()
+                .ok_or(CommandError::NoPipeline { op: OP })?;
+            let first =
+                allocation
+                    .slot(layout.uav_start())
+                    .ok_or(CommandError::BindingCountMismatch {
+                        op: OP,
+                        bindings: layout.uav_count() as usize,
+                        declared: layout.total() as usize,
+                    })?;
+            let gpu = heap.gpu_handle(first)?;
+            // SAFETY: as for the SRV table.
+            unsafe { self.ring.list().SetGraphicsRootDescriptorTable(table, gpu) };
+            // A UAV write followed by a read in the same list needs an explicit UAV barrier;
+            // the state transition does not cover that hazard (5546-5555).
+            for buffer in uav_buffers {
+                self.uav_barrier(buffer)?;
+            }
+        }
+        if let Some(allocation) = allocation.as_ref() {
+            // Only a fully staged table is cacheable; the next draw with the same views reuses
+            // this reservation's descriptors and skips the copy and the ring reservation.
+            self.draw
+                .srv_cache
+                .store(layout, bindings, allocation.first_slot());
+        }
+        self.stats.descriptor_pushes += 1;
+        if allocation.is_some() {
+            self.stats.descriptors_written += u64::from(layout.total());
+        }
+        counter!("gpu.cmd.push_descriptors").inc();
+        diag!(
+            Level::Debug,
+            "[dx12-cmd] pushDescriptors bindings={} srv={} uav={} extra=+{}/+{} slots={}..{} \
+             reused={}",
+            bindings.len(),
+            layout.srv_count(),
+            layout.uav_count(),
+            layout.extra_srv_count(),
+            layout.extra_uav_count(),
+            cached_first
+                .or_else(|| allocation.as_ref().map(|a| a.first_slot()))
+                .unwrap_or(0),
+            cached_first
+                .or_else(|| allocation.as_ref().map(|a| a.first_slot() + layout.total()))
+                .unwrap_or(0),
+            skip_srv_copy
+        );
+        Ok(())
+    }
+
+    /// The full per-draw path: used for pipelines whose binding table exceeds the cached plan.
+    ///
+    /// The binding list must be the pipeline's captured binding table in the same order; the
+    /// class of every entry is re-derived from the pipeline here. A mismatch is a hard error.
+    fn push_descriptors_unplanned(
         &mut self,
         device: &Device,
         bindings: &[DrawBinding<'_>],
@@ -3006,15 +3484,16 @@ impl CommandContext {
         base_vertex: i32,
         start_instance: u32,
     ) -> Result<(), CommandError> {
-        let list = self.require_list("drawIndexedInstanced")?;
+        self.require_open("drawIndexedInstanced")?;
         if !self.in_render_pass {
             return Err(CommandError::NoRenderPass {
                 op: "drawIndexedInstanced",
             });
         }
-        // SAFETY: the list is open inside a pass; the arguments are plain integers.
+        // SAFETY: the list is open inside a pass; the arguments are plain integers. The list is
+        // borrowed directly (no AddRef/Release pair per draw).
         unsafe {
-            list.DrawIndexedInstanced(
+            self.ring.list().DrawIndexedInstanced(
                 index_count,
                 instance_count,
                 start_index,
@@ -3035,14 +3514,21 @@ impl CommandContext {
         start_vertex: u32,
         start_instance: u32,
     ) -> Result<(), CommandError> {
-        let list = self.require_list("drawInstanced")?;
+        self.require_open("drawInstanced")?;
         if !self.in_render_pass {
             return Err(CommandError::NoRenderPass {
                 op: "drawInstanced",
             });
         }
         // SAFETY: the list is open inside a pass; the arguments are plain integers.
-        unsafe { list.DrawInstanced(vertex_count, instance_count, start_vertex, start_instance) };
+        unsafe {
+            self.ring.list().DrawInstanced(
+                vertex_count,
+                instance_count,
+                start_vertex,
+                start_instance,
+            )
+        };
         self.stats.draws += 1;
         counter!("gpu.cmd.draws").inc();
         Ok(())

@@ -6265,33 +6265,38 @@ impl Bridge {
                 kind: "pushDescriptors",
                 source,
             })?;
-        let stats = encoder.context.stats();
-        diag!(
-            Level::Debug,
-            "[dx12-native] pushDescriptors ok ctx=0x{handle:016X} bindings={} cbv={} srv={} \
-             uav={} descriptors_written={}",
-            bindings.len(),
-            requests
-                .iter()
-                .filter(|request| request.kind == PushBindingKind::ConstantBuffer)
-                .count(),
-            requests
-                .iter()
-                .filter(|request| {
-                    matches!(
-                        request.kind,
-                        PushBindingKind::Texture
-                            | PushBindingKind::TexelBuffer
-                            | PushBindingKind::StructuredBuffer
-                    )
-                })
-                .count(),
-            requests
-                .iter()
-                .filter(|request| request.kind == PushBindingKind::StorageBuffer)
-                .count(),
-            stats.descriptors_written
-        );
+        // The three binding-class counts are diagnostic-only; formatting their arguments before
+        // `diag!` filters the level made every push scan the request list three times even when
+        // DEBUG is off (the shipped default). Compute them only when the line will be emitted.
+        if redstone_diag::enabled(Level::Debug) {
+            let stats = encoder.context.stats();
+            diag!(
+                Level::Debug,
+                "[dx12-native] pushDescriptors ok ctx=0x{handle:016X} bindings={} cbv={} srv={} \
+                 uav={} descriptors_written={}",
+                bindings.len(),
+                requests
+                    .iter()
+                    .filter(|request| request.kind == PushBindingKind::ConstantBuffer)
+                    .count(),
+                requests
+                    .iter()
+                    .filter(|request| {
+                        matches!(
+                            request.kind,
+                            PushBindingKind::Texture
+                                | PushBindingKind::TexelBuffer
+                                | PushBindingKind::StructuredBuffer
+                        )
+                    })
+                    .count(),
+                requests
+                    .iter()
+                    .filter(|request| request.kind == PushBindingKind::StorageBuffer)
+                    .count(),
+                stats.descriptors_written
+            );
+        }
         counter!("native.push_descriptors").inc();
         first_push_evidence(handle, bindings.len(), requests);
         Ok(())
@@ -13686,5 +13691,46 @@ mod tests {
         destroy_resource(texture);
         destroy_command_encoder(encoder);
         assert_probe_device_clean("P33 parallel bundle");
+    }
+
+    /// CPU-only profile of the Rust-only overhead around one LOD draw's two JNI calls.
+    ///
+    /// The game measurement attributes the Rust-vs-C++ gap to the per-draw path; the GPU-side
+    /// `cmd` layer has its own leased profile (`draw_path_perf_gpu`). This helper measures the
+    /// other Rust-only layers on this machine: the process-wide bridge mutex (taken once per
+    /// `pushDescriptors` and once per `drawIndexed`) and the handle-registry lookup every
+    /// binding/draw performs. It needs no D3D12 device.
+    ///
+    /// ```powershell
+    /// cd renderer
+    /// cargo test --release -p redstone-native bridge_lock_and_handle_lookup -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "CPU-only profiling helper; run explicitly with --ignored --nocapture"]
+    fn bridge_lock_and_handle_lookup_profile() {
+        const N: u64 = 2_000_000;
+        for _ in 0..1_000 {
+            with_bridge(|_| Ok(())).expect("warm bridge lock");
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..N {
+            with_bridge(|_| Ok(())).expect("bridge lock");
+        }
+        let lock_ns = started.elapsed().as_nanos() as f64 / N as f64;
+
+        let mut table = HandleTable::<u8>::default();
+        let handle = table.insert(7);
+        let started = std::time::Instant::now();
+        let mut sum = 0u64;
+        for _ in 0..N {
+            sum += u64::from(*table.get(handle).expect("handle lookup"));
+        }
+        let lookup_ns = started.elapsed().as_nanos() as f64 / N as f64;
+        assert_eq!(sum, 7 * N);
+        println!(
+            "native per-call overhead: bridge lock = {lock_ns:.2} ns; handle lookup = \
+             {lookup_ns:.2} ns; 2 locks + 3 lookups per draw ~= {:.1} ns",
+            2.0 * lock_ns + 3.0 * lookup_ns
+        );
     }
 }

@@ -314,6 +314,7 @@ fence, so it needs no `&Device` and can run from the render thread later.
   from the `DrawHeap` ring, writes the real descriptors and the reflected **NULL tail**, binds
   the SRV/UAV root tables at their real ring offset, and inserts one UAV barrier per storage
   buffer. A count/class mismatch is a typed error instead of the oracle's silent wrong slot.
+  The per-draw cost is covered in §7.2.
 * `dispatch_compute(device, &ComputePipeline, constants, srvs, uavs, groups)` — validates
   counts, enforces the 64-DWORD constant budget through `RootConstantLayout`, writes the
   per-slot compute table (`slot = ring slot % 3`), dispatches, inserts the UAV barriers and
@@ -321,6 +322,73 @@ fence, so it needs no `&Device` and can run from the render thread later.
 * `rebind_own_draw_state()` is the must-call restore. `ForeignDispatch::begin(&mut ctx)`
   returns a guard that holds the draw state, exposes the command list, and invalidates on
   drop — use it around every FFX/provider call (`success or failure`).
+
+### 7.2 The per-draw fast path (LOD draw-throughput work)
+
+The LOD profile (`1080p`, `lod_enabled=1`, RT/FG/HDR off, `render_scale=100`, 1188
+`dx12PushDescriptors` + `dx12DrawIndexed` pairs per frame, async/bundle path idle) put the
+Rust-vs-C++ gap in the serial per-draw path: `drawIndexed` 2.53 ms/frame vs the oracle's
+1.24 ms. The GPU-layer profile is the leased test
+`crates/gpu/tests/draw_path_perf_gpu.rs`, which records 1188 draws of the LOD shape
+(one 256-byte-strided CBV + one `VoxelLod` SRV, then `DrawIndexedInstanced`) and a
+terrain-like shape (4 CBV + 3 SRV), in release:
+
+```powershell
+python factory/cli.py lease acquire --kind gpu --owner w5-draw-perf --ttl 1800 --json
+$env:DX12_WORKSPACE = (Resolve-Path ..).Path
+cd renderer
+cargo test --release -p redstone-gpu --test draw_path_perf_gpu -- --ignored --nocapture
+```
+
+Measured ns/draw (median of 12 rounds of 1188 draws; `DX12_DEBUG_LAYER=1` also passes with
+`corruption=0 error=0 warning=0` and each frame's 64 texels exact):
+
+| variant | before | after |
+|---|---|---|
+| push+draw, LOD shape (CBV+SRV) | 374–384 | 127–144 |
+| push only, LOD shape | 253–257 | 37 |
+| push+draw, terrain shape (4 CBV+3 SRV) | 886 | 166–214 |
+| draw only (`DrawIndexedInstanced`) | 95–100 | 87–88 |
+| `transition_buffer` micro | 25–32 | 2–8 |
+| `DrawHeap::reserve` micro | 9.8 | 9.8 |
+| SRV staging `CopyDescriptorsSimple` micro | 138–140 | 138–140 (skipped on a hit) |
+
+What changed, and why it is semantics-preserving:
+
+1. **The pipeline-derived push plan is cached per bound pipeline.** `DrawState::push_plan`
+   holds the `PushTableLayout`, the expected `BindingClass` per entry, and the SRV/UAV root
+   table indices, all computed once in `set_pipeline`. Every push still compares the live
+   binding list against that class table and still returns the same typed
+   `BindingCountMismatch`/`BindingClassMismatch` errors; the three binding-class scans and the
+   layout construction merely moved off the draw path. A pipeline with more than
+   `MAX_PUSH_BINDINGS` (24) entries uses `push_descriptors_unplanned`, the original per-draw
+   validation.
+2. **The last staged SRV table is reused within a list.** Vanilla's per-chunk-section draws
+   bind the same atlas/lightmap/overlay views, so `SrvTableCache` keys
+   `(srv_count, extra_srv, (view gpu handle, backing resource)…)` and reuses the same ring
+   reservation's descriptors, skipping the `CopyDescriptorsSimple` copies and the ring
+   reservation. A ring slot is written once per list (the bumped pointer never returns), so a
+   cached table is byte-identical for the list's lifetime; `DrawState::invalidate` (called by
+   `begin`, `executeBundle`, `rebind_own_draw_state`) clears the cache, and the next list
+   selects a new ring section. Textures are still transition-tracked on every push (a texture
+   used as an attachment between two pushes must come back to `SHADER_RESOURCE`), and UAV
+   tables are never reused because their barriers are per draw.
+3. **Descriptor-heap start handles are cached at creation.** `DescriptorHeap` stores
+   `cpu_start`/`gpu_start`, so a copy or a table bind is pointer arithmetic instead of two COM
+   `Get*DescriptorHandleForHeapStart` calls per descriptor.
+4. **Transition same-state checks short-circuit in a per-context direct-mapped cache.**
+   `CommandContext::state_cache` mirrors the tracker's `(ResourceId, state)` for the draw
+   path; the tracker remains the only source of `StateBefore`, every state change updates the
+   mirror (including the render-pass attachment restore to `COMMON`), and `begin`/`end` clear
+   it. A cache miss falls through to the unchanged tracker path.
+5. **Recording calls do not clone the COM list to check it.** `require_open` replaces the
+   discarded `require_list` clone in `transition`, and the draw/draw-indexed methods borrow
+   the list directly instead of `AddRef`/`Release` per call.
+
+The JNI side (scratch arrays, lazy parallel-array reads) is in `JNI-BRIDGE.md` §4.6.1. The
+remaining measured bottleneck after these changes is the D3D12 runtime's own
+`DrawIndexedInstanced` (~87 ns/draw, the same call the oracle records) plus the Java-side
+per-draw bookkeeping, which the native rewrite cannot remove.
 
 ### 7.1 Indirect draws
 
@@ -547,7 +615,7 @@ context forever); `clear` and the teardown gates rely on that.
 | Async bundle handle | A recorded bundle is returned as a generation-checked registry handle, not the oracle's raw `ID3D12GraphicsCommandList*`. Java only passes it back to `dx12ExecuteBundle`/`dx12AsyncExecutorAddBundle`, so the contract is unchanged and a stale bundle now fails typed instead of executing freed memory (`JNI-BRIDGE.md` §20.2) |
 | Buffer-copy alignment | D3D12 requires 4-byte aligned offsets/sizes; the oracle forwarded whatever Java sent. Here a misaligned copy is a typed error instead of a debug-layer ERROR |
 | `copy_texture_to_buffer` compact path | Preserved (S5 residual). Fixing needs the padded readback allocation contract on the Java side |
-| `pushDescriptors` binding order | The oracle trusted the draw list to match the creation order; here a count/class mismatch is an error. Same result for the oracle's inputs, and the "setUniform(9) out of range" class cannot recur |
+| `pushDescriptors` binding order | The oracle trusted the draw list to match the creation order; here a count/class mismatch is an error. Same result for the oracle's inputs, and the "setUniform(9) out of range" class cannot recur. The class table is precomputed per pipeline and the last identical SRV table is reused within a list (§7.2), so the check survives while its per-draw cost does not |
 | `CopyBufferRegion` HRESULT | The `windows` wrapper returns `()` for `ExecuteCommandLists`/`Copy*`; device loss is detected at `Signal` and at the wait, and reported through `Device::report_device_lost` |
 | D3D12 readback of `UPLOAD` sources for the repack | The oracle read through the mapping it held; `Buffer::map` exposes `MAP_WRITE` on an UPLOAD heap, and the repack reads through that write mapping before submission. Documented at the call site |
 | Arbitrary-value colour clears | Allowed (W3 clears to fog/background colours) but counted (`gpu.cmd.clear.color.mismatch`) and logged once when the value differs from the creation-time hint; `clear_color_optimized` is the pairing-safe API. The optimized clear value is derived only by `resource.rs`, so it cannot be set by a caller argument (manifest §4) |
