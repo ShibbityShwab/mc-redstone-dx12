@@ -362,6 +362,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   `capture --no-launch` or certified by the report's `mod_jar` check; a fresh one-deploy 3+3 run is the
   remaining in-world step. Docs/tests: `renderer/docs/PARITY-REPRO.md` §5, 24 CPU tests (one corpus test
   skipped unless `PARITY_CAPTURE_CORPUS` is set).
+- Fresh masked-dynamic attempt (2026-12-14, 3+3 after RR cloud fix): **FAIL**, kept-region
+  **35.53 dB** vs the 41.5 dB bound, MAE 0.00288 vs 0.0028, only **5/9** content-valid pairs; Rust
+  mask readback is absent. The report is not accepted as a parity verdict. The independent foliage
+  probe found a **registration defect**: the C++ `attr-nrc` capture is shifted **7.62 px** vs the other
+  captures, so the old C++×Rust E4-B/E4-C numbers are void. A registration precondition is required
+  before the masked gate is meaningful.
 - RDNA4/product audit (2026-12-14, `docs/RDNA4-AUDIT-2026-12-14.md`): the tree is **AMD-targeted but not
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
