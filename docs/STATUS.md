@@ -223,6 +223,18 @@ is a user-facing configuration, not a baseline.
     compiled, mechanical COMPLETE. **Partial:** this is not linear-HDR per-signal temporal
     accumulation; history remains post-tonemap display-space; no NRC retraining, no populated-entity
     visual capture, full 27-row capture in progress.
+  - **Full C10 ultimate capture (2026-12-14, `ultimate-full-c10`):** all 4 launches (allon, fg-off,
+    hdr-off, all-off) exited 0; **27 rows, mechanical COMPLETE, 0 gaps**; all-on median **85.59 fps
+    ≥60 MET**; required `path_trace` and `path_trace_rr` diag observed; 2560×1440, HDR10 surface,
+    C10 build `e33c04e`. Verdict **awaiting_user_review**, not Remix parity; populated entities and
+    NRC retraining remain outside this capture. Artifact:
+    `bench/showroom/runs/ultimate-full-c10/report.md` and `contact.png`.
+  - **Stage-C11 linear-HDR preview history (2026-12-14, `d44c9ce`):** two-pass RGBA16F linear target →
+    camera-continuous relative-clamp history → separate ACES/sRGB tone-map pass. In-client:
+    `Stage-C linear-HDR preview history active: 1715x964`, RR four-signal active, no pipeline/copy/
+    shader errors; stage-on **90.71 fps**, on-b 86.38, luma **0.518** vs hybrid .488, mechanical
+    COMPLETE. **Partial:** accumulates the post-RR guided composite, not four separately reprojected
+    linear-HDR signal buffers; carrier remains 8-bit sRGB decoded to linear; no NRC retraining.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
