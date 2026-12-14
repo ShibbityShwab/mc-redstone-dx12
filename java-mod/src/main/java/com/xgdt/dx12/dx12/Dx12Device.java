@@ -986,27 +986,11 @@ public class Dx12Device implements GpuDeviceBackend {
             "DX12",       // backendName
             timestampPeriod,
             // 26.4 replaced maxColorAttachments with maxTexelBufferElements (last component) and
-            // expects maxDrawIndirectDrawCount in position 6. A nonzero value is the switch for
-            // RenderSystem.isMultidrawIndirectAvailable() (limit > 0 && nonZeroFirstInstance &&
-            // !hints.multiDrawIndirectHasKnownIssues): vanilla then compiles the MULTIDRAW_TERRAIN
-            // pipeline and ChunkSectionsToRender$DrawIndirect submits one ExecuteIndirect per
-            // terrain group instead of one drawIndexed per section (~1,188/frame in the LOD profile).
-            // 65535 is the value the 26.3 build used before the indirect path was disabled; vanilla
-            // clamps each call to min(drawCount, limit), so a larger group is split, not truncated.
-            //
-            // The 26.3 restriction was a correctness fix, not a preference: sections went missing
-            // on that indirect path. 26.4 changed the relevant contract: the args are five UINTs
-            // (indexCount, instanceCount, firstIndex, baseVertex, baseInstance), exactly D3D12's
-            // D3D12_DRAW_INDEXED_ARGUMENTS with stride 20, and the old per-group vertex-buffer
-            // slices are gone -- per-section data is now a per-instance CHUNK_DATA_INSTANCED
-            // vertex buffer selected by baseInstance (StartInstanceLocation). The args-buffer
-            // readback prerequisite from STATUS-26.3 is still open; the in-world bench must show
-            // complete terrain, sane per-entry indexCount, and a large drop in drawIndexed/frame
-            // before this is considered proven.
-            //
+            // expects maxDrawIndirectDrawCount in position 6. maxDrawIndirectDrawCount stays 0 so
+            // vanilla uses its per-draw/interleaved terrain strategy (the 26.3 chunk fix);
             // maxTexelBufferElements = 2^27 (D3D12 tier-1 limit) gives the 64 MiB staging buffer
             // SectionRenderDispatcher derives from it (0 here meant "staging buffer of size 0").
-            new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 65535, 134217728),
+            new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 0, 134217728),
             // 26.4 added a leading `dxgiSurface` component: DXGI-backed D3D12 swapchain => true.
             new DeviceFeatures(true, true, true, false, false, true, true, true, true),
             Set.of(),
