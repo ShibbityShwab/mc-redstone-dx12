@@ -312,3 +312,19 @@ dynamic-parity waiver (AC4) is acceptable *only after* AC8.
   (lines 37–982 exception list, 983–992 MIT-style grant),
   [DLL-DISTRIBUTION.md](DLL-DISTRIBUTION.md) and [PROVENANCE.md](PROVENANCE.md),
   [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) (committed, `5b86924`).
+
+---
+
+## 8. Final W7 decisions (2026-12-14, owner)
+
+- **Cutover:** merge the Rust-only W7 candidate now; the documented dynamic
+  cloud/foliage residual and empty Rust mask series are accepted as known residual,
+  not claimed as parity.
+- **Gate basis:** 1440p, all-on, **≥60 fps**. This is the acceptance target; current
+  720p evidence does not establish it, so a 1440p measurement remains required.
+- **Public name:** **Redstone Renderer**. Keep the existing `redstonerender` mod id,
+  Java package, ABI, config file, and save compatibility; rebrand user-visible
+  name/metadata/docs only.
+- **Distribution:** private open-source build; unsigned artifacts and bundled AMD
+  signed DLLs are accepted. The AMD binary notice and no-reverse-engineering boundary
+  still apply. No legal review or code-signing step is required for this private build.
