@@ -10,11 +10,22 @@
 //!   the create (with and without `TRY_FORCE_WMMA`), one inference dispatch, and the stride proof
 //!   (`predictionOutputs` writes exactly `3 * N` words, deterministically, with a clean guard).
 //!
-//! This module ports the **provider, context, config contract, worker prewarm and the 44/12/4
-//! buffer contract** plus the synthetic context/contract/inference/readback probe. The live frame
-//! path (`dx12NrcFrame`, stages A–D) is the next milestone: it needs the five compute kernels from
-//! `renderer/crates/shaders/hlsl/nrc_gi.hlsl` compiled to DXIL, the caller-owned `predTex`/`giTex`
-//! textures and the shared TLAS/depth accessors (see `renderer/docs/FFX.md` §9.4).
+//! This module ports the **provider, context, config contract, worker prewarm, the 44/12/4 buffer
+//! contract and the live stages A–D frame path** (`nrc_gi.cpp:1426-2106`) plus the synthetic
+//! context/contract/inference/readback probe retained as the offscreen gate. The seven kernels are
+//! the build-time `cs_6_5` artifacts from `renderer/crates/shaders/hlsl/nrc_gi.hlsl` (see
+//! `renderer/docs/FFX.md` §8.7/§9.4).
+//!
+//! # Oracle parity notes
+//!
+//! * `native/src/nrc_gi_hlsl.h` — the shader text the frozen DLL compiles at runtime — is **stale**:
+//!   it declares source SHA-256 `eba62f2b…`, while `native/shaders/nrc_gi.hlsl` and this crate's copy
+//!   are `ba30a880…` (LF-normalised) and contain the 2026-12-11 unbounded-prediction guards. A/B
+//!   parity therefore compares *statistics*, not shader bit-identity; the port follows the source,
+//!   as `PORTING-MANIFEST-ffx.md` §8 requires, and never the generated header.
+//! * The live path reproduces the frozen host's one-time provider-buffer promotion
+//!   (`providerBuffersPromoted`, `nrc_gi.cpp:1899-1909`) and resets the cache when a learning-rate
+//!   knob changes (`nrcGiConfigure`, `nrc_gi.cpp:902-920`).
 //!
 //! # Honesty rules
 //!
@@ -23,9 +34,9 @@
 //!   [`crate::contract::BufferContract`].
 //! * [`NrcRuntime::prewarm`] starts the worker and reports only "started"; it never waits. The frame
 //!   path polls [`NrcRuntime::ensure`], which returns `Ok(false)` while the context is compiling.
-//! * There is no "active" answer in this module. `dx12NrcFrame` is deferred and returns `false`
-//!   with one evidence line naming the exact missing stage; Java then latches NRC off for the
-//!   session exactly as it does after any frame failure.
+//! * `dx12NrcFrame` records the A–D chain on the game command list. A recording or dispatch failure
+//!   is still a hard `false` with one evidence line (Java latches NRC off), never a silent partial
+//!   frame.
 //! * The synthetic probe destroys its own context before returning, so it cannot leave the live
 //!   runtime claiming to be ready.
 //! * The create flags are **0**: no `TRY_FORCE_WMMA` (`nrc_gi.cpp:752`; the frozen smoke test
@@ -528,6 +539,10 @@ pub struct NrcRuntime {
     versions_logged: bool,
     provider: Option<ProviderVersion>,
     buffers: Option<NrcBuffers>,
+    /// The frozen host's `providerBuffersPromoted` latch (`nrc_gi.cpp:1899-1909`): the five
+    /// provider buffers are created in `COMMON` and promoted to `UNORDERED_ACCESS` once, on the
+    /// first recorded frame, before any kernel or provider dispatch touches them.
+    provider_promoted: bool,
     capacity_inference: u32,
     capacity_training: u32,
     render: Option<(u32, u32)>,
@@ -597,6 +612,7 @@ impl NrcRuntime {
             versions_logged: false,
             provider: None,
             buffers: None,
+            provider_promoted: false,
             capacity_inference: 0,
             capacity_training: 0,
             render: None,
@@ -673,8 +689,9 @@ impl NrcRuntime {
     /// `dx12NrcConfigure`: clamp the Java push and log a change.
     ///
     /// Returns whether anything changed (the frozen host logs only on change). A learning-rate
-    /// change restarts the schedule and resets the cache in the frozen host; here the reset is
-    /// recorded for the (deferred) frame path, because nothing is dispatched yet.
+    /// change restarts the schedule and resets the cache in the frozen host (`nrc_gi.cpp:902-920`);
+    /// the reset is scheduled here and fires on the next recorded frame through the explicit-reset
+    /// branch of [`decide_reset`], exactly like the frozen `g.resetNext = true`.
     pub fn set_config(&mut self, config: NrcConfig) -> bool {
         let clamped = config.clamped();
         let was_enabled = self.config.enabled;
@@ -723,9 +740,14 @@ impl NrcRuntime {
             );
         }
         if was_enabled && lr_changed {
+            // The frozen host keeps the weights but declares a phase boundary: reset the cache and
+            // restart the half-life clock, so "rate A for N frames, then rate B" is two clean,
+            // comparable runs instead of one state shaped by both (`nrc_gi.cpp:895-920`).
+            self.frame_state.reset_next = true;
+            self.frame_state.train_steps = 0;
             evidence(
-                "[dx12-nrc-gi] learning-rate knobs changed -> cache reset, schedule restarted \
-                 (recorded; stage C/D dispatch is deferred)",
+                "[dx12-nrc-gi] learning-rate knobs changed -> cache reset scheduled for the next \
+                 frame, schedule restarted",
             );
         }
         changed
@@ -1076,6 +1098,7 @@ impl NrcRuntime {
                 buffers.alloc_bytes() as f64 / 1_048_576.0
             ));
             self.buffers = Some(buffers);
+            self.provider_promoted = false;
             self.frame_state = NrcFrameState::default();
             self.diag = NrcDiag::default();
         }
@@ -1207,6 +1230,7 @@ impl NrcRuntime {
             self.destroy_context(&mut context);
         }
         self.buffers = None;
+        self.provider_promoted = false;
         self.live.clear();
         self.provider = None;
         self.render = None;
@@ -2833,7 +2857,11 @@ impl NrcLiveState {
                 device,
                 bytes.max(4),
                 D3D12_HEAP_TYPE_DEFAULT,
-                D3D12_RESOURCE_STATE_COMMON,
+                // The frozen host creates every engine-owned working buffer in UNORDERED_ACCESS
+                // (`nrc_gi.cpp:1092-1118`): they are only ever touched by the seven compute
+                // kernels and the readback copies, so there is no promotion to wait for and the
+                // readback's UAV -> COPY_SOURCE -> UAV transitions are truthful from frame one.
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             )
             .map_err(|error| FfxError::Argument {
@@ -3553,6 +3581,25 @@ fn decide_reset(
     Some(ResetOutcome::Reset { reason, detail })
 }
 
+/// The frozen learning-rate schedule (`nrc_gi.cpp:1717-1725`).
+///
+/// `lr = base * 0.5^(completedTrainingFrames / halfLife)`, floored at `base * lrFloor`. A
+/// non-positive base means "keep the provider's own rate", and a zero half-life keeps the base rate
+/// for the whole phase. The caller passes the count *before* this frame's training step is counted,
+/// which is what the frozen host does.
+fn scheduled_learning_rate(config: &NrcConfig, train_steps: i64) -> f32 {
+    if config.learning_rate <= 0.0 {
+        return 0.0;
+    }
+    let mut scale = 1.0f32;
+    if config.lr_half_life > 0 {
+        scale = 0.5f32
+            .powf(train_steps as f32 / config.lr_half_life as f32)
+            .max(config.lr_floor);
+    }
+    config.learning_rate * scale
+}
+
 /// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
 #[allow(clippy::too_many_arguments)]
 fn build_params(
@@ -3935,6 +3982,7 @@ impl NrcRuntime {
             last_frame_log,
             disabled,
             provider,
+            provider_promoted,
             ..
         } = self;
         let cfg = *config;
@@ -4020,20 +4068,13 @@ impl NrcRuntime {
         }
         let do_train = cfg.train_samples > 0 && frame % u64::from(cfg.train_every.max(1)) == 0;
         let effective_train = if do_train { cfg.train_samples } else { 0 };
+        // The frozen host computes this frame's rate from the *completed* training-frame count and
+        // increments the clock afterwards (`nrc_gi.cpp:1717-1731`), so a half-life is measured in
+        // training frames that have already run.
+        let learning_rate = scheduled_learning_rate(&cfg, frame_state.train_steps);
         if do_train {
             frame_state.train_steps += 1;
         }
-        let learning_rate = if cfg.learning_rate > 0.0 {
-            let mut scale = 1.0f32;
-            if cfg.lr_half_life > 0 {
-                scale = 0.5f32
-                    .powf(frame_state.train_steps as f32 / cfg.lr_half_life as f32)
-                    .max(cfg.lr_floor);
-            }
-            cfg.learning_rate * scale
-        } else {
-            0.0
-        };
         frame_state.last_lr = learning_rate;
         frame_state.last_do_train = do_train;
         frame_state.grid_count = state.grid_count;
@@ -4073,6 +4114,26 @@ impl NrcRuntime {
         )?;
         state.write_descriptors(device.raw_device(), buffers, inputs);
         state.bind(&list);
+
+        // The five provider buffers are created in COMMON and handed to the provider as UAVs. The
+        // frozen host promotes them once, on the first recorded frame (`nrc_gi.cpp:1899-1909`), so
+        // the provider's own barriers are the only ones it has to reason about after that. This is
+        // the `providerBuffersPromoted` latch, not a per-frame transition.
+        if !*provider_promoted {
+            *provider_promoted = true;
+            for buffer in buffers.all() {
+                record_transition(
+                    &list,
+                    buffer.raw(),
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                );
+            }
+            evidence(format!(
+                "[dx12-nrc-gi] frame {frame}: promoted the five provider buffers COMMON -> \
+                 UNORDERED_ACCESS"
+            ));
+        }
 
         // Stage A: counters + metric, then the grid emission.
         state.dispatch(&list, PSO_CLEAR, 1, 1);
@@ -5247,6 +5308,93 @@ mod tests {
         };
         assert!(runtime.set_config(disabled));
         assert!(!runtime.config().enabled);
+    }
+
+    #[test]
+    fn a_learning_rate_change_schedules_the_frozen_cache_reset() {
+        let mut runtime = NrcRuntime::new();
+        let enabled = NrcConfig {
+            enabled: true,
+            ..NrcConfig::default()
+        };
+        assert!(runtime.set_config(enabled));
+        // Simulate a live session that has already consumed the init reset and trained.
+        runtime.frame_state.reset_next = false;
+        runtime.frame_state.train_steps = 37;
+
+        // A push that changes only a non-learning-rate knob must not invalidate the cache.
+        let gain_only = NrcConfig {
+            gain: 1.5,
+            ..enabled
+        };
+        assert!(runtime.set_config(gain_only));
+        assert!(
+            !runtime.frame_state.reset_next,
+            "gain/debug/mask changes are not phase boundaries"
+        );
+        assert_eq!(runtime.frame_state.train_steps, 37);
+
+        // Any of the three learning-rate knobs is a phase boundary in the frozen host
+        // (`nrc_gi.cpp:902-920`): the cache resets and the half-life clock restarts.
+        let new_rate = NrcConfig {
+            learning_rate: 0.01,
+            ..gain_only
+        };
+        assert!(runtime.set_config(new_rate));
+        assert!(
+            runtime.frame_state.reset_next,
+            "the next recorded frame must carry FFX_RADIANCE_CACHE_RESET"
+        );
+        assert_eq!(runtime.frame_state.train_steps, 0);
+
+        // The half-life and floor are part of the same phase (the frozen comparison is on all
+        // three), and an unchanged push after the reset must not schedule another one.
+        runtime.frame_state.reset_next = false;
+        runtime.frame_state.train_steps = 12;
+        let half_life = NrcConfig {
+            lr_half_life: 96,
+            ..new_rate
+        };
+        assert!(runtime.set_config(half_life));
+        assert!(runtime.frame_state.reset_next);
+        assert_eq!(runtime.frame_state.train_steps, 0);
+        runtime.frame_state.reset_next = false;
+        runtime.frame_state.train_steps = 12;
+        assert!(
+            !runtime.set_config(half_life),
+            "identical push is not a change"
+        );
+        assert!(!runtime.frame_state.reset_next);
+        assert_eq!(runtime.frame_state.train_steps, 12);
+    }
+
+    #[test]
+    fn the_learning_rate_schedule_matches_the_frozen_half_life_math() {
+        let config = NrcConfig {
+            learning_rate: 0.002,
+            lr_half_life: 4,
+            lr_floor: 0.25,
+            ..NrcConfig::default()
+        };
+        assert_close(scheduled_learning_rate(&config, 0), 0.002);
+        assert_close(scheduled_learning_rate(&config, 4), 0.001);
+        assert_close(scheduled_learning_rate(&config, 8), 0.0005);
+        // At 12 steps the half-life scale would be 0.125; the 0.25 floor keeps 0.0005.
+        assert_close(scheduled_learning_rate(&config, 12), 0.0005);
+        assert_close(scheduled_learning_rate(&config, 16), 0.0005);
+        // A zero half-life keeps the base rate for the whole phase.
+        let constant = NrcConfig {
+            lr_half_life: 0,
+            ..config
+        };
+        assert_close(scheduled_learning_rate(&constant, 10_000), 0.002);
+        // A non-positive base means "keep the provider's own rate".
+        let provider = NrcConfig {
+            learning_rate: 0.0,
+            ..config
+        };
+        assert_close(scheduled_learning_rate(&provider, 4), 0.0);
+        assert_close(scheduled_learning_rate(&provider, 0), 0.0);
     }
 
     #[test]
