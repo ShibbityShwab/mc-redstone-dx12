@@ -2274,6 +2274,11 @@ def check_validation_log_policy(repo: Path) -> dict:
         if log_path.is_file():
             try:
                 tool = _load_python_tool(tool_path, "factory_w6_validation_audit")
+                raw = log_path.read_bytes()
+                if hashlib.sha256(raw).hexdigest() != sha:
+                    errors.append("present sink log sha256 differs from evidence")
+                if int(evidence.get("sourceLogBytes") or 0) != len(raw):
+                    errors.append("present sink log size differs from evidence")
                 result = tool.classify_text(
                     log_path.read_text(encoding="utf-8", errors="replace"), policy
                 )

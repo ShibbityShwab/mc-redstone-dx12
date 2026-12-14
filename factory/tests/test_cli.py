@@ -297,15 +297,16 @@ class FactoryCliTest(unittest.TestCase):
             "[t=4ms] [val] sev=WARNING id=820 count=2 desc=fixture\n"
             "[t=5ms] [val-session] end pid=1 total=2 unique=1\n"
         )
-        write(self.repo / "dll-diag-validation-fixture.log", validation_log)
+        log_path = self.repo / "dll-diag-validation-fixture.log"
+        write(log_path, validation_log)
+        log_bytes = log_path.read_bytes()
         now = datetime.now(timezone.utc).isoformat()
         write(self.repo / "renderer/tools/validation/evidence.json", json.dumps({
             "schema": "factory/validation-evidence/1",
             "recordedAt": now,
             "sourceLog": "dll-diag-validation-fixture.log",
-            "sourceLogBytes": len(validation_log.encode("utf-8")),
-            "sourceLogSha256": hashlib.sha256(
-                validation_log.encode("utf-8")).hexdigest(),
+            "sourceLogBytes": len(log_bytes),
+            "sourceLogSha256": hashlib.sha256(log_bytes).hexdigest(),
             "sourceLogMtime": now,
             "sessionCount": 1,
             "sessions": [{"session": 1, "pid": 1, "complete": True, "error": 0,
