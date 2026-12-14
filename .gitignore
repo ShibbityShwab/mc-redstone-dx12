@@ -58,3 +58,4 @@ __pycache__/
 renderer/target/
 renderer/out/
 renderer/.tmp/
+java-mod/logs/
