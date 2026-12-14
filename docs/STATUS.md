@@ -409,6 +409,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   implementing the loader/lifecycle fixes. Runtime trust enforcement stays frozen: every revision still
   hangs Rust startup, and the audit's recommendation to merge `dfaf8d6` is not accepted until a stack
   dump explains it.
+- FFX loader hardening integrated (2026-12-14, `0beba75`): `LoadLibraryExW` with DLL-dir/System32
+  dependency search, per-load `GetModuleFileNameW` identity check, no System32/CWD/PATH fallback and
+  no `DX12_ALLOW_SYSTEM_FFX`; upscale context now uses the SEH guard. 103 FFX tests pass; client smoke
+  still pending. `dxcompiler.dll` in `rt/src/dxr/dxc.rs` still uses a bare load (F7 remainder).
 - RT/denoise prior-art audit (2026-12-14, `docs/PRIOR-ART-RT-2026-12-14.md`): the G-buffer `3e-4`
   no-surface rule is also a **166.7-block reversed-Z cutoff**, so direct shadows are removed for far
   surfaces; the C++ oracle uses `1e-6`. Fixes: surface-class mask + true view-Z, `Load` for 1:1
