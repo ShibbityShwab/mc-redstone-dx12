@@ -6853,6 +6853,30 @@ impl Bridge {
         self.active_surface.unwrap_or(0)
     }
 
+    /// Raw `ID3D12Device*` for Java interop/diagnostics (0 before device creation).
+    fn device_raw_handle(&self) -> u64 {
+        self.session
+            .as_ref()
+            .map(|session| session.device.raw_device() as *const _ as usize as u64)
+            .unwrap_or(0)
+    }
+
+    /// Raw `ID3D12CommandQueue*` for Java interop/diagnostics.
+    fn queue_raw_handle(&self) -> u64 {
+        self.session
+            .as_ref()
+            .map(|session| session.device.queue().raw() as *const _ as usize as u64)
+            .unwrap_or(0)
+    }
+
+    /// The active surface's current back-buffer colour resource, or 0.
+    fn active_color_texture_handle(&self) -> u64 {
+        self.active_surface
+            .and_then(|handle| self.surfaces.get(handle).ok())
+            .map(|surface| surface.back_buffer_handle() as u64)
+            .unwrap_or(0)
+    }
+
     /// `dx12ReadbackSurfacePixels`: a serializing 3x3 RGBA sample of the current back buffer.
     ///
     /// Mirrors the oracle's diagnostic (`dx12_surface.cpp:1886-2029`): wait idle, copy the whole
@@ -9114,6 +9138,19 @@ pub(crate) fn surface_is_suboptimal(handle: u64) -> Result<bool, BridgeError> {
 /// `dx12GetActiveSurfaceHandle`: `0` before the first successful configure / after destroy.
 pub(crate) fn active_surface_handle() -> u64 {
     with_bridge(|bridge| Ok(bridge.active_surface_handle())).unwrap_or(0)
+}
+
+/// Raw device/queue/active-colour handles for the ABI's interop exports.
+pub(crate) fn device_raw_handle() -> u64 {
+    with_bridge(|bridge| Ok(bridge.device_raw_handle())).unwrap_or(0)
+}
+
+pub(crate) fn queue_raw_handle() -> u64 {
+    with_bridge(|bridge| Ok(bridge.queue_raw_handle())).unwrap_or(0)
+}
+
+pub(crate) fn active_color_texture_handle() -> u64 {
+    with_bridge(|bridge| Ok(bridge.active_color_texture_handle())).unwrap_or(0)
 }
 
 /// `dx12ReadbackSurfacePixels`: `int[36]` of 3x3 RGBA samples.

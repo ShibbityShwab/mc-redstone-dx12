@@ -242,7 +242,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   The earlier 857x482/flipped capture was the pre-present fallback, now fixed; this is the first valid
   visual parity measurement and a real remaining gap, not a capture artifact.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
-  **124 implemented and 75 bare default-return stubs**. Some are intentional (W6 dead parallel-bundle,
+  **127 implemented and 72 bare default-return stubs** after the device/queue/active-colour handle fixes.
+  Some are intentional (W6 dead parallel-bundle,
   NGX/DLSS/XeSS, orphans), but product-reachable stubs remain: async render/window/device-handle family,
   LOD/shader-pack compute pipeline + dispatch, `dx12DrawIndexedIndirect`/`dx12DrawIndirect`, and texture
   readback/dump. The capture stub is fixed. This list is now the enforcement backlog; ABI presence alone

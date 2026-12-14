@@ -685,7 +685,9 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveColorText
     _class: JClass<'_>,
     _ctx: jlong,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> {
+        Ok(crate::state::active_color_texture_handle() as jlong)
+    })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -726,7 +728,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetDeviceHandle(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> { Ok(crate::state::device_raw_handle() as jlong) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
@@ -758,7 +760,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetQueueHandle(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> { Ok(0) })
+    env.with_env(|_env| -> JniResult<jlong> { Ok(crate::state::queue_raw_handle() as jlong) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
