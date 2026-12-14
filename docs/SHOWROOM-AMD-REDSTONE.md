@@ -417,7 +417,7 @@ Notes:
 # Stage-C seven: four-signal RR + PBR values + water/glass entry/exit transport + history preview: rt_path_trace=1 dispatches the DXR prototype; the preview
 # preserves the hybrid texture/entity/water carrier and modulates it with path-traced diffuse,
 # indirect/local-light and specular signals. Full RR consumption/materials/entities remain
-# Stage-C work. Maturity is stage-c10-linear-light-aces-preview; COMPLETE is a mechanical capture gate, not a
+# Stage-C work. Maturity is stage-c11-linear-hdr-history-preview; COMPLETE is a mechanical capture gate, not a
 # full-Remix-parity claim.
 $env:DX12_RT_COMPOSITE = "1"        # optional: res-rt-options opt-in, only after it is merged
 python scripts\showroom.py run `

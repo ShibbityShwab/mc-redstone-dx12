@@ -416,3 +416,49 @@ the preview composite's final display-space mapping was replaced with a linear-l
   tone-map change yet.
 - C8 remains reverted/unverified and is not included. Manifest maturity is
   `stage-c10-linear-light-aces-preview`.
+
+## 15. Follow-up slice: two-pass linear-HDR accumulation target + final tone-map pass
+
+After lead captured Stage-C10 on main (Java tone-map tests pass, embedded HLSL compiled, RR/history
+active, stage-on 86.91 fps / on-b 86.75, luma .524 vs pt-off .488, contact bright, no validation
+errors; full 27-row capture started), the display-space preview history was replaced by a
+linear-HDR accumulation target:
+
+- `Dx12PathTracePass` now owns an RGBA16F `rt-path-trace linear hdr` render target
+  (`TEXTURE_BINDING | RENDER_ATTACHMENT`) and allocates the history texture as **RGBA16F**
+  (`rt-path-trace linear history`) rather than same-format RGBA8 display colour.
+- `COMPOSITE_PS` now returns linear HDR guided radiance: sRGB-decoded carrier modulated by the
+  existing path-trace gain/tint/linear ambient/specular evidence, with **no tone map inside** this
+  pass. RGBA16F alpha is 1.0 for covered/uncovered pixels.
+- `COMPOSITE_HISTORY_PS` (camera/size/continuity gated as before) now clamps and mixes the previous
+  history in **linear HDR** with a relative clamp window (`lo = current*0.75 - 0.02`,
+  `hi = current*1.25 + 0.02`) and 0.65 history / 0.35 current. This is a linear-light temporal
+  accumulation stabilizer over the RR-denoised signals, not the previous display-space ±0.06 clamp.
+  It is copied back from the linear render target via `dx12CopyTextureToTexture` (RGBA16F→RGBA16F).
+- A second full-screen pass, `TONEMAP_PS`, reads the linear target and performs the C10 final
+  exposure (`× 0.65`) + Narkowicz ACES fit + exact sRGB encode into the caller's display colour
+  target. `tonemapPipeline(format)` is cached/destroyed alongside the other helper pipelines.
+- First-active history log now reads
+  `[rt-path-trace] Stage-C linear-HDR preview history active: WxH (camera-continuous, relative HDR
+  clamp, 0.65 history mix)`.
+- `PathTraceToneMap`/its 3 JUnit tests still pin the final transfer constants; the helper and
+  `Dx12PathTracePass` compile with standard javac, tests **3/3 pass**.
+
+**Honest remaining limits:**
+
+- **NRC retraining is NOT implemented.** Existing NRC remains on its old inputs; no new cache
+  training/feedback for path-trace signals was added.
+- Per-signal temporal filtering remains AMD’s four-signal RR context. This new history accumulates
+  the **post-RR linear-light guided composite**, not four separate linear-HDR signal buffers with
+  independent reprojection; there is no per-pixel motion vector disocclusion for the helper history
+  (camera cuts/size/format/frame gaps reset; relative HDR clamp limits animation ghosting).
+- This is an HDR-capable linear accumulation/tonemap path, but the carrier is still an sRGB
+  8-bit hybrid scene copy decoded to linear (not a full scene-linear HDR G-buffer).
+- HLSL is embedded in Java; only javac/JUnit were run locally. The two new pipeline passes and
+  `RENDER_ATTACHMENT | TEXTURE_BINDING` RGBA16F target must be validated in client; no client/GPU
+  capture of this change yet. If pipeline creation fails, the helper logs and leaves the hybrid
+  image; if the linear history copy fails it logs and continues without history.
+- No populated-entity visual proxy check was added; only the passing deterministic GPU probe
+  (`entityProxyPixels=370`) exists. Full 27-row ultimate capture is running externally on C10.
+- C8 remains reverted/unverified and is not included. Maturity is
+  `stage-c11-linear-hdr-history-preview`.
