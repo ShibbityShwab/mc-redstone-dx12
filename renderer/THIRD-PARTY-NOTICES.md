@@ -9,7 +9,7 @@
 
 This bundle discharges the third-party notice obligations for the crates.io packages used by the Rust renderer under `renderer/` (the `redstone-*` workspace crates plus the `dx12host` tool). It covers the packages linked into `dx12_mc.dll` and the build-time / proc-macro packages that execute while that DLL is built.
 
-- Lockfile: `renderer/Cargo.lock` (SHA-256 `f78f5fa98881a30ed58f3c86234657302efe7a1e625f568aa7ceb0486b0a73e9` over LF-normalised text)
+- Lockfile: `renderer/Cargo.lock` (SHA-256 `8a54837505308b45c5dd99bf79c41d07311f61c32f2d80d46d6ce3633d089b50` over LF-normalised text)
 - Coverage: **41/41 registry packages**; 22 linked into the DLL, 19 build-time / proc-macro. 9 first-party workspace crates are excluded.
 - Licence families: `MIT OR Apache-2.0` (33), `MIT` (2), `Unlicense OR MIT` (2), `Unlicense/MIT` (2), `(MIT OR Apache-2.0) AND Unicode-3.0` (1), `Apache-2.0 OR MIT` (1).
 - Strong copyleft: **0**. BSD-licensed crates: **0**. Git/path third-party sources: **0**. Unknown licence expressions: **0**.
