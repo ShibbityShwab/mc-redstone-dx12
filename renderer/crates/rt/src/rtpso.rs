@@ -1206,6 +1206,15 @@ impl PathTracePipeline {
         self.material_data = next;
         self.material_revision = view.revision;
         self.material_has_data = true;
+        evidence(format!(
+            "[rt-materials] path-trace lookup uploaded rows={} tableHashSlots={} gridSections={} \
+             flagRows={} glassRows={} (block albedo + sidecar-flag roughness/F0; no texture maps)",
+            view.table_rows,
+            view.table_hash_slots,
+            view.grid_sections,
+            view.flag_count,
+            view.glass_rows,
+        ));
         Ok(())
     }
 

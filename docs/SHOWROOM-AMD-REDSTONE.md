@@ -411,13 +411,13 @@ Notes:
 * `bench.ps1` leaves `options.txt maxFps` at 240 (it does not restore maxFps); restore it yourself
   if the owner plays afterwards. It restores the shipped profile and `inactivityFpsLimit`.
 
-### 6.2 Ultimate path-traced target (Stage-C four-signal RR + materials + history preview; `rt_path_trace=1` wired, runnable)
+### 6.2 Ultimate path-traced target (Stage-C four-signal RR + material-flags + history preview; `rt_path_trace=1` wired, runnable)
 
 ```powershell
-# Stage-C four-signal RR + materials + history preview: rt_path_trace=1 dispatches the DXR prototype; the preview
+# Stage-C four-signal RR + material-flags + history preview: rt_path_trace=1 dispatches the DXR prototype; the preview
 # preserves the hybrid texture/entity/water carrier and modulates it with path-traced diffuse,
 # indirect/local-light and specular signals. Full RR consumption/materials/entities remain
-# Stage-C work. Maturity is stage-c-four-signal-rr-preview; COMPLETE is a mechanical capture gate, not a
+# Stage-C work. Maturity is stage-c4-material-flags-preview; COMPLETE is a mechanical capture gate, not a
 # full-Remix-parity claim.
 $env:DX12_RT_COMPOSITE = "1"        # optional: res-rt-options opt-in, only after it is merged
 python scripts\showroom.py run `
@@ -590,10 +590,10 @@ recorded in [`bench/showroom/references.json`](../bench/showroom/references.json
   rt_shadow_strength rt_nrc rt_lighting rtx_lights rtx_sky rtx_reflections`) and `bench.ps1`
   `-Overrides` (`amd_fg hdr render_scale ...`). It is runnable with the command in 6.1 once a built
   DLL/jar and the factory instance are available.
-* **Ultimate suite - Stage-C four-signal RR + materials + history preview, now runnable**: `rt_path_trace` is accepted by
+* **Ultimate suite - Stage-C four-signal RR + material-flags + history preview, now runnable**: `rt_path_trace` is accepted by
   `Dx12BenchEntrypoint.java`/`Dx12Config`, and the default-off path is wired through
   `Dx12RtShadowDriver` -> `Dx12Native.dx12RtDispatchPathTrace` -> `redstone_rt::path_trace` into the
-  four RGBA16F signals on the existing main/water TLASes. A Stage-C four-signal RR + materials + history preview
+  four RGBA16F signals on the existing main/water TLASes. A Stage-C four-signal RR + material-flags + history preview
   keeps the hybrid world-colour carrier (textures, entities, water, sky) and uses the four
   path-traced signals for exposure-calibrated diffuse gain, bounded coloured-GI tint, ambient
   fill and specular highlights, fixing the grey/dark Stage-A replacement. **Full AMD RR

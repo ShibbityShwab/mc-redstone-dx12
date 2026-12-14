@@ -141,9 +141,10 @@ uint4 MaterialWord4(uint wordOffset, uint index)
 // Per-hit LabPBR block-albedo lookup by world block position. The packed layout is built by
 // PathTracePipeline::upload_material_snapshot from the existing MaterialStore snapshot; the
 // hash rules match rt_gbuffer.hlsl (section node split, 8-probe hashes, 16^3 cell grid).
-bool LookupLabPbrAlbedo(float3 P, out float3 albedo)
+bool LookupLabPbrAlbedo(float3 P, out float3 albedo, out uint flags)
 {
     albedo = float3(0.0, 0.0, 0.0);
+    flags = 0u;
     const uint tableRows = MaterialData[0];
     const uint tableHashSlots = MaterialData[1];
     const uint sectionHashSlots = MaterialData[2];
@@ -155,6 +156,8 @@ bool LookupLabPbrAlbedo(float3 P, out float3 albedo)
     const uint tableHashOffset = MaterialData[5];
     const uint gridsOffset = MaterialData[6];
     const uint sectionHashOffset = MaterialData[7];
+    const uint flagsOffset = MaterialData[8];
+    const uint flagCount = MaterialData[9];
     const int3 wb = (int3)floor(P);
     const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
     const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
@@ -195,6 +198,8 @@ bool LookupLabPbrAlbedo(float3 P, out float3 albedo)
                 albedo = float3(asfloat(MaterialData[rowBase + 1u]),
                                 asfloat(MaterialData[rowBase + 2u]),
                                 asfloat(MaterialData[rowBase + 3u]));
+                if (hashEntry.y < flagCount)
+                    flags = MaterialData[flagsOffset + hashEntry.y];
                 return true;
             }
             return false;
@@ -212,10 +217,24 @@ void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float r
     f0 = float3(SurfaceParams.x, SurfaceParams.x, SurfaceParams.x);
 
     float3 blockAlbedo;
-    const bool hasBlockAlbedo = LookupLabPbrAlbedo(P, blockAlbedo);
+    uint blockFlags = 0u;
+    const bool hasBlockAlbedo = LookupLabPbrAlbedo(P, blockAlbedo, blockFlags);
     if (hasBlockAlbedo)
     {
         albedo = saturate(blockAlbedo);
+        // Sidecar-flag driven micro-surface stratification (not a texture fetch): LabPBR rows
+        // carrying a specular or glass sidecar are treated as smoother/lower-roughness
+        // dielectrics; glass also gets a slightly higher dielectric F0. Rows without flags keep
+        // the neutral defaults. True normal/roughness/metal/emissive maps are not in the
+        // material store yet.
+        if ((blockFlags & 6u) != 0u) // FLAG_SPECULAR(2) or FLAG_GLASS(4)
+        {
+            const bool glass = (blockFlags & 4u) != 0u;
+            roughness = min(roughness, glass ? 0.14 : 0.38);
+            f0 = float3(max(f0.x, glass ? 0.07 : 0.055),
+                        max(f0.y, glass ? 0.07 : 0.055),
+                        max(f0.z, glass ? 0.07 : 0.055));
+        }
     }
 
     const uint count = min((uint)max(Counts.x, 0.0), (uint)RT_PATH_MATERIAL_MAX);

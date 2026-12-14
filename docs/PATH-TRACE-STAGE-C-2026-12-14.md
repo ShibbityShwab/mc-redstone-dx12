@@ -160,3 +160,27 @@ is still approximate; indirect RR alpha uses constant hit distance; preview hist
 display-space and post-RR; no final linear-HDR tone map/NRC retraining; and no full 27-row client
 capture or GPU validation of the new RR route has been run yet. The RR dispatch is untested on GPU
 here and must be verified by the lead with validation/DRED before claiming it works.
+
+## 7. Follow-up slice: LabPBR sidecar-flag material detail heuristic (honest partial)
+
+After the lead verified four-signal RR in client (`[rt-denoise] path-trace 4-signal dispatch ok`
+at 1715×964, FSR RR 1.2.1, 0.06–0.12 ms, dispatches incrementing; stage-on 95.18 fps, luma .529 vs
+pt-off .491; 0 validation errors), the material lookup now also returns the per-row LabPBR sidecar
+flags already present in `MaterialStore`:
+
+- `LookupLabPbrAlbedo(P, out albedo, out flags)` reads `MaterialFlags[row]` from the packed
+  `MaterialData` buffer at `flagsOffset = MaterialData[8]`; `LoadMaterial` consumes them.
+- Rows with `FLAG_SPECULAR` (bit 1) or `FLAG_GLASS` (bit 2/4-value) now get a bounded heuristic:
+  roughness lowers to at most **0.38** (specular sidecar) or **0.14** (glass), and dielectric F0
+  raises to at least **0.055** or **0.07** respectively. Rows with no sidecar keep default
+  roughness 0.70 / F0 0.04; proxy fallback and block average albedo are unchanged.
+- `PathTracePipeline::upload_material_snapshot` now emits
+  `[rt-materials] path-trace lookup uploaded rows=... flagRows=... glassRows=... (block albedo +
+  sidecar-flag roughness/F0; no texture maps)` when the material revision changes.
+
+**This is a heuristic, not true per-hit maps.** The material store contains only block-average
+RGB and three sidecar presence bits (`FLAG_NORMAL`, `FLAG_SPECULAR`, `FLAG_GLASS`); it has no
+roughness scalar, metalness scalar, emissive value, or normal/roughness/metal/emissive texture
+maps. Those require extending the Java/material capture + snapshot + GPU layout, which is not in
+this slice. Normal maps (`FLAG_NORMAL`) are read but currently do not perturb normals; no
+emissive or metal path exists yet. Manifest maturity is `stage-c4-material-flags-preview`.

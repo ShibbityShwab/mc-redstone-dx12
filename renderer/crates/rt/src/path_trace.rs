@@ -740,6 +740,8 @@ mod tests {
         assert!(source.contains("instance = InstanceID() + 1u"));
         assert!(source.contains("payload.t = -1.0"));
         assert!(source.contains("bounce < maxBounces"));
+        assert!(source.contains("LookupLabPbrAlbedo(P, blockAlbedo, blockFlags)"));
+        assert!(source.contains("flagsOffset = MaterialData[8]"));
     }
 
     #[test]
