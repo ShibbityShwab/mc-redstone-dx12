@@ -334,6 +334,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
   found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
   AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
+  **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
+  `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
+  decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is
+  pending).
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected

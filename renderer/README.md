@@ -44,6 +44,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\scripts\build-rendere
 The build script resolves the MSVC environment through `scripts/common.ps1` (same resolution order as
 the C++ build), uses a repo-local TMP, and copies the cdylib to `dx12_mc.dll`.
 
+## Third-party notices
+
+The locked Cargo dependencies are covered by the generated bundle
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md); the same material is embedded in
+`NOTICE` section 6 so release packaging ships it in the jar `META-INF/` and the release root.
+The bundle and its `NOTICE` section are generated offline from the pinned inventory:
+
+```powershell
+python renderer/tools/gen-third-party-notices.py --check    # verify
+python renderer/tools/gen-third-party-notices.py --write    # regenerate
+```
+
+See [`third-party/README.md`](third-party/README.md) for the refresh path after a
+`Cargo.lock` change, and `docs/LICENSING-2026-12-14.md` for the workspace SPDX decision
+(the manifest declares `MIT`; the reconciled expression is `MIT OR Apache-2.0`).
+
 ## Rules for agents
 
 1. Work only inside the crate/module assigned by the porting manifest (`renderer/docs/PORTING-MANIFEST.md`).

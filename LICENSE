@@ -82,3 +82,12 @@ Third-party components:
   AMD, NVIDIA, Intel, or the DirectXmod project. Minecraft is a trademark of
   Mojang Synergies AB. Running this mod requires a legitimate Minecraft: Java
   Edition account; no Mojang or Microsoft assets are redistributed here.
+
+Third-party Rust notices. The Rust workspace under `renderer/` declares `MIT`
+in its Cargo metadata. The intended SPDX expression for that workspace is
+`MIT OR Apache-2.0`: MIT covers original Rust work, and Apache-2.0 covers
+portions translated from the Apache-2.0-derived C++ oracle. The Cargo
+dependencies are third-party material; their notices, versions, links and
+licence texts are generated into `renderer/THIRD-PARTY-NOTICES.md` and
+reproduced in `NOTICE` section 6. See `docs/LICENSING-2026-12-14.md` for the
+metadata decision.

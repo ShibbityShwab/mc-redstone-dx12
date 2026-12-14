@@ -1,6 +1,7 @@
 # Provenance and licensing inventory
 
-Status: working-tree document (uncommitted) on branch `redstone-render`, 2026-12-14.
+Status: committed inventory, 2026-12-14; F4 notice-bundle resolution added on
+branch `swarm/licenses`.
 Scope: read-only audit of the repository at this checkout. This is an engineering
 inventory, not legal advice. License statements below quote or summarise repository
 files; where the files disagree, the disagreement is recorded as an open question.
@@ -22,11 +23,12 @@ Redstone Render is a mixed-licence tree, not a uniform MIT project:
 | AMD FidelityFX runtime DLLs | five `amd_fidelityfx_*.dll` | AMD licence; see [DLL-DISTRIBUTION.md](DLL-DISTRIBUTION.md) | only if the owner bundles them | repo files disagree on whether redistribution rights exist |
 | Intel XeSS headers | `native/third_party/xess/**` | Intel Simplified Software License | yes (source repository) | licence text grants binary-form use; only source headers are vendored |
 | NVIDIA NGX/DLSS | not committed | external build input | no | none if it stays external |
-| Rust crates | `renderer/Cargo.lock` | 41 registry packages, all permissive expressions | linked into `dx12_mc.dll` | no third-party notice bundle; Unicode-3.0 text missing |
+| Rust crates | `renderer/Cargo.lock` | 41 registry packages, all permissive expressions | linked into `dx12_mc.dll` | notice bundle generated (`renderer/THIRD-PARTY-NOTICES.md`, `NOTICE` §6); Unicode-3.0 text included; workspace SPDX decision pending manifest edit |
 | Minecraft / Fabric | not redistributed | user supplies Minecraft, Fabric Loader and Fabric API | no | normal mod-ecosystem terms apply |
 
 The strongest release blockers are (a) the AMD runtime-DLL decision and its notice
-text, (b) the absence of a Rust third-party notice bundle, and (c) the release
+text, (b) the pending `renderer/Cargo.toml` SPDX edit (the Rust notice bundle
+itself is generated and shipped in `NOTICE` section 6), and (c) the release
 pipeline currently defaulting to the C++ DLL rather than the Rust DLL. Details
 are in sections 6 and 7.
 
@@ -98,6 +100,9 @@ third-party scope section:
   `redstone-shaders`, `redstone-native`, and the `dx12host` tool.
 * This is narrower than the root `LICENSE` statement that derived/translated
   portions remain Apache-2.0. See open question Q2.
+* The workspace SPDX decision (declared `MIT`; reconciled expression
+  `MIT OR Apache-2.0`) and the generated Cargo notice bundle are recorded in
+  [LICENSING-2026-12-14.md](LICENSING-2026-12-14.md).
 
 ## 2. Frozen C++ reference
 
@@ -191,20 +196,24 @@ unit (`renderer/crates/ffx/Cargo.toml:17-35`). Proc-macro and build-only crates
 proc-macro crates) are not linked into the DLL, but they are part of the source
 build and should be covered by the source-distribution notice bundle.
 
-### 3.3 Notice gaps
+### 3.3 Notice coverage (F4)
 
-* There is no `THIRD-PARTY-NOTICES`, `LICENSES/`, `about.toml`, `deny.toml` or
-  equivalent notice-generation configuration under `renderer/`. A glob for
-  `renderer/**/{LICENSE*,NOTICE*,THIRD-PARTY*}` found only generated Rustdoc
-  assets under `renderer/target/doc/static.files/`, which are build artifacts,
-  not a distribution notice.
-* MIT and Apache-2.0 both require the copyright and permission notice to
-  accompany copies. `unicode-ident` additionally requires the Unicode-3.0
-  licence text; that text is not in the repository. `Unlicense OR MIT` packages
-  need whichever licence text the distributor elects to rely on.
-* Recommended: generate a deterministic third-party notice bundle from
-  `Cargo.lock` (for example `cargo-about`) and ship it in the release, not only
-  in the repository.
+* Resolved by [`renderer/THIRD-PARTY-NOTICES.md`](../renderer/THIRD-PARTY-NOTICES.md)
+  and `NOTICE` section 6: 41/41 registry packages with versions, links,
+  checksums, copyright/attribution lines and all four licence texts
+  (Apache-2.0, MIT, Unicode-3.0, Unlicense). The pinned inventory is
+  `renderer/third-party/packages.json`; `renderer/tools/gen-third-party-notices.py
+  --check` verifies it offline.
+* The three jni-rs crates (`jni`, `jni-macros`, `jni-sys-macros`) ship no
+  LICENSE file in their crates.io tarballs; their copyright/text attribution is
+  taken from the upstream repositories at the pinned tags and recorded in the
+  inventory.
+* `same-file` and `walkdir` publish the non-SPDX expression `Unlicense/MIT`;
+  the bundle interprets it as `Unlicense OR MIT` and elects MIT.
+* The workspace metadata still declares `MIT`; the reconciled expression is
+  `MIT OR Apache-2.0`. The one-line `renderer/Cargo.toml` edit remains pending
+  because this branch is notices/docs-only; see
+  [LICENSING-2026-12-14.md](LICENSING-2026-12-14.md).
 
 ### 3.4 Porting provenance
 
@@ -379,12 +388,12 @@ are in [DLL-DISTRIBUTION.md](DLL-DISTRIBUTION.md) section 2.
 | ID | Gap / question | Evidence | Why it matters |
 |---|---|---|---|
 | Q1 | Does the MIT-style exception at `LICENSE-FidelityFX-SDK.md:983-992` apply to the five signedbin DLLs, and is that the complete applicable AMD terms? | exception list lines 649-657; `docs/PRODUCT.md:47`; `NOTICE:87-88` | decides whether bundling is available; needs owner/legal sign-off |
-| Q2 | Is the Rust workspace's MIT-only metadata correct for code translated from the Apache-2.0-derived C++ oracle? | `renderer/Cargo.toml:19`; `LICENSE:27-38`; `renderer/docs/PORTING-MANIFEST.md:3-4` | affects the DLL's licence notice and Apache obligations |
+| Q2 | Is the Rust workspace's MIT-only metadata correct for code translated from the Apache-2.0-derived C++ oracle? | `renderer/Cargo.toml:19`; `LICENSE:27-38`; `renderer/docs/PORTING-MANIFEST.md:3-4` | decision recorded: `MIT OR Apache-2.0`; one-line manifest edit pending (see `docs/LICENSING-2026-12-14.md`) |
 | Q3 | How will Apache-2.0 §4(b)/(c) per-file change/attribution notices be satisfied for `java-mod/` and `native/`? | `NOTICE:68-74` admits no file-by-file pass; `NOTICE:208-215` | source and binary distribution compliance |
 | Q4 | Do the vendored XeSS source headers have a redistribution basis under the Intel licence? | `LICENSE.txt:1-9`; `xess.h:1-9` | source repository distribution; remove or verify before release |
 | Q5 | Should `NOTICE`/`LICENSE` be corrected even for the user-supplied option? | `NOTICE:87-88` vs the vendored MIT-style grant | the current text is internally inconsistent and may confuse users/legal |
 | Q6 | Where is the upstream DirectXmod commit/tag pinned? | no upstream SHA/import manifest; only `LICENSE:33-40` and `java-mod/PORTING-NOTES.md:1-4` | reproducible provenance; Apache change notices |
-| Q7 | Where is the Rust third-party notice bundle, including Unicode-3.0? | no `THIRD-PARTY*`/`LICENSES/` under `renderer/`; `unicode-ident` expression | MIT/Apache/Unicode notice obligations |
+| Q7 | Where is the Rust third-party notice bundle, including Unicode-3.0? | **Resolved:** `renderer/THIRD-PARTY-NOTICES.md`, `NOTICE` section 6, pinned `renderer/third-party/` | MIT/Apache/Unicode notice obligations |
 | Q8 | Is the NRC header hash stale? | `native/src/nrc_gi_hlsl.h:5` `eba62f2b...` vs `SHADERS.md:61` `ba30a880...` | provenance claims do not match the source |
 | Q9 | Which DXC version and licence texts ship/are recorded for a release built without DXC? | `renderer/crates/shaders/build.rs:19-33`; no release manifest | reproducibility and third-party notice |
 | Q10 | Is the deploy/release pipeline using the Rust DLL or the C++ default? | `scripts/deploy-dx12-26.4.ps1:51-58`; `native/build-native/bin/dx12_mc.dll` exists | ships the wrong provenance/licence and an obsolete binary |
@@ -405,8 +414,9 @@ Priority order:
 4. **Reconcile the Apache-2.0 story**: either add per-file notices or document a
    defensible repository-wide notice approach; pin the upstream DirectXmod
    commit/tag.
-5. **Resolve the Rust MIT vs Apache-derived question** per crate, with a note in
-   `renderer/Cargo.toml`/`NOTICE` if needed.
+5. **Resolve the Rust MIT vs Apache-derived question** per crate: the decision
+   (`MIT OR Apache-2.0`) is recorded in `docs/LICENSING-2026-12-14.md`; apply
+   the pending one-line `renderer/Cargo.toml` edit.
 6. **Regenerate the NRC header** (or mark the C++ path stale) so the logged hash
    matches the source.
 7. **Resolve XeSS**: verify Intel's terms for source headers or remove the
@@ -423,8 +433,10 @@ Release checklist:
 - [ ] Owner/legal decision on AMD DLL distribution is recorded.
 - [ ] AMD notice text (copyright + permission) is in the release if bundled.
 - [ ] `NOTICE`/`LICENSE`/`README` describe the chosen option truthfully.
-- [ ] Rust third-party notice bundle generated from `renderer/Cargo.lock`.
-- [ ] Unicode-3.0, Unlicense/MIT and Apache-2.0 texts included as required.
+- [x] Rust third-party notice bundle generated from `renderer/Cargo.lock`.
+- [x] Unicode-3.0, Unlicense/MIT and Apache-2.0 texts included as required.
+- [ ] Apply the one-line `MIT OR Apache-2.0` change in `renderer/Cargo.toml`
+      (docs-only branch left it pending).
 - [ ] Apache modification notices for DirectXmod-derived files resolved.
 - [ ] Upstream DirectXmod commit/tag pinned in a provenance file.
 - [ ] NRC header hash regenerated; shader hashes logged and matched.
