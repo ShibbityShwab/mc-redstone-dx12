@@ -24,15 +24,6 @@
 //! is not a signature, hash or version trust gate. Bundle hashing/Authenticode stay in the deploy
 //! and release scripts (`docs/DLL-BUNDLE-NOTICES.md`).
 //!
-//! **Optional runtime pin.** With `DX12_FFX_TRUST=enforce|warn` (off by default) every existing
-//! candidate is checked before `LoadLibraryExW` against the manifest embedded from
-//! `docs/DLL-BUNDLE-NOTICES.md` §8: exact size, SHA-256 and four-part PE `VS_FIXEDFILEINFO`
-//! version. The check is pure file I/O plus pure-Rust parsing ([`crate::trust`]): it never calls
-//! the OS version-resource API (which takes the module-loader lock and may load libraries
-//! internally) and never loads a module. Under `enforce` a mismatch is [`FfxError::Trust`] and
-//! the load is refused without fall-through; under `warn` it is logged and the candidate loads.
-//! The pin is off unless explicitly requested: it has no client startup proof yet.
-//!
 //! The loader also pre-loads the provider module from the same directory before the loader DLL is
 //! asked for a context; the FFX loader resolves providers from already-loaded modules first, which
 //! pins the provider to the signed binary this search order selected.
@@ -71,7 +62,6 @@ use crate::api::{
     PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
 };
 use crate::guarded;
-use crate::trust::{self, TrustCheck, TrustPolicy};
 
 // ---------------------------------------------------------------------------------------------
 // DLL specifications
@@ -220,8 +210,6 @@ pub struct Module {
     pub spec_key: &'static str,
     pub file_name: &'static str,
     pub path: String,
-    /// The optional runtime-pin verdict (`None` when `DX12_FFX_TRUST` is off).
-    pub trust: Option<TrustCheck>,
     handle: HMODULE,
 }
 
@@ -242,21 +230,6 @@ impl Module {
     /// silently accept a module this loader never selected. It is a load-path check, not a
     /// signature/hash/version check.
     fn load_candidates(spec: &'static DllSpec, candidates: &[Candidate]) -> Result<Self, FfxError> {
-        let policy = TrustPolicy::from_env();
-        Self::load_candidates_with_policy(spec, candidates, policy)
-    }
-
-    /// Policy-explicit form of [`Self::load_candidates`], so unit tests can exercise `enforce`,
-    /// `warn` and `off` without mutating process environment variables.
-    ///
-    /// When the policy is not `off`, an existing candidate is checked **before** the Windows
-    /// loader is entered. The check is pure file I/O + pure-Rust PE parsing; there is no Win32
-    /// call, no loader lock and no thread in the pre-load path.
-    pub(crate) fn load_candidates_with_policy(
-        spec: &'static DllSpec,
-        candidates: &[Candidate],
-        policy: TrustPolicy,
-    ) -> Result<Self, FfxError> {
         let mut searched = Vec::new();
         for candidate in candidates {
             debug_assert!(
@@ -264,45 +237,6 @@ impl Module {
                 "every loader candidate must be an absolute path: {}",
                 candidate.path
             );
-            let mut trust_check = None;
-            if policy != TrustPolicy::Off {
-                let path = Path::new(&candidate.path);
-                // A missing candidate advances to the next search location exactly as before.
-                // Anything else (including an unreadable existing file) goes through the gate.
-                let exists = match std::fs::metadata(path) {
-                    Ok(metadata) => metadata.is_file(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(_) => true,
-                };
-                if exists {
-                    match trust::check_candidate(spec, path, policy) {
-                        Ok(check) => {
-                            evidence(check.evidence_line());
-                            if let Some(error) = check.fail_closed_error() {
-                                return Err(error);
-                            }
-                            trust_check = Some(check);
-                        }
-                        Err(reason) => {
-                            evidence(format!(
-                                "[ffx-trust] {} '{}' could not be verified: {reason} \
-                                 (policy={policy})",
-                                spec.key,
-                                path.display()
-                            ));
-                            if policy == TrustPolicy::Enforce {
-                                return Err(FfxError::Trust {
-                                    dll: spec.key,
-                                    reason: format!(
-                                        "'{}' could not be verified: {reason}",
-                                        path.display()
-                                    ),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
             match load_library(&candidate.path) {
                 Ok(handle) => {
                     let loaded = match confirm_loaded_path(spec, handle, Path::new(&candidate.path))
@@ -327,7 +261,6 @@ impl Module {
                         spec_key: spec.key,
                         file_name: candidate.file_name,
                         path: candidate.path.clone(),
-                        trust: trust_check,
                         handle,
                     });
                 }
@@ -485,11 +418,7 @@ impl FfxLibrary {
             // A provider that loaded from somewhere other than the candidate the search order
             // selected is a path-identity failure, not "not installed": propagating it keeps the
             // feature unavailable instead of letting `ffxCreateContext` map an unknown copy.
-            // A provider refused by the optional runtime pin must never fall through to the
-            // FFX loader's own directory search either.
-            Err(error @ (FfxError::LoadPathMismatch { .. } | FfxError::Trust { .. })) => {
-                return Err(error);
-            }
+            Err(error @ FfxError::LoadPathMismatch { .. }) => return Err(error),
             Err(error) => {
                 evidence(format!(
                     "[dx12-ffx] {} module not preloaded: {error}; ffxCreateContext will search \
@@ -1777,112 +1706,5 @@ mod tests {
             load_library(&missing.to_string_lossy()).is_err(),
             "LoadLibraryExW on a missing absolute path must return Err"
         );
-    }
-
-    /// An existing, loadable DLL that is *not* the pinned AMD binary: `enforce` must refuse it
-    /// before the Windows loader is entered, `warn` must load it with a recorded verdict, and
-    /// `off` must be identical to the pre-pin behaviour.
-    #[test]
-    fn the_runtime_pin_enforces_warns_and_switches_off_before_the_loader() {
-        let root = unique_dir("trust-gate");
-        let fixture = loadable_fixture();
-
-        // Distinct base names: the Windows loader deduplicates modules by base name.
-        let enforce_path = root.join("redstone_trust_enforce_fixture.dll");
-        std::fs::copy(&fixture, &enforce_path).expect("stage the enforce fixture");
-        let enforce_candidate = Candidate {
-            file_name: "amd_fidelityfx_upscaler_dx12.dll",
-            path: enforce_path.to_string_lossy().into_owned(),
-            kind: CandidateKind::ModuleDir,
-        };
-
-        // `enforce`: the existing fixture fails the pin (size/hash/version). The loader returns
-        // the typed error and never maps the module.
-        let error = Module::load_candidates_with_policy(
-            &UPSCALER_DLL,
-            std::slice::from_ref(&enforce_candidate),
-            TrustPolicy::Enforce,
-        )
-        .err()
-        .expect("enforce must refuse an existing unpinned candidate");
-        match &error {
-            FfxError::Trust { dll, reason } => {
-                assert_eq!(*dll, "upscaler");
-                assert!(
-                    reason.contains("does not match the pinned AMD FidelityFX SDK 2.4.0 manifest"),
-                    "{reason}"
-                );
-                assert!(reason.contains("sha256 mismatch"), "{reason}");
-            }
-            other => panic!("expected FfxError::Trust, got {other:?}"),
-        }
-
-        // `warn`: the same candidate is checked, recorded as failing, and still loaded.
-        let warn_path = root.join("redstone_trust_warn_fixture.dll");
-        std::fs::copy(&fixture, &warn_path).expect("stage the warn fixture");
-        let warn_candidate = Candidate {
-            path: warn_path.to_string_lossy().into_owned(),
-            ..enforce_candidate.clone()
-        };
-        let warned = Module::load_candidates_with_policy(
-            &UPSCALER_DLL,
-            std::slice::from_ref(&warn_candidate),
-            TrustPolicy::Warn,
-        )
-        .expect("warn must not fail closed");
-        let check = warned
-            .trust
-            .as_ref()
-            .expect("warn records the policy verdict");
-        assert!(!check.ok(), "the fixture is not the pinned upscaler");
-        assert_eq!(check.policy, TrustPolicy::Warn);
-        assert!(check.fail_closed_error().is_none());
-
-        // `off` (default): no check at all, no verdict recorded, the fixture loads as before.
-        let off_path = root.join("redstone_trust_off_fixture.dll");
-        std::fs::copy(&fixture, &off_path).expect("stage the off fixture");
-        let off_candidate = Candidate {
-            path: off_path.to_string_lossy().into_owned(),
-            ..enforce_candidate
-        };
-        let loaded = Module::load_candidates_with_policy(
-            &UPSCALER_DLL,
-            std::slice::from_ref(&off_candidate),
-            TrustPolicy::Off,
-        )
-        .expect("off must keep the hardened path-only load");
-        assert!(loaded.trust.is_none());
-        assert_eq!(loaded.path, off_candidate.path);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A candidate that does not exist still advances through the search list and ends in
-    /// `DllNotFound` under `enforce`; the pin is a check on existing files, not a new error for
-    /// an absent install.
-    #[test]
-    fn the_runtime_pin_keeps_a_missing_candidate_as_dll_not_found() {
-        let root = unique_dir("trust-missing");
-        let candidate = Candidate {
-            file_name: "amd_fidelityfx_upscaler_dx12.dll",
-            path: root
-                .join("redstone_trust_absent_fixture.dll")
-                .to_string_lossy()
-                .into_owned(),
-            kind: CandidateKind::ModuleDir,
-        };
-        let error = Module::load_candidates_with_policy(
-            &UPSCALER_DLL,
-            std::slice::from_ref(&candidate),
-            TrustPolicy::Enforce,
-        )
-        .err()
-        .expect("an absent candidate must not load");
-        assert!(
-            matches!(error, FfxError::DllNotFound { .. }),
-            "expected DllNotFound, got {error:?}"
-        );
-        let _ = std::fs::remove_file(&candidate.path);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

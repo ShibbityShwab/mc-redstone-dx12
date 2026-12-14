@@ -45,7 +45,6 @@ pub mod loader;
 pub mod motion;
 pub mod radiance_cache;
 pub mod rayregen;
-pub mod trust;
 pub mod upscale;
 
 /// Reported when the AMD signed runtime DLLs are missing or unusable.
@@ -53,12 +52,6 @@ pub mod upscale;
 pub enum FfxError {
     #[error("FidelityFX runtime not loaded")]
     NotLoaded,
-    /// The optional runtime DLL pin (`DX12_FFX_TRUST=enforce`) refused a candidate: its size,
-    /// SHA-256 or PE `VS_FIXEDFILEINFO` version does not match the owner-approved manifest, or
-    /// the file could not be read/verified. The DLL is **not** loaded. This gate is off by
-    /// default; see [`trust::TrustPolicy`].
-    #[error("FidelityFX DLL trust check failed for {dll}: {reason}")]
-    Trust { dll: &'static str, reason: String },
     /// No candidate path for a required DLL could be loaded.
     #[error(
         "{dll} not found (searched: {searched}); set {env_hint} to the directory containing the \

@@ -14,9 +14,6 @@ redstone-gpu = { path = "../gpu" }
 # artifacts in the shader catalog (same `cs_6_0 -E CSMain` path as the RT guide passes).
 redstone-shaders = { path = "../shaders" }
 thiserror.workspace = true
-# Optional runtime pin: pure-Rust SHA-256 + the manifest parser (no crypto/Win32 dependency).
-sha2.workspace = true
-serde_json.workspace = true
 # The FFX API is a C ABI behind signed AMD DLLs. `windows` supplies the dynamic-loader and
 # D3D12/DXGI types the loader and `ffxApiGetResourceDX12` port need; there is no import library.
 windows = { version = "0.101.0", features = [
