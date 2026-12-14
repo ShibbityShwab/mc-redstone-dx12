@@ -163,6 +163,9 @@ public class Dx12Backend implements GpuBackend {
             // hook; it validates the CreateInfo and forwards it to
             // Dx12Device.compilePipeline(CreateInfo). The vanilla frontend implementation is
             // therefore enough — no subclass is needed.
+            // The backend is live: GameRendererOitMixin may now force improved transparency off
+            // (26.4 OIT needs Vulkan input attachments this backend cannot bind).
+            Dx12OitSupport.noteBackendActive();
             return frontend;
         } catch (BackendCreationException refusal) {
             // Already the product message; do not wrap it in "DX12 self-test failed".

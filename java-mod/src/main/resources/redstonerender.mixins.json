@@ -6,6 +6,7 @@
         "PreferredGraphicsApiMixin",
         "PipelineBuilderCaptureMixin",
         "GameRendererRenderDebugMixin",
+        "GameRendererOitMixin",
         "GameRendererRenderScaleMixin",
         "GuiRendererScissorClampMixin",
         "GuiRendererHudTargetMixin",

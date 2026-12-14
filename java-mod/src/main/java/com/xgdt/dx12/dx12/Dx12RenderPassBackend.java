@@ -40,8 +40,6 @@ import org.slf4j.LoggerFactory;
 public class Dx12RenderPassBackend implements RenderPassBackend {
     private static final java.util.concurrent.atomic.AtomicBoolean PUSH_CONSTANTS_UNSUPPORTED =
         new java.util.concurrent.atomic.AtomicBoolean();
-    private static final java.util.concurrent.atomic.AtomicBoolean SUBPASS_UNSUPPORTED =
-        new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean UNIFORM_WITHOUT_PIPELINE =
         new java.util.concurrent.atomic.AtomicBoolean();
     private static final Logger LOGGER = LoggerFactory.getLogger("redstonerender");
@@ -64,14 +62,29 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     private final @Nullable Dx12Device device;
     private final long ctx;
+    /** The encoder owns the native command list and records the per-subpass native begins. */
+    private final @Nullable Dx12CommandEncoderBackend encoder;
+    /** Pure policy for this descriptor's attachment/subpass mapping and clear-on-first-use. */
+    private final Dx12RenderPassPlan plan;
     private final @Nullable RenderArea renderArea;
     private final int outputWidth;
     private final int outputHeight;
-    private final boolean hasDepth;
+    /** Depth attachment of the ACTIVE subpass; may change on {@link #nextSubpass()}. */
+    private boolean hasDepth;
     /** P27：本 pass 的 color[0] 纹理 native handle（用于图集合成后 dump 验证）。 */
     private final long colorTargetHandle;
     /** P31：是否使用 shader Y-flip 变体管线（GUI 离屏 pass，由 CommandEncoder 根据 texture usage 判断）。 */
     private final boolean flipY;
+    /**
+     * True when {@link Dx12CommandEncoderBackend} refused this layout (input attachments,
+     * same-subpass feedback, or an unused colour hole). Every binding/draw is a no-op and no native
+     * pass is open, so subpass-0 attachments can never receive the wrong stage's draws.
+     */
+    private final boolean refused;
+    private int scissorX;
+    private int scissorY;
+    private int scissorWidth;
+    private int scissorHeight;
     private int pushedDebugGroups = 0;
 
     private @Nullable Dx12CompiledRenderPipeline pipeline;
@@ -120,17 +133,27 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         }
     };
 
-    public Dx12RenderPassBackend(@Nullable Dx12Device device, long ctx,
+    Dx12RenderPassBackend(@Nullable Dx12Device device, long ctx,
+        @Nullable Dx12CommandEncoderBackend encoder, Dx12RenderPassPlan plan,
         @Nullable RenderArea renderArea, int outputWidth, int outputHeight,
-        boolean hasDepth, long colorTargetHandle, boolean flipY) {
+        boolean hasDepth, long colorTargetHandle, boolean flipY, boolean refused) {
         this.device = device;
         this.ctx = ctx;
+        this.encoder = encoder;
+        this.plan = plan;
         this.renderArea = renderArea;
         this.outputWidth = outputWidth;
         this.outputHeight = outputHeight;
         this.hasDepth = hasDepth;
         this.colorTargetHandle = colorTargetHandle;
         this.flipY = flipY;
+        this.refused = refused;
+        // dx12BeginRenderPass leaves the scissor at the render area (raw top-left coordinates); a
+        // subpass transition re-begins the pass, so remember exactly what was last applied.
+        this.scissorX = renderArea == null ? 0 : renderArea.x();
+        this.scissorY = renderArea == null ? 0 : renderArea.y();
+        this.scissorWidth = renderArea == null ? outputWidth : renderArea.width();
+        this.scissorHeight = renderArea == null ? outputHeight : renderArea.height();
     }
 
     /** P27：当前管线的 location 字符串（如 minecraft:pipeline/animate_sprite_blit）。 */
@@ -184,34 +207,118 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         this.pushedDebugGroups--;
     }
 
-    /** Warn-once latch for {@link #setViewport} (no pass in the client calls it). */
-    private static final java.util.concurrent.atomic.AtomicBoolean sViewportIgnoredWarned =
+    /** Warn-once latches for {@link #setViewport} / {@link #nextSubpass} misuse. */
+    private static final java.util.concurrent.atomic.AtomicBoolean sViewportInvalidWarned =
         new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean sViewportSubRectWarned =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean sSubpassOverrunWarned =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean sScissorReapplyWarned =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    /** Requested viewport values (kept for diagnostics; the raster viewport is the attachment). */
+    static long gViewportRequests = 0L;
+    static long gViewportRefusals = 0L;
 
     /**
-     * 26.4 moved viewport state from the render pass descriptor to the backend. The viewport is
-     * already correct when the pass begins: {@code Dx12CommandEncoderBackend.createRenderPass()}
-     * opens the native pass with the FULL attachment rect (and re-applies the render area as the
-     * scissor), which is exactly what GlCommandEncoder / VulkanRenderPass do. Vanilla never calls
-     * {@link #setViewport} on a pass it created through a descriptor, so this stays a no-op and
-     * reports the first call instead of silently ignoring a real viewport request.
+     * 26.4 added {@code RenderPassBackend#setViewport}. A real sub-rectangle raster viewport needs
+     * {@code RSSetViewports} on the command list; ABI v1 exposes no viewport setter (only
+     * {@code dx12BeginRenderPass}, whose contract is viewport = full attachment, and
+     * {@code dx12SetScissor}). Adding {@code dx12SetViewport} would be an additive ABI v2 export,
+     * which this change deliberately does not take.
+     *
+     * <p>Vanilla 26.4 has <b>zero</b> {@code setViewport} call sites (verified by scanning the
+     * client jar for the name: only {@code RenderPass}/{@code FrontendRenderPass}/the GL+Vulkan
+     * backends reference it), so the shipped path is unaffected. A mod that requests the full
+     * attachment (already the default) is accepted silently; any other rect is counted and reported
+     * once rather than silently producing the wrong raster scale.
      */
     @Override
     public void setViewport(int x, int y, int width, int height) {
-        if (!sViewportIgnoredWarned.getAndSet(true)) {
-            System.err.println("[dx12-java] setViewport(" + x + "," + y + "," + width + "x" + height
-                + ") ignored: the D3D12 raster viewport is the full pass attachment"
-                + " (see Dx12CommandEncoderBackend.createRenderPass)");
+        ++gViewportRequests;
+        if (width <= 0 || height <= 0) {
+            if (sViewportInvalidWarned.compareAndSet(false, true)) {
+                System.err.println("[dx12-java] setViewport(" + x + "," + y + " " + width + "x"
+                    + height + ") rejected: width/height must be positive; viewport stays 0,0 "
+                    + this.outputWidth + "x" + this.outputHeight);
+                System.err.flush();
+            }
+            return;
+        }
+        if (x == 0 && y == 0 && width == this.outputWidth && height == this.outputHeight) {
+            // This is already the raster viewport dx12BeginRenderPass sets.
+            return;
+        }
+        ++gViewportRefusals;
+        if (sViewportSubRectWarned.compareAndSet(false, true)) {
+            System.err.println("[dx12-java] setViewport(" + x + "," + y + " " + width + "x" + height
+                + ") cannot be applied: the D3D12 backend has no viewport setter in ABI v1 and "
+                + "dx12BeginRenderPass defines viewport = the full attachment ("
+                + this.outputWidth + "x" + this.outputHeight + "). Raster stays full-attachment; "
+                + "a sub-rectangle caller would get the wrong scale. This needs an additive "
+                + "dx12SetViewport export (ABI v2, owner decision). 26.4 vanilla never calls "
+                + "this method (0 call sites in the client jar).");
             System.err.flush();
         }
     }
 
-    /** 26.4 added nextSubpass(); DirectXmod's native render pass only records a single subpass. */
+    /**
+     * 26.4 added {@code nextSubpass()}. D3D12 has no subpass concept, so the emulation ends the
+     * current native pass and re-begins it with the next subpass's attachment set; render-target
+     * contents survive that pair and the end/begin barriers order the writes. The plan owns which
+     * attachment is colour/depth for each subpass and applies each clear value exactly once, at its
+     * attachment's first colour/depth use.
+     */
     @Override
     public void nextSubpass() {
-        if (!SUBPASS_UNSUPPORTED.getAndSet(true)) {
-            LOGGER.warn("nextSubpass() called but the D3D12 backend records a single subpass; "
-                + "subsequent draws stay in subpass 0");
+        if (this.refused) {
+            // No native pass was opened for a refused layout; keep the plan's index in sync with
+            // the frontend's expectation but record nothing.
+            this.plan.advance();
+            return;
+        }
+        Dx12CommandEncoderBackend target = this.encoder;
+        if (target == null) {
+            if (sSubpassOverrunWarned.compareAndSet(false, true)) {
+                LOGGER.warn("nextSubpass() on a pass without an owning encoder; the native pass "
+                    + "cannot be re-begun and later draws would use the previous subpass targets");
+            }
+            return;
+        }
+        if (!this.plan.advance()) {
+            if (sSubpassOverrunWarned.compareAndSet(false, true)) {
+                LOGGER.warn("nextSubpass() past the last subpass of '{}'; ignoring (the frontend's "
+                    + "close() only advances to the last subpass)", this.plan.layout().name());
+            }
+            return;
+        }
+        // The frontend clears boundPipeline before calling us; mirror that so a pipeline compiled
+        // for the previous subpass cannot be reused, and drop the descriptor state that belonged
+        // to it. The frontend re-applies every uniform it holds after the next setPipeline.
+        this.pipeline = null;
+        this.anyDescriptorDirty = true;
+        this.uniforms.clear();
+        this.textures.clear();
+        this.hasDepth = this.plan.hasDepthAt(this.plan.currentSubpassIndex());
+        Dx12Native.dx12EndRenderPass(this.ctx);
+        target.beginSubpassNative(this.plan);
+        this.applyCurrentScissor();
+        final long transitions = Dx12CommandEncoderBackend.gSubpassTransitions++;
+        if (Dx12Native.LOG_VERBOSE || transitions < 8) {
+            System.err.println("[dx12-java] nextSubpass -> " + this.plan.describeSubpass()
+                + " (native pass ended and re-begun; D3D12 has no subpasses)");
+            System.err.flush();
+        }
+    }
+
+    /** Re-apply the last scissor after a subpass re-begin (the pass begin resets it to the area). */
+    private void applyCurrentScissor() {
+        if (!Dx12Native.dx12SetScissor(this.ctx, this.scissorX, this.scissorY,
+                this.scissorWidth, this.scissorHeight)
+            && sScissorReapplyWarned.compareAndSet(false, true)) {
+            LOGGER.warn("dx12SetScissor({} {} {} {}) was rejected after a subpass transition; the "
+                + "new subpass uses the render area as its scissor",
+                this.scissorX, this.scissorY, this.scissorWidth, this.scissorHeight);
         }
     }
 
@@ -249,6 +356,12 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     }
 
     private void applyPipeline(Dx12CompiledRenderPipeline compiled) {
+        if (this.refused) {
+            // The encoder refused this layout (see Dx12CommandEncoderBackend.refusalReason). Every
+            // draw is a no-op; do not let the frontend's pipeline handle leak into native state.
+            this.pipeline = null;
+            return;
+        }
         // 26.4 hands us the already-compiled pipeline for the normal variant. Offscreen GUI
         // atlas/PIP passes need the Y-flip variant (26.3 resolved this inside setPipeline via
         // getOrCompilePipeline(pipeline, flipY)); rebuild it on demand from the same info so the
@@ -316,6 +429,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     public void bindTexture(String name, @Nullable GpuTextureView textureView,
         @Nullable GpuSampler sampler) {
+        if (this.refused) {
+            return;
+        }
         if (textureView == null || sampler == null) {
             if (textureView != null || sampler != null) {
                 throw new IllegalArgumentException("Both texture and sampler must be null or non-null");
@@ -373,6 +489,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     }
 
     public void setUniform(String name, GpuBuffer value) {
+        if (this.refused) {
+            return;
+        }
         this.uniforms.put(name, value.slice());
         this.anyDescriptorDirty = true;
     }
@@ -389,6 +508,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      */
     @Override
     public void pushConstants(ByteBuffer data) {
+        if (this.refused) {
+            return;
+        }
         if (PUSH_CONSTANTS_UNSUPPORTED.compareAndSet(false, true)) {
             System.err.println("[dx12-java] pushConstants() is not supported by the D3D12 native "
                 + "layer; dropping " + (data == null ? 0 : data.remaining())
@@ -404,6 +526,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      */
     @Override
     public void setUniform(int index, Object value) {
+        if (this.refused) {
+            return;
+        }
         Dx12CompiledRenderPipeline compiled = this.pipeline;
         if (compiled == null) {
             // 26.4's FrontendRenderPass.setPipeline() applies pending uniforms after calling
@@ -469,6 +594,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     }
 
     public void setUniform(String name, GpuBufferSlice value) {
+        if (this.refused) {
+            return;
+        }
         // P22 诊断：检查 uniform 数据是否含 NaN/Inf（投影矩阵等异常值会污染着色器）。
         // P29：每帧多次 GPU buffer map + 扫描开销大，仅在 DX12_LOG_VERBOSE=1 时执行。
         if (Dx12Native.LOG_VERBOSE && value != null && value.length() >= 4) {
@@ -504,6 +632,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      *         does not record the native draw at all.
      */
     private boolean pushDescriptors() {
+        if (this.refused) {
+            return false;
+        }
         final long profPush0 = PROF_DRAW ? System.nanoTime() : 0L;
         if (!this.anyDescriptorDirty) {
             return true;
@@ -669,6 +800,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void enableScissor(int x, int y, int width, int height) {
+        if (this.refused) {
+            return;
+        }
         // RenderPass.enableScissor 沿用经典 OpenGL 约定：原点在左下角、Y 轴向上。
         // 调用方（GuiRenderer / GuiItemAtlas / RenderType 的 scissorState）传入的 y 已按
         // 该约定做过「GUI 自顶向下 → 自底向上」转换（如 window.height - bottom）。
@@ -687,11 +821,19 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         int scissorY = this.flipY ? y : this.outputHeight - y - height;
         if (!Dx12Native.dx12SetScissor(this.ctx, x, scissorY, width, height)) {
             LOGGER.error("dx12SetScissor failed ({} {} {} {})", x, scissorY, width, height);
+        } else {
+            this.scissorX = x;
+            this.scissorY = scissorY;
+            this.scissorWidth = width;
+            this.scissorHeight = height;
         }
     }
 
     @Override
     public void disableScissor() {
+        if (this.refused) {
+            return;
+        }
         RenderArea area = this.renderArea;
         if (area != null) {
             this.enableScissor(area.x(), area.y(), area.width(), area.height());
@@ -706,6 +848,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void setVertexBuffer(int slot, @Nullable GpuBufferSlice vertexBuffer) {
+        if (this.refused) {
+            return;
+        }
         if (vertexBuffer == null) {
             return;  // 与 Vulkan 语义一致：null 绑定不操作
         }
@@ -749,6 +894,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void setIndexBuffer(GpuBuffer indexBuffer, IndexType indexType) {
+        if (this.refused) {
+            return;
+        }
         if (indexBuffer.isClosed()) {
             throw new IllegalStateException("Index buffer has been closed!");
         }
@@ -874,6 +1022,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Override
     public void drawIndexed(int indexCount, int instanceCount, int firstIndex,
             int vertexOffset, int firstInstance) {
+        if (this.refused) {
+            return;
+        }
         final long profT0 = Dx12Native.PROF ? System.nanoTime() : 0L;
         gDiagDrawIndexedCount++;
         gDiagDrawCount++;
@@ -920,6 +1071,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Override
     public void multiDrawIndexed(IntBuffer drawParameters, int instanceCount,
         int firstInstance, int drawCount) {
+        if (this.refused) {
+            return;
+        }
         for (int i = 0; i < drawCount; i++) {
             int firstIndex = drawParameters.get();
             int indexCount = drawParameters.get();
@@ -931,12 +1085,18 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Override
     public void multiDrawIndexed(PointerBuffer firstIndexOffsets, IntBuffer indexCounts,
         IntBuffer vertexOffsets, int drawCount) {
+        if (this.refused) {
+            return;
+        }
         throw new UnsupportedOperationException(
             "multiDrawDirectSeparate is not supported by the D3D12 backend");
     }
 
     @Override
     public void drawIndexedIndirect(GpuBufferSlice commands, int drawCount) {
+        if (this.refused) {
+            return;
+        }
         gDiagIndirectCount++;
         if (dx12DiagDue()) {
             String diagName = (this.pipeline == null || !this.pipeline.isValid())
@@ -1052,6 +1212,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public <T> void drawMultipleIndexed(Collection<RenderPass.Draw<T>> draws,
         @Nullable GpuBuffer defaultIndexBuffer, @Nullable IndexType defaultIndexType,
         Collection<String> dynamicUniforms, T uniformArgument) {
+        if (this.refused) {
+            return;
+        }
         List<RenderPass.Draw<T>> batch = materialize(draws);
         // 26.4: RenderPass.Draw no longer carries per-draw vertex/index buffers (the render pass
         // binds them once), so the parallel bundle-recording fast path cannot be expressed against
@@ -1071,6 +1234,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void draw(int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
+        if (this.refused) {
+            return;
+        }
         // P22 诊断：记录非索引 draw（DrawInstanced 路径，P29：仅 verbose）
         if (Dx12Native.LOG_VERBOSE && System.err instanceof java.io.PrintStream) {
             System.err.println("[dx12-java] draw (non-indexed) pipeline=" + pipeline.info().getLocation()
@@ -1089,6 +1255,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Override
     public void multiDraw(IntBuffer drawParameters, int instanceCount, int firstInstance,
         int drawCount) {
+        if (this.refused) {
+            return;
+        }
         for (int i = 0; i < drawCount; i++) {
             int firstVertex = drawParameters.get();
             int vertexCount = drawParameters.get();
@@ -1098,12 +1267,18 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void multiDraw(IntBuffer firstVertices, IntBuffer vertexCounts, int drawCount) {
+        if (this.refused) {
+            return;
+        }
         throw new UnsupportedOperationException(
             "multiDrawDirectSeparate is not supported by the D3D12 backend");
     }
 
     @Override
     public void drawIndirect(GpuBufferSlice commands, int drawCount) {
+        if (this.refused) {
+            return;
+        }
         gDiagIndirectCount++;
         if (dx12DiagDue()) {
             String diagName = (this.pipeline == null || !this.pipeline.isValid())
