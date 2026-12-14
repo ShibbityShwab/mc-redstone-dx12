@@ -477,6 +477,16 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   197/197). The live async submit/present worker (`async_render.rs`, `dx12AsyncRender*`) is
   unchanged: retiring it still needs a same-DLL A/B. Evidence:
   [P33-BUNDLE-DELETE-2026-12-14.md](P33-BUNDLE-DELETE-2026-12-14.md).
+- 26.4 subpass/OIT and RT composite integrated (2026-12-14): multi-subpass layouts are emulated
+  end/begin with per-subpass attachments; `RenderPassLayouts.OIT` is explicitly refused (input
+  attachments cannot be bound), so classic translucency is used instead of rendering OIT into
+  subpass-0. Composite visibility/denoised/reflection inputs use exact-texel `Load`; DIRECT_DIFFUSE
+  is albedo-free; material type is normalized. Java 35 tests pass; Rust shader/catalog/ffx tests pass.
+  Multi-draw and the opt-in PSO cache are rebasing onto this tree.
+- Combined smoke (2026-12-14, `RUN-20261214-152742-be37cd`): the client launched and stayed up, but
+  `smoke.check` compared the Rust DLL against the old C++ `baseline-matrix.jsonl`: fps -59.5%, no
+  Rust mask readback, missing HUD line. This is a baseline mismatch, not a startup crash; no Rust
+  baseline has been certified yet.
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
