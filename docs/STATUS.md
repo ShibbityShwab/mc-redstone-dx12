@@ -413,6 +413,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   dependency search, per-load `GetModuleFileNameW` identity check, no System32/CWD/PATH fallback and
   no `DX12_ALLOW_SYSTEM_FFX`; upscale context now uses the SEH guard. 103 FFX tests pass; client smoke
   still pending. `dxcompiler.dll` in `rt/src/dxr/dxc.rs` still uses a bare load (F7 remainder).
+- Frame Generation quiesce integrated (2026-12-14, `c69fff4`): callbacks are cleared first, then
+  `WaitForPresents`, destroy FG, destroy the proxy swapchain, release COM. The resize path uses the
+  FG-only scope so it does not destroy the live proxy surface. 107 FFX tests pass; the client
+  resize-after-present probe is pending. The `set_config_while_attached(false)` latch-only path is a
+  separate open issue.
 - RT/denoise prior-art audit (2026-12-14, `docs/PRIOR-ART-RT-2026-12-14.md`): the G-buffer `3e-4`
   no-surface rule is also a **166.7-block reversed-Z cutoff**, so direct shadows are removed for far
   surfaces; the C++ oracle uses `1e-6`. Fixes: surface-class mask + true view-Z, `Load` for 1:1
