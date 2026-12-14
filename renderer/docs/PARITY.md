@@ -156,3 +156,20 @@ Consequences: the dynamic full-stack 37.0–37.5 dB comparison is **informationa
 not a gate**, until an A/A reproducibility run exists. The RT radiance means are
 0.3654 vs 0.3439, but image means agree to 0.41% — the residual is spatial, not a
 global gain. Do not tune NRC/RTGI against a single capture.
+
+## RT G-buffer guide fix (2026-12-14)
+
+The Rust guide mixed camera-relative `P` with world-space camera/material
+coordinates. The oracle-conformant fix (`e9e9cd6`) makes the offscreen guide
+camera-independent:
+
+```text
+old shader, far camera: 3.003% normals face the sun
+fixed, origin/offset: 85.522% both, radiance proxy bit-identical
+LabPBR lookup: 0.5210 (blended) -> 0.6910 (table, 100% covered)
+```
+
+Validation/DRED clean. One in-game long-warm sample after the fix is 35.73 dB
+whole / 47.79 wall / 31.31 sky, radiance 0.3376 / 22.0% coverage. This is
+**mechanism evidence only**, not a parity gate: the A/A study above shows the
+single-capture metric is not attributable, and the three-sample mean is required.

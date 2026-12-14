@@ -302,6 +302,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   to a Rust mid-band. All 42/77 fps rows are at the 120 cap; the 79.1 baseline used a 120-frame warmup
   inside NRC/RR warmup. The all-on wall gate passes by only **0.30 dB** against ±1.5 dB A/A wobble.
   **Dynamic full-stack parity is not a valid gate until reproducibility is measured; RTGI tuning paused.**
+- RT G-buffer guide fix (2026-12-14, `e9e9cd6`): the Rust guide mixed camera-relative and world space
+  (face test and LabPBR lookup). Oracle-conformant fix validated offscreen: old shader only 3.003%
+  normals faced the sun at a far camera vs 85.522% fixed; material lookup 0.5210 → 0.6910 (100% covered);
+  validation/DRED clean. In-game long-warm single sample: whole **35.73 dB**, wall 47.79, sky 31.31,
+  radiance raw 0.3376/coverage 22.0 — **not a parity claim**, confounded by unresolved A/A and the
+  single-sample dither; do not tune against it.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
