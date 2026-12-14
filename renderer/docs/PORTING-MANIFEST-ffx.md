@@ -144,7 +144,7 @@ files + 14 lang entries. After removal the build must not mention NGX, `nvidia`,
 | **`ffxApiGetResourceDX12`** (`dx12/ffx_api_dx12.h:204-262`) | **reimplement in Rust.** It is `static inline` so bindgen ignores it. For a buffer it sets `description.size = desc.Width` and `description.stride = desc.Height` (`216-222`); D3D12 mandates `Height == 1` for buffers, so every buffer arrives with **stride 1**. The provider never re-derives stride — it silently writes/reads with 12-44× the intended footprint, produces "non-deterministic" garbage and eventually `DEVICE_REMOVED` (`nrc_contract.h:50-64`, `fsr_radiance_cache.cpp:27-30`) |
 | Contract type | `BufferContract { stride: NonZeroU32, elements: u32, alloc_bytes: u64 }`; the only constructor for an FFX buffer resource takes it, writes `description.stride/size`, reads both back, compares D3D12 `Width`, and returns `Err` otherwise. No `Default`, no `stride: 1` fallback. Unit test: 44/12/4 buffers must never expose stride 1; a compile-fail test forbids building an FFX buffer resource without a contract |
 | Texture resources | `ffx_texture(&Texture, state)`; asserts `ALLOW_UNORDERED_ACCESS` for UAV outputs, rejects `D32_FLOAT`/`D24S8` as denoiser guides (the known AV) |
-| SEH guards (`fsr4_upscale.cpp:833-841`, `fsr_ray_regeneration.cpp:1574-1600`, `nrc_gi.cpp:185-196`) | Rust cannot express `__try`. Keep **one** C shim TU in `ffx-sys` (built with the `cc` crate) exposing `ffx_dispatch_guarded(ctx, desc)` for all four call sites, plus `catch_unwind` around it. Without this a bad desc takes the client down |
+| SEH guards (`fsr4_upscale.cpp:833-841`, `fsr_ray_regeneration.cpp:1574-1600`, `nrc_gi.cpp:185-196`) | Rust cannot express `__try` and has no API to register an SEH frame on a Rust function. Keep **one** C++ TU in `redstone-ffx` (built with the `cc` crate) exposing `ffx_dispatch_guarded`/`ffx_create_guarded` for all call sites, plus `catch_unwind` around it. Without this a bad desc takes the client down. **Waived, not yet replaced:** the Rust VEH/guard-thread/abort/process-isolation alternatives, the risk register and the CPU-only proof live in `docs/FFX-SEH-WAIVER-2026-12-14.md` |
 
 ## 8. Signed-DLL runtime loading and licence constraints
 
@@ -255,7 +255,7 @@ still **not** refused: FSR4 probes on context creation and the present path stay
 
 | # | Risk | Mitigation |
 |---|---|---|
-| 1 | Rust cannot catch the provider's access violations; 3 of 4 dispatches rely on MSVC SEH today | one `cc` shim TU with `__try/__except`; every FFX call funnelled through it; fuzz invalid descs in dx12host |
+| 1 | Rust cannot catch the provider's access violations; 3 of 4 dispatches rely on MSVC SEH today | one `cc` shim TU with `__try/__except`; every FFX dispatch/create funnelled through it; CPU proof tests (`guarded::tests`) + fuzz invalid descs in dx12host; waiver/alternatives in `docs/FFX-SEH-WAIVER-2026-12-14.md` |
 | 2 | `stride=1` buffer trap is silent and was shipped twice | `BufferContract` type + read-back assertion + unit/compile-fail tests; NRC stride probe as a gate |
 | 3 | Foreign root signature / descriptor heap after dispatch | RAII `FfxDispatchGuard`; raw dispatch not `pub`; debug-layer assert on bound root sig |
 | 4 | FG present-callback re-entry deadlocks/hangs (proven S4) | never touch the swapchain or FG context inside `presentCallback`; document as a hard rule |

@@ -667,13 +667,21 @@ compose).
 ## 7. SEH shim
 
 Rust cannot express `__try/__except`; `shim/ffx_guard.cpp` is built by `cc` from `build.rs` and
-linked as a static library. It exports two C symbols, `ffx_dispatch_guarded` and
-`ffx_create_guarded`, called only by `guarded.rs`. It is not an ABI export: the cdylib still
-exports **199** `Java_*` symbols (`gen_abi.py --verify-dll`). The dispatch wrapper also runs the
-call under `catch_unwind` so a future descriptor-builder panic cannot cross the FFX boundary. The
-create guard exists for the FG swapchain/context create: the wrap provider has a proven
-crash-on-failure record, and a guarded create reports `ContextCreateCrashed` and falls back to plain
-present.
+linked as a static library. It defines two C symbols, `ffx_dispatch_guarded` and
+`ffx_create_guarded`, called only by `guarded.rs` (raw provider pointers are `pub(crate)`). They are
+**not** ABI exports: the cdylib still exports **199** `Java_*` symbols (`gen_abi.py --verify-dll`,
+`extra=0`). The dispatch wrapper also runs the call under `catch_unwind` so a future descriptor-builder
+panic cannot cross the FFX boundary. The create guard exists for the FG swapchain/context create: the
+wrap provider has a proven crash-on-failure record, and a guarded create reports
+`ContextCreateCrashed` and falls back to plain present.
+
+This is the only C++ translation unit in the crate and in the shipped DLL. It is a waived exception
+boundary, not renderer code: the product waiver, the CPU-only proof
+(`cargo test -p redstone-ffx --lib guarded::tests`, which calls this TU with a faulting stand-in and
+gets `SEH_CRASHED` back), the rejected Rust-only alternatives (vectored-exception-handler boundary,
+guard thread, abort/process isolation) and the risk register are in
+`docs/FFX-SEH-WAIVER-2026-12-14.md`. Coverage is dispatch + create only; after a caught fault the
+context is poisoned and the feature latches off for the process.
 
 ## 8. GPU evidence (W5.2 capture + FSR4, W5.3 Frame Generation)
 

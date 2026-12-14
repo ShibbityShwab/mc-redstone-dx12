@@ -8,6 +8,9 @@
 //! The capture MV compute shader is **not** compiled here: its source and build-time DXIL live
 //! in the `redstone-shaders` catalog (`hlsl/ffx/mv_cs.hlsl`), and `capture.rs` looks the artifact
 //! up with `find_shader_entry`. One shader, one compile path.
+//!
+//! Why this one TU is kept instead of a Rust-only boundary (and the CPU-only test that proves it
+//! catches a native fault): `docs/FFX-SEH-WAIVER-2026-12-14.md`.
 
 fn main() {
     println!("cargo:rerun-if-changed=shim/ffx_guard.cpp");

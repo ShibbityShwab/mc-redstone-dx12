@@ -31,5 +31,6 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [build-dependencies]
-# One C++ translation unit for the MSVC-only SEH guard around `ffxDispatch` (manifest §7/§14).
+# One C++ translation unit: the waived MSVC-only SEH boundary around `ffxDispatch`/`ffxCreateContext`
+# (manifest §7/§14; waiver and alternatives in docs/FFX-SEH-WAIVER-2026-12-14.md).
 cc = "1"
