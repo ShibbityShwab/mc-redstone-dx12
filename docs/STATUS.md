@@ -147,6 +147,14 @@ is a user-facing configuration, not a baseline.
     `path-trace lookup uploaded rows=738 flagRows=738 glassRows=35`; four-signal RR still dispatches;
     stage-on 92.71 fps, on-b 87.79; no validation errors. **Not real per-hit texture maps** — albedo
     remains block-average, normals are not perturbed, no metal/emissive values exist yet.
+  - **Stage-C5 per-block PBR values (2026-12-14, `09eb03c`):** Java decodes the first frame of LabPBR
+    `_s` sidecars (R smoothness→roughness, G metalness, B emissive) and packs averages into the existing
+    material flags. In-client log: `table: java=738 native=738 pbrSmooth=738 pbrMetal=0 pbrEmissive=0 |
+    textures=1322 labpbr_n=0 labpbr_s=0 decoded_fail=0`. **Caveat:** the installed pack/world has no
+    `_s` sidecars, so the metal/emissive path did not materially execute and no visual change is
+    expected; it still needs a deterministic sidecar fixture. Stage-on 90.36 fps/on-b 90.57, luma .530
+    vs pt-off .486, RR/history active. Still no per-pixel/UV maps, normal perturbation, entities in TLAS,
+    water transport or linear-HDR accumulation.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
