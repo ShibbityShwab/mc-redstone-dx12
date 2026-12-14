@@ -223,6 +223,20 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchPathTrac
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+// ABI v2: scoped dynamic entity/particle AABB proxies for the opt-in path tracer only.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetEntityBoxes(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    boxes: jfloatArray,
+    count: jint,
+) {
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::rt_path_trace_set_entity_boxes(env, boxes, count)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 // Dispatches water reflections (one ray per water pixel) into an RGBA16F UAV.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(

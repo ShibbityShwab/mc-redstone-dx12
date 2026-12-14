@@ -1484,6 +1484,8 @@ pub(crate) struct Session {
     pub(crate) rt_path_trace: Option<redstone_rt::rtpso::PathTracePipeline>,
     /// Native-owned RGBA16F outputs for the four-signal path-trace RR dispatch, plus their size.
     pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
+    /// Scoped dynamic entity/particle proxy boxes uploaded by Java only while `rt_path_trace=1`.
+    pub(crate) path_trace_entity_boxes: Vec<f32>,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
@@ -1599,6 +1601,7 @@ impl Session {
             rt_reflections: None,
             rt_path_trace: None,
             rt_path_trace_rr_outputs: None,
+            path_trace_entity_boxes: Vec::new(),
             rt_lighting_mode: false,
             gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
@@ -3712,6 +3715,20 @@ impl Bridge {
         }
     }
 
+    /// `dx12RtPathTraceSetEntityBoxes`: store scoped dynamic entity/particle AABB proxies for the
+    /// opt-in path tracer. Java calls this only while `rt_path_trace=1`; the buffer is consumed by
+    /// the next `dx12RtDispatchPathTrace` and is not referenced by any shipped-default pass.
+    fn rt_path_trace_set_entity_boxes(&mut self, boxes: Vec<f32>) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        let max_floats = redstone_rt::rtpso::ENTITY_BOX_CAPACITY as usize * 16;
+        session.path_trace_entity_boxes = boxes
+            .into_iter()
+            .take(max_floats)
+            .map(|value| if value.is_finite() { value } else { 0.0 })
+            .collect();
+        Ok(())
+    }
+
     /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype dispatch.
     ///
     /// Stage-A wiring: four caller-owned RGBA16F signal targets, the caller's
@@ -3755,6 +3772,7 @@ impl Bridge {
             lights,
             gbuffer,
             rt_path_trace_rr_outputs,
+            path_trace_entity_boxes,
             ..
         } = session;
         let Some(pipeline) = rt_path_trace.as_mut() else {
@@ -3800,6 +3818,14 @@ impl Bridge {
                 format!("[dx12-native] dx12RtDispatchPathTrace: light upload failed: {error}"),
             );
             return Ok(false);
+        }
+        if let Err(error) = pipeline.upload_entity_boxes(set, path_trace_entity_boxes) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtDispatchPathTrace: entity proxy upload failed: {error}"
+                ),
+            );
         }
         let targets = redstone_rt::path_trace::PathTraceTargets {
             direct_diffuse,
@@ -9555,6 +9581,11 @@ pub(crate) fn rt_dispatch_reflections(
             camera_z,
         )
     })
+}
+
+/// `dx12RtPathTraceSetEntityBoxes`: scoped dynamic entity/particle proxy upload (opt-in only).
+pub(crate) fn rt_path_trace_set_entity_boxes(boxes: &[f32]) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_set_entity_boxes(boxes.to_vec()))
 }
 
 /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype on the encoder's list.

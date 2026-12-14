@@ -2561,6 +2561,27 @@ pub(crate) fn rt_dispatch_reflections(
     }
 }
 
+/// `dx12RtPathTraceSetEntityBoxes`: scoped dynamic entity/particle proxy boxes (16 floats/box).
+pub(crate) fn rt_path_trace_set_entity_boxes(
+    env: &mut Env<'_>,
+    boxes: jfloatArray,
+    count: jint,
+) -> JniResult<()> {
+    let count = usize::try_from(count.max(0)).unwrap_or(0);
+    let floats = match read_floats(env, boxes, "dx12RtPathTraceSetEntityBoxes boxes") {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    let float_count = count.saturating_mul(16).min(floats.len());
+    if let Err(error) = state::rt_path_trace_set_entity_boxes(&floats[..float_count]) {
+        report(error);
+    }
+    Ok(())
+}
+
 /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype into four RGBA16F
 /// signal targets using the caller's `PathTraceConstants` buffer/offset.
 #[allow(clippy::too_many_arguments)]

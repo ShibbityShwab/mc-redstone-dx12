@@ -20,6 +20,10 @@
     {
       "name": "dx12RtDispatchPathTrace",
       "reason": "Stage-A opt-in DXR path-tracing prototype (rt_path_trace=1): the existing two-texture RTGI radiance export cannot carry the four direct/indirect diffuse/specular RGBA16F signals or read a caller-owned PathTraceConstants block. This additive entry dispatches the path-trace pipeline into those four textures and is called only while the default-off opt-in key is enabled."
+    },
+    {
+      "name": "dx12RtPathTraceSetEntityBoxes",
+      "reason": "Stage-C scoped dynamic entity/particle AABB proxy upload for the opt-in path tracer only (rt_path_trace=1). The existing material/light exports cannot carry per-frame dynamic proxy boxes; this additive entry stores up to 32 boxes consumed as analytic primary-ray proxies, not TLAS meshes, and is called only while the default-off opt-in key is enabled."
     }
   ],
   "additions_policy": "ABI v2 additions are {name, reason} records for new Java natives in a declared class. Each must be listed in `methods` with status implemented, absent from the frozen export snapshot, and anchored in data/java-signatures.txt by --dump-signatures in the same reviewed change. The slot is mandatory: v1 declares it empty (`mode=v1`). A second declaration class belongs in `declaration_classes`; gen_abi.py still generates only the v1 class until an owner-approved v2 generator change.",
@@ -248,6 +252,7 @@
     { "name": "dx12WriteTimestamp", "semantics": "Records EndQuery(TIMESTAMP) at a pool index.", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
     { "name": "dx12WriteToTexture", "semantics": "Uploads tightly-packed texels from a staging buffer into a texture sub-region.", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
     { "name": "dx12XessIsActive", "semantics": "True when XeSS is active.", "crate": "redstone-native", "wave": "W6", "status": "stub", "notes": "INTENTIONAL STUB: AMD-only product; XeSS removed; returns false" },
-    { "name": "dx12XessIsAvailable", "semantics": "True when XeSS is available.", "crate": "redstone-native", "wave": "W6", "status": "stub", "notes": "INTENTIONAL STUB: AMD-only product; XeSS removed; returns false" }
+    { "name": "dx12XessIsAvailable", "semantics": "True when XeSS is available.", "crate": "redstone-native", "wave": "W6", "status": "stub", "notes": "INTENTIONAL STUB: AMD-only product; XeSS removed; returns false" },
+    { "name": "dx12RtPathTraceSetEntityBoxes", "semantics": "ABI v2: scoped dynamic entity/particle AABB proxy upload for the opt-in path tracer only (rt_path_trace=1); up to 32 proxy boxes consumed by analytic primary-ray intersection, not TLAS meshes.", "crate": "redstone-native", "wave": "W4", "status": "implemented" }
   ]
 }

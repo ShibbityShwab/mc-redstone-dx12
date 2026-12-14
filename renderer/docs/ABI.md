@@ -7,14 +7,14 @@ regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerat
 ## Summary
 
 - Java class: `com.xgdt.dx12.dx12.Dx12Native`; every method is `public static native`.
-- Java native declarations: **199**.
+- Java native declarations: **200**.
 - Frozen C++ DLL (`native/out/dx12_mc.dll`, tag `cpp-reference-2026-12-13`) `Java_*` exports: **199**.
 - Frozen C++ DLL total named exports: **208**; the other **9** are standalone (non-JNI) C test entry points outside ABI v1.
 - Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **199** `Java_*` names; `gen_abi.py --check` gates the source-side contract.
 - Orphan exports (native symbol, no Java declaration): **2**.
-- ABI contract mode: **v2** — **2** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
-- **Implementation status (audited from the Rust source): 142 implemented, 59 intentional stubs, 0 unaccounted.**
-- Java descriptor snapshot: **199** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
+- ABI contract mode: **v2** — **3** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
+- **Implementation status (audited from the Rust source): 143 implemented, 59 intentional stubs, 0 unaccounted.**
+- Java descriptor snapshot: **200** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
 - Exports with no Java call site outside `Dx12Native.java`: **64** (7 implemented, 57 intentional stubs).
 
 The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI
@@ -40,8 +40,9 @@ frozen export snapshot. `gen_abi.py --check` requires every addition to be:
 |---|---|
 | `dx12DrawIndexedBatch` | 26.4's terrain DrawSeparate path issues 1188 per-draw JNI dx12PushDescriptors+dx12DrawIndexed calls and changes one root CBV (ChunkSection) per draw. A single ExecuteIndirect cannot vary a root CBV between records, so this additive entry replays the per-draw CBV and draw arguments in one native call while preserving PSO/VB/IB/descriptor state; Java falls back to the serial pair on a v1 DLL. |
 | `dx12RtDispatchPathTrace` | Stage-A opt-in DXR path-tracing prototype (rt_path_trace=1): the existing two-texture RTGI radiance export cannot carry the four direct/indirect diffuse/specular RGBA16F signals or read a caller-owned PathTraceConstants block. This additive entry dispatches the path-trace pipeline into those four textures and is called only while the default-off opt-in key is enabled. |
+| `dx12RtPathTraceSetEntityBoxes` | Stage-C scoped dynamic entity/particle AABB proxy upload for the opt-in path tracer only (rt_path_trace=1). The existing material/light exports cannot carry per-frame dynamic proxy boxes; this additive entry stores up to 32 boxes consumed as analytic primary-ray proxies, not TLAS meshes, and is called only while the default-off opt-in key is enabled. |
 
-At this revision: **2** additions — **mode v2**.
+At this revision: **3** additions — **mode v2**.
 
 ## Status audit
 
@@ -98,8 +99,8 @@ javap -p -s -classpath java-mod/build/classes/java/main com.xgdt.dx12.dx12.Dx12N
 python renderer/tools/abi/gen_abi.py --verify-javap renderer/tools/abi/data/java-signatures.javap.txt
 ```
 
-At generation time: **199** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
-**142 implemented / 59 intentional stubs / 0 unaccounted**, and
+At generation time: **200** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
+**143 implemented / 59 intentional stubs / 0 unaccounted**, and
 **0** descriptor differences. The old W0
 scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a
 freshly built DLL) for current evidence. No build script invokes this generator: regeneration is
@@ -107,7 +108,7 @@ a manual maintenance step, never part of `cargo build` or `scripts/build-rendere
 
 The factory unit tier re-runs this gate as `static.abi_contract` (`python factory/cli.py
 check-static`): it pins the frozen count, the reviewed exception list, zero unlisted/stale
-entries, the descriptor chain and `additions=2 mode=v2`.
+entries, the descriptor chain and `additions=3 mode=v2`.
 
 ## Counts
 
@@ -119,14 +120,14 @@ entries, the descriptor chain and `additions=2 mode=v2`.
 | `redstone-ffx` | 23 | 23 | 0 |
 | `redstone-diag` | 4 | 2 | 2 |
 | `redstone-abi` | 2 | 1 | 1 |
-| `redstone-native` | 11 | 0 | 11 |
+| `redstone-native` | 12 | 1 | 11 |
 
 | Target wave | exports | implemented | intentional stubs |
 |---|---|---|---|
 | W1 | 0 | 0 | 0 |
 | W2 | 73 | 71 | 2 |
 | W3 | 10 | 8 | 2 |
-| W4 | 40 | 39 | 1 |
+| W4 | 41 | 40 | 1 |
 | W5 | 23 | 23 | 0 |
 | W6 | 55 | 1 | 54 |
 
@@ -228,7 +229,7 @@ does not reproduce them:
 
 ### Declared but never called (adapter reachability, not status)
 
-**64 of 201** exports have zero `Dx12Native.<method>` call sites outside
+**64 of 202** exports have zero `Dx12Native.<method>` call sites outside
 the declaration class. That is an adapter/product-path fact, not a stub classification:
 7 of these are implemented in Rust and 57 are
 intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at this commit.
@@ -302,7 +303,7 @@ intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at
 
 ### Contract invariants
 
-**199** Java declarations (**197** frozen + **2** v2 additions) + **2** orphan exports = **199** frozen `Java_*` exports, in **mode v2**. `--check` fails if the
+**200** Java declarations (**197** frozen + **3** v2 additions) + **2** orphan exports = **199** frozen `Java_*` exports, in **mode v2**. `--check` fails if the
 Java list, the frozen export snapshot and the manifest disagree. Older revisions claimed 173
 exports; that figure is stale. `AGENTS.md` and `docs/PRODUCT.md` both state the current
 197 / 199 contract.
@@ -428,7 +429,7 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 60 | `dx12CopyBuffer` | implemented | `public static native void dx12CopyBuffer(long ctx, long src, long srcOffset, long dst, long dstOffset, long size)` | `(JJJJJJ)V` | Records CopyBufferRegion. | `redstone-gpu` | W2 | 4 |
 | 61 | `dx12CopyBufferToTexture` | implemented | `public static native void dx12CopyBufferToTexture(long ctx, long srcBuf, long srcOffset, int srcWidth, int srcHeight, long dstTex, int mip, int layer, int dstX, int dstY, int w, int h)` | `(JJJIIJIIIIII)V` | Copies a (possibly padded) source buffer sub-rect into a texture. | `redstone-gpu` | W2 | 1 |
 | 62 | `dx12CopyTextureToBuffer` | implemented | `public static native void dx12CopyTextureToBuffer(long ctx, long srcTex, int mip, int layer, int srcX, int srcY, int w, int h, long dstBuf, long dstOffset)` | `(JJIIIIIIJJ)V` | Copies a texture sub-rect into a 256-byte-row-pitch readback buffer. | `redstone-gpu` | W2 | 1 |
-| 63 | `dx12CopyTextureToTexture` | implemented | `public static native void dx12CopyTextureToTexture(long ctx, long srcTex, long dstTex, int mip, int layer, int srcX, int srcY, int dstX, int dstY, int w, int h)` | `(JJJIIIIIIII)V` | Copies a texture sub-rect into another texture. | `redstone-gpu` | W2 | 2 |
+| 63 | `dx12CopyTextureToTexture` | implemented | `public static native void dx12CopyTextureToTexture(long ctx, long srcTex, long dstTex, int mip, int layer, int srcX, int srcY, int dstX, int dstY, int w, int h)` | `(JJJIIIIIIII)V` | Copies a texture sub-rect into another texture. | `redstone-gpu` | W2 | 3 |
 | 64 | `dx12CreateBuffer` | implemented | `public static native long dx12CreateBuffer(int usage, long size)` | `(IJ)J` | Creates a buffer and returns a Dx12Object* handle (0 + Java exception on failure). | `redstone-gpu` | W2 | 1 |
 | 65 | `dx12CreateCommandEncoder` | implemented | `public static native long dx12CreateCommandEncoder()` | `()J` | Creates a CommandContext* (allocator, command list, fence). | `redstone-gpu` | W2 | 2 |
 | 66 | `dx12CreateComputePipeline` | implemented | `public static native long dx12CreateComputePipeline(byte[] cs, int srvCount, int uavCount, int constCount)` | `([BIII)J` | Compiles an HLSL cs_5_1 entry and builds its root signature + PSO (b0 constants, t/u table). | `redstone-passes` | W3 | 2 |
@@ -444,7 +445,7 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 76 | `dx12DestroyCommandEncoder` | implemented | `public static native void dx12DestroyCommandEncoder(long ctx)` | `(J)V` | Destroys a CommandContext. | `redstone-gpu` | W2 | 2 |
 | 77 | `dx12DestroyComputePipeline` | implemented | `public static native void dx12DestroyComputePipeline(long pipeline)` | `(J)V` | Destroys a compute pipeline. | `redstone-passes` | W3 | 1 |
 | 78 | `dx12DestroyHiddenWindow` | stub (intentional) | `public static native void dx12DestroyHiddenWindow(long hwnd)` | `(J)V` | Destroys a hidden window. | `redstone-gpu` | W2 | 0 |
-| 79 | `dx12DestroyPipeline` | implemented | `public static native void dx12DestroyPipeline(long pipeline)` | `(J)V` | Destroys a graphics pipeline (root signature + PSOs). | `redstone-gpu` | W2 | 22 |
+| 79 | `dx12DestroyPipeline` | implemented | `public static native void dx12DestroyPipeline(long pipeline)` | `(J)V` | Destroys a graphics pipeline (root signature + PSOs). | `redstone-gpu` | W2 | 24 |
 | 80 | `dx12DestroyQueryPool` | implemented | `public static native void dx12DestroyQueryPool(long pool)` | `(J)V` | Destroys a query pool. | `redstone-gpu` | W2 | 1 |
 | 81 | `dx12DestroyResource` | implemented | `public static native void dx12DestroyResource(long handle)` | `(J)V` | Destroys any Dx12Object* created by the create* methods. | `redstone-gpu` | W2 | 5 |
 | 82 | `dx12DestroySurface` | implemented | `public static native void dx12DestroySurface(long surface)` | `(J)V` | Destroys a swapchain surface. | `redstone-gpu` | W2 | 2 |
@@ -567,3 +568,4 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 199 | `dx12WriteToTexture` | implemented | `public static native void dx12WriteToTexture(long ctx, long stagingBuf, long stagingOffset, int width, int height, long dstTex, int mip, int layer, int dstX, int dstY)` | `(JJJIIJIIII)V` | Uploads tightly-packed texels from a staging buffer into a texture sub-region. | `redstone-gpu` | W2 | 1 |
 | 200 | `dx12XessIsActive` | stub (intentional) | `public static native boolean dx12XessIsActive()` | `()Z` | True when XeSS is active. | `redstone-native` | W6 | 0 |
 | 201 | `dx12XessIsAvailable` | stub (intentional) | `public static native boolean dx12XessIsAvailable()` | `()Z` | True when XeSS is available. | `redstone-native` | W6 | 0 |
+| 202 | `dx12RtPathTraceSetEntityBoxes` | implemented | `public static native void dx12RtPathTraceSetEntityBoxes(float[] boxes, int count)` | `([FI)V` | ABI v2: scoped dynamic entity/particle AABB proxy upload for the opt-in path tracer only (rt_path_trace=1); up to 32 proxy boxes consumed by analytic primary-ray intersection, not TLAS meshes. | `redstone-native` | W4 | 1 |

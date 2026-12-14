@@ -327,10 +327,20 @@ pub fn dispatch(
             pipeline.material_data(),
             &material_view,
         )?;
+        let entity_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(16)?,
+            0,
+            pipeline.entity_boxes(set).size(),
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(set, 6, PATH_TRACE_DESCRIPTORS),
+            pipeline.entity_boxes(set),
+            &entity_view,
+        )?;
         for (index, texture) in targets.all().iter().enumerate() {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
-                heap_slot(set, 6 + index as u32, PATH_TRACE_DESCRIPTORS),
+                heap_slot(set, 7 + index as u32, PATH_TRACE_DESCRIPTORS),
                 texture,
                 &view,
             )?;
@@ -372,7 +382,7 @@ pub fn dispatch(
                 PATH_TRACE_ROOT_UAVS,
                 pipeline
                     .heap()
-                    .gpu_handle(heap_slot(set, 6, PATH_TRACE_DESCRIPTORS))?,
+                    .gpu_handle(heap_slot(set, 7, PATH_TRACE_DESCRIPTORS))?,
             );
             list4.SetPipelineState1(pipeline.state());
         }
@@ -489,6 +499,46 @@ pub fn absorb_through(
         radiance[1] * (-sigma[1] * d).exp(),
         radiance[2] * (-sigma[2] * d).exp(),
     ]
+}
+
+/// CPU mirror of the shader's scoped dynamic entity proxy AABB slab intersection.
+pub fn ray_aabb_intersect(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    min: [f32; 3],
+    max: [f32; 3],
+    t_min: f32,
+    t_max: f32,
+) -> Option<f32> {
+    slab_interval(origin, dir, min, max, t_min, t_max)
+}
+
+fn slab_interval(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    min: [f32; 3],
+    max: [f32; 3],
+    t_min: f32,
+    t_max: f32,
+) -> Option<f32> {
+    let mut t_near = t_min;
+    let mut t_far = t_max;
+    for axis in 0..3 {
+        let d = if dir[axis].abs() < 1.0e-6 {
+            if dir[axis] >= 0.0 { 1.0e-6 } else { -1.0e-6 }
+        } else {
+            dir[axis]
+        };
+        let inv = 1.0 / d;
+        let a = (min[axis] - origin[axis]) * inv;
+        let b = (max[axis] - origin[axis]) * inv;
+        t_near = t_near.max(a.min(b));
+        t_far = t_far.min(a.max(b));
+        if t_near > t_far {
+            return None;
+        }
+    }
+    if t_near > 0.0 { Some(t_near) } else { None }
 }
 
 fn ggx_alpha(roughness: f32) -> f32 {
@@ -772,6 +822,10 @@ mod tests {
             "StructuredBuffer<float4> LightData : register(t3);",
             "StructuredBuffer<uint> LightGrid : register(t4);",
             "StructuredBuffer<uint> MaterialData : register(t5);",
+            "StructuredBuffer<float4> EntityBoxes : register(t6);",
+            "bool IntersectEntityBoxes(",
+            "const uint count = min((uint)max(EntityBoxes[0].x, 0.0), 32u);",
+            "if (useEntity)",
             "RWTexture2D<float4> OutDirectDiffuse : register(u0);",
             "RWTexture2D<float4> OutIndirectDiffuse : register(u1);",
             "RWTexture2D<float4> OutDirectSpecular : register(u2);",
@@ -936,6 +990,25 @@ mod tests {
         // 60 degrees from the inside normal exceeds glass->air critical angle (sin > 1/1.5).
         let inside_steep = normalize([0.866, -0.5, 0.0]);
         assert!(refract_direction(inside_steep, [0.0, 1.0, 0.0], GLASS_IOR).is_none());
+    }
+
+    #[test]
+    fn entity_proxy_aabb_intersection_returns_nearest_front_hit_and_rejects_misses() {
+        let origin = [0.0_f32, 0.0, -4.0];
+        let min = [-1.0_f32, -1.0, -1.0];
+        let max = [1.0_f32, 1.0, 1.0];
+        let hit = ray_aabb_intersect(origin, [0.0, 0.0, 1.0], min, max, 0.1, 100.0)
+            .expect("ray through the box center must hit");
+        assert!((hit - 3.0).abs() < 1.0e-4);
+        assert!(ray_aabb_intersect(origin, [0.0, 0.0, -1.0], min, max, 0.1, 100.0).is_none());
+        assert!(
+            ray_aabb_intersect([3.0, 0.0, -4.0], [0.0, 0.0, 1.0], min, max, 0.1, 100.0).is_none()
+        );
+        assert!(ray_aabb_intersect(origin, [0.0, 0.0, 1.0], min, max, 10.0, 100.0).is_none());
+        // Parallel zero component stays data (no NaN): off-axis ray must miss.
+        assert!(
+            ray_aabb_intersect([2.0, 0.0, -4.0], [0.0, 0.0, 1.0], min, max, 0.1, 100.0).is_none()
+        );
     }
 
     #[test]

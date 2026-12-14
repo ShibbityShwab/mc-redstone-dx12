@@ -266,6 +266,14 @@ public final class Dx12Native {
         long uniformBuffer, int uniformOffset, int width, int height,
         float cameraX, float cameraY, float cameraZ);
 
+    /**
+     * Opt-in path-tracer scoped dynamic proxies (ABI v2 addition): flat float array of up to 32
+     * boxes × 16 floats: (minX,minY,minZ,kind), (maxX,maxY,maxZ,0), (r,g,b,emission), reserved.
+     * Uploaded by Java only while {@code rt_path_trace=1}; the next path-trace dispatch consumes
+     * them as analytic AABB proxies, not as TLAS meshes.
+     */
+    public static native void dx12RtPathTraceSetEntityBoxes(float[] boxes, int count);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

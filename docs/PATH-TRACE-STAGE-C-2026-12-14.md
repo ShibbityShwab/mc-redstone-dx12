@@ -304,3 +304,51 @@ exit reflection (single TIR bounce only), no spectral dispersion, no per-pixel t
 exit distance comes from the actual WaterScene exit hit when present, otherwise the clamped
 fallback), and no client capture of this exit-interface change yet. Manifest maturity is
 `stage-c7-exit-interface-preview`.
+
+## 12. Follow-up slice: scoped dynamic entity/particle AABB proxies (primary ray only, not TLAS meshes)
+
+After the fence/RR-output lifetime fixes restored captures and C8 was kept reverted/unverified (this
+slice is based on the C7 exit-interface tree, not C8's two-bounce TIR loop), the path tracer gained
+a **scoped entity-geometry proxy upload behind `rt_path_trace=1` only**:
+
+- Java [`PathTraceEntityCapture`](../java-mod/src/main/java/com/xgdt/dx12/dx12/PathTraceEntityCapture.java)
+  runs on the render thread only inside the driver's `if (pathTraceOn)` block, every second frame:
+  - enumerates nearby visible world entities through `ClientLevel.getEntities(null, camera±(48,
+    32, 48), !invisible && !spectator)`, skipping the camera entity and boxes containing the
+    camera; up to 24 entities (including dropped `ItemEntity`);
+  - enumerates live client particles through the ParticleEngine's existing particle-group queues
+    (reflection; bounded snapshot), up to the remaining slots of a **32-box total**;
+  - uploads flat 16-float records via new ABI-v2 export `dx12RtPathTraceSetEntityBoxes(boxes,
+    count)`: `(min,kind),(max,0),(rgb,emission),reserved`.
+- Native `PathTracePipeline` owns per-ring-set `t6 EntityBoxes` buffers (header count + 32×16
+  floats), the native export stores the latest list on the session, and `dx12RtDispatchPathTrace`
+  uploads it into the current set before dispatch. Rust `PATH_TRACE_DESCRIPTORS` is now **11**
+  (`t0..t6`, `u0..u3`), manifest/policy counts are updated and `renderer/docs/ABI.md` +
+  `java-signatures.txt` regenerated (`java=200`, additions=3).
+- `rt_path_trace.hlsl::IntersectEntityBoxes` performs analytic AABB slab tests for the primary ray
+  over at most 32 boxes. The nearest proxy competes with opaque/water hits; a proxy hit is shaded
+  with its uploaded flat RGB/emission, neutral roughness 0.62/F0 0.04, direct light and the existing
+  opaque continuation loop. CPU mirror `ray_aabb_intersect` + deterministic front-hit/miss/behind-
+  camera/zero-direction tests were added (`cargo test -p redstone-rt --lib path_trace` → **13
+  passed** before this doc edit; shader compiled and clippy clean).
+- Diagnostics: Java logs `[rt-path-trace] entity proxies: entities=X particles=Y boxes=Z (scoped
+  AABB primary proxies; no mesh/TLAS, no held items)` periodically; capture failures log once and
+  continue hybrid-carrier only.
+
+**What is covered / what is NOT covered:**
+
+- Covered: primary-ray visibility/occlusion and direct lighting/emission from nearby world
+  entities, dropped item entities and live particles as axis-aligned proxy boxes.
+- **Not actual TLAS geometry:** proxies are analytic AABB intersections, are **not** in any BLAS/
+  TLAS, and are not traced by secondary GI/reflection/refraction rays. They do not cast
+  ray-traced shadows/GI into other passes.
+- **No skinned/model-accurate geometry or per-entity textures/UVs**: shapes are bounding boxes;
+  real raster appearance still comes from the hybrid carrier, so the path-traced modulation is
+  proxy-based and may not align with exact entity silhouettes.
+- **First-person held items/hand are not captured** in this slice and remain hybrid-carrier only.
+- Particle enumeration relies on Minecraft's current private particle-group queue names via
+  reflection; if that fails, entities still upload and a single warning is logged.
+- C8 remains reverted/unverified and is not included here. Existing exit-interface transport,
+  four-signal RR, materials values, history and default-off behavior are unchanged.
+- No client/GPU capture of this proxy slice yet; manifest maturity is
+  `stage-c9-entity-proxy-preview`.

@@ -73,6 +73,10 @@ StructuredBuffer<float4> Materials : register(t2);
 StructuredBuffer<float4> LightData : register(t3);
 StructuredBuffer<uint> LightGrid : register(t4);
 StructuredBuffer<uint> MaterialData : register(t5);
+// Stage-C scoped dynamic proxies (entities / particles): header float4(count,0,0,0) followed by
+// 4 float4 per box: (min.xyz, kind), (max.xyz,0), (rgb, emission), reserved. Analytic AABB
+// intersection only (no TLAS mesh / no skinning); zero count when nothing was uploaded.
+StructuredBuffer<float4> EntityBoxes : register(t6);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
@@ -324,6 +328,50 @@ float3 AbsorbThrough(float3 radiance, float distance, float3 sigma, float maxThi
     return radiance * exp(-sigma * d);
 }
 
+// Analytic primary-ray intersection against the scoped dynamic AABB proxies uploaded by Java
+// (entities / particles, bounded by the 32-box path-trace capacity). Not a TLAS mesh, no
+// skinning/texture/UV, no secondary proxy intersections.
+bool IntersectEntityBoxes(float3 origin, float3 dir, float tmin, float tmax,
+                          out float tHit, out float3 hitColor, out float hitEmission,
+                          out float3 hitNormal)
+{
+    tHit = tmax;
+    hitColor = float3(0.0, 0.0, 0.0);
+    hitEmission = 0.0;
+    hitNormal = float3(0.0, 1.0, 0.0);
+    const uint count = min((uint)max(EntityBoxes[0].x, 0.0), 32u);
+    if (count == 0u) return false;
+    const float3 safeDir = float3(
+        abs(dir.x) < 1e-6 ? (dir.x >= 0.0 ? 1e-6 : -1e-6) : dir.x,
+        abs(dir.y) < 1e-6 ? (dir.y >= 0.0 ? 1e-6 : -1e-6) : dir.y,
+        abs(dir.z) < 1e-6 ? (dir.z >= 0.0 ? 1e-6 : -1e-6) : dir.z);
+    const float3 inv = 1.0 / safeDir;
+    bool hit = false;
+    [loop] for (uint index = 0u; index < count; ++index)
+    {
+        const uint base = 1u + index * 4u;
+        const float3 bmin = EntityBoxes[base].xyz;
+        const float3 bmax = EntityBoxes[base + 1u].xyz;
+        const float3 t0 = (bmin - origin) * inv;
+        const float3 t1 = (bmax - origin) * inv;
+        const float3 tn = min(t0, t1);
+        const float3 tf = max(t0, t1);
+        const float tNear = max(max(tn.x, tn.y), max(tn.z, tmin));
+        const float tFar = min(min(tf.x, tf.y), min(tf.z, tHit));
+        if (tNear <= tFar && tNear > 0.0 && tNear < tHit)
+        {
+            tHit = tNear;
+            hitColor = EntityBoxes[base + 2u].rgb;
+            hitEmission = EntityBoxes[base + 2u].w;
+            if (tNear == tn.x) hitNormal = float3(dir.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+            else if (tNear == tn.y) hitNormal = float3(0.0, dir.y > 0.0 ? -1.0 : 1.0, 0.0);
+            else hitNormal = float3(0.0, 0.0, dir.z > 0.0 ? -1.0 : 1.0);
+            hit = true;
+        }
+    }
+    return hit;
+}
+
 float DistributionGgx(float ndoth, float alpha)
 {
     const float a2 = alpha * alpha;
@@ -540,7 +588,13 @@ void PathTraceRayGen()
 
     const bool opaqueHit = opaque.instance != 0u;
     const bool waterHit = wet.instance != 0u;
-    if (!opaqueHit && !waterHit)
+    float entityT;
+    float3 entityColor;
+    float entityEmission;
+    float3 entityNormal;
+    const bool entityHit = IntersectEntityBoxes(rayOrigin, primary, 0.01, tmax,
+                                                entityT, entityColor, entityEmission, entityNormal);
+    if (!opaqueHit && !waterHit && !entityHit)
     {
         const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
         OutDirectDiffuse[pix] = zero;
@@ -549,9 +603,12 @@ void PathTraceRayGen()
         OutIndirectSpecular[pix] = zero;
         return;
     }
-    const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
-    const float primaryT = useWater ? wet.t : opaque.t;
-    const uint primaryInstance = useWater ? wet.instance : opaque.instance;
+    const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t)
+        && (!entityHit || wet.t < entityT);
+    const bool useEntity = entityHit && (!opaqueHit || entityT < opaque.t)
+        && (!waterHit || entityT < wet.t);
+    const float primaryT = useWater ? wet.t : (useEntity ? entityT : opaque.t);
+    const uint primaryInstance = useWater ? wet.instance : (useEntity ? 0u : opaque.instance);
     float3 P = rayOrigin + primary * primaryT;
     float3 N;
     float3 albedo;
@@ -685,8 +742,22 @@ void PathTraceRayGen()
         OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
-    N = BlockFaceNormal(P, primary);
-    LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
+    if (useEntity)
+    {
+        // Scoped proxy shading: primary visibility + direct light + emission, neutral roughness/F0.
+        // Entity proxies are not in a BLAS/TLAS, so they do not appear in secondary GI/reflection/
+        // refraction rays yet; the hybrid carrier still supplies their real raster appearance.
+        N = entityNormal;
+        albedo = saturate(entityColor);
+        roughness = 0.62;
+        f0 = float3(0.04, 0.04, 0.04);
+        emission = albedo * entityEmission;
+    }
+    else
+    {
+        N = BlockFaceNormal(P, primary);
+        LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
+    }
     AddDirect(P, N, -primary, albedo, roughness, f0, true, rng,
               directDiffuse, directSpecular);
     directDiffuse += emission;

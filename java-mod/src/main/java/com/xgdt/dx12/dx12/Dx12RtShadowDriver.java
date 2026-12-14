@@ -1203,6 +1203,11 @@ public final class Dx12RtShadowDriver {
         // succeeds, applies the clearly-partial path-traced preview composite. With the key at
         // its default 0 nothing here runs and the shipped image is untouched.
         if (pathTraceOn) {
+            // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
+            // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
+            // Never called while rt_path_trace=0; hybrid rendering is untouched.
+            PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
+                this.uniformCameraZ);
             try {
                 Dx12PathTracePass.Frame pf = new Dx12PathTracePass.Frame();
                 pf.width = colorWidth;

@@ -65,7 +65,7 @@ pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 /// Path-tracing prototype: descriptors per set (`t0` main TLAS, `t1` water TLAS, `t2` proxy
 /// materials, `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `u0..u3`
 /// direct/indirect diffuse + direct/indirect specular).
-pub const PATH_TRACE_DESCRIPTORS: u32 = 10;
+pub const PATH_TRACE_DESCRIPTORS: u32 = 11;
 
 /// The authored mask's payload (`struct ShadowPayload { float visible; }`).
 pub const MASK_PAYLOAD_BYTES: u32 = 4;
@@ -141,8 +141,8 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
-/// Path-trace `t0..t5` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
-/// material data).
+/// Path-trace `t0..t6` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
+/// material data, scoped dynamic entity/particle proxies).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
@@ -158,6 +158,15 @@ pub const PATH_TRACE_MATERIAL_BYTES: u64 =
 pub const PATH_TRACE_MATERIAL_HEADER_WORDS: usize = 12;
 /// Bytes of the empty LabPBR lookup header.
 pub const PATH_TRACE_MATERIAL_HEADER_BYTES: u64 = PATH_TRACE_MATERIAL_HEADER_WORDS as u64 * 4;
+/// Scoped dynamic entity/particle proxy capacity (Java uploads at most this many AABBs).
+pub const ENTITY_BOX_CAPACITY: u32 = 32;
+/// Floats per proxy box (min/kind, max/reserved, rgb/emission, reserved).
+pub const ENTITY_BOX_FLOATS: u32 = 16;
+/// Floats in the entity proxy buffer (header float4 plus all boxes).
+pub const ENTITY_BOX_BUFFER_FLOATS: usize =
+    4 + ENTITY_BOX_CAPACITY as usize * ENTITY_BOX_FLOATS as usize;
+/// Bytes of the entity proxy buffer bound at `t6`.
+pub const ENTITY_BOX_BUFFER_BYTES: u64 = ENTITY_BOX_BUFFER_FLOATS as u64 * 4;
 
 /// `rt_sun_angle` / `rt_samples`, clamped exactly like the oracle's `clampSunCone`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -422,7 +431,7 @@ const PATH_TRACE_PARAMS: &[ParamSpec] = &[
     ParamSpec::Table(&[RangeSpec {
         kind: SRV,
         base_register: 0,
-        count: 6,
+        count: 7,
     }]),
     ParamSpec::Table(&[RangeSpec {
         kind: UAV,
@@ -1012,6 +1021,8 @@ pub struct PathTracePipeline {
     material_data: Buffer,
     material_revision: u64,
     material_has_data: bool,
+    /// Scoped dynamic entity/particle AABB proxy buffer, one per descriptor ring set (`t6`).
+    entity_boxes: [Buffer; LIGHT_SETS],
     material_count: u32,
     light_count: u32,
     grid_stored: u32,
@@ -1058,9 +1069,14 @@ impl PathTracePipeline {
             zeroed_buffer(device, LIGHT_GRID_BYTES)?,
         ];
         let material_data = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
+        let entity_boxes = [
+            zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
+            zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
+            zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
+        ];
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t5/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
+             rootSig=b0/t0..t6/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
              (offscreen prototype; not wired to shipped default)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,
@@ -1078,6 +1094,7 @@ impl PathTracePipeline {
             material_data,
             material_revision: 0,
             material_has_data: false,
+            entity_boxes,
             material_count: 0,
             light_count: 0,
             grid_stored: 0,
@@ -1137,6 +1154,36 @@ impl PathTracePipeline {
     /// Packed LabPBR lookup buffer bound at `t5`.
     pub fn material_data(&self) -> &Buffer {
         &self.material_data
+    }
+
+    /// Scoped dynamic entity/particle proxy buffer for descriptor set `set` (`t6`).
+    pub fn entity_boxes(&self, set: u32) -> &Buffer {
+        &self.entity_boxes[set as usize % LIGHT_SETS]
+    }
+
+    /// Upload up to [`ENTITY_BOX_CAPACITY`] proxy boxes into the current ring set's `t6` buffer.
+    /// The flat input has 16 floats per box in the shader layout; extra boxes are dropped and
+    /// non-finite floats become zero. The count header is written every call so stale boxes from
+    /// an earlier frame cannot be picked when the new upload is smaller.
+    pub fn upload_entity_boxes(&mut self, set: u32, boxes: &[f32]) -> Result<usize, DxrError> {
+        let index = set as usize % LIGHT_SETS;
+        let mut words = vec![0.0_f32; ENTITY_BOX_BUFFER_FLOATS];
+        let count = (boxes.len() / ENTITY_BOX_FLOATS as usize).min(ENTITY_BOX_CAPACITY as usize);
+        words[0] = count as f32;
+        let copy_floats = count * ENTITY_BOX_FLOATS as usize;
+        for (dst, src) in words[4..4 + copy_floats].iter_mut().zip(boxes.iter()) {
+            *dst = if src.is_finite() { *src } else { 0.0 };
+        }
+        let buffer = &mut self.entity_boxes[index];
+        {
+            let mut mapped = buffer.map(MapAccess::Write, 0, ENTITY_BOX_BUFFER_BYTES)?;
+            for (destination, value) in mapped.as_mut_slice().chunks_exact_mut(4).zip(words.iter())
+            {
+                destination.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        buffer.unmap();
+        Ok(count)
     }
 
     /// Rebuild the packed LabPBR lookup buffer from the current material-store snapshot.
@@ -1426,7 +1473,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 10);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 11);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
