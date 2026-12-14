@@ -266,6 +266,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   **49.82/49.59 dB**, MAE 0.0016/0.0017, **0.00%** pixels >0.05. The HDR/FG path uses an explicit
   49 dB wall threshold (PQ/FG frame selection adds a small delta), **pass**. Evidence:
   [parity-allon-hdrfg-2026-12-14.png](evidence/parity-allon-hdrfg-2026-12-14.png).
+- W6 integrated parity gate (2026-12-14, after JNI/NRC/820/Java-cleanup): `core-static` wall **59.52 dB**
+  / MAE 0.000137 and `allon-static` wall **50.53 dB** / MAE 0.001368, both **PASS** with stable settle
+  and clean capture deltas. Evidence:
+  `factory/evidence/parity/parity-20261214-130715-6535/`.
+- Factory instance consistency (2026-12-14): DLL `96c21e30…` matches `renderer/out`; repackaged jar
+  `9a1a31c4…` contains the current DLL and AMD notices. The base jar still embeds a stale
+  `f6c1b51e…` DLL and is deliberately not shippable; use `-ourDLL.jar`/release dist.
 - W6 frozen dynamic isolation (2026-12-14, `tick freeze`, RT/FSR4 off): wall **50.17 dB** but whole
   **25.61 dB**, sky/water ROI **24.14 dB**. Visual inspection: nearby opaque wall matches; distant
   cutout foliage and water are **darker in Rust**. The gap is a vanilla cutout/translucent material path,
