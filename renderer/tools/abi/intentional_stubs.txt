@@ -60,11 +60,3 @@ dx12DestroyHiddenWindow # probe-only hidden HWND; 0 Java call sites
 dx12DumpTextureToFile # diagnostic texture dump; DEBUG/verbose only
 dx12ReadbackTexturePixels # diagnostic 3x3 readback; LOG_VERBOSE only
 dx12RtHandDenoiseMeasure # diagnostic A/B measurement string; no product path
-dx12AsyncRenderBeginFrame # v1 synchronous renderer; Java sync fallback; measured 119.9 fps vs C++ 119.5
-dx12AsyncRenderIsRecordingReady # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12AsyncRenderWaitComplete # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12AsyncRenderWaitRecordingReady # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12AsyncSendCommandsReady # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12ClearAsyncRenderCtx # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12DestroyAsyncRenderer # v1 synchronous renderer; Java sync fallback; measured equal-or-better
-dx12InitAsyncRenderer # v1 synchronous renderer; Java sync fallback; measured equal-or-better
