@@ -108,6 +108,15 @@ It warns that a driver-installed `C:\Windows\System32\amd_fidelityfx_dx12.dll`
 can be picked up by the system-search step (the provider version then carries a
 ` *` suffix). That is a real version-skew risk.
 
+> **Rust product (2026-12-14).** `redstone_ffx::loader` orders candidates by **location**
+> (environment directories for every accepted file name, then the `dx12_mc.dll` directory for
+> every name) and only tries the bare file names when `DX12_ALLOW_SYSTEM_FFX=1` is set. Install
+> QA proved the old file-name-first order let `System32` shadow a bundle that carried only the
+> canonical `amd_fidelityfx_loader_dx12.dll` name
+> ([INSTALL-QA-2026-12-14.md](INSTALL-QA-2026-12-14.md) F3,
+> [INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md)); the frozen C++ oracle keeps the old
+> order and is reference only.
+
 ### 3.2 Deploy script
 
 `scripts/deploy-dx12-26.4.ps1:213-218` maps the five instance names to SDK source
@@ -131,8 +140,13 @@ a stale `native/runtime` or legacy copy can shadow the pinned SDK. Release
 staging should pass `-FsrDllDir` pointing at the bundled directory and verify
 the hashes after copying.
 
-Crucially, the deploy script only copies DLLs. It does **not** stage an AMD
-licence/notice file into `dx12mod/`.
+The deploy script now stages the AMD notice, licence, `FIDELITYFX-MANIFEST.json` and
+`SHA256SUMS.txt` beside the DLLs, and installs the whole payload transactionally: every file is
+staged under `<instance>\.minecraft\.dx12-install\staging`, hash-verified, then renamed into
+place with a per-file backup. A failure rolls every rename back and exits nonzero, and a journal
+lets the next run recover a deploy that was killed mid-commit
+([INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md)). (The paragraph below about
+"only copies DLLs" describes the pre-bundle script and no longer matches the tree.)
 
 ### 3.3 Factory and test lanes
 

@@ -12,12 +12,14 @@
 #     and the installed dx12mod/ tree (five pinned signed AMD DLLs + the Rust product DLL);
 #   * upgrades a seeded old install and checks that every payload file is replaced while
 #     config/options/save files are preserved;
-#   * injects a locked destination DLL and checks that a failed upgrade is reported and
-#     leaves a consistent tree (the current deploy script is not atomic; see the finding);
+#   * refuses a FILE occupying `mods\` (install QA finding F1) without installing anything;
+#   * injects a locked destination DLL and checks that the upgrade fails nonzero and rolls
+#     the whole attempt back byte-for-byte (install QA finding F2);
 #   * rejects a tampered bundle before it can install, and proves the QA verifier rejects a
 #     wrong-version/wrong-hash installed DLL;
 #   * runs `renderer\crates\ffx\tests\install_loader.rs` so the production loader resolves the
-#     installed five DLLs from `dx12mod\` and reports a typed `DllNotFound` when one is absent.
+#     installed five DLLs from `dx12mod\`, reports a typed `DllNotFound` when one is absent, and
+#     does **not** fall back to a System32 driver copy (install QA finding F3).
 #
 # It never launches Minecraft (`-NoLaunch`), never uses `-JoinWorld`, and passes `-PidScoped`
 # so an unowned client/launcher is a refusal rather than a kill. The only process it may stop is
@@ -290,7 +292,12 @@ function Get-JarProblems([string]$Jar, [string]$Dx12mod, $Facts, [string]$Expect
     $problems = New-Object System.Collections.Generic.List[string]
     if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { $problems.Add('missing installed jar'); return $problems.ToArray() }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($Jar)
+    try {
+        $zip = [IO.Compression.ZipFile]::OpenRead($Jar)
+    } catch {
+        $problems.Add('installed jar is not a readable zip: ' + $_.Exception.Message)
+        return $problems.ToArray()
+    }
     try {
         $dllEntries = @($zip.Entries | Where-Object { $_.FullName -eq 'dx12_mc.dll' })
         if ($dllEntries.Count -ne 1) { $problems.Add('jar has ' + $dllEntries.Count + ' dx12_mc.dll entries (expected 1)') }
@@ -583,6 +590,26 @@ if (-not $NoDist) {
 Check 'clean install created no config/ directory' (-not (Test-Path -LiteralPath (Join-Path $clean.Mc 'config'))) ''
 Check 'clean install created no options.txt' (-not (Test-Path -LiteralPath (Join-Path $clean.Mc 'options.txt'))) ''
 Check 'clean install created no saves/' (-not (Test-Path -LiteralPath (Join-Path $clean.Mc 'saves'))) ''
+Check 'clean install left no staging directory' (-not (Test-Path -LiteralPath (Join-Path $clean.Mc '.dx12-install'))) ''
+Check 'clean install left no transaction lock' (-not (Test-Path -LiteralPath (Join-Path $clean.Mc '.dx12-install.lock'))) ''
+
+# ---------------------------------------------------------------------------
+# Phase 2b - a FILE named mods is a refusal, not a jar destination
+# ---------------------------------------------------------------------------
+Write-Step 'phase 2b: a file named mods is refused'
+$modsfile = New-ScratchInstance -Scratch $scratch -Name ($InstanceId + '-modsfile')
+$modsfilePath = Join-Path $modsfile.Mc 'mods'
+[IO.File]::WriteAllText($modsfilePath, 'NOT-A-DIRECTORY', $utf8)
+$modsfileSha = Get-Sha $modsfilePath
+$r = Invoke-Deploy -Label 'deploy-modsfile' -Instance ($InstanceId + '-modsfile') -Scratch $scratch
+Check 'deploy refuses a file named mods (nonzero)' ($r.exit -ne 0) ('exit=' + $r.exit)
+Check 'the refusal names the file and the directory' ($r.text -match 'is a FILE' -and $r.text -match 'mods') ''
+Check 'the refusal installed nothing' (-not (Test-Path -LiteralPath (Join-Path $modsfile.Mc 'dx12mod'))) ''
+Check 'the refusal did not overwrite the file named mods' ((Get-Sha $modsfilePath) -eq $modsfileSha) ''
+if ($r.exit -eq 0 -or (Test-Path -LiteralPath (Join-Path $modsfile.Mc 'dx12mod'))) {
+    Add-Bug ('a fresh instance with a FILE named mods was accepted: deploy wrote the jar into a ' +
+        'file path instead of refusing (install QA finding F1)')
+}
 
 # ---------------------------------------------------------------------------
 # Phase 3 - upgrade over a seeded old install; config preservation
@@ -607,11 +634,14 @@ $oldJars = @(Get-ChildItem -LiteralPath (Join-Path $upgrade.Mc 'mods') -File -Fi
         Where-Object { $_.Name -like 'redstonerender-0.9*' -or $_.Name -like 'DirectXmod*' })
 Check 'upgrade removed the old/pre-rebrand jars' ($oldJars.Count -eq 0) (($oldJars | ForEach-Object { $_.Name }) -join ',')
 
-# Failure injection: hold one destination AMD DLL open with no sharing. A truly atomic updater
-# must not report success or leave a mixed tree; the current script does both.
+# Failure injection: hold one destination AMD DLL open with no sharing. The updater must fail
+# nonzero and restore the previous bytes everywhere else - a locked file cannot be replaced, so
+# the only acceptable outcome is "nothing changed, and the user is told".
 $denoiser = Join-Path $upgrade.Mc 'dx12mod\amd_fidelityfx_denoiser_dx12.dll'
-$denoiserPinned = @($facts.Pinned.files | Where-Object { [string]$_.target -eq 'amd_fidelityfx_denoiser_dx12.dll' })[0].sha256.ToLowerInvariant()
 [IO.File]::WriteAllText($denoiser, 'STALE-DENOISER', $utf8)
+$markerSha = Get-Sha $denoiser
+$preModsTree = Get-TreeHash (Join-Path $upgrade.Mc 'mods')
+$preDx12Tree = Get-TreeHash (Join-Path $upgrade.Mc 'dx12mod')
 $lock = [IO.File]::Open($denoiser, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
     $r = Invoke-Deploy -Label 'deploy-locked-denoiser' -Instance ($InstanceId + '-upgrade') -Scratch $scratch
@@ -619,18 +649,58 @@ try {
     $lock.Dispose()
 }
 $denoiserAfter = Get-Sha $denoiser
+$postModsTree = Get-TreeHash (Join-Path $upgrade.Mc 'mods')
+$postDx12Tree = Get-TreeHash (Join-Path $upgrade.Mc 'dx12mod')
 Check 'locked upgrade exits nonzero (failure is reported)' ($r.exit -ne 0) ('exit=' + $r.exit)
-Check 'locked upgrade leaves a consistent installed tree' ($denoiserAfter -eq $denoiserPinned) `
-    ('denoiser sha=' + $denoiserAfter.Substring(0, 16) + ' expected=' + $denoiserPinned.Substring(0, 16))
-if ($r.exit -eq 0 -or $denoiserAfter -ne $denoiserPinned) {
-    Add-Bug ('install copy failures are non-terminating: with one dx12mod DLL locked, deploy exits ' + $r.exit +
-        ' and leaves a mixed tree; the installed FIDELITYFX-MANIFEST/SHA256SUMS still claim the pinned ' +
-        'denoiser hash. The jar is replaced before dx12mod, so a user can get a new mod with a stale provider.')
+Check 'locked upgrade reports the rollback' ($r.text -match 'rolled back the partial install') ''
+Check 'locked upgrade did not touch the locked file' ($denoiserAfter -eq $markerSha) `
+    ('denoiser sha=' + $denoiserAfter.Substring(0, 16))
+Check 'locked upgrade rolled the whole attempt back (mods/ unchanged)' ($preModsTree -eq $postModsTree) `
+    'the previously installed jar must still be the installed jar'
+Check 'locked upgrade rolled the whole attempt back (dx12mod/ unchanged)' ($preDx12Tree -eq $postDx12Tree) `
+    'every other payload byte must be the pre-attempt byte'
+Check 'locked upgrade left no staging directory' (-not (Test-Path -LiteralPath (Join-Path $upgrade.Mc '.dx12-install'))) ''
+if ($r.exit -eq 0 -or $preModsTree -ne $postModsTree -or $preDx12Tree -ne $postDx12Tree) {
+    Add-Bug ('a locked destination left a partial install: with one dx12mod DLL locked, deploy exited ' + $r.exit +
+        ' and the installed tree changed (mods=' + $(if ($preModsTree -eq $postModsTree) { 'same' } else { 'CHANGED' }) +
+        ', dx12mod=' + $(if ($preDx12Tree -eq $postDx12Tree) { 'same' } else { 'CHANGED' }) +
+        '); the installed FIDELITYFX-MANIFEST/SHA256SUMS can then claim a hash the file does not have.')
 }
 $r = Invoke-Deploy -Label 'deploy-recover' -Instance ($InstanceId + '-upgrade') -Scratch $scratch
 $recoverProblems = @(Get-InstalledProblems -Mc $upgrade.Mc -Facts $facts -ExpectedDllSha $selectedSha -RequireExactDx12mod)
 Check 'recovery deploy restores the upgrade tree' (($r.exit -eq 0) -and ($recoverProblems.Count -eq 0)) `
     (('exit=' + $r.exit + '; ') + (($recoverProblems | Select-Object -First 3) -join '; '))
+
+# A deploy killed mid-commit must be repaired by the next run: finish a verified commit,
+# undo a partial one. Simulate the state the commit phase leaves behind (journal + backup +
+# a partially written destination) and check that deploy recovers before installing.
+$sumsPath = Join-Path $upgrade.Mc 'dx12mod\SHA256SUMS.txt'
+$sumsReal = Get-Sha $sumsPath
+$state = Join-Path $upgrade.Mc '.dx12-install'
+$backupSums = Join-Path $state 'backup\dx12mod\SHA256SUMS.txt'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backupSums) | Out-Null
+Copy-Item -LiteralPath $sumsPath -Destination $backupSums -Force
+[IO.File]::WriteAllText($sumsPath, ('0' * 64) + "  dx12_mc.dll`n", $utf8)
+$tornSha = Get-Sha $sumsPath
+$journal = [ordered]@{
+    schema = 'redstone-install-journal/1'
+    state  = 'committing'
+    mc     = $upgrade.Mc
+    ops    = @([ordered]@{ action = 'install'; rel = 'dx12mod\SHA256SUMS.txt'; sha256 = $tornSha
+            bytes = (Get-Item -LiteralPath $sumsPath).Length; existed = $true })
+}
+[IO.File]::WriteAllText((Join-Path $state 'journal.json'), (($journal | ConvertTo-Json -Depth 6) + "`n"), $utf8)
+$r = Invoke-Deploy -Label 'deploy-crash-recover' -Instance ($InstanceId + '-upgrade') -Scratch $scratch
+Check 'a deploy killed mid-commit is recovered by the next run' `
+    (($r.exit -eq 0) -and ($r.text -match 'recovered an interrupted deploy')) (('exit=' + $r.exit))
+Check 'crash recovery restored the interrupted destination' ((Get-Sha (Join-Path $upgrade.Mc 'dx12mod\SHA256SUMS.txt')) -ne $tornSha) ''
+$crashProblems = @(Get-InstalledProblems -Mc $upgrade.Mc -Facts $facts -ExpectedDllSha $selectedSha -RequireExactDx12mod)
+Check 'crash recovery left a fully installed tree' (($crashProblems.Count -eq 0) -and
+    (-not (Test-Path -LiteralPath $state))) (($crashProblems | Select-Object -First 3) -join '; ')
+if ($r.exit -ne 0 -or $crashProblems.Count -gt 0) {
+    Add-Bug ('a journal left by a killed deploy was not recovered: exit=' + $r.exit +
+        '; ' + (($crashProblems | Select-Object -First 3) -join '; '))
+}
 
 # ---------------------------------------------------------------------------
 # Phase 4 - tampered bundle must fail closed before install
@@ -741,10 +811,9 @@ if (-not $SkipLoaderTests) {
         Check 'all five pinned DLLs load from the staged bundle' (($r.exit -eq 0) -and ($r.text -match '\[install-qa\] upscaler=ok')) `
             ('exit=' + $r.exit)
         # Raw SDK-name bundle: the loader DLL is canonically amd_fidelityfx_loader_dx12.dll.
-        # If System32 has amd_fidelityfx_dx12.dll, the current candidate order can pick it before
-        # the environment-directory canonical name (all file-name-1 locations precede file-name-2
-        # locations). The installed dx12mod/ uses the target name and is unaffected, but the
-        # documented SDK-name fallback must not silently load a driver copy.
+        # Finding F3: with file-name-first ordering, C:\Windows\System32\amd_fidelityfx_dx12.dll
+        # won over the bundle's canonical name. Candidates are location-first now, and the bare
+        # system path is opt-in, so the bundle must resolve.
         $r = Invoke-Child -Label 'loader-sdk-name-bundle' -FilePath $exe `
             -Arguments @('--ignored', '--nocapture', '--test-threads=1', 'bundled_redstone_dlls_load_from_the_install_directory') `
             -LogPath (Join-Path $scratch 'loader-sdk-name-bundle.txt') `
@@ -760,6 +829,22 @@ if (-not $SkipLoaderTests) {
         }
         $emptyDir = Join-Path $scratch 'empty-dll-dir'
         New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
+        # F3 (strict): run the loader from a directory with no FidelityFX DLLs and point the
+        # environment directories at an empty one. On this machine System32 has
+        # amd_fidelityfx_dx12.dll, so the old order would have loaded the driver copy.
+        $strictDir = Join-Path $scratch 'strict-dir'
+        New-Item -ItemType Directory -Force -Path $strictDir | Out-Null
+        $strictExe = Join-Path $strictDir 'install-loader-strict.exe'
+        Copy-Item -LiteralPath $exe -Destination $strictExe -Force
+        $r = Invoke-Child -Label 'loader-no-system32' -FilePath $strictExe `
+            -Arguments @('--ignored', '--nocapture', '--test-threads=1', 'the_product_does_not_fall_back_to_a_system_copy') `
+            -LogPath (Join-Path $scratch 'loader-no-system32.txt') `
+            -Environment @{ DX12_QA_MODE = 'strict'; DX12_QA_EMPTY_DIR = $emptyDir; DX12_WORKSPACE = $diag
+                DX12_ALLOW_SYSTEM_FFX = $null; DX12_FSR4_DLL_DIR = $null; DX12_NRC_DLL_DIR = $null; DX12_FG_DLL_DIR = $null }
+        Check 'loader ignores a System32 driver copy by default' `
+            (($r.exit -eq 0) -and ($r.text -match 'strict DllNotFound') -and -not ($r.text -match 'C:\\Windows\\System32')) `
+            ('exit=' + $r.exit)
+        Check 'the typed error names the DX12_ALLOW_SYSTEM_FFX opt-in' ($r.text -match 'skipped: DX12_ALLOW_SYSTEM_FFX=1') ''
         $r = Invoke-Child -Label 'loader-missing-provider' -FilePath $exe `
             -Arguments @('--ignored', '--nocapture', '--test-threads=1', 'a_missing_provider_is_a_typed_dll_not_found') `
             -LogPath (Join-Path $scratch 'loader-missing-provider.txt') `

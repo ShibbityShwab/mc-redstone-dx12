@@ -15,6 +15,10 @@
 //!   from that directory through the environment candidates.
 //! * `DX12_QA_MODE=missing` - `DX12_QA_MISSING_DIR` is an empty directory; loading the upscaler
 //!   must return `DllNotFound` naming the file and the environment variables it consulted.
+//! * `DX12_QA_MODE=strict` - run from a directory with no FidelityFX DLLs and with the environment
+//!   directories pointed at an empty directory; the loader DLL must **not** resolve
+//!   `C:\Windows\System32\amd_fidelityfx_dx12.dll` (install QA finding F3), and
+//!   `DX12_ALLOW_SYSTEM_FFX=1` must restore the legacy bare-name fallback.
 //!
 //! The default test (no `--ignored`) needs no signed DLLs and checks the typed-error mechanism
 //! with a test-only DLL name so it is deterministic on every machine.
@@ -24,7 +28,7 @@
 use std::path::{Path, PathBuf};
 
 use redstone_ffx::FfxError;
-use redstone_ffx::loader::{DllSpec, Module, UPSCALER_DLL, probe_redstone_dlls};
+use redstone_ffx::loader::{DllSpec, LOADER_DLL, Module, UPSCALER_DLL, probe_redstone_dlls};
 
 /// Environment variables the production loader consults. Every test starts from a clean slate so
 /// an inherited factory/deploy environment cannot mask the layout under test.
@@ -45,6 +49,17 @@ fn set_dll_environment(dir: &Path) {
         std::env::set_var("DX12_FSR4_DLL_DIR", &value);
         std::env::set_var("DX12_NRC_DLL_DIR", &value);
         std::env::set_var("DX12_FG_DLL_DIR", &value);
+    }
+}
+
+fn set_system_fallback(allowed: bool) {
+    // SAFETY: see `clear_dll_environment`.
+    unsafe {
+        if allowed {
+            std::env::set_var("DX12_ALLOW_SYSTEM_FFX", "1");
+        } else {
+            std::env::remove_var("DX12_ALLOW_SYSTEM_FFX");
+        }
     }
 }
 
@@ -159,6 +174,79 @@ fn a_missing_provider_is_a_typed_dll_not_found() {
         }
         other => panic!("expected FfxError::DllNotFound, got {other:?}: {text}"),
     }
+}
+
+/// Install QA finding F3: the loader must not resolve a driver/System32 copy of
+/// `amd_fidelityfx_dx12.dll` when the install layout is elsewhere. Before the fix, the second
+/// loader file name was only ever tried on the system path *after* the first file name had been
+/// tried everywhere, so `C:\Windows\System32\amd_fidelityfx_dx12.dll` won over
+/// `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll`; the loader then loaded a provider from
+/// the driver instead of the pinned SDK 2.4.0 bundle. The fallback is now opt-in.
+#[test]
+#[ignore = "QA: run through scripts/qa-install.ps1 (needs an empty dir; no GPU, no client)"]
+fn the_product_does_not_fall_back_to_a_system_copy() {
+    if qa_mode().as_deref() != Some("strict") {
+        println!("[install-qa] skipped: DX12_QA_MODE is not strict");
+        return;
+    }
+    let empty = std::env::var("DX12_QA_EMPTY_DIR")
+        .map(PathBuf::from)
+        .expect("DX12_QA_EMPTY_DIR is required for DX12_QA_MODE=strict");
+    assert!(
+        empty.is_dir(),
+        "DX12_QA_EMPTY_DIR must exist: {}",
+        empty.display()
+    );
+    clear_dll_environment();
+    set_dll_environment(&empty);
+    set_system_fallback(false);
+
+    let strict = Module::load(&LOADER_DLL).map(|module| module.path.clone());
+    match strict {
+        Ok(path) => panic!("the loader resolved '{path}' without DX12_ALLOW_SYSTEM_FFX"),
+        Err(error) => {
+            let text = error.to_string();
+            assert!(
+                matches!(error, FfxError::DllNotFound { .. }),
+                "expected typed DllNotFound, got {error:?}: {text}"
+            );
+            assert!(
+                text.contains("skipped: DX12_ALLOW_SYSTEM_FFX=1"),
+                "the typed error must say the system path was skipped; got: {text}"
+            );
+            assert!(
+                !text.contains("C:\\Windows\\System32"),
+                "the product must not name a System32 candidate: {text}"
+            );
+            println!("[install-qa] strict DllNotFound: {text}");
+        }
+    }
+
+    set_system_fallback(true);
+    let opted_in = Module::load(&LOADER_DLL).map(|module| module.path.clone());
+    match opted_in {
+        // A driver copy exists on this machine: it may only ever be the bare (system) name.
+        Ok(path) => {
+            assert!(
+                !Path::new(&path).is_absolute(),
+                "the opt-in fallback must be the bare file name, got '{path}'"
+            );
+            println!("[install-qa] opt-in system fallback loaded '{path}'");
+        }
+        Err(error) => {
+            let text = error.to_string();
+            assert!(
+                !text.contains("skipped: DX12_ALLOW_SYSTEM_FFX=1"),
+                "with the opt-in set the system path must be searched; got: {text}"
+            );
+            assert!(
+                text.contains("amd_fidelityfx_dx12.dll ["),
+                "the opt-in run must list the bare loader name as searched; got: {text}"
+            );
+            println!("[install-qa] opt-in system fallback found no driver copy: {text}");
+        }
+    }
+    set_system_fallback(false);
 }
 
 /// Deterministic typed-error check with no dependency on the machine's driver or bundle. This is

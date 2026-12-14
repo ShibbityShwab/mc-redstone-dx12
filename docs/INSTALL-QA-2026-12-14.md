@@ -10,6 +10,12 @@
 | Scope | install/upgrade/static/loader checks only. **No Minecraft launch, no GPU, no client lane, no save.** |
 | Verdict | **FAIL** - supported layout passes the payload checks, but two deploy bugs and one loader fallback bug block the release install path |
 
+> **Resolution (2026-12-14, branch `swarm/install-fix`).** F1, F2 and F3 are fixed, with regression
+> tests in `scripts/qa-install.ps1` and `renderer/crates/ffx`; the same QA lane now reports
+> **77/77 checks, 0 failures, 0 bugs** (`bench/install-fix/2026-12-14/`). The report below is kept
+> as the evidence of the failing run; see [INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md)
+> for the fixes, the new deploy semantics and the exact before/after evidence.
+
 This run exercises the **release install path** against scratch Prism instance roots with
 `scripts/deploy-dx12-26.4.ps1 -NoLaunch -PidScoped`. It deliberately does not claim the
 renderer is feature- or image-complete; `docs/RELEASE-CANDIDATE-2026-12-14.md` and

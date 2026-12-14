@@ -135,13 +135,22 @@ file name(s), in this order:
 | `denoiser` | `DX12_FSR4_DLL_DIR` | `amd_fidelityfx_denoiser_dx12.dll` |
 | `radiancecache` | `DX12_NRC_DLL_DIR`, `DX12_FSR4_DLL_DIR` | `amd_fidelityfx_radiancecache_dx12.dll` |
 
-For every file name the candidate list is: each environment directory, then the directory of the
-module containing this code (`dx12_mc.dll`), then the bare file name on the system path. Env and
+Candidates are ordered by **location first, file name second**: every environment directory for
+all accepted file names, then the directory of the module containing this code (`dx12_mc.dll`) for
+all file names, then - opt-in only - the bare file names on the system search path. Env and
 module-directory candidates are absolute paths, so a same-named DLL on `PATH` cannot win. A path
-that appears twice (same env and module directory) is loaded once. The loader DLL and the upscaler
-are the only modules loaded by the normal path; `probe_redstone_dlls()` is the explicit "all five"
-gate used by the probe/offline harness, because preloading 37 MB of providers for a disabled
-feature would repeat the oracle's mistake.
+that appears twice (same env and module directory) is loaded once.
+
+The bare-name (system search path) fallback is **off unless `DX12_ALLOW_SYSTEM_FFX=1`**. The
+release ships and hash-verifies the five signed DLLs, so `C:\Windows\System32\amd_fidelityfx_dx12.dll`
+(installed by the AMD driver, a different version from the pinned SDK 2.4.0 bundle) must not be
+able to shadow them. The 2026-12-14 install QA proved the old file-name-first order did exactly
+that for a bundle that carried only the canonical `amd_fidelityfx_loader_dx12.dll` name
+(`docs/INSTALL-QA-2026-12-14.md` F3). With the fallback off, a missing provider fails as the typed
+`DllNotFound` whose `searched` list ends with `system search path (skipped: DX12_ALLOW_SYSTEM_FFX=1
+allows a driver copy)`. The loader DLL and the upscaler are the only modules loaded by the normal
+path; `probe_redstone_dlls()` is the explicit "all five" gate used by the probe/offline harness,
+because preloading 37 MB of providers for a disabled feature would repeat the oracle's mistake.
 
 The loader preloads `amd_fidelityfx_upscaler_dx12.dll` from the same directory before
 `ffxCreateContext`, pinning provider resolution to the signed binary we found. The loader DLL's

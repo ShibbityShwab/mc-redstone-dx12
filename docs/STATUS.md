@@ -465,6 +465,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   ([VERTEX-DECODE.md](../renderer/docs/VERTEX-DECODE.md)).
 - SHADERS: catalog with hashes; the NRC header is stale by 311 lines (W5)
   ([SHADERS.md](../renderer/docs/SHADERS.md)).
+- Release install path (2026-12-14, non-client lane): the three install-QA findings are fixed and
+  `scripts/qa-install.ps1` passes **77/77 checks** (previous run: 62 checks, 3 production findings).
+  Deploy creates/asserts `mods\`+`dx12mod\`, stages + hash-verifies the payload, then commits by
+  rename with per-file backups, a journal and rollback (a locked destination now exits **1** and
+  leaves the previous install byte-identical). The loader is location-first and the bare
+  `System32`/`PATH` fallback is opt-in (`DX12_ALLOW_SYSTEM_FFX=1`). Evidence
+  [INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md); in-client install QA remains a
+  client-lane gate.
 
 ## 3. Known issues / open evidence
 

@@ -1,11 +1,18 @@
 //! Data-driven loader for the five signed Redstone DLLs (`PORTING-MANIFEST-ffx.md` §8).
 //!
-//! Search order, per DLL:
+//! Search order, per DLL, ordered by **location first** and file name second:
 //!
-//! 1. that effect's environment directory (`DX12_FSR4_DLL_DIR`, `DX12_NRC_DLL_DIR`,
-//!    `DX12_FG_DLL_DIR`);
-//! 2. the directory containing `dx12_mc.dll` (the module this code lives in);
-//! 3. the bare file name on the system search path.
+//! 1. every environment directory (`DX12_FSR4_DLL_DIR`, `DX12_NRC_DLL_DIR`,
+//!    `DX12_FG_DLL_DIR`) for *all* accepted file names;
+//! 2. the directory containing `dx12_mc.dll` (the installed `dx12mod/`) for all file names;
+//! 3. the bare file name on the system search path, **only** when `DX12_ALLOW_SYSTEM_FFX=1`.
+//!
+//! Ordering by location is what keeps `C:\Windows\System32\amd_fidelityfx_dx12.dll` - installed by
+//! the AMD driver, a different version from the pinned SDK 2.4.0 bundle - from shadowing the
+//! canonical `amd_fidelityfx_loader_dx12.dll` in an explicit/env/installed directory. The release
+//! ships and verifies the five signed DLLs, so the bare-name fallback is disabled by default: a
+//! silent driver copy is a version skew, not a fallback (install QA finding F3). A developer
+//! machine that deliberately relies on the driver copy can set `DX12_ALLOW_SYSTEM_FFX=1`.
 //!
 //! Every candidate that has a directory is loaded by **absolute path** so a same-named DLL on
 //! `PATH` cannot win. The loader also pre-loads the provider module from the same directory
@@ -123,6 +130,30 @@ pub enum CandidateKind {
     SystemPath,
 }
 
+/// Opt-in for the legacy bare-file-name fallback (`LoadLibraryW("amd_fidelityfx_dx12.dll")`).
+///
+/// Without it the product never loads a provider out of `System32`/`PATH`: the release installs
+/// and hash-verifies the five signed DLLs, so the only accepted locations are the environment
+/// directories and the directory of `dx12_mc.dll`.
+pub const ALLOW_SYSTEM_FFX_ENV: &str = "DX12_ALLOW_SYSTEM_FFX";
+
+/// `true` when the process explicitly opted in to the system-search-path fallback.
+///
+/// Accepts `1`, `true`, `yes` and `on` (case-insensitive); anything else keeps the fallback off.
+pub fn allow_system_path() -> bool {
+    parse_opt_in(environment_value(ALLOW_SYSTEM_FFX_ENV).as_deref())
+}
+
+/// Pure parser behind [`allow_system_path`], so the accepted spellings are unit-testable without
+/// mutating the process environment.
+fn parse_opt_in(value: Option<&str>) -> bool {
+    let Some(value) = value else { return false };
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 /// One `LoadLibraryW` attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -132,16 +163,21 @@ pub struct Candidate {
     pub absolute: bool,
 }
 
-/// Build the search list for `spec`, in the C++ order, without touching the filesystem.
+/// Build the search list for `spec` without touching the filesystem.
+///
+/// Candidates are ordered by **location** first (environment directories, then the module
+/// directory, then - opt-in only - the bare system-path names), and by file name second. The
+/// previous file-name-first order let the bare `amd_fidelityfx_dx12.dll` on `System32` win over
+/// `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll` (install QA finding F3).
 ///
 /// `env` is injected so the ordering is unit-testable; production passes
-/// [`environment_value`]. Duplicate paths are removed (the C++ code only deduplicated the module
-/// directory against the first environment directory, but a duplicate load is harmless and the
-/// strict order is what the contract pins).
+/// [`environment_value`]. `allow_system_path` is [`allow_system_path`] in production and an
+/// explicit argument in tests. Duplicate paths are removed.
 pub fn candidates(
     spec: &DllSpec,
     env: &dyn Fn(&str) -> Option<String>,
     module_dir: Option<&Path>,
+    allow_system_path: bool,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -154,13 +190,13 @@ pub fn candidates(
         out.push(candidate);
     };
 
-    for file_name in spec.file_names {
-        for var in spec.env_vars {
-            let Some(dir) = env(var) else { continue };
-            let dir = dir.trim_end_matches(['\\', '/']);
-            if dir.is_empty() {
-                continue;
-            }
+    for var in spec.env_vars {
+        let Some(dir) = env(var) else { continue };
+        let dir = dir.trim_end_matches(['\\', '/']);
+        if dir.is_empty() {
+            continue;
+        }
+        for file_name in spec.file_names {
             push(Candidate {
                 file_name,
                 path: format!("{dir}\\{file_name}"),
@@ -168,7 +204,10 @@ pub fn candidates(
                 absolute: true,
             });
         }
-        if let Some(dir) = module_dir {
+    }
+
+    if let Some(dir) = module_dir {
+        for file_name in spec.file_names {
             push(Candidate {
                 file_name,
                 path: dir.join(file_name).to_string_lossy().into_owned(),
@@ -176,14 +215,36 @@ pub fn candidates(
                 absolute: true,
             });
         }
-        push(Candidate {
-            file_name,
-            path: (*file_name).to_owned(),
-            kind: CandidateKind::SystemPath,
-            absolute: false,
-        });
+    }
+
+    if allow_system_path {
+        for file_name in spec.file_names {
+            push(Candidate {
+                file_name,
+                path: (*file_name).to_owned(),
+                kind: CandidateKind::SystemPath,
+                absolute: false,
+            });
+        }
     }
     out
+}
+
+/// One-line explanation appended to the typed error when the system-path fallback is off, so the
+/// log line names both the missing file and the switch that would restore the old behaviour.
+fn system_path_note(allow_system_path: bool) -> String {
+    if allow_system_path {
+        String::new()
+    } else {
+        format!("system search path (skipped: {ALLOW_SYSTEM_FFX_ENV}=1 allows a driver copy)")
+    }
+}
+
+/// Check whether one candidate list contains a bare (system-search-path) file name.
+#[cfg(test)]
+fn has_system_path_candidate(list: &[Candidate]) -> bool {
+    list.iter()
+        .any(|candidate| candidate.kind == CandidateKind::SystemPath)
 }
 
 /// A loaded module. The HMODULE is never freed (see module docs).
@@ -198,7 +259,13 @@ impl Module {
     /// Resolve and load one DLL through the fixed search order.
     pub fn load(spec: &'static DllSpec) -> Result<Self, FfxError> {
         let module_dir = module_directory();
-        let candidates = candidates(spec, &environment_value, module_dir.as_deref());
+        let allow_system = allow_system_path();
+        let candidates = candidates(
+            spec,
+            &environment_value,
+            module_dir.as_deref(),
+            allow_system,
+        );
         let mut searched = Vec::new();
         for candidate in &candidates {
             match load_library(&candidate.path) {
@@ -218,6 +285,10 @@ impl Module {
                 }
                 Err(error) => searched.push(format!("{} [{error}]", candidate.path)),
             }
+        }
+        let note = system_path_note(allow_system);
+        if !note.is_empty() {
+            searched.push(note);
         }
         Err(FfxError::DllNotFound {
             dll: spec.file_names[0],
@@ -1128,10 +1199,10 @@ mod tests {
     }
 
     #[test]
-    fn the_search_order_is_env_then_module_dir_then_system_path() {
+    fn the_search_order_is_env_then_module_dir_and_no_system_path_by_default() {
         let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\sdk\\bin\\")]);
         let module_dir = Path::new("C:\\game\\dx12mod");
-        let list = candidates(&UPSCALER_DLL, &env, Some(module_dir));
+        let list = candidates(&UPSCALER_DLL, &env, Some(module_dir), false);
         assert_eq!(
             list,
             vec![
@@ -1147,36 +1218,106 @@ mod tests {
                     kind: CandidateKind::ModuleDir,
                     absolute: true,
                 },
-                Candidate {
-                    file_name: "amd_fidelityfx_upscaler_dx12.dll",
-                    path: "amd_fidelityfx_upscaler_dx12.dll".to_owned(),
-                    kind: CandidateKind::SystemPath,
-                    absolute: false,
-                },
-            ]
+            ],
+            "the product never falls back to a bare System32/PATH name"
+        );
+        assert!(!has_system_path_candidate(&list));
+    }
+
+    #[test]
+    fn the_system_path_fallback_is_explicit_opt_in() {
+        for value in [None, Some(""), Some("0"), Some("false"), Some("nope")] {
+            assert!(
+                !parse_opt_in(value),
+                "DX12_ALLOW_SYSTEM_FFX={value:?} must keep the fallback off"
+            );
+        }
+        for value in [
+            Some("1"),
+            Some("true"),
+            Some("TRUE"),
+            Some(" yes "),
+            Some("On"),
+        ] {
+            assert!(
+                parse_opt_in(value),
+                "DX12_ALLOW_SYSTEM_FFX={value:?} must enable the fallback"
+            );
+        }
+
+        let env = env_map(&[]);
+        let list = candidates(&UPSCALER_DLL, &env, None, true);
+        assert_eq!(
+            list,
+            vec![Candidate {
+                file_name: "amd_fidelityfx_upscaler_dx12.dll",
+                path: "amd_fidelityfx_upscaler_dx12.dll".to_owned(),
+                kind: CandidateKind::SystemPath,
+                absolute: false,
+            }]
         );
     }
 
     #[test]
     fn a_duplicate_env_and_module_directory_is_loaded_once() {
         let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\game\\dx12mod")]);
-        let list = candidates(&UPSCALER_DLL, &env, Some(Path::new("C:\\game\\dx12mod")));
-        assert_eq!(list.len(), 2, "module dir == env dir must not appear twice");
+        let list = candidates(
+            &UPSCALER_DLL,
+            &env,
+            Some(Path::new("C:\\game\\dx12mod")),
+            false,
+        );
+        assert_eq!(list.len(), 1, "module dir == env dir must not appear twice");
         assert_eq!(list[0].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
-        assert_eq!(list[1].kind, CandidateKind::SystemPath);
     }
 
     #[test]
-    fn the_loader_tries_both_sdk_file_names_before_giving_up() {
-        let env = env_map(&[]);
-        let list = candidates(&LOADER_DLL, &env, None);
+    fn an_env_sdk_name_beats_the_bare_system32_loader_name() {
+        // Install QA finding F3: a bundle that carries only the canonical SDK name
+        // (`amd_fidelityfx_loader_dx12.dll`) must win over C:\Windows\System32\amd_fidelityfx_dx12.dll.
+        // The old file-name-first loop tried the bare first name on the system path before the
+        // explicit directory's second name.
+        let bundle = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\bundle\\signedbin")]);
+        let list = candidates(&LOADER_DLL, &bundle, None, true);
         let names: Vec<_> = list.iter().map(|candidate| candidate.file_name).collect();
         assert_eq!(
             names,
-            vec!["amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",],
+            vec![
+                "amd_fidelityfx_dx12.dll",
+                "amd_fidelityfx_loader_dx12.dll",
+                "amd_fidelityfx_dx12.dll",
+                "amd_fidelityfx_loader_dx12.dll",
+            ],
+            "env directory first for both names, then the opt-in bare names"
+        );
+        assert_eq!(
+            list[1].path,
+            "C:\\bundle\\signedbin\\amd_fidelityfx_loader_dx12.dll"
+        );
+        assert_eq!(list[1].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
+        assert_eq!(list[2].kind, CandidateKind::SystemPath);
+        assert_eq!(list[2].path, "amd_fidelityfx_dx12.dll");
+
+        // Without the opt-in, the explicit SDK name is the only loader candidate.
+        let strict = candidates(&LOADER_DLL, &bundle, None, false);
+        assert_eq!(strict.len(), 2);
+        assert_eq!(strict[1].file_name, "amd_fidelityfx_loader_dx12.dll");
+        assert!(strict.iter().all(|c| c.absolute));
+    }
+
+    #[test]
+    fn the_loader_tries_both_sdk_file_names_in_every_location() {
+        let env = env_map(&[]);
+        let module_dir = Path::new("C:\\game\\dx12mod");
+        let list = candidates(&LOADER_DLL, &env, Some(module_dir), false);
+        let names: Vec<_> = list.iter().map(|candidate| candidate.file_name).collect();
+        assert_eq!(
+            names,
+            vec!["amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll"],
             "the alias order matches fsr4_upscale.cpp:298-299"
         );
-        assert_eq!(list.len(), 2, "one system candidate per file name");
+        assert_eq!(list.len(), 2, "both names are tried beside dx12_mc.dll");
+        assert!(list.iter().all(|c| c.kind == CandidateKind::ModuleDir));
     }
 
     #[test]
@@ -1187,7 +1328,7 @@ mod tests {
             ("DX12_FG_DLL_DIR", "C:\\fg\\"),
             ("DX12_FSR4_DLL_DIR", "C:\\fsr4"),
         ]);
-        let list = candidates(&FRAMEGEN_DLL, &env, None);
+        let list = candidates(&FRAMEGEN_DLL, &env, None, false);
         assert_eq!(
             list,
             vec![
@@ -1202,12 +1343,6 @@ mod tests {
                     path: "C:\\fsr4\\amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
                     kind: CandidateKind::Env("DX12_FSR4_DLL_DIR"),
                     absolute: true,
-                },
-                Candidate {
-                    file_name: "amd_fidelityfx_framegeneration_dx12.dll",
-                    path: "amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
-                    kind: CandidateKind::SystemPath,
-                    absolute: false,
                 },
             ]
         );
