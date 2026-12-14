@@ -2464,9 +2464,12 @@ impl CommandContext {
     /// The texture's optimized `D3D12_CLEAR_VALUE` is derived at creation from its description
     /// (the single creation path in [`crate::resource`]). A `color` that differs from that hint
     /// still clears correctly, but it loses the fast clear path and the debug layer reports
-    /// WARNING 820 (`CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE`); the mismatch is counted and
-    /// logged once as evidence. Use [`Self::clear_color_optimized`] when the target's hint is
-    /// the value you want.
+    /// WARNING 820 (`CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE`) *when recorded as
+    /// `ClearRenderTargetView`*. Outside a logical render pass this method therefore performs the
+    /// unpaired clear with a one-shot `BeginRenderPass` + `BEGINNING_ACCESS_CLEAR` (arbitrary clear
+    /// values are legal there and are not checked against the creation hint), which is
+    /// warning-free and writes the same pixels. The mismatch is counted and logged once as
+    /// evidence. Use [`Self::clear_color_optimized`] when the target's hint is the value you want.
     pub fn clear_color(
         &mut self,
         device: &Device,
@@ -2521,7 +2524,32 @@ impl CommandContext {
                 ordinal: texture.description().format().ordinal(),
             });
         }
-        if color_clear_matches_hint(texture.description(), color) == Some(false) {
+        let mismatched = color_clear_matches_hint(texture.description(), color) == Some(false);
+        // A full-attachment unpaired clear outside a logical pass can use the warning-free
+        // one-shot render pass. Inside one, the OM bindings belong to the open pass and a nested
+        // D3D12 render pass is illegal, so the direct clear remains the only option there.
+        if mismatched && rect.is_none() && !self.in_render_pass {
+            if let Ok(pass) = self.ring.list().cast::<ID3D12GraphicsCommandList4>() {
+                let handle = self.frame_views.rtv_for(device, texture, 0)?;
+                self.transition_texture(texture, ResourceUse::RenderTarget)?;
+                note_clear_value_mismatch_render_pass(texture, color);
+                let target = render_pass_color_desc(handle, Some(color), texture.description())?;
+                // SAFETY: the RTV belongs to this context's live heap, the list is open and no
+                // D3D12 render pass is open; the pass contains only the clear and is ended here.
+                unsafe {
+                    pass.BeginRenderPass(
+                        Some(std::slice::from_ref(&target)),
+                        None,
+                        D3D12_RENDER_PASS_FLAG_NONE,
+                    );
+                    pass.EndRenderPass();
+                }
+                self.stats.clears += 1;
+                counter!("gpu.cmd.clear.color").inc();
+                return Ok(());
+            }
+        }
+        if mismatched {
             note_clear_value_mismatch(texture, color);
         }
         let handle = self.frame_views.rtv_for(device, texture, 0)?;
@@ -2638,9 +2666,54 @@ impl CommandContext {
         let viewport = PassViewport::for_attachment(attachment, render_area)?;
         debug_assert!(viewport.covers_attachment(attachment));
 
+        let d3d_viewport = D3D12_VIEWPORT {
+            TopLeftX: viewport.viewport().x(),
+            TopLeftY: viewport.viewport().y(),
+            Width: viewport.viewport().width(),
+            Height: viewport.viewport().height(),
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let d3d_scissor = rect_of(OP, viewport.scissor())?;
+
+        // A clear whose value does not pair with the texture's creation-time optimized clear value
+        // is the debug layer's WARNING 820 class (`CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE`).
+        // The in-game world pass clears its colour target with the frame's fog/sky colour, which
+        // by construction cannot be known at resource creation; no creation-time hint can match
+        // it. D3D12 render-pass clears take an arbitrary application clear value and are not
+        // subject to the optimized-clear pairing rule, so an unpaired clear is performed by a
+        // one-shot `BeginRenderPass` + `BEGINNING_ACCESS_CLEAR` before the real pass recording
+        // starts. The requested value still applies (pixels are unchanged); only the warning path
+        // changes. Paired clears keep the direct `ClearRenderTargetView` fast path, which is
+        // warning-free.
+        let color_clear_unpaired = colors.iter().any(|color| {
+            color.clear.is_some_and(|clear| {
+                color_clear_matches_hint(color.texture.description(), clear) != Some(true)
+            })
+        });
+        let depth_clear_unpaired = depth.as_ref().is_some_and(|depth| {
+            depth
+                .clear
+                .is_some_and(|hint| depth.texture.description().clear_hint() != Some(hint))
+        });
+        let clear_pass = if color_clear_unpaired || depth_clear_unpaired {
+            match self.ring.list().cast::<ID3D12GraphicsCommandList4>() {
+                Ok(pass) => Some(pass),
+                Err(_) => {
+                    note_render_pass_unavailable();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let use_clear_pass = clear_pass.is_some();
+
         self.active_colors.clear();
         self.active_depth = None;
         let mut targets: Vec<D3D12_CPU_DESCRIPTOR_HANDLE> = Vec::with_capacity(colors.len());
+        let mut pass_targets: Vec<D3D12_RENDER_PASS_RENDER_TARGET_DESC> =
+            Vec::with_capacity(colors.len());
         for (index, color) in colors.iter().enumerate() {
             if !color.texture.usage().render_attachment() {
                 return Err(CommandError::NotRenderAttachment {
@@ -2650,11 +2723,22 @@ impl CommandContext {
             let handle = self.frame_views.rtv_for(device, color.texture, color.mip)?;
             self.transition_texture(color.texture, ResourceUse::RenderTarget)?;
             if let Some(clear) = color.clear {
-                if color_clear_matches_hint(color.texture.description(), clear) == Some(false) {
-                    note_clear_value_mismatch(color.texture, clear);
+                let paired =
+                    color_clear_matches_hint(color.texture.description(), clear) == Some(true);
+                if use_clear_pass && !paired {
+                    note_clear_value_mismatch_render_pass(color.texture, clear);
+                    pass_targets.push(render_pass_color_desc(
+                        handle,
+                        Some(clear),
+                        color.texture.description(),
+                    )?);
+                } else {
+                    if color_clear_matches_hint(color.texture.description(), clear) == Some(false) {
+                        note_clear_value_mismatch(color.texture, clear);
+                    }
+                    // SAFETY: the handle belongs to this context's live RTV heap.
+                    unsafe { self.ring.list().ClearRenderTargetView(handle, &clear, None) };
                 }
-                // SAFETY: the handle belongs to this context's live RTV heap.
-                unsafe { self.ring.list().ClearRenderTargetView(handle, &clear, None) };
                 self.stats.clears += 1;
                 counter!("gpu.cmd.clear.color").inc();
             }
@@ -2676,6 +2760,7 @@ impl CommandContext {
                 color.texture.description().format().ordinal()
             );
         }
+        let mut depth_pass: Option<D3D12_RENDER_PASS_DEPTH_STENCIL_DESC> = None;
         let depth_handle = match depth {
             None => None,
             Some(depth) => {
@@ -2687,22 +2772,33 @@ impl CommandContext {
                 let handle = self.frame_views.dsv_for(device, depth.texture, depth.mip)?;
                 self.transition_texture(depth.texture, ResourceUse::DepthWrite)?;
                 if let Some(clear) = depth.clear {
-                    // LOAD keeps the reverse-Z pre-clear (`depthClearFlag == 0`, 3651-3666).
-                    let Some(value) = clear.depth_value() else {
-                        return Err(CommandError::WrongClearKind { op: OP });
-                    };
-                    let flags =
-                        D3D12_CLEAR_FLAGS(D3D12_CLEAR_FLAG_DEPTH.0 | D3D12_CLEAR_FLAG_STENCIL.0);
-                    // SAFETY: the handle belongs to this context's live DSV heap.
-                    unsafe {
-                        self.ring.list().ClearDepthStencilView(
+                    let paired = depth.texture.description().clear_hint() == Some(clear);
+                    if use_clear_pass && !paired {
+                        note_depth_clear_mismatch_render_pass(depth.texture, clear);
+                        depth_pass = Some(render_pass_depth_desc(
                             handle,
-                            flags,
-                            value,
-                            clear.stencil_value().unwrap_or(0),
-                            None,
-                        )
-                    };
+                            depth.texture.description(),
+                            Some(clear),
+                        )?);
+                    } else {
+                        // LOAD keeps the reverse-Z pre-clear (`depthClearFlag == 0`, 3651-3666).
+                        let Some(value) = clear.depth_value() else {
+                            return Err(CommandError::WrongClearKind { op: OP });
+                        };
+                        let flags = D3D12_CLEAR_FLAGS(
+                            D3D12_CLEAR_FLAG_DEPTH.0 | D3D12_CLEAR_FLAG_STENCIL.0,
+                        );
+                        // SAFETY: the handle belongs to this context's live DSV heap.
+                        unsafe {
+                            self.ring.list().ClearDepthStencilView(
+                                handle,
+                                flags,
+                                value,
+                                clear.stencil_value().unwrap_or(0),
+                                None,
+                            )
+                        };
+                    }
                     self.stats.clears += 1;
                     counter!("gpu.cmd.clear.depth").inc();
                 }
@@ -2721,6 +2817,30 @@ impl CommandContext {
         let depth_pointer = depth_handle
             .as_ref()
             .map(|handle| handle as *const D3D12_CPU_DESCRIPTOR_HANDLE);
+        if let Some(pass) = clear_pass.as_ref() {
+            let pass_depth = depth_pass
+                .as_ref()
+                .map(|desc| desc as *const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC);
+            // SAFETY: every RTV/DSV belongs to this context's live per-context heaps, the list is
+            // open and is not already in a D3D12 render pass (`in_render_pass` was checked above).
+            // The pass contains only the clear: it is ended immediately and the normal
+            // `OMSetRenderTargets` path below records the actual rendering outside it, so a later
+            // direct clear (prohibited inside a D3D12 render pass) cannot invalidate the list.
+            unsafe {
+                pass.BeginRenderPass(
+                    if pass_targets.is_empty() {
+                        None
+                    } else {
+                        Some(&pass_targets)
+                    },
+                    pass_depth,
+                    D3D12_RENDER_PASS_FLAG_NONE,
+                );
+                pass.EndRenderPass();
+            };
+        }
+        // SAFETY: every handle belongs to this context's live per-context heaps and the
+        // handles/memory stay valid for the list's lifetime.
         unsafe {
             self.ring.list().OMSetRenderTargets(
                 targets.len() as u32,
@@ -2733,15 +2853,6 @@ impl CommandContext {
                 depth_pointer,
             )
         };
-        let d3d_viewport = D3D12_VIEWPORT {
-            TopLeftX: viewport.viewport().x(),
-            TopLeftY: viewport.viewport().y(),
-            Width: viewport.viewport().width(),
-            Height: viewport.viewport().height(),
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let d3d_scissor = rect_of(OP, viewport.scissor())?;
         // SAFETY: both slices are one element and outlive the call.
         unsafe {
             self.ring.list().RSSetViewports(&[d3d_viewport]);
@@ -4033,6 +4144,168 @@ pub fn color_clear_matches_hint(description: &TextureDescription, color: [f32; 4
     )
 }
 
+/// Build the `D3D12_RENDER_PASS_RENDER_TARGET_DESC` for one colour attachment.
+///
+/// A requested clear becomes `BEGINNING_ACCESS_CLEAR` with that exact value; `None` becomes
+/// `BEGINNING_ACCESS_PRESERVE` (LOAD). A render-pass clear takes an arbitrary application clear
+/// value and is not checked against the resource's creation-time optimized clear value, so it
+/// cannot raise WARNING 820. The ending access is always PRESERVE, so the cleared contents are
+/// stored for the draws/copies that follow the one-shot pass.
+fn render_pass_color_desc(
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+    color: Option<[f32; 4]>,
+    description: &TextureDescription,
+) -> Result<D3D12_RENDER_PASS_RENDER_TARGET_DESC, CommandError> {
+    let mut beginning = D3D12_RENDER_PASS_BEGINNING_ACCESS::default();
+    if let Some(color) = color {
+        beginning.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+        beginning.Anonymous.Clear = D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS {
+            ClearValue: D3D12_CLEAR_VALUE {
+                Format: description.dxgi_format()?,
+                Anonymous: D3D12_CLEAR_VALUE_0 { Color: color },
+            },
+        };
+    } else {
+        beginning.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE;
+    }
+    Ok(D3D12_RENDER_PASS_RENDER_TARGET_DESC {
+        cpuDescriptor: handle,
+        BeginningAccess: beginning,
+        EndingAccess: D3D12_RENDER_PASS_ENDING_ACCESS {
+            Type: D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE,
+            ..Default::default()
+        },
+    })
+}
+
+/// Build the depth-stencil part of a render pass.
+///
+/// `clear = None` is LOAD (PRESERVE), exactly the reverse-Z pre-clear contract the direct path
+/// keeps. A clear is DEPTH + STENCIL CLEAR when the format owns a stencil plane, and the stencil
+/// plane uses NO_ACCESS when it does not (a CLEAR on an absent plane is invalid).
+fn render_pass_depth_desc(
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+    description: &TextureDescription,
+    clear: Option<ClearHint>,
+) -> Result<D3D12_RENDER_PASS_DEPTH_STENCIL_DESC, CommandError> {
+    let format = description.dxgi_format()?;
+    let has_stencil = matches!(
+        format,
+        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D24_UNORM_S8_UINT
+            | windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+    );
+    let mut desc = D3D12_RENDER_PASS_DEPTH_STENCIL_DESC {
+        cpuDescriptor: handle,
+        ..Default::default()
+    };
+    match clear {
+        Some(hint) => {
+            let Some(depth) = hint.depth_value() else {
+                return Err(CommandError::WrongClearKind {
+                    op: "beginRenderPass",
+                });
+            };
+            let stencil = hint.stencil_value().unwrap_or(0);
+            let clear_value = D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS {
+                ClearValue: D3D12_CLEAR_VALUE {
+                    Format: format,
+                    Anonymous: D3D12_CLEAR_VALUE_0 {
+                        DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                            Depth: depth,
+                            Stencil: stencil,
+                        },
+                    },
+                },
+            };
+            desc.DepthBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+            desc.DepthBeginningAccess.Anonymous.Clear = clear_value;
+            if has_stencil {
+                desc.StencilBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+                desc.StencilBeginningAccess.Anonymous.Clear = clear_value;
+            } else {
+                desc.StencilBeginningAccess.Type =
+                    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS;
+            }
+        }
+        None => {
+            desc.DepthBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE;
+            desc.StencilBeginningAccess.Type = if has_stencil {
+                D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE
+            } else {
+                D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS
+            };
+        }
+    }
+    desc.DepthEndingAccess = D3D12_RENDER_PASS_ENDING_ACCESS {
+        Type: D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE,
+        ..Default::default()
+    };
+    desc.StencilEndingAccess = D3D12_RENDER_PASS_ENDING_ACCESS {
+        Type: if has_stencil {
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+        } else {
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS
+        },
+        ..Default::default()
+    };
+    Ok(desc)
+}
+
+/// One-shot evidence + counter for a clear routed through the render-pass API because its value
+/// cannot pair with the creation-time hint.
+///
+/// The counter is the same `gpu.cmd.clear.color.mismatch` the direct path increments, so the cost
+/// stays visible without the debug layer; the evidence line explains that this particular shape
+/// is warning-free.
+fn note_clear_value_mismatch_render_pass(texture: &Texture, color: [f32; 4]) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    counter!("gpu.cmd.clear.color.mismatch").inc();
+    counter!("gpu.cmd.clear.color.render_pass").inc();
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let hint = optimized_color_clear(texture.description());
+    evidence(format!(
+        "[dx12-cmd] clear value {color:?} differs from the optimized clear value {hint:?} of {} \
+         — recorded as BeginRenderPass BEGINNING_ACCESS_CLEAR (render-pass clears take an arbitrary \
+         value, so the debug layer raises no WARNING 820; the requested value still applies)",
+        texture.debug_name()
+    ));
+}
+
+/// One-shot evidence + counter for a depth clear routed through the render-pass API.
+fn note_depth_clear_mismatch_render_pass(texture: &Texture, hint: ClearHint) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    counter!("gpu.cmd.clear.depth.mismatch").inc();
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(format!(
+        "[dx12-cmd] depth clear hint {hint:?} differs from the creation-time optimized clear value \
+         {:?} of {} — recorded as BeginRenderPass BEGINNING_ACCESS_CLEAR (warning-free by the same \
+         render-pass rule)",
+        texture.description().clear_hint(),
+        texture.debug_name()
+    ));
+}
+
+/// One-shot evidence for the fallback when the command list is not an
+/// `ID3D12GraphicsCommandList4` (it always is on the supported FL 12_2 runtime).
+fn note_render_pass_unavailable() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    counter!("gpu.cmd.render_pass.unavailable").inc();
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    evidence(
+        "[dx12-cmd] ID3D12GraphicsCommandList4 is unavailable; an unpaired clear falls back to \
+         ClearRenderTargetView, where the debug layer may report WARNING 820",
+    );
+}
+
 /// One-shot evidence + counter for a clear whose value differs from the creation-time hint.
 ///
 /// The debug layer's WARNING 820 is invisible without `DX12_DEBUG_LAYER=1`, so this line is the
@@ -5133,6 +5406,135 @@ mod tests {
             .expect("depth attachment usage");
         assert!(depth_description.clear_hint().is_some());
         assert_eq!(optimized_color_clear(&depth_description), None);
+    }
+
+    fn render_target_description(ordinal: u32) -> TextureDescription {
+        let format = GpuFormat::try_new(ordinal).expect("format ordinal");
+        TextureDescription::texture_2d(format, 64, 64)
+            .expect("texture")
+            .with_usage(TextureUsage::from_raw(TextureUsage::RENDER_ATTACHMENT))
+            .expect("render attachment usage")
+    }
+
+    #[test]
+    fn render_pass_color_desc_carries_the_requested_clear_value() {
+        // The WARNING 820 fix: the unpaired world clear (fog/sky) is expressed as an arbitrary
+        // render-pass clear value, not as a `ClearRenderTargetView` against a creation hint.
+        let description = render_target_description(6); // RGBA8_UNORM
+        let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 0x1234 };
+        let clear = [0.25, 0.5, 0.75, 1.0];
+        let desc = render_pass_color_desc(handle, Some(clear), &description).expect("clear desc");
+        assert_eq!(desc.cpuDescriptor.ptr, handle.ptr);
+        assert_eq!(
+            desc.BeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR
+        );
+        assert_eq!(
+            desc.EndingAccess.Type,
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+        );
+        // SAFETY: the beginning access is a CLEAR variant, so the union holds ClearParameters.
+        let value = unsafe { desc.BeginningAccess.Anonymous.Clear.ClearValue };
+        assert_eq!(
+            value.Format,
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM
+        );
+        // SAFETY: a colour-format CLEAR value initialises the Colour union variant.
+        let actual = unsafe { value.Anonymous.Color };
+        assert_eq!(
+            actual.map(f32::to_bits),
+            clear.map(f32::to_bits),
+            "the render-pass clear must carry the requested value bit-exactly"
+        );
+        assert_eq!(
+            color_clear_matches_hint(&description, clear),
+            Some(false),
+            "this is exactly the value that would raise WARNING 820 through ClearRenderTargetView"
+        );
+
+        // LOAD stays LOAD: no clear, PRESERVE.
+        let load = render_pass_color_desc(handle, None, &description).expect("load desc");
+        assert_eq!(
+            load.BeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE
+        );
+    }
+
+    #[test]
+    fn render_pass_depth_desc_clears_only_the_planes_that_exist() {
+        let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 0x5678 };
+        // D32_FLOAT: no stencil plane, so the stencil access is NO_ACCESS, not CLEAR.
+        let d32 = render_target_description(51);
+        let clear = render_pass_depth_desc(handle, &d32, Some(ClearHint::REVERSED_Z_FAR))
+            .expect("depth clear desc");
+        assert_eq!(
+            clear.DepthBeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR
+        );
+        assert_eq!(
+            clear.StencilBeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS
+        );
+        assert_eq!(
+            clear.DepthEndingAccess.Type,
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+        );
+        assert_eq!(
+            clear.StencilEndingAccess.Type,
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS
+        );
+        // SAFETY: the depth beginning access is a CLEAR variant.
+        let value = unsafe {
+            clear
+                .DepthBeginningAccess
+                .Anonymous
+                .Clear
+                .ClearValue
+                .Anonymous
+                .DepthStencil
+        };
+        assert_eq!(value.Depth, 0.0, "reverse-Z far plane");
+        assert_eq!(value.Stencil, 0);
+
+        // D24_UNORM_S8_UINT: the stencil plane exists and the requested value is carried.
+        let d24 = render_target_description(53);
+        let explicit = ClearHint::Depth {
+            depth: 1.0,
+            stencil: 7,
+        };
+        let stencil_clear =
+            render_pass_depth_desc(handle, &d24, Some(explicit)).expect("depth/stencil clear");
+        assert_eq!(
+            stencil_clear.StencilBeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR
+        );
+        assert_eq!(
+            stencil_clear.StencilEndingAccess.Type,
+            D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+        );
+        // SAFETY: the stencil beginning access is a CLEAR variant.
+        let value = unsafe {
+            stencil_clear
+                .StencilBeginningAccess
+                .Anonymous
+                .Clear
+                .ClearValue
+                .Anonymous
+                .DepthStencil
+        };
+        assert_eq!(value.Depth, 1.0);
+        assert_eq!(value.Stencil, 7);
+
+        // LOAD (the reverse-Z pre-clear contract) preserves both planes.
+        let load = render_pass_depth_desc(handle, &d24, None).expect("depth load desc");
+        assert_eq!(
+            load.DepthBeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE
+        );
+        assert_eq!(
+            load.StencilBeginningAccess.Type,
+            D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE
+        );
     }
 
     #[test]

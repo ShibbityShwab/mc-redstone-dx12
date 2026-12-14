@@ -82,6 +82,64 @@ mipLevels)`. Construction: `texture_2d`/`volume_3d`/`from_java`, then `with_usag
   oracle's string (`:1697-1700`). The name is written with `ID3D12Object::SetName` so a validation-layer
   message can be traced to a creation site; the same string is kept in `Texture::debug_name()`.
 
+### 2.1 Dynamic clears and debug-layer WARNING 820
+
+The `ClearHint` is deliberately creation-time-only. A render-target clear whose value differs from it
+loses the fast path and, when recorded as `ClearRenderTargetView`, the debug layer reports WARNING 820
+(`CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE`). Three facts decide whether that class can be fixed:
+
+1. **The warning is emitted whenever the value differs, including when no value was passed at creation.**
+   An offscreen WARP probe (`crates/gpu/tests/clear_value_probe_windows.rs`, case
+   `warning_820_is_a_creation_time_pairing_contract`) measured `matching=0`, `mismatching direct=1`,
+   `no creation hint direct=1` (text: “The application did not pass any clear value to resource
+   creation”), so **omitting** the optimized clear value is not an escape hatch — it only moves the
+   warning text.
+2. **A D3D12 render-pass clear is not checked against the optimized clear value.** The same probe
+   measured `mismatching render-pass=0` and `no creation hint render-pass=0` for
+   `ID3D12GraphicsCommandList4::BeginRenderPass` with `BEGINNING_ACCESS_CLEAR` and the *same* red value.
+   This is the warning-free path; the clear value and therefore the pixels are unchanged.
+3. **The in-game world clear is dynamic.** In the captured SDR run the 857×482 world pass opens at
+   ~75.1 passes/s (one per frame) and clears its colour attachment with the frame's fog/sky colour;
+   the 3,678 WARNING 820 entries in 50 s are ~73.6/s, i.e. that one clear per frame. The full-target
+   `clearColorTexture` calls in the same sessions are overwhelmingly `(0,0,0,0)` (5,772 calls on the
+   1280×720 target and 5,253 on the 857×482 target over 177.6 s), and the HUD target clears to
+   `CLEAR_COLOR = (0,0,0,0)`, which matches the hint and never warns. A creation-time hint can
+   therefore never pair with the world clear: the value is a per-frame function of time, weather and
+   pose, while the resource is created once.
+
+The command layer (`gpu::cmd`) uses the render-pass clear only as a **closed one-shot clear shim**:
+an unpaired full-attachment clear is recorded as `BeginRenderPass` + `BEGINNING_ACCESS_CLEAR` followed
+immediately by `EndRenderPass`, and the normal `OMSetRenderTargets`/draws still run outside any D3D12
+render pass. Paired clears keep `ClearRenderTargetView` (fast path, warning-free). Region clears
+(`clearColorTextureRegion`) cannot be expressed as a render-pass clear and remain direct, as do direct
+clears recorded inside a logical pass (a nested D3D12 render pass would invalidate the list) and the
+null-source swapchain back-buffer clear (`native/src/surface_raw.rs`, which has no creation hint at all).
+
+Offscreen proof of the actual `CommandContext` code (Microsoft Basic Render Driver, debug layer on):
+
+```text
+debug-layer message: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those
+  passed to resource creation. …
+direct target first texel = [255, 0, 0, 0]
+command-context proof: direct_820=1 full_direct_820=0 render_pass_820=0 pixels_equal=yes
+  first_texel=[255, 0, 0, 0]
+```
+
+The baseline uses the sub-rectangle path (`clearColorTextureRegion`, still a direct clear) to reproduce
+the warning; both the full-target `clear_color` path and the render-pass `with_clear` path then clear
+to the same bytes with zero 820 entries. The regression tests are
+`render_pass_color_desc_carries_the_requested_clear_value` and
+`render_pass_depth_desc_clears_only_the_planes_that_exist`.
+
+Reproduce the two offscreen proofs (no Minecraft, no hardware adapter, no GPU lease; they use the
+Windows debug layer with WARP / Microsoft Basic Render Driver):
+
+```powershell
+cd renderer
+cargo test -p redstone-gpu --test clear_value_probe_windows warning_820_is_a_creation_time_pairing_contract -- --ignored --exact --nocapture --test-threads=1
+cargo test -p redstone-gpu --test clear_value_probe_windows the_command_context_clear_path_is_warning_free_and_pixel_identical -- --ignored --exact --nocapture --test-threads=1
+```
+
 ## 3. Buffers
 
 The stride/size contract is **not** re-implemented here: `contracts::BufferDescription` remains the only
