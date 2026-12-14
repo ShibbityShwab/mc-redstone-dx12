@@ -432,9 +432,18 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - RT/denoise prior-art audit (2026-12-14, `docs/PRIOR-ART-RT-2026-12-14.md`): the G-buffer `3e-4`
   no-surface rule is also a **166.7-block reversed-Z cutoff**, so direct shadows are removed for far
   surfaces; the C++ oracle uses `1e-6`. Fixes: surface-class mask + true view-Z, `Load` for 1:1
-  composite inputs, unmodulated `DIRECT_DIFFUSE`, normalized material fractions. `swarm-rt-composite`
-  and `rt-depth` are implementing them; the cloud self-parity result remains valid, but far-shadow
-  correctness is not covered by it.
+  composite inputs, unmodulated `DIRECT_DIFFUSE`, normalized material fractions. RT-depth is integrated
+  **opt-in only** (`120689b`, both switches default off); the cloud self-parity result remains valid,
+  but far-shadow correctness is not covered by it.
+
+- RT-depth opt-in result (2026-12-14): default-off all-on static **PASS 50.38 dB / 0.001354**;
+  `DX12_RT_SURFACE_CLASS=1` alone **FAIL 43.04 dB / 0.004360**. The class switch is therefore not
+  enabled by default; the previous-depth switch is also off. The first feature commit was reverted
+  from the shipped path, then re-integrated behind the opt-in gates. A clean client A/B is still
+  required before either switch can ship on.
+- RT-composite (Load/`DIRECT_DIFFUSE`/material-id) is held on `swarm/rt-composite` (1c86153), not in
+  main. The all-on gate was noisy with transient vertical capture artifacts on both C++ and Rust;
+  no default-on claim is made.
 - NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
   DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
   radiance-cache guide and MIT sample shader.
@@ -450,6 +459,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   validation errors/corruption 0, only documented warnings (`820`:28, `1008`:61), DRED armed 51/51.
   The earlier 27/51 triage fixed probe teardown, NRC buffer state, the 65-DWORD root-signature probe,
   and two RGBA16F ordinals.
+- GPU tier after recovery (2026-12-14, `RUN-20261214-165032-0d3013`): **51/51 probes pass**, after
+  documenting validation warning 971 as the PSO-library probe's expected load miss. MDI and PSO GPU
+  probes pass; factory static/selftest pass.
 - Install QA (2026-12-14, 78 checks): **78/78 pass**. Transactional deploy, file-named `mods/`
   refusal, locked-DLL rollback, payload-equivalence dist check, and location-first FFX loading
   (`DX12_ALLOW_SYSTEM_FFX=1` restores the old fallback) are all verified on scratch instances.
