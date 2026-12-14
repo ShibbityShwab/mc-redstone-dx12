@@ -176,7 +176,7 @@
     },
     {
       "name": "all-off",
-      "overrides": "amd_fg=0;hdr=0;render_scale=100",
+    "overrides": "amd_fg=0;hdr=0;render_scale=100;rt_shadows=0;rt_denoise=0;rt_hand_denoise=0;rt_nrc=0;rtx_lights=0;rtx_sky=0;rtx_reflections=0;rt_lighting=0",
       "states": ["all-off"],
       "comment": "All-off control launch: no RT shadows/RR/hand/NRC, no FG, no HDR, FSR4 Native AA 1:1."
     }

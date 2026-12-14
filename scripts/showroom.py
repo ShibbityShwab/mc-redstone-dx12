@@ -1087,11 +1087,15 @@ def build_report(run_dir: str | Path) -> dict:
     builds = {}
     for ann in annotated:
         b = ann.get("build") or {}
-        builds[(b.get("dllSha256"), b.get("jarSha256"), b.get("adapter"))] = \
+        # The mod jar embeds a per-packaging generatedAtUtc stamp, so its archive hash
+        # changes on every deploy. Compare the renderer artifact + adapter for build
+        # consistency; the jar hash remains informational in the report.
+        builds[(b.get("dllSha256"), b.get("adapter"))] = \
             {"dll": b.get("dllSha256"), "jar": b.get("jarSha256"), "adapter": b.get("adapter")}
     if len(builds) > 1:
         reasons.append({"kind": "build_mismatch", "detail":
-                        f"{len(builds)} distinct (dll,jar,adapter) fingerprints across rows"})
+                        f"{len(builds)} distinct (dll,adapter) fingerprints across rows "
+                        "(jar generatedAtUtc is informational)"})
 
     # ---- pairs vs on ----
     pairs: dict[str, dict] = {}
