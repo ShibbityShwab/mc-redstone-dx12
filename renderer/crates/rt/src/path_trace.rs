@@ -800,6 +800,11 @@ mod tests {
             "const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);",
             "directDiffuse += (1.0 - F) * radiance;",
             "directSpecular += F * radiance;",
+            "PathPayload exitHit;",
+            "exitOrigin = Pe - Ne * RT_PATH_BIAS;",
+            "exitOrigin = Pe + Ne * RT_PATH_BIAS;",
+            "exitDistance = exitHit.t;",
+            "radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);",
         ] {
             assert!(
                 source.contains(token),
@@ -911,6 +916,26 @@ mod tests {
             GLASS_MAX_THICKNESS,
         );
         assert!(glass[0] > 0.95 && glass[1] > 0.95 && glass[2] > 0.95);
+    }
+
+    #[test]
+    fn parallel_slab_exit_restores_the_incident_direction_and_tir_is_reported() {
+        // A ray entering and exiting opposite parallel glass faces must leave parallel to its
+        // incident direction. Entry is air -> glass eta = 1/1.5; exit is glass -> air eta = 1.5
+        // with the exit normal facing against the inside ray.
+        let incident = normalize([0.6, -0.8, 0.0]);
+        let inside = refract_direction(incident, [0.0, 1.0, 0.0], 1.0 / GLASS_IOR)
+            .expect("entry must refract into glass");
+        assert!(inside[1] < 0.0);
+        let outside = refract_direction(inside, [0.0, 1.0, 0.0], GLASS_IOR)
+            .expect("exit below critical angle must refract into air");
+        assert!((outside[0] - incident[0]).abs() < 1.0e-5);
+        assert!((outside[1] - incident[1]).abs() < 1.0e-5);
+        assert!((dot(outside, outside) - 1.0).abs() < 1.0e-5);
+
+        // 60 degrees from the inside normal exceeds glass->air critical angle (sin > 1/1.5).
+        let inside_steep = normalize([0.866, -0.5, 0.0]);
+        assert!(refract_direction(inside_steep, [0.0, 1.0, 0.0], GLASS_IOR).is_none());
     }
 
     #[test]

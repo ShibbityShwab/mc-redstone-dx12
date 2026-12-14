@@ -608,40 +608,74 @@ void PathTraceRayGen()
             directSpecular += F * radiance;
         }
 
-        // Refracted ray from just inside the medium toward the first opaque hit or sky.
+        // Refracted ray from just inside the medium. First find the medium's exit interface in
+        // WaterScene (real two-interface path for a pane/pond); refract out there, then shade the
+        // first opaque hit or sky through the exited ray. With no exit hit, fall back to the
+        // bounded single-interface ray from the entry point.
         float3 T;
         if (RefractDirection(primary, N, 1.0 / ior, T))
         {
+            PathPayload exitHit;
+            exitHit.instance = 0u;
+            exitHit.t = -1.0;
+            RayDesc er;
+            er.Origin = P - N * RT_PATH_BIAS;
+            er.Direction = T;
+            er.TMin = 1e-3;
+            er.TMax = tmax;
+            TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, 0, 0, 0, er, exitHit);
+            float3 exitOrigin = er.Origin;
+            float3 exitDirection = T;
+            float exitDistance = maxThickness;
+            if (exitHit.instance != 0u)
+            {
+                const float3 Pe = er.Origin + T * exitHit.t;
+                exitDistance = exitHit.t;
+                const float3 Ne = BlockFaceNormal(Pe, T); // faces against the inside ray
+                float3 T2;
+                if (RefractDirection(T, Ne, ior, T2))
+                {
+                    // Exit into the less-dense exterior: offset to the outward side (-Ne).
+                    exitOrigin = Pe - Ne * RT_PATH_BIAS;
+                    exitDirection = T2;
+                }
+                else
+                {
+                    // Total internal reflection at the exit face: stay inside with the reflected
+                    // direction (a single bounce; caustics / multi-bounce TIR remain future work).
+                    exitOrigin = Pe + Ne * RT_PATH_BIAS;
+                    exitDirection = reflect(T, Ne);
+                }
+            }
+
             PathPayload tp;
             tp.instance = 0u;
             tp.t = -1.0;
             RayDesc tr;
-            tr.Origin = P - N * RT_PATH_BIAS;
-            tr.Direction = T;
+            tr.Origin = exitOrigin;
+            tr.Direction = exitDirection;
             tr.TMin = 1e-3;
             tr.TMax = tmax;
             TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                      0xFF, 0, 0, 0, tr, tp);
             float3 radiance;
-            float distance;
             if (tp.instance != 0u)
             {
-                const float3 Pt = tr.Origin + T * tp.t;
-                distance = tp.t;
-                const float3 Nt = BlockFaceNormal(Pt, T);
+                const float3 Pt = tr.Origin + exitDirection * tp.t;
+                const float3 Nt = BlockFaceNormal(Pt, exitDirection);
                 float3 albT, f0T, emT;
                 float roughT;
                 LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
                 float3 ddT, dsT;
-                AddDirect(Pt, Nt, -T, albT, roughT, f0T, true, rng, ddT, dsT);
+                AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true, rng, ddT, dsT);
                 radiance = ddT + dsT + emT;
             }
             else
             {
-                radiance = SkyRadiance(T);
-                distance = maxThickness;
+                radiance = SkyRadiance(exitDirection);
             }
-            radiance = AbsorbThrough(radiance, distance, sigma, maxThickness);
+            radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);
             directDiffuse += (1.0 - F) * radiance;
         }
 

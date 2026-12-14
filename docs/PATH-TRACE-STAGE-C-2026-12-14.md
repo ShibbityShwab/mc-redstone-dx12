@@ -276,3 +276,31 @@ texture/colour which the path signals modulate through the guided/denoised compo
 capture has verified the new transport; expected effect is refracted view through the pond/glass
 plus attenuation tint and Fresnel reflection. Manifest maturity is
 `stage-c6-water-glass-transport-preview`.
+
+## 11. Follow-up slice: water/glass exit-interface refraction (two-interface slab)
+
+After the lead captured Stage-C6 (glass refraction patterns visible, RR/history active, stage-on
+63.37 fps noisy low row vs on-b 89.22; luma .542 vs pt-off .488; GPU probe hits=2324,
+opaqueDirectDiffuse=48, translucent=1824, directSpecular=1660, indirect=82, validation clean;
+DXIL 36952 B), the refracted ray now handles the medium's exit interface:
+
+- After the entry refraction (`eta = 1/ior`), the shader traces `WaterScene` from just inside the
+  entry along the inside direction to find the exit face.
+- If an exit hit exists, it computes the geometric normal facing against the inside ray and:
+  - refracts out with `eta = ior` and offsets the next origin to the outward side (`-Ne * bias`);
+    for a parallel slab this restores the incident direction;
+  - if the exit faces total internal reflection, it reflects once back inside (`+Ne * bias` with
+    `reflect(T, Ne)`) — a single-bounce TIR fallback, not multi-bounce/caustic transport.
+- The opaque/Sky trace then starts from the exit origin along the exited direction, shades the
+  opaque hit, and applies bounded Beer-Lambert absorption over the inside distance to the exit
+  (`min(exitDistance, medium max)`). With no exit hit, it falls back to the prior single-interface
+  ray from the entry point with max-thickness absorption.
+- CPU contract adds `parallel_slab_exit_restores_the_incident_direction_and_tir_is_reported`
+  and shader assertions for the exit tokens. `cargo test -p redstone-rt --lib path_trace` is
+  **12 passed, 0 failed**; DXC compiled the HLSL; clippy is clean.
+
+**Remaining transport limits:** still no caustics, no secondary translucent scattering after an
+exit reflection (single TIR bounce only), no spectral dispersion, no per-pixel thickness map (the
+exit distance comes from the actual WaterScene exit hit when present, otherwise the clamped
+fallback), and no client capture of this exit-interface change yet. Manifest maturity is
+`stage-c7-exit-interface-preview`.
