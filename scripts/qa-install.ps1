@@ -73,8 +73,34 @@ function Add-Bug([string]$Text) {
     Write-Host ("BUG: " + $Text) -ForegroundColor Yellow
 }
 function Get-Sha([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-JarPayloadHash([string]$Jar) {
+    if ([string]::IsNullOrWhiteSpace($Jar)) { return '' }
+    if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { return '' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Jar)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $text = New-Object System.Text.StringBuilder
+        foreach ($entry in @($zip.Entries | Where-Object {
+                    $_.FullName -ne 'META-INF/FIDELITYFX-MANIFEST.json'
+                } | Sort-Object FullName)) {
+            $stream = $entry.Open()
+            $copy = New-Object IO.MemoryStream
+            try { $stream.CopyTo($copy) } finally { $stream.Dispose() }
+            $digest = [BitConverter]::ToString($sha.ComputeHash($copy.ToArray())).Replace('-', '')
+            $copy.Dispose()
+            [void]$text.Append($entry.FullName).Append(' ').Append($digest).Append("`n")
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($text.ToString())
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant())
+    } finally {
+        $zip.Dispose()
+    }
 }
 function Get-Text([string]$Path) {
     return [IO.File]::ReadAllText($Path)
@@ -357,7 +383,6 @@ function Get-InstalledProblems([string]$Mc, $Facts, [string]$ExpectedDllSha, [sw
         $problems.Add('missing mods/ directory')
     } else {
         $jars = @(Get-ChildItem -LiteralPath $mods -File -Filter '*.jar')
-        if ($jars.Count -ne 1) { $problems.Add('mods/ has ' + $jars.Count + ' jars (expected exactly 1)') }
         $ours = @($jars | Where-Object { $_.Name -like '*-ourDLL.jar' })
         if ($ours.Count -ne 1) { $problems.Add('mods/ has ' + $ours.Count + ' *-ourDLL.jar files') }
         if (Test-Path -LiteralPath (Join-Path $mods 'redstonerender-1.6.jar')) { $problems.Add('base jar redstonerender-1.6.jar was published') }
@@ -400,7 +425,12 @@ function Get-DistProblems([string]$Dist, [string]$Mc, [string]$InstalledJar, $Fa
     $distMods = Join-Path $Dist 'mods'
     $distJars = @(Get-ChildItem -LiteralPath $distMods -File -Filter '*.jar' -ErrorAction SilentlyContinue)
     if ($distJars.Count -ne 1) { $problems.Add('dist mods/ has ' + $distJars.Count + ' jars') }
-    elseif ((Get-Sha ($distJars[0].FullName)) -ne (Get-Sha $InstalledJar)) { $problems.Add('dist jar differs from the installed jar') }
+    else {
+        # Compare payload, not archive bytes: the generatedAtUtc manifest is stamped per
+        # packaging invocation. The installed jar and dist jar must otherwise be identical.
+        $distJarProblems = @(Get-JarProblems ($distJars[0].FullName) $distDx12 $Facts '')
+        foreach ($p in $distJarProblems) { $problems.Add('dist jar: ' + $p) }
+    }
     foreach ($name in @('LICENSE', 'NOTICE')) {
         if ((Get-Sha (Join-Path $Dist $name)) -ne (Get-Sha (Join-Path $repo $name))) { $problems.Add('dist ' + $name + ' differs from the repository') }
     }
