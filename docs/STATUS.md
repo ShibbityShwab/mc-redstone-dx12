@@ -239,6 +239,18 @@ is a user-facing configuration, not a baseline.
     relative HDR clamp/mix formula; `PathTraceToneMapTest` now has 4 deterministic tests (local and
     main-tree Gradle pass). Test-only slice: no new renderer behavior; NRC retraining and separate
     four-signal HDR histories remain open.
+  - **Full C11 ultimate capture (2026-12-14, `ultimate-full-c11`):** all 4 launches exited 0;
+    **27 rows, mechanical COMPLETE, 0 gaps**; all-on median **87.60 fps ≥60 MET**; required path-trace
+    and four-signal RR diag observed; 2560×1440 with HDR10 rows; maturity
+    `stage-c11-linear-hdr-history-tested`, commit `a6521af`. Verdict **awaiting_user_review**; not
+    Remix parity. Artifact: `bench/showroom/runs/ultimate-full-c11/report.md` and `contact.png`.
+  - **NRC / per-signal HDR readiness trace (2026-12-14, `4827d14`, docs only):** NRC currently trains on
+    its own emitted grid samples through the fixed FFX `NrcFrameInputs`/`NrcBuffers` contract; path
+    indirect is not an NRC training target and NRC prediction is not consumed by the path pass.
+    Wiring it requires provider sample-emission bridge + frame ordering/fences + validation, not done.
+    Four RR outputs are already the denoised per-signal temporally filtered results; C11 accumulates
+    the post-RR guided composite, not four separate histories. Populated entity visual pose still
+    missing; offscreen proxy test passes (370 pixels). No functional NRC/HDR change in this commit.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
