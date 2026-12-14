@@ -1,14 +1,15 @@
 # DXR path tracing for Redstone Renderer — research, offscreen prototype, and full-scene plan
 
 Status: **offscreen prototype + design, not a client feature**. Branch `swarm/res-pathtrace`,
-tree `tree-dd69678f12c76f9b`, task `pathtrace`, 2026-12-14. No client or GPU lease was held while
-this was written. Defaults are untouched; the prototype is not called by `redstone-native`, the
-Java config, or any shipped pass. No 1440p performance number in this document is measured.
+tree `tree-dd69678f12c76f9b`, task `pathtrace`, 2026-12-14. No client/GPU lease was held in the
+authoring worktree; the lead ran the leased GPU probe separately on the RX 9070 XT (see §5.6).
+Defaults are untouched; the prototype is not called by `redstone-native`, the Java config, or any
+shipped pass. No 1440p performance number in this document is measured.
 
 ## 1. Bottom line
 
 1. **Build the primary path tracer on the existing DXR 1.0/1.1 scene.** The RX 9070 XT host exposes
-   FL 12_2, DXR 1.1, SM 6.8, mesh tier 1 and VRS; the renderer already has a working main TLAS,
+   FL 12_2, DXR 1.1, SM 6.8, mesh tier 1, VRS tier 2 and Work Graphs 1.0; the renderer already has a working main TLAS,
    water TLAS, G-buffer, AMD Ray Regeneration 1.2.1 and NRC 0.9.0 integration. A real path tracer
    can trace multi-bounce diffuse/specular paths through those TLASes and feed the four RR
    diffuse/specular signals. Full DXR path tracing is available on RDNA4; it is not an RTX-only
@@ -85,38 +86,46 @@ does not try to morph the old mask ratio; it emits linear, split radiance.
 
 ## 4. RDNA4 / host DX12 Ultimate feature audit
 
-The following is the **host-reported** capability record already in this repo (no GPU lease was
-available here, so I did not create a new device):
+The authoring worktree did not create a device. The capability record below comes from the
+lead's live RX 9070 XT run and the merged `docs/DX12-ULTIMATE-ROADMAP-2026-12-14.md` §0.1; the
+lead's 2026-12-14 update reports **`workGraphs=1.0` and `enhancedBarriers=yes(runtime)`**, with an
+**Agility 1.615.1 factory smoke working** through the D3D12 Independent Devices API. This
+supersedes the older fake/initial `vrs=1`, `enhancedBarriers=no(no-agility)` and
+"work graphs preview-only" lines.
 
 ```text
-[dx12-caps] fl=12_2 sm=6.8 dxr=1.1 mesh=1 vrs=1 samplerFeedback=1.0
-            shaderCache=0x1F(single-pso,library,auto-inproc,auto-disk,driver-managed)
-            cachePlan=library options12=yes enhancedBarriers=no(no-agility)
-            relaxedFormatCasting=no waveOps=yes wave=32..64 totalLanes=128
+[dx12-caps] fl=12_2 sm=6.8 dxr=1.1 mesh=1 vrs=2 samplerFeedback=1.0
+            shaderCache=0x7F(single-pso,library,auto-inproc,auto-disk,driver-managed,
+                              control-clear,session-delete)
+            cachePlan=library options12=yes enhancedBarriers=yes(runtime)
+            relaxedFormatCasting=yes waveOps=yes wave=32..64 totalLanes=4096
             uma=no cacheCoherentUma=no tileBased=no isolatedMmu=yes
-            agility=off preview=off gate=ok notes=no-agility
+            workGraphs=1.0 execIndirect=1.1
+            agility=off preview=off gate=ok notes=none
             adapter="AMD Radeon RX 9070 XT"
 ```
 
-Source: `docs/D3D12-CAPS-2026-12-14.md` §evidence; the earlier RT probe line in
-`renderer/docs/RT.md` shows DXR tier 1.1 and mesh tier 1 (that historical line reported VRS tier
-2; the current caps line reports `vrs=1`). `renderer/crates/gpu/src/caps.rs` hard-gates on
-FL 12_1, DXR 1.0 and SM 6.5. It explicitly lists the unavailable runtime features in
-`UNUSED_RUNTIME_FEATURES`.
+`agility=off` is the product-use policy flag (the renderer does not yet use the Agility path),
+not a statement that the runtime lacks enhanced barriers. The OS inbox runtime reports OPTIONS12/
+enhanced barriers; `renderer/crates/gpu/src/caps.rs` now probes `OPTIONS21`, and
+`renderer/crates/gpu/src/agility.rs` is an opt-in, non-product Independent Devices probe. The
+product hard gates remain FL 12_1, DXR 1.0 and SM 6.5.
 
 | Feature | Host support / access here | Verdict for path tracing |
 |---|---|---|
-| DXR 1.0/1.1 RTPSO, BLAS/TLAS, SBT, DispatchRays | Reported `dxr=1.1`; already in production use (`dxr/gpu.rs`, `rtpso.rs`). | **Use now.** The prototype's 224 B constants, 9 descriptors and iterative ray-gen loop compile as `lib_6_3`; no DXR 1.2 feature is needed for multi-bounce paths. |
-| DXR 1.1 inline ray tracing (`RayQuery` in compute) | Supported by DXR 1.1 + host SM 6.8. Not used by the current RTPSOs. | **Promising later optimisation**, not required for v1. A compute megakernel can hold the path stack in registers/waves, avoid SBT/CHS dispatch per bounce, and share wave intrinsics across coherent rays. Needs SM 6.5+ compute target and a separate hand-written traversal/material fetch. Measure against RTPSO before replacing it. |
-| DXR 1.2 / SER / OMM / Clustered Geometry / Partitioned TLAS | Not reachable from this host/runtime: `dxr=1.1`, `sm=6.8`, `agility=off`; `caps.rs` lists `dxr-1.2` and preview features as unused because a plugin DLL cannot select a new Agility SDK inside `javaw.exe`. OMM/SER are tied to SM 6.9 / Agility 1.619+ ([Microsoft SM 6.9/OMM](https://devblogs.microsoft.com/directx/shader-model-6-9-retail-and-more/), [D3D12 OMM](https://devblogs.microsoft.com/directx/d3d12-opacity-micromaps/)). | **Do not assume.** No hardware OMM for alpha-tested leaves/glass, no SER to reorder incoherent secondary rays. Use any-hit alpha tests or inline loops, and exploit coherent primary/secondary G-buffer locality; revisit if the launcher/host later exposes Agility. |
+| DXR 1.0/1.1 RTPSO, BLAS/TLAS, SBT, DispatchRays | Reported `dxr=1.1`; already in production use (`dxr/gpu.rs`, `rtpso.rs`). | **Use now.** The prototype's 224 B constants, 9 descriptors and iterative ray-gen loop compile as `lib_6_3`; no DXR 1.2 feature is needed for multi-bounce paths. Keep it DXR 1.1-compatible. |
+| DXR 1.1 inline ray tracing (`RayQuery` in compute) | Supported by DXR 1.1 + host SM 6.8. Already used inside NRC compute; not used by the prototype RTPSO. | **Promising later optimisation**, not required for v1. A compute megakernel can hold the path stack in registers/waves, avoid SBT/CHS dispatch per bounce, and share wave intrinsics across coherent rays. Needs a compute target and a separate hand-written traversal/material fetch. Measure against RTPSO before replacing it. |
+| DXR 1.2 / SER / OMM / Clustered Geometry / Partitioned TLAS | Inbox runtime is still `dxr=1.1`, `sm=6.8`; DXR 1.2 requires Agility 1.619+ / SM 6.9. The lead reports the **Independent Devices factory works with Agility 1.615.1**, so newer in-process runtimes are plausible; 1.615 predates DXR 1.2. Microsoft's SM 6.9 hardware table says OMM is unsupported on AMD and SER is accepted but does not reorder on RX 9000 ([Microsoft SM 6.9/OMM](https://devblogs.microsoft.com/directx/shader-model-6-9-retail-and-more/), [D3D12 OMM](https://devblogs.microsoft.com/directx/d3d12-opacity-micromaps/)). Clustered Geometry/Partitioned TLAS are 1.722-preview with developer-mode/driver prerequisites. | **Do not depend on it for the DXR 1.1 prototype.** Use any-hit alpha tests or inline loops for cutout foliage; do not expect OMM/SER speedups on RDNA4. Revisit only after a newer runtime + measured A/B. |
 | Mesh shader tier 1 | Reported `mesh=1`. Current raster path uses draw calls + compute. | Available but not on the path-tracing critical path. Useful later for trimming entity/terrain terrainlets or post-primary G-buffer passes, not for ray-scene intersection. |
-| VRS | Caps line `vrs=1`, 2×2/4×4 raster shading-rate patterns. | **No effect on DispatchRays/compute path tracing.** Could cheaply reduce shading cost in the raster G-buffer/composite at screen edges, or shade coarse tiles in a hybrid raster primary; not a substitute for reducing ray work. |
-| Work graphs | Not enabled/reported by `DeviceCaps`; `caps.rs` marks `work-graphs` as preview-runtime-only. | **Do not design around it.** CPU/command-list scheduling stays; later a compute path tracer can batch dispatch with indirect work lists. |
-| Enhanced barriers / fence barriers / tight alignment / batched async lists | `options12=yes enhancedBarriers=no(no-agility)`, `relaxedFormatCasting=no`; legacy barriers stay. | **No dependency.** Prototype uses the existing `CommandContext` transitions and a `ForeignDispatch` guard. Do not add enhanced-barrier code until the host can select Agility 1.6+. |
-| SM 6.8, wave32/64, shader cache libraries, sampler feedback | Report `sm=6.8`, wave lanes 32..64, library cache plan, sampler feedback 1.0. | Available. Shader cache libraries can hold the path-trace/RR pipeline artifacts; wave32/64 matters when tuning inline compute. Sampler feedback can guide texture residency, not required for correctness. |
+| VRS | Latest caps line reports `vrs=2` (2×2/4×4 raster shading-rate patterns). | **No effect on DispatchRays/compute path tracing.** Could cheaply reduce shading cost in the raster G-buffer/composite at screen edges, or shade coarse tiles in a hybrid raster primary; not a substitute for reducing ray work. |
+| Work graphs / ExecuteIndirect | **Measured `workGraphs=1.0`, `execIndirect=1.1`** on the host; retail since Agility 1.613.3 / SM 6.8 and enabled on RX 9000. `OPTIONS21` probe is now in `caps.rs`; no work-graph consumer exists yet. | **Available, not used by this prototype.** Keep CPU/command-list scheduling and DXR 1.1 `DispatchRays` for now. Work graphs are a credible later optimisation for GPU-driven light sampling, ray-batch/compaction or BLAS refit/culling, but must show a measured win over compute/ExecuteIndirect. |
+| Enhanced barriers / relaxed format casting / async lists | **Measured `options12=yes enhancedBarriers=yes(runtime)`, `relaxedFormatCasting=yes`**; the renderer still records legacy barriers. Agility 1.615.1 factory works in the lead's smoke; Agility 1.620+ extras (fence barriers, batched async, cache sessions) need a newer runtime and are not used. | **Available now; no dependency for Stage A.** The prototype deliberately keeps `CommandContext` legacy transitions and `ForeignDispatch` so it stays DXR 1.1/legacy compatible. Enhanced-barrier migration is a P1 performance/tooling item after a barrier-cost measurement. |
+| SM 6.8, wave32/64, shader cache libraries, sampler feedback | Report `sm=6.8`, wave lanes 32..64 total lanes 4096, shader-cache flags 0x7F, sampler feedback 1.0. | Available. Shader cache libraries can hold the path-trace/RR pipeline artifacts; wave32/64 matters when tuning inline compute. Sampler feedback can guide texture residency, not required for correctness. |
 
-**Takeaway:** the usable ceiling for this task is DXR 1.1 + SM 6.8 + compute/mesh/VRS, not the
-newer SM 6.9/DXR 1.2 feature set. The full path tracer should be designed for that ceiling.
+**Takeaway:** the host has more than DXR 1.1 (Work Graphs 1.0, enhanced barriers, a working
+Agility 1.615.1 factory path), but the path-tracing prototype needs none of those extras and must
+stay compatible with DXR 1.1 / `lib_6_3` / legacy barriers. Work Graphs and Agility are optional
+later lanes, not prerequisites; DXR 1.2 OMM/SER is not a compelling RDNA4 path-tracing win.
 
 ## 5. Delivered offscreen prototype
 
@@ -129,7 +138,7 @@ newer SM 6.9/DXR 1.2 feature set. The full path tracer should be designed for th
 | `renderer/crates/rt/src/rtpso.rs` | `PATH_TRACE_*` constants, root signature (`b0`, SRV table `t0..t4`, UAV table `u0..u3`), `PathTracePipeline` with per-ring-set material/light/light-grid buffers and upload methods. |
 | `renderer/crates/rt/src/path_trace.rs` | `PathTraceConstants` (14 float4 = 224 B), `PathTraceTargets`, `dispatch()`, CPU mirrors for Fresnel/GGX/PCG/block-normal, `PathTraceBudget`, and unit tests. |
 | `renderer/crates/rt/src/lib.rs` | Exposes `pub mod path_trace`; no other crate imports it. |
-| `renderer/crates/rt/tests/path_trace_gpu.rs` | `#[ignore]` GPU probe against the existing synthetic SOLID+water TLASes. **Compiled only; not run in this worktree.** |
+| `renderer/crates/rt/tests/path_trace_gpu.rs` | `#[ignore]` GPU probe against the existing synthetic SOLID+water TLASes, plus a non-ignored CPU analytic scene test (`analytic_cpu_model_pins_synthetic_primary_counts`). The lead ran the GPU probe on the RX 9070 XT — see §5.6. |
 
 No Java file, native state, config, default profile, shipped RT shader, RR provider setup, or
 existing pipeline was modified. The unit test
@@ -214,8 +223,10 @@ exists as for the other libraries).
 - **No NEE/MIS for multiple local lights beyond direct diffuse, no multiple-scattering GGX
   compensation, no spectral/glass branches, no opacity alpha test.** Indirect specular from
   local lights is omitted.
-- **The GPU probe has never been executed.** It compiles; its assertions are statistical and
-  could need tolerance tuning on first real run. No image has been produced by this prototype.
+- **The lead's first GPU run succeeded mechanically; no image dump or golden image exists yet.**
+  The probe has since been tightened to exact analytic primary counts (see §5.6). Direct-specular
+  and indirect-energy checks remain coverage sanity floors, not per-pixel radiometric goldens.
+  The authoring worktree did not itself run the GPU probe.
 
 ### 5.5 CPU tests and commands that actually ran
 
@@ -227,8 +238,11 @@ cargo test -p redstone-shaders -p redstone-rt --lib --tests --offline
 cargo test -p redstone-rt --test path_trace_gpu --no-run --offline
 ```
 
-Result: `redstone-rt` lib **122 passed, 0 failed, 1 ignored** (pre-existing runtime-DXC smoke
-ignore); shader catalog/parity **46 passed, 0 failed** across the three shader test binaries;
+Result after the threshold fix (current main `4a252b7` + this probe fix): `redstone-rt` lib
+**125 passed, 0 failed, 1 ignored** (pre-existing runtime-DXC smoke ignore); shader catalog/parity
+**47 passed, 0 failed** across the
+three shader test binaries; `path_trace_gpu` **1 passed, 0 failed, 1 ignored** (the non-ignored
+analytic CPU test passes; the GPU test stays ignored without a lease);
 all other RT integration binaries compiled and their GPU tests stayed ignored. Build.rs found the
 Windows Kits DXC 1.9.2602.17 and compiled the new `rt_path_trace.dxil`, so
 `redstone_shaders::find_artifact(RtPathTrace, None)` was present during the artifact tests.
@@ -248,9 +262,53 @@ New CPU tests in `redstone-rt::path_trace::tests`:
 | `block_face_normal_faces_the_incoming_ray_on_every_axis` | CPU mirror of the face-normal inference on ±X/Y/Z block faces. |
 | `path_trace_budget_is_the_documented_worst_case` | Exact arithmetic for 720p, 1440p, shipped-67% internal, and no-light cases. |
 
+Additional non-ignored CPU test in `renderer/crates/rt/tests/path_trace_gpu.rs`:
+`analytic_cpu_model_pins_synthetic_primary_counts` ray-casts the exact 64×64 camera/box/water
+model and pins **2324 hits / 1772 sky / 452 box-front / 48 box-top / 1824 water / 48 direct-diffuse**
+pixels. This is the baseline that showed the original `>=2.5%` direct-diffuse assertion was wrong.
+
 `redstone-shaders/tests/catalog.rs` and `parity.rs` now pin 24 authored shaders and include
 `rt_path_trace`; `catalog.rs`'s internal expected-entry table pins its `lib_6_3` library entry.
 No existing shader source hash or C++ provenance pin was changed.
+
+### 5.6 First GPU probe run on the RX 9070 XT (lead) and threshold correction
+
+After `e0302e2` was integrated on main, the lead ran the leased GPU probe on the RX 9070 XT.
+The mechanism was live and the GPU outputs matched the analytic primary visibility exactly:
+
+```text
+[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL=20096B payload=8B
+  rootSig=b0/t0..t4/u0..u3 note=build-time dxc dxcompiler.dll: 1.10(5607-b6a4228f)
+  (1.10.2611.19) ... sha256:581d247a6dd823c5 heap=27 materialCapacity=4096 materialSets=3
+[rt-path-trace] dispatch ok: 64x64 tlasSlot=0 waterSlot=0 outputs=4
+path_trace: pixels=4096 hits=2324 sky=1772 directDiffuse=48 directSpecular=1051
+             indirect=1794 clamp=64 DXIL=20096B
+```
+
+The first run then failed the old assertion
+`nonzero_dd * 40 >= hits` ("expected >=2.5% of hits with direct diffuse, got 48/2324").
+`48 / 2324 = 2.065%`, short of the arbitrary 2.5% (which required 59 pixels). This was a **test
+threshold bug, not a shader bug**: the CPU analytic model in the same file now ray-casts the
+exact scene/camera and returns:
+
+```text
+hits=2324 sky=1772 boxFront=452 boxTop=48 water=1824 directDiffuse=48
+```
+
+Why only 48: the box's visible `-Z` front face (452 pixels) faces away from the sun
+(`N·S < 0`); the visible water quad (1824 pixels) has `albedo=0` by the prototype's
+water contract; the visible `+Y` box top is exactly 48 pixels (`x=23..40, y=13..15`), sun-facing
+and unoccluded. It is the **only** surface that can produce direct diffuse. The GPU measured
+exactly those 48 pixels, and exact hit/sky counts (2324/1772), so the direct-diffuse path is
+working as designed. `directSpecular=1051` and `indirect=1794` are coverage counts over GGX
+tails/terminated paths and are not expected to equal simple surface counts; they remain sanity
+floors (`>=2%` and `>=10%` of hits).
+
+The fix replaces `nonzero_dd * 40 >= hits` with exact equality to
+`analytic_primary_counts(...).direct_diffuse` (48), exact equality for `hits` and `sky`, and
+`hits + sky == total`. The CPU analytic test passes in this worktree; the GPU probe was not
+re-run here (no GPU lease), so the lead should re-run §9.2 to record the green GPU result.
+No shader arithmetic changed for this failure.
 
 ## 6. Route choice: DXR path tracer vs Brixelizer GI
 
@@ -348,8 +406,8 @@ and add its SRV to the path-trace root signature. A `StructuredBuffer` indexed b
 primitive index)` is the least invasive first version; a compact per-instance table avoids
 re-indexing all instances when one BLAS rebuilds. For alpha-tested leaves/grass/vines use an
 AnyHit shader that alpha-tests the atlas, or an inline `RayQuery` + manual candidate loop. OMM is
-not reachable on this host (SM 6.8/no Agility), so budget for those invocations or reduce cutout
-geometry into opaque cards until the host changes.
+unsupported on RDNA4 (per Microsoft's SM 6.9 hardware table), so budget for those invocations or
+reduce cutout geometry into opaque cards.
 
 **Entities, block entities, particles, held items.** Current `AccelScene` only hears
 `dx12RtUpdateSection`. Capture the actual rendered meshes/instances from the RenderPearl draw
@@ -538,8 +596,9 @@ No claim of "1440p60 all-on on 9070 XT" is made here.
 
 All commands assume the swarm worktree root:
 `C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\res-pathtrace`
-(or the lead's integration worktree containing this commit). No command below was run on a
-client/GPU in this task except the CPU tests listed in §5.5.
+(or the lead's integration worktree containing this commit). The authoring worktree ran only the
+CPU tests listed in §5.5; the lead's leased GPU run is recorded in §5.6. No client command was
+run in this task.
 
 ### 9.1 CPU/offscreen verification (safe, no lease)
 
@@ -551,8 +610,8 @@ cargo test -p redstone-rt --test path_trace_gpu --no-run --offline
 
 ### 9.2 Leased GPU probe of the new offscreen pipeline (no client)
 
-The probe is `#[ignore]` and has not been executed. It builds the synthetic 64×64 SOLID+water
-scene through `AccelScene` and runs the prototype dispatch.
+The GPU probe is `#[ignore]`; the lead's first run is recorded in §5.6. It builds the synthetic
+64×64 SOLID+water scene through `AccelScene` and runs the prototype dispatch.
 
 ```powershell
 cd C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\res-pathtrace
@@ -568,9 +627,10 @@ python factory/cli.py lease release --kind gpu --id <leaseId>
 ```
 
 Expected evidence from that run: `[rt-path-trace] RTPSO ready: shader=authored-hlsl ...` in the
-diag sink, a stdout `path_trace: pixels=4096 hits=...` line, no validation errors, no device
-removal. If the probe fails, capture the first failing assertion/validation line; do not convert
-it into a performance or quality claim.
+diag sink, a stdout line `path_trace: pixels=4096 hits=2324 sky=1772 directDiffuse=48 ...` plus
+`analytic: hits=2324 sky=1772 boxFront=452 boxTop=48 water=1824 directDiffuse=48`, no validation
+errors, no device removal. If the probe fails, capture the first failing assertion/validation
+line; do not convert it into a performance or quality claim.
 
 ### 9.3 Client A/B that is runnable now (hybrid fallback only)
 
@@ -655,15 +715,14 @@ host. Compare:
 | Glass/water/OIT | OIT refused; water TLAS contains only layer-2 terrain and is reflection-only in prototype. | Material classes + stochastic dielectric transport; OIT strategy decision; glass/water reference scenes. |
 | RR guides and multi-signal support | Current roughness constant/RR direct-only route will not denoise a path tracer well. | Real G-buffer (normal/roughness/albedo/MV) + 2.4 provider multi-signal probe; noise/image A/B. |
 | NRC preview/training mismatch | Old model trains on the wrong signal; preview and additive composite risks remain. | Feed from path-traced samples, A/B vs path history/bounce reduction, keep flag-gated until stable. |
-| NRC/G-buffer etc in Android? **No:** this task is Windows D3D12 only. | Not a mobile target. | N/A |
-| Agility-only features (DXR 1.2 OMM/SER, work graphs, enhanced barriers) | Useful optimisations for foliage/ray coherence are unavailable from plugin DLL host. | Re-audit if launcher/host gains Agility; do not block Stage A on them. |
+| Runtime extras beyond DXR 1.1 (Work Graphs 1.0, enhanced barriers, Agility 1.615.1 factory) | Available (lead-measured `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`, factory smoke); unused by the prototype, which stays DXR 1.1 / legacy barriers. DXR 1.2 OMM/SER is not a meaningful RDNA4 win (OMM unsupported, SER no reorder). | Evaluate Work Graphs/enhanced barriers only as measured P1 optimisations; keep Stage A DXR 1.1-compatible. Re-audit an Agility 1.619+ runtime only if a concrete feature needs it. |
 | Shader-model runtime mismatch | Shader catalog targets `lib_6_3` and `cs_6_5`; host reports SM 6.8. Brixelizer would need CS 6.6 if ever integrated. | Build artifact and caps tests; include new target in catalog only when a consumer exists. |
-| Test artifact not run on GPU | The new GPU probe could fail on first run (e.g., missing D3D12 state, payload assertion, tolerance). | Leased run command in §9.2; fix before claiming mechanism. |
+| First GPU run failed only the old arbitrary 2.5 % threshold | GPU measured `directDiffuse=48/2324`; CPU analytic model proves 48 is exact and 2.5 % was wrong. | Exact-count assertions are in place and the CPU analytic test passes; re-run leased GPU probe in §9.2 to record green. |
 | Fixed template / client default | This branch intentionally has no config/Java/native wiring, so `rt_path_trace` isn't a live switch yet. | Lead integration task for Stage A; owner gate before default change. |
 
 Next checkpoints for the lead:
-1. **Now:** run the CPU verification and leased `path_trace_gpu` probe from §9.1–9.2; record
-   pass/fail and validation lines.
+1. **Now:** run the CPU verification from §9.1 and re-run the leased `path_trace_gpu` probe from
+   §9.2 to confirm the exact-count threshold fix (first run in §5.6 matched 2324/1772/48).
 2. **Stage A:** wire `rt_path_trace` opt-in + linear composite + RR direct-diffuse (then
    multi-signal) and capture fixed-pose 1440p A/B. Do not flip default until owner reviews.
 3. **Stage B:** terrain hit attributes/materials, then entities, then water/glass and sky/clouds;

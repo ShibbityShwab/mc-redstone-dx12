@@ -19,15 +19,20 @@
 //! What the probe checks (when run):
 //!   * `PathTracePipeline::create` succeeds and logs `[rt-path-trace] RTPSO ready`;
 //!   * all four RGBA16F outputs are finite/non-negative and respect the firefly clamp;
-//!   * at least 25 % of pixels are primary hits (alpha=1 in all four outputs), every sky pixel is
-//!     all-zero/alpha=0, and hit pixels produce nonzero direct diffuse, direct specular, and
-//!     indirect energy (this is the "the path tracer actually traced more than the primary ray"
-//!     assertion);
+//!   * primary coverage is compared against the CPU analytic camera/box/water model:
+//!     **2324 hits, 1772 sky, and exactly 48 direct-diffuse pixels** at 64x64. Those 48 pixels
+//!     are the visible top face of the 2x4x2 box (`x=23..40, y=13..15`); the 452 visible -Z
+//!     front-face pixels face away from the sun, and the 1824 water pixels have albedo=0 by the
+//!     prototype's water contract, so they cannot contribute direct diffuse;
+//!   * direct-specular and indirect-energy coverage are still checked with modest sanity floors
+//!     (they are GGX tail/termination dependent, not exact invariants);
 //!   * no device removal; validation/DRED lines are printed when enabled.
 //!
-//! These assertions are deliberately statistical, not a golden image: the CPU baseline for the
-//! analytic synthetic scene is future work in the design document. A green CPU build says
-//! nothing about the GPU probe until this test is actually run.
+//! The first lead GPU run produced `hits=2324 sky=1772 directDiffuse=48 directSpecular=1051
+//! indirect=1794`. The earlier `>=2.5% of hits` direct-diffuse threshold required 59 pixels and
+//! failed at 48/2324 (2.06%). The 48 count is exactly right for this camera/scene; the threshold
+//! was wrong, not the shader. The analytic count is now a CPU test as well as an exact GPU
+//! assertion. A green CPU build still says nothing about the GPU probe until it is run.
 
 use redstone_gpu::cmd::{CommandContext, CommandSync, ValidationTail};
 use redstone_gpu::contracts::BufferDescription;
@@ -200,6 +205,148 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnalyticPrimary {
+    hits: u64,
+    sky: u64,
+    box_front: u64,
+    box_top: u64,
+    water: u64,
+    direct_diffuse: u64,
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Slab intersection with the synthetic box `[7..9, 1..5, 11..13]`; returns the nearest
+/// positive `t` and the geometric face normal flipped toward the ray (DXR triangle-cull disabled).
+fn ray_box(origin: [f32; 3], direction: [f32; 3]) -> Option<(f32, [f32; 3])> {
+    const LO: [f32; 3] = [7.0, 1.0, 11.0];
+    const HI: [f32; 3] = [9.0, 5.0, 13.0];
+    let mut tmin = 1e-4f32;
+    let mut tmax = 128.0f32;
+    let mut normal = [0.0f32; 3];
+    for axis in 0..3 {
+        if direction[axis].abs() < 1e-8 {
+            if origin[axis] < LO[axis] || origin[axis] > HI[axis] {
+                return None;
+            }
+            continue;
+        }
+        let mut t0 = (LO[axis] - origin[axis]) / direction[axis];
+        let mut t1 = (HI[axis] - origin[axis]) / direction[axis];
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        if t0 > tmin {
+            tmin = t0;
+            normal = [0.0; 3];
+            normal[axis] = if direction[axis] > 0.0 { -1.0 } else { 1.0 };
+        }
+        tmax = tmax.min(t1);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmin <= 1e-4 {
+        None
+    } else {
+        Some((tmin, normal))
+    }
+}
+
+fn ray_water(origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+    if direction[1].abs() < 1e-8 {
+        return None;
+    }
+    let t = (0.0 - origin[1]) / direction[1];
+    if t <= 1e-4 {
+        return None;
+    }
+    let x = origin[0] + direction[0] * t;
+    let z = origin[2] + direction[2] * t;
+    ((0.0..=16.0).contains(&x) && (0.0..=16.0).contains(&z)).then_some(t)
+}
+
+/// CPU analytic model of primary visibility for the exact camera constants in
+/// `camera_constants()`: the synthetic SOLID box + water quad, same pixel-centre NDC, same
+/// camera basis, same sun-facing test as `BlockFaceNormal` + `AddDirect`.
+fn analytic_primary_counts(constants: &PathTraceConstants) -> AnalyticPrimary {
+    let origin = [
+        constants.camera_pos[0],
+        constants.camera_pos[1],
+        constants.camera_pos[2],
+    ];
+    let right = constants.camera_right;
+    let up = constants.camera_up;
+    let forward = constants.camera_forward;
+    let sun = normalize([
+        constants.sun_direction[0],
+        constants.sun_direction[1],
+        constants.sun_direction[2],
+    ]);
+    let width = constants.viewport[0] as u32;
+    let height = constants.viewport[1] as u32;
+    let mut counts = AnalyticPrimary {
+        hits: 0,
+        sky: 0,
+        box_front: 0,
+        box_top: 0,
+        water: 0,
+        direct_diffuse: 0,
+    };
+    for y in 0..height {
+        let ndc_y = 1.0 - (y as f32 + 0.5) * constants.viewport[3] * 2.0;
+        for x in 0..width {
+            let ndc_x = (x as f32 + 0.5) * constants.viewport[2] * 2.0 - 1.0;
+            let direction = normalize([
+                forward[0] + right[0] * ndc_x * right[3] + up[0] * ndc_y * up[3],
+                forward[1] + right[1] * ndc_x * right[3] + up[1] * ndc_y * up[3],
+                forward[2] + right[2] * ndc_x * right[3] + up[2] * ndc_y * up[3],
+            ]);
+            let box_hit = ray_box(origin, direction);
+            let water_hit = ray_water(origin, direction);
+            if box_hit.is_none() && water_hit.is_none() {
+                counts.sky += 1;
+                continue;
+            }
+            counts.hits += 1;
+            let nearest_box = match (box_hit, water_hit) {
+                (Some((tb, normal)), None) => Some((tb, normal)),
+                (Some((tb, normal)), Some(tw)) if tb < tw => Some((tb, normal)),
+                _ => None,
+            };
+            if let Some((tb, normal)) = nearest_box {
+                if normal[2] < -0.5 {
+                    counts.box_front += 1;
+                }
+                if normal[1] > 0.5 {
+                    counts.box_top += 1;
+                }
+                // The top face is convex and above the water; a ray from it toward +Y cannot
+                // re-enter the box. Front (-Z) has N.S < 0 and is unlit.
+                let shadow_hit = ray_box(
+                    [
+                        origin[0] + direction[0] * tb + normal[0] * 0.01,
+                        origin[1] + direction[1] * tb + normal[1] * 0.01,
+                        origin[2] + direction[2] * tb + normal[2] * 0.01,
+                    ],
+                    sun,
+                )
+                .is_some();
+                if dot3(normal, sun) > 0.0 && !shadow_hit {
+                    counts.direct_diffuse += 1;
+                }
+            } else {
+                // Water primary: albedo=0 in the prototype, so no direct diffuse.
+                counts.water += 1;
+            }
+        }
+    }
+    counts
 }
 
 fn camera_constants() -> PathTraceConstants {
@@ -397,14 +544,33 @@ fn path_trace_signals_cover_the_synthetic_scene() {
          DXIL={}B",
         pipeline.dxil_bytes()
     );
-    assert!(
-        hits * 4 >= total,
-        "expected >=25% primary hits, got {hits}/{total}"
+    let expected = analytic_primary_counts(&camera_constants());
+    println!(
+        "analytic: hits={} sky={} boxFront={} boxTop={} water={} directDiffuse={}",
+        expected.hits,
+        expected.sky,
+        expected.box_front,
+        expected.box_top,
+        expected.water,
+        expected.direct_diffuse
     );
-    assert!(sky > 0, "camera/frustum should include some sky pixels");
-    assert!(
-        nonzero_dd * 40 >= hits,
-        "expected >=2.5% of hits with direct diffuse, got {nonzero_dd}/{hits}"
+    assert_eq!(
+        hits, expected.hits,
+        "primary-hit count disagrees with the CPU analytic scene"
+    );
+    assert_eq!(
+        sky, expected.sky,
+        "sky count disagrees with the CPU analytic scene"
+    );
+    assert_eq!(
+        nonzero_dd, expected.direct_diffuse,
+        "direct diffuse pixels must equal the visible sun-facing box top (48), not an arbitrary \
+         share of all hits: got {nonzero_dd}/{hits}"
+    );
+    assert_eq!(
+        hits + sky,
+        total,
+        "every pixel must be either covered or sky"
     );
     assert!(
         nonzero_ds * 50 >= hits,
@@ -415,4 +581,31 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         "expected >=10% of hits with indirect energy, got {nonzero_indirect}/{hits}"
     );
     validate(&device, &mut validation, debug_layer);
+}
+
+/// Pure CPU test (not ignored): pins the analytic primary visibility of the synthetic scene.
+///
+/// The first lead GPU run on the RX 9070 XT measured the exact same primary counts:
+/// `hits=2324 sky=1772 directDiffuse=48 ... DXIL=20096B`. The previous GPU assertion required
+/// `direct_diffuse >= 2.5% of hits` (59 pixels) and failed at 48. The 48 are exactly the visible
+/// top face of the 2x4x2 box; the 452 visible front-face pixels face away from the sun and the
+/// 1824 water pixels have diffuse albedo 0 in the prototype.
+#[test]
+fn analytic_cpu_model_pins_synthetic_primary_counts() {
+    let expected = analytic_primary_counts(&camera_constants());
+    assert_eq!(
+        expected,
+        AnalyticPrimary {
+            hits: 2324,
+            sky: 1772,
+            box_front: 452,
+            box_top: 48,
+            water: 1824,
+            direct_diffuse: 48,
+        }
+    );
+    assert_eq!(
+        expected.hits + expected.sky,
+        u64::from(GRID) * u64::from(GRID)
+    );
 }

@@ -688,8 +688,8 @@ mod tests {
 
     #[test]
     fn constants_field_names_match_the_hlsl_contract() {
-        let source = redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace)
-            .replace("\r\n", "\n");
+        let source =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
         for name in [
             "PathTraceConstants",
             "Viewport",
