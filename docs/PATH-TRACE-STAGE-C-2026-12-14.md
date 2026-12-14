@@ -123,3 +123,40 @@ signals in linear HDR, does not provide per-pixel motion vectors or disocclusion
 not replace AMD RR. It should improve still-shot stability of the guided preview and is expected to
 be visually subtle at the showroom’s fixed camera. No client capture has yet verified it; the
 lead should check validation/DRED and A/A repeat after rebuild.
+
+## 6. Follow-up slice: real four-signal AMD RR consumption (native, opt-in)
+
+This slice finally routes the four raw path-trace signals through a **dedicated four-signal AMD FSR
+Ray Regeneration context**, separate from (and coexisting with) the shipped single-signal RR
+context:
+
+- `renderer/crates/ffx/src/api.rs` adds `DispatchDescDenoiserDirectSpecular`,
+  `DispatchDescDenoiserIndirectDiffuse` and `DispatchDescDenoiserIndirectSpecular` (same layout as
+  the direct-diffuse descriptor with AMD's header types).
+- `redstone_ffx::rayregen::RayRegenRuntime::dispatch_path_trace` creates/validates a context with
+  `DIRECT_DIFFUSE | DIRECT_SPECULAR | INDIRECT_DIFFUSE | INDIRECT_SPECULAR`, packages the shared
+  G-buffer guides (`linearDepth`, `motionVectors`, `normals` [normal+roughness+material],
+  `sqrt`-encoded `diffuseAlbedo`/`specularAlbedo`), and chains the four signal descriptors into
+  one `ffxDispatchDescDenoiser` dispatch. Indirect alpha currently carries the path shader's
+  coverage (1.0) rather than a true mean hit distance — a known simplification.
+- Rust native `rt_dispatch_path_trace` lazily creates native-owned RGBA16F RR outputs at the render
+  size and, only when `rt_path_trace=1` and the shipped RR route has supplied a valid camera/jitter
+  and the G-buffer guides match the size, dispatches the four-signal RR context after the raw
+  path-trace dispatch. The denoised outputs are copied back over the caller's four signal targets
+  so the existing Java composite consumes **RR-denoised** signals with **no new ABI surface**.
+  Raw signals stay intact if guides/context/output creation fails.
+- Success evidence: `[rt-denoise] path-trace 4-signal dispatch ok: <W>x<H>
+  signals=direct_diffuse|direct_specular|indirect_diffuse|indirect_specular ...`. The ultimate
+  manifest now has a second required diag (`path_trace_rr`) on the all-on launch.
+- After every FFX call the native bridge calls `CommandContext::rebind_own_draw_state()` because
+  FFX leaves its own root signature and descriptor heap bound.
+- `rt_denoise_dispatch_common` records the last RR camera/jitter for the path-trace RR context;
+  this is why `rr-off`/`rt_denoise=0` rows still keep the raw path-trace preview (no camera block,
+  so the four-signal RR dispatch is intentionally skipped).
+
+**Remaining gaps after this slice:** per-hit normals/roughness/metal/emissive maps are still not
+sampled (albedo only); entities/particles/held items are not in the TLAS; water/glass transport
+is still approximate; indirect RR alpha uses constant hit distance; preview history is still
+display-space and post-RR; no final linear-HDR tone map/NRC retraining; and no full 27-row client
+capture or GPU validation of the new RR route has been run yet. The RR dispatch is untested on GPU
+here and must be verified by the lead with validation/DRED before claiming it works.

@@ -603,6 +603,33 @@ pub struct DispatchDescDenoiserDirectDiffuse {
     pub signal: FfxApiDenoiserSignal,
 }
 
+/// `ffxDispatchDescDenoiserDirectSpecular` (`ffx_denoiser.h:395-409`): same shape as the direct
+/// diffuse descriptor with a different header type.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserDirectSpecular {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
+/// `ffxDispatchDescDenoiserIndirectDiffuse` (`ffx_denoiser.h:441-455`): RGBA16F radiance in/out;
+/// A carries the indirect diffuse ray hit distance.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserIndirectDiffuse {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
+/// `ffxDispatchDescDenoiserIndirectSpecular` (`ffx_denoiser.h:461-475`): RGBA16F radiance in/out;
+/// A carries the indirect specular ray hit distance.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserIndirectSpecular {
+    pub header: FfxApiHeader,
+    pub signal: FfxApiDenoiserSignal,
+}
+
 /// `ffxConfigureDescDenoiserKeyValue` (`ffx_denoiser.h:114-128`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

@@ -1482,6 +1482,8 @@ pub(crate) struct Session {
     /// The opt-in DXR path-tracing prototype pipeline (`rt_path_trace=1`), created lazily by
     /// `dx12RtDispatchPathTrace` only. Never instantiated by the shipped default.
     pub(crate) rt_path_trace: Option<redstone_rt::rtpso::PathTracePipeline>,
+    /// Native-owned RGBA16F outputs for the four-signal path-trace RR dispatch, plus their size.
+    pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
@@ -1596,6 +1598,7 @@ impl Session {
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
             rt_path_trace: None,
+            rt_path_trace_rr_outputs: None,
             rt_lighting_mode: false,
             gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
@@ -1943,6 +1946,14 @@ pub(crate) struct Bridge {
     /// The synthetic smoke test is the only path that creates a context in this milestone; it
     /// destroys that context before returning, so it cannot flip `is_active` for the live path.
     rayregen: redstone_ffx::rayregen::RayRegenRuntime,
+    /// Dedicated four-signal Ray Regeneration runtime for the opt-in path-tracing preview
+    /// (`rt_path_trace=1`). Kept separate from the shipped direct-diffuse runtime so the two
+    /// signal sets can coexist in one frame without recreating each other's context.
+    rayregen_path_trace: redstone_ffx::rayregen::RayRegenRuntime,
+    /// Last camera/jitter passed to the shipped RR route; reused by the path-trace RR dispatch
+    /// (the path-trace ABI call carries only camera position, not the full 86-float block).
+    last_denoise_camera: Option<redstone_ffx::rayregen::RtDenoiseCamera>,
+    last_denoise_jitter: (f32, f32),
     /// W5 Radiance Caching runtime: config, NRC 0.9.0 provider/context, worker prewarm and the
     /// five contract-bound provider buffers.
     ///
@@ -2273,6 +2284,7 @@ impl Bridge {
             block.light_direction,
         )
         .with_history(block.view_proj, block.inv_view_proj, block.prev_view_proj);
+        self.last_denoise_camera = Some(camera);
         let Bridge {
             session,
             objects,
@@ -2385,6 +2397,7 @@ impl Bridge {
         let jitter = capture
             .as_ref()
             .map_or((0.0, 0.0), |view| view.frame.camera.jitter);
+        self.last_denoise_jitter = jitter;
         let frame_phase = session.gbuffer.frames() as u32;
         let mut inputs = redstone_ffx::rayregen::LiveDispatchInputs {
             context: &mut encoder.context,
@@ -3725,6 +3738,9 @@ impl Bridge {
             session,
             encoders,
             objects,
+            rayregen_path_trace,
+            last_denoise_camera,
+            last_denoise_jitter,
             ..
         } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
@@ -3737,6 +3753,8 @@ impl Bridge {
             rt_path_trace,
             rt,
             lights,
+            gbuffer,
+            rt_path_trace_rr_outputs,
             ..
         } = session;
         let Some(pipeline) = rt_path_trace.as_mut() else {
@@ -3800,7 +3818,144 @@ impl Bridge {
             width,
             height,
         ) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                // Stage-C: consume the four raw path-trace signals through AMD RR whenever the
+                // shipped RR route has a valid camera/jitter and the shared G-buffer guides exist
+                // for this size. Native-owned denoised outputs are copied back over the caller's
+                // four targets, so Java's preview (and any future RR-aware composite) reads the
+                // denoised signals without a new ABI surface. Raw signals remain intact if RR is
+                // unavailable or fails.
+                if let Some(camera) = *last_denoise_camera {
+                    let guides = gbuffer
+                        .ready()
+                        .then(|| gbuffer.guide_slot())
+                        .flatten()
+                        .filter(|slot| {
+                            slot.normals.width() == width
+                                && slot.normals.height() == height
+                                && slot.linear_depth.width() == width
+                                && slot.motion.width() == width
+                        });
+                    if let Some(slot) = guides {
+                        if ensure_path_trace_rr_outputs(
+                            device,
+                            rt_path_trace_rr_outputs,
+                            width,
+                            height,
+                        ) {
+                            let (outputs, _, _) =
+                                rt_path_trace_rr_outputs.as_ref().expect("ensured above");
+                            let mut ready = true;
+                            for output in outputs {
+                                if let Err(error) = encoder
+                                    .context
+                                    .transition_texture(output, ResourceUse::UnorderedAccess)
+                                {
+                                    redstone_diag::log(
+                                        Level::Warn,
+                                        format!(
+                                            "[dx12-native] path-trace RR output transition failed; \
+                                             raw preview kept: {error}"
+                                        ),
+                                    );
+                                    ready = false;
+                                    break;
+                                }
+                            }
+                            if ready {
+                                let guides = redstone_ffx::rayregen::GbufferGuides {
+                                    normals: &slot.normals,
+                                    diffuse_albedo: &slot.diffuse_albedo,
+                                    specular_albedo: &slot.specular_albedo,
+                                    linear_depth: &slot.linear_depth,
+                                    motion: &slot.motion,
+                                };
+                                let mut inputs = redstone_ffx::rayregen::PathTraceDenoiseInputs {
+                                    context: &mut encoder.context,
+                                    guides,
+                                    signals_in: [
+                                        direct_diffuse,
+                                        direct_specular,
+                                        indirect_diffuse,
+                                        indirect_specular,
+                                    ],
+                                    signals_out: [
+                                        &outputs[0],
+                                        &outputs[1],
+                                        &outputs[2],
+                                        &outputs[3],
+                                    ],
+                                    render_size: (width, height),
+                                    camera,
+                                    jitter: *last_denoise_jitter,
+                                    reset: false,
+                                };
+                                let result = rayregen_path_trace
+                                    .dispatch_path_trace(device.raw_device(), &mut inputs);
+                                // FFX leaves its own root signature/descriptor heap bound even on
+                                // failure; restore the engine's draw state before any further
+                                // transitions/copies and before Java's preview pipeline.
+                                encoder.context.rebind_own_draw_state();
+                                for output in outputs {
+                                    let _ = encoder
+                                        .context
+                                        .transition_texture(output, ResourceUse::ShaderRead);
+                                }
+                                match result {
+                                    Ok(_) => {
+                                        let raw_targets = [
+                                            direct_diffuse,
+                                            direct_specular,
+                                            indirect_diffuse,
+                                            indirect_specular,
+                                        ];
+                                        for (index, raw) in raw_targets.iter().enumerate() {
+                                            if let Err(error) =
+                                                encoder.context.copy_texture_to_texture(
+                                                    &outputs[index],
+                                                    raw,
+                                                    0,
+                                                    0,
+                                                    0,
+                                                    0,
+                                                    0,
+                                                    0,
+                                                    width,
+                                                    height,
+                                                )
+                                            {
+                                                redstone_diag::log(
+                                                    Level::Warn,
+                                                    format!(
+                                                        "[dx12-native] path-trace RR writeback {index} \
+                                                         failed; raw/partial preview used: {error}"
+                                                    ),
+                                                );
+                                                break;
+                                            }
+                                        }
+                                        for raw in raw_targets {
+                                            let _ = encoder
+                                                .context
+                                                .transition_texture(raw, ResourceUse::ShaderRead);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        redstone_diag::log(
+                                            Level::Warn,
+                                            format!(
+                                                "[dx12-native] path-trace RR skipped; raw preview \
+                                                 kept: {error}"
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(true)
+            }
             Err(error) => {
                 redstone_diag::log(
                     Level::Warn,
@@ -10512,6 +10667,54 @@ fn ensure_path_trace_pipeline(session: &mut Session) -> Result<bool, BridgeError
             Ok(false)
         }
     }
+}
+
+/// Ensure the four native-owned RGBA16F outputs used by the path-trace RR context exist at the
+/// requested render size. Returns false (and logs once) if texture creation fails; the caller then
+/// leaves the raw path-trace signals untouched.
+fn ensure_path_trace_rr_outputs(
+    device: &Device,
+    slot: &mut Option<([Texture; 4], u32, u32)>,
+    width: u32,
+    height: u32,
+) -> bool {
+    if matches!(slot, Some((_, w, h)) if *w == width && *h == height) {
+        return true;
+    }
+    let Ok(format) = GpuFormat::try_new(redstone_rt::stats::RGBA16F_ORDINAL) else {
+        return false;
+    };
+    let usage = TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING | TextureUsage::UAV);
+    let mut created = Vec::with_capacity(4);
+    for index in 0..4 {
+        let description = match TextureDescription::texture_2d(format, width, height)
+            .and_then(|description| description.with_usage(usage))
+        {
+            Ok(description) => description,
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] path-trace RR output {index} desc: {error}"),
+                );
+                return false;
+            }
+        };
+        match Texture::create(device, &description) {
+            Ok(texture) => created.push(texture),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] path-trace RR output {index} create: {error}"),
+                );
+                return false;
+            }
+        }
+    }
+    let Ok(outputs) = <Vec<Texture> as TryInto<[Texture; 4]>>::try_into(created) else {
+        return false;
+    };
+    *slot = Some((outputs, width, height));
+    true
 }
 
 #[cfg(test)]

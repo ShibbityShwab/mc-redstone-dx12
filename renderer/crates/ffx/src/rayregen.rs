@@ -73,21 +73,27 @@ use windows::core::Interface;
 
 use crate::api::{
     self, DispatchDescDenoiser, DispatchDescDenoiserAmbientOcclusion,
-    DispatchDescDenoiserDirectDiffuse, DispatchDescDenoiserDominantLight,
-    DispatchDescDenoiserSpecularOcclusion, FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
-    FFX_API_DISPATCH_DESC_TYPE_DENOISER, FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
+    DispatchDescDenoiserDirectDiffuse, DispatchDescDenoiserDirectSpecular,
+    DispatchDescDenoiserDominantLight, DispatchDescDenoiserIndirectDiffuse,
+    DispatchDescDenoiserIndirectSpecular, DispatchDescDenoiserSpecularOcclusion,
+    FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER, FFX_API_DISPATCH_DESC_TYPE_DENOISER,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION,
     FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR,
     FFX_API_DISPATCH_DESC_TYPE_DENOISER_DOMINANT_LIGHT,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE,
+    FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR,
     FFX_API_DISPATCH_DESC_TYPE_DENOISER_SPECULAR_OCCLUSION, FFX_API_EFFECT_ID_DENOISER,
     FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
     FFX_API_RESOURCE_TYPE_TEXTURE2D, FFX_API_SURFACE_FORMAT_UNKNOWN,
     FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO, FFX_DENOISER_DISPATCH_RESET,
     FFX_DENOISER_ENABLE_DEBUGGING, FFX_DENOISER_ENABLE_VALIDATION,
     FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION, FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE,
-    FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION,
-    FFX_DENOISER_VERSION, FfxApiDenoiserSignal, FfxApiDimensions2D, FfxApiFloatBounds,
-    FfxApiFloatCoords2D, FfxApiFloatCoords3D, FfxApiHeader, FfxApiMatrix4x4, FfxApiResource,
-    denoiser_version_text,
+    FFX_DENOISER_SIGNAL_DIRECT_SPECULAR, FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY,
+    FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE, FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR,
+    FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION, FFX_DENOISER_VERSION, FfxApiDenoiserSignal,
+    FfxApiDimensions2D, FfxApiFloatBounds, FfxApiFloatCoords2D, FfxApiFloatCoords3D, FfxApiHeader,
+    FfxApiMatrix4x4, FfxApiResource, denoiser_version_text,
 };
 use crate::barrier::{record_transition, record_uav_barrier};
 use crate::loader::{
@@ -1060,6 +1066,250 @@ impl RayRegenRuntime {
             Err(error) => {
                 self.needs_reset = true;
                 let line = format!("[rt-denoise] dispatch failed: {error}");
+                if self.last_dispatch_log.as_deref() != Some(&line) {
+                    evidence(&line);
+                    self.last_dispatch_log = Some(line);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// One four-signal path-trace RR dispatch through the SEH guard.
+    ///
+    /// Requires the shared G-buffer guides (normals include roughness; diffuse/specular albedo
+    /// and motion/depth are already the RR guide format). The caller opens the command list,
+    /// transitions the eight RGBA16F signal targets to their compute states and owns the
+    /// lifetime of every resource. A provider fault is latched by the runtime exactly like the
+    /// single-signal route.
+    #[allow(unused_assignments)]
+    pub fn dispatch_path_trace(
+        &mut self,
+        device: &ID3D12Device,
+        inputs: &mut PathTraceDenoiseInputs<'_>,
+    ) -> Result<DispatchStats, FfxError> {
+        let (w, h) = inputs.render_size;
+        if w == 0 || h == 0 {
+            return Err(FfxError::Argument {
+                message: "RayRegen path trace: zero render size".to_owned(),
+            });
+        }
+        self.ensure_context_flags(device, inputs.render_size, PATH_TRACE_RR_SIGNAL_FLAGS)?;
+        let context = self.context.as_ref().ok_or(FfxError::NotLoaded)?;
+        if context.signal_flags != PATH_TRACE_RR_SIGNAL_FLAGS {
+            return Err(FfxError::ContextRecreateRequired {
+                reason: "the denoiser context was created for a different signal set".to_owned(),
+            });
+        }
+        let library = self.library.as_ref().ok_or(FfxError::NotLoaded)?;
+        let list = open_list(inputs.context)?;
+
+        let linear_depth = unsafe {
+            guide_resource(
+                "linearDepth",
+                inputs.guides.linear_depth.raw(),
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )
+        }?;
+        let motion_vectors = unsafe {
+            guide_resource(
+                "motionVectors",
+                inputs.guides.motion.raw(),
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )
+        }?;
+        let normals = unsafe {
+            guide_resource(
+                "normals",
+                inputs.guides.normals.raw(),
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )
+        }?;
+        let diffuse_albedo = unsafe {
+            guide_resource(
+                "diffuseAlbedo",
+                inputs.guides.diffuse_albedo.raw(),
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )
+        }?;
+        let specular_albedo = unsafe {
+            guide_resource(
+                "specularAlbedo",
+                inputs.guides.specular_albedo.raw(),
+                FFX_API_RESOURCE_STATE_COMPUTE_READ,
+            )
+        }?;
+
+        let mut signal_in = [FfxApiResource::default(); 4];
+        let mut signal_out = [FfxApiResource::default(); 4];
+        let roles_in = [
+            "pathDirectDiffuseIn",
+            "pathDirectSpecularIn",
+            "pathIndirectDiffuseIn",
+            "pathIndirectSpecularIn",
+        ];
+        let roles_out = [
+            "pathDirectDiffuseOut",
+            "pathDirectSpecularOut",
+            "pathIndirectDiffuseOut",
+            "pathIndirectSpecularOut",
+        ];
+        for index in 0..4 {
+            signal_in[index] = unsafe {
+                guide_resource(
+                    roles_in[index],
+                    inputs.signals_in[index].raw(),
+                    FFX_API_RESOURCE_STATE_COMPUTE_READ,
+                )
+            }?;
+            signal_out[index] = unsafe {
+                guide_resource(
+                    roles_out[index],
+                    inputs.signals_out[index].raw(),
+                    FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
+                )
+            }?;
+        }
+
+        let reset = inputs.reset || self.needs_reset;
+        if reset {
+            self.frame_index = 0;
+            self.previous_position = None;
+        } else {
+            self.frame_index = self.frame_index.saturating_add(1);
+        }
+        let previous = self.previous_position.unwrap_or(inputs.camera.position);
+        self.previous_position = Some(inputs.camera.position);
+        let camera_position_delta = if reset {
+            FfxApiFloatCoords3D {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }
+        } else {
+            FfxApiFloatCoords3D {
+                x: previous[0] - inputs.camera.position[0],
+                y: previous[1] - inputs.camera.position[1],
+                z: previous[2] - inputs.camera.position[2],
+            }
+        };
+        let signal = |index: usize| FfxApiDenoiserSignal {
+            input: signal_in[index],
+            output: signal_out[index],
+            checkerboard_origin: 0,
+        };
+        let mut direct_diffuse = DispatchDescDenoiserDirectDiffuse {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE,
+                next: ptr::null_mut(),
+            },
+            signal: signal(0),
+        };
+        let mut direct_specular = DispatchDescDenoiserDirectSpecular {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR,
+                next: ptr::null_mut(),
+            },
+            signal: signal(1),
+        };
+        let mut indirect_diffuse = DispatchDescDenoiserIndirectDiffuse {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE,
+                next: ptr::null_mut(),
+            },
+            signal: signal(2),
+        };
+        let mut indirect_specular = DispatchDescDenoiserIndirectSpecular {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR,
+                next: ptr::null_mut(),
+            },
+            signal: signal(3),
+        };
+        direct_diffuse.header.next = &mut direct_specular.header;
+        direct_specular.header.next = &mut indirect_diffuse.header;
+        indirect_diffuse.header.next = &mut indirect_specular.header;
+        indirect_specular.header.next = ptr::null_mut();
+
+        #[allow(unused_assignments)]
+        let desc = DispatchDescDenoiser {
+            header: FfxApiHeader {
+                r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER,
+                next: &mut direct_diffuse.header,
+            },
+            command_list: Interface::as_raw(&list),
+            linear_depth,
+            motion_vectors,
+            normals,
+            specular_albedo,
+            diffuse_albedo,
+            motion_vector_scale: FfxApiFloatCoords3D {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
+            jitter_offsets: FfxApiFloatCoords2D {
+                x: inputs.jitter.0,
+                y: inputs.jitter.1,
+            },
+            camera_position_delta,
+            view: inputs.camera.view,
+            projection: inputs.camera.projection,
+            linear_depth_bounds: LINEAR_DEPTH_BOUNDS,
+            render_size: FfxApiDimensions2D {
+                width: w,
+                height: h,
+            },
+            frame_index: self.frame_index,
+            flags: if reset {
+                FFX_DENOISER_DISPATCH_RESET
+            } else {
+                0
+            },
+        };
+        let started = Instant::now();
+        let outcome = unsafe { guarded::dispatch_guarded(library, context.raw(), &desc.header) };
+        let millis = started.elapsed().as_secs_f64() * 1000.0;
+        match outcome {
+            Ok(()) => {
+                self.needs_reset = false;
+                self.dispatches = self.dispatches.saturating_add(1);
+                let line = format!(
+                    "[rt-denoise] path-trace 4-signal dispatch ok: {w}x{h} \
+                     signals=direct_diffuse|direct_specular|indirect_diffuse|indirect_specular \
+                     in/out=RGBA16F frame={} reset={} provider='{}' ({millis:.2} ms, dispatches={})",
+                    desc.frame_index,
+                    u8::from(reset),
+                    self.provider
+                        .as_ref()
+                        .map_or("(unknown)", |provider| provider.name.as_str()),
+                    self.dispatches,
+                );
+                if (self.dispatches == 1 || self.dispatches % 600 == 0)
+                    && self.last_dispatch_log.as_deref() != Some(&line)
+                {
+                    evidence(&line);
+                    self.last_dispatch_log = Some(line);
+                }
+                Ok(DispatchStats {
+                    millis,
+                    frame_index: desc.frame_index,
+                    reset,
+                    dispatches: self.dispatches,
+                })
+            }
+            Err(FfxError::DispatchCrashed) => {
+                let reason = "ffxDispatch raised a native exception (SEH)".to_owned();
+                self.disabled = Some(reason.clone());
+                self.needs_reset = true;
+                evidence(format!(
+                    "[rt-denoise] path-trace 4-signal dispatch crashed: {reason}; disabled for this process"
+                ));
+                Err(FfxError::DispatchCrashed)
+            }
+            Err(error) => {
+                self.needs_reset = true;
+                let line = format!("[rt-denoise] path-trace 4-signal dispatch failed: {error}");
                 if self.last_dispatch_log.as_deref() != Some(&line) {
                     evidence(&line);
                     self.last_dispatch_log = Some(line);
@@ -2071,6 +2321,30 @@ pub struct LiveDispatchStats {
     pub millis: f64,
     pub dispatches: u64,
 }
+
+/// Inputs for the four-signal path-tracing RR dispatch.
+///
+/// `signals_in` / `signals_out` are in AMD's canonical order:
+/// `[DIRECT_DIFFUSE, DIRECT_SPECULAR, INDIRECT_DIFFUSE, INDIRECT_SPECULAR]`. All eight textures
+/// are RGBA16F at `render_size`; the guide set is the shared G-buffer guide slot. Indirect
+/// signals use alpha as ray hit distance (the path shader currently writes 1.0 for a covered
+/// pixel; direct signals ignore alpha).
+pub struct PathTraceDenoiseInputs<'a> {
+    pub context: &'a mut CommandContext,
+    pub guides: GbufferGuides<'a>,
+    pub signals_in: [&'a Texture; 4],
+    pub signals_out: [&'a Texture; 4],
+    pub render_size: (u32, u32),
+    pub camera: RtDenoiseCamera,
+    pub jitter: (f32, f32),
+    pub reset: bool,
+}
+
+/// The four signal flags used by the path-tracing RR context.
+pub const PATH_TRACE_RR_SIGNAL_FLAGS: u32 = FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
+    | FFX_DENOISER_SIGNAL_DIRECT_SPECULAR
+    | FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE
+    | FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR;
 
 fn denoise_signal_name(flags: u32, fallback: RtDenoiseSignal) -> &'static str {
     if flags & FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE != 0 {
