@@ -81,3 +81,19 @@ HDR10 + FG + the same stack:    whole 50.15–50.64 dB, wall 49.59–49.82 dB
 The HDR/FG variant uses `--min-wall-psnr 49`: PQ conversion and FG frame
 selection add a small deterministic delta, while the pixel-outlier rate stays
 0.00%.
+
+## Frozen dynamic capture
+
+`bench/scenarios/parity-dynamic-frozen.json` runs `tick freeze` before sampling
+so clouds, water and foliage animation cannot explain a delta. It does not
+close the whole-frame gap:
+
+```text
+wall  50.17 dB
+sky   24.14 dB   (distant cutout foliage and water are darker in Rust)
+whole 25.61 dB
+```
+
+That makes the remaining visual gap a material-path issue, not animation:
+inspect the cutout/translucent terrain pipelines (blend, fog, lightmap,
+samplers) rather than the static wall gate.

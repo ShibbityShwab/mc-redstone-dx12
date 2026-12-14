@@ -262,6 +262,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   **49.82/49.59 dB**, MAE 0.0016/0.0017, **0.00%** pixels >0.05. The HDR/FG path uses an explicit
   49 dB wall threshold (PQ/FG frame selection adds a small delta), **pass**. Evidence:
   [parity-allon-hdrfg-2026-12-14.png](evidence/parity-allon-hdrfg-2026-12-14.png).
+- W6 frozen dynamic isolation (2026-12-14, `tick freeze`, RT/FSR4 off): wall **50.17 dB** but whole
+  **25.61 dB**, sky/water ROI **24.14 dB**. Visual inspection: nearby opaque wall matches; distant
+  cutout foliage and water are **darker in Rust**. The gap is a vanilla cutout/translucent material path,
+  not clouds/water animation. Next target: pipeline/blend/fog/lightmap state for
+  `terrain_cutout_improved_fog` and `terrain_translucent_improved_fog`.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
@@ -333,7 +338,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; W6 all-on visual gates pass (50.3/49.6 dB wall); LOD 62 vs C++ 91 fps residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; all-on wall gates pass; frozen capture isolates a cutout/translucent foliage+water material gap; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -366,8 +371,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: owner decision on LOD Java/JNI batching (or accept 62-vs-91 residual), 820 cleanup,
-  temporal dynamic capture, then W7 cutover. Visual all-on parity gates already pass. Read
+- **W6/W7 next**: fix the cutout/translucent foliage+water material path, owner decision on LOD Java/JNI
+  batching (or accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).

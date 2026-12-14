@@ -1,0 +1,15 @@
+{
+  "_comment": "Dynamic parity with game ticks frozen so clouds/water are at the same state for both captures.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": {},
+  "scenarios": [
+    {
+      "id": "parity-frozen-09000",
+      "time": 9000,
+      "samples": 3,
+      "warmup": 600,
+      "capture": true,
+      "commands": ["tick freeze"]
+    }
+  ]
+}
