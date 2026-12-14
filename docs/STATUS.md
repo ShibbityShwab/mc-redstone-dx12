@@ -282,6 +282,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   vs Rust **66.1 fps** (27% slower); C++ image mean 0.3654 vs Rust 0.3560. Rust `createComputePipeline
   srv=2/uav=3/consts=12` and `drawIndexedIndirect` execute, so this is LOD scheduling/dispatch cost, not a
   missing path. Profiling/optimization is the next LOD task.
+- LOD profile decomposition (2026-12-14, `DX12_PROF=1`, same scene): C++ frame **13.39 ms**, drawIndexed
+  **1.24 ms**, submit 0.02 ms; Rust frame **14.99 ms**, drawIndexed **2.53 ms**, submit 0.27 ms; both run
+  **1188 draws/frame** with batch path 0. The gap is the native per-draw `pushDescriptors`/`drawIndexed`
+  path, not async or bundles. Target: cut drawIndexed from 2.53 to ~1.3 ms.
 - W5 RR live offscreen (2026-12-13, leased GPU): the three `rr_*` shaders are byte-identical ports with
   DXIL artifacts; the synthetic prepare→denoiser→resolve chain gives raw 0.7665 → resolved 0.7645
   (**0.997**), sky=1.0, nonFinite=0, validation 0/0.
@@ -316,7 +320,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; ABI 0 unaccounted; LOD serial 62.6 vs C++ 91.1 (native draw throughput, not bundles) | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; ABI 0 unaccounted; LOD per-draw path 2.53 vs C++ 1.24 ms/frame | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -349,8 +353,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6 next**: profile native serial draw/submit throughput for LOD (bundle Java consumer does not exist in
-  26.4), then 820, temporal dynamic capture, all-on parity and W7. Read
+- **W6 next**: optimize the native per-draw `pushDescriptors`/`drawIndexed` path (1.24 ms target), then 820,
+  temporal dynamic capture, all-on parity and W7. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
