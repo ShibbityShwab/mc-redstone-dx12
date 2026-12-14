@@ -1601,7 +1601,24 @@ impl FramegenRuntime {
                 return Err(error);
             }
         };
-        let provider = library.provider_version(context).ok();
+        let provider = match library.verify_provider(context, device) {
+            Ok(provider) => provider,
+            Err(error) => {
+                // The context was created against an unpinned provider; destroy it before the
+                // feature latches off so no mixed-SDK handle survives the rejection.
+                let mut context = context;
+                library.destroy_context(&mut context);
+                self.create_error = Some(error.to_string());
+                self.disabled = Some(format!(
+                    "Frame Generation provider failed the SDK {} version pin: {error}",
+                    crate::trust::PINNED_SDK_VERSION
+                ));
+                evidence(format!(
+                    "[dx12-fg] provider version pin FAILED; context destroyed: {error}"
+                ));
+                return Err(error);
+            }
+        };
         if let Some(provider) = &provider {
             evidence(format!(
                 "[dx12-fg] provider='{}' id={}",
