@@ -346,8 +346,20 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - RR cloud fix (2026-12-14, `e3456ab`): clouds are no-surface guides under the shared
   `SkyDepth::FAR_EPSILON=3e-4` rule, with real FSR4 jitter and the capture MV/Z guide. In-client:
   Rust RR-off vs RR-on cloud **25.46 → 45.83 dB**; cross C++×Rust all-on cloud **25.5 → 40.87 dB**
-  (whole 34.4). The C++ reference retains the old `1e-6` guide and is self-inconsistent on clouds
-  (19.87 dB); this is not a cross-build parity claim.
+  (whole 34.4). The C++ reference retains the old `1e-6` guide; this is not a cross-build parity
+  claim, and its old "self-inconsistent on clouds (19.87 dB)" figure is **void** — it was computed
+  against a capture that is 7.6 px off this pose (see the next item).
+- Foliage/water attribution (2026-12-14, `docs/FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md`): with the
+  **RR composite off** the two renderers already agree on the cloud-free canopy **38.6 dB**, water
+  **38.4 dB** (A/A floors 45.8/51.6) and the wall **51.6 dB**; the whole foliage/wall/sky loss appears
+  only with RR on. Water is **unchanged by the RT chain (38.36 → 38.02 → 38.89 dB** across
+  base/rr/all-on), so it is a forward-pass difference, not guide/reflection/denoise; it is per-texel
+  (gradient corr +0.357), unshifted, distance-independent, Rust +0.0012 brighter on ice and open
+  water. NRC is bit-symmetric between the builds (wall 0.0206/0.0206). The residual is the RR
+  composite's per-frame field (Rust self-modulation 0.0430 on the canopy vs the C++ chain's 0.0199,
+  with opposite bias sign). **Evidence defect corrected:** `matrix-attr-nrc-cpp` is displaced 7.62 px
+  median tile, so every RR-on cross number that used it is void; `tools/rr_cloud_probe.py` now prints
+  E4-B `VOID` and exits 2, and `tools/foliage_water_probe.py` (+5 tests) refuses misregistered pairs.
 - Dynamic masked gate (2026-12-14, `dynamic-masked`; `renderer/tools/parity_compare.py` +
   `parity_repro.py`): the recommended gate is implemented. The mask is rebuilt per report from the
   per-pixel median of all captures (3+3), excludes **cloud + 4 px halo, foliage and HUD** (kept
@@ -492,7 +504,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; RR cloud guide fixed (cloud cross 25.5→40.87 dB), foliage/water remain; RDNA4 enforced; FFX trust frozen; W7 blockers; LOD residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; RR cloud guide fixed (cloud cross 25.5→40.87 dB); material passes match with RR off (canopy 38.6, water 38.4, wall 51.6 dB), the residual is the RR composite's per-frame field and water's forward-pass delta; RR-on cross numbers must pass the new registration guard; RDNA4 enforced; FFX trust frozen; W7 blockers; LOD residual | [FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md](FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
@@ -525,7 +537,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: close the remaining foliage/water dynamic gap, run the masked dynamic gate on a fresh
+- **W6/W7 next**: attribute the water forward-pass delta and the RR composite field with the E4/E5
+  checks pre-registered in `FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md` §7 (a registered C++ RR-on
+  capture is the prerequisite), run the masked dynamic gate on a fresh
   one-deploy 3+3 session, resolve the frozen FFX-trust decision, complete owner/legal/signing decisions
   and W7 merge review, then final cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
