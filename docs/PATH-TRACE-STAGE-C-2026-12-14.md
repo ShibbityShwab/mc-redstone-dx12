@@ -375,3 +375,44 @@ visually exercised there. This follow-up extends the existing ignored GPU probe
   unvalidated on GPU; a zero-entity showroom is not proxy evidence.
 - No production shader behavior changed in this test-only follow-up; C8 remains reverted and not
   included. Maturity is `stage-c9-entity-proxy-tested`.
+
+## 14. Follow-up slice: linear-light guided composite + ACES-fit final tone-map
+
+After the lead's GPU proxy probe passed with `entityProxyPixels=370 (expected 370)`, baseline
+counts unchanged (hits=2324, opaqueDD=48, translucent=1824), validation clean and DRED no fault,
+the preview composite's final display-space mapping was replaced with a linear-light path:
+
+- New pure helper [`PathTraceToneMap`](../java-mod/src/main/java/com/xgdt/dx12/dx12/PathTraceToneMap.java)
+  pins the transfer contract: exact sRGB decode/encode, Narkowicz ACES fitted curve
+  (`x*(2.51x+0.03)/(x*(2.43x+0.59)+0.14)`), and constants `EXPOSURE=0.65`,
+  `AMBIENT_BASE=0.018`, `AMBIENT_INDIRECT=0.045`, `SPECULAR_SCALE=0.20`.
+- `Dx12PathTracePass.COMPOSITE_PS` now:
+  1. sRGB-decodes the hybrid carrier to linear light;
+  2. applies the existing diffuse gain, bounded coloured-GI tint, linear sky fill
+     (`(0.55,0.68,0.90) * (0.018 + 0.045*indirectLum)`) and specular highlight evidence
+     (`specTone * 0.20`) in linear space;
+  3. exposes once (`* 0.65`), applies `AcesFitted`, then exact `LinearToSrgb` for the RGBA8
+     display target. The old display-space soft shoulder was removed.
+  Uncovered sky pixels continue to use the hybrid scene colour directly.
+- `PathTraceToneMapTest` (JUnit 5, **3 tests**) covers sRGB round-trip/endpoints, ACES
+  monotonicity/bounds/reference value, and single-exposure finite/bounded output. Local run:
+  **3 found / 3 successful / 0 failed**.
+
+**Important honesty limits:**
+
+- This is a **final linear-light tone-map slice**, not completed linear-HDR temporal
+  accumulation or NRC retraining. Four-signal AMD RR remains the existing per-signal temporal
+  denoiser. The preview history is still the prior **post-tonemap display-space** bounded stabilizer
+  (±0.06 display clamp, 0.65 mix) and was not replaced by a second linear-HDR accumulation target;
+  that would require an additional RGBA16F accumulation target/second composite pass and is still
+  open.
+- No NRC retraining was added.
+- Exposure/ambient/specular constants are calibrated theoretically to preserve Stage-C midtone
+  luma (~.54) but have **not been captured on the client**. `PT_EXPOSURE` / the ambient/specular
+  constants in both `PathTraceToneMap.java` and `Dx12PathTracePass.COMPOSITE_PS` are the tune points
+  if the lead capture is too dark/bright or flat.
+- HLSL is embedded in Java and compiled at runtime through the shader-pack renderer; only the Java
+  helper/tests were compiled locally here, not the client HLSL path. No client/GPU capture of this
+  tone-map change yet.
+- C8 remains reverted/unverified and is not included. Manifest maturity is
+  `stage-c10-linear-light-aces-preview`.

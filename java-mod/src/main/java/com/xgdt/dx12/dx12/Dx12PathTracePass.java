@@ -42,12 +42,38 @@ final class Dx12PathTracePass {
         static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
         float Luma(float3 c) { return dot(c, LUMA); }
         float3 NonNeg(float3 c) { return max(c, 0.0); }
+        static const float PT_EXPOSURE = 0.65;
+        static const float PT_AMBIENT_BASE = 0.018;
+        static const float PT_AMBIENT_INDIRECT = 0.045;
+        static const float PT_SPECULAR_SCALE = 0.20;
+
+        float3 SrgbToLinear(float3 c)
+        {
+            float3 lo = c / 12.92;
+            float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+            return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
+        }
+
+        float3 LinearToSrgb(float3 c)
+        {
+            c = saturate(c);
+            float3 lo = 12.92 * c;
+            float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
+            return lerp(hi, lo, step(c, float3(0.0031308, 0.0031308, 0.0031308)));
+        }
+
+        float3 AcesFitted(float3 x)
+        {
+            x = max(x, 0.0);
+            return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+        }
 
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
             float4 sceneRaw = SceneColor.Load(int3(p, 0));
             float3 scene = saturate(sceneRaw.rgb);
+            float3 sceneLinear = SrgbToLinear(scene);
             float4 dd = DirectDiffuse.Load(int3(p, 0));
             float4 id = IndirectDiffuse.Load(int3(p, 0));
             float4 ds = DirectSpecular.Load(int3(p, 0));
@@ -67,8 +93,8 @@ final class Dx12PathTracePass {
             // radiance near 0.5-0.9. This maps that range to a modest above-1 display gain, while
             // a near-zero diffuse signal (for example water, whose albedo is 0) leaves the hybrid
             // base unchanged instead of darkening it.
-            const float EXPOSURE = 0.95;
-            float diffuseGain = clamp(0.66 + EXPOSURE * diffuseLum, 0.78, 1.55);
+            const float GAIN_ANCHOR = 0.95;
+            float diffuseGain = clamp(0.66 + GAIN_ANCHOR * diffuseLum, 0.78, 1.55);
             float diffuseConfidence = smoothstep(0.004, 0.06, diffuseLum);
             diffuseGain = lerp(1.0, diffuseGain, diffuseConfidence);
 
@@ -78,22 +104,24 @@ final class Dx12PathTracePass {
             float3 tint = clamp(diffuse / max(diffuseLum, 0.01), 0.55, 1.55);
             tint = lerp(float3(1.0, 1.0, 1.0), tint, 0.30);
 
-            float3 outColor = scene * diffuseGain * tint;
+            float3 outColor = sceneLinear * diffuseGain * tint;
 
             // Low-level sky fill from the indirect-diffuse signal lifts path-traced shadow pits
             // without flattening direct light variation. Local-light energy is already part of
             // dd/id at the primary and bounce vertices (rtx_lights=1 feeds the existing grid).
-            outColor += float3(0.55, 0.68, 0.90) * (0.035 + 0.08 * saturate(indirectLum));
+            outColor += float3(0.55, 0.68, 0.90)
+                * (PT_AMBIENT_BASE + PT_AMBIENT_INDIRECT * saturate(indirectLum));
 
             // Specular: use the path-traced reflection colour/luminance as highlight evidence,
             // tonemapped separately so water/glossy reflections remain visible over the hybrid
             // base rather than replacing it with black.
             float specTone = specLum / (1.0 + specLum);
             float3 specColor = specular / max(specLum, 0.01);
-            outColor += clamp(specColor, 0.0, 2.0) * (specTone * 0.32);
+            outColor += clamp(specColor, 0.0, 2.0) * (specTone * PT_SPECULAR_SCALE);
 
-            // Soft shoulder above 0.8, then convert to the display-encoded target.
-            outColor = outColor / (1.0 + 0.12 * max(outColor - 0.80, 0.0));
+            // Final linear-light exposure + ACES fit + sRGB encode. The hybrid carrier is
+            // sRGB-decoded before modulation; the tone map is applied once at display output.
+            outColor = LinearToSrgb(AcesFitted(outColor * PT_EXPOSURE));
             return float4(lerp(scene, saturate(outColor), coverage), sceneRaw.a);
         }
         """;

@@ -1,0 +1,55 @@
+package com.xgdt.dx12.dx12;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/** Deterministic contract test for the final linear-light ACES/sRGB tone-map helper. */
+final class PathTraceToneMapTest {
+    @Test
+    void srgbDecodeEncodeRoundTripsAndPinsEndpoints() {
+        for (float value : new float[] {0.0f, 0.02f, 0.05f, 0.2f, 0.5f, 0.8f, 1.0f}) {
+            float roundTrip = PathTraceToneMap.linearToSrgb(
+                PathTraceToneMap.srgbToLinear(value));
+            assertEquals(value, roundTrip, 2.0e-5f, "sRGB round-trip for " + value);
+        }
+        assertEquals(0.0f, PathTraceToneMap.linearToSrgb(0.0f), 0.0f);
+        assertEquals(1.0f, PathTraceToneMap.linearToSrgb(1.0f), 0.0f);
+        assertEquals(0.21404f, PathTraceToneMap.srgbToLinear(0.5f), 2.0e-4f);
+    }
+
+    @Test
+    void acesFitIsMonotonicBoundedAndPinsReferenceValues() {
+        assertEquals(0.0f, PathTraceToneMap.acesFitted(0.0f), 0.0f);
+        assertEquals(0.0f, PathTraceToneMap.acesFitted(-1.0f), 0.0f);
+        assertTrue(PathTraceToneMap.acesFitted(Float.NaN) == 0.0f);
+        float previous = 0.0f;
+        for (float x : new float[] {0.01f, 0.05f, 0.18f, 0.5f, 1.0f, 4.0f, 64.0f}) {
+            float mapped = PathTraceToneMap.acesFitted(x);
+            assertTrue(mapped >= previous, "ACES must be monotonic");
+            assertTrue(mapped >= 0.0f && mapped <= 1.0f, "ACES must stay bounded");
+            previous = mapped;
+        }
+        assertEquals(0.26693f, PathTraceToneMap.acesFitted(0.18f), 2.0e-4f);
+        assertTrue(PathTraceToneMap.acesFitted(4.0f) < 1.0f);
+    }
+
+    @Test
+    void finishExposesOnceAndProducesDisplayBoundedFiniteOutput() {
+        float[] mid = PathTraceToneMap.finish(0.18f, 0.18f, 0.18f);
+        for (float channel : mid) {
+            assertTrue(Float.isFinite(channel));
+            assertTrue(channel >= 0.0f && channel <= 1.0f);
+        }
+        assertEquals(mid[0], mid[1], 1.0e-6f);
+        assertEquals(mid[1], mid[2], 1.0e-6f);
+        float[] black = PathTraceToneMap.finish(-1.0f, Float.NaN, 0.0f);
+        assertEquals(0.0f, black[0], 0.0f);
+        assertEquals(0.0f, black[1], 0.0f);
+        assertEquals(0.0f, black[2], 0.0f);
+        float[] bright = PathTraceToneMap.finish(10.0f, 10.0f, 10.0f);
+        assertTrue(bright[0] > mid[0] && bright[0] <= 1.0f);
+        assertEquals(PathTraceToneMap.EXPOSURE, 0.65f, 0.0f);
+    }
+}
