@@ -50,6 +50,7 @@ import stub_audit
 JNI_CLASS = "com.xgdt.dx12.dx12.Dx12Native"
 SYMBOL_PREFIX = "Java_com_xgdt_dx12_dx12_Dx12Native_"
 DEFAULT_VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+SIGNATURE_SNAPSHOT = "renderer/tools/abi/data/java-signatures.txt"
 
 CRATES = ("redstone-gpu", "redstone-passes", "redstone-rt", "redstone-ffx", "redstone-diag", "redstone-abi", "redstone-native")
 WAVES = ("W1", "W2", "W3", "W4", "W5", "W6")
@@ -257,19 +258,156 @@ def load_manifest(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def declaration_prefixes(manifest: dict) -> tuple[list[str], tuple[str, ...]]:
+    """Resolve the manifest's declaration classes to JNI symbol prefixes.
+
+    The generator still emits ABI v1 symbols for ``JNI_CLASS`` only; the class
+    list exists so a second declaration class can never be invisible to the
+    stub audit. Anything else is a generator change, not a manifest edit.
+    """
+    classes = manifest.get("declaration_classes")
+    if classes is None:
+        classes = [manifest.get("java_class", JNI_CLASS)]
+    if not isinstance(classes, list) or not classes:
+        raise SystemExit("ABI manifest: declaration_classes must be a non-empty list")
+    for cls in classes:
+        if not isinstance(cls, str) or not cls.strip():
+            raise SystemExit(f"ABI manifest: bad declaration class {cls!r}")
+    if classes[0] != JNI_CLASS:
+        raise SystemExit(
+            f"ABI manifest: the generated v1 class must stay {JNI_CLASS!r} "
+            "(a second class is audited by stub_audit.py, not generated here)"
+        )
+    prefixes: list[str] = []
+    for cls in classes:
+        try:
+            prefix = stub_audit.jni_prefix_for_class(cls)
+        except ValueError as exc:
+            raise SystemExit(f"ABI manifest: {exc}") from exc
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return classes, tuple(prefixes)
+
+
+def load_additions(manifest: dict) -> list[dict]:
+    """Read the manifest's ``additions`` slot.
+
+    Every v2 addition is an explicit ``{name, reason}`` record. The slot is
+    mandatory (v1 writes ``[]``) so "no additions" is a statement the gate can
+    check rather than an absent key that silently means the same thing.
+    """
+    if "additions" not in manifest:
+        raise SystemExit(
+            "ABI manifest is missing the `additions` slot; v1 must declare "
+            "`\"additions\": []` so the v1/v2 mode is explicit"
+        )
+    raw = manifest["additions"]
+    if not isinstance(raw, list):
+        raise SystemExit("ABI manifest: additions must be a list of {name, reason} objects")
+    additions: list[dict] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise SystemExit(
+                f"ABI manifest: addition {entry!r} must be an object with name and reason"
+            )
+        name = str(entry.get("name", "")).strip()
+        reason = str(entry.get("reason", "")).strip()
+        if not name:
+            raise SystemExit(f"ABI manifest: addition without a name: {entry!r}")
+        additions.append({"name": name, "reason": reason})
+    return additions
+
+
+def validate_additions(
+    additions: list[dict],
+    java: dict[str, JavaMethod],
+    frozen_exports: list[str],
+    snapshot: dict[str, str],
+) -> None:
+    """Enforce the addition contract: new, anchored, implemented, not frozen.
+
+    The snapshot entry is the descriptor anchor: without it a later descriptor
+    change to the addition would be invisible, so an unsnapshotted addition is
+    a hard failure even though the Java source declares it.
+    """
+    frozen_names = {name[len(SYMBOL_PREFIX):] for name in frozen_exports}
+    problems: list[str] = []
+    seen: set[str] = set()
+    for addition in additions:
+        name = addition["name"]
+        reason = addition["reason"]
+        if name in seen:
+            problems.append(f"{name}: duplicate addition")
+        seen.add(name)
+        if not reason:
+            problems.append(f"{name}: addition has no reason")
+        if "_" in name:
+            problems.append(
+                f"{name}: addition method name contains '_' (JNI would escape it to "
+                "_1); use a distinct name without escaping"
+            )
+        if name in frozen_names:
+            problems.append(
+                f"{name}: already a frozen v1 export; adopt it through `orphans`, "
+                "not `additions`"
+            )
+        if name not in java:
+            problems.append(f"{name}: addition has no Java declaration in {JNI_CLASS}")
+        elif name not in snapshot:
+            problems.append(
+                f"{name}: addition has no descriptor anchor in {SIGNATURE_SNAPSHOT} "
+                "(run --dump-signatures in the same reviewed change)"
+            )
+    if problems:
+        raise SystemExit("ABI additions drift:\n  " + "\n  ".join(problems))
+
+
+def validate_addition_status(
+    additions: list[dict],
+    methods: list[Method],
+    allowlist: dict[str, str],
+) -> None:
+    """An addition is a shipped contract, never a stub."""
+    by_name = {method.name: method for method in methods}
+    problems: list[str] = []
+    for addition in additions:
+        name = addition["name"]
+        method = by_name.get(name)
+        if method is None:
+            continue
+        if method.status != "implemented":
+            problems.append(f"{name}: addition must be implemented, not a stub")
+        if name in allowlist:
+            problems.append(f"{name}: addition must not be in {INTENTIONAL_STUBS.name}")
+    if problems:
+        raise SystemExit("ABI additions drift:\n  " + "\n  ".join(problems))
+
+
 # --------------------------------------------------------------------------- model
 
 
 def build_methods(
-    manifest: dict, java: dict[str, JavaMethod], cpp: dict[str, CppExport], exports: list[str]
+    manifest: dict,
+    java: dict[str, JavaMethod],
+    cpp: dict[str, CppExport],
+    exports: list[str],
+    additions=(),
 ) -> list[Method]:
     entries = manifest["methods"]
     known = {e["name"] for e in entries}
+    addition_names = [
+        addition["name"] if isinstance(addition, dict) else str(addition)
+        for addition in additions
+    ]
     export_names = [n[len(SYMBOL_PREFIX):] for n in exports]
+    export_names += [name for name in addition_names if name not in export_names]
     problems: list[str] = []
     for name in export_names:
         if name not in known:
-            problems.append(f"export without manifest entry: {name}")
+            if name in addition_names:
+                problems.append(f"addition without manifest method: {name}")
+            else:
+                problems.append(f"export without manifest entry: {name}")
     for name in sorted(known):
         if name not in export_names:
             problems.append(f"manifest entry without DLL export: {name}")
@@ -314,11 +452,24 @@ def build_methods(
     return methods
 
 
-def source_statuses(native_src: Path) -> dict[str, str]:
-    """Classify the checked-in Rust export bodies with stub_audit.py."""
-    rows = stub_audit.audit(native_src / "exports")
+def source_statuses(
+    native_src: Path, prefixes: tuple[str, ...] | None = None
+) -> dict[str, str]:
+    """Classify the checked-in Rust export bodies with stub_audit.py.
+
+    Every declared class prefix is audited. A ``Java_*`` export under a prefix
+    that no declaration class registers is a hard failure: it would otherwise
+    be invisible to status accounting and the allowlist.
+    """
+    rows = stub_audit.audit(native_src / "exports", prefixes=prefixes)
     statuses: dict[str, str] = {}
     for filename, name, state in rows:
+        if state == "UNREGISTERED":
+            raise SystemExit(
+                f"Rust export {name} in {filename} is under no registered JNI class "
+                "prefix; add its declaration class to abi_manifest.json "
+                "`declaration_classes` (or a --class to stub_audit.py)"
+            )
         if name in statuses:
             raise SystemExit(f"duplicate Rust export {name} in {filename}")
         statuses[name] = "implemented" if state == "impl" else "stub"
@@ -369,8 +520,9 @@ def require_status_agreement(
     methods: list[Method],
     native_src: Path,
     allowlist: dict[str, str],
+    prefixes: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
-    source = source_statuses(native_src)
+    source = source_statuses(native_src, prefixes)
     problems = validate_manifest_statuses(methods, source, allowlist)
     if problems:
         raise SystemExit("ABI implementation-status drift:\n  " + "\n  ".join(problems))
@@ -1001,19 +1153,15 @@ def _cpp_type_matches(cpp_type: str, descriptor: str, *, is_return: bool = False
     return descriptor in allowed
 
 
-def validate_cpp_signatures(
+def analyze_cpp_signatures(
     java: dict[str, JavaMethod],
     cpp: dict[str, CppExport],
     exceptions: dict[str, str],
-) -> int:
-    """Compare frozen C++ bridge types to the Java JNI descriptors.
-
-    The Java declaration wins in ABI v1, but a divergence must be explicit:
-    every accepted mismatch needs a reason in cpp-java-signature-exceptions.txt.
-    """
+) -> dict:
+    """The structured result of the frozen-C++ vs Java descriptor comparison."""
     checked = 0
     used: set[str] = set()
-    problems: list[str] = []
+    unlisted: list[str] = []
     for name in sorted(java):
         method = java[name]
         bridge = cpp.get(name)
@@ -1041,19 +1189,49 @@ def validate_cpp_signatures(
             if name in exceptions:
                 used.add(name)
             else:
-                problems.append(f"{name}: " + "; ".join(details))
+                unlisted.append(f"{name}: " + "; ".join(details))
+    stale: list[str] = []
+    missing_reason: list[str] = []
     for name, reason in sorted(exceptions.items()):
         if not reason:
-            problems.append(f"{name}: C++/Java signature exception has no reason")
+            missing_reason.append(name)
         if name not in used:
-            problems.append(f"{name}: stale C++/Java signature exception (no mismatch)")
+            stale.append(name)
+    return {
+        "checked": checked,
+        "unlisted": unlisted,
+        "stale": stale,
+        "missingReason": missing_reason,
+        "exceptions": sorted(exceptions),
+    }
+
+
+def validate_cpp_signatures(
+    java: dict[str, JavaMethod],
+    cpp: dict[str, CppExport],
+    exceptions: dict[str, str],
+    report: dict | None = None,
+) -> int:
+    """Compare frozen C++ bridge types to the Java JNI descriptors.
+
+    The Java declaration wins in ABI v1, but a divergence must be explicit:
+    every accepted mismatch needs a reason in cpp-java-signature-exceptions.txt.
+    """
+    analysis = analyze_cpp_signatures(java, cpp, exceptions)
+    if report is not None:
+        report.update(analysis)
+    problems: list[str] = list(analysis["unlisted"])
+    for name in analysis["missingReason"]:
+        problems.append(f"{name}: C++/Java signature exception has no reason")
+    for name in analysis["stale"]:
+        problems.append(f"{name}: stale C++/Java signature exception (no mismatch)")
     if problems:
         raise SystemExit(
             "ABI C++/Java signature drift:\n  "
             + "\n  ".join(problems)
             + "\n  (fix the frozen contract or add a documented exception)"
         )
-    return checked
+    return analysis["checked"]
 
 
 def cpp_sig(cpp: CppExport) -> str:
@@ -1084,7 +1262,10 @@ def render_doc(
     callers: dict[str, int],
     statuses: dict[str, str],
     allowlist: dict[str, str],
+    additions: list[dict] | None = None,
 ) -> str:
+    additions = additions or []
+    mode = "v2" if additions else "v1"
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
     stale = [m for m in methods if m.java is not None and m.cpp is None]
@@ -1133,6 +1314,8 @@ def render_doc(
         f"- Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **{len(java_exports)}** `Java_*` names; "
         "`gen_abi.py --check` gates the source-side contract.",
         f"- Orphan exports (native symbol, no Java declaration): **{len(orphans)}**.",
+        f"- ABI contract mode: **{mode}** — **{len(additions)}** declared v2 addition(s) on top of "
+        f"the frozen **{len(java_exports)}** `Java_*` exports.",
         f"- **Implementation status (audited from the Rust source): {len(implemented)} implemented, "
         f"{len(stubs)} intentional stubs, 0 unaccounted.**",
         f"- Java descriptor snapshot: **{len(java)}** signatures pinned in "
@@ -1144,6 +1327,34 @@ def render_doc(
         "return/parameter categories. A generated stub returns a safe default so the Java adapter still",
         "loads. `status` is a source-level audit, not a parity or acceptance claim: an implemented export",
         "is wired to Rust code, but may still be unused by the adapter or unverified on the GPU.",
+        "",
+        "## Additions (v2 slot)",
+        "",
+        "`renderer/tools/abi/abi_manifest.json` carries an `additions` list of "
+        "`{ \"name\": ..., \"reason\": ... }` records. An addition is a symbol that is **not** in the",
+        "frozen export snapshot. `gen_abi.py --check` requires every addition to be:",
+        "",
+        "- a new `public static native` method name in the frozen declaration class (a new name, never",
+        "  an overload: the JVM resolves the short JNI name first);",
+        "- present in the descriptor snapshot `renderer/tools/abi/data/java-signatures.txt` "
+        "(`--dump-signatures` in the",
+        "  same reviewed change). The snapshot is the descriptor anchor, so a later descriptor change to",
+        "  an addition is still caught; an unsnapshotted addition fails the gate today;",
+        "- absent from the frozen DLL export snapshot (a frozen name is adopted through `orphans`, not",
+        "  `additions`);",
+        "- `status: implemented` in the manifest, never a stub and never in `intentional_stubs.txt`.",
+        "",
+    ]
+    if additions:
+        lines += [
+            "| Addition | Reason |",
+            "|---|---|",
+        ]
+        for addition in additions:
+            lines.append(f"| `{addition['name']}` | {addition['reason']} |")
+        lines.append("")
+    lines += [
+        f"At this revision: **{len(additions)}** additions — **mode {mode}**.",
         "",
         "## Status audit",
         "",
@@ -1185,6 +1396,8 @@ def render_doc(
         "```powershell",
         "# contract + Java/C++/Rust signatures + status + allowlist + ABI.md (no writes)",
         "python renderer/tools/abi/gen_abi.py --check",
+        "# same gate as a machine-readable report (what static.abi_contract consumes)",
+        "python renderer/tools/abi/gen_abi.py --check --json",
         "# prove regeneration preserves every implemented body (no writes)",
         "python renderer/tools/abi/gen_abi.py --check-regen",
         "# source audit (exit 1 on an unaccounted stub)",
@@ -1196,12 +1409,17 @@ def render_doc(
         "renderer/tools/abi/data/java-signatures.javap.txt",
         "```",
         "",
-        "At generation time: **197** Java declarations, **199** frozen `Java_*` exports, **2** orphans,",
+        f"At generation time: **{len(java)}** Java declarations (**{len(java) - len(additions)}** frozen), "
+        f"**{len(java_exports)}** frozen `Java_*` exports, **{len(orphans)}** orphans,",
         f"**{len(implemented)} implemented / {len(stubs)} intentional stubs / 0 unaccounted**, and",
         "**0** descriptor differences. The old W0",
         "scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a",
         "freshly built DLL) for current evidence. No build script invokes this generator: regeneration is",
         "a manual maintenance step, never part of `cargo build` or `scripts/build-renderer.ps1`.",
+        "",
+        "The factory unit tier re-runs this gate as `static.abi_contract` (`python factory/cli.py",
+        "check-static`): it pins the frozen count, the reviewed exception list, zero unlisted/stale",
+        f"entries, the descriptor chain and `additions={len(additions)} mode={mode}`.",
         "",
         "## Counts",
         "",
@@ -1288,10 +1506,12 @@ def render_doc(
         "",
         "### Contract invariants",
         "",
-        f"**{len(java)}** Java declarations + **{len(orphans)}** orphan exports = **{len(java_exports)}**",
-        "`Java_*` exports. `--check` fails if the Java list, the frozen export snapshot and the manifest",
-        "disagree. Older revisions claimed 173 exports; that figure is stale. `AGENTS.md` and",
-        "`docs/PRODUCT.md` both state the current 197 / 199 contract.",
+        f"**{len(java)}** Java declarations (**{len(java) - len(additions)}** frozen + "
+        f"**{len(additions)}** v2 additions) + **{len(orphans)}** orphan exports = "
+        f"**{len(java_exports)}** frozen `Java_*` exports, in **mode {mode}**. `--check` fails if the",
+        "Java list, the frozen export snapshot and the manifest disagree. Older revisions claimed 173",
+        "exports; that figure is stale. `AGENTS.md` and `docs/PRODUCT.md` both state the current",
+        "197 / 199 contract.",
         "",
         "The orphan symbols have no Java caller in this tree. They are retained for symbol parity with",
         "the oracle: one is implemented (`dx12DrawIndexedIndirectCount`) and one is an intentional stub",
@@ -1372,9 +1592,19 @@ def emit_doc(
     callers: dict[str, int],
     statuses: dict[str, str],
     allowlist: dict[str, str],
+    additions: list[dict] | None = None,
 ) -> None:
+    doc_path.parent.mkdir(parents=True, exist_ok=True)
     doc_path.write_text(
-        render_doc(methods, java_exports, other_exports, callers, statuses, allowlist),
+        render_doc(
+            methods,
+            java_exports,
+            other_exports,
+            callers,
+            statuses,
+            allowlist,
+            additions,
+        ),
         encoding="utf-8",
     )
 
@@ -1415,11 +1645,17 @@ def dump_exports(dll: Path, out: Path) -> None:
     print(f"wrote {out} ({len(java_names)} Java_* exports)")
 
 
-def verify_dll(path: Path, expected: list[str]) -> int:
+def verify_dll(path: Path, expected: list[str], additions: list[dict] | None = None) -> int:
+    additions = additions or []
     names, _ = parse_all_exports(run_dumpbin(path))
     missing = sorted(set(expected) - set(names))
     extra = sorted(set(names) - set(expected))
-    print(f"expected={len(expected)} actual={len(names)} missing={len(missing)} extra={len(extra)}")
+    print(
+        f"expected={len(expected)} actual={len(names)} missing={len(missing)} "
+        f"extra={len(extra)} additions={len(additions)}"
+    )
+    for addition in additions:
+        print(f"ADDITION {SYMBOL_PREFIX}{addition['name']} # {addition['reason']}")
     for n in missing:
         print(f"MISSING {n}")
     for n in extra:
@@ -1457,6 +1693,11 @@ def main() -> int:
     ap.add_argument("--survey", action="store_true")
     ap.add_argument("--dump-exports", action="store_true")
     ap.add_argument("--verify-dll", type=Path)
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        help="with --check, print a machine-readable contract report (success only)",
+    )
     args = ap.parse_args()
 
     repo = args.repo_root
@@ -1502,24 +1743,38 @@ def main() -> int:
         return 0
 
     if args.verify_dll:
-        return verify_dll(args.verify_dll, java_exports)
+        manifest = load_manifest(repo / args.manifest)
+        additions = load_additions(manifest)
+        expected = list(java_exports) + [
+            SYMBOL_PREFIX + addition["name"] for addition in additions
+        ]
+        return verify_dll(args.verify_dll, expected, additions)
 
     if args.survey:
         survey(java, cpp, java_exports)
         return 0
 
     manifest = load_manifest(repo / args.manifest)
-    methods = build_methods(manifest, java, cpp, java_exports)
+    declaration_classes, prefixes = declaration_prefixes(manifest)
+    additions = load_additions(manifest)
+    methods = build_methods(manifest, java, cpp, java_exports, additions)
     allowlist = stub_audit.load_allowlist(INTENTIONAL_STUBS)
-    statuses = require_status_agreement(methods, repo / args.native_src, allowlist)
-    validate_signatures(java, repo / args.signatures)
+    snapshot = validate_signatures(java, repo / args.signatures)
+    validate_additions(additions, java, java_exports, snapshot)
+    validate_addition_status(additions, methods, allowlist)
+    statuses = require_status_agreement(
+        methods, repo / args.native_src, allowlist, prefixes
+    )
     cpp_exceptions = load_reason_list(
         repo / args.cpp_signature_exceptions, "C++/Java signature exceptions"
     )
-    checked_cpp = validate_cpp_signatures(java, cpp, cpp_exceptions)
+    cpp_report: dict = {}
+    checked_cpp = validate_cpp_signatures(java, cpp, cpp_exceptions, cpp_report)
     orphans = [m for m in methods if m.java is None]
     implemented = sum(1 for m in methods if statuses[m.name] == "implemented")
     stubs = len(methods) - implemented
+    mode = "v2" if additions else "v1"
+    addition_names = [addition["name"] for addition in additions]
 
     if args.check:
         try:
@@ -1528,7 +1783,13 @@ def main() -> int:
             raise SystemExit(f"ABI signature/regeneration drift: {exc}") from exc
         callers = count_java_callers(repo / args.java_root, [m.name for m in methods])
         expected_doc = render_doc(
-            methods, java_exports, other_exports, callers, statuses, allowlist
+            methods,
+            java_exports,
+            other_exports,
+            callers,
+            statuses,
+            allowlist,
+            additions,
         )
         doc_path = repo / args.doc
         if not doc_path.exists():
@@ -1537,13 +1798,43 @@ def main() -> int:
             raise SystemExit(
                 f"ABI doc is stale: {doc_path} (run `gen_abi.py --doc-only`)"
             )
-        print(
-            f"OK java={len(java)} exports={len(java_exports)} manifest={len(methods)} "
-            f"orphans={len(orphans)} implemented={implemented} stubs={stubs} "
-            f"unaccounted=0 signatures={len(java)} cpp_sigs={checked_cpp} "
-            f"cpp_sig_exceptions={len(cpp_exceptions)} doc=fresh regen=safe "
-            f"cpp_sources={len({c.source for c in cpp.values()})}"
-        )
+        report = {
+            "ok": True,
+            "javaNatives": len(java),
+            "frozenExports": len(java_exports),
+            "otherExports": len(other_exports),
+            "manifest": len(methods),
+            "orphans": len(orphans),
+            "implemented": implemented,
+            "stubs": stubs,
+            "unaccounted": 0,
+            "signatures": len(java),
+            "snapshot": len(snapshot),
+            "cppSigs": checked_cpp,
+            "cppSigExceptions": sorted(cpp_exceptions),
+            "cppSigUnlisted": len(cpp_report.get("unlisted", [])),
+            "cppSigStale": len(cpp_report.get("stale", [])),
+            "additions": addition_names,
+            "additionsMode": mode,
+            "doc": "fresh",
+            "regen": "safe",
+            "declarationClasses": declaration_classes,
+            "cppSources": len({c.source for c in cpp.values()}),
+        }
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            additions_token = f"additions={len(additions)}"
+            if addition_names:
+                additions_token += " names=" + ",".join(addition_names)
+            print(
+                f"OK java={len(java)} exports={len(java_exports)} manifest={len(methods)} "
+                f"orphans={len(orphans)} implemented={implemented} stubs={stubs} "
+                f"unaccounted=0 signatures={len(java)} cpp_sigs={checked_cpp} "
+                f"cpp_sig_exceptions={len(cpp_exceptions)} {additions_token} mode={mode} "
+                f"doc=fresh regen=safe "
+                f"cpp_sources={len({c.source for c in cpp.values()})}"
+            )
         return 0
 
     if args.check_regen:
@@ -1574,6 +1865,7 @@ def main() -> int:
         callers,
         statuses,
         allowlist,
+        additions,
     )
     print(f"wrote {repo / args.doc} ({implemented} implemented, {stubs} intentional stubs)")
     if plan is not None:

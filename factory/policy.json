@@ -20,6 +20,18 @@
     "parityEvidence": "renderer/tools/parity/evidence.json",
     "featureStatus": "renderer/tools/status/features.json"
   },
+  "abiContract": {
+    "description": "ABI v1 contract checked by static.abi_contract from the live gen_abi.py --check report. Values are owner-gated: a rename, a second declaration class that gen_abi generates, a v2 addition, or a second C++/Java signature exception is a contract decision, not a silent gate edit.",
+    "exports": 199,
+    "javaNatives": 197,
+    "orphans": 2,
+    "cppSigs": 197,
+    "cppSigExceptions": [
+      "dx12AsyncSendCommandsReady"
+    ],
+    "additionsMode": "v1",
+    "additions": []
+  },
   "tiers": {
     "unit": {
       "description": "CPU harnesses plus static contracts; no client launch",
@@ -139,6 +151,7 @@
       "core.check",
       "integration.*",
       "static.abi_stub_audit",
+      "static.abi_contract",
       "static.validation_log_policy",
       "static.parity_evidence",
       "static.lod_floor",

@@ -342,6 +342,15 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   the parallel path was moved out and only shader-pack code calls bundles). LOD therefore still records
   serially: **62.6 fps async vs 66.1 sync, C++ 91.1**. The remaining gap is native serial draw/submit
   throughput, not a missing bundle API. Async is not a win on this scene.
+- ABI v1 contract automation (2026-12-14, `static.abi_contract` + `stub_audit.py`): the unit tier now
+  re-runs the canonical `gen_abi.py --check` and pins **199 exports (197 Java + 2 orphans), 197 frozen
+  C++ bridge descriptors, 1 reviewed exception, 0 unlisted/stale, descriptors 197/197,
+  `additions=0 mode=v1`**, `doc=fresh regen=safe`. `stub_audit.py` derives its JNI prefixes from
+  `abi_manifest.json` `declaration_classes` (plus `--class`/`--prefix`), and an export under no
+  registered prefix now fails as `UNREGISTERED` instead of being invisible. The `additions` slot exists
+  but is empty; an unsnapshotted addition still fails with `snapshot missing Java declaration`, and a
+  second C++/Java exception remains an owner contract decision (now visible in `factory/policy.json`
+  `abiContract`). No Java, Rust or native source changed.
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),

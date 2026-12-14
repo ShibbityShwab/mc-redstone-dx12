@@ -12,6 +12,7 @@ regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerat
 - Frozen C++ DLL total named exports: **208**; the other **9** are standalone (non-JNI) C test entry points outside ABI v1.
 - Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **199** `Java_*` names; `gen_abi.py --check` gates the source-side contract.
 - Orphan exports (native symbol, no Java declaration): **2**.
+- ABI contract mode: **v1** — **0** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
 - **Implementation status (audited from the Rust source): 182 implemented, 17 intentional stubs, 0 unaccounted.**
 - Java descriptor snapshot: **197** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
 - Exports with no Java call site outside `Dx12Native.java`: **57** (42 implemented, 15 intentional stubs).
@@ -20,6 +21,22 @@ The ABI is the drop-in replacement contract: same symbol names, same Java descri
 return/parameter categories. A generated stub returns a safe default so the Java adapter still
 loads. `status` is a source-level audit, not a parity or acceptance claim: an implemented export
 is wired to Rust code, but may still be unused by the adapter or unverified on the GPU.
+
+## Additions (v2 slot)
+
+`renderer/tools/abi/abi_manifest.json` carries an `additions` list of `{ "name": ..., "reason": ... }` records. An addition is a symbol that is **not** in the
+frozen export snapshot. `gen_abi.py --check` requires every addition to be:
+
+- a new `public static native` method name in the frozen declaration class (a new name, never
+  an overload: the JVM resolves the short JNI name first);
+- present in the descriptor snapshot `renderer/tools/abi/data/java-signatures.txt` (`--dump-signatures` in the
+  same reviewed change). The snapshot is the descriptor anchor, so a later descriptor change to
+  an addition is still caught; an unsnapshotted addition fails the gate today;
+- absent from the frozen DLL export snapshot (a frozen name is adopted through `orphans`, not
+  `additions`);
+- `status: implemented` in the manifest, never a stub and never in `intentional_stubs.txt`.
+
+At this revision: **0** additions — **mode v1**.
 
 ## Status audit
 
@@ -61,6 +78,8 @@ change; the review sees the descriptor diff in git.
 ```powershell
 # contract + Java/C++/Rust signatures + status + allowlist + ABI.md (no writes)
 python renderer/tools/abi/gen_abi.py --check
+# same gate as a machine-readable report (what static.abi_contract consumes)
+python renderer/tools/abi/gen_abi.py --check --json
 # prove regeneration preserves every implemented body (no writes)
 python renderer/tools/abi/gen_abi.py --check-regen
 # source audit (exit 1 on an unaccounted stub)
@@ -70,12 +89,16 @@ javap -p -s -classpath java-mod/build/classes/java/main com.xgdt.dx12.dx12.Dx12N
 python renderer/tools/abi/gen_abi.py --verify-javap renderer/tools/abi/data/java-signatures.javap.txt
 ```
 
-At generation time: **197** Java declarations, **199** frozen `Java_*` exports, **2** orphans,
+At generation time: **197** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
 **182 implemented / 17 intentional stubs / 0 unaccounted**, and
 **0** descriptor differences. The old W0
 scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a
 freshly built DLL) for current evidence. No build script invokes this generator: regeneration is
 a manual maintenance step, never part of `cargo build` or `scripts/build-renderer.ps1`.
+
+The factory unit tier re-runs this gate as `static.abi_contract` (`python factory/cli.py
+check-static`): it pins the frozen count, the reviewed exception list, zero unlisted/stale
+entries, the descriptor chain and `additions=0 mode=v1`.
 
 ## Counts
 
@@ -221,10 +244,10 @@ intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at
 
 ### Contract invariants
 
-**197** Java declarations + **2** orphan exports = **199**
-`Java_*` exports. `--check` fails if the Java list, the frozen export snapshot and the manifest
-disagree. Older revisions claimed 173 exports; that figure is stale. `AGENTS.md` and
-`docs/PRODUCT.md` both state the current 197 / 199 contract.
+**197** Java declarations (**197** frozen + **0** v2 additions) + **2** orphan exports = **199** frozen `Java_*` exports, in **mode v1**. `--check` fails if the
+Java list, the frozen export snapshot and the manifest disagree. Older revisions claimed 173
+exports; that figure is stale. `AGENTS.md` and `docs/PRODUCT.md` both state the current
+197 / 199 contract.
 
 The orphan symbols have no Java caller in this tree. They are retained for symbol parity with
 the oracle: one is implemented (`dx12DrawIndexedIndirectCount`) and one is an intentional stub

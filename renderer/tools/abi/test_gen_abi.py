@@ -65,6 +65,19 @@ def write_exports(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
+def export_fn(symbol: str, body: str, ret: str = "jint") -> str:
+    """A minimal export body for stub-audit classification tests."""
+    return (
+        "#[unsafe(no_mangle)]\n"
+        f'pub extern "system" fn {symbol}(\n'
+        "    mut env: EnvUnowned<'_>,\n"
+        "    _class: JClass<'_>,\n"
+        f") -> {ret} {{\n"
+        f"{body}\n"
+        "}\n"
+    )
+
+
 class PlanTests(unittest.TestCase):
     def test_preserves_implemented_body_verbatim(self) -> None:
         method = make_method()
@@ -141,6 +154,128 @@ class PlanTests(unittest.TestCase):
 
 
 class AuditTests(unittest.TestCase):
+    def test_jni_prefix_derivation_and_escaping(self) -> None:
+        self.assertEqual(
+            stub_audit.jni_prefix_for_class("com.xgdt.dx12.dx12.Dx12Native"),
+            gen_abi.SYMBOL_PREFIX,
+        )
+        self.assertEqual(
+            stub_audit.jni_prefix_for_class("com.example.native_v2.NativeV2"),
+            "Java_com_example_native_1v2_NativeV2_",
+        )
+        with self.assertRaises(ValueError):
+            stub_audit.jni_prefix_for_class("not a class")
+
+    def test_second_declaration_class_prefix_is_counted(self) -> None:
+        other = stub_audit.jni_prefix_for_class("com.redstonerender.native.NativeV2")
+        with tempfile.TemporaryDirectory() as tmp:
+            exports = Path(tmp)
+            (exports / "w6.rs").write_text(
+                export_fn(gen_abi.SYMBOL_PREFIX + "dx12V1", "    crate::bridge::v1()")
+                + export_fn(other + "dx12V2", "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })"),
+                encoding="utf-8",
+            )
+            rows = stub_audit.audit(exports, (gen_abi.SYMBOL_PREFIX, other))
+            self.assertEqual(
+                sorted((name, state) for _, name, state in rows),
+                [("dx12V1", "impl"), ("dx12V2", "STUB")],
+            )
+
+    def test_unregistered_prefix_is_not_invisible(self) -> None:
+        symbol = "Java_com_example_other_Other_dx12Ghost"
+        with tempfile.TemporaryDirectory() as tmp:
+            exports = Path(tmp)
+            (exports / "w6.rs").write_text(
+                export_fn(symbol, "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })"),
+                encoding="utf-8",
+            )
+            # The default audit only registers Dx12Native: the symbol must be
+            # reported, not skipped because its prefix is unfamiliar.
+            rows = stub_audit.audit(exports)
+            self.assertEqual(rows, [("w6.rs", symbol, "UNREGISTERED")])
+
+    def test_stub_audit_cli_fails_on_unregistered_prefix(self) -> None:
+        symbol = "Java_com_example_other_Other_dx12Ghost"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exports = root / "exports"
+            exports.mkdir()
+            (exports / "w6.rs").write_text(
+                export_fn(symbol, "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })"),
+                encoding="utf-8",
+            )
+            allow = root / "intentional_stubs.txt"
+            allow.write_text("# empty\n", encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_DIR / "stub_audit.py"),
+                    "--exports",
+                    str(exports),
+                    "--allow",
+                    str(allow),
+                    "--manifest",
+                    str(root / "no-manifest.json"),
+                    "--json",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["prefixes"], [gen_abi.SYMBOL_PREFIX])
+            self.assertEqual(
+                data["unregistered"], [{"file": "w6.rs", "symbol": symbol}]
+            )
+
+    def test_manifest_declaration_classes_extend_the_audit(self) -> None:
+        other = "com.redstonerender.native.NativeV2"
+        other_prefix = stub_audit.jni_prefix_for_class(other)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exports = root / "exports"
+            exports.mkdir()
+            (exports / "w6.rs").write_text(
+                export_fn(gen_abi.SYMBOL_PREFIX + "dx12V1", "    crate::bridge::v1()")
+                + export_fn(other_prefix + "dx12V2", "    crate::bridge::v2()"),
+                encoding="utf-8",
+            )
+            allow = root / "intentional_stubs.txt"
+            allow.write_text("# empty\n", encoding="utf-8")
+            manifest = root / "abi_manifest.json"
+            manifest.write_text(
+                json.dumps({
+                    "java_class": "com.xgdt.dx12.dx12.Dx12Native",
+                    "declaration_classes": [
+                        "com.xgdt.dx12.dx12.Dx12Native", other,
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_DIR / "stub_audit.py"),
+                    "--exports",
+                    str(exports),
+                    "--allow",
+                    str(allow),
+                    "--manifest",
+                    str(manifest),
+                    "--json",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["exports"], 2)
+            self.assertEqual(data["implemented"], 2)
+            self.assertEqual(data["unregistered"], [])
+            self.assertEqual(sorted(data["classes"]), sorted([gen_abi.JNI_CLASS, other]))
+
     def test_comment_mention_of_crate_does_not_hide_a_stub(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exports = Path(tmp)
@@ -273,6 +408,168 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(set(exceptions), {"dx12AsyncSendCommandsReady"})
 
 
+class AdditionTests(unittest.TestCase):
+    """The v2 additions slot and its descriptor-anchor requirement."""
+
+    def _manifest(self, *methods: gen_abi.Method, additions=()) -> dict:
+        return {
+            "java_class": gen_abi.JNI_CLASS,
+            "declaration_classes": [gen_abi.JNI_CLASS],
+            "additions": list(additions),
+            "methods": [
+                {
+                    "name": method.name,
+                    "semantics": method.semantics,
+                    "crate": method.crate,
+                    "wave": method.wave,
+                    "status": method.status,
+                }
+                for method in methods
+            ],
+            "orphans": [],
+        }
+
+    def test_additions_slot_is_mandatory(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "additions"):
+            gen_abi.load_additions({"methods": []})
+
+    def test_addition_parsing(self) -> None:
+        self.assertEqual(
+            gen_abi.load_additions(
+                {"additions": [{"name": "dx12New", "reason": "needed"}]}
+            ),
+            [{"name": "dx12New", "reason": "needed"}],
+        )
+        with self.assertRaisesRegex(SystemExit, "object"):
+            gen_abi.load_additions({"additions": ["dx12New"]})
+        with self.assertRaisesRegex(SystemExit, "without a name"):
+            gen_abi.load_additions({"additions": [{"reason": "x"}]})
+
+    def test_addition_requires_a_snapshot_anchor(self) -> None:
+        java = {"dx12New": gen_abi.JavaMethod("dx12New", "boolean", [])}
+        additions = [{"name": "dx12New", "reason": "needed"}]
+        with self.assertRaisesRegex(SystemExit, "descriptor anchor"):
+            gen_abi.validate_additions(additions, java, [], {})
+        # With the anchor the same declaration is accepted.
+        gen_abi.validate_additions(additions, java, [], {"dx12New": "()Z"})
+
+    def test_addition_must_not_be_a_frozen_export(self) -> None:
+        java = {"dx12New": gen_abi.JavaMethod("dx12New", "boolean", [])}
+        additions = [{"name": "dx12New", "reason": "needed"}]
+        with self.assertRaisesRegex(SystemExit, "already a frozen"):
+            gen_abi.validate_additions(
+                additions, java, [gen_abi.SYMBOL_PREFIX + "dx12New"], {"dx12New": "()Z"}
+            )
+
+    def test_addition_requires_a_java_declaration(self) -> None:
+        additions = [{"name": "dx12New", "reason": "needed"}]
+        with self.assertRaisesRegex(SystemExit, "no Java declaration"):
+            gen_abi.validate_additions(additions, {}, [], {"dx12New": "()Z"})
+
+    def test_addition_requires_a_reason(self) -> None:
+        java = {"dx12New": gen_abi.JavaMethod("dx12New", "boolean", [])}
+        with self.assertRaisesRegex(SystemExit, "no reason"):
+            gen_abi.validate_additions(
+                [{"name": "dx12New", "reason": ""}], java, [], {"dx12New": "()Z"}
+            )
+
+    def test_addition_name_must_not_need_jni_escaping(self) -> None:
+        java = {"dx12_new": gen_abi.JavaMethod("dx12_new", "boolean", [])}
+        with self.assertRaisesRegex(SystemExit, "_1"):
+            gen_abi.validate_additions(
+                [{"name": "dx12_new", "reason": "needed"}], java, [], {"dx12_new": "()Z"}
+            )
+
+    def test_addition_counts_as_an_export_not_an_orphan(self) -> None:
+        alpha = make_method("dx12Alpha")
+        new = make_method("dx12V2New")
+        java = {"dx12Alpha": alpha.java, "dx12V2New": new.java}
+        snapshot = {"dx12Alpha": "()Z", "dx12V2New": "()Z"}
+        additions = [{"name": "dx12V2New", "reason": "needed"}]
+        gen_abi.validate_additions(additions, java, [gen_abi.SYMBOL_PREFIX + "dx12Alpha"], snapshot)
+        methods = gen_abi.build_methods(
+            self._manifest(alpha, new, additions=additions),
+            java,
+            {},
+            [gen_abi.SYMBOL_PREFIX + "dx12Alpha"],
+            additions,
+        )
+        self.assertEqual([method.name for method in methods], ["dx12Alpha", "dx12V2New"])
+        self.assertEqual([method.name for method in methods if method.java is None], [])
+
+    def test_addition_must_be_implemented(self) -> None:
+        addition = make_method("dx12V2New", status="stub")
+        with self.assertRaisesRegex(SystemExit, "must be implemented"):
+            gen_abi.validate_addition_status(
+                [{"name": "dx12V2New", "reason": "needed"}],
+                [addition],
+                {"dx12V2New": "still a stub"},
+            )
+
+    def test_doc_reports_v2_mode_and_the_addition(self) -> None:
+        alpha = make_method("dx12Alpha")
+        new = make_method("dx12V2New")
+        methods = [alpha, new]
+        statuses = {method.name: "implemented" for method in methods}
+        doc = gen_abi.render_doc(
+            methods,
+            [gen_abi.SYMBOL_PREFIX + "dx12Alpha"],
+            [],
+            {},
+            statuses,
+            {},
+            [{"name": "dx12V2New", "reason": "needed for the v2 probe"}],
+        )
+        self.assertIn("ABI contract mode: **v2**", doc)
+        self.assertIn("dx12V2New", doc)
+        self.assertIn("needed for the v2 probe", doc)
+
+    def test_check_fails_on_unsnapshotted_addition(self) -> None:
+        java_path = (
+            REPO_ROOT / "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        )
+        java = java_path.read_text(encoding="utf-8").replace(
+            "public static native boolean dx12AcquireSurface(long surface);",
+            "public static native boolean dx12AcquireSurface(long surface);\n"
+            "    public static native boolean dx12V2Probe(long ctx);",
+        )
+        manifest = json.loads(
+            (TOOL_DIR / "abi_manifest.json").read_text(encoding="utf-8")
+        )
+        manifest["additions"] = [
+            {"name": "dx12V2Probe", "reason": "unsnapshotted test addition"}
+        ]
+        manifest["methods"].append({
+            "name": "dx12V2Probe",
+            "semantics": "test addition",
+            "crate": "redstone-gpu",
+            "wave": "W6",
+            "status": "implemented",
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_java = Path(tmp) / "Dx12Native.java"
+            bad_java.write_text(java, encoding="utf-8")
+            bad_manifest = Path(tmp) / "abi_manifest.json"
+            bad_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_DIR / "gen_abi.py"),
+                    "--check",
+                    "--java",
+                    str(bad_java),
+                    "--manifest",
+                    str(bad_manifest),
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("snapshot missing Java declaration", proc.stderr)
+        self.assertIn("dx12V2Probe", proc.stderr)
+
+
 class RepositoryGateTests(unittest.TestCase):
     """Integration gates against the checked-in tree."""
 
@@ -291,7 +588,27 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("stubs=17", proc.stdout)
         self.assertIn("cpp_sigs=197", proc.stdout)
         self.assertIn("cpp_sig_exceptions=1", proc.stdout)
+        self.assertIn("additions=0", proc.stdout)
+        self.assertIn("mode=v1", proc.stdout)
         self.assertIn("doc=fresh", proc.stdout)
+
+    def test_contract_json_report(self) -> None:
+        proc = self._run("--check", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["javaNatives"], 197)
+        self.assertEqual(report["frozenExports"], 199)
+        self.assertEqual(report["orphans"], 2)
+        self.assertEqual(report["signatures"], 197)
+        self.assertEqual(report["snapshot"], 197)
+        self.assertEqual(report["cppSigs"], 197)
+        self.assertEqual(report["cppSigExceptions"], ["dx12AsyncSendCommandsReady"])
+        self.assertEqual(report["cppSigUnlisted"], 0)
+        self.assertEqual(report["cppSigStale"], 0)
+        self.assertEqual(report["additions"], [])
+        self.assertEqual(report["additionsMode"], "v1")
+        self.assertEqual(report["doc"], "fresh")
+        self.assertEqual(report["regen"], "safe")
 
     def test_regeneration_is_safe(self) -> None:
         proc = self._run("--check-regen")
@@ -371,6 +688,46 @@ class RepositoryGateTests(unittest.TestCase):
             (data["exports"], data["implemented"], data["stubs"], data["unaccounted"]),
             (199, 182, 17, []),
         )
+        self.assertEqual(data["unregistered"], [])
+        self.assertEqual(data["classes"], [gen_abi.JNI_CLASS])
+        self.assertEqual(data["prefixes"], [gen_abi.SYMBOL_PREFIX])
+
+    def test_source_statuses_rejects_an_unregistered_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            native_src = write_exports(
+                Path(tmp),
+                {
+                    "w6.rs": export_fn(
+                        "Java_com_example_other_Other_dx12Ghost",
+                        "    crate::bridge::ghost()",
+                    )
+                },
+            )
+            with self.assertRaisesRegex(SystemExit, "no registered JNI class prefix"):
+                gen_abi.source_statuses(native_src)
+
+    def test_source_statuses_counts_a_declared_second_class(self) -> None:
+        other = stub_audit.jni_prefix_for_class("com.redstonerender.native.NativeV2")
+        with tempfile.TemporaryDirectory() as tmp:
+            native_src = write_exports(
+                Path(tmp),
+                {
+                    "w6.rs": export_fn(
+                        gen_abi.SYMBOL_PREFIX + "dx12Alpha",
+                        "    crate::bridge::alpha()",
+                    )
+                    + export_fn(
+                        other + "dx12V2New",
+                        "    crate::bridge::v2_new()",
+                    )
+                },
+            )
+            statuses = gen_abi.source_statuses(
+                native_src, (gen_abi.SYMBOL_PREFIX, other)
+            )
+            self.assertEqual(
+                statuses, {"dx12Alpha": "implemented", "dx12V2New": "implemented"}
+            )
 
 
 if __name__ == "__main__":

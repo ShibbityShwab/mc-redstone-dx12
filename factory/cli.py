@@ -1094,6 +1094,9 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
         "guard.save_after": ["factory/"],
         "static.abi_stub_audit": ["factory/", "renderer/tools/abi/",
                                   "renderer/crates/native/src/exports/"],
+        "static.abi_contract": ["factory/", "renderer/tools/abi/",
+                                "renderer/docs/ABI.md",
+                                "renderer/crates/native/src/exports/"],
         "static.validation_log_policy": ["factory/", "renderer/tools/validation/"],
         "static.parity_evidence": ["factory/", "renderer/tools/parity/",
                                    "renderer/docs/PARITY.md", "docs/evidence/"],
@@ -2115,8 +2118,11 @@ def check_abi_stub_audit(repo: Path) -> dict:
             paths["exports"].read_text(encoding="utf-8")
         )
         manifest = gen.load_manifest(paths["manifest"])
-        methods = gen.build_methods(manifest, java, {}, java_exports)
-        rows = audit.audit(paths["rust_exports"])
+        classes = manifest.get("declaration_classes") or [manifest.get("java_class")]
+        prefixes = tuple(audit.jni_prefix_for_class(c) for c in classes if c)
+        additions = gen.load_additions(manifest)
+        methods = gen.build_methods(manifest, java, {}, java_exports, additions)
+        rows = audit.audit(paths["rust_exports"], prefixes=prefixes)
     except SystemExit as exc:
         return {"id": check_id, "name": "ABI v1 export/stub audit",
                 "status": "fail", "detail": f"ABI drift: {exc}",
@@ -2135,10 +2141,14 @@ def check_abi_stub_audit(repo: Path) -> dict:
         if name.strip():
             allow[name.strip()] = reason.strip()
     stubs = [(file_name, name) for file_name, name, status in rows if status == "STUB"]
+    unregistered = [
+        (file_name, name) for file_name, name, status in rows if status == "UNREGISTERED"
+    ]
     stub_names = {name for _, name in stubs}
     unaccounted = [(file_name, name) for file_name, name in stubs if name not in allow]
     stale_allow = sorted(set(allow) - stub_names)
     orphans = [method for method in methods if method.java is None]
+    expected_rows = len(java_exports) + len(additions)
 
     if len(java_exports) != contract["abiExports"]:
         errors.append(f"expected {contract['abiExports']} Java_* exports, found {len(java_exports)}")
@@ -2146,10 +2156,15 @@ def check_abi_stub_audit(repo: Path) -> dict:
         errors.append(f"expected {contract['abiJavaNatives']} Java natives, found {len(java)}")
     if len(orphans) != contract["abiOrphans"]:
         errors.append(f"expected {contract['abiOrphans']} orphan exports, found {len(orphans)}")
-    if len(methods) != len(java_exports):
-        errors.append(f"manifest/method count {len(methods)} != export count {len(java_exports)}")
-    if len(rows) != len(java_exports):
-        errors.append(f"stub audit saw {len(rows)} export bodies, expected {len(java_exports)}")
+    if len(methods) != expected_rows:
+        errors.append(f"manifest/method count {len(methods)} != export count {expected_rows}")
+    if len(rows) != expected_rows:
+        errors.append(f"stub audit saw {len(rows)} export bodies, expected {expected_rows}")
+    if unregistered:
+        errors.append(
+            "exports under no registered JNI class prefix: "
+            + ", ".join(name for _, name in unregistered[:8])
+        )
     if unaccounted:
         errors.append("unaccounted stubs: " + ", ".join(name for _, name in unaccounted[:8]))
     if stale_allow:
@@ -2176,8 +2191,170 @@ def check_abi_stub_audit(repo: Path) -> dict:
             "stubs": len(stubs),
             "intentional": len(stubs) - len(unaccounted),
             "unaccounted": [{"file": f, "export": n} for f, n in unaccounted],
+            "unregistered": [{"file": f, "symbol": n} for f, n in unregistered],
+            "additions": [addition["name"] for addition in additions],
             "staleAllowlist": stale_allow,
             "errors": errors,
+        },
+    }
+
+
+ABI_CONTRACT_DEFAULTS = {
+    "description": (
+        "ABI v1 contract checked by static.abi_contract from the live gen_abi.py --check "
+        "report. Counts are the frozen 197 declarations / 199 exports / 2 orphans and "
+        "197 frozen C++ bridge descriptors with exactly one reviewed Java-wins exception."
+    ),
+    "exports": 199,
+    "javaNatives": 197,
+    "orphans": 2,
+    "cppSigs": 197,
+    "cppSigExceptions": ["dx12AsyncSendCommandsReady"],
+    "additionsMode": "v1",
+    "additions": [],
+}
+
+
+def _abi_contract(repo: Path) -> dict:
+    """The ABI contract, overridable by factory/policy.json `abiContract`."""
+    out = {
+        key: (list(value) if isinstance(value, list) else value)
+        for key, value in ABI_CONTRACT_DEFAULTS.items()
+    }
+    try:
+        overrides = load_policy(repo).get("abiContract") or {}
+    except Exception:
+        return out
+    if not isinstance(overrides, dict):
+        return out
+    for key in ("exports", "javaNatives", "orphans", "cppSigs"):
+        if overrides.get(key) is None:
+            continue
+        try:
+            out[key] = int(overrides[key])
+        except (TypeError, ValueError):
+            pass
+    for key in ("cppSigExceptions", "additions"):
+        if overrides.get(key) is not None:
+            try:
+                out[key] = [str(value) for value in overrides[key]]
+            except TypeError:
+                pass
+    if overrides.get("additionsMode") is not None:
+        out["additionsMode"] = str(overrides["additionsMode"])
+    return out
+
+
+def check_abi_contract(repo: Path) -> dict:
+    """Run the canonical ABI gate and assert the v1 contract shape.
+
+    This is the unit-tier sensor for the descriptor chain: the generator itself
+    proves Java source -> descriptor snapshot -> Rust export shape -> frozen C++
+    bridge types, and this check pins the counts, the single reviewed exception,
+    zero unlisted/stale exceptions, and the additions mode.
+    """
+    check_id = "static.abi_contract"
+    gen = repo / "renderer" / "tools" / "abi" / "gen_abi.py"
+    if not gen.exists():
+        return {"id": check_id, "name": "ABI v1 contract (descriptor chain)",
+                "status": "fail", "detail": f"missing {rel(repo, gen)}",
+                "data": {"errors": [f"missing {rel(repo, gen)}"]}}
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(gen), "--check", "--json"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"id": check_id, "name": "ABI v1 contract (descriptor chain)",
+                "status": "fail", "detail": f"gen_abi.py --check failed to run: {exc}",
+                "data": {"errors": [str(exc)]}}
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        detail = tail[-1] if tail else f"exit {proc.returncode}"
+        return {"id": check_id, "name": "ABI v1 contract (descriptor chain)",
+                "status": "fail", "detail": f"gen_abi.py --check failed: {detail}",
+                "data": {"errors": tail[-8:], "exit": proc.returncode}}
+    try:
+        report = json.loads(proc.stdout)
+    except (TypeError, ValueError) as exc:
+        return {"id": check_id, "name": "ABI v1 contract (descriptor chain)",
+                "status": "fail", "detail": f"gen_abi.py --check emitted no JSON report: {exc}",
+                "data": {"errors": [str(exc)]}}
+
+    contract = _abi_contract(repo)
+    errors: list[str] = []
+    if report.get("javaNatives") != contract["javaNatives"]:
+        errors.append(
+            f"javaNatives={report.get('javaNatives')} != {contract['javaNatives']}"
+        )
+    if report.get("frozenExports") != contract["exports"]:
+        errors.append(
+            f"frozenExports={report.get('frozenExports')} != {contract['exports']}"
+        )
+    if report.get("orphans") != contract["orphans"]:
+        errors.append(f"orphans={report.get('orphans')} != {contract['orphans']}")
+    if report.get("cppSigs") != contract["cppSigs"]:
+        errors.append(f"cppSigs={report.get('cppSigs')} != {contract['cppSigs']}")
+    exceptions = sorted(report.get("cppSigExceptions") or [])
+    if exceptions != sorted(contract["cppSigExceptions"]):
+        errors.append(
+            f"cppSigExceptions={exceptions} != {sorted(contract['cppSigExceptions'])}"
+        )
+    if report.get("cppSigUnlisted") != 0:
+        errors.append(f"cppSigUnlisted={report.get('cppSigUnlisted')} (expected 0)")
+    if report.get("cppSigStale") != 0:
+        errors.append(f"cppSigStale={report.get('cppSigStale')} (expected 0)")
+    if report.get("unaccounted") != 0:
+        errors.append(f"unaccounted={report.get('unaccounted')} (expected 0)")
+    # Descriptor chain: every Java declaration is in the snapshot, and the
+    # generator's source/snapshot/Rust/C++ comparison is fresh and merge-safe.
+    if report.get("signatures") != report.get("javaNatives"):
+        errors.append(
+            f"descriptor signatures={report.get('signatures')} != "
+            f"javaNatives={report.get('javaNatives')}"
+        )
+    if report.get("snapshot") != report.get("javaNatives"):
+        errors.append(
+            f"snapshot={report.get('snapshot')} != javaNatives={report.get('javaNatives')}"
+        )
+    if report.get("doc") != "fresh":
+        errors.append(f"ABI doc is {report.get('doc')!r}, expected 'fresh'")
+    if report.get("regen") != "safe":
+        errors.append(f"regeneration is {report.get('regen')!r}, expected 'safe'")
+    additions = sorted(report.get("additions") or [])
+    if additions != sorted(contract["additions"]):
+        errors.append(f"additions={additions} != {sorted(contract['additions'])}")
+    if report.get("additionsMode") != contract["additionsMode"]:
+        errors.append(
+            f"additionsMode={report.get('additionsMode')!r} != "
+            f"{contract['additionsMode']!r}"
+        )
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        addition_count = len(additions)
+        detail = (
+            f"{report['frozenExports']} exports ({report['javaNatives']} Java + "
+            f"{report['orphans']} orphans); cpp_sigs={report['cppSigs']} "
+            f"exceptions={len(exceptions)} unlisted=0 stale=0; descriptors "
+            f"{report['signatures']}/{report['snapshot']}; additions={addition_count} "
+            f"mode={report['additionsMode']}; doc=fresh regen=safe"
+        )
+    return {
+        "id": check_id,
+        "name": "ABI v1 contract (descriptor chain)",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "errors": errors,
+            "contract": {key: value for key, value in contract.items()
+                         if key != "description"},
+            "report": report,
         },
     }
 
@@ -2603,6 +2780,7 @@ def static_checks(repo: Path) -> list[dict]:
                check_context_budget, check_factory_instance, check_client_kill_scope,
                check_sensors, check_gfx_scenes, check_offline_launch,
                check_world_template, check_spec_pins, check_abi_stub_audit,
+               check_abi_contract,
                check_validation_log_policy, check_parity_evidence,
                check_lod_floor, check_feature_status):
         try:
@@ -2861,6 +3039,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.world_template", check_world_template),
                         ("static.spec_pins", check_spec_pins),
                         ("static.abi_stub_audit", check_abi_stub_audit),
+                        ("static.abi_contract", check_abi_contract),
                         ("static.validation_log_policy", check_validation_log_policy),
                         ("static.parity_evidence", check_parity_evidence),
                         ("static.lod_floor", check_lod_floor),

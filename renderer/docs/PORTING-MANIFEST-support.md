@@ -105,6 +105,11 @@ Java (`count`), not `GetArrayLength` (`:80-109`).
 **Naming/inventory.** `Java_com_xgdt_dx12_dx12_Dx12Native_<method>`; class/package must stay
 `com.xgdt.dx12.dx12.Dx12Native` (`jni_bridge.cpp:1-2`). No `_1` escaping exists (no native method name has `_`);
 keep it that way or export names change. 197 natives / 199 exports / 2 orphans (§0) — CI diff both ways.
+The audit prefix is not hardcoded: `stub_audit.py` reads `abi_manifest.json` `declaration_classes` (plus
+`--class`), so a second declaration class is counted, and a `Java_*` export under no registered prefix fails
+as `UNREGISTERED` instead of disappearing. A v2 addition must be listed in the manifest `additions` slot
+(`{name, reason}`), anchored in `data/java-signatures.txt`, and implemented, never a stub
+(`gen_abi.py --check` prints `additions=N mode=v2`; `static.abi_contract` re-checks the live report).
 
 **Handles.** `jlong` = `reinterpret_cast` of a raw pointer (`jni_bridge.cpp:13-20`; `jni_bridge_p6.cpp:18-28`;
 `jni_bridge_p33.cpp:82-85`); no registry/generation/kind check — a stale handle is arbitrary memory.

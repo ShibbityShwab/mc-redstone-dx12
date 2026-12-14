@@ -1,6 +1,9 @@
 {
   "abi_version": 1,
   "java_class": "com.xgdt.dx12.dx12.Dx12Native",
+  "declaration_classes": [
+    "com.xgdt.dx12.dx12.Dx12Native"
+  ],
   "generated_by": "renderer/tools/abi/gen_abi.py",
   "source_of_truth": "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java (declarations) + native/out/dx12_mc.dll (symbols)",
   "status_policy": {
@@ -9,6 +12,8 @@
     "gate": "renderer/tools/abi/gen_abi.py --check fails if the manifest, Rust source, allowlist or renderer/docs/ABI.md disagree."
   },
   "intentional_stub_allowlist": "renderer/tools/abi/intentional_stubs.txt",
+  "additions": [],
+  "additions_policy": "ABI v2 additions are {name, reason} records for new Java natives in a declared class. Each must be listed in `methods` with status implemented, absent from the frozen export snapshot, and anchored in data/java-signatures.txt by --dump-signatures in the same reviewed change. The slot is mandatory: v1 declares it empty (`mode=v1`). A second declaration class belongs in `declaration_classes`; gen_abi.py still generates only the v1 class until an owner-approved v2 generator change.",
   "orphans": [
     "dx12DrawIndexedIndirectCount",
     "dx12RtGbufferWaterMask"

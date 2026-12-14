@@ -169,8 +169,12 @@ class FactoryCliTest(unittest.TestCase):
                      "factoryInstance": "TestFactory", "userSave": "New World",
                      "harnessSave": "FrozenAB2"},
             "w6": {"abiExports": 2, "abiJavaNatives": 1, "abiOrphans": 1},
+            "abiContract": {"exports": 2, "javaNatives": 1, "orphans": 1,
+                            "cppSigs": 1, "cppSigExceptions": [],
+                            "additionsMode": "v1", "additions": []},
             "evals": {"gateChecks": [
-                "static.abi_stub_audit", "static.validation_log_policy",
+                "static.abi_stub_audit", "static.abi_contract",
+                "static.validation_log_policy",
                 "static.parity_evidence", "static.lod_floor",
                 "static.feature_status",
             ]},
@@ -253,7 +257,19 @@ class FactoryCliTest(unittest.TestCase):
               "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha\n"
               "   2  0  00001010 "
               "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan\n")
+        # The frozen bridges are the C++ half of the descriptor chain.
+        write(self.repo / "native/src/jni_bridge_fixture.cpp",
+              "JNIEXPORT jint JNICALL "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha("
+              "JNIEnv* env, jclass clazz) { return 0; }\n"
+              "JNIEXPORT jboolean JNICALL "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan("
+              "JNIEnv* env, jclass clazz) { return 0; }\n")
         write(self.repo / "renderer/tools/abi/abi_manifest.json", json.dumps({
+            "abi_version": 1,
+            "java_class": "com.xgdt.dx12.dx12.Dx12Native",
+            "declaration_classes": ["com.xgdt.dx12.dx12.Dx12Native"],
+            "additions": [],
             "methods": [
                 {"name": "dx12Alpha", "semantics": "fixture", "crate": "redstone-gpu",
                  "wave": "W6", "status": "stub"},
@@ -263,16 +279,47 @@ class FactoryCliTest(unittest.TestCase):
             "orphans": ["dx12Orphan"],
         }))
         write(self.repo / "renderer/tools/abi/intentional_stubs.txt",
-              "dx12Alpha # fixture intentional stub\n")
-        write(self.repo / "renderer/crates/native/src/exports/w6.rs",
-              "pub extern \"system\" fn "
-              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha(env: (), class: ()) -> jint {\n"
-              "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })\n"
-              "}\n"
-              "pub extern \"system\" fn "
-              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan(env: (), class: ()) -> jboolean {\n"
-              "    crate::bridge::orphan()\n"
+              "dx12Alpha # fixture intentional stub\n"
+              "dx12Orphan # fixture intentional orphan stub\n")
+        write(self.repo / "renderer/tools/abi/data/java-signatures.txt",
+              "# fixture descriptor snapshot\n"
+              "public final class com.xgdt.dx12.dx12.Dx12Native {\n"
+              "  public static native int dx12Alpha();\n"
+              "    descriptor: ()I\n"
               "}\n")
+        write(self.repo / "renderer/tools/abi/data/cpp-java-signature-exceptions.txt",
+              "# fixture: no accepted Java/C++ divergences\n")
+        # Canonical generated stubs; the real generator then emits ABI.md and
+        # normalises the export tree, so --check has a complete contract to gate.
+        write(self.repo / "renderer/crates/native/src/exports/w6.rs",
+              "//! fixture exports\n"
+              "\n"
+              "use super::*;\n"
+              "\n"
+              "#[unsafe(no_mangle)]\n"
+              "pub extern \"system\" fn "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha(\n"
+              "    mut env: EnvUnowned<'_>,\n"
+              "    _class: JClass<'_>,\n"
+              ") -> jint {\n"
+              "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })\n"
+              "        .resolve::<ThrowRuntimeExAndDefault>()\n"
+              "}\n"
+              "\n"
+              "#[unsafe(no_mangle)]\n"
+              "pub extern \"system\" fn "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan(\n"
+              "    mut env: EnvUnowned<'_>,\n"
+              "    _class: JClass<'_>,\n"
+              ") -> jboolean {\n"
+              "    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })\n"
+              "        .resolve::<ThrowRuntimeExAndDefault>()\n"
+              "}\n")
+        proc = subprocess.run(
+            [sys.executable,
+             str(self.repo / "renderer" / "tools" / "abi" / "gen_abi.py")],
+            cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
         write(self.repo / "docs/STATUS.md",
               "# fixture status\n"
@@ -373,7 +420,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 17)
+        self.assertEqual(len(data["checks"]), 18)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -419,7 +466,8 @@ class FactoryCliTest(unittest.TestCase):
 
     def test_w6_static_gates_and_drift(self):
         self._make_static_fixture()
-        w6_checks = ("static.abi_stub_audit", "static.validation_log_policy",
+        w6_checks = ("static.abi_stub_audit", "static.abi_contract",
+                     "static.validation_log_policy",
                      "static.parity_evidence", "static.lod_floor",
                      "static.feature_status")
         rc, data, _ = run_factory(self.repo, "check-static")
@@ -453,7 +501,8 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(bad["status"], "fail")
         self.assertIn("unaccounted", bad["detail"])
         write(self.repo / "renderer/tools/abi/intentional_stubs.txt",
-              "dx12Alpha # fixture intentional stub\n")
+              "dx12Alpha # fixture intentional stub\n"
+              "dx12Orphan # fixture intentional orphan stub\n")
 
         # A local sink log with a real ERROR class must fail on re-audit.
         write(self.repo / "dll-diag-validation-fixture.log",
@@ -524,6 +573,88 @@ class FactoryCliTest(unittest.TestCase):
         write(features_path, json.dumps(features))
 
         # Restored fixtures are green again.
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+
+    def test_abi_contract_sensor_and_drift(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {c["id"]: c for c in data["checks"]}
+        check = ids["static.abi_contract"]
+        self.assertEqual(check["status"], "pass", check)
+        self.assertIn("cpp_sigs=1", check["detail"])
+        self.assertIn("exceptions=0", check["detail"])
+        self.assertEqual(check["data"]["report"]["additionsMode"], "v1")
+        self.assertEqual(check["data"]["report"]["cppSigExceptions"], [])
+        self.assertEqual(check["data"]["report"]["cppSigUnlisted"], 0)
+
+        # A stale Java/C++ exception fails the canonical gate; the sensor
+        # surfaces the gate's own output instead of re-implementing it.
+        exceptions_path = (
+            self.repo / "renderer/tools/abi/data/cpp-java-signature-exceptions.txt"
+        )
+        write(exceptions_path, "dx12Alpha # stale fixture exception\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.abi_contract"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("gen_abi.py --check failed", bad["detail"])
+        self.assertTrue(
+            any("stale" in err for err in bad["data"]["errors"]), bad["data"]["errors"]
+        )
+        write(exceptions_path, "# fixture: no accepted Java/C++ divergences\n")
+
+        # An addition must carry a descriptor anchor in the snapshot: a new
+        # Java native plus an additions entry still fails --check today.
+        java_path = (
+            self.repo / "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        )
+        manifest_path = self.repo / "renderer/tools/abi/abi_manifest.json"
+        original_java = java_path.read_text(encoding="utf-8")
+        original_manifest = manifest_path.read_text(encoding="utf-8")
+        write(
+            java_path,
+            original_java.replace(
+                "  public static native int dx12Alpha();",
+                "  public static native int dx12Alpha();\n"
+                "  public static native boolean dx12Beta();",
+            ),
+        )
+        manifest = json.loads(original_manifest)
+        manifest["additions"] = [
+            {"name": "dx12Beta", "reason": "fixture v2 addition"}
+        ]
+        manifest["methods"].append({
+            "name": "dx12Beta", "semantics": "fixture v2 addition",
+            "crate": "redstone-gpu", "wave": "W6", "status": "implemented",
+        })
+        write(manifest_path, json.dumps(manifest))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.abi_contract"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertTrue(
+            any("snapshot missing Java declaration" in err
+                for err in bad["data"]["errors"]),
+            bad["data"]["errors"],
+        )
+        write(java_path, original_java)
+        write(manifest_path, original_manifest)
+
+        # The sensor owns the policy expectation: a mode mismatch is a failure.
+        policy_path = self.repo / "factory" / "policy.json"
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        policy["abiContract"]["additionsMode"] = "v2"
+        write(policy_path, json.dumps(policy))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.abi_contract"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("additionsMode", bad["detail"])
+        policy["abiContract"]["additionsMode"] = "v1"
+        write(policy_path, json.dumps(policy))
+
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
 

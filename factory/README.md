@@ -76,7 +76,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, W6 ABI/stub audit, validation-log policy, parity evidence freshness, LOD floor + feature status, context budget | no |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, W6 ABI/stub audit + descriptor-chain contract, validation-log policy, parity evidence freshness, LOD floor + feature status, context budget | no |
 | `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
@@ -137,7 +137,10 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   Windows Developer Mode and are not gated. Report-only until it has a pass history.
 - **W6 static gates (CPU-only).** `static.abi_stub_audit` imports the canonical
   `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
-  unaccounted stubs. `static.validation_log_policy` reads
+  unaccounted stubs. `static.abi_contract` re-runs `gen_abi.py --check --json` and pins
+  `cpp_sigs=197`, exactly 1 reviewed Java/C++ exception, 0 unlisted/stale, the
+  descriptor chain (197/197) and the additions mode (`additions=0 mode=v1`); the
+  `abiContract` expectations live in `policy.json`. `static.validation_log_policy` reads
   `renderer/tools/validation/{policy,evidence}.json` (0 ERROR/CORRUPTION, warning 820
   documented W2 debt; a local sink log is re-audited when present).
   `static.parity_evidence` recomputes `renderer/tools/parity/evidence.json` static gates
