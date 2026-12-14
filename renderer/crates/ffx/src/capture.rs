@@ -13,6 +13,11 @@
 //! * The first frame has no previous view-projection, so it emits exactly zero MVs and stores
 //!   `prev = cur`; a synthetic (depth-only) frame never advances the previous matrix.
 //! * Capture textures live per command-list slot (3 slots, the W2 ring depth).
+//! * The capture also owns the shared camera-motion metric and per-stage reset pulse
+//!   ([`crate::motion::SharedMotionPulse`], `rt_motion_policy` / `ngxDlssMotionTakeReset`):
+//!   it is computed from the exact `curVP`/`prevVP`/`invVP` the MV shader uses, once per
+//!   captured frame, and every temporal stage queries its own history through
+//!   [`FrameCapture::take_motion_reset`].
 
 #![allow(unsafe_code)] // the MV pass is raw D3D12; every pointer is scoped to one call.
 
@@ -23,6 +28,10 @@ use redstone_gpu::{
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr;
+
+use crate::motion::{
+    MotionEstimate, MotionInputs, MotionPolicyConfig, MotionStage, SharedMotionPulse,
+};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::{
     D3D_ROOT_SIGNATURE_VERSION_1, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -229,6 +238,9 @@ pub struct FrameCapture {
     synthetic_frames: u64,
     capture_frames: u64,
     last_summary: String,
+    /// The shared per-frame camera-motion metric + per-stage reset policy
+    /// (`gMotionLast` / `gMotionStage` / `gMotionStageCache` in `ngx_dlss_render.cpp`).
+    motion: SharedMotionPulse,
 }
 
 impl Default for FrameCapture {
@@ -247,6 +259,7 @@ impl Default for FrameCapture {
             synthetic_frames: 0,
             capture_frames: 0,
             last_summary: "(none)".to_owned(),
+            motion: SharedMotionPulse::new(MotionPolicyConfig::from_env()),
         }
     }
 }
@@ -320,6 +333,26 @@ impl FrameCapture {
         self.capture
             .as_ref()
             .map(|capture| (capture.slot, capture.frame_id))
+    }
+
+    /// `ngxDlssMotionTakeReset`: does this temporal stage drop its history this frame?
+    ///
+    /// The metric was computed from the matrices the MV shader used, so the answer describes the
+    /// motion vectors this frame's consumers actually received. Each stage owns its own history,
+    /// latch and cooldown; a repeated query in one frame returns the cached decision.
+    pub fn take_motion_reset(&mut self, stage: MotionStage) -> bool {
+        self.motion.take_reset(stage, self.frame_id)
+    }
+
+    /// The last shared motion estimate (stale if no capture ran this frame, like the frozen host).
+    #[must_use]
+    pub fn motion_estimate(&self) -> MotionEstimate {
+        self.motion.estimate()
+    }
+
+    /// `ngxDlssSetMotionPolicy`: change the reset thresholds without clearing stage history.
+    pub fn set_motion_policy(&mut self, config: MotionPolicyConfig) {
+        self.motion.set_config(config);
     }
 
     /// Record the 8x8 capture pass into an already-open command list.
@@ -411,6 +444,27 @@ impl FrameCapture {
                 w: render.0.max(out.0),
                 h: render.1.max(out.1),
             });
+        }
+
+        // Shared motion metric (`updateMotionMetric`, ngx_dlss_render.cpp:761-777). The effective
+        // `prevVP` must be the one the MV shader uses: `prev = cur` until history exists or right
+        // after a reset (so a zero-MV first frame measures as zero motion). A synthetic capture
+        // must never overwrite the estimate: its identity matrices would report "stationary" for
+        // a fast camera, the one combination that must not look safe.
+        if !synthetic_mv {
+            let previous = if self.has_prev && !self.mv_reset {
+                self.prev_view_proj
+            } else {
+                camera.view_proj
+            };
+            let inputs = MotionInputs {
+                cur_view_proj: &camera.view_proj,
+                prev_view_proj: &previous,
+                inv_view_proj: &camera.inv_view_proj_jittered,
+                camera_position: camera.camera_pos,
+                render,
+            };
+            self.motion.observe(&inputs);
         }
 
         // Recreating capture textures under recorded work needs a queue idle, exactly like the
@@ -962,5 +1016,19 @@ mod tests {
         assert!(capture.mv_reset);
         assert!(!capture.has_prev);
         assert_eq!(capture.frame_id(), 1);
+    }
+
+    #[test]
+    fn the_shared_motion_pulse_starts_closed_and_is_per_frame() {
+        let mut capture = FrameCapture::default();
+        capture.set_motion_policy(crate::motion::MotionPolicyConfig::default());
+        // No capture has run yet: the pulse must never invent a reset (`gMotionHaveFrame == false`).
+        assert!(!capture.take_motion_reset(MotionStage::Nrc));
+        assert!(!capture.motion_estimate().valid);
+        // The estimate is only written by a real capture; the synthetic depth-only path keeps the
+        // last real metric (its identity matrices must not look stationary).
+        capture.begin_frame(true);
+        assert_eq!(capture.frame_id(), 1);
+        assert!(!capture.take_motion_reset(MotionStage::Nrc));
     }
 }

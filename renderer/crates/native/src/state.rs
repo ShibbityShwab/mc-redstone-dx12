@@ -68,6 +68,7 @@ use redstone_ffx::FfxError;
 use redstone_ffx::framegen::{
     CameraBasis, FramegenRuntime, PrepareInputs, PresentCallback, SwapChainRequest,
 };
+use redstone_ffx::motion::MotionStage;
 use redstone_ffx::radiance_cache::{NrcConfig, NrcRuntime};
 use redstone_ffx::upscale::{CameraParams, UpscaleInputs};
 use redstone_rt::scene::SectionUpload;
@@ -2599,6 +2600,11 @@ impl Bridge {
                 return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
             }
         };
+        // The shared motion pulse for the NRC stage (`ngxDlssMotionTakeReset(NGX_MOTION_STAGE_NRC)`).
+        // The capture computed the metric from the exact matrices the MV shader used this frame;
+        // NRC only acts on the pulse together with a real camera translation (the frozen
+        // `motion && cameraDelta > 4` predicate), so a fast look-around cannot reset the cache.
+        let motion_reset = session.capture.take_motion_reset(MotionStage::Nrc);
         let mut inputs = redstone_ffx::radiance_cache::NrcFrameInputs {
             context: &mut encoder.context,
             depth,
@@ -2607,6 +2613,7 @@ impl Bridge {
             scene_color,
             tlas_gpu_va,
             scene_bounds,
+            motion_reset,
             camera,
             render_size: (width as u32, height as u32),
         };

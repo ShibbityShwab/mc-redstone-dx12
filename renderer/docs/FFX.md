@@ -1294,10 +1294,12 @@ Deferred in this milestone, with the blocker:
    path owns that ordering); a no-blit frame with `hud_native=1` keeps the GUI in the main target
    fallback rather than the native overlay.
 5. **Motion policy**: the frozen `rt_motion_policy` (max/p99 camera-motion reset, graduated relax,
-   per-stage reset pulses) is not ported. FSR4 resets on config change, first frame, `dx12DlssReset`
-   (level/size/camera jump from Java) and synthetic-MV frames; the motion-metric path is deferred.
-6. **Unused capture API**: `dx12DlssSetExternalCapture`, motion snapshot/reset-pixel exports remain
-   ABI-v1 stubs; FSR4 does not need them.
+   per-stage reset pulses) is ported in `redstone-ffx::motion` and owned by `FrameCapture`; NRC
+   consumes the shared pulse (the `teleport(motion)` reset branch, §9.4). FSR4 still resets on
+   config change, first frame, `dx12DlssReset` (level/size/camera jump from Java) and synthetic-MV
+   frames; moving FSR4/FG/denoise onto the shared pulse is W6 capture-placement work.
+6. **Unused capture API**: `dx12DlssSetExternalCapture` and the motion snapshot/reset-pixel helpers
+   have no Java native in ABI v1 and are intentionally not exported; FSR4 does not need them.
 7. **Upscale params/CAS — delivered (W5.8)**: `dx12SetUpscaleParams` records mode/sharpness
    (clamped) and selects the CAS fullscreen variant on the non-upscaler present
    (`upscale_mode=1 && sharpness>0`, `psoSharpen`/`psoHdrSharpen`), never over an FSR4 output.
@@ -1472,15 +1474,34 @@ Implemented and GPU-proven (§8.5, §8.7):
   `CommandContext`, the 544 B `NrcGpuParams` cbuffer (frozen offsets), the CBV+2-table root
   signature with 19 descriptors, per-size working buffers (`heldTarget`/`heldPrev`/`gridSlot`/
   `heldSlot`/`trainSlot`/`metric`/`gridGeom`/`gridVis`/`giCalib`), the scene-box/reset/learning-rate
-  heuristics, and the host-side calibration reduction (`kAmb`/`kSun`/`ratio`/region means) from the
-  polled readback;
+  heuristics **including the shared motion pulse**, and the host-side calibration reduction
+  (`kAmb`/`kSun`/`ratio`/region means) from the polled readback;
 * the JNI surface: `dx12NrcConfigure` records/clamps; `dx12NrcPrewarm` starts the worker (and
   refuses without a session device); `dx12NrcEnsure` allocates the five buffers and binds the
   contract, returning `false` while the worker compiles and logging a typed failure once;
   `dx12NrcStatus` polls and never claims more than exists; `dx12NrcFrame` resolves the four texture
   handles + TLAS + 86-float camera block and records the chain; `dx12NrcDiag` returns the frozen
   33-float array; `dx12NrcShutdown` drains the device and destroys the context, keeping the signed
-  DLL loaded (`PORTING-MANIFEST-ffx.md` §8).
+  DLL loaded (`PORTING-MANIFEST-ffx.md` §8);
+* **the shared camera-motion metric and reset pulse**: `rt_motion_policy`'s frustum-lattice metric
+  (4/8/16-block planes, p99, render-height scaling, convention-free NDC-z discovery) and its
+  per-stage policy (hysteretic latch, graduated `relax`, `cooldown_frames`) are `redstone-ffx::motion`,
+  computed once per capture from the exact `curVP`/`prevVP`/`invVP` the MV shader used
+  (`FrameCapture::record`) and queried by NRC as `NrcFrameInputs::motion_reset`. This enables the
+  frozen `teleport(motion)` branch (`motion && cameraDelta > 4` blocks), the shared cooldown
+  suppression counter/log, the `DX12_RT_DENOISE_MOTION_{RESET,SOFT,COOLDOWN}` overrides and the
+  resolution scaling; a fast look-around produces the pulse but no translation and therefore never
+  invalidates the world-space cache.
+
+**Reset-cadence evidence (2026-12-14, warm all-on).** The A/B left NRC at **4 resets on the frozen
+C++ oracle vs 2 in the port** for the same warm scene. The oracle's own log names the missing class:
+`RESET #3 at frame 395: reason=teleport(motion) detail=8.4789 … motion=1` — an 8.48-block pose
+relocation inside an unchanged scene box, below the 16-block `camera-jump` threshold, caught only by
+the shared pulse. The port now takes that branch: CPU tests pin the metric (static camera = exactly
+0 px; rotation and translation > 0; the metric doubles at 1440p), the policy (latch/hysteresis, one
+reset per 6-frame cooldown, graduated relax) and the NRC decision (pulse alone does not reset; pulse
+plus `cameraDelta > 4` does; cooldown suppression is counted and logged). The in-world before/after
+is the warm dynamic all-on bench pair in §10 item 7; this task launched no client.
 
 Deferred, with the blocker:
 
@@ -1490,10 +1511,13 @@ Deferred, with the blocker:
    the traced sets).
 2. **Local block lights**: `LightMisc.x` is always 0 in this milestone, so `LocalLights()` returns
    0; wiring the frozen `rtx_lights` block (8 nearest lights) is a follow-on, not an A–D risk.
-3. **Shared motion pulse**: the frozen reset heuristic also consumes the shared camera-motion pulse
-   (`ngxDlssMotionTakeReset`); the W2 motion policy is not ported, so only the box/camera/sun
-   thresholds feed `decide_reset` here. A teleport inside an unchanged box therefore relies on the
-   camera-jump threshold (16 blocks).
+3. **Pulse consumers beyond NRC**: the shared metric/policy is live (one pulse per captured frame,
+   owned by `FrameCapture`) and NRC consumes it, but FSR4, frame generation and the hand denoiser
+   still reset on their own latches / `dx12DlssReset`. Moving them onto
+   `FrameCapture::take_motion_reset` is W6 capture-placement work (the same ordering the FG attach
+   and the `ui` route touch). No JNI export changed: the frozen `ngxDlssMotionSnapshot` /
+   reset-pixel helpers were internal C++ APIs with no Java native, so the 199-export ABI is
+   unchanged.
 4. **Capacity-defining config changes**: `res_div`/`train_samples`/`holdout_samples` are baked into
    the provider at create time; `ensure`/`record_frame` return `ContextRecreateRequired` when the
    current render needs more records than the context was created for. A full recreate-under-idle
@@ -1517,8 +1541,10 @@ Deferred, with the blocker:
    create) + a PQ present-callback HUD. W5.8 delivered the **blit** PQ HUD (`psoHdrHud`
    equivalent), which is what runs today because `framegen_attach` refuses HDR10; opening the FG
    gate needs the callback's PQ PSO/self-test and the FI colour space.
-3. **Motion policy + capture placement (W6)**: port `rt_motion_policy` and decide whether to move
-   `capture.rs` into `redstone-rt` as the manifest names it.
+3. **Motion policy (ported) + capture placement (W6)**: `rt_motion_policy` is live in
+   `redstone-ffx::motion` and NRC consumes the pulse; decide whether `capture.rs` moves into
+   `redstone-rt` as the manifest names it and whether FSR4/FG/hand-denoise move onto
+   `take_motion_reset`.
 4. **`ui` route (optional)**: register the HUD as the swapchain's `uiResource` and A/B it against
    the callback route; `DX12_FG_HUD=ui` currently degrades to the blit.
 5. **RR live path (W5.6, done offscreen)**: the three shaders are build-time artifacts, the
@@ -1529,9 +1555,34 @@ Deferred, with the blocker:
    `rt_nrc=1`, then verify `NrcCache: provider/context/contract ready`, the `[dx12-nrc-gi] frame 1`
    line, the periodic `metric f=`/`gi f=` lines, and the Java `nrc diag:` line (counters, canary,
    `relL1` trend, `ratio`). The offscreen chain is green (§8.7); the in-world gate is the image
-   part (`relL1` falling over a run, mean-preserving composite, no DEVICE_HUNG/TDR). The two
-   non-image follow-ons are the local-light block (§9.4 item 2) and the shared motion pulse
-   (item 3).
+   part (`relL1` falling over a run, mean-preserving composite, no DEVICE_HUNG/TDR). The remaining
+   non-image follow-on is the local-light block (§9.4 item 2); the shared motion pulse now feeds the
+   reset decision and its other consumers are §9.4 item 3.
+7. **Warm dynamic reset-cadence A/B (lead; this task launched no client)**: the normal-animation
+   parity scenario with the full stack (not `tick freeze`), the same pair that produced the 4-vs-2
+   resets. Read `[dx12-nrc-gi] RESET #… reason=…`, the suppression line and the per-stage
+   `[dx12-motion]` pulse lines from `dll-diag.log`; compare `resets`, `drift` and the GI ratio in
+   the `metric f=` lines.
+
+   ```powershell
+   # C++ oracle leg
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+     -Mode matrix -Scenarios bench\scenarios\parity-dynamic.json -Tag cpp-warm-allon `
+     -PidScoped -InstanceId DX12-26.4-factory -NoBuild `
+     -DllPath native\out\dx12_mc.dll `
+     -Overrides "amd_fg=0;hdr=0;render_scale=100;hud_native=0"
+
+   # Rust leg (the same command, Rust DLL + tag)
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+     -Mode matrix -Scenarios bench\scenarios\parity-dynamic.json -Tag rust-warm-allon `
+     -PidScoped -InstanceId DX12-26.4-factory -NoBuild `
+     -DllPath renderer\out\dx12_mc.dll `
+     -Overrides "amd_fg=0;hdr=0;render_scale=100;hud_native=0"
+   ```
+
+   `nrc_gain=25`, `upscale_mode=0`, `rt_shadow_strength=55`, `rt_sun_angle=0.267` and
+   `rt_samples=4` are the instance/profile values of the recorded pair; the harness pins the last
+   three and the instance keeps the first two.
 
 **After W5.8**: CAS sharpening and the HDR10 present (world, FSR4 output and the blit HUD) are
 implemented and offscreen-proven (§8.8); `dx12SetHdrConfig`/`dx12GetHdrStatus` are wired. What

@@ -22,12 +22,15 @@
 //! * [`radiance_cache`] — Radiance Caching (NRC 0.9.0): the config contract, the worker-thread
 //!   context prewarm, the five provider buffers, honest status, and the synthetic
 //!   context/contract/inference/readback probe (`nrc_gi.cpp`, `fsr_radiance_cache.cpp`);
+//! * [`motion`] — the shared camera-motion metric and per-stage reset pulse
+//!   (`rt_motion_policy.{h,cpp}`, `ngxDlssMotionTakeReset`), owned by [`capture::FrameCapture`];
 //! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
 //!
-//! The Rust frame-capture layer (depth + camera motion vectors) is W2 work that has not landed,
-//! so the in-game blit/present handoff is deferred; [`upscale::Fsr4Runtime::dispatch`] is usable
-//! with caller-owned resources and is exercised by the synthetic GPU probe
-//! (`tests/fsr4_gpu.rs`). See `renderer/docs/FFX.md`.
+//! The frame-capture layer (depth + camera motion vectors) is live in [`capture`]; the shared
+//! motion policy currently feeds Radiance Caching, and moving the other temporal stages onto it is
+//! W6 capture-placement work. [`upscale::Fsr4Runtime::dispatch`] is usable with caller-owned
+//! resources and is exercised by the synthetic GPU probe (`tests/fsr4_gpu.rs`). See
+//! `renderer/docs/FFX.md`.
 
 #![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -39,6 +42,7 @@ pub mod contract;
 pub mod framegen;
 pub mod guarded;
 pub mod loader;
+pub mod motion;
 pub mod radiance_cache;
 pub mod rayregen;
 pub mod upscale;

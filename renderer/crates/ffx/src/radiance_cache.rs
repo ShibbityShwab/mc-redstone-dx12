@@ -2366,6 +2366,12 @@ pub struct NrcFrameInputs<'a> {
     pub tlas_gpu_va: u64,
     /// Chunk scene AABB; the cache's position-normalisation box (camera ±48 without it).
     pub scene_bounds: Option<([f32; 3], [f32; 3])>,
+    /// The shared motion policy's pulse for the NRC stage (`ngxDlssMotionTakeReset(NGX_MOTION_STAGE_NRC)`).
+    ///
+    /// `true` when the shared capture's camera-motion metric crossed its threshold this frame.
+    /// The frozen decision requires `motion_reset && camera_delta > 4` blocks, so a fast
+    /// look-around (a pulse with no translation) never invalidates the world-space cache.
+    pub motion_reset: bool,
     pub camera: NrcLiveCamera,
     pub render_size: (u32, u32),
 }
@@ -2520,6 +2526,8 @@ struct NrcFrameState {
     resets: i64,
     last_reset_frame: i64,
     reset_next: bool,
+    /// Non-explicit resets suppressed by the cooldown (`g.resetSuppressed`).
+    reset_suppressed: i64,
     train_steps: i64,
     cal_k_amb: f32,
     cal_k_sun: f32,
@@ -2543,6 +2551,12 @@ struct NrcFrameState {
     last_do_train: bool,
     last_lr: f32,
     last_reset_reason: Option<&'static str>,
+    /// Last measured scene-change inputs, echoed in the periodic `metric f=` line so an A/B run
+    /// can see why a reset did or did not fire (the frozen host logs the same block).
+    last_bbox_shift: f32,
+    last_camera_delta: f32,
+    last_sun_deg: f32,
+    last_motion_reset: bool,
     /// Frame shape echoed into the diagnostic array (the readback itself arrives one frame later).
     grid_count: u32,
     holdout_samples: u32,
@@ -2563,6 +2577,7 @@ impl Default for NrcFrameState {
             resets: 0,
             last_reset_frame: -1_000_000,
             reset_next: true,
+            reset_suppressed: 0,
             train_steps: 0,
             cal_k_amb: 0.20,
             cal_k_sun: 0.55,
@@ -2585,6 +2600,10 @@ impl Default for NrcFrameState {
             last_do_train: false,
             last_lr: 0.0,
             last_reset_reason: None,
+            last_bbox_shift: 0.0,
+            last_camera_delta: 0.0,
+            last_sun_deg: 0.0,
+            last_motion_reset: false,
             grid_count: 0,
             holdout_samples: 0,
             train_samples: 0,
@@ -3485,16 +3504,30 @@ fn measure_motion(state: &mut NrcFrameState, camera: [f32; 3], sun: [f32; 3]) ->
     (camera_delta, sun_deg)
 }
 
-/// The frozen reset decision (`nrc_gi.cpp:1651-1711`), without the shared motion pulse (the W2
-/// motion policy is not ported; the box/camera/sun thresholds are the load-bearing ones).
+/// One frame's reset decision outcome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ResetOutcome {
+    /// The cache is reset this frame (a phase boundary or a genuine function change).
+    Reset { reason: &'static str, detail: f32 },
+    /// A real reset condition fired but the cooldown suppressed it (`g.resetSuppressed`).
+    Suppressed { reason: &'static str, detail: f32 },
+}
+
+/// The frozen reset decision (`nrc_gi.cpp:1651-1711`), including the shared motion pulse.
+///
+/// Order is load-bearing: explicit > scene-box > camera-jump > sun-jump > `teleport(motion)`.
+/// The motion branch requires BOTH the shared pulse and a real camera translation (`> 4` blocks);
+/// the frozen comment explains why: a fast look-around produces the pulse but no translation and
+/// must not invalidate a world-space cache. The cooldown applies to every non-explicit reset.
 fn decide_reset(
     state: &NrcFrameState,
     config: &NrcConfig,
     bbox_shift: f32,
     camera_delta: f32,
     sun_deg: f32,
+    motion_reset: bool,
     frame: u64,
-) -> Option<(&'static str, f32)> {
+) -> Option<ResetOutcome> {
     let explicit = state.reset_next;
     let (reason, detail) = if explicit {
         ("init", 0.0)
@@ -3504,6 +3537,10 @@ fn decide_reset(
         ("camera-jump", camera_delta)
     } else if sun_deg > config.reset_sun_deg {
         ("sun-jump", sun_deg)
+    } else if motion_reset && camera_delta > 4.0 {
+        // The shared motion policy fired AND the camera really translated: a teleport that
+        // landed inside an unchanged box. C++ `nrc_gi.cpp:1675-1680`.
+        ("teleport(motion)", camera_delta)
     } else {
         return None;
     };
@@ -3511,9 +3548,9 @@ fn decide_reset(
         && state.resets > 0
         && frame.saturating_sub(state.last_reset_frame as u64) < u64::from(config.reset_cooldown)
     {
-        return None;
+        return Some(ResetOutcome::Suppressed { reason, detail });
     }
-    Some((reason, detail))
+    Some(ResetOutcome::Reset { reason, detail })
 }
 
 /// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
@@ -3926,9 +3963,21 @@ impl NrcRuntime {
         );
         let (camera_delta, sun_deg) =
             measure_motion(frame_state, camera.position, camera.sun_direction);
-        let decision = decide_reset(frame_state, &cfg, bbox_shift, camera_delta, sun_deg, frame);
-        let reset = decision.is_some();
-        if let Some((reason, detail)) = decision {
+        frame_state.last_bbox_shift = bbox_shift;
+        frame_state.last_camera_delta = camera_delta;
+        frame_state.last_sun_deg = sun_deg;
+        frame_state.last_motion_reset = inputs.motion_reset;
+        let outcome = decide_reset(
+            frame_state,
+            &cfg,
+            bbox_shift,
+            camera_delta,
+            sun_deg,
+            inputs.motion_reset,
+            frame,
+        );
+        let reset = matches!(outcome, Some(ResetOutcome::Reset { .. }));
+        if let Some(ResetOutcome::Reset { reason, detail }) = outcome {
             frame_state.reset_next = false;
             frame_state.train_steps = 0;
             frame_state.last_reset_frame = frame as i64;
@@ -3937,7 +3986,7 @@ impl NrcRuntime {
             evidence(format!(
                 "[dx12-nrc-gi] RESET #{} at frame {frame}: reason={reason} detail={detail:.4} \
                  (thresholds box={:.4} cam={:.1}blk sun={:.2}deg) | bbox=[{:.0},{:.0},{:.0}]..\
-                 [{:.0},{:.0},{:.0}] cam=({:.1},{:.1},{:.1}) sunJump={sun_deg:.3}deg",
+                 [{:.0},{:.0},{:.0}] cam=({:.1},{:.1},{:.1}) sunJump={sun_deg:.3}deg motion={}",
                 frame_state.resets,
                 cfg.reset_bbox_norm,
                 cfg.reset_camera_blocks,
@@ -3950,8 +3999,24 @@ impl NrcRuntime {
                 frame_state.bbox_upper[2],
                 camera.position[0],
                 camera.position[1],
-                camera.position[2]
+                camera.position[2],
+                u8::from(inputs.motion_reset)
             ));
+        }
+        if let Some(ResetOutcome::Suppressed { reason, detail }) = outcome {
+            // The frozen host counts and logs suppressed resets (once every 60) so a scene-change
+            // burst cannot hide a reset storm behind the cooldown.
+            frame_state.reset_suppressed += 1;
+            if frame_state.reset_suppressed % 60 == 1 {
+                evidence(format!(
+                    "[dx12-nrc-gi] reset suppressed ({reason}, {detail:.4}) - only {} frames \
+                     since reset #{} (cooldown {}); {} suppressed so far",
+                    frame as i64 - frame_state.last_reset_frame,
+                    frame_state.resets,
+                    cfg.reset_cooldown,
+                    frame_state.reset_suppressed
+                ));
+            }
         }
         let do_train = cfg.train_samples > 0 && frame % u64::from(cfg.train_every.max(1)) == 0;
         let effective_train = if do_train { cfg.train_samples } else { 0 };
@@ -4137,7 +4202,24 @@ impl NrcRuntime {
                 let frame = state.copied_frame();
                 let diag = consume_readback(&bytes, frame, &mut self.frame_state, &self.config);
                 if diag.frame > 0 && diag.frame % 10 == 0 {
-                    evidence(format!("[dx12-nrc-gi] metric f={}", diag.summary_line()));
+                    // Echo the last measured scene-change inputs (the frozen `giLog` line): the
+                    // `motion=`/`dcam=` pair is what makes the reset cadence diagnosable in an A/B.
+                    let frame_state = &self.frame_state;
+                    evidence(format!(
+                        "[dx12-nrc-gi] metric f={} | state shift={:.4} dcam={:.2} \
+                         sunJump={:.3} motion={} box=[{:.0},{:.0},{:.0}..{:.0},{:.0},{:.0}]",
+                        diag.summary_line(),
+                        frame_state.last_bbox_shift,
+                        frame_state.last_camera_delta,
+                        frame_state.last_sun_deg,
+                        u8::from(frame_state.last_motion_reset),
+                        frame_state.bbox_lower[0],
+                        frame_state.bbox_lower[1],
+                        frame_state.bbox_lower[2],
+                        frame_state.bbox_upper[0],
+                        frame_state.bbox_upper[1],
+                        frame_state.bbox_upper[2]
+                    ));
                 }
                 self.diag = diag;
                 consumed = Some(diag);
@@ -4821,6 +4903,7 @@ pub fn run_live_probe(device: &Device) -> Result<NrcLiveProbeSummary, FfxError> 
                 scene_color: &scene_color,
                 tlas_gpu_va,
                 scene_bounds: None,
+                motion_reset: false,
                 camera,
                 render_size: LIVE_PROBE_RENDER,
             };
@@ -5330,37 +5413,97 @@ mod tests {
         let mut state = NrcFrameState::default();
         // First frame: explicit init, never throttled.
         assert_eq!(
-            decide_reset(&state, &config, 0.0, 0.0, 0.0, 1),
-            Some(("init", 0.0))
+            decide_reset(&state, &config, 0.0, 0.0, 0.0, false, 1),
+            Some(ResetOutcome::Reset {
+                reason: "init",
+                detail: 0.0
+            })
         );
         state.reset_next = false;
-        assert_eq!(decide_reset(&state, &config, 0.0, 0.0, 0.0, 2), None);
+        assert_eq!(decide_reset(&state, &config, 0.0, 0.0, 0.0, false, 2), None);
         // Scene box / camera / sun thresholds.
         assert_eq!(
-            decide_reset(&state, &config, 0.06, 0.0, 0.0, 2),
-            Some(("scene-box", 0.06))
+            decide_reset(&state, &config, 0.06, 0.0, 0.0, false, 2),
+            Some(ResetOutcome::Reset {
+                reason: "scene-box",
+                detail: 0.06
+            })
         );
         assert_eq!(
-            decide_reset(&state, &config, 0.0, 17.0, 0.0, 2),
-            Some(("camera-jump", 17.0))
+            decide_reset(&state, &config, 0.0, 17.0, 0.0, false, 2),
+            Some(ResetOutcome::Reset {
+                reason: "camera-jump",
+                detail: 17.0
+            })
         );
         assert_eq!(
-            decide_reset(&state, &config, 0.0, 0.0, 6.0, 2),
-            Some(("sun-jump", 6.0))
+            decide_reset(&state, &config, 0.0, 0.0, 6.0, false, 2),
+            Some(ResetOutcome::Reset {
+                reason: "sun-jump",
+                detail: 6.0
+            })
         );
-        // The cooldown suppresses a non-explicit reset too soon after the previous one.
+
+        // The shared motion pulse is only a teleport witness: a fast look (pulse, no translation)
+        // must NOT invalidate the world-space cache; a pulse plus a >4 block translation does.
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 0.0, 0.0, true, 2),
+            None,
+            "a look-around produces the pulse but no translation"
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 4.0, 0.0, true, 2),
+            None,
+            "the frozen branch is a strict > 4 blocks"
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 8.4789, 0.0, true, 2),
+            Some(ResetOutcome::Reset {
+                reason: "teleport(motion)",
+                detail: 8.4789
+            })
+        );
+        // Without the pulse the same translation is below the 16-block camera threshold.
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 8.4789, 0.0, false, 2),
+            None
+        );
+
+        // The cooldown suppresses a non-explicit reset too soon after the previous one and reports
+        // it as suppressed (the frozen `g.resetSuppressed` counter) instead of dropping it silently.
         state.resets = 1;
         state.last_reset_frame = 10;
-        assert_eq!(decide_reset(&state, &config, 0.06, 0.0, 0.0, 20), None);
         assert_eq!(
-            decide_reset(&state, &config, 0.06, 0.0, 0.0, 41),
-            Some(("scene-box", 0.06))
+            decide_reset(&state, &config, 0.06, 0.0, 0.0, false, 20),
+            Some(ResetOutcome::Suppressed {
+                reason: "scene-box",
+                detail: 0.06
+            })
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.06, 0.0, 0.0, false, 40),
+            Some(ResetOutcome::Reset {
+                reason: "scene-box",
+                detail: 0.06
+            }),
+            "exactly 30 frames after the last reset the cooldown is over"
+        );
+        assert_eq!(
+            decide_reset(&state, &config, 0.0, 8.5, 0.0, true, 20),
+            Some(ResetOutcome::Suppressed {
+                reason: "teleport(motion)",
+                detail: 8.5
+            }),
+            "the motion branch obeys the same cooldown"
         );
         // An explicit reset bypasses the cooldown.
         state.reset_next = true;
         assert_eq!(
-            decide_reset(&state, &config, 0.0, 0.0, 0.0, 20),
-            Some(("init", 0.0))
+            decide_reset(&state, &config, 0.0, 0.0, 0.0, false, 20),
+            Some(ResetOutcome::Reset {
+                reason: "init",
+                detail: 0.0
+            })
         );
     }
 
