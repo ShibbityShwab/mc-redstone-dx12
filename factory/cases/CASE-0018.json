@@ -1,0 +1,43 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.lod_floor",
+      "kind": "check"
+    },
+    {
+      "expect": "pass",
+      "id": "static.feature_status",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-14T05:40:36.215474Z",
+  "evidence": [],
+  "fingerprint": "w6:lod-feature-status",
+  "history": [
+    {
+      "at": "2026-12-14T05:40:36.215474Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Shipped features must be live/opt-in with evidence and STATUS.md claims; LOD must stay above 60 fps and 0.65x the C++ oracle (measured 61.8-62.9 vs 91.1), with the perf target still documented as unmet."
+    }
+  ],
+  "id": "CASE-0018",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "renderer/tools/status/",
+    "docs/STATUS.md"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
+    "kind": "manual"
+  },
+  "status": "new",
+  "title": "W6 LOD floor + shipped feature status",
+  "updatedAt": "2026-12-14T05:40:36.215474Z"
+}

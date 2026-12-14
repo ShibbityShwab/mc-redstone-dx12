@@ -1,0 +1,37 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.validation_log_policy",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-14T05:40:35.308469Z",
+  "evidence": [],
+  "fingerprint": "w6:validation-log-policy",
+  "history": [
+    {
+      "at": "2026-12-14T05:40:35.308469Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Policy + evidence summary; 0 errors/corruption, only warning 820 W2 perf debt, complete sessions, freshness. Re-audits a local sink log when present."
+    }
+  ],
+  "id": "CASE-0016",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "renderer/tools/validation/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
+    "kind": "manual"
+  },
+  "status": "new",
+  "title": "W6 validation log policy gate: errors 0, warning 820 documented",
+  "updatedAt": "2026-12-14T05:40:35.308469Z"
+}

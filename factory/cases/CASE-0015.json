@@ -1,0 +1,37 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.abi_stub_audit",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-14T05:40:34.760744Z",
+  "evidence": [],
+  "fingerprint": "w6:abi-stub-audit",
+  "history": [
+    {
+      "at": "2026-12-14T05:40:34.760744Z",
+      "by": "factory",
+      "event": "created",
+      "note": "CPU-only gate imports renderer/tools/abi/gen_abi.py and stub_audit.py; enforces 199 exports (197 Java + 2 orphans), 17 allowed stubs, 0 unaccounted."
+    }
+  ],
+  "id": "CASE-0015",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "renderer/tools/abi/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
+    "kind": "manual"
+  },
+  "status": "new",
+  "title": "W6 ABI v1 stub audit gate: 199 exports, 0 unaccounted",
+  "updatedAt": "2026-12-14T05:40:34.760744Z"
+}

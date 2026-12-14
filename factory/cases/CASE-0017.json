@@ -1,0 +1,39 @@
+{
+  "acceptance": [
+    {
+      "expect": "pass",
+      "id": "static.parity_evidence",
+      "kind": "check"
+    }
+  ],
+  "createdAt": "2026-12-14T05:40:35.738073Z",
+  "evidence": [],
+  "fingerprint": "w6:parity-evidence",
+  "history": [
+    {
+      "at": "2026-12-14T05:40:35.738073Z",
+      "by": "factory",
+      "event": "created",
+      "note": "Recomputes wall PSNR/MAE gates (50 dB static/all-on, 49 dB HDR/FG), verifies capture PNGs and 30-day freshness, and cross-checks parity_compare.py defaults."
+    }
+  ],
+  "id": "CASE-0017",
+  "lane": "unit",
+  "needsOwner": false,
+  "risk": "low",
+  "schema": "factory/case/1",
+  "scope": [
+    "factory/",
+    "renderer/tools/parity/",
+    "renderer/docs/PARITY.md",
+    "docs/evidence/"
+  ],
+  "severity": "P2",
+  "source": {
+    "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
+    "kind": "manual"
+  },
+  "status": "new",
+  "title": "W6 parity evidence freshness + static gate metrics",
+  "updatedAt": "2026-12-14T05:40:35.738073Z"
+}
