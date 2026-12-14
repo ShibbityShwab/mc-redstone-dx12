@@ -182,6 +182,11 @@ is a user-facing configuration, not a baseline.
     before path-trace dispatch. Thus C8 is not proven to be the cause and stays out of main; new
     client captures are blocked pending hybrid/FSR-async root-cause. Last clean C7 retry evidence
     (86.28/87.57 fps) remains valid for that earlier build/run, not for this later state.
+  - **Hybrid smoke numeric regression (2026-12-14, `RUN-20261214-191642-6b8f86`):** smoke `check`
+    fails only on fps: smoke **97.7 fps, −17.8%** vs the 118.8 baseline; mask series match within
+    10%, HUD/FSR/RT/TLAS mechanism lines pass, no device loss in this run. Baseline is hash-invalidated
+    by the newer build (`c21f423e…`), so the run is a numeric slowdown only; may be thermal/clock
+    state after sustained runs. Do not re-baseline until capture stability is restored.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
