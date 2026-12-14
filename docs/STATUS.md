@@ -187,6 +187,15 @@ is a user-facing configuration, not a baseline.
     10%, HUD/FSR/RT/TLAS mechanism lines pass, no device loss in this run. Baseline is hash-invalidated
     by the newer build (`c21f423e…`), so the run is a numeric slowdown only; may be thermal/clock
     state after sustained runs. Do not re-baseline until capture stability is restored.
+  - **Device-loss fix verified (2026-12-14, `6bc6954`):** `AccelScene::flush_retire` had accepted
+    `completed == latest_fence - 1`; mask-stats readbacks interleave their own submissions/fences, so
+    this could retire BLAS/TLAS buffers while the next frame's NRC DISPATCH was still in flight (DRED
+    page faults into freed `usage=0x800` AS buffers). The gate now requires the latest handed-out
+    fence; encoder retire queue is flushed after submit. Post-fix client evidence: hybrid allon
+    courtyard **108.1/108.72 fps**, mechanical COMPLETE, no device loss; ultimate stage (C7 transport)
+    **87.5/86.94 fps**, four-signal RR dispatch active, mechanical COMPLETE; smoke
+    `RUN-20261214-193744-9771e5` **PASS 10/10**. The fence mechanism is strongly supported, though
+    not proven by a last-use trace; C8 two-bounce TIR remains reverted/unverified.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
