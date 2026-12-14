@@ -735,7 +735,7 @@ mod tests {
     fn the_prototype_stays_offscreen_and_explicit() {
         let pipeline_source = include_str!("rtpso.rs");
         // This is the Rust native crate under renderer/crates/native, not the deleted C++ tree.
-        // Read at runtime so the static "no native/ build input" gate sees no include_str! here.
+        // Read at runtime so the static no-native-build-input gate stays clean.
         let native_state = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../native/src/state.rs"
