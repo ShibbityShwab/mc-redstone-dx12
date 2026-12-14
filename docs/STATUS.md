@@ -173,6 +173,15 @@ is a user-facing configuration, not a baseline.
     on-b 92.98, pt-off 55.49); same-build retry passed with stage-on **86.28 fps**, on-b 87.57,
     pt-off 116.38 and mechanical COMPLETE. Glass exit-refraction patterns are visible; still no
     caustics/multi-bounce inside transport. Record: `bench/showroom/runs/ultimate-stage-c7-exit-retry/`.
+  - **Stage-C8 two-bounce TIR — REVERTED / blocked (2026-12-14, `28d7e5c` reverted by `fc85b45`):**
+    The slice built and its offscreen GPU probe passed (DXIL 37888 B), but the client capture lost the
+    device before any path-trace RTPSO/dispatch line: `hr=0x887A0005`,
+    `GetDeviceRemovedReason=0x887A0006`, `dred-pagefault=0x274C40000`, freed upload/default buffers
+    and an FSR AsyncCompute cmdlist at `ops=282 done=0`. Rebuilding the reverted C7 tree reproduced
+    device loss at 13.7s (`dred-pagefault=0x276481000`, freed `dx12-buf#1044` default 176268 B), again
+    before path-trace dispatch. Thus C8 is not proven to be the cause and stays out of main; new
+    client captures are blocked pending hybrid/FSR-async root-cause. Last clean C7 retry evidence
+    (86.28/87.57 fps) remains valid for that earlier build/run, not for this later state.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
