@@ -1264,7 +1264,7 @@ public final class Dx12RtShadowDriver {
     // FSR Ray Regeneration（AMD FSR SDK 2.4 denoiser，FSR 1.2.1）
     //
     // 引导输入的真实性（详见 native/src/fsr_ray_regeneration.cpp）：
-    //   深度 / 运动矢量  真实 —— 与 FSR 4 用的是同一份逐帧捕获（ngx_dlss_render
+    //   深度 / 运动矢量  真实 —— 与 FSR 4 用的是同一份逐帧捕获（native 捕获路径
     //                    的 MV compute 输出），没有第二条路径。
     //   线性深度 / 法线  由上面的真实深度在 compute shader 里推导（八面体编码 +
     //                    合成常数粗糙度与材质 0）。

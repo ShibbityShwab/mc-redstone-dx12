@@ -138,8 +138,9 @@ public class Dx12Backend implements GpuBackend {
             pushFsr4Config();
             // 同上，把帧生成参数推送到原生渲染线程。
             pushFrameGenParams();
-            // DLSS/NGX and XeSS config pushes were removed with the AMD-only settings surface:
-            // nothing in Java pushes them any more. Dx12Native's ABI declarations stay intact.
+            // NVIDIA NGX/DLSS and Intel XeSS config pushes stay removed: the AMD-only
+            // settings surface has no controls for them and Dx12Config no longer loads their
+            // keys. Dx12Native keeps the native declarations only for ABI v1 parity.
             // AMD FSR Frame Generation（amd_fg，默认 0）：必须在任何 surface 创建
             // 之前推送——原生侧在 surface 配置阶段决定是否接管 swapchain。
             pushAmdFgConfig();
@@ -234,7 +235,7 @@ public class Dx12Backend implements GpuBackend {
      */
     public static void pushFrameGenParams() {
         Dx12Config cfg = Dx12Config.getInstance();
-        // 自研插帧开关（frame_gen）。DLSS-G 已移除，不再存在两套帧生成互斥。
+        // 内置插帧开关（frame_gen）：产品里唯一的帧生成开关。
         int mode = cfg.isCustomFrameGenActive() ? 1 : 0;
         Dx12Native.dx12SetFrameGenParams(mode, cfg.getFrameGenStrength() / 100.0f);
     }

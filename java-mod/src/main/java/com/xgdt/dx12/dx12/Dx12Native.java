@@ -1088,6 +1088,15 @@ public final class Dx12Native {
      */
     public static native void dx12RtxLightingConfigure(int mode);
 
+    // -----------------------------------------------------------------------
+    // Frozen ABI v1: NVIDIA NGX/DLSS and Intel XeSS exports.
+    //
+    // PRODUCT.md §6 removes these features from the product: the settings surface has no
+    // controls and Dx12Config drops the retired keys on load, so no Java code calls the
+    // declarations below. They remain only to keep the Java-native symbol set identical to
+    // the frozen DLL export table (renderer/docs/ABI.md). Do not add product call sites.
+    // -----------------------------------------------------------------------
+
     /**
      * NGXï¼ˆDLSSï¼‰é…ç½®æŽ¨é€ã€‚è®¾å¤‡åˆ›å»ºåŽè°ƒç”¨ä¸€æ¬¡ï¼›ä¸¤ä¸ª ID éƒ½ä¸ºç©ºæ—¶åŽŸç”Ÿä¾§åªè®°æ—¥å¿—ï¼Œ
      * ä¸äº§ç”Ÿä»»ä½•æ¸²æŸ“å‰¯ä½œç”¨ã€‚
@@ -1167,7 +1176,7 @@ public final class Dx12Native {
     //
     // 26.3 æŠŠä¸–ç•Œç›´æŽ¥æ¸²æŸ“è¿› acquireNextTexture() äº¤å‡ºçš„ swapchain çº¹ç†ï¼Œ
     // blitFromTexture / blitSurface ä¸å†æ˜¯æ¯å¸§å¿…ç»ä¹‹è·¯ï¼ŒæŒ‚åœ¨ blit ä¸Šçš„
-    // FSR / DLSS / XeSS å› æ­¤æ‹¿ä¸åˆ°æ‰§è¡Œæœºä¼šã€‚è¿™é‡Œæ”¹æŒ‚åœ¨ present ä¹‹å‰ï¼š
+    // FSR å› æ­¤æ‹¿ä¸åˆ°æ‰§è¡Œæœºä¼šã€‚è¿™é‡Œæ”¹æŒ‚åœ¨ present ä¹‹å‰ï¼š
     // æŠŠä¸»æ¸²æŸ“ç›®æ ‡ï¼ˆæ¸²æŸ“åˆ†è¾¨çŽ‡ï¼‰è¶…åˆ†åˆ°å…¨åˆ†è¾¨çŽ‡ï¼Œå†ç”»è¿›å½“å‰ back bufferï¼Œ
     // éšåŽçš„ dx12PresentSurface ä¸Šå±çš„å°±æ˜¯è¶…åˆ†ç»“æžœã€‚
     // -----------------------------------------------------------------------

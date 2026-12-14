@@ -404,7 +404,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; stable-settle A/A C++48.2/Rust46.7, cross 36.47 (real dynamic gap); RDNA4 not enforced; W7 has shader/deploy blockers; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
-| Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
+| Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
 
 ## 4. Factory state

@@ -54,21 +54,18 @@ public class Dx12Config {
     private static final String KEY_UPSCALE_SHARPNESS = "upscale_sharpness";
     private static final String KEY_FRAME_GEN = "frame_gen";
     private static final String KEY_FRAME_GEN_STRENGTH = "frame_gen_strength";
-    // ---- Deprecated DLSS / XeSS keys ------------------------------------
-    // The DLSS and XeSS controls were removed from the settings UI and Dx12Backend no longer
-    // pushes this configuration to the native side (AMD RDNA4-only product). The keys are
-    // still read so an existing config/gl4dx12.properties loads cleanly, and the fields are
-    // kept because DlssFrameCapture / GameRendererRenderScaleMixin still read three of them.
-    // Do not expose these again; delete them together with the native DLSS/XeSS paths.
-    private static final String KEY_NGX_APP_ID = "ngx_app_id";
-    private static final String KEY_NGX_PROJECT_ID = "ngx_project_id";
-    private static final String KEY_DLSS_SR = "dlss_sr";
-    private static final String KEY_DLSS_QUALITY = "dlss_quality";
-    private static final String KEY_DLSS_PRESET = "dlss_preset";
-    private static final String KEY_DLSS_FG = "dlss_fg";
-    private static final String KEY_DLSS_FG_FRAMES = "dlss_fg_frames";
-    private static final String KEY_XESS_SR = "xess_sr";
-    private static final String KEY_XESS_QUALITY = "xess_quality";
+    /**
+     * Retired NVIDIA NGX/DLSS and Intel XeSS keys. The AMD-only product has no controls or
+     * code paths for these features any more, so the keys are not parsed: they are removed
+     * from the loaded properties (see {@link #dropLegacyNvidiaKeys()}) so an old
+     * {@code gl4dx12.properties} or {@code redstonerender.properties} loads without changing
+     * any setting, and the next save drops them from the file.
+     */
+    private static final String[] LEGACY_NVIDIA_KEYS = {
+        "ngx_app_id", "ngx_project_id",
+        "dlss_sr", "dlss_quality", "dlss_preset", "dlss_fg", "dlss_fg_frames",
+        "xess_sr", "xess_quality",
+    };
     private static final String KEY_LOD_ENABLED = "lod_enabled";
     private static final String KEY_LOD_DISTANCE = "lod_distance";
     private static final String KEY_LOD_QUALITY = "lod_quality";
@@ -179,33 +176,6 @@ public class Dx12Config {
     private int frameGen = 0;
     /** æ’å€¼å¸§æƒé‡ï¼ˆ0..100ï¼‰ï¼šè¶Šå¤§è¶Šé è¿‘å½“å‰çœŸå®žå¸§ã€‚ */
     private int frameGenStrength = 50;
-    /** NVIDIA NGXï¼ˆDLSSï¼‰Application IDï¼šNVIDIA åˆ†é…çš„åè¿›åˆ¶æ•°å­—ï¼Œç•™ç©ºåˆ™ DLSS é€šé“å…³é—­ã€‚ */
-    @Deprecated
-    private String ngxAppId = "";
-    /** NGX Project IDï¼šæ²¡æœ‰ App ID æ—¶çš„æ›¿ä»£æ ‡è¯†ï¼ˆåŒæ ·ç•™ç©ºåˆ™å…³é—­ï¼‰ã€‚ */
-    @Deprecated
-    private String ngxProjectId = "";
-    /** DLSS è¶…åˆ†å¼€å…‰ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
-    @Deprecated
-    private int dlssSr = 0;
-    /** DLSS è´¨é‡æ¡£ä½ï¼š0=DLAA, 1=Quality, 2=Balanced, 3=Performance, 4=UltraPerformance, 5=Customã€‚ */
-    @Deprecated
-    private int dlssQuality = 1;
-    /** DLSS æ¸²æŸ“é¢„è®¾ï¼š0=Default, 10=J, 11=K, 12=L, 13=Mã€‚ */
-    @Deprecated
-    private int dlssPreset = 11;
-    /** DLSS å¸§ç”Ÿæˆå¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ã€‚ */
-    @Deprecated
-    private int dlssFg = 0;
-    /** æ¯ä¸ªçœŸå®žå¸§é¢å¤–ç”Ÿæˆçš„å¸§æ•°ï¼š1=2x, 2=3x, 3=4xã€‚ */
-    @Deprecated
-    private int dlssFgFrames = 1;
-    /** Intel XeSS è¶…åˆ†å¼€å…³ï¼š0 = å…³é—­ï¼Œ1 = å¼€å¯ï¼ˆä¸Ž DLSS è¶…åˆ†äº’æ–¥ï¼‰ã€‚ */
-    @Deprecated
-    private int xessSr = 0;
-    /** XeSS è´¨é‡æ¡£ä½ï¼š0=AA, 1=Quality, 2=Balanced, 3=Performance, 4=UltraPerformanceã€‚ */
-    @Deprecated
-    private int xessQuality = 1;
     /**
      * LOD distant-view switch: 0 = off, 1 = on. Held at 0 in the D2 all-on
      * profile: the batching/instrumentation LOD depends on has not landed, so
@@ -517,90 +487,6 @@ public class Dx12Config {
     public void setFrameGenStrength(int strength) {
         this.frameGenStrength = Math.max(0, Math.min(100, strength));
         props.setProperty(KEY_FRAME_GEN_STRENGTH, String.valueOf(this.frameGenStrength));
-        save();
-    }
-
-    @Deprecated
-    public String getNgxAppId() { return ngxAppId; }
-
-    @Deprecated
-    public void setNgxAppId(String appId) {
-        this.ngxAppId = appId == null ? "" : appId.trim();
-        props.setProperty(KEY_NGX_APP_ID, this.ngxAppId);
-        save();
-    }
-
-    @Deprecated
-    public int getDlssSr() { return dlssSr; }
-
-    @Deprecated
-    public void setDlssSr(int enabled) {
-        this.dlssSr = enabled == 1 ? 1 : 0;
-        props.setProperty(KEY_DLSS_SR, String.valueOf(this.dlssSr));
-        save();
-    }
-
-    @Deprecated
-    public int getDlssQuality() { return dlssQuality; }
-
-    @Deprecated
-    public void setDlssQuality(int quality) {
-        this.dlssQuality = Math.max(0, Math.min(5, quality));
-        props.setProperty(KEY_DLSS_QUALITY, String.valueOf(this.dlssQuality));
-        save();
-    }
-
-    @Deprecated
-    public int getDlssPreset() { return dlssPreset; }
-
-    @Deprecated
-    public void setDlssPreset(int preset) {
-        // åªæŽ¥å— NGX å½“å‰æ”¯æŒçš„é¢„è®¾å€¼ï¼›å…¶ä»–å€¼å›žè½åˆ° Kã€‚
-        if (preset != 0 && preset != 10 && preset != 11 && preset != 12 && preset != 13) {
-            preset = 11;
-        }
-        this.dlssPreset = preset;
-        props.setProperty(KEY_DLSS_PRESET, String.valueOf(this.dlssPreset));
-        save();
-    }
-
-    @Deprecated
-    public int getDlssFg() { return dlssFg; }
-
-    @Deprecated
-    public void setDlssFg(int enabled) {
-        this.dlssFg = enabled == 1 ? 1 : 0;
-        props.setProperty(KEY_DLSS_FG, String.valueOf(this.dlssFg));
-        save();
-    }
-
-    @Deprecated
-    public int getDlssFgFrames() { return dlssFgFrames; }
-
-    @Deprecated
-    public void setDlssFgFrames(int frames) {
-        this.dlssFgFrames = Math.max(1, Math.min(3, frames));
-        props.setProperty(KEY_DLSS_FG_FRAMES, String.valueOf(this.dlssFgFrames));
-        save();
-    }
-
-    @Deprecated
-    public int getXessSr() { return xessSr; }
-
-    @Deprecated
-    public void setXessSr(int enabled) {
-        this.xessSr = enabled == 1 ? 1 : 0;
-        props.setProperty(KEY_XESS_SR, String.valueOf(this.xessSr));
-        save();
-    }
-
-    @Deprecated
-    public int getXessQuality() { return xessQuality; }
-
-    @Deprecated
-    public void setXessQuality(int quality) {
-        this.xessQuality = Math.max(0, Math.min(4, quality));
-        props.setProperty(KEY_XESS_QUALITY, String.valueOf(this.xessQuality));
         save();
     }
 
@@ -1014,54 +900,18 @@ public class Dx12Config {
     }
 
     /**
-     * å®žé™…å†…éƒ¨æ¸²æŸ“æ¯”ä¾‹ã€‚DLSS / XeSS è¶…åˆ†å¼€å¯æ—¶ç”±è´¨é‡æ¡£ä½å†³å®šï¼›DLSS Custom æ¡£
-     * å¤ç”¨ {@code render_scale}ã€‚ä¸¤è€…éƒ½å…³é—­æ—¶ä¸Žæ—§è¡Œä¸ºå®Œå…¨ä¸€è‡´ã€‚
-     *
-     * <p>XeSS çš„æ¡£ä½æ¯”ä¾‹å¿…é¡»è½åœ¨å…¶åŠ¨æ€è¾“å…¥åˆ†è¾¨çŽ‡èŒƒå›´å†…ï¼ˆQuality 1.7xã€
-     * Balanced 2.0xã€Performance 2.3xã€Ultra Performance 3.0xï¼‰ï¼Œå› æ­¤è¿™é‡Œå–
-     * 59% / 50% / 44% / 34%ï¼Œè€Œä¸æ˜¯ DLSS çš„ 67% / 58% / 50% / 33%ã€‚
+     * Effective internal render scale, in percent. This is exactly {@code render_scale}; the
+     * removed DLSS/XeSS quality presets no longer override it. An old properties file that
+     * still stores {@code dlss_sr} / {@code xess_sr} is ignored (see
+     * {@link #LEGACY_NVIDIA_KEYS}).
      */
     public int getEffectiveRenderScale() {
-        // Legacy DLSS/XeSS quality-preset override. No UI can set these any more and an AMD
-        // config always has dlss_sr=xess_sr=0, so this returns render_scale for this product;
-        // the branches remain only so an old properties file keeps its previous ratio.
-        if (this.dlssSr == 1) {
-            switch (this.dlssQuality) {
-                case 0: return 100; // DLAA
-                case 1: return 67;  // Quality
-                case 2: return 58;  // Balanced
-                case 3: return 50;  // Performance
-                case 4: return 33;  // Ultra Performance
-                default: return this.renderScale; // Custom
-            }
-        }
-        if (this.xessSr == 1) {
-            switch (this.xessQuality) {
-                case 0: return 100; // AA
-                case 1: return 59;  // Quality (1.7x)
-                case 2: return 50;  // Balanced (2.0x)
-                case 3: return 44;  // Performance (2.3x)
-                case 4: return 34;  // Ultra Performance (3.0x)
-                default: return 59;
-            }
-        }
         return this.renderScale;
     }
 
     public boolean isCustomFrameGenActive() {
-        // DLSS-G is no longer part of the product, so nothing arbitrates against the
-        // built-in interpolator; frame_gen is the single switch.
+        // The built-in interpolator (frame_gen) is the product's only frame-generation switch.
         return this.frameGen == 1;
-    }
-
-    @Deprecated
-    public String getNgxProjectId() { return ngxProjectId; }
-
-    @Deprecated
-    public void setNgxProjectId(String projectId) {
-        this.ngxProjectId = projectId == null ? "" : projectId.trim();
-        props.setProperty(KEY_NGX_PROJECT_ID, this.ngxProjectId);
-        save();
     }
 
     /**
@@ -1126,22 +976,15 @@ public class Dx12Config {
                 upscaleSharpness = parseInt(props.getProperty(KEY_UPSCALE_SHARPNESS, "60"), 60);
                 frameGen = parseInt(props.getProperty(KEY_FRAME_GEN, "0"), 0);
                 frameGenStrength = parseInt(props.getProperty(KEY_FRAME_GEN_STRENGTH, "50"), 50);
-                ngxAppId = props.getProperty(KEY_NGX_APP_ID, "").trim();
-                ngxProjectId = props.getProperty(KEY_NGX_PROJECT_ID, "").trim();
-                dlssSr = parseInt(props.getProperty(KEY_DLSS_SR, "0"), 0) == 1 ? 1 : 0;
-                dlssQuality = Math.max(0, Math.min(5,
-                    parseInt(props.getProperty(KEY_DLSS_QUALITY, "1"), 1)));
-                dlssPreset = parseInt(props.getProperty(KEY_DLSS_PRESET, "11"), 11);
-                if (dlssPreset != 0 && dlssPreset != 10 && dlssPreset != 11
-                    && dlssPreset != 12 && dlssPreset != 13) {
-                    dlssPreset = 11;
+                // NVIDIA NGX/DLSS and Intel XeSS are not part of the product. Ignore and
+                // drop their old keys before parsing the rest, so a pre-cleanup properties
+                // file (or a hand-edited junk value in one) cannot affect behaviour or
+                // crash the load; the next save removes them from the file.
+                String droppedNvidiaKeys = dropLegacyNvidiaKeys();
+                if (!droppedNvidiaKeys.isEmpty()) {
+                    LOGGER.info("[dx12-wm] Ignored removed NVIDIA/DLSS/XeSS config keys: {}",
+                        droppedNvidiaKeys);
                 }
-                dlssFg = parseInt(props.getProperty(KEY_DLSS_FG, "0"), 0) == 1 ? 1 : 0;
-                dlssFgFrames = Math.max(1, Math.min(3,
-                    parseInt(props.getProperty(KEY_DLSS_FG_FRAMES, "1"), 1)));
-                xessSr = parseInt(props.getProperty(KEY_XESS_SR, "0"), 0) == 1 ? 1 : 0;
-                xessQuality = Math.max(0, Math.min(4,
-                    parseInt(props.getProperty(KEY_XESS_QUALITY, "1"), 1)));
                 lodEnabled = parseInt(props.getProperty(KEY_LOD_ENABLED, "0"), 0) == 1 ? 1 : 0;
                 lodDistance = Math.max(LOD_DISTANCE_MIN, Math.min(LOD_DISTANCE_MAX,
                     parseInt(props.getProperty(KEY_LOD_DISTANCE, "256"), 256)));
@@ -1228,10 +1071,8 @@ public class Dx12Config {
                     parseInt(props.getProperty(KEY_HDR, "1"), 1)));
                 hdrPaperWhiteNits = Math.max(80, Math.min(2000,
                     parseInt(props.getProperty(KEY_HDR_PAPER_WHITE, "203"), 203)));
-                LOGGER.info("[dx12-wm] Config loaded: aa_mode={} render_scale={} upscale_mode={} frame_gen={} ngx={} dlss_sr={} dlss_quality={} dlss_fg={} xess_sr={} xess_quality={} lod={} lod_distance={} lod_quality={} lod_cache={} hud_native={} rt_shadows={} rt_shadow_strength={} rt_denoise={} rt_denoise_penumbra={} rt_hand_denoise={} rt_hand_denoise_strength={} rt_sun_angle={} rt_samples={} rt_nrc={} nrc_res_div={} nrc_train_samples={} nrc_train_every={} nrc_holdout={} nrc_debug_view={} nrc_gain={} nrc_albedo={} nrc_roughness={} nrc_learning_rate={} nrc_lr_halflife={} nrc_bbox_snap={} nrc_reset_bbox={} amd_fg={} fg_interp_gate_px={}",
+                LOGGER.info("[dx12-wm] Config loaded: aa_mode={} render_scale={} upscale_mode={} frame_gen={} lod={} lod_distance={} lod_quality={} lod_cache={} hud_native={} rt_shadows={} rt_shadow_strength={} rt_denoise={} rt_denoise_penumbra={} rt_hand_denoise={} rt_hand_denoise_strength={} rt_sun_angle={} rt_samples={} rt_nrc={} nrc_res_div={} nrc_train_samples={} nrc_train_every={} nrc_holdout={} nrc_debug_view={} nrc_gain={} nrc_albedo={} nrc_roughness={} nrc_learning_rate={} nrc_lr_halflife={} nrc_bbox_snap={} nrc_reset_bbox={} amd_fg={} fg_interp_gate_px={}",
                     aaMode, renderScale, upscaleMode, frameGen,
-                    ngxAppId.isEmpty() && ngxProjectId.isEmpty() ? "builtin" : "configured",
-                    dlssSr, dlssQuality, dlssFg, xessSr, xessQuality,
                     lodEnabled, lodDistance, lodQuality, lodCache, hudNative,
                     rtShadows, rtShadowStrength, rtDenoise, rtDenoisePenumbra,
                     rtHandDenoise, rtHandDenoiseStrength,
@@ -1255,16 +1096,6 @@ public class Dx12Config {
                 props.setProperty(KEY_UPSCALE_SHARPNESS, String.valueOf(upscaleSharpness));
                 props.setProperty(KEY_FRAME_GEN, String.valueOf(frameGen));
                 props.setProperty(KEY_FRAME_GEN_STRENGTH, String.valueOf(frameGenStrength));
-                // ç©ºå€¼ä¹Ÿå†™è¿›æ–‡ä»¶ï¼Œæ–¹ä¾¿ç”¨æˆ·æŒ‰åå­—æ‰¾åˆ°å¹¶å¡«å†™ App IDã€‚
-                props.setProperty(KEY_NGX_APP_ID, "");
-                props.setProperty(KEY_NGX_PROJECT_ID, "");
-                props.setProperty(KEY_DLSS_SR, String.valueOf(dlssSr));
-                props.setProperty(KEY_DLSS_QUALITY, String.valueOf(dlssQuality));
-                props.setProperty(KEY_DLSS_PRESET, String.valueOf(dlssPreset));
-                props.setProperty(KEY_DLSS_FG, String.valueOf(dlssFg));
-                props.setProperty(KEY_DLSS_FG_FRAMES, String.valueOf(dlssFgFrames));
-                props.setProperty(KEY_XESS_SR, String.valueOf(xessSr));
-                props.setProperty(KEY_XESS_QUALITY, String.valueOf(xessQuality));
                 props.setProperty(KEY_LOD_ENABLED, String.valueOf(lodEnabled));
                 props.setProperty(KEY_LOD_DISTANCE, String.valueOf(lodDistance));
                 props.setProperty(KEY_LOD_QUALITY, String.valueOf(lodQuality));
@@ -1325,6 +1156,25 @@ public class Dx12Config {
         } catch (Exception e) {
             LOGGER.warn("[dx12-wm] Failed to save config: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Drops the retired NVIDIA/XeSS keys from the loaded properties. Returns the names that
+     * were present, for one informational log line; an empty string means none. No value is
+     * parsed, so even a malformed legacy value is harmless, and because the keys are gone
+     * from {@code props} the next {@link #save()} drops them from the file.
+     */
+    private String dropLegacyNvidiaKeys() {
+        StringBuilder dropped = new StringBuilder();
+        for (String key : LEGACY_NVIDIA_KEYS) {
+            if (props.remove(key) != null) {
+                if (dropped.length() > 0) {
+                    dropped.append(", ");
+                }
+                dropped.append(key);
+            }
+        }
+        return dropped.toString();
     }
 
     private static int parseInt(String val, int def) {

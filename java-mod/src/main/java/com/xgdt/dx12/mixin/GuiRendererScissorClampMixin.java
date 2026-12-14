@@ -13,8 +13,8 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 /**
  * 渲染缩放下的 GUI 裁剪区域修正。
  *
- * <p>{@code GameRendererRenderScaleMixin} 会把主渲染目标缩到 render_scale%（DLSS Quality
- * 档为 67%），此时 {@code GuiRenderer} 的 render pass 区域是缩放后的尺寸（如 572x321），
+ * <p>{@code GameRendererRenderScaleMixin} 会把主渲染目标缩到 render_scale%（FSR 4
+ * Quality 档为 67%），此时 {@code GuiRenderer} 的 render pass 区域是缩放后的尺寸（如 572x321），
  * 但它计算 scissor 时仍按窗口尺寸（854x480）换算，于是下发的裁剪矩形会超出 pass 区域，
  * 触发 {@code RenderPass.enableScissor} 的越界断言并崩溃。
  *

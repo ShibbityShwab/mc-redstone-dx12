@@ -3,7 +3,7 @@
   "id": "redstonerender",
   "version": "${version}",
   "name": "Redstone Render",
-  "description": "AMD-native Direct3D 12 renderer for Minecraft: Java Edition 26.4 (Fabric). Replaces the client's GPU backend with a native D3D12 renderer and the AMD FidelityFX Redstone stack (FSR 4 upscaling, Frame Generation, Ray Regeneration, Radiance Caching) plus hardware ray-traced sun shadows. AMD RDNA GPUs are the supported target (RDNA 4 for the full feature set); NVIDIA/Intel feature paths are being removed. Experimental; not affiliated with Mojang, Microsoft or AMD.",
+  "description": "AMD-native Direct3D 12 renderer for Minecraft: Java Edition 26.4 (Fabric). Replaces the client's GPU backend with a native D3D12 renderer and the AMD FidelityFX Redstone stack (FSR 4 upscaling, Frame Generation, Ray Regeneration, Radiance Caching) plus hardware ray-traced sun shadows. AMD RDNA GPUs are the supported target (RDNA 4 for the full feature set); NVIDIA and Intel feature paths are not supported. Experimental; not affiliated with Mojang, Microsoft or AMD.",
   "authors": [
     "xiaozi Graphics Development Team"
   ],

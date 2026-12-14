@@ -43,11 +43,11 @@ public class GameRendererShaderPackMixin {
     }
 
     /**
-     * 每帧开始：重置 DLSS 捕获状态并选择本帧抖动。
+     * 每帧开始：重置逐帧捕获状态并选择本帧抖动。
      * 放在 render HEAD，早于 resize / 清屏 / 世界渲染。
      */
     @Inject(method = "render", at = @At("HEAD"), remap = false)
-    private void dx12_dlssBeginFrame(CallbackInfo ci) {
+    private void dx12_frameCaptureBeginFrame(CallbackInfo ci) {
         DlssFrameCapture.beginFrame();
         // 内置光追阴影（rt_shadows=1）：这里只建一次 RTPSO，不录任何命令，
         // 所以主菜单也能证明 DXR 管线可用；旗标为 0 时只是一次字段读取。
@@ -55,7 +55,7 @@ public class GameRendererShaderPackMixin {
     }
 
     /**
-     * 最终关卡投影矩阵上传前叠加 DLSS 亚像素抖动。
+     * 最终关卡投影矩阵上传前叠加 FSR 4 亚像素抖动。
      * 该调用在 {@code renderLevel} 中唯一一次以 Matrix4f 为参数的 getBuffer。
      */
     @Redirect(
@@ -66,8 +66,8 @@ public class GameRendererShaderPackMixin {
         ),
         remap = false
     )
-    private GpuBufferSlice dx12_dlssProjection(ProjectionMatrixBuffer buffer,
-                                               Matrix4f projection) {
+    private GpuBufferSlice dx12_jitteredProjection(ProjectionMatrixBuffer buffer,
+                                                   Matrix4f projection) {
         DlssFrameCapture.applyProjectionJitter(projection);
         return buffer.getBuffer(projection);
     }
@@ -87,7 +87,7 @@ public class GameRendererShaderPackMixin {
         if (!Dx12Device.isInitialized()) {
             return;
         }
-        // 深度尚未被原版清除：先让 DLSS 捕获世界深度并生成相机运动矢量，
+        // 深度尚未被原版清除：先让逐帧捕获世界深度并生成相机运动矢量，
         // 再补远视距 LOD（只读深度做遮挡、自身写深度），最后执行光影 pass 链。
         DlssFrameCapture.captureWorldDepth();
         Dx12LodRenderer.getInstance().renderFrame();

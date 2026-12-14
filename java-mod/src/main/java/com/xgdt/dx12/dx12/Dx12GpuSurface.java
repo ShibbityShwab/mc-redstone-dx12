@@ -267,7 +267,7 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     public void present() {
         Dx12RenderProf.begin(Dx12RenderProf.PRESENT);
         // FSR 4：present 之前先把主渲染目标超分进背缓冲。
-        // 原生的 FSR/DLSS/XeSS 全部挂在 blitSurface 上，而 26.3 直接渲染进
+        // 原生的 FSR 超分挂在 blitSurface 上，而 26.3 直接渲染进
         // swapchain 纹理，blit 不再是每帧必经之路 → 超分永远拿不到执行机会。
         // 这里改挂 present，失败时静默回落到原有时序。
         //

@@ -8,7 +8,7 @@ import java.util.Arrays;
 
 /**
  * Config-compatibility gate across the identity migration and the removed
- * {@code gbuffer} switch.
+ * {@code gbuffer} switch, plus the removed NVIDIA NGX/DLSS and Intel XeSS keys.
  *
  * <p>Runs against a COPY of a pre-rebrand {@code config/gl4dx12.properties} (which
  * still contains {@code gbuffer=0} and the shipped profile). Proves five things:
@@ -16,6 +16,9 @@ import java.util.Arrays;
  *   <li>the mod creates {@code config/redstonerender.properties} from it;</li>
  *   <li>the tolerated legacy {@code gbuffer} key is dropped from the NEW file on the
  *       next save (one-release tolerance, then gone);</li>
+ *   <li>the retired NVIDIA/XeSS keys are ignored (including a malformed value) and
+ *       dropped from the NEW file on the next save; an old {@code dlss_sr=1} can no
+ *       longer override {@code render_scale};</li>
  *   <li>the legacy file is left byte-identical: the migration is a copy, not a move;</li>
  *   <li>the shipped values load and survive the save round trip.</li>
  *   <li>the shaderpack configuration migrates the same way: a pre-rebrand
@@ -56,18 +59,28 @@ public final class CfgCompatTest {
             System.exit(1);
         }
 
-        byte[] legacyBefore = Files.readAllBytes(legacy);
-        String legacyTextBefore = new String(legacyBefore, StandardCharsets.UTF_8);
+        byte[] legacyOriginal = Files.readAllBytes(legacy);
+        String legacyTextBefore = new String(legacyOriginal, StandardCharsets.UTF_8);
         boolean legacyPresent = legacyTextBefore.contains("gbuffer=");
         boolean shippedInInput = legacyTextBefore.contains("rt_hand_denoise=1");
         System.out.println("legacy-key-present-before-save=" + legacyPresent);
         System.out.println("shipped-profile-present-before-save=" + shippedInInput);
+
+        // The gate is documented to run on a throwaway COPY, so inject the retired
+        // NVIDIA/XeSS keys here (including a non-numeric value). drop-on-load must not
+        // parse them: old dlss_sr=1 must not override render_scale, junk must not crash.
+        String retiredKeys = "\nngx_app_id=123456789\nngx_project_id=\n"
+            + "dlss_sr=1\ndlss_quality=3\ndlss_preset=13\ndlss_fg=1\ndlss_fg_frames=2\n"
+            + "xess_sr=1\nxess_quality=not-a-number\n";
+        Files.writeString(legacy, legacyTextBefore + retiredKeys, StandardCharsets.UTF_8);
+        byte[] legacyBefore = Files.readAllBytes(legacy);
 
         // First getInstance() triggers load(), which must migrate the legacy file.
         Dx12Config c = Dx12Config.getInstance();
         boolean newCreated = Files.exists(migrated);
         boolean legacyUntouchedAfterLoad = Arrays.equals(legacyBefore, Files.readAllBytes(legacy));
         int renderScale = c.getRenderScale();
+        int effectiveRenderScale = c.getEffectiveRenderScale();
         int hudNative = c.getHudNative();
         int rtShadows = c.getRtShadows();
         int rtSamples = c.getRtSamples();
@@ -77,6 +90,7 @@ public final class CfgCompatTest {
         int amdFg = c.getAmdFg();
         int rtNrc = c.getRtNrc();
         System.out.println("loaded render_scale=" + renderScale
+            + " effective_render_scale=" + effectiveRenderScale
             + " hud_native=" + hudNative
             + " rt_shadows=" + rtShadows
             + " rt_samples=" + rtSamples
@@ -88,6 +102,8 @@ public final class CfgCompatTest {
 
         check("new-file-created", newCreated);
         check("legacy-untouched-after-load", legacyUntouchedAfterLoad);
+        check("removed-nvidia-keys-ignored",
+            effectiveRenderScale == renderScale);
         check("shipped-values-load", shippedInInput
             && renderScale == 67
             && hudNative == 1
@@ -106,12 +122,24 @@ public final class CfgCompatTest {
         c.setRenderScale(renderScale);
         String migratedAfter = Files.readString(migrated, StandardCharsets.UTF_8);
         boolean gbufferAfter = migratedAfter.contains("gbuffer=");
+        String[] retired = {
+            "ngx_app_id", "ngx_project_id", "dlss_sr", "dlss_quality", "dlss_preset",
+            "dlss_fg", "dlss_fg_frames", "xess_sr", "xess_quality",
+        };
+        boolean nvidiaAfter = false;
+        for (String key : retired) {
+            if (migratedAfter.contains(key)) {
+                nvidiaAfter = true;
+                System.out.println("retired-key-after-save=" + key);
+            }
+        }
         boolean legacyUntouchedAfterSave = Arrays.equals(legacyBefore, Files.readAllBytes(legacy));
         System.out.println("legacy-key-after-save=" + gbufferAfter);
         System.out.println("after  render_scale=" + c.getRenderScale()
             + " rt_denoise=" + c.getRtDenoise()
             + " rt_hand_denoise=" + c.getRtHandDenoise());
         check("gbuffer-dropped-from-new-file", !gbufferAfter);
+        check("nvidia-keys-dropped-from-new-file", !nvidiaAfter);
         check("legacy-untouched-after-save", legacyUntouchedAfterSave);
 
         // ------------------------------------------------------------------

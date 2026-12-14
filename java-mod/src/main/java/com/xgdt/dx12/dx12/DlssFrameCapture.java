@@ -11,29 +11,28 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
 /**
- * DLSS 超分 / 帧生成所需的逐帧数据捕获。
+ * AMD 时域上采样（FSR 4 / Ray Regeneration）所需的逐帧深度与相机数据捕获。
  *
- * <p>每帧在 {@code GameRenderer.render} 开头调用 {@link #beginFrame()}：
- * 决定本帧是否启用 DLSS、选择 Halton 亚像素抖动，并清空原生侧上一帧的捕获状态。
+ * <p>每帧在 {@code GameRenderer.render} 开头调用 {@link #beginFrame()}：探测 FSR 4
+ * 是否可用、选择 Halton 亚像素抖动，并清空原生侧上一帧的捕获状态。
  *
  * <p>世界渲染时 {@code GameRenderer.renderLevel} 会把最终投影矩阵交给
  * {@code ProjectionMatrixBuffer.getBuffer(Matrix4f)}。Mixin 在这里调用
- * {@link #applyProjectionJitter(Matrix4f)}：先保存未抖动矩阵，再把 DLSS 抖动
+ * {@link #applyProjectionJitter(Matrix4f)}：先保存未抖动矩阵，再把亚像素抖动
  * 叠加到投影矩阵上（这样世界几何、手部、GUI 都使用同一抖动），最后计算
  * viewProj / invViewProj / 逆投影等矩阵。
  *
  * <p>世界几何渲染完成后、原版清深度之前，Mixin 调用
  * {@link #captureWorldDepth()}：把深度纹理和矩阵数据交给原生侧，由 compute
- * shader 生成相机运动矢量并保存一份深度，供 blit 时的 DLSS 求值使用。
+ * shader 生成相机运动矢量并保存一份深度，供 blit 时的 FSR 4 求值使用。
+ *
+ * <p>类名与原生导出名里的 {@code Dlss} 是冻结的 ABI v1 历史名称（见
+ * renderer/docs/ABI.md），不是 NVIDIA 产品路径；这里只保留 AMD 时域路径需要的捕获。
  */
 @Environment(EnvType.CLIENT)
 public final class DlssFrameCapture {
-    /** 与 native/src/ngx_dlss_render.h 中的 98-float 布局保持一致。 */
+    /** 98 个 float 的捕获块；布局由原生捕获路径定义（renderer/docs/ABI.md）。 */
     private static final int CAPTURE_FLOAT_COUNT = 98;
-
-    private static volatile boolean srAvailable;
-    private static volatile boolean fgAvailable;
-    private static volatile boolean xessAvailable;
 
     private static boolean frameActive;
     private static boolean jitterActive;
@@ -76,73 +75,23 @@ public final class DlssFrameCapture {
     private DlssFrameCapture() {
     }
 
-    /** 由 {@code Dx12Backend.pushDlssConfig()} 在设备创建/配置变化时写入。 */
-    public static void setSrAvailable(boolean available) {
-        srAvailable = available;
-    }
-
-    /** 由 {@code Dx12Backend.pushDlssConfig()} 在设备创建/配置变化时写入。 */
-    public static void setFgAvailable(boolean available) {
-        fgAvailable = available;
-    }
-
-    /** 由 {@code Dx12Backend.pushXessConfig()} 在设备创建/配置变化时写入。 */
-    public static void setXessAvailable(boolean available) {
-        xessAvailable = available;
-    }
-
-    public static boolean isSrAvailable() {
-        return queryDlssSrAvailable();
-    }
-
     /**
-     * 每帧向原生侧查询 DLSS 超分可用性并刷新快照。
-     * 原生侧在首次成功创建 feature 后会把能力位改写为可用，因此不能只依赖
-     * 推送配置时的返回值。
-     */
-    private static boolean queryDlssSrAvailable() {
-        if (!Dx12Device.isInitialized() || !Dx12Native.isLoaded()) {
-            return false;
-        }
-        try {
-            boolean live = Dx12Native.dx12DlssIsSrAvailable();
-            srAvailable = live;
-            return live;
-        } catch (Throwable ignored) {
-            return srAvailable;
-        }
-    }
-
-    public static boolean isFgAvailable() {
-        return fgAvailable;
-    }
-
-    public static boolean isXessAvailable() {
-        return xessAvailable;
-    }
-
-    /**
-     * 每帧开始：判断 DLSS / XeSS 是否启用、更新抖动，并通知原生侧。
-     * 即使两者都关闭也会调用原生 beginFrame，以清空上一帧的捕获有效位。
+     * 每帧开始：判断 FSR 4 是否可用、更新抖动，并通知原生侧。
+     * FSR 4 不可用时也会调用原生 beginFrame，以清空上一帧的捕获有效位。
      */
     public static void beginFrame() {
         Minecraft minecraft = Minecraft.getInstance();
         Dx12Config cfg = Dx12Config.getInstance();
 
-        // srAvailable 是推送配置时的快照，而 NGX 的实测可用性要等首次创建 feature
-        // 之后才确定；这里每帧向原生重新查询，避免快照过期把超分永久判死。
-        boolean dlssSrRequested = cfg.getDlssSr() == 1 && queryDlssSrAvailable();
-        boolean xessSrRequested = cfg.getXessSr() == 1 && xessAvailable;
-        // FSR 4 consumes the same depth + camera motion vectors; treat it as an SR consumer so
-        // captureWorldDepth() runs and the upscaler gets real reprojection data instead of zeros.
-        boolean fsrSrRequested = Dx12Native.isLoaded() && Dx12Native.dx12Fsr4IsAvailable();
-        boolean srRequested = dlssSrRequested || xessSrRequested || fsrSrRequested;
-        boolean fgRequested = cfg.getDlssFg() == 1 && fgAvailable;
+        // FSR 4 consumes the captured depth + camera motion vectors; it is the product's only
+        // remaining SR consumer, so the capture path is gated on its availability. (The native
+        // dx12Dlss* export names are frozen ABI v1 names, not a DLSS feature gate.)
+        boolean srRequested = Dx12Native.isLoaded() && Dx12Native.dx12Fsr4IsAvailable();
         boolean active = Dx12Device.isInitialized() && Dx12Native.isLoaded()
-            && !OfflineRender.active() && (srRequested || fgRequested);
+            && !OfflineRender.active() && srRequested;
 
         frameActive = active;
-        jitterActive = active && srRequested;
+        jitterActive = active;
         matricesReady = false;
 
         boolean notRenderingGameFrames = minecraft.gui.screen() != null;
@@ -152,6 +101,7 @@ public final class DlssFrameCapture {
             jitterX = 0.0f;
             jitterY = 0.0f;
             if (Dx12Native.isLoaded()) {
+                // Historical ABI export name for the shared capture path (see class javadoc).
                 Dx12Native.dx12DlssBeginFrame(false, notRenderingGameFrames);
             }
             return;
@@ -230,7 +180,7 @@ public final class DlssFrameCapture {
      * 在最终关卡投影矩阵上传之前调用。
      *
      * <p>投影矩阵是局部变量（已叠加 bob / 反胃效果），这里直接修改它，
-     * 让世界、手部与 GUI 共用同一亚像素抖动；同时保存未抖动矩阵供 DLSS 使用。
+     * 让世界、手部与 GUI 共用同一亚像素抖动；同时保存未抖动矩阵供逐帧捕获使用。
      */
     public static void applyProjectionJitter(Matrix4f projection) {
         if (!frameActive || projection == null) {

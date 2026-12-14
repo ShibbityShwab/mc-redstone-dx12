@@ -21,9 +21,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * 绝不能每帧执行。这里把该调用重定向为「按 render_scale 计算内部尺寸，仅在真正变化时重建」，
  * 于是内部以低分辨率渲染，最终由 blit 一次性放大到窗口（HUD 与主目标同源，一起缩放）。
  *
- * <p>DLSS 质量档位会改变有效渲染比例。原版只在「窗口尺寸 != 主目标尺寸」时调用
- * resize，因此从 100%（DLAA）切到 67%（Quality）时不会触发。这里在 render HEAD
- * 额外做一次尺寸检查，保证切换档位后立即重建主目标。
+ * <p>有效渲染比例由 {@code render_scale} 决定（FSR 4 质量档位：100% = Native AA、
+ * 67% = Quality、50% = Performance）。原版只在「窗口尺寸 != 主目标尺寸」时调用
+ * resize，因此从 100% 切到 67% 时不会触发。这里在 render HEAD 额外做一次尺寸检查，
+ * 保证切换档位后立即重建主目标。
  */
 @Mixin(GameRenderer.class)
 public class GameRendererRenderScaleMixin {
@@ -60,7 +61,7 @@ public class GameRendererRenderScaleMixin {
         remap = false
     )
     private void dx12_renderScaleResize(GameRenderer self, int width, int height) {
-        // DLSS 超分开启时由质量档位决定实际内部比例（Quality 67% 等）。
+        // 有效内部比例由 render_scale（FSR 4 质量档位，Quality 67% 等）决定。
         int scale = Dx12Config.getInstance().getEffectiveRenderScale();
         int scaledWidth = Math.max(1, (int) ((long) width * scale / 100L));
         int scaledHeight = Math.max(1, (int) ((long) height * scale / 100L));
