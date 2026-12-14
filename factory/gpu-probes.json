@@ -727,6 +727,21 @@
       "file": "renderer/crates/rt/src/dxr/mod.rs",
       "test": "mod::tests::dxc_compiles_the_smoke_library_to_a_dxil_container",
       "reason": "CPU-only DXC packaging check; creates no D3D12 device, so it is not a GPU probe"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "a_missing_provider_is_a_typed_dll_not_found",
+      "reason": "Install-QA loader fixture; exercises file resolution/DllNotFound, not a GPU device"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "bundled_redstone_dlls_load_from_the_install_directory",
+      "reason": "Install-QA loader fixture; exercises the installed layout, not a GPU device"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "the_product_does_not_fall_back_to_a_system_copy",
+      "reason": "Install-QA loader fixture; exercises DLL search order, not a GPU device"
     }
   ]
 }
