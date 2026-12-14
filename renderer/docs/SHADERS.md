@@ -1,16 +1,21 @@
 # Shader catalog and embedding (`redstone-shaders`)
 
 Status: **W1 deliverable, extended by W4.2, the W5.4 NRC resync, the W5.6 RR shader
-extraction, the W6 shader-parity audit and its same-day follow-up extraction** (2026-12-14, branch
-`swarm/shader-followup`). This document is the contract for `renderer/crates/shaders`; the C++ tree
-`native/` at tag `cpp-reference-2026-12-13` is the behavioural oracle and is read-only. Read
-alongside `renderer/README.md`, `renderer/docs/PORTING-MANIFEST-support.md` §4,
+extraction, the W6 shader-parity audit, its same-day follow-up extraction and the W7
+cutover** (2026-12-14, `swarm/w7-merge`). This document is the contract for
+`renderer/crates/shaders`; the C++ tree at tag `cpp-reference-2026-12-13` is the
+behavioural oracle and is read-only — W7 deleted it from the working tree, so its files
+are reached only through a tag checkout (`REDSTONE_CPP_ORACLE_ROOT`). Read alongside
+`renderer/README.md`, `renderer/docs/PORTING-MANIFEST-support.md` §4,
 `renderer/docs/PORTING-MANIFEST-rt.md` §6 and `renderer/docs/PORTING-MANIFEST-ffx.md` §10.
 
 The W6 parity audit (`renderer/docs/SHADER-PARITY-AUDIT-2026-12-14.md`) re-derived every recorded
 hash and the C++ literal inventory; `tests/parity.rs` is the executable form of that audit. The
 follow-up (§4.5 of the audit) moved the nine blit/HUD/HDR10/CAS/custom-frame-generation rows into
-authored `.hlsl`, so **no pending row names a text that exists only in `native/`**.
+authored `.hlsl`; W7 moved the last three RT libraries out of `native/shaders/`. Every authored
+source now lives under `renderer/crates/shaders/hlsl/`, so **no pending row names a text that
+exists only in `native/`**, and the oracle-dependent assertions print a skip note instead of
+passing silently when no tag checkout is available.
 
 The crate knows **which shaders exist, where their source lives, how each is compiled, and what content
 hash it**. It embeds the authored HLSL and hashes it. **W4.2 added `build.rs`**: the DXIL libraries are
@@ -370,21 +375,21 @@ table and still runs).
 
 ## 6. Adding, changing, or extracting a shader
 
-**Change an existing oracle shader** (only in a task that owns the oracle change — `native/` is frozen for
-port work):
+**Change an existing shader** (W7 shape — the Rust crate is the source of truth):
 
-1. Edit `native/shaders/<name>.hlsl`.
-2. Re-run the generator so the C++ header matches:
-   `powershell -ExecutionPolicy Bypass -File .\native\shaders\embed-hlsl.ps1` (or `embed-nrc.ps1` for
-   `nrc_gi.hlsl`). Never hand-edit `native/src/*_hlsl.h`.
-3. Run `cargo test -p redstone-shaders`. `rt_authored_sources_match_their_generated_headers` fails if the
-   header is stale; `stable_hash_snapshot_for_one_shader` fails for the sun-cone change, so update the
-   snapshot in the same commit and say why in the message.
+1. Edit `renderer/crates/shaders/hlsl/<name>.hlsl`.
+2. Run `cargo test -p redstone-shaders`. A pinned hash change requires updating the catalog
+   (`source_sha256`/`cpp_sha256` metadata) in the same commit and saying why in the message. The
+   `rt_authored_sources_match_their_generated_headers` test compares the catalog's recorded C++
+   hash against the embedded source but no longer reads the deleted headers unless
+   `REDSTONE_CPP_ORACLE_ROOT` points at a tag check-out.
+3. If the change must stay byte-identical to the frozen text, compare against the tag worktree:
+   `git worktree add ..\cpp-oracle cpp-reference-2026-12-13` then set `REDSTONE_CPP_ORACLE_ROOT`.
 
 **Add a new Rust-owned shader** (the post-W1 shape, when a wave stops relying on the oracle tree):
 
-1. Put the source in `renderer/crates/shaders/hlsl/<name>.hlsl` (create the directory with the first
-   shader). Rust-owned shaders live in the crate; only oracle shaders live under `native/`.
+1. Put the source in `renderer/crates/shaders/hlsl/<name>.hlsl`; that directory is the only
+   shader source location after W7.
 2. Add `const <NAME>_HLSL: &str = include_str!("../hlsl/<name>.hlsl");` (path from `src/catalog.rs`) and a
    `ShaderDesc` row with target/entry/compile path/flags/defines/owner.
 3. Extend `expected_entries_and_profiles` and `catalog_sizes_are_pinned`; add a snapshot only if the text
@@ -394,12 +399,15 @@ port work):
 
 **Extract a pending shader** (pattern: the 2026-12-14 present-family extraction, audit §4.5):
 
-1. Move the C++ literal into a real `.hlsl` under `renderer/crates/shaders/hlsl/` and add a
-   `ShaderDesc` row with target/entry/compile path/flags/defines/owner; delete the `PendingShader` row
-   and keep `tests/catalog.rs` counts in sync.
+1. Move the C++ literal (from a `cpp-reference-2026-12-13` checkout; it is no longer in HEAD) into a
+   real `.hlsl` under `renderer/crates/shaders/hlsl/` and add a `ShaderDesc` row with
+   target/entry/compile path/flags/defines/owner; delete the `PendingShader` row and keep
+   `tests/catalog.rs` counts in sync.
 2. Add a `tests/parity.rs` assertion that re-derives the C++ literal (or `prefix + body` concatenation)
-   and compares it byte-for-byte with `source(id)` before the runtime switches over. The present family
-   does this for all ten literals and pins the one intentional VS deviation.
+   and compares it byte-for-byte with `source(id)` before the runtime switches over; it must read the
+   oracle through a tag checkout and print a skip note when none is configured. The present family does
+   this for all ten literals and pins the one intentional VS deviation; W5.8's `blit::tests` already
+   pin the transfer/clamp shape and parameter layout.
 3. Switch the consumer to `source(id)`/`descriptor(id)` and delete the inline copy — a second copy is the
    two-sources defect the catalog exists to prevent. Replace `RuntimeD3DCompile` with a build-time path
    only after a differential capture proves the artifact equal.

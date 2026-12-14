@@ -1,10 +1,15 @@
 # parity-gate.ps1 - sequential C++/Rust parity gate for Redstone Render.
 #
-# Deploys and runs the frozen C++ oracle (native\out\dx12_mc.dll) and the Rust
-# renderer (renderer\out\dx12_mc.dll) through scripts\bench.ps1 in the factory
+# Deploys and runs the frozen C++ oracle and the Rust renderer
+# (renderer\out\dx12_mc.dll) through scripts\bench.ps1 in the factory
 # PID-scoped lane, then compares the present-surface captures with
 # renderer\tools\parity_compare.py and writes the evidence (JSONL rows, captures,
 # parity JSON, manifest) under factory\evidence\parity\<runId>\.
+#
+# W7 deleted the frozen C++ tree from the working copy: there is no default oracle
+# DLL path any more. Build `native\out\dx12_mc.dll` from tag
+# `cpp-reference-2026-12-13` (its own worktree) and pass `-CppDll`; without it the
+# prerequisite check below fails before anything is deployed.
 #
 # Cases (thresholds mirror renderer\docs\PARITY.md and the 2026-12-14 evidence):
 #   core-static   parity-static.json, Redstone effects off        wall PSNR >= 50 dB, MAE <= 0.002
@@ -289,6 +294,8 @@ $script:RunId = 'parity-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]
 $script:TmpDir = Join-Path $env:TEMP ('parity-gate-' + $script:RunId)
 New-Item -ItemType Directory -Force -Path $script:TmpDir | Out-Null
 
+# Best-effort default for a machine that still has a C++ oracle build beside the repo;
+# after W7 the tree is only at tag cpp-reference-2026-12-13, so -CppDll is the normal path.
 $script:CppDll = if ($CppDll) { $CppDll } else { Join-Path $script:Repo 'native\out\dx12_mc.dll' }
 $script:RustDll = if ($RustDll) { $RustDll } else { Join-Path $script:Repo 'renderer\out\dx12_mc.dll' }
 if (-not [IO.Path]::IsPathRooted($script:CppDll)) { $script:CppDll = Join-Path $script:Repo $script:CppDll }
@@ -443,9 +450,15 @@ foreach ($r in $required) {
     if (-not (Test-Path -LiteralPath $r.Path)) { $missing += ($r.Name + ' -> ' + $r.Path) }
 }
 foreach ($d in @(
-        @{ Name = 'C++ dll'; Path = $script:CppDll },
-        @{ Name = 'Rust dll'; Path = $script:RustDll })) {
-    if (-not (Test-Path -LiteralPath $d.Path)) { $missing += ($d.Name + ' -> ' + $d.Path) }
+        @{ Name = 'C++ dll'; Path = $script:CppDll
+           Hint = 'W7 deleted native/: build the oracle at tag cpp-reference-2026-12-13 and pass -CppDll' },
+        @{ Name = 'Rust dll'; Path = $script:RustDll
+           Hint = 'run scripts\build-renderer.ps1' })) {
+    if (-not (Test-Path -LiteralPath $d.Path)) {
+        $entry = $d.Name + ' -> ' + $d.Path
+        if ($d.Hint) { $entry += ' (' + $d.Hint + ')' }
+        $missing += $entry
+    }
 }
 if (-not $script:PyExe) {
     $missing += 'python with numpy + Pillow (pass -Python or set DX12_PYTHON)'

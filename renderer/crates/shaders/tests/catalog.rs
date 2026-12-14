@@ -2,8 +2,19 @@
 //!
 //! These run with `cargo test -p redstone-shaders`, no DXC, no GPU and no
 //! Minecraft. They pin the public API the later waves consume: the stable
-//! content hash, the RT-library set, the manifest, and that every catalogued
-//! C++ source of truth still exists in the frozen oracle tree.
+//! content hash, the RT-library set and the manifest.
+//!
+//! The provenance half of the suite compares the embedded text against the
+//! frozen C++ tree at tag `cpp-reference-2026-12-13`. W7 deleted that tree from
+//! the working copy, so those comparisons run only when a tag checkout is
+//! available: set `REDSTONE_CPP_ORACLE_ROOT` to its repo root (the directory
+//! that contains `native/`), e.g.
+//!
+//! ```powershell
+//! git worktree add ..\cpp-oracle cpp-reference-2026-12-13
+//! $env:REDSTONE_CPP_ORACLE_ROOT = (Resolve-Path ..\cpp-oracle).Path
+//! cargo test -p redstone-shaders
+//! ```
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -22,18 +33,43 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Root of a checkout that still has the frozen C++ tree, if one is available.
+///
+/// `REDSTONE_CPP_ORACLE_ROOT` wins; otherwise the current checkout is used when
+/// its `native/` directory still exists (pre-W7 branches and tag worktrees).
+fn oracle_root() -> Option<PathBuf> {
+    let root = std::env::var_os("REDSTONE_CPP_ORACLE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(repo_root);
+    root.join("native").is_dir().then_some(root)
+}
+
+/// Read a repo-relative file from the frozen oracle tree, if present.
+fn read_oracle(relative: &str) -> Option<String> {
+    let root = oracle_root()?;
+    std::fs::read_to_string(root.join(relative)).ok()
+}
+
+/// Print the standard skip note, so a green run cannot look like the comparison
+/// actually executed.
+fn note_oracle_skip(what: &str) {
+    eprintln!(
+        "{what}: skipped - frozen C++ oracle tree absent \
+         (set REDSTONE_CPP_ORACLE_ROOT to a cpp-reference-2026-12-13 checkout)"
+    );
+}
+
 fn read(relative: &str) -> String {
     let path = repo_root().join(relative);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
-/// The `// source sha256 = <64 hex>` line every generated `*_hlsl.h` carries.
-fn header_recorded_sha256(relative: &str) -> String {
-    let text = read(relative);
+/// The `// source sha256 = <64 hex>` line every generated `*_hlsl.h` carried.
+fn header_recorded_sha256(text: &str) -> String {
     text.lines()
         .find_map(|line| line.strip_prefix("// source sha256 = "))
-        .unwrap_or_else(|| panic!("{relative} has no `source sha256` record"))
+        .unwrap_or_else(|| panic!("the frozen generated header has no `source sha256` record"))
         .trim()
         .to_owned()
 }
@@ -121,7 +157,7 @@ fn stable_hash_snapshot_for_one_shader() {
     assert_eq!(
         source_sha256(ShaderId::RtSunConeShadow),
         "bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d",
-        "must match native/src/rt_sun_cone_hlsl.h's recorded source sha256"
+        "must match the frozen rt_sun_cone_hlsl.h's recorded source sha256 (tag cpp-reference-2026-12-13)"
     );
 }
 
@@ -151,33 +187,24 @@ fn authored_catalog_paths_exist() {
             shader.id.slug(),
             shader.source_path
         );
-        if let Some(header) = shader.cpp_header {
+        // The generated C++ headers moved out of the working tree at W7. When an oracle
+        // checkout is present, still prove the historical path resolves there.
+        if let (Some(header), Some(oracle)) = (shader.cpp_header, oracle_root()) {
             assert!(
-                root.join(header).is_file(),
-                "{} missing generated header {header}",
+                oracle.join(header).is_file(),
+                "{} missing frozen generated header {header}",
                 shader.id.slug()
             );
         }
-        // A renderer-owned source lives under the shaders crate, never the frozen tree. NRC is
-        // the W5-owned exception: it has a generated C++ header *and* a pinned Rust copy, because
-        // that header is stale (see `nrc_pinned_copy_and_stale_header_are_documented`).
-        if shader.id == ShaderId::NrcGi {
-            assert!(
-                shader
-                    .source_path
-                    .starts_with("renderer/crates/shaders/hlsl/"),
-                "{}: the pinned NRC copy must live in the catalog crate",
-                shader.id.slug()
-            );
-        } else if shader.cpp_header.is_none() {
-            assert!(
-                shader
-                    .source_path
-                    .starts_with("renderer/crates/shaders/hlsl/"),
-                "{}: renderer-owned source must live in the catalog crate",
-                shader.id.slug()
-            );
-        }
+        // After W7 every authored source lives in the catalog crate; the frozen tree is
+        // provenance only.
+        assert!(
+            shader
+                .source_path
+                .starts_with("renderer/crates/shaders/hlsl/"),
+            "{}: authored source must live in the catalog crate",
+            shader.id.slug()
+        );
     }
 }
 
@@ -188,16 +215,18 @@ fn authored_catalog_paths_exist() {
 /// chunked headers) one newline per chunk opener. It is the text whose SHA-256 the
 /// generator may have recorded; it is *not* necessarily the newline-normalised `.hlsl`
 /// text (RT headers gain one harmless leading newline from the generator's layout).
-fn generated_header_body(relative: &str) -> String {
-    let text = read(relative);
+///
+/// Takes the header text so the caller can supply the frozen tree's copy: the generated
+/// headers left the working tree at W7 and are read through [`read_oracle`].
+fn generated_header_body(text: &str) -> String {
     let start = text
         .find("R\"")
-        .unwrap_or_else(|| panic!("{relative} has no raw string literal"))
+        .unwrap_or_else(|| panic!("the generated header has no raw string literal"))
         + 2;
     let delimiter_end = text[start..]
         .find('(')
         .map(|offset| start + offset)
-        .unwrap_or_else(|| panic!("{relative}: malformed raw string literal"));
+        .unwrap_or_else(|| panic!("the generated header has a malformed raw string literal"));
     let delimiter = &text[start..delimiter_end];
     let opener = format!("R\"{delimiter}(");
     let closer = format!("){delimiter}\"");
@@ -224,18 +253,17 @@ fn generated_header_body(relative: &str) -> String {
 
 /// One `const char* <symbol> = R"(...)"` literal from the frozen C++ host, minus the leading
 /// newline the literal opener carries and with newlines normalised.
-fn cpp_raw_literal(relative: &str, symbol: &str) -> String {
-    let raw = read(relative);
-    let text = normalize_newlines(&raw).into_owned();
+fn cpp_raw_literal(raw: &str, symbol: &str) -> String {
+    let text = normalize_newlines(raw).into_owned();
     let marker = format!("const char* {symbol} = R\"(");
     let start = text
         .find(&marker)
-        .unwrap_or_else(|| panic!("{relative} has no {symbol} literal"))
+        .unwrap_or_else(|| panic!("the frozen C++ host has no {symbol} literal"))
         + marker.len();
     let end = text[start..]
         .find(")\";")
         .map(|offset| start + offset)
-        .unwrap_or_else(|| panic!("{relative}: {symbol} literal is unterminated"));
+        .unwrap_or_else(|| panic!("{symbol} literal is unterminated"));
     let body = &text[start..end];
     body.strip_prefix('\n').unwrap_or(body).to_owned()
 }
@@ -266,14 +294,19 @@ fn rr_compute_shaders_are_verbatim_literals_with_pinned_hashes() {
         ),
     ];
     for (symbol, slug, pinned_sha, id) in cases {
-        let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
-        let expected = literal.replace("void main(", "void CSMain(");
         let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
         let authored = normalize_newlines(&raw).into_owned();
-        assert_eq!(
-            authored, expected,
-            "{slug}: the authored HLSL drifted from the frozen C++ literal"
-        );
+        match read_oracle("native/src/fsr_ray_regeneration.cpp") {
+            Some(frozen) => {
+                let literal = cpp_raw_literal(&frozen, symbol);
+                let expected = literal.replace("void main(", "void CSMain(");
+                assert_eq!(
+                    authored, expected,
+                    "{slug}: the authored HLSL drifted from the frozen C++ literal"
+                );
+            }
+            None => note_oracle_skip(&format!("{slug} verbatim-literal comparison")),
+        }
         assert_eq!(
             source_sha256(id),
             pinned_sha,
@@ -312,54 +345,25 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
     const BODY_SHA: &str = DECLARED_SHA;
 
     let pinned = read("renderer/crates/shaders/hlsl/nrc_gi.hlsl");
-    let frozen = read("native/shaders/nrc_gi.hlsl");
-    assert_eq!(
-        normalize_newlines(&pinned),
-        normalize_newlines(&frozen),
-        "the pinned NRC copy must stay byte-identical to the frozen source"
-    );
     assert_eq!(
         source_sha256(ShaderId::NrcGi),
         SOURCE_SHA,
         "the catalog's NRC source hash moved; update the pin deliberately"
     );
     assert_eq!(
-        sha256_hex(normalize_newlines(&frozen).as_bytes()),
+        sha256_hex(normalize_newlines(&pinned).as_bytes()),
         SOURCE_SHA
     );
     assert_eq!(pinned.lines().count(), 1303);
-
-    let header = "native/src/nrc_gi_hlsl.h";
-    assert_eq!(header_recorded_sha256(header), DECLARED_SHA);
-    let body = generated_header_body(header);
-    assert_eq!(
-        sha256_hex(normalize_newlines(&body).as_bytes()),
-        BODY_SHA,
-        "the header's recorded hash must equal the exact body it embeds"
-    );
-    assert_ne!(
-        normalize_newlines(&body),
-        normalize_newlines(&pinned),
-        "the header body is stale relative to the current source"
-    );
-    assert_eq!(body.lines().count(), 1281);
-    assert_eq!(
-        pinned.lines().count() - body.lines().count(),
-        22,
-        "the correct stale-header delta is 22 lines (24 removed, 2 added)"
-    );
-    // The three 2026-12-11 sanitize/clamp blocks exist in the current source and not in the header.
+    // The three 2026-12-11 sanitize/clamp blocks are in the pinned source.
     for marker in [
         "Sanitize the inference output before it enters the calibration sums",
         "Same sanitize as the calibration",
         "Final belt-and-braces clamp",
     ] {
         assert!(pinned.contains(marker), "source lost marker {marker:?}");
-        assert!(
-            !body.contains(marker),
-            "the header unexpectedly contains {marker:?}; regenerate it and update this pin"
-        );
     }
+
     assert_eq!(
         descriptor(ShaderId::NrcGi).cpp_body_sha256,
         None,
@@ -373,6 +377,49 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
         }
     );
     assert_eq!(compile_path(ShaderId::NrcGi).as_str(), "build-time-dxc");
+
+    // The file-level half of this test documents the frozen tree; it needs a tag check-out.
+    match (
+        read_oracle("native/shaders/nrc_gi.hlsl"),
+        read_oracle("native/src/nrc_gi_hlsl.h"),
+    ) {
+        (Some(frozen), Some(header)) => {
+            assert_eq!(
+                normalize_newlines(&pinned),
+                normalize_newlines(&frozen),
+                "the pinned NRC copy must stay byte-identical to the frozen source"
+            );
+            assert_eq!(header_recorded_sha256(&header), DECLARED_SHA);
+            let body = generated_header_body(&header);
+            assert_eq!(
+                sha256_hex(normalize_newlines(&body).as_bytes()),
+                BODY_SHA,
+                "the header's recorded hash must equal the exact body it embeds"
+            );
+            assert_ne!(
+                normalize_newlines(&body),
+                normalize_newlines(&pinned),
+                "the header body is stale relative to the current source"
+            );
+            assert_eq!(body.lines().count(), 1281);
+            assert_eq!(
+                pinned.lines().count() - body.lines().count(),
+                22,
+                "the correct stale-header delta is 22 lines (24 removed, 2 added)"
+            );
+            for marker in [
+                "Sanitize the inference output before it enters the calibration sums",
+                "Same sanitize as the calibration",
+                "Final belt-and-braces clamp",
+            ] {
+                assert!(
+                    !body.contains(marker),
+                    "the header unexpectedly contains {marker:?}; update this pin"
+                );
+            }
+        }
+        _ => note_oracle_skip("NRC pinned-copy/header comparison"),
+    }
 }
 
 #[test]
@@ -444,10 +491,11 @@ fn nrc_entries_are_seven_build_time_cs_6_5_artifacts() {
 
 #[test]
 fn recorded_cpp_hash_snapshot_matches_the_generated_header() {
-    // `ShaderDesc::cpp_sha256` is the hash the generated header *records*, and
+    // `ShaderDesc::cpp_sha256` is the hash the generated header recorded, and
     // `oracle_header_sync` compares it against the embedded source. Pin it to the
-    // file: when an embed script is re-run, this test demands the catalog data and
-    // the header's recorded hash be updated together instead of drifting.
+    // frozen file when a tag check-out is available: the catalog data and the
+    // header's recorded hash must move together instead of drifting.
+    let mut skipped = 0usize;
     for shader in ALL_SHADERS {
         let Some(header) = shader.cpp_header else {
             assert!(
@@ -457,18 +505,39 @@ fn recorded_cpp_hash_snapshot_matches_the_generated_header() {
             );
             continue;
         };
+        let recorded = shader.cpp_sha256.expect("authored shader records a hash");
+        assert_eq!(recorded.len(), 64, "{} sha256 length", shader.id.slug());
+        let Some(text) = read_oracle(header) else {
+            skipped += 1;
+            continue;
+        };
         assert_eq!(
-            header_recorded_sha256(header),
-            shader.cpp_sha256.expect("authored shader records a hash"),
+            header_recorded_sha256(&text),
+            recorded,
             "{}: catalog snapshot disagrees with {header}; update ShaderDesc::cpp_sha256",
             shader.id.slug()
         );
+    }
+    if skipped > 0 {
+        note_oracle_skip(&format!("{skipped} generated-header snapshot(s)"));
     }
 }
 
 #[test]
 fn pending_shaders_name_a_real_cpp_source_of_truth() {
-    let root = repo_root();
+    // The paths are provenance into the frozen tag; only a tag check-out can prove them.
+    let Some(root) = oracle_root() else {
+        for shader in PENDING_SHADERS {
+            assert!(
+                shader.source_of_truth.starts_with("native/src/"),
+                "{} source_of_truth should be a frozen C++ path",
+                shader.slug
+            );
+            assert!(!shader.source_of_truth.is_empty(), "{}", shader.slug);
+        }
+        note_oracle_skip("pending-shader source-of-truth check");
+        return;
+    };
     for shader in PENDING_SHADERS {
         let path = root.join(shader.source_of_truth);
         assert!(
@@ -477,7 +546,8 @@ fn pending_shaders_name_a_real_cpp_source_of_truth() {
             shader.slug,
             shader.source_of_truth
         );
-        let text = read(shader.source_of_truth);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
         // `definition` is "<symbol> (<where>)" / "<a> + <b> (<where>)"; every
         // C++ symbol in it must still be defined by that file.
         let symbols = shader

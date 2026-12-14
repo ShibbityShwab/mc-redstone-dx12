@@ -2,8 +2,8 @@
 //!
 //! `PORTING-MANIFEST-rt.md` §6 chose **build-time** DXC (`lib_6_3`, one artifact per define set)
 //! over the oracle's runtime `dxcompiler.dll` search. This script finds the machine's `dxc.exe`,
-//! compiles each catalogued RT source (the three C++-oracle libraries that are already authored,
-//! plus the two Rust-side snapshots that used to live in `redstone-rt`), and emits
+//! compiles each catalogued RT source (the three ported RT libraries plus the two Rust-side
+//! snapshots that used to live in `redstone-rt`), and emits
 //! `$OUT_DIR/artifacts.rs` with `include_bytes!` references and the compiler's version string.
 //!
 //! # Define-set keys
@@ -95,10 +95,7 @@ fn main() {
         },
         Spec {
             id: "RtSunConeShadow",
-            source: repo
-                .join("native")
-                .join("shaders")
-                .join("rt_sun_cone_shadow.hlsl"),
+            source: manifest.join("hlsl").join("rt_sun_cone_shadow.hlsl"),
             output: "rt_sun_cone_shadow_shipped.dxil",
             defines: &[
                 "-DRT_SUN_CONE_SAMPLES=4",
@@ -111,7 +108,7 @@ fn main() {
         },
         Spec {
             id: "RtLighting",
-            source: repo.join("native").join("shaders").join("rt_lighting.hlsl"),
+            source: manifest.join("hlsl").join("rt_lighting.hlsl"),
             output: "rt_lighting_shipped.dxil",
             defines: &[
                 "-DRT_SUN_CONE_SAMPLES=4",
@@ -126,10 +123,7 @@ fn main() {
         },
         Spec {
             id: "RtReflections",
-            source: repo
-                .join("native")
-                .join("shaders")
-                .join("rt_reflections.hlsl"),
+            source: manifest.join("hlsl").join("rt_reflections.hlsl"),
             output: "rt_reflections_shipped.dxil",
             defines: &[],
             target: TARGET,

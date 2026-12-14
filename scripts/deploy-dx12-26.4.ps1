@@ -1,5 +1,5 @@
-# Builds the Java mod from THIS repo's java-mod\ tree, packages it with the native
-# dx12_mc.dll, installs into a Prism instance and launches it.
+# Builds the Java mod from THIS repo's java-mod\ tree, packages it with the Rust
+# renderer's dx12_mc.dll, installs into a Prism instance and launches it.
 #
 #   .\scripts\deploy-dx12-26.4.ps1                 # build + package + install + launch
 #   .\scripts\deploy-dx12-26.4.ps1 -SkipBuild      # reuse the last build
@@ -46,12 +46,12 @@ param(
     [string]$FabricApiJar = '',
     [string]$DllPath = '',
     # Which built dx12_mc.dll to package when -DllPath is not given.
-    #   auto   = newest of renderer\out (Rust product), native\out and
-    #            native\build-native\bin (frozen C++ oracle). That keeps
-    #            "build-native then deploy" on the oracle and "build-renderer
-    #            then deploy" on the product without hard-coding a lane.
+    #   auto   = newest of renderer\out (the product copy) and the cargo
+    #            target\release output. W7 deleted the frozen C++ tree, so the
+    #            Rust renderer is the only build lane.
     #   rust   = require renderer\out\dx12_mc.dll (the product).
-    #   oracle = require the frozen C++ build.
+    #   oracle = accepted for CLI compatibility, then refused: the frozen C++
+    #            tree was deleted at W7 (tag cpp-reference-2026-12-13).
     [ValidateSet('auto', 'rust', 'oracle')]
     [string]$DllSource = 'auto',
     [string]$BundleDir = '',
@@ -73,43 +73,45 @@ $ErrorActionPreference = 'Continue'
 $repo     = Get-Dx12RepoRoot $RepoRoot
 $proj     = Join-Path $repo 'java-mod'
 $libs     = Join-Path $proj 'build\libs'
-$nativeOut = Join-Path $repo 'native\out\dx12_mc.dll'
-$buildOut  = Join-Path $repo 'native\build-native\bin\dx12_mc.dll'
 $rustOut   = Join-Path $repo 'renderer\out\dx12_mc.dll'
+$cargoOut  = Join-Path $repo 'renderer\target\release\redstone_native.dll'
 if (-not $DllPath) {
-    # Newest build wins, so the DLL that was just produced is the one packaged:
-    # building native/ (the frozen oracle) then deploying keeps the oracle;
-    # building renderer/ (the product) then deploying packages the product.
-    # Before this, the script always preferred the C++ oracle when it existed.
-    $candidates = @(
-        @{ Kind = 'rust';   Path = $rustOut },
-        @{ Kind = 'oracle'; Path = $nativeOut },
-        @{ Kind = 'oracle'; Path = $buildOut }
-    ) | Where-Object { Test-Path -LiteralPath $_.Path }
-    $candidates = @($candidates)
-    if ($DllSource -eq 'rust') { $candidates = @($candidates | Where-Object { $_.Kind -eq 'rust' }) }
-    if ($DllSource -eq 'oracle') { $candidates = @($candidates | Where-Object { $_.Kind -eq 'oracle' }) }
+    if ($DllSource -eq 'oracle') {
+        throw ("-DllSource oracle: the frozen C++ tree was deleted at W7. Build the product with " +
+            "scripts\build-renderer.ps1, or pass -DllPath. The C++ reference is tag cpp-reference-2026-12-13.")
+    }
+    # Newest build wins, so the DLL that was just produced is the one packaged.
+    $candidates = @(@($rustOut, $cargoOut) | Where-Object { Test-Path -LiteralPath $_ })
     if ($candidates.Count -eq 0) {
-        throw ("no dx12_mc.dll for -DllSource " + $DllSource +
-            ": build the product with scripts\build-renderer.ps1 (renderer\out) or the frozen C++ oracle with " +
-            "scripts\build-native-26.4.ps1 (native\out), or pass -DllPath")
+        throw ("no dx12_mc.dll: build the product with scripts\build-renderer.ps1 (renderer\out), " +
+            "or pass -DllPath")
     }
     $pick = $candidates |
-        Sort-Object -Property @{ Expression = { (Get-Item -LiteralPath $_.Path).LastWriteTimeUtc }; Descending = $true },
-                              @{ Expression = { if ($_.Kind -eq 'rust') { 0 } else { 1 } } } |
+        Sort-Object -Property @{ Expression = { (Get-Item -LiteralPath $_).LastWriteTimeUtc }; Descending = $true } |
         Select-Object -First 1
-    $DllPath = $pick.Path
-    $DllSourceResolved = $pick.Kind
+    $DllPath = $pick
+    $DllSourceResolved = 'rust'
 } else {
     $DllSourceResolved = 'explicit'
 }
 if (-not (Test-Path -LiteralPath $DllPath)) {
-    throw "no dx12_mc.dll at ${DllPath}: run scripts\build-renderer.ps1 (product) or scripts\build-native-26.4.ps1 (oracle), or pass -DllPath"
+    throw "no dx12_mc.dll at ${DllPath}: run scripts\build-renderer.ps1, or pass -DllPath"
 }
 $ourDll = (Resolve-Path -LiteralPath $DllPath).Path
 $ourDllFile = Get-Item -LiteralPath $ourDll
 $ourDllSha = (Get-FileHash -LiteralPath $ourDll -Algorithm SHA256).Hash.ToLowerInvariant()
 $encNoBom = New-Object System.Text.UTF8Encoding($false)
+
+# AMD's FidelityFX licence travels with the signed runtime DLLs. The frozen C++
+# tree used to vendor it under native\third_party\fsr4\; W7 deleted that tree and
+# the licence now lives in renderer\LICENSES\. Security audit 2026-12-14 F2:
+# never read the deleted path. (The integration release branch also stages this
+# text into the bundle / release dist; this branch ships it in the jar and beside
+# the installed DLL so the payload is never licence-less.)
+$sdkLicencePath = Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'
+if (-not (Test-Path -LiteralPath $sdkLicencePath)) {
+    throw "missing AMD licence text: $sdkLicencePath (restore renderer/LICENSES/AMD-FIDELITYFX-SDK.md)"
+}
 
 $instance = Resolve-Dx12Instance $InstanceId
 $instRoot = Resolve-Dx12PrismInstances $PrismInstances
@@ -205,8 +207,6 @@ function Write-Dx12FfxRecord($Record) {
 
 $ffxManifest = Get-Dx12FfxManifest $repo
 $ffxNotice = Get-Dx12FfxNoticeText $repo
-$sdkLicencePath = Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'
-if (-not (Test-Path -LiteralPath $sdkLicencePath)) { throw "missing AMD licence text: $sdkLicencePath" }
 $ffxLicenceText = [IO.File]::ReadAllText($sdkLicencePath)
 
 if ($BundleDir) { $bundleDir = [IO.Path]::GetFullPath($BundleDir) }
@@ -589,6 +589,7 @@ Copy-Item -LiteralPath $sdkLicencePath -Destination (Join-Path $dx12mod 'LICENSE
 [IO.File]::WriteAllText((Join-Path $dx12mod 'SHA256SUMS.txt'), $ffxSumsText, $encNoBom)
 Write-Output ("dx12mod: AMD notice, licence, manifest and SHA256SUMS staged (" + @($ffxPayload).Count + "/5 pinned DLLs)")
 Copy-Item -LiteralPath $ourDll -Destination (Join-Path $dx12mod 'dx12_mc.dll') -Force
+Write-Dx12Step ("dx12mod: dx12_mc.dll + AMD licence (from renderer\LICENSES) in place")
 
 # ---------------------------------------------------------------------------
 # Release distribution tree (optional; implies -NoLaunch)

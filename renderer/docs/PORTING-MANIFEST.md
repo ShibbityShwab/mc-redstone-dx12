@@ -1,7 +1,10 @@
 # PORTING-MANIFEST — index and lead rulings
 
-Status: W0 contract for the big-bang Rust rewrite (owner decision 2026-12-13). Oracle: C++ tree in
-`native/` frozen at tag `cpp-reference-2026-12-13`. Target: `renderer/` (Rust), same 199-export JNI ABI.
+Status: W0 contract for the big-bang Rust rewrite (owner decision 2026-12-13). Oracle: the C++ tree
+at tag `cpp-reference-2026-12-13`; **it was deleted from the working tree at the W7 cutover
+(2026-12-14)**. Every `native/...` path in these manifests is provenance into that tag, not a live
+file in HEAD; use `git worktree add ..\cpp-oracle cpp-reference-2026-12-13` to read it. Target:
+`renderer/` (Rust), same 199-export JNI ABI. Cutover record: `../../docs/W7-CUTOVER-2026-12-14.md`.
 
 ## Read order
 

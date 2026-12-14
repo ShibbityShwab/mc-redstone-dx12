@@ -1,6 +1,5 @@
 # Build outputs
 build/
-build-native/
 out/
 run/
 .gradle/

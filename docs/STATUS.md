@@ -11,7 +11,8 @@ Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is
 |---|---|---|
 | Branch / head | `redstone-render` (advancing; W2 device/resources/swapchain + rebrand committed 2026-12-13) | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
-| Oracle role | `native/` + `java-mod/` are reference only; deployable for A/B, no new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
+| Oracle role | tag-only: `native/` is deleted on the W7 merge candidate; `java-mod/` is reference for the adapter. No new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
+| W7 cutover | **prepared, not merged**: merge candidate on `swarm/w7-merge` (2026-12-14) deletes `native/` and makes build/deploy Rust-only; CPU gates re-run, no client/GPU evidence | [W7-CUTOVER](W7-CUTOVER-2026-12-14.md) |
 | Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
 | Last verified baseline | 9/9 rows, run tag `hdr-default`, 2026-12-13T04:44Z | [baseline-matrix.jsonl](../bench/baseline-matrix.jsonl) |
 | Open default decision | all-on shipped profile vs the owner-observed clean profile (below) | [PRODUCT.md](PRODUCT.md) §4, §10 |
