@@ -332,6 +332,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   regions match at 52.70 dB (1.5× A/A); cloud/water/foliage flat interiors are 16–30× the A/A ratio and
   the Rust cloud layer has 2.85× the Laplacian² energy with 3.5× per-frame noise. The gap is the
   non-opaque material pass, not wall/sky/AA; gate the cloud-excluded subset, not this pose.
+- Cloud RT attribution (2026-12-14, NRC/RR ablations): NRC off + denoise on cloud **19.79 dB**;
+  NRC off + denoise off cloud **41.42 dB**. The cloud noise is introduced by the **RR denoiser**, not
+  NRC and not the cloud PSO (which is oracle-identical). Next target: RR denoise guide/history on cloud
+  pixels. `swarm-rr-cloud` is assigned.
 - RDNA4/product audit (2026-12-14, `docs/RDNA4-AUDIT-2026-12-14.md`): the tree is **AMD-targeted but not
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
