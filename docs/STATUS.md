@@ -401,6 +401,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   implementing the loader/lifecycle fixes. Runtime trust enforcement stays frozen: every revision still
   hangs Rust startup, and the audit's recommendation to merge `dfaf8d6` is not accepted until a stack
   dump explains it.
+- RT/denoise prior-art audit (2026-12-14, `docs/PRIOR-ART-RT-2026-12-14.md`): the G-buffer `3e-4`
+  no-surface rule is also a **166.7-block reversed-Z cutoff**, so direct shadows are removed for far
+  surfaces; the C++ oracle uses `1e-6`. Fixes: surface-class mask + true view-Z, `Load` for 1:1
+  composite inputs, unmodulated `DIRECT_DIFFUSE`, normalized material fractions. `swarm-rt-composite`
+  and `rt-depth` are implementing them; the cloud self-parity result remains valid, but far-shadow
+  correctness is not covered by it.
 - NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
   DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
   radiance-cache guide and MIT sample shader.
