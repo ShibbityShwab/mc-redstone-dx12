@@ -14,7 +14,7 @@
 //   u4 motion        RGBA16F  prevUV - curUV (xy), prevZ - curZ (z) (unused slots 0)
 //   u5 hitCount      R32F     one-visibility-hit counter for the diagnostic status line
 //
-// The constant block is 52 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
+// The constant block is 56 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
 // word for word:
 //   InvVP     0..15  full inverse(view-projection), Java camera block floats 16..31
 //   CurVP    16..31  view-projection, Java camera block floats 0..15
@@ -24,14 +24,16 @@
 //   Flags    44..47  x = frame, y = depth is REAL, z = water mask is REAL,
 //                    w = visibility mask is REAL
 //   Material 48..51  uint materialRows, tableHashSlots, sectionHashSlots, materialPad
+//   PrevW    52..55  W row of the previous frame's world->clip matrix (floats 12..15 of
+//                    the Java camera block's prevViewProj), i.e. the C++ oracle's `gPrevW`
 //
 // Guide provenance: normal = DERIVED from REAL depth (silhouette-guarded);
 // albedo = ESTIMATED from the rendered colour divided by the illuminant model
 // (real N.L, real sun visibility, ambient); roughness/material = TABLE (water mask
-// class 2). The REAL depth/motion inputs come from the FSR capture in the oracle;
-// at the W4.7 ABI those two handles are not passed by Java, so `dx12RtGbufferFrame`
-// binds the native-side depth the mask dispatch already received and a zero motion
-// texture (provenance word `depth=REAL` reports which of the two it got).
+// class 2). The REAL depth is the texture the mask dispatch already received and the
+// REAL motion is the same frame's shared FSR4 capture MV texture (the exact resource
+// native/src/rt_gbuffer.cpp consumes); when no capture exists for the frame the motion
+// guide is zero and the provenance line reports `motion=MISSING`.
 
 cbuffer GbufConstants : register(b0)
 {
@@ -45,6 +47,7 @@ cbuffer GbufConstants : register(b0)
     uint tableHashSlots;     // 49
     uint sectionHashSlots;   // 50
     uint materialPad;        // 51
+    float4 PrevW;            // 52: W row of the previous world->clip (linear-depth delta)
 };
 
 Texture2D<float> DepthTex : register(t0);
@@ -66,7 +69,15 @@ RWTexture2D<float> LinearDepthOut : register(u3);
 RWTexture2D<float4> MotionOut : register(u4);
 RWTexture2D<float> HitCountOut : register(u5);
 
-#define GBUF_SKY_EPS 1e-6
+// The reversed-Z no-surface epsilon. This is the shared `SkyDepth::FAR_EPSILON` rule
+// (`redstone_gpu::contracts`), the same 3e-4 the NRC sky guard (`IsSkyDepth`) uses:
+// 26.4 keeps part of the sky at a far-plane depth of ~1.44e-4, and cloud/transparent
+// texels sit in the same band (the parity pose's clouds are ~319 blocks out,
+// reversed-Z 1.57e-4). A `1e-6` test classifies all of those as opaque surfaces, which
+// is what made the Ray Regeneration denoiser run its surface contract on the cloud
+// footprint. Clouds closer than ~167 blocks keep the surface path, exactly like the NRC
+// composite's accepted limitation.
+#define GBUF_SKY_EPS 3e-4
 #define GBUF_COLOUR_GAMMA 2.2
 #define GBUF_AMBIENT 0.30
 #define GBUF_ROUGHNESS_DEFAULT 0.70
@@ -106,7 +117,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const int2 px = (int2)id.xy;
     const int2 maxPx = (int2)(dims - 1u);
     const float depth = DepthTex.Load(int3(px, 0));
-    const bool isSky = !(depth > GBUF_SKY_EPS);
+    // Mirror `SkyDepth::is_sky`: finite, non-negative and at/below the far epsilon.
+    const bool isSky = (depth >= 0.0) && (depth <= GBUF_SKY_EPS);
 
     if (isSky)
     {
@@ -276,8 +288,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         }
     }
 
+    // Signed linear view depth (the oracle's `dot(gCurW, (P,1))`; no clamp: a surface
+    // behind the camera stays outside the denoiser's absolute bounds and passes through).
     const float4 clip = mul(CurVP, float4(P, 1.0));
-    const float linearDepth = max(clip.w, 0.0);
+    const float linearDepth = clip.w;
+    // The previous frame's linear depth for the same world point: the denoiser's
+    // `motionVectors.z` contract is PreviousLinearDepth - CurrentLinearDepth (the
+    // oracle's `gPrevW` row; see ffx_denoiser.h `motionVectorScale`).
+    const float prevLinearDepth = dot(PrevW, float4(P, 1.0));
     // Motion vectors are in pixels; the guide stores UV-space deltas (the oracle's
     // `mvPx * Size.zw`). The ABI has no MV handle in W4.7, so this is zero in-game
     // and a real handle can be wired without a shader change.
@@ -288,6 +306,6 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float3 f0 = (float3)(0.04 * (1.0 - 0.5 * roughness));
     SpecularOut[id.xy] = float4(sqrt(f0), 1.0);
     LinearDepthOut[id.xy] = linearDepth;
-    MotionOut[id.xy] = float4(motionUv, 0.0, 0.0);
+    MotionOut[id.xy] = float4(motionUv, prevLinearDepth - linearDepth, 0.0);
     HitCountOut[id.xy] = (Flags.w > 0.5 && visibility < 0.5) ? 1.0 : 0.0;
 }

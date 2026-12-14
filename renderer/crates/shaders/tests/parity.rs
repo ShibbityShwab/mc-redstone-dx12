@@ -497,7 +497,10 @@ fn inline_cpp_literals_are_accounted_for() {
     let gbuf_literal = cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader");
     assert_eq!(
         source_sha256(ShaderId::RtGbuffer),
-        "6be3a3a77c9c5b79f660b32b8c8a84c51e79ed358c086f7dc6dfea7b9a6cfd3c"
+        // 2026-12-14 (swarm/rr-cloud): the no-surface classification is the shared
+        // SkyDepth::FAR_EPSILON (3e-4) instead of 1e-6, the motion guide writes the FFX
+        // linear-depth delta from the new PrevW constant, and the block is 56 DWORDs.
+        "864a7706abb004ecd08323eef714000c2240f800bcf7649ddeea648ecc29abe8"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),

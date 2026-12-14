@@ -2347,6 +2347,12 @@ impl Bridge {
         let (raw_depth, raw_motion) = capture
             .as_ref()
             .map_or((None, None), |view| (Some(view.depth), Some(view.mv)));
+        // The frame's subpixel projection jitter (the FSR4 capture's jitterPx/Py). The frozen
+        // host hands the same quantity to `ffxDispatchDescDenoiser.jitterOffsets`; a constant
+        // (0,0) misstates the projection the denoiser reprojects its history with every frame.
+        let jitter = capture
+            .as_ref()
+            .map_or((0.0, 0.0), |view| view.frame.camera.jitter);
         let frame_phase = session.gbuffer.frames() as u32;
         let mut inputs = redstone_ffx::rayregen::LiveDispatchInputs {
             context: &mut encoder.context,
@@ -2359,6 +2365,7 @@ impl Bridge {
             output,
             render_size: (width, height),
             camera,
+            jitter,
             frame_phase,
             reset: false,
         };
@@ -3765,9 +3772,11 @@ impl Bridge {
 
     /// `dx12RtGbufferFrame`: record this frame's guide dispatch on the encoder's open list.
     ///
-    /// The ABI carries colour, visibility, the water mask and the camera block; the real depth is
-    /// the texture the mask dispatch received (`Session::rt_depth`) and motion vectors have no
-    /// handle in this ABI version, so the guide line reports `motion=MISSING`.
+    /// The ABI carries colour, visibility, the water mask and the camera block. The real depth is
+    /// the texture the mask dispatch received (`Session::rt_depth`) and the motion guide is this
+    /// frame's shared FSR4 capture MV texture -- the exact texture the frozen C++ G-buffer
+    /// consumes (`ngxDlssGetCapturedInputs(ctx).mv`), so the guide line reports `motion=REAL`
+    /// whenever the capture for this frame exists.
     #[allow(clippy::too_many_arguments)]
     fn gbuffer_frame(
         &mut self,
@@ -3821,12 +3830,22 @@ impl Bridge {
             device,
             gbuffer,
             rt,
+            capture,
             ..
         } = session;
+        let captured = capture.captured_any(capture.frame_id());
+        // The C++ G-buffer fails the frame without the capture MV; the Rust pass degrades to the
+        // zero guide on the first frames instead, and the provenance line says so. The capture MV
+        // is at the render size (it is the same frame's capture), so only bind it when the sizes
+        // agree: an OOB `Load` would silently read zeros.
+        let motion = captured
+            .as_ref()
+            .map(|view| view.mv)
+            .filter(|mv| mv.width() == width && mv.height() == height);
         let encoder = encoders.get_mut(ctx)?;
         let inputs = redstone_rt::gbuffer::GbufferInputs {
             depth,
-            motion: None,
+            motion,
             visibility,
             colour,
             water_mask,
