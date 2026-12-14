@@ -34,6 +34,7 @@ python factory/cli.py client status          # PID ownership, hold, lease, facto
 python factory/cli.py client launch --allow-unleased   # diagnostic; run start does this for real
 python factory/cli.py client stop            # stops only state-recorded PIDs
 python factory/cli.py run start --tier unit  # detached CPU sensors
+python factory/cli.py run start --tier gpu   # detached Rust GPU probes (no client)
 python factory/cli.py run wait --id <id>
 python factory/cli.py run report --id <id>
 python factory/cli.py tick --tier unit       # sensors -> cases
@@ -76,8 +77,9 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, W6 ABI/stub audit + descriptor-chain contract, validation-log policy, parity evidence freshness, LOD floor + feature status, context budget | no |
-| `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
+| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, GPU-probe manifest contract, spec-registry pins, W6 ABI/stub audit + descriptor-chain contract, validation-log policy, parity evidence freshness, LOD floor + feature status, context budget | no |
+| `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) **plus the shader-set Rust `#[ignore]` GPU probes** from `factory/gpu-probes.json` | GPU lease |
+| `gpu` | complete offscreen Rust `#[ignore]` GPU-probe suite: build once, one cargo-test process per probe with `DX12_DEBUG_LAYER=1`, `DX12_DRED=1` and a per-probe `DX12_WORKSPACE`; validation sink audited with the W6 policy, DRED armed/no-breadcrumbs required | GPU lease, no client |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
 | `core` | `scripts/check.ps1` (full matrix vs baseline; one automatic recheck of a flaky gate failure) plus the committed 10-minute `case-0003-soak.json` matrix (skipped if the gate failed), then the `runtime.device_removed` + `runtime.dred.breadcrumbs` gates (DRED armed via `DX12_DRED=1`) | client lease |
@@ -135,6 +137,17 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   Present-capable fixture `native/tools/pix_present_test.cpp` and captures in one pixtool
   invocation. Gate is artifact-based (`wpix` > 100 KiB + `png`); event lists/counters need
   Windows Developer Mode and are not gated. Report-only until it has a pass history.
+- **Rust GPU probes** (`factory/gpu-probes.json` + `scripts/gpu-probes.ps1`): the 51
+  `#[ignore]`d `cargo test` probes under `renderer/crates` are classified in the committed
+  manifest; `static.gpu_probes` fails on any unclassified ignored test. The runner builds
+  the test binaries once, then executes one probe per cargo-test process (the D3D12
+  bridge/session is process-global). `shader` runs the 21-probe representative set; `gpu`
+  runs all 51. Classification is the cargo `1 passed; 0 failed` line plus the probe's
+  `dll-diag-validation.log` audited by `renderer/tools/validation/audit_log.py` (0
+  errors/corruption, only documented warning 820) plus `[dx12-dred] DRED enabled` / no
+  `DEVICE LOST` in `dll-diag.log`. Missing debug layer, DXC or signed AMD DLLs is reported
+  as a skip with the missing dependency, never as a pass; `gpu.evidence` fails the run when
+  no probe actually executed.
 - **W6 static gates (CPU-only).** `static.abi_stub_audit` imports the canonical
   `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
   unaccounted stubs. `static.abi_contract` re-runs `gen_abi.py --check --json` and pins
@@ -180,11 +193,15 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 
 - `cli.py` — the whole CLI (stdlib only).
 - `policy.json` — tiers, sensors, controller loop, limits, owner gates, merge policy.
+- `gpu-probes.json` — authoritative Rust `#[ignore]` GPU-probe inventory (probe/exclusion
+  classification, per-probe timeout, dependency requirements, shader/gpu sets).
 - `cases/` — committed case ledger.
 - `tests/test_cli.py` — hermetic CLI tests (`python -m unittest discover -s factory/tests`).
 - `runs/`, `evidence/`, `tmp/`, `STATUS.md`, `env.local.json` — ignored runtime/machine output.
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
 - `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
+- `../scripts/gpu-probes.ps1` — MSVC/cargo wrapper for one Rust probe or the build/list
+  action; the factory GPU lease is acquired/released by `run start`, not by the script.
 - `../scripts/client-watch.ps1` — client watchdog for smoke/gfx/core/integration: screenshots, frame/log stall, hung window, DEVICE LOST, working set; `guard.client_watch` fails a run that froze/device-lost/ran away.
 - **Offline lane (always):** client tiers replay a machine-local captured javaw template with dummy credentials through `CreateProcess` with a restricted handle list, so factory runs never sign in to Prism/Microsoft. A missing template is a refusal, not a Prism fallback (clean checkouts set `DX12_OFFLINE_TEMPLATE`). The hash-verified benchmark world is installed before every launch. Startup UI is skipped (`onboardAccessibility:false`, `tutorialStep:none`, `narrator:0`, `skipMultiplayerWarning:true`). Details: docs/OFFLINE-CLIENT-2026-12-13.md.
 actory/offline-launch.json is absent. Benchmark-world reset (guard.world_install) runs before every client launch either way.

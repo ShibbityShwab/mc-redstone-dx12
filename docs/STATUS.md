@@ -61,6 +61,14 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR and HDR10 FG live; NRC A–D live; **validation errors 0** (527/538/654), only 820 perf warnings; NRC tuning/parity next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
+- **W7 shader blocker — code closed, execution open (2026-12-14).** The factory `shader`
+  tier is no longer CPU-only in code: `factory/gpu-probes.json` classifies all 51 Rust
+  `#[ignore]` probes (4 documented non-GPU exclusions) and `scripts/gpu-probes.ps1` runs
+  them one cargo-test process at a time under the GPU lease, with per-probe validation and
+  DRED evidence. `shader` runs the 21-probe subset; the new `gpu` tier runs all 51. This was
+  CPU-verified only (build, `--list` 51/51, classifier unit tests, 19/19 static); no GPU
+  probe or client ran. See [GPU-SENSOR-2026-12-14.md](GPU-SENSOR-2026-12-14.md).
+
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
 packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java

@@ -25,7 +25,7 @@ arguments, runs without a shell, and returns one JSON object.
    evidence only. `next --json` bounds the next case.
 5. **Read the state first.** `status --json` and `doctor --json`; if a prerequisite is
    missing, report it instead of guessing.
-6. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`
+6. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`, `gpu`
    and any GPU or client work need a lease. If `client status --json` reports a user hold or
    a running `javaw`/PrismLauncher, stop and ask; do not kill it.
 7. **Fixers work in a worktree and produce a case-scoped diff.** The case has `scope`
@@ -51,7 +51,15 @@ arguments, runs without a shell, and returns one JSON object.
   native/static edit.
 - Shader: `run start --tier shader` (GPU lease). Runs the offscreen dx12host self-tests
   (PASS-line classified), the PIX capture sensor (report-only) and the sun-cone harness
-  (report-only while CASE-0001 is red).
+  (report-only while CASE-0001 is red), plus the 21-probe Rust GPU subset from
+  `factory/gpu-probes.json`. The Rust probes are the GPU lane that survives the W7 C++
+  cutover; do not delete the C++ steps early.
+- Rust GPU probes: `run start --tier gpu` (GPU lease, no client). Builds the test binaries
+  once, then runs one `#[ignore]` probe per cargo-test process (the D3D12 session is
+  process-global) with `DX12_DEBUG_LAYER=1`, `DX12_DRED=1` and a per-probe
+  `DX12_WORKSPACE`; `gpu.evidence` gates coverage and the validation/DRED aggregate. One
+  probe, `scripts/gpu-probes.ps1 -Action probe ...`, only works while the factory holds the
+  GPU lease.
 - Integration: `run start --tier integration` (quiet machine, client lease): static
   contracts + user-hold refusal + unowned-kill refusal cases + save guard + one PID-scoped
   smoke run on `DX12-26.4-factory`. This is the acceptance lane for the integration lane

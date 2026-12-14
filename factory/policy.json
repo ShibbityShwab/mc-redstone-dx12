@@ -40,11 +40,18 @@
       "timeoutSec": 600
     },
     "shader": {
-      "description": "Authored HLSL sun-cone harness plus offscreen dx12host self-tests and a PIX capture sensor on DXR; GPU lease required",
+      "description": "Authored HLSL sun-cone harness plus offscreen dx12host self-tests and a PIX capture sensor on DXR (C++ oracle lane) plus the Rust #[ignore] GPU probe subset from factory/gpu-probes.json; GPU lease required",
       "gpu": true,
       "client": false,
       "reportOnly": true,
-      "timeoutSec": 900
+      "timeoutSec": 1800
+    },
+    "gpu": {
+      "description": "Complete offscreen Rust #[ignore] GPU-probe suite from factory/gpu-probes.json: one cargo-test process per probe, DX12_DEBUG_LAYER=1 + DX12_DRED=1 + per-probe DX12_WORKSPACE, validation/DRED gates; GPU lease required, no Minecraft client",
+      "gpu": true,
+      "client": false,
+      "reportOnly": false,
+      "timeoutSec": 3600
     },
     "smoke": {
       "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast on the dedicated factory instance, PID-scoped",
@@ -109,6 +116,7 @@
     "gfx": "safe graphics benchmark scenes (masks/PNG/health/pose)",
     "core": "full matrix gate (one client launch)",
     "opt": "performance experiments; paired runs, owner-gated",
+    "gpu": "offscreen Rust GPU probes (no client)",
     "refactor": "behavior-preserving changes; unit + core"
   },
   "principles": {
@@ -138,6 +146,9 @@
       "static.*",
       "unit.*",
       "shader.dx12host",
+      "gpu.build",
+      "gpu.probe.*",
+      "gpu.evidence",
       "shader.sun_cone (report-only until CASE-0001 is fixed)",
       "shader.pix_capture (report-only; artifact-classified)",
       "smoke.check",
@@ -183,6 +194,18 @@
       "requires": "PIX pixtool; event-list/counters additionally need Windows Developer Mode",
       "classify": "wpix > 100 KiB and png exist; report-only",
       "reportOnly": true
+    },
+    "rustGpuProbes": {
+      "tier": "shader|gpu",
+      "manifest": "factory/gpu-probes.json",
+      "runner": "scripts/gpu-probes.ps1",
+      "sets": {
+        "shader": "representative subset (21 probes) run by the shader tier",
+        "gpu": "all 51 offscreen probes run by the gpu tier"
+      },
+      "classification": "cargo 'test result: ok. 1 passed; 0 failed' + audit_log.py policy on the per-probe dll-diag-validation.log (0 errors/corruption, only documented warning 820) + '[dx12-dred] DRED enabled' in dll-diag.log",
+      "requires": "GPU lease; D3D12 debug layer; dxc/dxcompiler for RT probes; signed AMD DLLs for FFX probes (missing dependencies are reported as skipped, never as a renderer pass)",
+      "artifacts": "factory/runs/<id>/gpu-probes/<probe>/dll-diag*.log + logs/gpu_probe_<probe>.*.log"
     },
     "deviceHung": {
       "check": "guard.device_hung",

@@ -414,13 +414,45 @@ class FactoryCliTest(unittest.TestCase):
                            "recordedAt": today}},
             ],
         }))
+        # Rust GPU probe manifest fixture: one lib probe, classified exactly.
+        write(self.repo / "scripts" / "gpu-probes.ps1",
+              "# fixture GPU-PROBES BUILD: PASS GPU-PROBES PROBE: PASS\n"
+              "# --ignored --exact DX12_DEBUG_LAYER\n"
+              "# factory/gpu-probes.json drives the real set\n")
+        write(self.repo / "renderer/crates/gpu/src/device.rs",
+              "pub fn fixture_probe_contract() {}\n"
+              "\n"
+              "#[cfg(test)]\n"
+              "mod tests {\n"
+              "    #[test]\n"
+              "    #[ignore = \"GPU lease required: fixture probe\"]\n"
+              "    fn fixture_probe() {}\n"
+              "}\n")
+        write(self.repo / "factory" / "gpu-probes.json", json.dumps({
+            "schema": "factory/gpu-probes/1",
+            "description": "fixture",
+            "build": {"action": "build", "timeoutSec": 2400},
+            "defaultTimeoutSec": 180,
+            "sets": {"shader": "fixture", "gpu": "fixture"},
+            "probes": [{
+                "id": "fixture-probe",
+                "package": "redstone-gpu",
+                "target": "lib",
+                "test": "device::tests::fixture_probe",
+                "file": "renderer/crates/gpu/src/device.rs",
+                "sets": ["shader", "gpu"],
+                "requires": [],
+                "timeoutSec": 120,
+            }],
+            "excluded": [],
+        }))
 
     def test_static_checks_and_drift(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 18)
+        self.assertEqual(len(data["checks"]), 19)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -852,6 +884,263 @@ class FactoryCliTest(unittest.TestCase):
             "old embedded 1-ray shader : 6.00x  (pass)\n"
             "new authored cone shader  : 5.92x  (PASS)")}
         self.assertEqual(mod.classify_suncone(old_passed)[0], "fail")
+
+    def test_gpu_probe_manifest_drift_is_deterministic(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        check = {c["id"]: c for c in data["checks"]}["static.gpu_probes"]
+        self.assertEqual(check["status"], "pass", check)
+        self.assertIn("1 probes", check["detail"])
+        self.assertIn("0 unclassified", check["detail"])
+
+        # A new ignored test that the manifest does not classify must fail.
+        write(self.repo / "renderer/crates/rt/tests/new_probe.rs",
+              "#[test]\n#[ignore = \"GPU lease required: new probe\"]\n"
+              "fn a_new_probe() {}\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.gpu_probes"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("unclassified", bad["detail"])
+
+        # Removing the fixture probe's #[ignore] must expose a stale manifest.
+        write(self.repo / "renderer/crates/rt/tests/new_probe.rs", "// removed\n")
+        write(self.repo / "renderer/crates/gpu/src/device.rs",
+              "pub fn fixture_probe_contract() {}\n"
+              "\n"
+              "#[cfg(test)]\n"
+              "mod tests {\n"
+              "    #[test]\n"
+              "    fn fixture_probe() {}\n"
+              "}\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.gpu_probes"]
+        self.assertIn("missing", bad["detail"])
+
+        # A C++-only checkout has no renderer/crates; the lane is not applicable
+        # there and must not turn its unit tier red.
+        mod = load_cli_module()
+        shutil.rmtree(self.repo / "renderer" / "crates")
+        not_applicable = mod.check_gpu_probes(self.repo)
+        self.assertEqual(not_applicable["status"], "pass", not_applicable)
+        self.assertIn("not applicable", not_applicable["detail"])
+
+    def test_gpu_tier_wiring_keeps_the_cxx_lane(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        gpu_ids = [step["id"] for step in mod.build_steps(self.repo, "gpu", False)]
+        for expected in ("static.gpu_probes", "gpu.build", "gpu.probe.fixture-probe",
+                         "gpu.evidence"):
+            self.assertIn(expected, gpu_ids, gpu_ids)
+        self.assertNotIn("guard.world_install", gpu_ids)
+        self.assertNotIn("gpu.check", gpu_ids)
+
+        shader_ids = [step["id"] for step in mod.build_steps(self.repo, "shader", False)]
+        for expected in ("shader.dx12host", "shader.pix_capture", "shader.sun_cone",
+                         "gpu.build", "gpu.probe.fixture-probe", "gpu.evidence"):
+            self.assertIn(expected, shader_ids, shader_ids)
+
+        unit_gpu_ids = [step["id"] for step in mod.build_steps(self.repo, "unit", True)]
+        self.assertIn("gpu.probe.fixture-probe", unit_gpu_ids)
+        self.assertIn("static.gpu_probes", unit_gpu_ids)
+
+    def test_gpu_probe_runner_classifies_without_a_gpu(self):
+        self._make_static_fixture()
+        mod = load_cli_module()
+        manifest = json.loads((self.repo / "factory" / "gpu-probes.json").read_text(
+            encoding="utf-8"))
+        probe = manifest["probes"][0]
+        run_id = "RUN-GPU-TEST"
+        run_dir = self.repo / "factory" / "runs" / run_id
+        run_dir.mkdir(parents=True)
+        ctx = {"runId": run_id, "runDir": str(run_dir), "tier": "gpu"}
+        gpu_root = run_dir / "gpu-probes"
+        gpu_root.mkdir()
+        environment = {"cargo": "cargo", "dxcAvailable": True, "ffxDir": None,
+                       "ffxMissing": ["amd_fidelityfx_dx12.dll"], "debugLayer": True,
+                       "passEnv": {}}
+        write(gpu_root / "environment.json",
+              json.dumps({"schema": "factory/gpu-probe-env/1", "mode": "gpu",
+                          "probes": ["fixture-probe"], "environment": environment}))
+        original = mod.run_process
+        self.addCleanup(setattr, mod, "run_process", original)
+
+        validation_ok = (
+            "[val-session] begin pid=1 layer=1 gpu_validation=0 info=0\n"
+            "[val] first sev=WARNING id=820 count=1 desc=fixture\n"
+            "[val-totals] final total=1 unique=1 corruption=0 error=0 "
+            "warning=1 info=0 overflow_unique=0\n"
+            "[val-session] end pid=1 total=1 unique=1\n"
+        )
+
+        def fake_result(rc=0, timed_out=False, validation=validation_ok,
+                        dred="[dx12-dred] DRED enabled for this device\n"):
+            def fake(cmd, cwd, timeout_sec, out_path, err_path, env=None):
+                workspace = Path(env["DX12_WORKSPACE"])
+                workspace.mkdir(parents=True, exist_ok=True)
+                (workspace / "dll-diag-validation.log").write_text(
+                    validation, encoding="utf-8")
+                (workspace / "dll-diag.log").write_text(dred, encoding="utf-8")
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    "running 1 test\ntest fixture_probe ... ok\n"
+                    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n",
+                    encoding="utf-8")
+                err_path.write_text("", encoding="utf-8")
+                return {"exitCode": rc, "timedOut": timed_out, "durationSec": 0.1,
+                        "stdoutPath": str(out_path), "stderrPath": str(err_path),
+                        "stdoutTail": out_path.read_text(encoding="utf-8"),
+                        "stderrTail": ""}
+            return fake
+
+        mod.run_process = fake_result()
+        result = mod.make_gpu_probe_step(self.repo, probe)(self.repo, ctx)
+        self.assertEqual(result["status"], "pass", result)
+        self.assertEqual(result["data"]["dred"], "armed")
+        self.assertEqual(result["data"]["validation"]["errors"], 0)
+
+        # A dirty validation session fails even when cargo exits 0.
+        mod.run_process = fake_result(validation=validation_ok.replace(
+            "error=0", "error=1").replace(
+            "warning=1", "warning=0").replace(
+            "[val] first sev=WARNING id=820 count=1 desc=fixture\n",
+            "[val] first sev=ERROR id=543 count=1 desc=fixture\n"))
+        dirty = mod.make_gpu_probe_step(self.repo, probe)(self.repo, ctx)
+        self.assertEqual(dirty["status"], "fail", dirty)
+        self.assertIn("validation", dirty["detail"])
+
+        # No DRED armed line is a failure even if the probe passed.
+        mod.run_process = fake_result(dred="[dx12-device] device ready\n")
+        no_dred = mod.make_gpu_probe_step(self.repo, probe)(self.repo, ctx)
+        self.assertEqual(no_dred["status"], "fail", no_dred)
+        self.assertIn("DRED", no_dred["detail"])
+
+        # A timeout is an error, not a test failure.
+        mod.run_process = fake_result(rc=-999, timed_out=True)
+        timeout = mod.make_gpu_probe_step(self.repo, probe)(self.repo, ctx)
+        self.assertEqual(timeout["status"], "error", timeout)
+        self.assertIn("timeout", timeout["detail"])
+
+        # A signed-DLL probe is skipped, not failed, when the bundle is absent.
+        fsr_probe = dict(probe, requires=["fsr4"])
+        skipped = mod.make_gpu_probe_step(self.repo, fsr_probe)(self.repo, ctx)
+        self.assertEqual(skipped["status"], "skipped", skipped)
+        self.assertIn("FidelityFX", skipped["detail"])
+
+        # A missing debug layer is a skip at probe level and a hard error at build
+        # level; it must never look like a CPU-only pass.
+        no_layer = dict(environment, debugLayer=False)
+        write(gpu_root / "environment.json",
+              json.dumps({"schema": "factory/gpu-probe-env/1", "mode": "gpu",
+                          "probes": ["fixture-probe"], "environment": no_layer}))
+        layer_skip = mod.make_gpu_probe_step(self.repo, probe)(self.repo, ctx)
+        self.assertEqual(layer_skip["status"], "skipped", layer_skip)
+        self.assertIn("debug layer", layer_skip["detail"])
+
+        # The evidence gate needs at least one executed probe.
+        write(run_dir / "run.json", json.dumps({"runId": run_id, "steps": [
+            {"id": "gpu.probe.fixture-probe", "status": "pass",
+             "data": {"validation": {"sessions": 1, "errors": 0, "corruption": 0,
+                                     "warnings": {"820": 1}}, "dred": "armed"}},
+        ]}))
+        evidence = mod.make_gpu_evidence_step("gpu")(self.repo, ctx)
+        self.assertEqual(evidence["status"], "pass", evidence)
+        self.assertIn("1/1", evidence["detail"])
+        self.assertEqual(evidence["data"]["dredArmed"], 1)
+
+        write(run_dir / "run.json", json.dumps({"runId": run_id, "steps": [
+            {"id": "gpu.probe.fixture-probe", "status": "skipped",
+             "detail": "D3D12 debug layer unavailable"},
+        ]}))
+        no_evidence = mod.make_gpu_evidence_step("gpu")(self.repo, ctx)
+        self.assertEqual(no_evidence["status"], "fail", no_evidence)
+        self.assertIn("no GPU probe passed", no_evidence["detail"])
+
+        write(run_dir / "run.json", json.dumps({"runId": run_id, "steps": []}))
+        missing = mod.make_gpu_evidence_step("gpu")(self.repo, ctx)
+        self.assertEqual(missing["status"], "fail", missing)
+        self.assertIn("missing", missing["detail"])
+
+    def test_gpu_tier_dry_run_acquires_and_releases_the_lease(self):
+        """End-to-end tier dry run with a fake cargo process (no GPU touched)."""
+        self._make_static_fixture()
+        mod = load_cli_module()
+        original_run = mod.run_process
+        original_pids = mod.process_pids
+        original_env = mod.gpu_environment
+        self.addCleanup(setattr, mod, "run_process", original_run)
+        self.addCleanup(setattr, mod, "process_pids", original_pids)
+        self.addCleanup(setattr, mod, "gpu_environment", original_env)
+        mod.process_pids = lambda names: []
+        mod.gpu_environment = lambda repo: {
+            "cargo": "cargo.exe", "dxcExe": None, "dxcDir": None,
+            "dxcAvailable": True, "ffxDir": None, "ffxMissing": [],
+            "debugLayer": True, "passEnv": {},
+        }
+
+        def fake_run(cmd, cwd, timeout_sec, out_path, err_path, env=None):
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            err_path.parent.mkdir(parents=True, exist_ok=True)
+            if "build" in cmd:
+                text = "GPU-PROBES BUILD: PASS\n"
+            else:
+                workspace = Path(env["DX12_WORKSPACE"])
+                workspace.mkdir(parents=True, exist_ok=True)
+                (workspace / "dll-diag-validation.log").write_text(
+                    "[val-session] begin pid=1 layer=1 gpu_validation=0 info=0\n"
+                    "[val] first sev=WARNING id=820 count=1 desc=fixture\n"
+                    "[val-totals] final total=1 unique=1 corruption=0 error=0 "
+                    "warning=1 info=0 overflow_unique=0\n"
+                    "[val-session] end pid=1 total=1 unique=1\n",
+                    encoding="utf-8")
+                (workspace / "dll-diag.log").write_text(
+                    "[dx12-dred] DRED enabled for this device via D3D12GetDebugInterface\n",
+                    encoding="utf-8")
+                text = ("running 1 test\ntest fixture_probe ... ok\n"
+                        "test result: ok. 1 passed; 0 failed; 0 ignored\n")
+            out_path.write_text(text, encoding="utf-8")
+            err_path.write_text("", encoding="utf-8")
+            return {"exitCode": 0, "timedOut": False, "durationSec": 0.05,
+                    "stdoutPath": str(out_path), "stderrPath": str(err_path),
+                    "stdoutTail": text, "stderrTail": ""}
+
+        mod.run_process = fake_run
+        run_id = "RUN-GPU-E2E"
+        run_dir = self.repo / "factory" / "runs" / run_id
+        (run_dir / "logs").mkdir(parents=True)
+        run = {"schema": "factory/run/1", "runId": run_id, "tier": "gpu",
+               "caseId": None, "includeGpu": False, "status": "queued",
+               "verdict": None, "createdAt": "2026-12-14T00:00:00Z",
+               "updatedAt": "2026-12-14T00:00:00Z", "heartbeat": 0,
+               "pid": None, "steps": [], "durationSec": 0.0,
+               "reportPath": str(run_dir / "report.json"),
+               "logPath": str(run_dir / "runner.log")}
+        write(run_dir / "run.json", json.dumps(run))
+
+        class Args:
+            repo = str(self.repo)
+            run_id = "RUN-GPU-E2E"
+
+        rc = mod.run_exec(Args())
+        self.assertEqual(rc, 0)
+        finished = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(finished["status"], "pass", finished)
+        self.assertEqual(report["verdict"], "pass", report)
+        ids = {c["id"]: c["status"] for c in report["checks"]}
+        self.assertEqual(ids["gpu.build"], "pass")
+        self.assertEqual(ids["gpu.probe.fixture-probe"], "pass")
+        self.assertEqual(ids["gpu.evidence"], "pass")
+        self.assertIn("gpu", finished.get("lease", {}).get("kind", ""))
+        lease_path = Path(subprocess.check_output(
+            ["git", "-C", str(self.repo), "rev-parse", "--git-common-dir"],
+            text=True).strip())
+        if not lease_path.is_absolute():
+            lease_path = self.repo / lease_path
+        self.assertFalse((lease_path / "factory-lease-gpu.json").exists(),
+                         "the dry run must release the GPU lease")
 
     def test_instance_provision_excludes_user_save(self):
         instances = self.repo / "test-instances"
