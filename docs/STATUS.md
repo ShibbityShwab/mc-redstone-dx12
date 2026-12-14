@@ -242,7 +242,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   The earlier 857x482/flipped capture was the pre-present fallback, now fixed; this is the first valid
   visual parity measurement and a real remaining gap, not a capture artifact.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
-  **128 implemented and 71 bare default-return stubs** after the handle and indirect-draw fixes.
+  **131 implemented and 68 bare default-return stubs** after the handle, indirect-draw and compute fixes.
   Some are intentional (W6 dead parallel-bundle,
   NGX/DLSS/XeSS, orphans), but product-reachable stubs remain: async render/window family,
   LOD/shader-pack compute pipeline + dispatch, and texture readback/dump. The capture and indirect-draw
@@ -251,6 +251,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   tracked `INDIRECT_ARGUMENT` transitions, real `dx12DrawIndexedIndirect`/`dx12DrawIndirect`/
   `...Count` exports. GPU test rendered the expected 512 pixels for all three paths, typed false paths
   pass, validation 0/0. LOD still falls back to CPU until compute pipelines land.
+- W2 compute pipelines (2026-12-14, GPU + client): runtime `D3DCompile cs_5_1` with the oracle's entry/profile,
+  generation-checked pipeline registry, typed failure/fallback, tracked SRV/UAV dispatch. GPU test compiled a
+  known CS, dispatched 4 groups into a UAV and read back `[00C0FFEE, 00C0FFEF, 00C0FFF0, 00C0FFF1]` with
+  validation 0/0. In-client LOD: `createComputePipeline ok srv=2 uav=3 consts=12 dxbc=29092B` →
+  `dispatchCompute ok groups=1x1x1` → `drawIndexedIndirect (first) count=1 recorded`. LOD frames still hit a
+  separate `packSkyColor` Java exception in some frames; the GPU compute/indirect path itself executes.
 - W5 RR live offscreen (2026-12-13, leased GPU): the three `rr_*` shaders are byte-identical ports with
   DXIL artifacts; the synthetic prepare→denoiser→resolve chain gives raw 0.7665 → resolved 0.7645
   (**0.997**), sky=1.0, nonFinite=0, validation 0/0.
@@ -285,7 +291,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; parity 26.6 dB (sky/water), 75 ABI stubs (product-critical subset above), NRC/820/mask readback remain | [parity-sdr-2026-12-14.png](evidence/parity-sdr-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; parity 26.6 dB (sky/water), 68 ABI stubs, LOD packSkyColor exception, NRC/820/mask readback remain | [parity-sdr-2026-12-14.png](evidence/parity-sdr-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -318,8 +324,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **Stub/parity next**: implement the product-reachable stubs (async/device handles, LOD compute + indirect,
-  texture readback), close the sky/water/RTGI gap, suppress/document 820 warnings, and tune NRC. Read
+- **Stub/parity next**: fix the LOD `packSkyColor` exception and remaining async/texture-readback stubs,
+  close the sky/water/RTGI gap, suppress/document 820 warnings, and tune NRC. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
