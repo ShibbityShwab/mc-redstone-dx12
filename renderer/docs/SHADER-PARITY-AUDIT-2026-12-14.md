@@ -64,25 +64,27 @@ it embeds (1,281 lines), which is *older* than the current 1,303-line source.
 | Shader | Source | SHA-256 (LF) | Bytes / lines | Provenance |
 |---|---|---|---|---|
 | `rr_prepare` | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` | `8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8` | 6,624 / 137 | verbatim `kPrepareShader`, `main`→`CSMain` |
-| `rr_gbuffer_prepare` | `.../rr_gbuffer_prepare.hlsl` | `44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26` | 2,446 / 65 | verbatim `kGbPrepareShader`, `main`→`CSMain` |
-| `rr_gbuffer_resolve` | `.../rr_gbuffer_resolve.hlsl` | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 3,732 / 83 | verbatim `kGbResolveShader`, `main`→`CSMain` |
+| `rr_gbuffer_prepare` | `.../rr_gbuffer_prepare.hlsl` | `ee21a7ef733092020291945f3b33627c8fe6857a1e642cd19d6ac6123fa67d76` | 2,865 / 74 | **deliberate gated rewrite** of `kGbPrepareShader`: default branch = oracle albedo-modulated, `DX12_RT_COMPOSITE=1` (`gPad.x=1`) = unmodulated DIRECT_DIFFUSE |
+| `rr_gbuffer_resolve` | `.../rr_gbuffer_resolve.hlsl` | `6db26a42567a1108ceaef048bf4af8f401dfbd060aef6aad722da0c06ded8243` | 4,500 / 103 | **deliberate gated rewrite** of `kGbResolveShader`: default branch = oracle albedo-modulated expected model, opt-in = albedo-free (`3·N.L·sun` / channel sum) |
 | `dxr_smoke` | `.../dxr_smoke.hlsl` | `ac12249aa5d171f9c40076dec466edfc9fc709cede2079045071ea21c14d4346` | 2,192 / 64 | moved out of `redstone-rt` in W4.2; no C++ `.hlsl` |
 | `sun_mask_probe` | `.../sun_mask_probe.hlsl` | `a0c77e759dd7be3c89d52b8de37519f733da90c36e59bce8e275c44958bc51e3` | 2,018 / 62 | diagnostic self-test; no C++ `.hlsl` |
-| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `472d3380af911e859f85e3d8a8bafd507dbd770aed86e33e5244c28c9b04595c` | 18,583 / 360 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: `t10` surface-class mask (opt-in, default off), true view-space guide depth, opt-in previous W row + camera delta for motion-z, 60-DWORD block) |
+| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `8a257c380389120923878c8d159c01b11c358eb13e45eaab93a9dc88951393b7` | 20,057 / 385 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: `t10` surface-class mask (opt-in, default off), true view-space guide depth, opt-in previous W row + camera delta for motion-z, 60-DWORD block; word 51 `rtComposite` gates AMD material id/3 + foliage class, default raw water id 2.0) |
 | `rt_surface_class` | `.../rt_surface_class.hlsl` | `82af58b687dc713eab72c82288ca4d5ae0daffb18d5936405eaa76b1fa3b2d9a` | 6,909 / 156 | **Rust-owned**, no C++ source of truth: one primary-coverage ray per ambiguous (`depth <= 3e-4`) texel; `0/1/2` = none/opaque/water |
 | `rt_hand_denoise_spatial` | `.../rt_hand_denoise_spatial.hlsl` | `dda5c43e90849105a5cd02f6f7c49b0260c83037c256ff2763fe3fd9e4cba946` | 4,618 / 106 | **deliberate rewrite** of `kCbuffer+kSpatialShader` (W4.8) |
 | `rt_hand_denoise_temporal` | `.../rt_hand_denoise_temporal.hlsl` | `41ff80f34a8f1b3f5244e075f12fc24b8178af50722727b2b59b32ed6bcf1952` | 4,487 / 103 | **deliberate rewrite** of `kCbuffer+kTemporalShader` (W4.8) |
 | `mv_cs` | `.../hlsl/ffx/mv_cs.hlsl` | `f990af68f267ee9d1ffb909d094afc0883036d0ef17976331006536072f7023a` | 1,535 / 49 | **code-identical** port of `kMvShader`; comments translated, `uint2` warning comment dropped |
 
-The two guide/denoise rewrites and the three RR verbatim extractions are distinct on purpose:
-the RR text is the oracle's (only the entry name changed), the guide/denoise ports fix the
+The two guide/denoise rewrites, the two gated RR G-buffer rewrites and the `rr_prepare` verbatim
+extraction are distinct on purpose: `rr_prepare` is the oracle's text (only the entry name
+changed), the RR G-buffer pair keeps the oracle branch as its default-off path and adds the
+`DX12_RT_COMPOSITE=1` unmodulated branch, the guide/denoise ports fix the
 oracle's descriptor-table bug and are documented as such in the catalog notes and `RT.md`.
 
 ### 2.3 Inline C++ literals (Path C/D) — all accounted for
 
 | C++ file / symbol | Rust counterpart | Test |
 |---|---|---|
-| `fsr_ray_regeneration.cpp`: `kPrepareShader`, `kGbPrepareShader`, `kGbResolveShader` | `RrPrepare`, `RrGbufferPrepare`, `RrGbufferResolve` | exact equality after `main`→`CSMain`; both SHA-256s pinned |
+| `fsr_ray_regeneration.cpp`: `kPrepareShader`, `kGbPrepareShader`, `kGbResolveShader` | `RrPrepare`, `RrGbufferPrepare`, `RrGbufferResolve` | `rr_prepare`: exact equality after `main`→`CSMain`, both SHA-256s pinned. The two G-buffer passes are deliberate gated rewrites (`DX12_RT_COMPOSITE=1` opt-in branch; default branch = old model), with frozen C++ literal SHA and authored SHA pinned separately and asserted distinct |
 | `ngx_dlss_render.cpp`: `kMvShader` | `MvCs` (catalog) | code lines equal; C++ vs Rust SHA-256 pinned |
 | `rt_gbuffer.cpp`: `kGbufShader` | `RtGbuffer` (catalog) + `rt_gbuffer_cs` pending oracle ref | the pending row's `PendingPin::CppText` is re-derived from the frozen literal; the authored SHA-256 is pinned; sources deliberately differ |
 | `rt_hand_denoise.cpp`: `kCbuffer`, `kSpatialShader`, `kTemporalShader` | `HandDenoiseSpatial`, `HandDenoiseTemporal` (catalog) + two pending oracle refs | each pin is the SHA-256 of `kCbuffer + <body>`; authored hashes pinned; sources deliberately differ |
@@ -278,11 +280,11 @@ records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler
 | `rt_sun_cone_shadow_shipped` | lib_6_3 | — | 10,348 | `10eb6d5d00425a085edc6ec3b448e8d8432367adb2ac2b9c87cf3e42dbe877ef` |
 | `rt_lighting_shipped` | lib_6_3 | — | 13,144 | `8d224904b95d6c1c0be72d4533a6a3e00277ae89be999b24934dc06b792a1c91` |
 | `rt_reflections_shipped` | lib_6_3 | — | 9,412 | `f4436189ea527208eba8032df0cc93af4f7cb18974012341142d41efe87af302` |
-| `rt_gbuffer` | cs_6_0 | CSMain | 11,488 | `f360da882658b331d9f34fa2fe5af70ffbe748686a3a2fc3552e4cde6d825c88` |
+| `rt_gbuffer` | cs_6_0 | CSMain | 11,688 | `14dcb44ae1397a52d8af4a74dfe2804dd5501fe9087e0a661dcc5a964529c509` |
 | `rt_surface_class` | lib_6_3 | — | 7,932 | `812887f7207d2aa4e527c099e9d774d59965991ec3da413aed7802836035fe18` |
 | `rr_prepare` | cs_6_0 | CSMain | 8,588 | `cd1a4b8bac9726f348719c5c10a0b491efe17823328bfab147880c90bade4e74` |
-| `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,780 | `c20c7fb0978da60ebd1e5383c82dea05872662d16141bef1caeda17dba542c29` |
-| `rr_gbuffer_resolve` | cs_6_0 | CSMain | 5,232 | `f0ff2391425eea8776a13798867d220363c2641dcb54061226db8b466d946203` |
+| `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,828 | `5749dbc54795e3c03d69b88f1b3637ce89b3848f6de729cffc19100c57ad4d36` |
+| `rr_gbuffer_resolve` | cs_6_0 | CSMain | 5,372 | `ad10d7bb4718d98f914240ea15284ac3331324ff740b60c31f66ea84f28a4e7a` |
 | `rt_hand_denoise_spatial` | cs_6_0 | CSMain | 5,688 | `f9de14a4b282d6ca3d797e96f5076768b0e2189ec2ee301f14c3a480092b5e56` |
 | `rt_hand_denoise_temporal` | cs_6_0 | CSMain | 5,976 | `70ee59aa579601fd9ce5d2df67838f341cbe7e0420c42c1e1766bf5254e39685` |
 | `mv_cs` | cs_6_0 | main | 5,084 | `17007291f388776766c92a917e6b4cae98f33e78c47ba0692e64da694168e12a` |

@@ -80,6 +80,35 @@ pub const CONSTANT_DWORDS: usize = 60;
 /// longer the classification when the mask is present.
 pub const DEPTH_FALLBACK_EPSILON: f32 = SkyDepth::FAR_EPSILON;
 
+/// Legacy material type written for water when the `DX12_RT_COMPOSITE` opt-in is **off**.
+/// The C++ oracle stored the raw id (`2.0`) in the guide's A channel; the default path keeps it.
+pub const MATERIAL_TYPE_LEGACY_WATER: f32 = 2.0;
+/// AMD denoiser material-type IDs (`denoising.md` §5.4): `0` = opaque/unknown, `1` = foliage /
+/// cutout, `2` = water. With `DX12_RT_COMPOSITE=1` the guide's normals A channel stores the
+/// normalized fraction `id / 3` in `[0, 1]`.
+pub const MATERIAL_TYPE_DEFAULT: f32 = 0.0;
+/// Foliage/cutout class (a LabPBR leaves row; Java flag bit 3). The guide still writes this only
+/// when the material grid covers the pixel — unknown blocks stay [`MATERIAL_TYPE_DEFAULT`].
+pub const MATERIAL_TYPE_FOLIAGE: f32 = 1.0 / 3.0;
+/// Water class (the frontend water mask, `rt_gbuffer.hlsl`'s `isWater`).
+pub const MATERIAL_TYPE_WATER: f32 = 2.0 / 3.0;
+
+/// Map a material-type value from the guide A channel back to its class id.
+///
+/// Accepts the opt-in normalized fractions (including their `RGBA16F` readback values
+/// `0.33325…` / `0.66699…`) and the legacy raw ids (`0.0` / `2.0`). Thresholds sit between the
+/// three valid fractions rather than comparing for equality.
+#[must_use]
+pub fn material_type_id(material_type: f32) -> u32 {
+    if material_type >= 0.5 {
+        2
+    } else if material_type >= 1.0 / 6.0 {
+        1
+    } else {
+        0
+    }
+}
+
 /// `true` when a raw reversed-Z depth is "no surface" by the depth **fallback** rule.
 ///
 /// This is the CPU mirror of the HLSL's `isSky` branch when `Flags2.x == 0`; the two are pinned
@@ -466,7 +495,9 @@ pub struct GbufferConfig {
     pub ambient: f32,
     /// Sun radiance scale in the illuminant model.
     pub sun_strength: f32,
-    /// Material type written for the water class.
+    /// Legacy raw material id documented for the water class when the
+    /// `DX12_RT_COMPOSITE` opt-in is off (the opt-in shader writes `id / 3`, see
+    /// [`MATERIAL_TYPE_WATER`]).
     pub water_material_type: f32,
 }
 
@@ -479,7 +510,7 @@ impl Default for GbufferConfig {
             colour_gamma: 2.2,
             ambient: 0.30,
             sun_strength: 0.85,
-            water_material_type: 2.0,
+            water_material_type: MATERIAL_TYPE_LEGACY_WATER,
         }
     }
 }
@@ -488,7 +519,7 @@ impl Default for GbufferConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct GbufConstants {
     /// 60 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
-    /// the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`materialPad` (4) and
+    /// the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`rtComposite` (4) and
     /// `PrevW` (4, the previous frame's W row for the motion guide's linear-depth delta),
     /// `Flags2` (4, `x = 1` when the surface-class mask is real).
     pub words: [u32; CONSTANT_DWORDS],
@@ -588,13 +619,20 @@ impl GbufConstants {
     }
 
     /// The LabPBR header at words 48..51 (`uint materialRows`, `tableHashSlots`,
-    /// `sectionHashSlots`, `materialPad`). These are integers: the HLSL declares `uint`s, unlike
-    /// the float `Flags` block above.
+    /// `sectionHashSlots`, `rtComposite`). These are integers: the HLSL declares `uint`s, unlike
+    /// the float `Flags` block above. `set_rt_composite` writes word 51 (call it after this).
     pub fn set_materials(&mut self, rows: u32, table_hash_slots: u32, section_hash_slots: u32) {
         self.words[48] = rows;
         self.words[49] = table_hash_slots;
         self.words[50] = section_hash_slots;
         self.words[51] = 0;
+    }
+
+    /// `rtComposite = 1` selects the opt-in `DX12_RT_COMPOSITE` material encoding (AMD's
+    /// normalized `id / 3` with foliage from the LabPBR leaves flag). `false` (the default)
+    /// keeps the shipped raw water id [`MATERIAL_TYPE_LEGACY_WATER`] / opaque `0.0`.
+    pub fn set_rt_composite(&mut self, enabled: bool) {
+        self.words[51] = u32::from(enabled);
     }
 
     /// `Flags2.x = 1` when this frame's surface-class mask (`t10`) is real.
@@ -690,6 +728,8 @@ pub struct GuideStats {
     pub roughness_max: f64,
     /// Percentage of pixels in material class 0.
     pub material0_pct: f64,
+    /// Percentage of pixels in material class 1 (foliage/cutout; opt-in only).
+    pub material1_pct: f64,
     /// Percentage of pixels in material class 2 (water).
     pub material2_pct: f64,
     /// Mean sqrt-encoded diffuse albedo.
@@ -1038,6 +1078,9 @@ pub struct GbufferRuntime {
     config: GbufferConfig,
     /// The opt-in guide-depth switches; both default off (see [`GuideDepthPolicy`]).
     depth_policy: GuideDepthPolicy,
+    /// Opt-in `DX12_RT_COMPOSITE` material encoding (`id / 3` + foliage flag). Default off;
+    /// the session applies [`redstone_shaders::options::rt_composite_enabled`] once at creation.
+    rt_composite: bool,
     pipeline: Option<ComputePipeline>,
     dummies: Option<Dummies>,
     slots: Vec<GuideSlot>,
@@ -1089,6 +1132,17 @@ impl GbufferRuntime {
     /// a developer environment variable can never change a unit test.
     pub fn set_depth_policy(&mut self, policy: GuideDepthPolicy) {
         self.depth_policy = policy;
+    }
+
+    /// Whether the opt-in `DX12_RT_COMPOSITE` material encoding is enabled (default off).
+    pub const fn rt_composite(&self) -> bool {
+        self.rt_composite
+    }
+
+    /// Enable/disable the opt-in `DX12_RT_COMPOSITE` material encoding. `new()` starts off so a
+    /// developer environment variable never changes a unit test; the session reads the env once.
+    pub fn set_rt_composite(&mut self, enabled: bool) {
+        self.rt_composite = enabled;
     }
 
     /// `dx12RtGbufferConfigure`: the driver-managed enable latch.
@@ -1193,12 +1247,14 @@ impl GbufferRuntime {
         } else {
             "legacy(prevW+12)"
         };
+        let rt_composite = if self.rt_composite { "OPT-IN" } else { "off" };
         format!(
             "guides normal=DERIVED(depth,silhouette-guarded,SHARED) \
              albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) \
              roughness=TABLE(default {:.2}{}) material=TABLE(0=opaque{}) \
              labpbr={} depth={depth} motion={motion} class={class} prev-depth={prev_depth} \
-             no-surface=sky+cloud+water{fallback} signal=direct-diffuse",
+             rt-composite={rt_composite} no-surface=sky+cloud+water{fallback} \
+             signal=direct-diffuse",
             self.config.default_roughness,
             if self.last_water_real {
                 format!("/water {:.2}", self.config.water_roughness)
@@ -1297,6 +1353,7 @@ impl GbufferRuntime {
         let mut roughness_min = f64::INFINITY;
         let mut roughness_max = f64::NEG_INFINITY;
         let mut material0 = 0u64;
+        let mut material1 = 0u64;
         let mut material2 = 0u64;
         let mut albedo_encoded = 0.0f64;
         let mut albedo_encoded_max = 0.0f64;
@@ -1334,11 +1391,10 @@ impl GbufferRuntime {
                 roughness_sum += rough;
                 roughness_min = roughness_min.min(rough);
                 roughness_max = roughness_max.max(rough);
-                let material = n[3];
-                if material < 0.5 {
-                    material0 += 1;
-                } else if material >= 1.5 {
-                    material2 += 1;
+                match material_type_id(n[3]) {
+                    1 => material1 += 1,
+                    2 => material2 += 1,
+                    _ => material0 += 1,
                 }
                 let d = diffuse.pixel(x, y);
                 let encoded = (f64::from(d[0]) + f64::from(d[1]) + f64::from(d[2])) / 3.0;
@@ -1441,6 +1497,7 @@ impl GbufferRuntime {
             roughness_min,
             roughness_max,
             material0_pct: 100.0 * material0 as f64 / count,
+            material1_pct: 100.0 * material1 as f64 / count,
             material2_pct: 100.0 * material2 as f64 / count,
             albedo_encoded_mean: albedo_encoded / count,
             albedo_encoded_max,
@@ -1467,7 +1524,7 @@ impl GbufferRuntime {
                 "gbuffer guides slot={} {}x{} frames={} | albedo(INPUT) encMean={:.3} \
                  encMax={:.3} linMean={:.3} linRGB={:.3}/{:.3}/{:.3} cover={:.1}% | \
                  normals meanNdotL={:.3} pos={:.1}% rough mean={:.2} min={:.2} max={:.2} \
-                 mat0={:.1}% mat2={:.1}% | linZ min={:.2} mean={:.2} max={:.2} sky={:.1}% | \
+                 mat0={:.1}% mat1={:.1}% mat2={:.1}% | linZ min={:.2} mean={:.2} max={:.2} sky={:.1}% | \
                  motion meanPx={:.2} maxPx={:.2} meanZ={:.3} | spec mean={:.3} | hit={:.1}% | \
                  sun=({:.3},{:.3},{:.3}) strength={:.2} | bands=[{}]",
                 stats.slot,
@@ -1487,6 +1544,7 @@ impl GbufferRuntime {
                 stats.roughness_min,
                 stats.roughness_max,
                 stats.material0_pct,
+                stats.material1_pct,
                 stats.material2_pct,
                 stats.linear_depth_min,
                 stats.linear_depth_mean,
@@ -1674,6 +1732,7 @@ impl GbufferRuntime {
         );
         constants.set_sources(inputs.water_mask.is_some(), inputs.visibility.is_some());
         constants.set_materials(material_rows, table_hash_slots, section_hash_slots);
+        constants.set_rt_composite(self.rt_composite);
         constants.set_surface_class(inputs.surface_class.is_some());
         // Guide-depth policy (both switches opt-in, default off — see `GuideDepthPolicy`):
         // * prev_depth on: `PrevW` = previous W row {3,7,11,15}, `Flags2.yzw` = prev - cur
@@ -1727,7 +1786,7 @@ impl GbufferRuntime {
             let (depth, motion, water, class) = inputs.provenance();
             evidence(format!(
                 "gbuffer: first frame built {width}x{height} colour={} visibility={} water={} \
-                 class={class} depth={depth} motion={motion} policy=[{}] | {}",
+                 class={class} depth={depth} motion={motion} policy=[{} rt-composite={}] | {}",
                 if inputs.colour.is_some() {
                     "REAL"
                 } else {
@@ -1740,6 +1799,7 @@ impl GbufferRuntime {
                 },
                 water,
                 self.depth_policy.label(),
+                if self.rt_composite { "OPT-IN" } else { "off" },
                 self.provenance_line(),
             ));
         } else if self.frames % 600 == 0 {
@@ -2066,6 +2126,89 @@ mod tests {
             source.contains("materialRows > 0u && tableHashSlots > 0u && sectionHashSlots > 0u")
         );
         assert!(source.contains("MaterialGrids[(uint)gridIndex * 4096u + cell]"));
+        // Material-type contract, opt-in `DX12_RT_COMPOSITE=1`: AMD's normalized id/3
+        // (denoising.md 5.4), water 2/3, foliage 1/3 from the LabPBR leaves flag, unknown 0.
+        // The default-off materialType initializer keeps the shipped raw water id 2.0.
+        assert!(source.contains("#define GBUF_MATERIAL_WATER_LEGACY 2.0"));
+        assert!(source.contains("#define GBUF_MATERIAL_DEFAULT 0.0"));
+        assert!(source.contains("#define GBUF_MATERIAL_FOLIAGE (1.0 / 3.0)"));
+        assert!(source.contains("#define GBUF_MATERIAL_WATER (2.0 / 3.0)"));
+        assert!(source.contains("#define GBUF_MATERIAL_FLAG_FOLIAGE 8u"));
+        assert!(source.contains("uint rtComposite;"));
+        assert!(source.contains("isWater ? GBUF_MATERIAL_WATER_LEGACY : GBUF_MATERIAL_DEFAULT"));
+        assert!(source.contains("if (rtComposite != 0u"));
+        assert!(source.contains("MaterialFlags[hashEntry.y] & GBUF_MATERIAL_FLAG_FOLIAGE"));
+        assert!(source.contains("materialType = rtComposite != 0u ? GBUF_MATERIAL_WATER"));
+    }
+
+    #[test]
+    fn material_types_follow_the_opt_in_denoiser_contract() {
+        assert_eq!(MATERIAL_TYPE_DEFAULT, 0.0);
+        assert_eq!(MATERIAL_TYPE_FOLIAGE, 1.0 / 3.0);
+        assert_eq!(MATERIAL_TYPE_WATER, 2.0 / 3.0);
+        assert_eq!(MATERIAL_TYPE_LEGACY_WATER, 2.0);
+        assert_eq!(
+            GbufferConfig::default().water_material_type,
+            MATERIAL_TYPE_LEGACY_WATER,
+            "default-off config keeps the oracle's raw water id"
+        );
+        // Opt-in fractions, including the values an RGBA16F guide actually reads back.
+        assert_eq!(material_type_id(MATERIAL_TYPE_DEFAULT), 0);
+        assert_eq!(material_type_id(MATERIAL_TYPE_FOLIAGE), 1);
+        assert_eq!(material_type_id(MATERIAL_TYPE_WATER), 2);
+        assert_eq!(material_type_id(0.333_251_95), 1, "1/3 through RGBA16F");
+        assert_eq!(material_type_id(0.666_992_2), 2, "2/3 through RGBA16F");
+        // The default-off legacy raw values still classify.
+        assert_eq!(material_type_id(MATERIAL_TYPE_LEGACY_WATER), 2);
+        assert_eq!(material_type_id(f32::NAN), 0);
+        assert_eq!(material_type_id(-1.0), 0);
+    }
+
+    #[test]
+    fn the_rt_composite_material_encoding_is_opt_in_by_default() {
+        let runtime = GbufferRuntime::new();
+        assert!(!runtime.rt_composite(), "DX12_RT_COMPOSITE is opt-in");
+        let mut enabled = GbufferRuntime::new();
+        enabled.set_rt_composite(true);
+        assert!(enabled.rt_composite());
+        let mut constants = GbufConstants::zeroed();
+        constants.set_materials(12, 2048, 4096);
+        assert_eq!(constants.words[51], 0, "default rtComposite word is 0");
+        constants.set_rt_composite(false);
+        assert_eq!(constants.words[51], 0);
+        constants.set_rt_composite(true);
+        assert_eq!(constants.words[51], 1, "rtComposite word is u32 1");
+        assert!(runtime.provenance_line().contains("rt-composite=off"));
+        assert!(enabled.provenance_line().contains("rt-composite=OPT-IN"));
+        assert_eq!(
+            redstone_shaders::options::RT_COMPOSITE_ENV,
+            "DX12_RT_COMPOSITE"
+        );
+    }
+
+    #[test]
+    fn the_foliage_flag_matches_the_java_material_table() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("crate lives at renderer/crates/rt")
+            .join("java-mod/src/main/java/com/xgdt/dx12/dx12/BlockMaterialLibrary.java");
+        let java = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        assert!(
+            java.contains("private static final int FLAG_FOLIAGE = 8;"),
+            "the Java flag bit moved; update the shared shader contract"
+        );
+        assert!(
+            java.contains("blockKey.contains(\"leaves\")"),
+            "foliage classification must come from the block-id table, not depth"
+        );
+        assert!(
+            java.contains("RtOptions.RT_COMPOSITE"),
+            "the foliage flag must stay gated behind DX12_RT_COMPOSITE"
+        );
+        let hlsl = redstone_shaders::source(redstone_shaders::ShaderId::RtGbuffer);
+        assert!(hlsl.contains("#define GBUF_MATERIAL_FLAG_FOLIAGE 8u"));
     }
 
     #[test]
@@ -2081,7 +2224,7 @@ mod tests {
             "uint materialRows;",
             "uint tableHashSlots;",
             "uint sectionHashSlots;",
-            "uint materialPad;",
+            "uint rtComposite;",
             "float4 PrevW;",
             "float4 Flags2;",
         ];

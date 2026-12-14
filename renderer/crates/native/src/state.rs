@@ -1569,6 +1569,10 @@ impl Session {
         // read once here from DX12_RT_SURFACE_CLASS / DX12_RT_PREV_DEPTH.
         let mut gbuffer = redstone_rt::gbuffer::GbufferRuntime::new();
         gbuffer.set_depth_policy(redstone_rt::gbuffer::GuideDepthPolicy::from_env());
+        // 2026-12-14 RT-composite opt-in (`DX12_RT_COMPOSITE=1`, default off): the G-buffer
+        // writes AMD's normalized material id/3 and the foliage flag instead of the raw water id.
+        // Read once per session, matching the FFX direct-diffuse switch on the same variable.
+        gbuffer.set_rt_composite(redstone_shaders::options::rt_composite_enabled());
         Ok(Self {
             device,
             srv_heap,

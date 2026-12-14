@@ -90,8 +90,8 @@ depth-based neighbour test; `PrevW` is the legacy translation column `prevViewPr
 `Flags2.yzw = 0`, so the shader's `dot(PrevW, float4(P − Flags2.yzw, 1))` reduces to the shipped
 `dot(PrevW, (P,1))`. Provenance reads `class=OFF(depth-rule) prev-depth=legacy(prevW+12)`; the
 first-frame evidence line carries `policy=[surface-class=off prev-depth=off]`.
-No shader source changed for the gating, so the `rt_gbuffer.hlsl` pin
-(`472d3380…4595c`) and artifacts (11,488 B `f360da88…25c88`) are unchanged by the switch work.
+No shader source changed for the depth gating itself. The later RT-composite opt-in gating
+(`docs/RT-COMPOSITE-2026-12-14.md`) does edit `rt_gbuffer.hlsl` and re-pins its source/artifact.
 
 ### 0.3 Isolation matrix for the lead's probe / gate (NOT yet run)
 
@@ -111,6 +111,45 @@ If the "class only" row passes, the lead may choose to default the surface-class
 (a one-line default change in `GuideDepthPolicy`); the previous-depth fix needs a different
 oracle-parity plan (the C++ oracle does not denoise the near wall because its guide depth is
 `0.05·Pz`; matching it would mean not fixing the depth).
+
+### 0.4 2026-12-14 re-analysis of the "class only" FAIL 43.04 dB: the paired C++ capture is the outlier
+
+The lead's isolation run measured two `allon-static` gates at the same `redstone-render@120689b`
+tree with the **same Rust DLL** (`d15f69302e5d88e3ac517f606245da2b22a7b4c6d55a54967615a7e20bff67a3`)
+and the same C++ oracle DLL (`8036c52a…5b075ed`):
+
+| run (factory/evidence/parity) | switch | wall ROI PSNR / MAE | whole PSNR | verdict |
+|---|---|---:|---:|---|
+| `parity-20261214-165309-9b50` | default off | 50.38 dB / 0.001354 | 52.51 dB | PASS |
+| `parity-20261214-165424-1ac2` | `DX12_RT_SURFACE_CLASS=1` | 43.04 dB / 0.004360 | 43.85 dB | FAIL |
+
+Recomputing the saved captures (the four PNGs are in each run's `captures/`, the manifest records
+the exact DLLs) shows the failure is on the **reference** side, not the Rust class mask:
+
+| capture pair (wall ROI, 1280×720) | PSNR | MAE |
+|---|---:|---:|
+| default-off Rust vs default-off C++ (the passing gate) | 50.38 dB | 0.001354 |
+| class-on Rust vs default-off Rust | **55.94 dB** | **0.000627** |
+| class-on Rust vs default-off C++ (cross-run reference) | **49.76 dB** | **0.001600** |
+| class-on Rust vs its own paired C++ (the reported FAIL) | 43.04 dB | 0.004360 |
+| **class-on C++ vs default-off C++** | **42.26 dB** | **0.004855** |
+
+The class-on Rust frame moved by only 0.000627 MAE from the default-off Rust frame, while its
+own paired C++ capture moved away from every other C++ capture (42.26 dB wall ROI; whole-frame
+43.40 dB) and is the only outlier. The paired C++ frame differs from the default-off C++ frame
+with a strongly **vertical-stripe** residual: mean |dx|/|dy| = **4.48** for
+(class-on C++ − default-off C++), versus 1.44 for (class-on Rust − default-off Rust), 1.26 for
+the normal (default-off Rust − default-off C++), and 3.41 for the reported
+(class-on Rust − class-on C++). That is the same transient vertical capture artefact the RT-composite
+hold note recorded (`docs/STATUS.md`), not an image-space effect of a near-band early-out that
+writes the same class `1` as the old depth rule on every near-wall texel.
+
+**Conclusion:** the 43.04 dB row cannot be used as evidence that `DX12_RT_SURFACE_CLASS=1`
+regresses the wall. It is a confounded gate run (corrupt/outlier C++ reference). Both switches
+stay **default off**: the class-only claim is unproven until a clean paired run against a normal
+C++ capture (or a repeat of `parity-20261214-165424-1ac2` with a capture-integrity check) is
+recorded; nothing here justifies changing the default or weakening the gate thresholds. The
+existing opt-in code is unchanged.
 
 ---
 
@@ -267,11 +306,14 @@ only new inputs are the two opt-in environment variables (default off), document
   ABI v2, plus the reverts of RT-composite and of the first RT-depth integration). The branch is
   main + this depth feature only: `rt_gbuffer.hlsl` keeps `t10` surface-class mask / `Flags2` /
   opt-in `PrevW` plus the pre-RT-composite material handling (raw water id `2.0`); the reverted
-  RT-composite material-id/3 + foliage changes are NOT re-introduced here.
-* **Shader build (DXC 1.9.2602.17, build-time).** `rt_gbuffer.dxil` 11,488 B
-  (`f360da88…25c88`), `rt_surface_class.dxil` 7,932 B (`812887f7…fe18`). Source pins:
-  `rt_gbuffer` `472d3380…4595c` (18,583 B / 360 lines), `rt_surface_class` `82af58b6…d9a`
-  (6,909 B / 156 lines).
+  RT-composite material-id/3 + foliage changes are NOT re-introduced here (they are re-applied
+  later, gated behind `DX12_RT_COMPOSITE=1`, in `docs/RT-COMPOSITE-2026-12-14.md`).
+* **Shader build (DXC 1.9.2602.17, build-time).** At this branch's tip `rt_gbuffer.dxil` was
+  11,488 B (`f360da88…25c88`) and `rt_gbuffer` `472d3380…4595c` (18,583 B / 360 lines);
+  the later RT-composite opt-in gating re-pinned it to `rt_gbuffer.dxil` 11,688 B
+  (`14dcb44a…9c509`) / source `8a257c38…393b7` (20,057 B / 385 lines) — see
+  `docs/RT-COMPOSITE-2026-12-14.md`. `rt_surface_class.dxil` is unchanged: 7,932 B
+  (`812887f7…fe18`), source `82af58b6…d9a` (6,909 B / 156 lines).
 * **Shader tests** (`cargo test -p redstone-shaders`): 26 + 12 + 8 + 1 pass. Catalog count 23,
   artifact table 20 rows over 14 sources, entry/profile pins updated.
 * **CPU tests** (`cargo test -p redstone-rt --lib`, fresh TEMP): 111 pass, 1 ignored, and the one

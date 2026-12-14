@@ -3,7 +3,7 @@ cbuffer Params : register(b0)
     float4 gSize;
     float4 gSun;     // xyz = towards the sun (unit), w = sun radiance scale
     float4 gParams;  // x = mode, y = expected-radiance epsilon, z = resolve gain
-    float4 gPad;
+    float4 gPad;     // x = 1 when the DX12_RT_COMPOSITE opt-in is enabled, else 0
 };
 
 Texture2D<float4> tNormals  : register(t0);   // octa RG, roughness B, material A
@@ -35,37 +35,57 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     const int2 px = int2((int)tid.x, (int)tid.y);
 
     // Rebuild the EXPECTED LIT radiance exactly the way the prepare pass built
-    // the input, minus the visibility term. The legacy branch uses
-    // albedo*N.L*sun; radiance mode uses dot(albedo, referenceRadiance) because
-    // the prepare fed albedo * (the RTGI radiance pass's shadowed radiance).
-    // Either way denoised_radiance / expected is the visibility the denoiser
-    // reconstructed and the albedo cancels exactly.
+    // the input, minus the visibility term. Default (`gPad.x == 0`) is the
+    // shipped oracle-parity albedo-modulated forward model; opt-in
+    // `DX12_RT_COMPOSITE=1` (`gPad.x == 1`) is the albedo-free DIRECT_DIFFUSE
+    // model (AMD denoising.md 5.1.1). Either way denoised/expected is the
+    // visibility the denoiser reconstructed.
     const float4 g = tNormals.Load(int3(px, 0));
     const float3 N = NormalFromOctahedronUv(g.rg);
     const float3 S = normalize(gSun.xyz);
     const float ndl = saturate(dot(N, S));
-    float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
-    albedo = albedo * albedo;
     const float radianceMode = gParams.w;
     float expected;
-    if (radianceMode > 0.5)
+    if (gPad.x > 0.5)
     {
-        const float3 refL = max(tReference.Load(int3(px, 0)).rgb, 0.0);
-        expected = albedo.r * refL.r + albedo.g * refL.g + albedo.b * refL.b;
+        // Opt-in unmodulated contract: legacy mode replicates the scalar
+        // N.L*vis*sun across RGB (channel sum = 3x); radiance mode uses the
+        // channel sum of the RGB RTGI reference directly.
+        if (radianceMode > 0.5)
+        {
+            const float3 refL = max(tReference.Load(int3(px, 0)).rgb, 0.0);
+            expected = refL.r + refL.g + refL.b;
+        }
+        else
+        {
+            expected = 3.0 * ndl * gSun.w;
+        }
     }
     else
     {
-        expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;
+        // Shipped default: albedo-modulated forward model. The guide stores
+        // sqrt(albedo), so the linear value is albedo*albedo.
+        float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
+        albedo = albedo * albedo;
+        if (radianceMode > 0.5)
+        {
+            const float3 refL = max(tReference.Load(int3(px, 0)).rgb, 0.0);
+            expected = albedo.r * refL.r + albedo.g * refL.g + albedo.b * refL.b;
+        }
+        else
+        {
+            expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;
+        }
     }
 
     const float3 den = tDenRad.Load(int3(px, 0)).rgb;
     const float denL = den.r + den.g + den.b;
 
-    // Facing away from the sun (or albedo 0): the forward model is not
-    // invertible. Keep the raw mask so those pixels are untouched, exactly the
-    // behaviour of the previous mapping in its fallback. In radiance mode the
-    // raw mask is not the signal (t2 is only a placeholder there), so the safe
-    // fallback is "untouched" (1.0) whenever the reference is zero.
+    // Facing away from the sun (or the legacy albedo is 0): the forward model is
+    // not invertible. Keep the raw mask so those pixels are untouched, exactly
+    // the behaviour of the previous mapping in its fallback. In radiance mode
+    // the raw mask is not the signal (t2 is only a placeholder there), so the
+    // safe fallback is "untouched" (1.0) whenever the reference is zero.
     const float v0 = saturate(tVis.Load(int3(px, 0)).x);
     const float v = (expected > gParams.y) ? saturate(gParams.z * denL / expected)
                                            : (radianceMode > 0.5 ? 1.0 : v0);

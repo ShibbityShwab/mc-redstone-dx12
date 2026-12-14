@@ -60,6 +60,15 @@ public final class Dx12RtShadowDriver {
     private static final String TAG = "[rt-shadow]";
     private static final Dx12RtShadowDriver INSTANCE = new Dx12RtShadowDriver();
 
+    /**
+     * Opt-in {@code DX12_RT_COMPOSITE=1}: fetch the composite's 1:1 visibility/denoised/
+     * reflection inputs with {@code Load(position.xy)} instead of the filtered sampler.
+     * Off (the default) returns the shipped shader text unchanged.
+     */
+    private static String withRtCompositeReads(String shader) {
+        return RtOptions.RT_COMPOSITE ? RtOptions.compositeLoadReads(shader) : shader;
+    }
+
     /** shadow ray 最大长度（方块）。超出后按"受光"处理——只影响近处阴影。 */
     private static final float MAX_RAY_DISTANCE = 256.0f;
     /** 沿几何法线的起点偏移（方块），避免自阴影（shadow acne）。 */
@@ -1111,6 +1120,20 @@ public final class Dx12RtShadowDriver {
             shadowView = this.visibilityView;
             shadowFormat = GpuFormat.RGBA16_FLOAT.ordinal();
         }
+        if (RtOptions.RT_COMPOSITE) {
+            // `Load` is exact-texel with no clamp: every input must be the target size.
+            // Off (the default) keeps the shipped command stream with no extra check.
+            if (!compositeInputIsOneToOne(sceneTex, colorWidth, colorHeight)
+                    || !compositeInputIsOneToOne(shadowTex, colorWidth, colorHeight)
+                    || ((useReflectionsComposite || nrcReflections)
+                        && !compositeInputIsOneToOne(this.reflectionTex, colorWidth, colorHeight))) {
+                noteFailure("composite input size mismatch: Load requires 1:1 textures ("
+                    + compositeInputSize(sceneTex) + " scene, "
+                    + compositeInputSize(shadowTex) + " shadow vs "
+                    + colorWidth + "x" + colorHeight + " target)");
+                return;
+            }
+        }
         if (pipeline == 0L) {
             noteFailure("composite pipeline creation failed");
             return;
@@ -1548,7 +1571,8 @@ public final class Dx12RtShadowDriver {
             this.compositeDenoisedPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_DENOISED_PS, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, withRtCompositeReads(COMPOSITE_DENOISED_PS),
+            formatOrdinal,
             new int[]{3, 3}, 0, 0);
         this.compositeDenoisedPipeline = handle;
         this.compositeDenoisedFormat = formatOrdinal;
@@ -1887,6 +1911,17 @@ public final class Dx12RtShadowDriver {
     // ------------------------------------------------------------------
     // GPU 资源
     // ------------------------------------------------------------------
+
+    /** True when a composite input is exactly the render-target size ({@code Load} reads texels). */
+    private static boolean compositeInputIsOneToOne(Dx12GpuTexture texture, int width,
+                                                     int height) {
+        return texture != null && texture.getWidth(0) == width && texture.getHeight(0) == height;
+    }
+
+    private static String compositeInputSize(Dx12GpuTexture texture) {
+        return texture == null ? "null"
+            : texture.getWidth(0) + "x" + texture.getHeight(0);
+    }
 
     private void ensureTargets(Dx12GpuTexture color, Dx12GpuTexture depth,
                                int colorWidth, int colorHeight) {
@@ -3097,7 +3132,8 @@ public final class Dx12RtShadowDriver {
         // the NRC composite silently fell back to plain rendering — which is why
         // rt_nrc=1 never changed the image before 2026-12-09.
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, nrcCompositeShader(denoised, linear, reflections),
+            Dx12ShaderPackRenderer.FULLSCREEN_VS,
+            withRtCompositeReads(nrcCompositeShader(denoised, linear, reflections)),
             formatOrdinal, reflections ? new int[]{3, 3, 3, 3} : new int[]{3, 3, 3}, 0, 0);
         this.nrcCompositePipeline[idx] = handle;
         this.nrcCompositeFormat[idx] = formatOrdinal;
@@ -3123,7 +3159,8 @@ public final class Dx12RtShadowDriver {
             this.compositeReflectionsDenoisedPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_RADIANCE_PS, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, withRtCompositeReads(COMPOSITE_RADIANCE_PS),
+            formatOrdinal,
             new int[]{3, 3}, 0, 0);
         this.compositeRadiancePipeline = handle;
         this.compositeRadianceFormat = formatOrdinal;
@@ -3139,7 +3176,8 @@ public final class Dx12RtShadowDriver {
             this.compositePipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, withRtCompositeReads(COMPOSITE_PS),
+            formatOrdinal,
             new int[]{3, 3}, 0, 0);
         this.compositePipeline = handle;
         this.compositeFormat = formatOrdinal;
@@ -3157,7 +3195,8 @@ public final class Dx12RtShadowDriver {
             this.compositeRadianceReflectionsPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_RADIANCE_REFLECTIONS_PS,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS,
+            withRtCompositeReads(COMPOSITE_RADIANCE_REFLECTIONS_PS),
             formatOrdinal, new int[]{3, 3, 3}, 0, 0);
         this.compositeRadianceReflectionsPipeline = handle;
         this.compositeRadianceReflectionsFormat = formatOrdinal;
@@ -3175,7 +3214,8 @@ public final class Dx12RtShadowDriver {
             this.compositeReflectionsDenoisedPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_REFLECTIONS_DENOISED_PS,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS,
+            withRtCompositeReads(COMPOSITE_REFLECTIONS_DENOISED_PS),
             formatOrdinal, new int[]{3, 3, 3}, 0, 0);
         this.compositeReflectionsDenoisedPipeline = handle;
         this.compositeReflectionsDenoisedFormat = formatOrdinal;
@@ -3197,7 +3237,8 @@ public final class Dx12RtShadowDriver {
             this.compositeReflectionsDenoisedPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_REFLECTIONS_PS, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, withRtCompositeReads(COMPOSITE_REFLECTIONS_PS),
+            formatOrdinal,
             new int[]{3, 3, 3}, 0, 0);
         this.compositeReflectionsPipeline = handle;
         this.compositeReflectionsFormat = formatOrdinal;

@@ -1,0 +1,24 @@
+{
+  "_comment": "RT-composite opt-in A/B (docs/RT-COMPOSITE-2026-12-14.md §6): run this same scenario twice, once with DX12_RT_COMPOSITE unset (default off) and once =1, same build. Three identical E4 rows measure the same-build A/A floor at the wall/daylight pose; the E5 row adds rtx_lights=1 only to seed the LabPBR material table (daylight, no local lights in view) so the foliage flag has rows to classify. capture=true so each row keeps a PNG.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": {
+    "amd_fg": 0,
+    "hdr": 0,
+    "render_scale": 100,
+    "hud_native": 0,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_nrc": 1,
+    "rt_shadow_strength": 55
+  },
+  "scenarios": [
+    {"id": "rtcomp-e4-09000-a", "time": 9000, "samples": 3, "warmup": 600, "capture": true},
+    {"id": "rtcomp-e4-09000-b", "time": 9000, "samples": 3, "warmup": 600, "capture": true},
+    {"id": "rtcomp-e4-09000-c", "time": 9000, "samples": 3, "warmup": 600, "capture": true},
+    {"id": "rtcomp-e5-material", "time": 9000, "samples": 3, "warmup": 600, "capture": true,
+     "profile": {"rtx_lights": 1}}
+  ]
+}

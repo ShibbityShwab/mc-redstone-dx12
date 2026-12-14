@@ -1063,15 +1063,18 @@ says so.
 Lease: factory GPU lease `6b258bf8c41946fc8088740de652bb32`, owner `w5-rr-live`, RX 9070 XT,
 `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_FSR4_DLL_DIR` = the `DX12-26.4-factory` `dx12mod` dir.
 
-The three compute passes were extracted **verbatim** from the frozen C++ literals (the only change
-is the entry rename `void main` → `void CSMain` for the build-time `-E CSMain` path); the catalog
-test re-extracts the literals and compares byte-for-byte:
+The legacy `rr_prepare` pass was extracted **verbatim** from the frozen C++ literal (the only
+change is the entry rename `void main` → `void CSMain`). Since 2026-12-14 the two G-buffer passes
+are a documented rewrite: the default branch is still the oracle's albedo-modulated
+DIRECT_DIFFUSE model, and the opt-in `DX12_RT_COMPOSITE=1` branch (`gPad.x == 1`) implements AMD's
+unmodulated radiance contract (`denoising.md` 5.1.1). The catalog/parity tests keep the frozen
+C++ literal hashes pinned and pin the authored rewrite separately (`docs/RT-COMPOSITE-2026-12-14.md`):
 
 | Shader | Source | Bytes | Lines | SHA-256 | DXIL |
 |---|---|---|---|---|---|
 | `rr_prepare` (legacy) | `renderer/crates/shaders/hlsl/rr_prepare.hlsl` | 6,624 | 137 | `8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8` | 8,604 B |
-| `rr_gbuffer_prepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` | 2,446 | 65 | `44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26` | 4,792 B |
-| `rr_gbuffer_resolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` | 3,732 | 83 | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 5,248 B |
+| `rr_gbuffer_prepare` | `renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl` | 2,865 | 74 | `ee21a7ef733092020291945f3b33627c8fe6857a1e642cd19d6ac6123fa67d76` | 4,828 B |
+| `rr_gbuffer_resolve` | `renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl` | 4,500 | 103 | `6db26a42567a1108ceaef048bf4af8f401dfbd060aef6aad722da0c06ded8243` | 5,372 B |
 
 `build.rs` compiles them with `-T cs_6_0 -O3 -HV 2018 -E CSMain`; the legacy `PENDING_SHADERS`
 rows are gone. The runtime records **one dispatch per frame** in this order (all on the game's open
@@ -1079,21 +1082,25 @@ list, with the W2 state tracker):
 
 1. `rr_gbuffer_prepare` (SRV t0..t7 = normals, diffuse albedo, visibility, placeholders, linear
    depth, radiance/reference; UAV u0 = `signalRad`) or `rr_prepare` (SRV t0..t2 = capture depth,
-   capture MVs, mask; UAV u0..u5 = the six legacy guides);
+   capture MVs, mask; UAV u0..u5 = the six legacy guides). `gPad.x` is 0 for the default
+   albedo-modulated signal and 1 for the `DX12_RT_COMPOSITE=1` unmodulated signal;
 2. explicit texture UAV barrier + SRV transitions for the written guides;
 3. the denoiser through the SEH shim (`DIRECT_DIFFUSE` for the G-buffer route with
    sqrt-encoded albedo; the configured standalone signal for the legacy route), wrapped in
    `ForeignDispatch` so the provider's root signature/heap are rebound on drop;
 4. `rr_gbuffer_resolve` (SRV t0/t1/t2/t4/t5/t7, UAV u1 = the caller's R16F output) and the final
    UAV barrier + `PIXEL|NON_PIXEL_SHADER_RESOURCE` transition. The resolve forces visibility 1 on
-   the G-buffer linear-depth 0 sky sentinel.
+   the G-buffer linear-depth 0 sky sentinel. `gPad.x` selects the matching albedo-modulated
+   (default) or albedo-free (opt-in) expected-radiance model.
 
 The per-frame guide ring is 3 slots (one per command-list slot), each pass owns its own descriptor
 heap, and every size/route gets its own set of textures (old sets are kept alive rather than freed
 mid-flight).
 
-Evidence — `cargo test -p redstone-ffx --test rayregen_live_gpu -- --ignored --nocapture` → **1
-passed**:
+Historical evidence from the earlier verbatim artifacts —
+`cargo test -p redstone-ffx --test rayregen_live_gpu -- --ignored --nocapture` → **1 passed**
+(the DXIL byte counts in these captured lines predate the 2026-12-14 gated rewrite; current
+sizes are in the table above):
 
 ```text
 [rt-denoise] creating context version=1.2.1 maxRender=640x360 signal=direct-diffuse(0x2) flags=0x0
@@ -1183,8 +1190,10 @@ raw-vs-den comparison is no longer the frozen host's measured pair.
 
 #### Dynamic-radiance alignment: G-buffer guide contract (W6 tail)
 
-The RR direct-diffuse signal is `albedo * N·L * visibility` (legacy route) or `albedo * RTGI
-radiance` (radiance mode), so the **G-buffer guides are the radiance signal's input**. Two
+The default RR direct-diffuse signal is `albedo * N·L * visibility` (legacy route) or `albedo *
+RTGI radiance` (radiance mode); with the opt-in `DX12_RT_COMPOSITE=1` it is the unmodulated
+`N·L * visibility` / RTGI radiance (`docs/RT-COMPOSITE-2026-12-14.md`). Either way the
+**G-buffer guides are the radiance signal's input**. Two
 camera-space defects in the first Rust G-buffer port biased that signal by the camera's world
 position (the oracle had already fixed both; `native/src/rt_gbuffer.cpp:301-344, 403-410`):
 
@@ -1640,12 +1649,15 @@ Deferred, with the blocker:
    The exact route selection and the record order are in §8.6; the only remaining live risk is the
    in-game acceptance run.
 2. **Prepare/resolve shaders (W5.6, done)**: `rr_prepare`, `rr_gbuffer_prepare` and
-   `rr_gbuffer_resolve` are authored `.hlsl` files in `renderer/crates/shaders/hlsl/`, extracted
-   verbatim from the C++ literals (entry renamed `main` → `CSMain`) and compiled to build-time
-   `cs_6_0` DXIL artifacts (`SHADERS.md` §5). The `PENDING_SHADERS` rows are gone.
+   `rr_gbuffer_resolve` are authored `.hlsl` files in `renderer/crates/shaders/hlsl/` and compiled
+   to build-time `cs_6_0` DXIL artifacts (`SHADERS.md` §5). `rr_prepare` stays verbatim; the
+   G-buffer pair is a documented gated rewrite since 2026-12-14 (`DX12_RT_COMPOSITE=1`, default
+   off keeps the old albedo-modulated model; see `docs/RT-COMPOSITE-2026-12-14.md`).
 3. **Direct-diffuse route (W5.6, done)**: the G-buffer prepare writes `signalRad`, the denoiser runs
    `DIRECT_DIFFUSE`, and the resolve divides by the expected lit radiance and applies the sky
-   sentinel. The radiance mode (`rt_lighting=1`) uses the RTGI pair for `dot(albedo, reference)`.
+   sentinel. Default: `albedo*N·L*sun` / `dot(albedo, reference)` in radiance mode. With
+   `DX12_RT_COMPOSITE=1`: the unmodulated radiance (`N·L*vis*sun` / RTGI radiance) and the
+   albedo-free expected model (`3*N·L*sun` / channel sum of the reference).
 4. **NRC**: the source resync landed in W5.4; W5.5 landed the provider/context, the 44/12/4
    `BufferContract` and a synthetic inference dispatch (§9.4). The A–D stages, the live composite
    and the diag readback remain deferred.

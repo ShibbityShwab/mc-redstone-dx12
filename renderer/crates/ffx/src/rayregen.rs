@@ -7,7 +7,9 @@
 //!   with `FP16_MAX` meaning fully exposed, output is visibility in `[0,1]`, and `angularRadius`
 //!   sets the penumbra width;
 //! * `FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE` (the shipped G-buffer route): input/output are RGBA16F
-//!   radiance, resolved back to a visibility multiplier by a second compute pass.
+//!   radiance, resolved back to a visibility multiplier by a second compute pass. The default
+//!   keeps the oracle-aligned albedo-modulated pair; `DX12_RT_COMPOSITE=1` selects the unmodulated
+//!   AMD contract (the first-bounce albedo is only a separate guide, `denoising.md` 5.1.1).
 //!
 //! W5.6 lands the **live route**: the three prepare/resolve compute passes are build-time DXIL
 //! artifacts in `redstone-shaders`, the runtime records prepare → SEH-guarded denoiser → resolve
@@ -192,6 +194,10 @@ pub struct RtDenoiseConfig {
     /// expectedLit`. The shipped value is exactly `1.0`; `DX12_RT_GBUF_RESOLVE_GAIN` can measure
     /// a residual scale bias without rebuilding (`fsr_ray_regeneration.h:83-88`).
     pub gbuf_resolve_gain: f32,
+    /// Opt-in `DX12_RT_COMPOSITE`: the RR G-buffer prepare/resolve pair switches to AMD's
+    /// unmodulated DIRECT_DIFFUSE contract (default **off** keeps the shipped albedo-modulated
+    /// pair). Read from the shared environment switch once in [`Self::from_env`].
+    pub rt_composite: bool,
     pub diffuse_albedo: f32,
     pub specular_albedo: f32,
 }
@@ -204,6 +210,7 @@ impl Default for RtDenoiseConfig {
             angular_radius: DEFAULT_ANGULAR_RADIUS,
             penumbra_pixels: DEFAULT_PENUMBRA_PIXELS,
             gbuf_resolve_gain: 1.0,
+            rt_composite: false,
             diffuse_albedo: DEFAULT_DIFFUSE_ALBEDO,
             specular_albedo: DEFAULT_SPECULAR_ALBEDO,
         }
@@ -241,6 +248,7 @@ impl RtDenoiseConfig {
                 }
             }
         }
+        config.rt_composite = redstone_shaders::options::rt_composite_enabled();
         config
     }
 
@@ -267,6 +275,7 @@ impl RtDenoiseConfig {
             } else {
                 1.0
             },
+            rt_composite: self.rt_composite,
             diffuse_albedo: if self.diffuse_albedo.is_finite() && self.diffuse_albedo > 0.0 {
                 self.diffuse_albedo
             } else {
@@ -484,11 +493,14 @@ impl RayRegenRuntime {
         let config = RtDenoiseConfig::from_env();
         evidence(format!(
             "[rt-denoise] config defaults: enabled={} legacy-signal={} angularRadius={:.5} rad \
-             penumbra={:.1}px (env DX12_RT_DENOISE_SIGNAL/ANGULAR_RADIUS/PENUMBRA override)",
+             penumbra={:.1}px rt-composite={} (env \
+             DX12_RT_DENOISE_SIGNAL/ANGULAR_RADIUS/PENUMBRA override; DX12_RT_COMPOSITE=1 \
+             selects the unmodulated RR direct-diffuse contract)",
             u8::from(config.enabled),
             config.signal.name(),
             config.angular_radius,
-            config.penumbra_pixels
+            config.penumbra_pixels,
+            if config.rt_composite { "OPT-IN" } else { "off" },
         ));
         Self {
             config,
@@ -3139,6 +3151,45 @@ fn record_legacy_frame(
     Ok(())
 }
 
+/// Pack the 16-DWORD RR G-buffer prepare/resolve constant block.
+///
+/// Layout shared by `rr_gbuffer_prepare.hlsl` and `rr_gbuffer_resolve.hlsl`: `gSize` (4),
+/// `gSun` (4), `gParams` (4: mode, epsilon, gain, radiance mode) and `gPad` (4). `gPad.x` is the
+/// `DX12_RT_COMPOSITE` opt-in word (1 = unmodulated DIRECT_DIFFUSE contract, 0 = shipped
+/// albedo-modulated path); `gPad.yzw` stay zero.
+#[allow(clippy::too_many_arguments)]
+fn gbuf_pass_constants(
+    width: u32,
+    height: u32,
+    sun: [f32; 3],
+    mode: f32,
+    epsilon: f32,
+    gain: f32,
+    radiance_mode: f32,
+    rt_composite: bool,
+) -> [f32; 16] {
+    let inv_w = 1.0 / width as f32;
+    let inv_h = 1.0 / height as f32;
+    [
+        width as f32,
+        height as f32,
+        inv_w,
+        inv_h,
+        sun[0],
+        sun[1],
+        sun[2],
+        1.0,
+        mode,
+        epsilon,
+        gain,
+        radiance_mode,
+        if rt_composite { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
+        0.0,
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_gbuffer_frame(
     device: &Device,
@@ -3185,8 +3236,6 @@ fn record_gbuffer_frame(
     }
     let sun = sun_towards(inputs.camera.light_direction);
     let (width, height) = render_size;
-    let inv_w = 1.0 / width as f32;
-    let inv_h = 1.0 / height as f32;
     let radiance_mode_value = f32::from(u8::from(radiance_mode));
 
     // ---- 1) direct-diffuse radiance prepare ----
@@ -3210,24 +3259,16 @@ fn record_gbuffer_frame(
         base + 7,
         inputs.reference.unwrap_or(shared.specular_albedo),
     );
-    let prepare_constants = [
-        width as f32,
-        height as f32,
-        inv_w,
-        inv_h,
-        sun[0],
-        sun[1],
-        sun[2],
-        1.0,
+    let prepare_constants = gbuf_pass_constants(
+        width,
+        height,
+        sun,
         0.0,
         GBUF_RESOLVE_EPSILON,
         config.gbuf_resolve_gain,
         radiance_mode_value,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    ];
+        config.rt_composite,
+    );
     gbuf.prepare
         .record(list, slot, &prepare_constants, width, height);
     record_uav_barrier(list, guides.signal_rad.raw());
@@ -3323,24 +3364,16 @@ fn record_gbuffer_frame(
     );
     gbuf.resolve
         .write_uav(device, base + GBUF_SRV + 1, inputs.output);
-    let resolve_constants = [
-        width as f32,
-        height as f32,
-        inv_w,
-        inv_h,
-        sun[0],
-        sun[1],
-        sun[2],
-        1.0,
+    let resolve_constants = gbuf_pass_constants(
+        width,
+        height,
+        sun,
         1.0,
         GBUF_RESOLVE_EPSILON,
         config.gbuf_resolve_gain,
         radiance_mode_value,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    ];
+        config.rt_composite,
+    );
     gbuf.resolve
         .record(list, slot, &resolve_constants, width, height);
     record_uav_barrier(list, inputs.output.raw());
@@ -4563,5 +4596,75 @@ mod tests {
         let resolve = redstone_shaders::source(ShaderId::RrGbufferResolve);
         assert!(resolve.contains("abs(linZ) > 1e-6"));
         assert!(resolve.contains("isSky ? 1.0 : v"));
+    }
+
+    #[test]
+    fn the_direct_diffuse_pair_keeps_both_contracts_behind_the_opt_in_word() {
+        // DX12_RT_COMPOSITE=1 (`gPad.x == 1`): AMD's DIRECT_DIFFUSE contract (denoising.md
+        // 5.1.1) requires the first-bounce albedo to be ABSENT from the radiance signal.
+        // gPad.x == 0 is the shipped oracle-parity albedo-modulated pair, unchanged.
+        let prepare = redstone_shaders::source(ShaderId::RrGbufferPrepare);
+        assert!(prepare.contains("float4 gPad;     // x = 1 when the DX12_RT_COMPOSITE"));
+        assert!(prepare.contains("if (gPad.x > 0.5)"));
+        assert!(prepare.contains("uRad[px] = float4(L, 1.0);"));
+        assert!(prepare.contains("uRad[px] = float4(albedo * L, 1.0);"));
+        assert!(prepare.contains("L = ndl * vis * gSun.w;"));
+        assert!(prepare.contains("L = max(tRadiance.Load(int3(px, 0)).rgb, 0.0);"));
+        assert!(prepare.contains("Texture2D<float4> tDiffAlb  : register(t1);"));
+
+        let resolve = redstone_shaders::source(ShaderId::RrGbufferResolve);
+        assert!(resolve.contains("float4 gPad;     // x = 1 when the DX12_RT_COMPOSITE"));
+        assert!(resolve.contains("if (gPad.x > 0.5)"));
+        // Opt-in unmodulated expected radiance (legacy replicated scalar and radiance mode).
+        assert!(resolve.contains("expected = 3.0 * ndl * gSun.w;"));
+        assert!(resolve.contains("expected = refL.r + refL.g + refL.b;"));
+        // Default-off albedo-modulated expected radiance.
+        assert!(
+            resolve
+                .contains("expected = albedo.r * refL.r + albedo.g * refL.g + albedo.b * refL.b;")
+        );
+        assert!(resolve.contains("expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;"));
+        assert!(resolve.contains("const float denL = den.r + den.g + den.b;"));
+    }
+
+    #[test]
+    fn the_unmodulated_resolve_recovers_the_same_visibility() {
+        // Algebra check for the opt-in legacy branch: the denoised signal is the replicated
+        // radiance (3 channels), so denL/expected divides back to exactly the visibility.
+        let (ndl, sun, gain) = (0.8f32, 1.3f32, 1.0f32);
+        for vis in [0.0f32, 0.1, 0.5, 1.0] {
+            let signal = ndl * vis * sun;
+            let den_l = 3.0 * signal;
+            let expected = 3.0 * ndl * sun;
+            let v = (gain * den_l / expected).clamp(0.0, 1.0);
+            assert!((v - vis).abs() < 1e-6, "vis={vis} recovered={v}");
+        }
+    }
+
+    #[test]
+    fn the_rt_composite_switch_is_opt_in_and_packed_in_gpad_x() {
+        let default = RtDenoiseConfig::default();
+        assert!(!default.rt_composite, "DX12_RT_COMPOSITE is opt-in");
+        let enabled = RtDenoiseConfig {
+            rt_composite: true,
+            ..default
+        };
+        assert!(enabled.sanitized().rt_composite);
+
+        let sun = [0.0f32, 0.6, 0.8];
+        let off = gbuf_pass_constants(1280, 720, sun, 0.0, GBUF_RESOLVE_EPSILON, 1.0, 0.0, false);
+        let on = gbuf_pass_constants(1280, 720, sun, 0.0, GBUF_RESOLVE_EPSILON, 1.0, 0.0, true);
+        assert_eq!(&off[..12], &on[..12], "only gPad.x differs");
+        assert_eq!(off[12], 0.0, "default-off gPad.x is 0");
+        assert_eq!(on[12], 1.0, "opt-in gPad.x is 1");
+        assert_eq!(&off[13..], &[0.0, 0.0, 0.0]);
+        assert_eq!(&on[13..], &[0.0, 0.0, 0.0]);
+        assert_eq!(&off[..4], &[1280.0, 720.0, 1.0 / 1280.0, 1.0 / 720.0]);
+        assert_eq!(&off[4..8], &[sun[0], sun[1], sun[2], 1.0]);
+        assert_eq!(&off[8..12], &[0.0, GBUF_RESOLVE_EPSILON, 1.0, 0.0]);
+        let resolve_on =
+            gbuf_pass_constants(1280, 720, sun, 1.0, GBUF_RESOLVE_EPSILON, 1.0, 1.0, true);
+        assert_eq!(resolve_on[8], 1.0);
+        assert_eq!(resolve_on[12], 1.0);
     }
 }

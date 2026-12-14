@@ -496,10 +496,20 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   `DX12_RT_SURFACE_CLASS=1` alone **FAIL 43.04 dB / 0.004360**. The class switch is therefore not
   enabled by default; the previous-depth switch is also off. The first feature commit was reverted
   from the shipped path, then re-integrated behind the opt-in gates. A clean client A/B is still
-  required before either switch can ship on.
-- RT-composite (Load/`DIRECT_DIFFUSE`/material-id) is held on `swarm/rt-composite` (1c86153), not in
-  main. The all-on gate was noisy with transient vertical capture artifacts on both C++ and Rust;
-  no default-on claim is made.
+  required before either switch can ship on. Re-analysis of the saved class-only captures
+  (`SURFACE-CLASS-2026-12-14.md` §0.4): the paired C++ reference is the outlier (class-on Rust vs
+  default-off Rust 55.94 dB wall ROI / 0.000627 MAE; the paired C++ capture differs from the
+  default-off C++ by a vertically striped 42.26 dB residual with |dx|/|dy| 4.48), so 43.04 dB is a
+  confounded run, not evidence the class mask regresses. Both switches stay **default off**
+  pending a clean run; thresholds unchanged.
+- RT-composite (Load/`DIRECT_DIFFUSE`/material-id) is **re-applied opt-in, default off** on the
+  current Rust-only tree (`swarm/res-rt-options`, over `a954704`) as **`DX12_RT_COMPOSITE=1`**;
+  the earlier ungated branch `swarm/rt-composite` (1c86153) is not in main. Java composite Load +
+  1:1 guard, LabPBR foliage flag bit 3, Rust G-buffer material id/3, and RR unmodulated
+  DIRECT_DIFFUSE are all gated by the one variable; default-off keeps the shipped text/values.
+  Shader/Java contract tests pass; **no client/GPU run and no visual claim yet** — the A/B recipe
+  is in `docs/RT-COMPOSITE-2026-12-14.md` §6 (the old all-on gate was noisy with transient
+  vertical capture artifacts on both C++ and Rust).
 - NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
   DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
   radiance-cache guide and MIT sample shader.

@@ -474,38 +474,61 @@ fn inline_cpp_literals_are_accounted_for() {
         );
     }
 
-    // Ray Regeneration: verbatim + the single entry rename `main` -> `CSMain`.
-    let rr = [
-        (
-            "kPrepareShader",
-            "rr_prepare",
-            ShaderId::RrPrepare,
-            "360404a8aa656d9a9c8fe80648da2ea54029840964d09ef7989eb916f1b1fa67",
-            "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
-        ),
+    // Ray Regeneration: `rr_prepare` stays a verbatim extraction (the only change is the
+    // compute entry rename `main` -> `CSMain`).
+    let (symbol, slug, id, cpp_sha, rust_sha) = (
+        "kPrepareShader",
+        "rr_prepare",
+        ShaderId::RrPrepare,
+        "360404a8aa656d9a9c8fe80648da2ea54029840964d09ef7989eb916f1b1fa67",
+        "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
+    );
+    let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
+    assert_eq!(sha(&literal), cpp_sha, "{slug}: C++ literal moved");
+    let expected = literal.replace("void main(", "void CSMain(");
+    assert_eq!(
+        normalize_newlines(&read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"))),
+        normalize_newlines(&expected),
+        "{slug}: authored HLSL drifted from the frozen literal"
+    );
+    assert_eq!(
+        source_sha256(id),
+        rust_sha,
+        "{slug}: update the pin deliberately"
+    );
+    assert_eq!(target(id).as_str(), "cs_6_0");
+    assert_eq!(entry(id).names, &["CSMain"]);
+
+    // The direct-diffuse pair is a deliberate 2026-12-14 rewrite gated by the
+    // `DX12_RT_COMPOSITE` opt-in word (`gPad.x`): default-off keeps the old
+    // albedo-modulated signal/expected model, opt-in selects the unmodulated
+    // DIRECT_DIFFUSE contract (AMD `denoising.md` 5.1.1). The frozen C++ literal
+    // stays the pinned oracle reference; the authored text must diverge on
+    // purpose, not silently drift.
+    for (symbol, slug, id, cpp_sha, rust_sha) in [
         (
             "kGbPrepareShader",
             "rr_gbuffer_prepare",
             ShaderId::RrGbufferPrepare,
             "cca5316a85d87de6510dfcdc954947b3648f04e5a7d26ff56c1992942cb1a3e8",
-            "44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26",
+            "ee21a7ef733092020291945f3b33627c8fe6857a1e642cd19d6ac6123fa67d76",
         ),
         (
             "kGbResolveShader",
             "rr_gbuffer_resolve",
             ShaderId::RrGbufferResolve,
             "3fa7b8d4b6dcc46e0022cfc0554d84aefdc1d4ebd50ce6b0ff4e0d867bb53c59",
-            "3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d",
+            "6db26a42567a1108ceaef048bf4af8f401dfbd060aef6aad722da0c06ded8243",
         ),
-    ];
-    for (symbol, slug, id, cpp_sha, rust_sha) in rr {
+    ] {
         let literal = cpp_raw_literal("native/src/fsr_ray_regeneration.cpp", symbol);
         assert_eq!(sha(&literal), cpp_sha, "{slug}: C++ literal moved");
-        let expected = literal.replace("void main(", "void CSMain(");
-        assert_eq!(
-            normalize_newlines(&read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"))),
-            normalize_newlines(&expected),
-            "{slug}: authored HLSL drifted from the frozen literal"
+        let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
+        let authored = normalize_newlines(&raw).into_owned();
+        assert_ne!(
+            authored,
+            normalize_newlines(&literal.replace("void main(", "void CSMain(")).into_owned(),
+            "{slug}: the direct-diffuse contract rewrite must stay deliberate"
         );
         assert_eq!(
             source_sha256(id),
@@ -514,6 +537,40 @@ fn inline_cpp_literals_are_accounted_for() {
         );
         assert_eq!(target(id).as_str(), "cs_6_0");
         assert_eq!(entry(id).names, &["CSMain"]);
+        // The frozen literal keeps the old albedo-modulated model; the authored pair keeps
+        // that branch for default-off and adds the opt-in unmodulated branch.
+        if slug == "rr_gbuffer_prepare" {
+            assert!(
+                literal.contains("uRad[px] = float4(albedo * L, 1.0);"),
+                "the oracle prepare lost its albedo modulation"
+            );
+            assert!(
+                authored.contains("uRad[px] = float4(albedo * L, 1.0);"),
+                "{slug}: default-off branch must stay the albedo-modulated signal"
+            );
+            assert!(
+                authored.contains("uRad[px] = float4(L, 1.0);"),
+                "{slug}: opt-in branch must be the unmodulated radiance"
+            );
+        } else {
+            assert!(
+                literal.contains("expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;"),
+                "the oracle resolve lost its albedo division"
+            );
+            assert!(
+                authored.contains("expected = (albedo.r + albedo.g + albedo.b) * ndl * gSun.w;"),
+                "{slug}: default-off branch must stay the albedo-modulated model"
+            );
+            assert!(
+                authored.contains("expected = 3.0 * ndl * gSun.w;"),
+                "{slug}: opt-in branch must be the albedo-free model"
+            );
+            assert!(
+                authored.contains("expected = refL.r + refL.g + refL.b;"),
+                "{slug}"
+            );
+        }
+        assert!(authored.contains("if (gPad.x > 0.5)"), "{slug}");
     }
 
     // Capture MV: code-identical port with translated comments; catalogued as ShaderId::MvCs.
@@ -557,7 +614,10 @@ fn inline_cpp_literals_are_accounted_for() {
         // surface-class mask (opt-in `DX12_RT_SURFACE_CLASS=1`; the 3e-4 depth rule is the
         // default and fail-open fallback), true view-space depth, and an opt-in previous-frame
         // depth (`DX12_RT_PREV_DEPTH=1`: previous W row + CPU camera delta); 60-DWORD block.
-        "472d3380af911e859f85e3d8a8bafd507dbd770aed86e33e5244c28c9b04595c"
+        // 2026-12-14 (swarm/res-rt-options): material types are AMD's normalized id/3
+        // (water 2/3, foliage 1/3 via the LabPBR leaves flag, unknown 0) only when
+        // `DX12_RT_COMPOSITE=1`; default-off keeps the raw water id 2.0 / opaque 0.
+        "8a257c380389120923878c8d159c01b11c358eb13e45eaab93a9dc88951393b7"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),

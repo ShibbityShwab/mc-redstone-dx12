@@ -58,6 +58,7 @@
 pub mod artifacts;
 pub mod catalog;
 pub mod digest;
+pub mod options;
 pub mod uniforms;
 
 pub use artifacts::{

@@ -3,7 +3,7 @@ cbuffer Params : register(b0)
     float4 gSize;    // xy = render size, zw = 1/size
     float4 gSun;     // xyz = towards the sun (unit), w = sun radiance scale
     float4 gParams;  // x = mode (0 = prepare, 1 = resolve), y = epsilon
-    float4 gPad;
+    float4 gPad;     // x = 1 when the DX12_RT_COMPOSITE opt-in is enabled, else 0
 };
 
 Texture2D<float4> tNormals  : register(t0);   // octa RG, roughness B, material A
@@ -40,16 +40,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     const float3 S = normalize(gSun.xyz);
     const float ndl = saturate(dot(N, S));
 
-    // The guide stores sqrt(albedo) so an 8-bit format would keep precision;
-    // the radiance needs the linear value.
-    float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
-    albedo = albedo * albedo;
-
     // gParams.w = 1 selects the radiance mode: the RTGI pass already integrated
-    // ALL light sources (sun cone + sky dome + block lights) into t6. The only
-    // thing the DIRECT_DIFFUSE contract still needs is the same albedo
-    // modulation it applies in the legacy branch, so the denoiser sees a
-    // contract-correct radiance and the resolve can cancel the albedo exactly.
+    // ALL light sources (sun cone + sky dome + block lights) into t6.
     const float radianceMode = gParams.w;
     float3 L;
     if (radianceMode > 0.5)
@@ -61,5 +53,22 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         const float vis = saturate(tVis.Load(int3(px, 0)).x);
         L = ndl * vis * gSun.w;
     }
-    uRad[px] = float4(albedo * L, 1.0);
+    // Default (gPad.x == 0): the shipped oracle-parity signal carries the
+    // first-bounce albedo, and the resolve divides by the same albedo model.
+    // Opt-in `DX12_RT_COMPOSITE=1` (gPad.x == 1): AMD's DIRECT_DIFFUSE contract
+    // (denoising.md 5.1.1) requires the first-bounce albedo to be ABSENT from
+    // the radiance; it stays a separate guide. The resolve then inverts the
+    // albedo-free model. One artifact, one uniform branch; default is unchanged.
+    if (gPad.x > 0.5)
+    {
+        uRad[px] = float4(L, 1.0);
+    }
+    else
+    {
+        // The guide stores sqrt(albedo) so an 8-bit format would keep precision;
+        // the legacy radiance needs the linear value.
+        float3 albedo = saturate(tDiffAlb.Load(int3(px, 0)).rgb);
+        albedo = albedo * albedo;
+        uRad[px] = float4(albedo * L, 1.0);
+    }
 }

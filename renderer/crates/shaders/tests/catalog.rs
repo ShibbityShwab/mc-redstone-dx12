@@ -270,43 +270,68 @@ fn cpp_raw_literal(raw: &str, symbol: &str) -> String {
 }
 
 #[test]
-fn rr_compute_shaders_are_verbatim_literals_with_pinned_hashes() {
-    // W5.6 deliverable 1: the three RR passes are extracted from the frozen C++ literals, not
-    // rewritten. The only permitted difference is the compute entry rename `main` → `CSMain`
-    // (the build-time cs_6_0 artifacts use `-E CSMain`). A hash change means the HLSL moved.
-    let cases = [
-        (
-            "kPrepareShader",
-            "rr_prepare",
-            "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
-            ShaderId::RrPrepare,
-        ),
+fn rr_compute_shaders_keep_their_pinned_text() {
+    // The legacy prepare is extracted from the frozen C++ literal; only the compute entry is
+    // renamed `main` → `CSMain` (the build-time cs_6_0 artifacts use `-E CSMain`).
+    let (symbol, slug, pinned_sha, id) = (
+        "kPrepareShader",
+        "rr_prepare",
+        "8ea9474497eeab0827edef01059a1be0119e48cb8d720d7af25a00a97730f6b8",
+        ShaderId::RrPrepare,
+    );
+    let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
+    let authored = normalize_newlines(&raw).into_owned();
+    match read_oracle("native/src/fsr_ray_regeneration.cpp") {
+        Some(frozen) => {
+            let literal = cpp_raw_literal(&frozen, symbol);
+            let expected = literal.replace("void main(", "void CSMain(");
+            assert_eq!(
+                authored, expected,
+                "{slug}: the authored HLSL drifted from the frozen C++ literal"
+            );
+        }
+        None => note_oracle_skip(&format!("{slug} verbatim-literal comparison")),
+    }
+    assert_eq!(
+        source_sha256(id),
+        pinned_sha,
+        "{slug}: update the pin deliberately"
+    );
+    assert_eq!(compile_path(id).as_str(), "build-time-dxc");
+    assert_eq!(target(id).as_str(), "cs_6_0");
+    assert_eq!(entry(id).names, &["CSMain"]);
+
+    // The G-buffer direct-diffuse pair is a deliberate 2026-12-14 rewrite of the frozen
+    // literals, gated by the `DX12_RT_COMPOSITE` opt-in word (`gPad.x`): the default branch of
+    // each shader is the old albedo-modulated model, the opt-in branch is AMD's unmodulated
+    // radiance contract (`denoising.md` 5.1.1). The authored text must diverge from the oracle
+    // on purpose and carry its own pin.
+    for (symbol, slug, pinned_sha, id) in [
         (
             "kGbPrepareShader",
             "rr_gbuffer_prepare",
-            "44eb7d598cea710202b1a261cd0bdda6a7f31c84ad1a04db6b366d12a2c4fc26",
+            "ee21a7ef733092020291945f3b33627c8fe6857a1e642cd19d6ac6123fa67d76",
             ShaderId::RrGbufferPrepare,
         ),
         (
             "kGbResolveShader",
             "rr_gbuffer_resolve",
-            "3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d",
+            "6db26a42567a1108ceaef048bf4af8f401dfbd060aef6aad722da0c06ded8243",
             ShaderId::RrGbufferResolve,
         ),
-    ];
-    for (symbol, slug, pinned_sha, id) in cases {
+    ] {
         let raw = read(&format!("renderer/crates/shaders/hlsl/{slug}.hlsl"));
         let authored = normalize_newlines(&raw).into_owned();
         match read_oracle("native/src/fsr_ray_regeneration.cpp") {
             Some(frozen) => {
                 let literal = cpp_raw_literal(&frozen, symbol);
-                let expected = literal.replace("void main(", "void CSMain(");
-                assert_eq!(
-                    authored, expected,
-                    "{slug}: the authored HLSL drifted from the frozen C++ literal"
+                assert_ne!(
+                    authored,
+                    normalize_newlines(&literal.replace("void main(", "void CSMain(")).into_owned(),
+                    "{slug}: the direct-diffuse contract rewrite must stay deliberate"
                 );
             }
-            None => note_oracle_skip(&format!("{slug} verbatim-literal comparison")),
+            None => note_oracle_skip(&format!("{slug} rewrite comparison")),
         }
         assert_eq!(
             source_sha256(id),

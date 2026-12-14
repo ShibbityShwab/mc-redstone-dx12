@@ -8,6 +8,7 @@
 //
 // Outputs (one 3-slot frame ring; each is left in NON_PIXEL_SHADER_RESOURCE):
 //   u0 normals       RGBA16F  octahedral RG in [0,1] | roughness | material type
+//                              (legacy raw id default; opt-in `DX12_RT_COMPOSITE=1` id/3)
 //   u1 diffuseAlbedo RGBA16F  sqrt-encoded rgb (the oracle stores linear albedo)
 //   u2 specularAlbedo RGBA16F sqrt-encoded rgb
 //   u3 linearDepth   R32F     0 = sky / no surface
@@ -23,7 +24,8 @@
 //   Size     40..43  xy = render size, zw = 1/size
 //   Flags    44..47  x = frame, y = depth is REAL, z = water mask is REAL,
 //                    w = visibility mask is REAL
-//   Material 48..51  uint materialRows, tableHashSlots, sectionHashSlots, materialPad
+//   Material 48..51  uint materialRows, tableHashSlots, sectionHashSlots,
+//                    rtComposite (opt-in `DX12_RT_COMPOSITE=1`; 0 = shipped path)
 //   PrevW    52..55  W row of the previous frame's world->clip matrix (floats 3/7/11/15 of
 //                    the Java camera block's column-major prevViewProj)
 //   Flags2   56..59  x = the surface-class mask is REAL,
@@ -51,8 +53,10 @@
 //
 // Guide provenance: normal = DERIVED from REAL depth (silhouette-guarded);
 // albedo = ESTIMATED from the rendered colour divided by the illuminant model
-// (real N.L, real sun visibility, ambient); roughness/material = TABLE (water mask
-// class 2). The REAL depth is the texture the mask dispatch already received and the
+// (real N.L, real sun visibility, ambient); roughness/material = TABLE (legacy raw
+// water id 2.0 by default; opt-in `DX12_RT_COMPOSITE=1` writes AMD's normalized
+// id/3, water 2/3, foliage 1/3 from the LabPBR leaves flag, unknown 0).
+// The REAL depth is the texture the mask dispatch already received and the
 // REAL motion is the same frame's shared FSR4 capture MV texture (the exact resource
 // native/src/rt_gbuffer.cpp consumes); when no capture exists for the frame the motion
 // guide is zero and the provenance line reports `motion=MISSING`.
@@ -68,7 +72,7 @@ cbuffer GbufConstants : register(b0)
     uint materialRows;       // 48
     uint tableHashSlots;     // 49
     uint sectionHashSlots;   // 50
-    uint materialPad;        // 51
+    uint rtComposite;        // 51: 1 = opt-in RT-composite material encoding (DX12_RT_COMPOSITE)
     float4 PrevW;            // 52: W row of the previous world->clip (linear-depth delta)
     float4 Flags2;           // 56: x = surface class real, yzw = prev - cur camera position
 };
@@ -106,7 +110,16 @@ RWTexture2D<float> HitCountOut : register(u5);
 #define GBUF_AMBIENT 0.30
 #define GBUF_ROUGHNESS_DEFAULT 0.70
 #define GBUF_ROUGHNESS_WATER 0.05
-#define GBUF_MATERIAL_WATER 2.0
+// Legacy shipped encoding (DX12_RT_COMPOSITE off): raw id, water = 2.0, everything else 0.0.
+#define GBUF_MATERIAL_WATER_LEGACY 2.0
+// AMD denoising.md 5.4 normalized material type (`id / 3`). Only written when the
+// `rtComposite` constant is nonzero; the default-off path above is unchanged.
+// 0 = opaque/unknown, 1 = foliage/cutout, 2 = water. Java BlockMaterialLibrary bit 3
+// marks the foliage rows; water wins over foliage.
+#define GBUF_MATERIAL_DEFAULT 0.0
+#define GBUF_MATERIAL_FOLIAGE (1.0 / 3.0)
+#define GBUF_MATERIAL_WATER (2.0 / 3.0)
+#define GBUF_MATERIAL_FLAG_FOLIAGE 8u
 
 float3 WorldFromDepth(int2 px, float depth)
 {
@@ -262,7 +275,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool isWater = maskWater || (surfaceClass > GBUF_SURFACE_OPAQUE + 0.5);
 
     const float roughness = isWater ? GBUF_ROUGHNESS_WATER : GBUF_ROUGHNESS_DEFAULT;
-    const float materialType = isWater ? GBUF_MATERIAL_WATER : 0.0;
+    // Legacy: water -> raw id 2.0, opaque -> 0.0. Opt-in: the id/3 fractions below
+    // (foliage from the LabPBR leaves flag; water still wins).
+    float materialType = isWater ? GBUF_MATERIAL_WATER_LEGACY : GBUF_MATERIAL_DEFAULT;
 
     // Albedo estimate: a lit pixel is sun * N.L * visibility + ambient, so dividing
     // the de-gamma'd rendered colour by that model recovers a reflectance field with
@@ -324,12 +339,22 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                     {
                         const uint4 row = MaterialTable[hashEntry.y];
                         albedo = float3(asfloat(row.y), asfloat(row.z), asfloat(row.w));
+                        if (rtComposite != 0u
+                            && (MaterialFlags[hashEntry.y] & GBUF_MATERIAL_FLAG_FOLIAGE) != 0u)
+                        {
+                            materialType = GBUF_MATERIAL_FOLIAGE;
+                        }
                         break;
                     }
                     tslot = (tslot + 1u) & (tableHashSlots - 1u);
                 }
             }
         }
+    }
+
+    if (isWater)
+    {
+        materialType = rtComposite != 0u ? GBUF_MATERIAL_WATER : GBUF_MATERIAL_WATER_LEGACY;
     }
 
     // Signed linear view depth. `CurVP` is translation-free `projection * viewRotation`, so its

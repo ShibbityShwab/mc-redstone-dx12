@@ -696,11 +696,15 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         generator: None,
         wave: "W5",
         owner: "redstone-ffx::rayregen (W5.6 live path)",
-        notes: "Extracted verbatim from kGbPrepareShader (fsr_ray_regeneration.cpp:902-968). \
-                Reads the shared G-buffer normals/albedo/visibility (or the RTGI radiance pair in \
-                radiance mode) and writes direct-diffuse radiance RGBA16F. 16 root-constant \
-                DWORDs; 8 SRV / 2 UAV. The UAV range starts at its own table, not the C++ \
-                `kGbUavBase=8` offset that clobbered SRVs before the P2 fix.",
+        notes: "Authored rewrite of kGbPrepareShader (fsr_ray_regeneration.cpp:902-968), which \
+                remains the pinned oracle reference. Reads the shared G-buffer \
+                normals/albedo/visibility (or the RTGI radiance pair in radiance mode) and writes \
+                direct-diffuse radiance RGBA16F. One artifact, two contracts behind the gPad.x \
+                opt-in word (`DX12_RT_COMPOSITE=1`): default 0 keeps the oracle-aligned \
+                albedo-modulated signal; 1 writes the UNMODULATED signal required by AMD's \
+                DIRECT_DIFFUSE contract (denoising.md 5.1.1). 16 root-constant DWORDs; 8 SRV / \
+                2 UAV. The UAV range starts at its own table, not the C++ `kGbUavBase=8` offset \
+                that clobbered SRVs before the P2 fix.",
     },
     ShaderDesc {
         id: ShaderId::RrGbufferResolve,
@@ -718,11 +722,15 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         generator: None,
         wave: "W5",
         owner: "redstone-ffx::rayregen (W5.6 live path)",
-        notes: "Extracted verbatim from kGbResolveShader (fsr_ray_regeneration.cpp:970-1054). \
-                Divides the denoised radiance by the expected lit radiance rebuilt from the same \
-                guides (`albedo*N.L*sun`, or dot(albedo,reference) in radiance mode), falls back \
-                to the raw mask where the model is not invertible, and forces visibility 1 on the \
-                G-buffer linear-depth 0 sky sentinel. Same 8/2 descriptor layout as the prepare.",
+        notes: "Authored rewrite of kGbResolveShader (fsr_ray_regeneration.cpp:970-1054), which \
+                remains the pinned oracle reference. Divides the denoised radiance by the \
+                expected lit radiance rebuilt from the same guides, falls back to the raw mask \
+                where the model is not invertible, and forces visibility 1 on the G-buffer \
+                linear-depth 0 sky sentinel. gPad.x selects the contract: default 0 keeps the \
+                oracle-aligned albedo-modulated model (`albedo*N.L*sun` / dot(albedo,reference)); \
+                opt-in `DX12_RT_COMPOSITE=1` uses the albedo-free model (3*N.L*sun for the \
+                replicated scalar, the channel sum of the reference in radiance mode). Same 8/2 \
+                descriptor layout as the prepare.",
     },
     ShaderDesc {
         id: ShaderId::DxrSmoke,
@@ -779,8 +787,13 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         generator: None,
         wave: "W4",
         owner: "redstone-rt::gbuffer (W4.7)",
-        notes: "10 SRVs / 6 UAVs with named slots (the C++ merged-table UAV base 5 is the \
-                clobber hazard this port avoids), 48 DWORD root constants, one slot per frame.",
+        notes: "11 SRVs (t0..t10; t10 is the opt-in surface-class mask) / 6 UAVs with named \
+                slots (the C++ merged-table UAV base 5 is the clobber hazard this port avoids), \
+                60 DWORD root constants (InvVP/CurVP/CameraPos/Sun/Size/Flags/Material/PrevW/\
+                Flags2), one slot per frame. Since 2026-12-14 the optional RT-composite opt-in \
+                (`DX12_RT_COMPOSITE=1`, default off) selects AMD's normalized material id/3 \
+                (water 2/3, foliage 1/3 from the LabPBR leaves flag, unknown 0); default-off \
+                keeps the oracle's raw water id 2.0 and opaque 0.",
     },
     ShaderDesc {
         id: ShaderId::HandDenoiseSpatial,
