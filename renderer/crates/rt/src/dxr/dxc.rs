@@ -20,10 +20,12 @@
 //!
 //! 1. `DX12_DXC_DIR` — a directory containing `dxcompiler.dll`, or the DLL path itself,
 //! 2. the directory of this DLL (`dx12_mc.dll` / the test binary),
-//! 3. the system search path (`LoadLibraryW("dxcompiler.dll")`),
-//! 4. `%ProgramFiles(x86)%\Windows Kits\10\bin\<highest>\x64\dxcompiler.dll` (then
+//! 3. `%ProgramFiles(x86)%\Windows Kits\10\bin\<highest>\x64\dxcompiler.dll` (then
 //!    `%ProgramFiles%`),
-//! 5. `<workspace>\tools\dxc\bin\x64\dxcompiler.dll` (`redstone_diag::artifact_path`).
+//! 4. `<workspace>\tools\dxc\bin\x64\dxcompiler.dll` (`redstone_diag::artifact_path`).
+//!
+//! There is no bare-name/system-search step: every candidate is an absolute path, and the
+//! loaded module path is checked against the requested path (fail closed on mismatch).
 //!
 //! # Failure contract
 //!
@@ -45,7 +47,7 @@ use windows::Win32::Graphics::Direct3D::Dxc::{
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH,
-    LoadLibraryExW, LoadLibraryW,
+    LoadLibraryExW,
 };
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR};
 
@@ -72,8 +74,6 @@ pub enum DxcOrigin {
     Override,
     /// The directory of the loading module.
     ModuleDirectory,
-    /// The loader's system search path.
-    SystemSearch,
     /// A Windows Kits `bin\<version>\x64` directory.
     WindowsKits,
     /// `<workspace>\tools\dxc\bin\x64` (the oracle's workspace package).
@@ -86,7 +86,6 @@ impl DxcOrigin {
         match self {
             Self::Override => DXC_DIR_ENV,
             Self::ModuleDirectory => "module-dir",
-            Self::SystemSearch => "system-search",
             Self::WindowsKits => "windows-kits",
             Self::WorkspaceTools => "workspace-tools",
         }
@@ -245,25 +244,6 @@ impl DxcRuntime {
                 }
                 Err(error) => searched.push(format!("load failed: {error}")),
             }
-        }
-
-        // The loader's own search path cannot be expressed as a file path; it is the oracle's
-        // step 2 and the only step that honours a `dxcompiler.dll` placed beside `javaw.exe`.
-        searched.push(format!("{DXC_DLL} [system-search]"));
-        match load_system() {
-            Ok((module, create, path)) => {
-                let version = query_version(create);
-                return Ok(Self {
-                    location: DxcLocation {
-                        dll: path,
-                        version,
-                        origin: DxcOrigin::SystemSearch,
-                    },
-                    create,
-                    _module: module,
-                });
-            }
-            Err(detail) => searched.push(format!("system load failed: {detail}")),
         }
 
         Err(DxcError::NotFound { searched })
@@ -551,29 +531,45 @@ fn load_module(path: &Path) -> Result<(HMODULE, CreateInstanceFn), DxcError> {
                 path: path.display().to_string(),
                 detail: error.to_string(),
             })?;
+    let loaded = loaded_module_path(module).ok_or_else(|| DxcError::LoadFailed {
+        path: path.display().to_string(),
+        detail: "GetModuleFileNameW could not read the loaded module path".to_owned(),
+    })?;
+    if !paths_equal(&loaded, path) {
+        return Err(DxcError::LoadFailed {
+            path: path.display().to_string(),
+            detail: format!(
+                "loaded module path mismatch: requested {}, loaded {}",
+                path.display(),
+                loaded.display()
+            ),
+        });
+    }
     resolve_entry(module, path)
 }
 
-/// The loader's system search path (`LoadLibraryW("dxcompiler.dll")`).
-fn load_system() -> Result<(HMODULE, CreateInstanceFn, PathBuf), String> {
-    let name = wide(DXC_DLL);
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    let module =
-        unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) }.map_err(|error| error.to_string())?;
-    let (module, create) = resolve_entry(module, Path::new(DXC_DLL)).map_err(|error| {
-        // A module loaded from the system path must be resolved before falling through, so its
-        // path is reported through the error.
-        error.to_string()
-    })?;
-    let mut buffer = [0u16; 260];
-    // SAFETY: `module` is a live HMODULE owned by this process.
+/// Read the path of a loaded module, using a buffer large enough for long Windows paths.
+fn loaded_module_path(module: HMODULE) -> Option<PathBuf> {
+    let mut buffer = [0u16; 1024];
+    // SAFETY: `module` is live and `buffer` is a writable UTF-16 array.
     let len = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
-    let path = if len == 0 || len >= buffer.len() {
-        PathBuf::from(DXC_DLL)
-    } else {
-        PathBuf::from(String::from_utf16_lossy(&buffer[..len]))
-    };
-    Ok((module, create, path))
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+}
+
+/// Compare the requested absolute path with the path Windows actually mapped.
+fn paths_equal(requested: &Path, loaded: &Path) -> bool {
+    let requested = requested
+        .canonicalize()
+        .unwrap_or_else(|_| requested.to_path_buf());
+    let loaded = loaded
+        .canonicalize()
+        .unwrap_or_else(|_| loaded.to_path_buf());
+    requested
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&loaded.to_string_lossy())
 }
 
 /// Resolve `DxcCreateInstance` out of a loaded module.
@@ -661,15 +657,19 @@ mod tests {
     #[test]
     fn the_not_found_message_lists_every_candidate_and_the_override_hint() {
         let error = DxcError::NotFound {
-            searched: vec![
-                "C:\\missing\\dxcompiler.dll [DX12_DXC_DIR]".to_owned(),
-                "dxcompiler.dll [system-search]".to_owned(),
-            ],
+            searched: vec!["C:\\missing\\dxcompiler.dll [DX12_DXC_DIR]".to_owned()],
         };
         let text = error.to_string();
         assert!(text.contains("dxcompiler.dll"), "{text}");
         assert!(text.contains("DX12_DXC_DIR"), "{text}");
-        assert!(text.contains("system-search"), "{text}");
+        assert!(!text.contains("system-search"), "{text}");
+    }
+
+    #[test]
+    fn path_identity_is_case_and_canonicalisation_tolerant() {
+        let a = Path::new("C:\\Windows\\System32\\dxcompiler.dll");
+        let b = Path::new("c:\\windows\\system32\\dxcompiler.dll");
+        assert!(paths_equal(a, b));
     }
 
     #[test]
