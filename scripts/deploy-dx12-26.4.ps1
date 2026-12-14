@@ -334,6 +334,21 @@ if ($ReleaseDistDir) {
             (($unbundled | ForEach-Object { $_.target + " (" + $_.source + ")" }) -join ', ') +
             ". Stage it with -StageBundle or pass -BundleDir.")
     }
+    # F6 provenance gate: SHA-256 proves the bytes are the pinned SDK 2.4.0
+    # payload; this additionally proves the Windows Authenticode signature on
+    # every shipped AMD DLL is valid and was issued to the signer recorded in
+    # docs/DLL-BUNDLE-NOTICES.md.  Never waived by -SkipFfxVerify for a release.
+    $pinnedSigner = ([string]$ffxManifest.signer).Trim()
+    $badSignatures = @($ffxPayload | Where-Object {
+            $_.signature -ne 'Valid' -or ([string]$_.signer).Trim() -ne $pinnedSigner
+        })
+    if ($badSignatures.Count -gt 0) {
+        throw ("release packaging requires a Valid Authenticode signature from the pinned AMD signer '" +
+            $pinnedSigner + "': " + (($badSignatures | ForEach-Object {
+                $_.target + " (status=" + $_.signature + ", signer=" + $_.signer + ")"
+            }) -join '; '))
+    }
+    Write-Output ("release provenance: 5/5 AMD DLLs pinned by size+SHA-256 and Authenticode Valid; signer=" + $pinnedSigner)
 }
 
 $ffxSumsText = ((@($ffxPayload | ForEach-Object { $_.sha256.ToLowerInvariant() + "  " + $_.target }) +

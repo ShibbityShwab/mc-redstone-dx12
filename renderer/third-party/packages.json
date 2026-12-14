@@ -9,9 +9,9 @@
     "election_policy": "For OR expressions the distributor elects MIT (the least restrictive branch); AND terms such as Unicode-3.0 are retained. All texts named by the declared expression are still included in the bundle."
   },
   "workspace_licence": {
-    "declared_in_cargo_toml": "MIT",
+    "declared_in_cargo_toml": "MIT OR Apache-2.0",
     "correct_spdx": "MIT OR Apache-2.0",
-    "status": "decision documented; Cargo.toml not changed by this documentation-only branch",
+    "status": "applied: Cargo.toml reconciled to the documented dual SPDX expression",
     "decision_record": "docs/LICENSING-2026-12-14.md"
   },
   "licenses": {

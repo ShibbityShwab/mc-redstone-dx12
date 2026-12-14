@@ -14,7 +14,7 @@ This bundle discharges the third-party notice obligations for the crates.io pack
 - Licence families: `MIT OR Apache-2.0` (33), `MIT` (2), `Unlicense OR MIT` (2), `Unlicense/MIT` (2), `(MIT OR Apache-2.0) AND Unicode-3.0` (1), `Apache-2.0 OR MIT` (1).
 - Strong copyleft: **0**. BSD-licensed crates: **0**. Git/path third-party sources: **0**. Unknown licence expressions: **0**.
 - Election: For OR expressions the distributor elects MIT (the least restrictive branch); AND terms such as Unicode-3.0 are retained. All texts named by the declared expression are still included in the bundle.
-- Workspace SPDX: declared `MIT` in `renderer/Cargo.toml`; the reconciled expression is `MIT OR Apache-2.0` (see `docs/LICENSING-2026-12-14.md`).
+- Workspace SPDX: `MIT OR Apache-2.0` is both the declared and the reconciled expression (see `docs/LICENSING-2026-12-14.md`).
 
 ## 1. Package inventory
 

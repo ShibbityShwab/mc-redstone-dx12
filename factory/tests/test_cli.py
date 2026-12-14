@@ -228,6 +228,21 @@ class FactoryCliTest(unittest.TestCase):
         # W6 parity/native-quality fixtures. Copy the canonical tools so the
         # gates exercise the real parsers, then give them a tiny valid contract.
         real = CLI.parents[1]
+        # Release hygiene fixture: copy the canonical licence/dependency pin and
+        # generator so static.release_hygiene exercises its real parser.
+        for rel in (
+            "renderer/Cargo.toml",
+            "renderer/Cargo.lock",
+            "renderer/THIRD-PARTY-NOTICES.md",
+            "renderer/deny.toml",
+            "renderer/tools/gen-third-party-notices.py",
+            "renderer/tools/check-dependency-policy.py",
+            "NOTICE",
+        ):
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(real / rel, self.repo / rel)
+        shutil.copytree(real / "renderer" / "third-party",
+                        self.repo / "renderer" / "third-party", dirs_exist_ok=True)
         for source, target in (
             ("renderer/tools/abi/gen_abi.py", "renderer/tools/abi/gen_abi.py"),
             ("renderer/tools/abi/stub_audit.py", "renderer/tools/abi/stub_audit.py"),
@@ -442,7 +457,7 @@ class FactoryCliTest(unittest.TestCase):
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 19)
+        self.assertEqual(len(data["checks"]), 20)
 
         # W7: the authored shader sources live in the Rust crate. Deleting one is the
         # drift the static contract must catch.
@@ -483,6 +498,27 @@ class FactoryCliTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         bad = [c for c in data["checks"] if c["id"] == "static.client_kill_scope"]
         self.assertEqual(bad[0]["status"], "fail")
+
+    def test_release_hygiene_gate(self):
+        self._make_static_fixture()
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        check = {c["id"]: c for c in data["checks"]}["static.release_hygiene"]
+        self.assertEqual(check["status"], "pass", check)
+        self.assertIn("MIT OR Apache-2.0", check["detail"])
+        self.assertIn("NOT a RustSec advisory scan", check["detail"])
+        self.assertFalse(check["data"]["rustsecScanRan"])
+
+        # Reverting the reconciled workspace SPDX expression must fail closed.
+        manifest = self.repo / "renderer" / "Cargo.toml"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text.replace('license = "MIT OR Apache-2.0"',
+                                         'license = "MIT"'), encoding="utf-8")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.release_hygiene"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("workspace.package.license", bad["detail"])
 
     def test_w6_static_gates_and_drift(self):
         self._make_static_fixture()

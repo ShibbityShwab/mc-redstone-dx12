@@ -1,0 +1,48 @@
+# cargo-deny policy for the Rust renderer workspace.
+#
+# This is the allowlist for the licence/ban/source portion of the dependency
+# audit.  The advisory check needs the RustSec advisory database, which is not
+# present on the offline release host; see
+# docs/RELEASE-RESIDUALS-2026-12-14.md for the manual/CI run plan and the
+# current waiver.  Never claim a RustSec scan ran when it did not.
+#
+# The offline companion gate is renderer/tools/check-dependency-policy.py
+# (wired into factory static.release_hygiene).  It checks this allowlist
+# against renderer/third-party/packages.json and the lockfile, and runs the
+# deterministic notice generator -- it does not replace cargo-deny advisories.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[advisories]
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "workspace"
+ignore = []
+
+[licenses]
+# Every identifier appearing anywhere in the locked graph must be listed here.
+# The four entries cover the complete 41-package graph at Cargo.lock
+# 8a54837505308b45c5dd99bf79c41d07311f61c32f2d80d46d6ce3633d089b50.
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+]
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

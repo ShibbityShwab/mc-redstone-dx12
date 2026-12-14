@@ -1302,6 +1302,46 @@ def check_context_budget(repo: Path) -> dict:
     }
 
 
+def check_release_hygiene(repo: Path) -> dict:
+    """Offline licence/dependency policy gate for the Rust release tree.
+
+    Runs the stdlib-only companion to renderer/deny.toml: the allowlist, pinned
+    registry inventory/checksums, canonical licence texts (Unicode-3.0,
+    Unlicense, MIT, Apache-2.0), reconciled workspace SPDX metadata and the
+    deterministic notices.  It is explicitly NOT a RustSec advisory scan:
+    cargo-deny and its advisory database are unavailable offline.
+    """
+    check_id = "static.release_hygiene"
+    started = time.monotonic()
+    script = repo / "renderer" / "tools" / "check-dependency-policy.py"
+    if not script.is_file():
+        return {"id": check_id, "name": "offline release licence/dependency policy",
+                "status": "fail", "detail": "missing renderer/tools/check-dependency-policy.py",
+                "durationSec": round(time.monotonic() - started, 2),
+                "data": {"exitCode": None, "tail": ""}}
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script)], cwd=str(repo), capture_output=True,
+            text=True, timeout=120, errors="replace")
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        ok = proc.returncode == 0
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        detail = lines[-1] if lines else f"dependency policy exit {proc.returncode}"
+        if not ok:
+            fails = [line for line in lines if line.startswith("FAIL:")][:4]
+            detail = "; ".join(fails) or detail
+        return {"id": check_id, "name": "offline release licence/dependency policy",
+                "status": "pass" if ok else "fail",
+                "detail": detail, "durationSec": round(time.monotonic() - started, 2),
+                "data": {"exitCode": proc.returncode, "tail": out[-6000:],
+                         "rustsecScanRan": False}}
+    except Exception as exc:  # noqa: BLE001 - a gate must report failure, not crash the run
+        return {"id": check_id, "name": "offline release licence/dependency policy",
+                "status": "fail", "detail": f"dependency policy error: {exc}",
+                "durationSec": round(time.monotonic() - started, 2),
+                "data": {"exitCode": None, "tail": "", "rustsecScanRan": False}}
+
+
 def check_shader_sources(repo: Path) -> dict:
     """Every authored shader lives in the Rust crate and nothing embeds the deleted tree."""
     errors, rows = [], []
@@ -3057,6 +3097,7 @@ def static_checks(repo: Path) -> list[dict]:
                check_sensors, check_gpu_probes, check_gfx_scenes, check_offline_launch,
                check_world_template, check_spec_pins, check_abi_stub_audit,
                check_abi_contract,
+               check_release_hygiene,
                check_validation_log_policy, check_parity_evidence,
                check_lod_floor, check_feature_status):
         try:
@@ -3650,6 +3691,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.spec_pins", check_spec_pins),
                         ("static.abi_stub_audit", check_abi_stub_audit),
                         ("static.abi_contract", check_abi_contract),
+                        ("static.release_hygiene", check_release_hygiene),
                         ("static.validation_log_policy", check_validation_log_policy),
                         ("static.parity_evidence", check_parity_evidence),
                         ("static.lod_floor", check_lod_floor),
