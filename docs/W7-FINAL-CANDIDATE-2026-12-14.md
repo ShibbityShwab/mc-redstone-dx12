@@ -219,6 +219,23 @@ regenerated, and the owner/legal/signing items in §6 are not code changes a swa
 
 ## 6. Residual blockers (exact)
 
+> **Post-cutover disposition (2026-12-14, `swarm/res-release` @ `9576cda`; details and
+> evidence in [RELEASE-RESIDUALS-2026-12-14.md](RELEASE-RESIDUALS-2026-12-14.md)).** The
+> pre-cutover states below remain as history; these are the release-residual updates:
+>
+> | Residual | Post-cutover state |
+> |---|---|
+> | F4 licence reconciliation (#10) | **Applied** - `renderer/Cargo.toml`/pin/bundle/`NOTICE` now `MIT OR Apache-2.0`; 41 packages, 4 texts incl. Unicode-3.0 and Unlicense; generator `--check` passes. Owner/legal sign-off remains. |
+> | F3 dependency audit (#10) | **Allowlist + offline gate added** - `renderer/deny.toml`, `renderer/tools/check-dependency-policy.py`, `static.release_hygiene` (20 static checks); **no RustSec/cargo-deny scan ran**; manual/CI plan and waiver rule recorded. Scan or owner waiver remains open. |
+> | F5 Gradle verification | **Metadata committed** (`java-mod/gradle/verification-metadata.xml`, 195 components); offline strict clean build passes. Writing the metadata required one online bootstrap because the existing cache lacked 8 modules for the writer; cold empty-cache bootstrap remains a caveat. |
+> | F6 AMD provenance (#10) | **Release gate added** - `-ReleaseDistDir` requires 5/5 Valid Authenticode from the pinned AMD signer in addition to size/SHA-256/bundle-source; 5/5 pass. AMD legal confirmation remains open. |
+> | Rollback kit (#12) | **Partially closed outside git** - C++ DLL, two jars, 25 oracle PNGs + JSONL, 9-row C++ baseline JSONL, tag source archive and SHA256SUMS under `release-artifacts/rollback-kit/cpp-reference-2026-12-13/`. C++ PDB and 9 old baseline PNGs were not found locally; runtime swap not run. |
+> | Rust baseline (#13) | **Superseded on base `a954704`** - committed `bench/baseline-matrix.jsonl` is already `rust-baseline` (10 rows, DLL `78588c2a...`, from `bdf53d7`); no change here. |
+> | Release base (#14) | **Recorded**: literal `main` is still `8e07de9` C++ and must not be the Rust publish tree; base is the post-cutover `redstone-render` line (`a954704` at branch start). Owner must freeze/tag the publish commit; see release-residuals §9. |
+> | Offline QA (#15) | **PASS 78/78 checks, 0 failures, 0 bugs** (quiet window, `-SkipBuild`, scratch roots, no client launch). Actual in-client install QA remains open. |
+> | Release dist (#17) | **PASS**: exit 0, 5/5 pinned+Valid AMD DLLs, 18 files / 17 sums / 102,993,546 B, all sums independently reverified, repro jar 2,562,578 B SHA-256 `23a91576...`. Not published/signed. |
+> | Clean checkout | **PASS at `9576cda`**: build exit 0 (3,051,520 B; clean SHA `efa233e0...` vs worktree `57024131...`, not bit-reproducible across paths), 650 passed/0 failed/61 ignored, factory unit `RUN-20261214-174949-fad2f3` pass (22 pass + 1 warn), static 20/0, ABI 200/200, notices/policy pass, offline strict Gradle pass. |
+
 ### 6.1 Owner decisions
 
 | # | Item | State | What closes it |

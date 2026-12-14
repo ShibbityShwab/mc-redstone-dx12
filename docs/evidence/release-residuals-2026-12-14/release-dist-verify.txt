@@ -1,0 +1,32 @@
+Release-dist independent verification (2026-12-14, res-release worktree at code commit 9576cda)
+Dist: mc-redstone-dx12-swarm/release-artifacts/dist-res-release-20261214/redstonerender-1.6
+Deploy log: release-artifacts/res-release-deploy-dist-20261214.log
+
+Deploy command result: exit 0
+  ffx bundle staged: 5 files, 97176912 bytes
+  ffx payload: 5/5 resolved, 97176912 bytes, 5 match the pinned manifest
+  release provenance: 5/5 AMD DLLs pinned by size+SHA-256 and Authenticode Valid;
+    signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  jar packaged: 2562578 bytes  sha256=23a915761538f1a2
+  install: verified 11 file(s) against the staged payload; 11 replaced, 0 removed
+  release dist: files=18  sums=17  bytes=102993546
+
+Independent recomputation from files on disk:
+  dist sums lines=17 mismatches=0
+  dist files=18 bytes=102993546
+  jar bytes=2562578 sha256=23a915761538f1a29f0e0d6f0d3883ac74f34c9734232c626122831d232f7bd4
+  jar dll entries=1 amd entries=0
+  jar embedded dll bytes=3051520 sha256=57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09
+  fabric id=redstonerender version=1.6
+  dist dll bytes=3051520 sha256=57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09
+  repo out dll sha256=57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09
+  manifest dll source=rust dllSha=57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09
+  amd_fidelityfx_dx12.dll             bytes=39184    sha256=e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb sig=Valid signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  amd_fidelityfx_upscaler_dx12.dll    bytes=57664272 sha256=aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace sig=Valid signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  amd_fidelityfx_denoiser_dx12.dll    bytes=8993552  sha256=4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c sig=Valid signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  amd_fidelityfx_framegeneration_dx12.dll bytes=29679376 sha256=e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6 sig=Valid signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  amd_fidelityfx_radiancecache_dx12.dll bytes=800528 sha256=c87394ebf928e681cd66bea3a3a90e9ce43d0b8682fc8a404ba4512b38d88f50 sig=Valid signer=CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+  root LICENSE matches repo=True sha256=48fae6b6da9bc1676070134c5a5b9b0fe9763d677816a64b36b1e42c0efb662a
+  root NOTICE  matches repo=True sha256=cb8b5f3009a5d3ebf8d96b539e21d4a1dade8a91d64518eab395bf012a4c85c8
+  root SHA256SUMS.txt sha256=240b2860b11f19e61ae498205492c95ca89913d1b4fc460d0d2c2847321c1641
+  FIDELITYFX-MANIFEST.json sha256=f3f201b6ea48364eb9e1f565fbf4eeba654b3446174e8bf286669bcb5256a14d

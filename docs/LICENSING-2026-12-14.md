@@ -8,6 +8,16 @@ was edited. This is an engineering record, not legal advice; the workspace
 licence decision below needs the owner's sign-off, and the AMD material remains
 governed by `docs/DLL-BUNDLE-NOTICES.md` and its open legal caveat.
 
+> **Post-cutover update (2026-12-14, `swarm/res-release` @ `9576cda`):** the
+> one-line manifest reconciliation below is now **applied**. `renderer/Cargo.toml`
+> declares `MIT OR Apache-2.0`; `renderer/third-party/packages.json` records the
+> applied declared expression; the notice bundle and `NOTICE` section 6 were
+> regenerated and `gen-third-party-notices.py --check` passes. F3 (allowlist +
+> offline gate; no RustSec scan claimed) and F6 (release-time AMD Authenticode
+> gate) are in the same commit. See
+> [RELEASE-RESIDUALS-2026-12-14.md](RELEASE-RESIDUALS-2026-12-14.md) §1-§4.
+> The owner/legal sign-off and the genuine cargo-deny/RustSec scan remain open.
+
 Companion artefacts:
 
 * [`renderer/THIRD-PARTY-NOTICES.md`](../renderer/THIRD-PARTY-NOTICES.md) - the
@@ -25,7 +35,7 @@ Companion artefacts:
 | Complete Rust third-party notice bundle | **Closed** | 41/41 locked registry packages, 4 licence texts (including Unicode-3.0 and Unlicense), per-package versions, links and copyright notices in `renderer/THIRD-PARTY-NOTICES.md`; checksums and licence-file SHA-256 in `renderer/third-party/packages.json` |
 | Deterministic, offline generator | **Closed** | `renderer/tools/gen-third-party-notices.py --check` passes with no network/cargo; pinned `packages.json` + `licenses/` are the inputs |
 | Release packaging consumes the notices | **Yes, via `NOTICE` section 6** | Gradle copies `LICENSE`/`NOTICE` into the jar `META-INF/`; the deploy script refreshes and hash-verifies them and copies them to the release root. The standalone bundle is not copied as a separate file. |
-| Workspace `license = "MIT"` vs Apache-2.0-derived port/jar | **Reconciled in documentation; one manifest edit pending** | Decision: `MIT OR Apache-2.0`. Exact one-line patch in §3. The edit was not applied because this branch's scope is notices/docs only. |
+| Workspace `license = "MIT"` vs Apache-2.0-derived port/jar | **Closed (applied 2026-12-14)** | Decision: `MIT OR Apache-2.0`. `renderer/Cargo.toml`, pin, bundle and `NOTICE` §6 now all declare it (`9576cda`); see §3.3 and [RELEASE-RESIDUALS-2026-12-14.md](RELEASE-RESIDUALS-2026-12-14.md) §1. |
 | Unicode-3.0 text | **Closed** | `renderer/third-party/licenses/Unicode-3.0.txt`, reproduced in the bundle and in `NOTICE` section 6 |
 | MIT/Apache/BSD variants | **Covered / none missing** | All packages offer MIT and/or Apache-2.0; 0 BSD-licensed crates in the lock. Per-package licence-file SHA-256 is pinned; the distinct packaged MIT texts differ only in copyright lines, titles and wrapping, which are covered per package. |
 
@@ -166,10 +176,11 @@ As with the Java jar, the combined binary is conservatively Apache-2.0 once
 Apache-derived portions are present; the dual expression records that
 recipients may also take the original Rust work under MIT.
 
-### 3.3 Pending one-line manifest change
+### 3.3 Applied one-line manifest change (post-cutover update)
 
-The branch scope is notices/docs only, so `renderer/Cargo.toml` was **not**
-edited. The exact change for the owning release agent / owner is:
+The original notices branch did not edit `renderer/Cargo.toml`; the owning
+release pass applied the exact change on `swarm/res-release` (`9576cda`) and
+updated `packages.json` + regenerated outputs:
 
 ```diff
 --- a/renderer/Cargo.toml
@@ -183,13 +194,11 @@ edited. The exact change for the owning release agent / owner is:
 +license = "MIT OR Apache-2.0"
 ```
 
-After applying it, run `renderer/tools/refresh-third-party-inventory.py` (it
-reads `workspace.package.license` and updates the pin's
-`declared_in_cargo_toml`), then `gen-third-party-notices.py --write` followed by
-`--check`. A manual pin edit is also accepted; the generator will not silently
-rewrite the pin. The pin currently records
-`declared_in_cargo_toml = "MIT"` and `correct_spdx = "MIT OR Apache-2.0"`, so
-the pending state is visible in the evidence, not hidden.
+After applying it, the pin was updated (`declared_in_cargo_toml =
+"MIT OR Apache-2.0"`, status applied) and `gen-third-party-notices.py --write`
+followed by `--check` was run. The pin now matches the manifest and the dual
+expression; the generated bundle states that `MIT OR Apache-2.0` is both the
+declared and the reconciled expression.
 
 If the owner instead rules that the Rust tree is a clean-room reimplementation
 and no file is a translation, `MIT` would become defensible; that ruling must
@@ -268,10 +277,9 @@ reviewers, and its content is the same as the shipped section.
 
 Remaining actions, in order:
 
-1. **Owner/release agent:** apply the one-line `renderer/Cargo.toml` change in
-   §3.3, update the pin's `declared_in_cargo_toml`, then run
-   `gen-third-party-notices.py --write` followed by `--check`. Do this before
-   the W7 step-8 sign-off, or record a written waiver in `docs/STATUS.md`.
+1. **Owner/release agent:** the one-line `renderer/Cargo.toml` change and pin/
+   notice refresh in §3.3 are **done** (`9576cda`). Owner/legal sign-off on the
+   decision remains.
 2. **Owner/release agent:** decide whether the generated Rust notices also need
    to be copied as `renderer/THIRD-PARTY-NOTICES.md` into the release root. The
    current text is already shipped through `NOTICE`, so this is a convenience,

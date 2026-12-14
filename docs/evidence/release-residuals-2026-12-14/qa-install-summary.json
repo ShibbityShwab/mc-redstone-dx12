@@ -1,0 +1,408 @@
+{
+    "schema":  "redstone-install-qa/1",
+    "generatedAtUtc":  "2026-12-14T10:47:51Z",
+    "repo":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\res-release",
+    "gitHead":  "a954704dcd0dce1b23e7d057e689e4af03cff1cb",
+    "scratchRoot":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\res-release\\.tmp\\install-qa-res-release-20261214-174715",
+    "bundle":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin",
+    "selectedDll":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\res-release\\renderer\\out\\dx12_mc.dll",
+    "selectedDllSha":  "57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09",
+    "baseJar":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\res-release\\java-mod\\build\\libs\\redstonerender-1.6.jar",
+    "baseJarSha":  "968bfa0be3442299b1e20e9ca1866ede2fc89b2dce72cf40d9c1b7edee12aabc",
+    "checks":  [
+                   {
+                       "name":  "bundle: directory exists",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin"
+                   },
+                   {
+                       "name":  "bundle: pinned amd_fidelityfx_dx12.dll",
+                       "ok":  true,
+                       "detail":  "39184 B sha=e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+                   },
+                   {
+                       "name":  "bundle: version amd_fidelityfx_dx12.dll",
+                       "ok":  true,
+                       "detail":  "2.3.0.4555"
+                   },
+                   {
+                       "name":  "bundle: signature amd_fidelityfx_dx12.dll",
+                       "ok":  true,
+                       "detail":  "Valid"
+                   },
+                   {
+                       "name":  "bundle: signer amd_fidelityfx_dx12.dll",
+                       "ok":  true,
+                       "detail":  "CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US"
+                   },
+                   {
+                       "name":  "bundle: pinned amd_fidelityfx_upscaler_dx12.dll",
+                       "ok":  true,
+                       "detail":  "57664272 B sha=aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+                   },
+                   {
+                       "name":  "bundle: version amd_fidelityfx_upscaler_dx12.dll",
+                       "ok":  true,
+                       "detail":  "4.1.2.4555"
+                   },
+                   {
+                       "name":  "bundle: signature amd_fidelityfx_upscaler_dx12.dll",
+                       "ok":  true,
+                       "detail":  "Valid"
+                   },
+                   {
+                       "name":  "bundle: signer amd_fidelityfx_upscaler_dx12.dll",
+                       "ok":  true,
+                       "detail":  "CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US"
+                   },
+                   {
+                       "name":  "bundle: pinned amd_fidelityfx_denoiser_dx12.dll",
+                       "ok":  true,
+                       "detail":  "8993552 B sha=4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c"
+                   },
+                   {
+                       "name":  "bundle: version amd_fidelityfx_denoiser_dx12.dll",
+                       "ok":  true,
+                       "detail":  "1.2.1.4555"
+                   },
+                   {
+                       "name":  "bundle: signature amd_fidelityfx_denoiser_dx12.dll",
+                       "ok":  true,
+                       "detail":  "Valid"
+                   },
+                   {
+                       "name":  "bundle: signer amd_fidelityfx_denoiser_dx12.dll",
+                       "ok":  true,
+                       "detail":  "CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US"
+                   },
+                   {
+                       "name":  "bundle: pinned amd_fidelityfx_framegeneration_dx12.dll",
+                       "ok":  true,
+                       "detail":  "29679376 B sha=e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
+                   },
+                   {
+                       "name":  "bundle: version amd_fidelityfx_framegeneration_dx12.dll",
+                       "ok":  true,
+                       "detail":  "4.0.2.4555"
+                   },
+                   {
+                       "name":  "bundle: signature amd_fidelityfx_framegeneration_dx12.dll",
+                       "ok":  true,
+                       "detail":  "Valid"
+                   },
+                   {
+                       "name":  "bundle: signer amd_fidelityfx_framegeneration_dx12.dll",
+                       "ok":  true,
+                       "detail":  "CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US"
+                   },
+                   {
+                       "name":  "bundle: pinned amd_fidelityfx_radiancecache_dx12.dll",
+                       "ok":  true,
+                       "detail":  "800528 B sha=c87394ebf928e681cd66bea3a3a90e9ce43d0b8682fc8a404ba4512b38d88f50"
+                   },
+                   {
+                       "name":  "bundle: version amd_fidelityfx_radiancecache_dx12.dll",
+                       "ok":  true,
+                       "detail":  "0.9.0.4555"
+                   },
+                   {
+                       "name":  "bundle: signature amd_fidelityfx_radiancecache_dx12.dll",
+                       "ok":  true,
+                       "detail":  "Valid"
+                   },
+                   {
+                       "name":  "bundle: signer amd_fidelityfx_radiancecache_dx12.dll",
+                       "ok":  true,
+                       "detail":  "CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US"
+                   },
+                   {
+                       "name":  "bundle: total bytes",
+                       "ok":  true,
+                       "detail":  "97176912"
+                   },
+                   {
+                       "name":  "bundle: AMD notice",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin\\AMD-FIDELITYFX-NOTICE.txt"
+                   },
+                   {
+                       "name":  "bundle: AMD notice canonical",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "bundle: AMD licence",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin\\LICENSE-FidelityFX-SDK.md"
+                   },
+                   {
+                       "name":  "bundle: SHA256SUMS",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin\\SHA256SUMS.txt"
+                   },
+                   {
+                       "name":  "bundle: SHA256SUMS verifies",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "bundle: manifest",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\release-artifacts\\res-release-bundle\\fidelityfx-sdk-2.4.0\\signedbin\\FIDELITYFX-MANIFEST.json"
+                   },
+                   {
+                       "name":  "bundle: manifest lists five files",
+                       "ok":  true,
+                       "detail":  "5"
+                   },
+                   {
+                       "name":  "renderer DLL sidecar matches",
+                       "ok":  true,
+                       "detail":  "57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09  dx12_mc.dll"
+                   },
+                   {
+                       "name":  "base jar exists",
+                       "ok":  true,
+                       "detail":  "redstonerender-1.6.jar"
+                   },
+                   {
+                       "name":  "DLL source is the Rust product",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12-swarm\\res-release\\renderer\\out\\dx12_mc.dll"
+                   },
+                   {
+                       "name":  "clean no-mods deploy exits 0",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "clean no-mods install produced a mods/ directory",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean no-mods install tree",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install deploy exits 0",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "clean install tree",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "release dist tree",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install created no config/ directory",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install created no options.txt",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install created no saves/",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install left no staging directory",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "clean install left no transaction lock",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "deploy refuses a file named mods (nonzero)",
+                       "ok":  true,
+                       "detail":  "exit=1"
+                   },
+                   {
+                       "name":  "the refusal names the file and the directory",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "the refusal installed nothing",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "the refusal did not overwrite the file named mods",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "upgrade deploy exits 0",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "upgrade install tree",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "upgrade preserved config/redstonerender.properties",
+                       "ok":  true,
+                       "detail":  "hash must be unchanged"
+                   },
+                   {
+                       "name":  "upgrade preserved options.txt",
+                       "ok":  true,
+                       "detail":  "hash must be unchanged"
+                   },
+                   {
+                       "name":  "upgrade preserved the save marker",
+                       "ok":  true,
+                       "detail":  "hash must be unchanged"
+                   },
+                   {
+                       "name":  "upgrade preserved instance.cfg",
+                       "ok":  true,
+                       "detail":  "hash must be unchanged"
+                   },
+                   {
+                       "name":  "upgrade removed the old/pre-rebrand jars",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "locked upgrade exits nonzero (failure is reported)",
+                       "ok":  true,
+                       "detail":  "exit=1"
+                   },
+                   {
+                       "name":  "locked upgrade reports the rollback",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "locked upgrade did not touch the locked file",
+                       "ok":  true,
+                       "detail":  "denoiser sha=9c20863921c9ec21"
+                   },
+                   {
+                       "name":  "locked upgrade rolled the whole attempt back (mods/ unchanged)",
+                       "ok":  true,
+                       "detail":  "the previously installed jar must still be the installed jar"
+                   },
+                   {
+                       "name":  "locked upgrade rolled the whole attempt back (dx12mod/ unchanged)",
+                       "ok":  true,
+                       "detail":  "every other payload byte must be the pre-attempt byte"
+                   },
+                   {
+                       "name":  "locked upgrade left no staging directory",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "recovery deploy restores the upgrade tree",
+                       "ok":  true,
+                       "detail":  "exit=0; "
+                   },
+                   {
+                       "name":  "a deploy killed mid-commit is recovered by the next run",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "crash recovery restored the interrupted destination",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "crash recovery left a fully installed tree",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "tampered bundle is rejected",
+                       "ok":  true,
+                       "detail":  "exit=1"
+                   },
+                   {
+                       "name":  "tampered bundle names the pinned mismatch",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "tampered bundle did not modify the install",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "QA rejects a wrong-version provider DLL",
+                       "ok":  true,
+                       "detail":  "amd_fidelityfx_upscaler_dx12.dll size 39184 != 57664272; amd_fidelityfx_upscaler_dx12.dll sha256 e2191d3c0828be45 != aad4fccccb29084a; amd_fidelityfx_upscaler_dx12.dll version 2.3.0.4555 != 4.1.2.4555; AMD payload total 39551824 != 97176912"
+                   },
+                   {
+                       "name":  "QA rejects a wrong-hash provider DLL",
+                       "ok":  true,
+                       "detail":  "amd_fidelityfx_dx12.dll sha256 8764fbf9bf0c61c0 != e2191d3c0828be45; amd_fidelityfx_dx12.dll version  != 2.3.0.4555; amd_fidelityfx_dx12.dll Authenticode UnknownError; sums mismatch for amd_fidelityfx_dx12.dll"
+                   },
+                   {
+                       "name":  "loader test binary builds",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "loader typed-DllNotFound unit test",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "all five bundled DLLs load from the installed dx12mod/",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "all five pinned DLLs load from the staged bundle",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "raw SDK-name bundle is not shadowed by a System32 loader",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "loader ignores a System32 driver copy by default",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "the retired DX12_ALLOW_SYSTEM_FFX opt-in cannot restore a system-path fallback",
+                       "ok":  true,
+                       "detail":  ""
+                   },
+                   {
+                       "name":  "missing provider is a typed DllNotFound",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "installed dx12_mc.dll LoadLibraryW succeeds",
+                       "ok":  true,
+                       "detail":  "handle != 0"
+                   }
+               ],
+    "bugs":  [
+
+             ],
+    "verdict":  "PASS"
+}

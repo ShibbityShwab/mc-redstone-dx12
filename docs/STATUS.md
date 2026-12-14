@@ -112,6 +112,17 @@ is a user-facing configuration, not a baseline.
   and `check.ps1 -SelfTest` (44 checks) pass CPU-only; **the Rust baseline recording and a
   fresh smoke/client run remain for the client lane**. Details:
   [FACTORY-SMOKE-G8-2026-12-14.md](FACTORY-SMOKE-G8-2026-12-14.md).
+- **Release residuals reduced (2026-12-14, `swarm/res-release` @ `9576cda`).** F4 applied
+  (`MIT OR Apache-2.0`, pin/bundle/`NOTICE`; Unicode-3.0 + Unlicense texts present); F3 added
+  `renderer/deny.toml` + offline `static.release_hygiene` gate (**no RustSec scan ran**); F5 added
+  `java-mod/gradle/verification-metadata.xml` (195 components; strict offline build passes after one
+  online bootstrap); F6 added a release-time pinned-signer Authenticode gate (5/5 pass). Rollback kit
+  archived outside git under `release-artifacts/rollback-kit/cpp-reference-2026-12-13/` (C++ DLL,
+  jars, 25 oracle PNGs + JSONL, C++ baseline JSONL, source tar; C++ PDB and 9 old baseline PNGs
+  unavailable). Offline install QA **78/78 pass**, release dist **18 files / 17 sums / 102,993,546 B**
+  pass, clean checkout at `9576cda` passes build/tests/unit/static/ABI/notices/Gradle. Owner/legal,
+  code signing, real cargo-deny+RustSec scan or waiver, PDB/rollback runtime swap and in-client QA
+  remain open; evidence and caveats in [RELEASE-RESIDUALS-2026-12-14.md](RELEASE-RESIDUALS-2026-12-14.md).
 - **Previous refresh (history, superseded).** `swarm/w7-refresh` merged `d6bc3f6` and then
   `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional install +
   install QA, the FFX SEH waiver and the owner packet; CPU evidence was build 3,134,464 B,

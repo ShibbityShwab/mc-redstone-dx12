@@ -1,0 +1,78 @@
+[PASS] bundle: directory exists :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\res-release-bundle\fidelityfx-sdk-2.4.0\signedbin
+[PASS] bundle: pinned amd_fidelityfx_dx12.dll :: 39184 B sha=e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb
+[PASS] bundle: version amd_fidelityfx_dx12.dll :: 2.3.0.4555
+[PASS] bundle: signature amd_fidelityfx_dx12.dll :: Valid
+[PASS] bundle: signer amd_fidelityfx_dx12.dll :: CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+[PASS] bundle: pinned amd_fidelityfx_upscaler_dx12.dll :: 57664272 B sha=aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace
+[PASS] bundle: version amd_fidelityfx_upscaler_dx12.dll :: 4.1.2.4555
+[PASS] bundle: signature amd_fidelityfx_upscaler_dx12.dll :: Valid
+[PASS] bundle: signer amd_fidelityfx_upscaler_dx12.dll :: CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+[PASS] bundle: pinned amd_fidelityfx_denoiser_dx12.dll :: 8993552 B sha=4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c
+[PASS] bundle: version amd_fidelityfx_denoiser_dx12.dll :: 1.2.1.4555
+[PASS] bundle: signature amd_fidelityfx_denoiser_dx12.dll :: Valid
+[PASS] bundle: signer amd_fidelityfx_denoiser_dx12.dll :: CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+[PASS] bundle: pinned amd_fidelityfx_framegeneration_dx12.dll :: 29679376 B sha=e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6
+[PASS] bundle: version amd_fidelityfx_framegeneration_dx12.dll :: 4.0.2.4555
+[PASS] bundle: signature amd_fidelityfx_framegeneration_dx12.dll :: Valid
+[PASS] bundle: signer amd_fidelityfx_framegeneration_dx12.dll :: CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+[PASS] bundle: pinned amd_fidelityfx_radiancecache_dx12.dll :: 800528 B sha=c87394ebf928e681cd66bea3a3a90e9ce43d0b8682fc8a404ba4512b38d88f50
+[PASS] bundle: version amd_fidelityfx_radiancecache_dx12.dll :: 0.9.0.4555
+[PASS] bundle: signature amd_fidelityfx_radiancecache_dx12.dll :: Valid
+[PASS] bundle: signer amd_fidelityfx_radiancecache_dx12.dll :: CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US
+[PASS] bundle: total bytes :: 97176912
+[PASS] bundle: AMD notice :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\res-release-bundle\fidelityfx-sdk-2.4.0\signedbin\AMD-FIDELITYFX-NOTICE.txt
+[PASS] bundle: AMD notice canonical
+[PASS] bundle: AMD licence :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\res-release-bundle\fidelityfx-sdk-2.4.0\signedbin\LICENSE-FidelityFX-SDK.md
+[PASS] bundle: SHA256SUMS :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\res-release-bundle\fidelityfx-sdk-2.4.0\signedbin\SHA256SUMS.txt
+[PASS] bundle: SHA256SUMS verifies
+[PASS] bundle: manifest :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\release-artifacts\res-release-bundle\fidelityfx-sdk-2.4.0\signedbin\FIDELITYFX-MANIFEST.json
+[PASS] bundle: manifest lists five files :: 5
+[PASS] renderer DLL sidecar matches :: 57024131a6ed10dedb20a87d1b84ba3df8f58d8e3fe153323db6be7561789f09  dx12_mc.dll
+[PASS] base jar exists :: redstonerender-1.6.jar
+[PASS] DLL source is the Rust product :: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\res-release\renderer\out\dx12_mc.dll
+[PASS] clean no-mods deploy exits 0 :: exit=0
+[PASS] clean no-mods install produced a mods/ directory
+[PASS] clean no-mods install tree
+[PASS] clean install deploy exits 0 :: exit=0
+[PASS] clean install tree
+[PASS] release dist tree
+[PASS] clean install created no config/ directory
+[PASS] clean install created no options.txt
+[PASS] clean install created no saves/
+[PASS] clean install left no staging directory
+[PASS] clean install left no transaction lock
+[PASS] deploy refuses a file named mods (nonzero) :: exit=1
+[PASS] the refusal names the file and the directory
+[PASS] the refusal installed nothing
+[PASS] the refusal did not overwrite the file named mods
+[PASS] upgrade deploy exits 0 :: exit=0
+[PASS] upgrade install tree
+[PASS] upgrade preserved config/redstonerender.properties :: hash must be unchanged
+[PASS] upgrade preserved options.txt :: hash must be unchanged
+[PASS] upgrade preserved the save marker :: hash must be unchanged
+[PASS] upgrade preserved instance.cfg :: hash must be unchanged
+[PASS] upgrade removed the old/pre-rebrand jars
+[PASS] locked upgrade exits nonzero (failure is reported) :: exit=1
+[PASS] locked upgrade reports the rollback
+[PASS] locked upgrade did not touch the locked file :: denoiser sha=9c20863921c9ec21
+[PASS] locked upgrade rolled the whole attempt back (mods/ unchanged) :: the previously installed jar must still be the installed jar
+[PASS] locked upgrade rolled the whole attempt back (dx12mod/ unchanged) :: every other payload byte must be the pre-attempt byte
+[PASS] locked upgrade left no staging directory
+[PASS] recovery deploy restores the upgrade tree :: exit=0; 
+[PASS] a deploy killed mid-commit is recovered by the next run :: exit=0
+[PASS] crash recovery restored the interrupted destination
+[PASS] crash recovery left a fully installed tree
+[PASS] tampered bundle is rejected :: exit=1
+[PASS] tampered bundle names the pinned mismatch
+[PASS] tampered bundle did not modify the install
+[PASS] QA rejects a wrong-version provider DLL :: amd_fidelityfx_upscaler_dx12.dll size 39184 != 57664272; amd_fidelityfx_upscaler_dx12.dll sha256 e2191d3c0828be45 != aad4fccccb29084a; amd_fidelityfx_upscaler_dx12.dll version 2.3.0.4555 != 4.1.2.4555; AMD payload total 39551824 != 97176912
+[PASS] QA rejects a wrong-hash provider DLL :: amd_fidelityfx_dx12.dll sha256 8764fbf9bf0c61c0 != e2191d3c0828be45; amd_fidelityfx_dx12.dll version  != 2.3.0.4555; amd_fidelityfx_dx12.dll Authenticode UnknownError; sums mismatch for amd_fidelityfx_dx12.dll
+[PASS] loader test binary builds :: exit=0
+[PASS] loader typed-DllNotFound unit test :: exit=0
+[PASS] all five bundled DLLs load from the installed dx12mod/ :: exit=0
+[PASS] all five pinned DLLs load from the staged bundle :: exit=0
+[PASS] raw SDK-name bundle is not shadowed by a System32 loader
+[PASS] loader ignores a System32 driver copy by default :: exit=0
+[PASS] the retired DX12_ALLOW_SYSTEM_FFX opt-in cannot restore a system-path fallback
+[PASS] missing provider is a typed DllNotFound :: exit=0
+[PASS] installed dx12_mc.dll LoadLibraryW succeeds :: handle != 0
