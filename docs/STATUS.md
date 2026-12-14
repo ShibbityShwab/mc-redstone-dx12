@@ -118,6 +118,17 @@ is a user-facing configuration, not a baseline.
     clean paired gate is still required.
   - **Trust:** a loader-lock-safe pure-file pin was attempted (`95bb3b9`), but `DX12_FFX_TRUST=enforce`
     still hung the client before first trust evidence; reverted from main, branch kept frozen.
+  - **Path-trace Stage-A/B (2026-12-14, `2aee476`/`4a56c00`):** `rt_path_trace=1` now dispatches the
+    DXR path tracer in Minecraft (201 effective ABI exports: 142 implemented / 59 stubs) with four
+    RGBA16F signals and a hybrid-guided preview. Stage-B at 2560×1440: stage-on **105.7 fps**, luma
+    **0.540** vs hybrid pt-off 0.489, textures/glowstone/water visible; Stage-A's near-black
+    silhouette failure is fixed. **Still Stage-A/B partial:** signals are not yet consumed through
+    AMD RR, no per-hit LabPBR materials, no entities/particles in TLAS, no water transmission or
+    temporal accumulation. Full ultimate showroom remains pending Stage-C.
+  - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
+    `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
+    and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
+    pass; DXR remains tier 1.1, not 1.2.
   - **Release:** F3/F4/F5/F6 gates added (no RustSec scan; manual/CI plan), rollback kit archived
     outside git, offline install QA **78/78**, release-dist **18 files / 17 sums** with pinned AMD
     signer validation, clean-checkout CPU verification passed; these remain private-build evidence,
