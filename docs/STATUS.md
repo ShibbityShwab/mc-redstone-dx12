@@ -255,11 +255,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   now formalize the gate. Static wall: PSNR **53.45 dB** / wall ROI **58.75 dB**, `pass=true`
   (min 50 dB, max MAE 0.002). Dynamic: PSNR 26.60 dB / sky-water 24.77 dB, **informational** because
   clouds/water are animated. Procedure: `renderer/docs/PARITY.md`.
-- ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **audit reopened — 199 exports,
-  132 implemented, 67 stubs, 59 intentional, 8 unaccounted**. The eight are the `dx12Async*` family.
-  The temporary “retire async for v1” decision was reversed by the LOD measurement: C++ 91.1 fps vs Rust
-  66.1 with LOD on, consistent with C++ overlapping CPU work via the async submitter. Async implementation
-  is now active; the audit will close only when those exports are real.
+- ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **audit corrected and red — 199 exports,
+  140 implemented, 59 stubs, 17 intentional, 42 unaccounted**. The 42 are the parallel
+  descriptor/bundle/executor/fence subsystem (`dx12AsyncBundle*`, `dx12AsyncDescriptor*`,
+  `dx12AsyncExecutor*`, `dx12AsyncFence*`, prepare/current-frame, `dx12ExecuteBundle`). They were previously
+  mislabeled “dead bundle”; Java `Dx12AsyncContext` and LOD’s P33 recorder use them. The async submitter
+  itself is now real and validation-clean, but P33 init still fails with `descriptor=0x0 bundle=0x0`,
+  so LOD records serially: Rust **62.6 fps** vs C++ **91.1**. Scope decision pending: implement the parallel
+  bundle subsystem or ship serial LOD as an explicit v1 limitation.
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
@@ -313,7 +316,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; LOD 66 vs C++ 91 fps → async implementation active; 8 ABI stubs open | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; LOD serial 62.6 vs C++ 91.1 fps; 42 parallel-bundle ABI stubs open (scope decision) | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -346,8 +349,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6 next**: implement/measure async renderer (LOD 91 fps target), then 820, temporal dynamic capture,
-  all-on parity and W7. Read
+- **W6 next**: decide whether the parallel descriptor/bundle/executor/fence subsystem is in v1 (LOD 91 fps)
+  or document serial LOD; then 820, temporal dynamic capture, all-on parity and W7. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
