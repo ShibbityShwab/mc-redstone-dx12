@@ -8,6 +8,9 @@
 //!   `ffxApiGetResourceDX12`), layout-tested against the SDK headers;
 //! * [`loader`] — data-driven loading of all five signed Redstone DLLs through the C++ search
 //!   order, leaked HMODULEs, `ffxQuery(GetVersions)` / provider-version probes;
+//! * [`trust`] — the owner-approved pinned manifest (SDK 2.4.0, SHA-256, four-part file version,
+//!   AMD Authenticode signer) enforced at load, plus the provider-handle version pin and the
+//!   Java-visible `ffx trust:` status segment;
 //! * [`upscale`] — the FSR4 config/context/output-ring state machine and the dispatch descriptor
 //!   port (`fsr4_upscale.cpp:614-996`), with FSR4 activation gated on a live context;
 //! * [`framegen`] — the Frame Generation config/status latch, the ForHwnd-first
@@ -45,6 +48,7 @@ pub mod loader;
 pub mod motion;
 pub mod radiance_cache;
 pub mod rayregen;
+pub mod trust;
 pub mod upscale;
 
 /// Reported when the AMD signed runtime DLLs are missing or unusable.
@@ -52,6 +56,12 @@ pub mod upscale;
 pub enum FfxError {
     #[error("FidelityFX runtime not loaded")]
     NotLoaded,
+    /// A signed-DLL trust/version check failed (or could not be evaluated) under
+    /// [`trust::TrustPolicy::Enforce`]. The DLL is **not** loaded; the reason names every mismatch
+    /// and the pinned SDK version. `DX12_FFX_TRUST=off` is a development escape hatch, not a
+    /// supported release configuration.
+    #[error("FidelityFX DLL trust check failed for {dll}: {reason}")]
+    Trust { dll: &'static str, reason: String },
     /// No candidate path for a required DLL could be loaded.
     #[error(
         "{dll} not found (searched: {searched}); set {env_hint} to the directory containing the \

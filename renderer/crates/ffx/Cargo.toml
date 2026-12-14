@@ -14,6 +14,8 @@ redstone-gpu = { path = "../gpu" }
 # artifacts in the shader catalog (same `cs_6_0 -E CSMain` path as the RT guide passes).
 redstone-shaders = { path = "../shaders" }
 thiserror.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
 # The FFX API is a C ABI behind signed AMD DLLs. `windows` supplies the dynamic-loader and
 # D3D12/DXGI types the loader and `ffxApiGetResourceDX12` port need; there is no import library.
 windows = { version = "0.101.0", features = [
@@ -25,6 +27,10 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Dxgi_Common",
     # The lease-gated FG probe creates a hidden window (WNDCLASSW/CreateWindowExW).
     "Win32_Graphics_Gdi",
+    # Signed-DLL trust: GetFileVersionInfo*/VerQueryValueW for the pinned four-part version.
+    # Authenticode is deliberately NOT a runtime check (it hung the client twice); the hash,
+    # size and version pin is the fail-closed file gate.
+    "Win32_Storage_FileSystem",
     "Win32_System_Environment",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",

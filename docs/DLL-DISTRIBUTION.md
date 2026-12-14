@@ -164,10 +164,18 @@ The native loaders search the same way for each provider:
 * Ray Regeneration: `native/src/fsr_ray_regeneration.cpp:320` uses
   `DX12_FSR4_DLL_DIR`.
 
-There is **no `WinVerifyTrust` or SHA-256 check of the AMD DLLs in the native
-loaders**. The only hash checks in this area are for HLSL source text and for
-benchmark evidence. A tampered or wrong-version DLL in a searched directory will
-be loaded if it exports the right symbols.
+The **frozen C++ loaders have no `WinVerifyTrust` or SHA-256 check** of the AMD
+DLLs; the only hash checks in that area are for HLSL source text and benchmark
+evidence. A tampered or wrong-version DLL in a searched directory will be loaded
+if it exports the right symbols. The **Rust renderer**
+(`renderer/crates/ffx/src/trust.rs`, audit gap B4) verifies the pinned SDK 2.4.0
+manifest (size, SHA-256, four-part file version) before loading, resolves a
+bare-PATH candidate before hashing, checks the loaded module path, and pins the
+provider-handle version; `DX12_FFX_TRUST=enforce` is the default and fails
+closed with `FfxError::Trust`. Runtime Authenticode is deliberately **not**
+performed (two in-client hangs); signatures remain a release-QA check. See
+`docs/DLL-BUNDLE-NOTICES.md` §2.1 and
+`renderer/docs/FFX.md` §3.1.
 
 ### 3.5 What is in git and what is in the jar
 
@@ -463,8 +471,10 @@ Functional tests:
   the game must either work from the staged DLLs (Option B) or fail with a clear
   "missing AMD DLL" diagnostic (Option A).
 * Remove one DLL at a time: the failure must name the missing file, not crash.
-* Put a wrong-version DLL in `dx12mod/`: the release check should reject it; the
-  native loader currently does not, so the installer/QA must.
+* Put a wrong-version DLL in `dx12mod/`: the Rust renderer rejects it at load
+  under the default `DX12_FFX_TRUST=enforce` (typed `FfxError::Trust`); the
+  frozen C++ oracle does not, so a C++-lane install still relies on installer/QA
+  verification.
 * Upgrade from an older install: the jar must replace `dx12mod/dx12_mc.dll` and
   the installer must replace all five AMD DLLs atomically.
 * Run the shipped profile and confirm the provider versions in

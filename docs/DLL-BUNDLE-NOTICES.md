@@ -63,6 +63,38 @@ framegeneration hashes are instance observations with identical hashes in both
 instances. Before publishing a release, verify all five against the official
 FidelityFX SDK 2.4.0 archive (`Kits/FidelityFX/signedbin/`). See §6.
 
+### 2.1 Load-time enforcement (Rust renderer, audit gap B4)
+
+`renderer/crates/ffx/src/trust.rs` extracts this document's §8 manifest at build
+time (via `build.rs`, so this file is the only pin) and verifies every DLL
+before loading it: exact size, SHA-256, the four-part `VS_FIXEDFILEINFO` file
+version. The provider handle is version-pinned after `ffxCreateContext` (the
+low 32 bits of the reported id must be the SDK 2.4.0 FFX API version).
+
+**Authenticode is deliberately not a runtime check.** Two in-client
+integrations of an Authenticode gate (`6777c58` with an online retry, then
+`a8ae434` with cache-only/no-revocation flags and a 5 s worker) hung the Rust
+startup after `configureSurface`; `DX12_FFX_TRUST=off` passed on the same DLL.
+The load gate is now stat + SHA-256 + version-resource only: no certificate
+store, CRL/OCSP, HTTP or worker-thread operation, and a source-level test fails
+if a signature/certificate/loader API is reintroduced. The AMD signer and
+Authenticode verdict remain **release-QA** checks (§7, and the deploy script's
+`Get-AuthenticodeSignature` pass); the manifest's signer string is still parsed
+and required. See `docs/FFX-TRUST-2026-12-14.md`.
+
+`DX12_FFX_TRUST` selects the policy: `enforce` (default), `warn` or `off`. Under
+`enforce`, a file that exists but fails the pin is a typed `FfxError::Trust`
+logged as `[ffx-trust] … FAIL` and is never loaded; a bare-PATH candidate is
+resolved before hashing and the loaded module path is checked against the file
+that was hashed, so a same-named copy from another directory is rejected rather
+than silently used. A mixed SDK cannot serve a context. `warn`/`off` are
+explicit operator escape hatches for a user-supplied, differently pinned SDK,
+not supported release configurations. The Java-visible `dx12GetFsr4Status`
+string carries a one-line `ffx trust:` segment; no ABI symbol is added.
+
+The frozen C++ oracle (`native/`) does not perform these checks. The Rust
+renderer is the release lane; see `renderer/docs/FFX.md` §3.1.
+
 ## 3. AMD notice text (canonical)
 
 This is the notice that must accompany the bundled binaries. The deploy script
@@ -327,8 +359,10 @@ Install:
       bundled DLLs.
 - [ ] Remove one DLL: the renderer fails with a typed `DllNotFound` naming the
       candidates, not a crash.
-- [ ] Wrong-version DLL in `dx12mod/`: the release QA rejects it (the native
-      loader itself does not verify hashes).
+- [ ] Wrong-version DLL in `dx12mod/`: the Rust renderer fails closed with a
+      typed `FfxError::Trust` naming the mismatched field under the default
+      `DX12_FFX_TRUST=enforce`; the frozen C++ oracle still does not verify
+      hashes and relies on release QA.
 - [ ] Upgrade replaces all five DLLs and `dx12_mc.dll` atomically.
 - [ ] Provider versions in `dll-diag.log` match §2.
 

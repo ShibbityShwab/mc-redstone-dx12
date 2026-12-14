@@ -117,6 +117,7 @@ use crate::guarded;
 use crate::loader::{
     FfxLibrary, ProviderVersion, RadianceCacheContext, VersionInfo, provider_id_text, versions_text,
 };
+use crate::trust::{self, TrustPolicy};
 
 /// `nrcRoundUp128` (`nrc_contract.h:70-72`): the provider rounds processing capacity up to a
 /// multiple of 128 records (1 -> 128, 129 -> 256, 1000 -> 1024).
@@ -974,6 +975,76 @@ impl NrcRuntime {
                 None => self.provider = None,
             },
         }
+        self.check_provider_version_pin();
+    }
+
+    /// Enforce the SDK 2.4.0 provider-handle pin after the NRC context exists.
+    ///
+    /// The radiance-cache provider returns OK from `GetProviderVersion` without filling the
+    /// descriptor, so `log_provider_version` falls back to `GetVersions` (the same documented
+    /// fallback the frozen host logged). A mismatched id means the worker loaded a mixed-SDK
+    /// provider; under `enforce` the stage latches off and its context is destroyed.
+    fn check_provider_version_pin(&mut self) {
+        // The NRC context is created on a worker that only has the raw ffxCreateContext pointer,
+        // so it cannot run the loader's own post-create resident-module check. Do it here on the
+        // runtime thread before the context is ever dispatched: if the preload missed and FFX
+        // loaded a provider from the loader's directory, its file pin is verified now.
+        let resident = self
+            .library
+            .as_ref()
+            .map(FfxLibrary::verify_loaded_provider_module);
+        if let Some(Err(error)) = resident {
+            evidence(format!(
+                "[dx12-nrc-gi] resident provider trust FAILED; NRC disabled: {error}"
+            ));
+            let message = error.to_string();
+            self.disabled = Some(message.clone());
+            self.create_error = Some(message);
+            if let Some(mut context) = self.context.take() {
+                if let Some(library) = &self.library {
+                    library.destroy_radiance_cache_context(&mut context);
+                }
+            }
+            return;
+        }
+        let Some(provider) = self.provider.clone() else {
+            return;
+        };
+        let Some(expected) = trust::expected_provider_version("radiancecache") else {
+            return;
+        };
+        if trust::provider_version_matches(provider.id, expected) {
+            evidence(format!(
+                "[ffx-trust] radiancecache provider version OK name='{}' id={} \
+                 (expected FFX API 0x{expected:08X}, SDK {})",
+                provider.name,
+                provider_id_text(provider.id),
+                trust::PINNED_SDK_VERSION
+            ));
+            return;
+        }
+        let policy = TrustPolicy::from_env();
+        let Some(error) =
+            trust::provider_version_error("radiancecache", expected, Some(provider.id), policy)
+        else {
+            evidence(format!(
+                "[ffx-trust] WARN radiancecache provider pin mismatch (expected 0x{expected:08X}, \
+                 got {}) (policy={policy})",
+                provider_id_text(provider.id)
+            ));
+            return;
+        };
+        evidence(format!(
+            "[dx12-nrc-gi] provider version pin FAILED; NRC disabled: {error}"
+        ));
+        let message = error.to_string();
+        self.disabled = Some(message.clone());
+        self.create_error = Some(message);
+        if let Some(mut context) = self.context.take() {
+            if let Some(library) = &self.library {
+                library.destroy_radiance_cache_context(&mut context);
+            }
+        }
     }
 
     /// Allocate buffers + bind the 44/12/4 contract for this render size.
@@ -1025,6 +1096,11 @@ impl NrcRuntime {
                     })
                 };
             }
+        }
+        if let Some(reason) = &self.disabled {
+            return Err(FfxError::Disabled {
+                reason: reason.clone(),
+            });
         }
         let context = self.context.as_ref().ok_or_else(|| FfxError::NrcNotReady {
             reason: "no context after prewarm".to_owned(),
