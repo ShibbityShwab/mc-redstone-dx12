@@ -66,7 +66,7 @@ final class RtCompositeShaderContractTest {
 
     /** Body of a {@code private static final String NAME = """ ... """;} text block. */
     private static String shader(String source, String name) {
-        String opener = "private static final String " + name + " = \"\"\";";
+        String opener = "private static final String " + name + " = \"\"\"";
         int start = source.indexOf(opener);
         assertTrue(start >= 0, "missing shader text block " + name);
         int bodyStart = start + opener.length();
