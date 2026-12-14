@@ -398,7 +398,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - Opt-in PSO disk cache integrated (2026-12-14, `03b8b19`): `DX12_PSO_CACHE=1` (default off)
   opens a versioned `ID3D12PipelineLibrary` keyed by the existing `PipelineKey`, with LUID/driver/
   runtime/SM/compiler/renderer header invalidation, atomic writes and in-memory fallback. 251 GPU and
-  83 native lib tests pass; the ignored `pso_library_gpu` probe has not run.
+  83 native lib tests pass; the GPU probe passes: open 56.6 ms, reopen 2.84 ms, first PSO 38.7 ms,
+  second 0.15 ms, reopen hits=2/misses=0/stores=0.
+- 26.4 native indexed batch integrated (2026-12-14, `b0475cc`): `dx12DrawIndexedBatch` is the first
+  additive ABI-v2 export (198 Java natives / 200 DLL exports; 141 implemented / 59 stubs). Java queues
+  the interleaved terrain triples, native emits one `DrawIndexedInstanced` per record with its own
+  root CBV, and a v1 C++ DLL keeps the serial fallback. Java suite passes; `draw_indexed_batch_gpu`
+  passes (two per-draw CBVs rendered red/green in one batch, 64×8). Terrain 1,188-draw measurement in
+  client is still pending.
 - 26.4 DXGI surface fix integrated (2026-12-14, `7493e04`): `preferDXGI` is separate from vsync,
   `isDXGI()` reports the actual surface, present modes are `{IMMEDIATE,MAILBOX,FIFO}` tear-aware, and
   `FIFO_RELAXED` is never selectable. Java 30 tests/build pass; Rust 237/85 lib tests pass; 36/36
