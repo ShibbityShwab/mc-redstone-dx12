@@ -370,6 +370,17 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
   Reverted again (`b3af841`); **branch frozen**. Next investigation needs a process stack dump at the
   hang, not another verification policy. Trust remains a release-QA check in the deploy script.
+- First real Rust GPU-tier run (2026-12-14, `RUN-20261214-141420-d69ea3`): **27/51 probes passed**,
+  24 failed. Causes: validation warning ids **1328/1008** undocumented, `gpu-root-signature`
+  (`root_signature_creation_requires_a_lease`), and `native-session-dxr` ending without a
+  `[val-session] end` (cascading not-attempted native probes). `swarm-gpu-fix` is correcting the
+  policy/tests/runner and will rerun the full tier.
+- Install QA (2026-12-14, 62 checks): supported layout passes, but three production bugs remain —
+  missing `mods/` creates a file named `mods`; a locked-DLL upgrade exits 0 with stale files; the
+  loader can resolve System32 FFX before the installed bundle. `swarm-install-fix` is fixing all three.
+- C++ SEH shim (2026-12-14): owner waiver prepared on `swarm/seh` @ba8294c; the 34-line
+  `ffx_guard.cpp` is required because Rust cannot catch SEH. CPU fault injection passes; owner
+  signature and the post-fault `ffxDestroyContext` path remain open.
   **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
   `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
   decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is
