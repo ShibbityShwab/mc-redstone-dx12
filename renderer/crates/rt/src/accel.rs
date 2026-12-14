@@ -110,6 +110,46 @@ struct PendingFree {
     tlas_serial: u64,
 }
 
+/// Why a pending RT resource free is still being held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetireHold {
+    /// The retired resource must outlive the submission that referenced it.
+    Fence,
+    /// The active TLAS may still reference the retired BLAS / scratch / instance buffer.
+    TlasSerial,
+    /// The fixed frame-age lower bound has not expired yet.
+    Frames,
+    /// All three conditions hold: the caller may drop the resources.
+    None,
+}
+
+/// Advance the frame counter and evaluate the three-condition RT retire gate.
+///
+/// `submitted` is the latest fence value handed out by the device queue fence
+/// (`Fence::next_value()`), the Rust equivalent of the frozen oracle's `gCtx.queueFenceValue`.
+/// A value one lower would let a completed mid-frame readback fence stand in for the newest
+/// frame's submission; the oracle explicitly requires the GPU to have completed every submit
+/// issued so far (the oracle's `pfGpuDone < pfSubmitFence` check in `dx12_rt_scene.cpp`).
+fn pending_free_hold(
+    frames_left: &mut u8,
+    completed: u64,
+    submitted: u64,
+    current_tlas_serial: u64,
+    pending_tlas_serial: u64,
+) -> RetireHold {
+    if *frames_left > 0 {
+        *frames_left -= 1;
+        return RetireHold::Frames;
+    }
+    if submitted != 0 && completed < submitted {
+        return RetireHold::Fence;
+    }
+    if current_tlas_serial <= pending_tlas_serial {
+        return RetireHold::TlasSerial;
+    }
+    RetireHold::None
+}
+
 /// Evidence counters for the scene/build path (the oracle's `RtStats` + failure counters).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AccelStats {
@@ -996,23 +1036,46 @@ impl AccelScene {
     }
 
     /// Release retired sets that satisfy frames + fence + newer-TLAS, counting what is held.
+    ///
+    /// The fence target is the latest value handed out by the device queue fence, not the
+    /// previous one. Mid-frame readbacks (`rt::stats::read_rows` / `mask_stats`) submit their
+    /// own short command lists on the same queue and interleave fence values between the
+    /// frame's submissions, so `next_value() - 1` can be a finished readback while the newest
+    /// frame is still in flight. The frozen oracle's `flushPendingFrees` checks
+    /// `gCtx.queueFenceValue` directly (`pfGpuDone < pfSubmitFence`); this is the same check.
     fn flush_retire(&mut self, device: &Device) {
         let completed = device.fence().get_completed();
-        let submitted = device.fence().next_value().saturating_sub(1);
+        let submitted = device.fence().next_value();
         let serial = self.tlas_serial;
+        let mut held_fence = 0usize;
+        let mut held_tlas = 0usize;
         self.pending.retain_mut(|pending| {
-            if pending.frames_left > 0 {
-                pending.frames_left -= 1;
-                return true;
+            match pending_free_hold(
+                &mut pending.frames_left,
+                completed,
+                submitted,
+                serial,
+                pending.tlas_serial,
+            ) {
+                RetireHold::None => false,
+                RetireHold::Frames => true,
+                RetireHold::Fence => {
+                    held_fence += 1;
+                    true
+                }
+                RetireHold::TlasSerial => {
+                    held_tlas += 1;
+                    true
+                }
             }
-            if submitted != 0 && completed < submitted {
-                return true;
-            }
-            if serial <= pending.tlas_serial {
-                return true;
-            }
-            false
         });
+        if (held_fence > 0 || held_tlas > 0) && self.build_frames % 600 == 0 {
+            evidence(format!(
+                "[rt-shadow] pending-free held: fence={held_fence} tlas={held_tlas} \
+                 gpuDone={completed} submit={submitted} tlasSerial={serial} pending={}",
+                self.pending.len()
+            ));
+        }
     }
 
     /// The exact oracle scene-evidence cadence.
@@ -1150,6 +1213,50 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retire_gate_requires_every_submitted_fence_and_a_newer_tlas() {
+        // The frame-age lower bound is consumed one build call at a time.
+        let mut frames = 2u8;
+        assert_eq!(
+            pending_free_hold(&mut frames, 100, 100, 5, 4),
+            RetireHold::Frames
+        );
+        assert_eq!(frames, 1);
+        assert_eq!(
+            pending_free_hold(&mut frames, 100, 100, 5, 4),
+            RetireHold::Frames
+        );
+        assert_eq!(frames, 0);
+        // `completed == submitted - 1` is the regression this gate exists to reject: a finished
+        // mid-frame readback fence must not stand in for the newest (still in-flight) frame.
+        assert_eq!(
+            pending_free_hold(&mut frames, 99, 100, 5, 4),
+            RetireHold::Fence
+        );
+        // The active TLAS generation must be newer than the one current at retirement.
+        assert_eq!(
+            pending_free_hold(&mut frames, 100, 100, 4, 4),
+            RetireHold::TlasSerial
+        );
+        assert_eq!(
+            pending_free_hold(&mut frames, 100, 100, 3, 4),
+            RetireHold::TlasSerial
+        );
+        // Only all three conditions together release the retired resources.
+        assert_eq!(
+            pending_free_hold(&mut frames, 100, 100, 5, 4),
+            RetireHold::None
+        );
+        // Zero is the "no submission yet" sentinel; without a handed-out fence the fence check
+        // is skipped, but the TLAS-generation check still applies.
+        let mut fresh = 0u8;
+        assert_eq!(pending_free_hold(&mut fresh, 0, 0, 5, 4), RetireHold::None);
+        assert_eq!(
+            pending_free_hold(&mut fresh, 0, 0, 4, 4),
+            RetireHold::TlasSerial
+        );
+    }
 
     #[test]
     fn instance_descriptors_are_64_byte_translated_identity_transforms() {

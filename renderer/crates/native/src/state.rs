@@ -5284,11 +5284,20 @@ impl Bridge {
         if executed {
             self.mark_query_writes_submitted(handle);
         }
+        // The encoder's own retire queue holds the packed-copy staging blocks that `end()`
+        // handed over while this list was still open. Nothing else flushes that queue: it was
+        // only drained at `destroy_command_encoder`, so every packed copy leaked a 1 MiB UPLOAD
+        // block for the whole session on the shared encoder. Flush it after the submit so the
+        // normal fence-keyed retirement releases them as soon as the GPU is done.
+        let context_released = match self.encoders.get_mut(handle) {
+            Ok(encoder) => encoder.context.flush_deletes().len(),
+            Err(_) => 0,
+        };
         // The oracle records this submit's queue-fence value on the active surface's current
         // back buffer (`submitCommandList`, `dx12_device.cpp:2816-2824`), which is what makes
         // `acquire` wait only when the buffer it is about to reuse is still in flight.
         self.note_surface_submit(value);
-        let flushed = self.flush_deletes();
+        let flushed = self.flush_deletes() + context_released;
         let queue_fence = self
             .session
             .as_ref()
