@@ -19,13 +19,13 @@ the install twice.
 | # | Decision | Recommended | Blocks |
 |---|---|---|---|
 | D1 | Public name | Keep working name for closed v1; pick neutral name before the first public release | Packaging, press |
-| D2 | Default profile | **Clean profile by default**, all-on as a labelled preset | W7 baseline, presets UI |
-| D3 | NRC | In the experimental preset only, not the default | D2 |
-| D4 | LOD | Stay `lod_enabled=0` in v1; no Java/JNI batching in v1 | Nothing (post-cutover item) |
+| D2 | Default profile | **All-on by default** (owner decision 2026-12-14); clean profile may return as a preset | W7 baseline, presets UI |
+| D3 | NRC | **Enabled in the all-on default**; dynamic residual accepted by owner and tracked | D2 |
+| D4 | LOD | **Java/JNI batching authorized**; prefer the `maxDrawIndirectDrawCount` lever; `lod_enabled=0` until it lands | W6 batching |
 | D5 | Async | No user-facing async switch in v1 (sync wins on every measured scene) | Nothing |
 | D6 | HDR | `hdr=1` auto + 203 nits; never default `hdr=2` | Nothing |
 | D7 | Frame Generation | `amd_fg=1` on | D2 |
-| D8 | AMD signed DLLs | Bundle for one-install v1 **if** you accept the notice edits below | Install, NOTICE, jar |
+| D8 | AMD signed DLLs | **Owner approved release-bundle** (not in git) with AMD notices; legal/notice caveat still recorded in the provenance brief | Install, NOTICE, jar |
 | D9 | W7 gates | §4 list (AC1–AC9), with AC3b/AC5b fixed and AC6/AC7 run before cutover | Cutover |
 
 ---
@@ -100,19 +100,17 @@ is a third option nobody asked for, but it *is* what silence selects.
 `PRODUCT.md` §4 item 2 says the default preset **must not ship known artifacts**. With RR
 pop-in open, all-on fails that rule today.
 
-**Recommendation: clean by default, all-on as a preset.** Concretely: first-run config
-writes the clean block; the settings screen gets two presets — "Quality" (clean,
-default) and "AMD Redstone (experimental)" (all-on, with the artifact caveat in the
-tooltip). Rationale: it is the only option that satisfies §4 item 2 without losing the
-features, it matches the profile you actually played on, and it makes the artifact
-question a per-user opt-in instead of a shipped defect.
+**Owner decision (2026-12-14): all-on by default.** First-run config writes the
+all-on block; the clean profile is no longer the v1 default. The owner explicitly
+accepted the RR pop-in and dynamic-NRC residuals in exchange for shipping every
+Redstone differentiator on. `PRODUCT.md` §4 item 2 now needs an owner waiver recorded,
+because all-on still contains the known RR/dynamic-NRC artifacts.
 
-**Exact consequences:** (a) the committed 9-row baseline must be re-recorded on the
-default profile and the Rust DLL — today it measures all-on; (b) the AGENTS §5
-no-regression block's `[rt-denoise]`/`[dx12-nrc-gi]` lines become preset-dependent and
-need a documented "off by preset" variant; (c) if you later re-test RR on the current
-build and pop-in is gone, flipping to all-on costs one config change — the presets
-make it reversible.
+**Exact consequences:** (a) the committed 9-row baseline must be re-recorded on
+all-on and the Rust DLL; (b) the AGENTS §5 no-regression block stays all-on; (c) a
+clean preset can be added later without changing the default; (d) this is a deliberate
+deviation from the earlier "clean by default" recommendation and must be cited in W7
+acceptance.
 
 ### D3 — NRC
 
@@ -123,10 +121,10 @@ passes (**51.01 dB whole / 50.30 wall**), but warm dynamic all-on is **37.50 dB*
 not a parity fix. CASE-0002's veil is bounded (sky delta 0.0, DC 0.00136, AC 0.00464,
 0.083% coverage, p99 0.0161) but your sign-off is outstanding.
 
-**Recommendation:** NRC on in the experimental preset only. Do not block v1 on the 6%;
-do require that the *default* image never contains it until the residual has a gate.
-If you want NRC in the default, that is your waiver to record — the numbers above are
-the entire case for and against.
+**Owner decision (2026-12-14): NRC is on in the all-on default.** The owner chose to
+ship all-on despite the dynamic residual; `w5-rtgi` continues to align the ~6%
+radiance and NRC dynamic state. This is a recorded waiver, not an assertion that the
+dynamic gap is closed; the static all-on wall gate still passes.
 
 ### D4 — LOD: serial vs Java/JNI batching
 
@@ -136,11 +134,11 @@ not the win they were in C++. Measured: **C++ 91.1 fps vs Rust 66.1 sync / 62.6 
 `drawIndexed` only 2.53→2.22 ms vs C++ 1.24 ms, and the remaining ~1 ms is Java/JNI
 marshalling, not native descriptors.
 
-**Recommendation:** `lod_enabled=0` in v1 (already the default), no Java/JNI batching
-in v1, record the residual as a post-cutover perf item. Consequence: users who enable
-LOD get ~66 fps where the C++ reference got 91; no extended render distance in v1. The
-decision to revisit is only worth taking with a scene where LOD actually earns its
-cost, which we do not have.
+**Owner decision (2026-12-14): Java/JNI batching is authorized now.** The LOD
+investigation proved ABI-v1 bundle batching cannot express the vanilla terrain batch;
+the preferred lever is `maxDrawIndirectDrawCount > 0`, enabling Minecraft's existing
+MULTIDRAW_TERRAIN path with the already-implemented native indirect draw. Keep
+`lod_enabled=0` until that lever is measured; ABI v2 is only a fallback.
 
 ### D5 — Async opt-in
 
@@ -191,30 +189,37 @@ the top AMD grant is binary-only redistribution with notices; the exception list
 radiancecache and upscaler — and lines **983–992** put that list under an MIT-style
 grant requiring the AMD copyright and permission notice
 ([LICENSE-FidelityFX-SDK.md:983-992](../native/third_party/fsr4/LICENSE-FidelityFX-SDK.md#L983)).
-So bundling is supportable on the vendored text — but `NOTICE` §4 and
-[LICENSE:67-72](../LICENSE#L67) currently state the binaries are **not** committed and
-are obtained at runtime by the user, and would become false.
+So bundling is supportable on the vendored text; the open question is *which* notice
+conditions apply, not whether redistribution is allowed. What is **not** supportable is
+the current text: `NOTICE:84-88` says "Nothing in this repository grants rights to those
+binaries", which contradicts the exception grant and is what
+[LICENSE:67-72](../LICENSE#L67) repeats ("obtained and loaded at runtime by the user").
+"Not committed" stays true if we ship the DLLs in the *release artifact*; "obtained by
+the user" becomes false. Either choice needs that sentence corrected.
 
-Companion briefs, in flight in the working tree as uncommitted files:
-`docs/DLL-DISTRIBUTION.md` and `docs/PROVENANCE.md`. Neither was on disk when this
-brief was written; if they are still absent at review, treat this section as the
-statement of the decision and ask for them.
+Companion briefs (working tree, uncommitted, link them, do not treat this section as
+the full analysis): [DLL-DISTRIBUTION.md](DLL-DISTRIBUTION.md) — five-DLL version/size/
+SHA-256/Authenticode table, licence-text analysis, release manifest; and
+[PROVENANCE.md](PROVENANCE.md) — mixed-licence inventory and its own open gaps Q1–Q12.
 
 **Options**
 
-- **A. Bundle for v1** — one-install promise (PRODUCT §4 item 1), 92.7 MiB payload, pinned
-  SDK 2.4.0, one AMD notice file, Authenticode + SHA-256 verification at load. Needs:
-  `NOTICE` §4 and `LICENSE` edits, the AMD notice text shipped in the jar, and a
-  version pin so a mixed SDK cannot be loaded.
-- **B. User-supplied** — install is two steps; ship a staging/verify step that copies
-  from the SDK 2.4.0 archive, checks signer and SHA-256 and fails closed. Zero
+- **Bundle (release-bundled, not in git)** — the one-install promise (PRODUCT §4 item 1):
+  92.7 MiB payload pinned to SDK 2.4.0, one AMD notice file in the jar, Authenticode +
+  SHA-256 verification at load, version pin so a mixed SDK cannot be loaded. Needs the
+  `NOTICE`/`LICENSE` edits and **owner/legal sign-off on the licence reading**.
+- **User-supplied (verified fetch/stage)** — install is two steps: a staging helper
+  copies from the SDK 2.4.0 archive, checks signer and SHA-256, fails closed. No
   redistribution question, but "one install" becomes "read the install page".
 
-**Recommendation:** A if you are willing to rely on the licence's exception grant and
-to authorise the notice edits; B otherwise. This is a question for you and, if you
-want certainty, AMD — not a question the repo can settle. Do not ship a jar containing
-AMD binaries while `NOTICE` says they are not committed; that mismatch is worse than
-either choice.
+These are the distribution brief's Option B and Option A respectively — use the words,
+not the letters, when deciding; the brief numbers them the other way round.
+
+**Owner decision (2026-12-14): bundle.** The vendored exception grant plus the notice
+edits is the chosen position; `w6-notices` is implementing the notice/package changes,
+with the legal-text caveat recorded in `docs/DLL-DISTRIBUTION.md`. The "nothing grants
+rights" sentence still gets fixed. Not legal advice; AMD/legal confirmation remains a
+provenance risk, not a reason to defer the release packaging.
 
 ---
 
@@ -272,19 +277,17 @@ dynamic-parity waiver (AC4) is acceptable *only after* AC8.
 
 ## 6. Open questions (yours)
 
-- **Q1 (D2):** confirm the exact clean-profile key set. The 2026-12-10 record keeps only
-  four keys (`render_scale=100`, `amd_fg=1`, `rt_denoise=0`, `rt_nrc=0`); the block in
-  §2 is my reading, and it needs one 10-minute A/B whether `rt_hand_denoise=1` is doing
-  the shadow denoising when `rt_denoise=0`.
-- **Q2 (D8):** bundle on the strength of the licence exception list, or require AMD's
-  answer / ship user-supplied?
+- **Q1 (D2):** **resolved** — all-on is the v1 default. The clean-profile key set is
+  deferred to an optional preset, not a release requirement.
+- **Q2 (D8):** **resolved** — bundle with AMD notices. AMD/legal confirmation of the
+  notice reading remains the provenance caveat, not a packaging blocker.
 - **Q3 (D1):** trigger date for the neutral-name decision.
 - **Q4 (AC6):** is W7 gated on 720p baseline parity, or on PRODUCT §4 item 4's ≥60 fps at
   1440p all-on? The 1440p number is unmeasured on *both* builds.
-- **Q5 (AC4):** waive dynamic all-on parity and the LOD residual post-cutover?
-- **Q6 (D2):** does v1 ship the four presets from PRODUCT §4 item 1, or one fixed default
-  profile? Presets are Java/UI work that does not exist yet, and the W7 date depends
-  on it.
+- **Q5 (AC4):** **not waived** — the owner chose to continue RTGI parity before cutover;
+  the dynamic all-on gate remains open, not accepted.
+- **Q6 (D2):** **resolved for v1** — one all-on default; presets/clean profile are
+  post-v1 UI work, not a W7 blocker.
 
 ---
 
@@ -304,5 +307,5 @@ dynamic-parity waiver (AC4) is acceptable *only after* AC8.
 - Licences: [NOTICE](../NOTICE) §4,
   [LICENSE-FidelityFX-SDK.md](../native/third_party/fsr4/LICENSE-FidelityFX-SDK.md)
   (lines 37–982 exception list, 983–992 MIT-style grant),
-  `docs/DLL-DISTRIBUTION.md` and `docs/PROVENANCE.md` (in flight),
-  [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) (working tree, not committed).
+  [DLL-DISTRIBUTION.md](DLL-DISTRIBUTION.md) and [PROVENANCE.md](PROVENANCE.md),
+  [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) (committed, `5b86924`).

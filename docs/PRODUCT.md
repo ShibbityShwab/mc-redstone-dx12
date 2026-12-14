@@ -68,6 +68,8 @@ That is the differentiator.
 2. **All AMD Redstone features available**: FSR 4 upscaling, Frame Generation, Ray Regeneration,
    Radiance Caching. Default preset must not ship known artifacts (today's clean profile is RR/NRC off;
    "all-on" still has the NRC veil and RR pop-in — see `docs/archive/ARTIFACTS-2026-12-10.md`).
+   **Owner waiver 2026-12-14:** v1 ships all-on by default despite these known artifacts; see
+   `docs/OWNER-DECISIONS.md` D2/D3. This clause is waived for v1, not treated as satisfied.
 3. **Natural Minecraft look.** RT shadows, reflections, GI, physical sky and LabPBR materials used to
    deepen the vanilla art direction — not a photoreal conversion, not a texture-pack look. Adopt the
    LabPBR standard so existing PBR packs work; do not invent a material format.
