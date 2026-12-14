@@ -6,9 +6,9 @@ legal/signing) can close, and an exact read of [OWNER-DECISIONS.md](OWNER-DECISI
 
 | | |
 |---|---|
-| Decision | merge `swarm/w7-merge` @ `44dbb8b` into the integration line → C++ oracle becomes tag-only |
-| Candidate | `44dbb8b` = merge of `4402a7e` (`swarm/w7-dryrun`, W7 cutover) into `b9d4f76`, then merge of `b595b4f` |
-| Evidence cut-off | 2026-12-14 14:07 +07 (candidate tip); no client/GPU evidence exists at this commit |
+| Decision | merge `swarm/w7-refresh` @ `fda1adb` (refreshed candidate; predecessor `swarm/w7-merge` @ `44dbb8b`) into the integration line → C++ oracle becomes tag-only |
+| Candidate | `fda1adb` = merge of current main `d6bc3f6` into `44dbb8b`, which is `4402a7e` (`swarm/w7-dryrun`, W7 cutover) merged into `b9d4f76` and synced with `b595b4f` |
+| Evidence cut-off | 2026-12-14 14:49 +07 (refresh candidate tip); no client/GPU evidence exists at this commit |
 | Decision record | [OWNER-DECISIONS.md](OWNER-DECISIONS.md) (2026-12-14) — D1–D9 decided/deferred there, not here |
 | Operational plan | [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) — gates G1–G9, steps 0–10 |
 | Independent audit | [W7-REVIEW-2026-12-14.md](W7-REVIEW-2026-12-14.md) — audit of `4402a7e`, the candidate's W7 side |
@@ -17,15 +17,23 @@ legal/signing) can close, and an exact read of [OWNER-DECISIONS.md](OWNER-DECISI
 static, factory, install packaging all green); the *renderer* is not certified at this commit and
 four classes of item are still yours — owner gates, AMD legal, code signing, and client/GPU evidence.
 
+**Refresh note (2026-12-14, after the cut-off).** The candidate was refreshed onto current main:
+`swarm/w7-refresh` @ `fda1adb` merges `d6bc3f6` (RR cloud fix, the 51-probe Rust GPU tier,
+transactional install + install QA, the FFX SEH waiver, this packet) into the W7 cutover with 8
+conflicts resolved. The refreshed CPU evidence is in
+[W7-MERGE-CANDIDATE-2026-12-14.md](W7-MERGE-CANDIDATE-2026-12-14.md); the figures in §1–§3 below
+remain those measured on `44dbb8b` unless that record updates them, and the four open classes are
+unchanged.
+
 **What this packet is not.** Not a completion record, not a parity claim, not legal advice, and not a
 decision. It replaces no source; where it and a cited source disagree, **the source wins**.
 
 **Link convention.** Documents that exist on this branch are relative links. Two W7 records exist
-only on `swarm/w7-merge` and cannot be linked from here; they are written as
-`swarm/w7-merge:docs/<path>` and must be read on that branch:
+only on the candidate branch and are written as `swarm/w7-refresh:docs/<path>`; they must be read
+on that branch (the predecessor `swarm/w7-merge` carries the same files at `44dbb8b`):
 
-- `swarm/w7-merge:docs/W7-MERGE-CANDIDATE-2026-12-14.md` (the candidate's own record; 251 lines)
-- `swarm/w7-merge:docs/W7-CUTOVER-2026-12-14.md` (the dry-run's record; 243 lines)
+- `swarm/w7-refresh:docs/W7-MERGE-CANDIDATE-2026-12-14.md` (the refreshed candidate's record)
+- `swarm/w7-refresh:docs/W7-CUTOVER-2026-12-14.md` (the dry-run's record)
 
 ---
 
@@ -271,7 +279,7 @@ names what a "no" blocks.
 
 | # | Question | If no |
 |---|---|---|
-| M1 | Merge `swarm/w7-merge` @ `44dbb8b` into the integration line, accepting that `native/` becomes tag-only from that commit? | W7 stays unmerged; the oracle stays live; one-tree product claim unmet. Nothing else in this packet is consumed |
+| M1 | Merge `swarm/w7-refresh` @ `fda1adb` into the integration line, accepting that `native/` becomes tag-only from that commit? | W7 stays unmerged; the oracle stays live; one-tree product claim unmet. Nothing else in this packet is consumed |
 | M2 | Accept the **disclosed ABI gate reduction** (`cpp_sigs` 197 → 0 without a tag checkout), with the snapshot + manifest as the contract and `--repo-root` as the restore path? | Restore the full gate first: run `gen_abi.py --check` with `REDSTONE_CPP_ORACLE_ROOT` at a tag worktree, and record that in the acceptance run |
 | M3 | Accept the merge **before** G8 (mask) and step 6 (Rust baseline) are closed — i.e. accept that `check.ps1` will fail the next baseline until they are? | Order it the other way: fix masks + record the Rust baseline first, then merge. Costs one client window and one more day of a two-tree repo |
 | M4 | Accept that the merge is landing with **no client/GPU evidence at this commit** (§2.6)? | Run the shader/smoke/gfx tiers first (GPU lease) — this is the only row that would falsify "the renderer still works" |
@@ -369,7 +377,7 @@ measurement. Only Q5's *waiver* or that fix closes row 3.
 | "Java defaults are off (`rt_shadows=0`, …); a fresh install gets no RT/FG/NRC" | [OWNER-DECISIONS.md](OWNER-DECISIONS.md) §2.0 | `632e38b` — the tree at `f8913f2`/`44dbb8b` is all-on (`renderScale = 67`, `rtNrc = 1`, …) |
 | "W6/W7 — not started" | [STATUS.md](STATUS.md) §2 wave table | same file §1 "W7 cutover: prepared, not merged" + this packet §1 |
 | "Open owner decisions: name / v1 scope / AMD DLL distribution / all-on vs clean" all four open | [STATUS.md](STATUS.md) §5 and §1 "Open default decision" | [OWNER-DECISIONS.md](OWNER-DECISIONS.md): D2/D3/D7/D8 decided; D1 deferred; Q4/Q5 open |
-| Candidate tip `c0ca87b`; "merging into main fast-forwards" | `swarm/w7-merge:docs/W7-MERGE-CANDIDATE-2026-12-14.md` header | tip is `44dbb8b`; main's `f8913f2` is not an ancestor → normal merge (§1.3) |
+| Candidate tip `c0ca87b`; "merging into main fast-forwards" | early candidate header | corrected in `docs/W7-MERGE-CANDIDATE-2026-12-14.md`; the refreshed candidate `fda1adb` contains current main `d6bc3f6`, so the merge into main fast-forwards |
 | "820 = 3,678 debt" as a current reading | [OWNER-DECISIONS.md](OWNER-DECISIONS.md) A5/§3 D6; [W7-CUTOVER-PLAN.md](W7-CUTOVER-PLAN.md) G3 | `8006681` fixed the class: a fresh debug-layer session has **0** `id=820`; the full matrix is unre-run (row 5) |
 | "Baseline is 79.1 fps / all-on / HDR10" as the *current* build | [STATUS.md](STATUS.md) §1 | still the committed baseline, but it is the **C++** DLL — no Rust baseline exists (item 6) |
 | "`native/` is deployable for A/B" | [STATUS.md](STATUS.md) §1 oracle row (this branch) | on the candidate, the oracle is **tag-only**: `native/` deleted, `-DllSource oracle` refused |

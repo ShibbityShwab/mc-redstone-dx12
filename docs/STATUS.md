@@ -3,16 +3,17 @@
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
 
-Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is not merged to `main`.
+Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `d6bc3f6`; the W7 candidate is
+`swarm/w7-refresh` (`fda1adb` + its docs commit) and is **not merged** to main.
 
 ## 1. Current truth
 
 | Item | Value | Evidence |
 |---|---|---|
-| Branch / head | `redstone-render` (advancing; W2 device/resources/swapchain + rebrand committed 2026-12-13) | `git log` |
+| Branch / head | `redstone-render` @ `d6bc3f6` (main); W7 candidate `swarm/w7-refresh` @ `fda1adb` + docs commit | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
 | Oracle role | tag-only: `native/` is deleted on the W7 merge candidate; `java-mod/` is reference for the adapter. No new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
-| W7 cutover | **prepared, not merged**: merge candidate on `swarm/w7-merge` (2026-12-14) deletes `native/` and makes build/deploy Rust-only; CPU gates re-run, no client/GPU evidence | [W7-CUTOVER](W7-CUTOVER-2026-12-14.md) |
+| W7 cutover | **prepared, not merged**: refreshed merge candidate on `swarm/w7-refresh` (2026-12-14) merges current main into the candidate, deletes `native/` and makes build/deploy Rust-only; CPU gates re-run, no client/GPU evidence | [W7-MERGE-CANDIDATE](W7-MERGE-CANDIDATE-2026-12-14.md) |
 | Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
 | Last verified baseline | 9/9 rows, run tag `hdr-default`, 2026-12-13T04:44Z | [baseline-matrix.jsonl](../bench/baseline-matrix.jsonl) |
 | Open default decision | all-on shipped profile vs the owner-observed clean profile (below) | [PRODUCT.md](PRODUCT.md) §4, §10 |
@@ -60,15 +61,25 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
 | W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR and HDR10 FG live; NRC A–D live; **validation errors 0** (527/538/654), only 820 perf warnings; NRC tuning/parity next |
-| W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
+| W6 / W7 | W6 parity in progress; W7 prepared as a merge candidate | integration/parity/fix; cutover and C++ deletion on `swarm/w7-refresh` |
 
 - **W7 shader blocker — code closed, execution open (2026-12-14).** The factory `shader`
   tier is no longer CPU-only in code: `factory/gpu-probes.json` classifies all 51 Rust
-  `#[ignore]` probes (4 documented non-GPU exclusions) and `scripts/gpu-probes.ps1` runs
+  `#[ignore]` probes (7 documented non-GPU exclusions) and `scripts/gpu-probes.ps1` runs
   them one cargo-test process at a time under the GPU lease, with per-probe validation and
-  DRED evidence. `shader` runs the 21-probe subset; the new `gpu` tier runs all 51. This was
+  DRED evidence. `shader` runs the 21-probe subset; the `gpu` tier runs all 51. This was
   CPU-verified only (build, `--list` 51/51, classifier unit tests, 19/19 static); no GPU
   probe or client ran. See [GPU-SENSOR-2026-12-14.md](GPU-SENSOR-2026-12-14.md).
+- **W7 candidate refreshed onto current main (2026-12-14).** `swarm/w7-refresh` merges
+  `d6bc3f6` into the cutover candidate (`fda1adb`): the RR-cloud fix, the 51-probe GPU tier,
+  the transactional install + install QA, the FFX SEH waiver and the owner packet are in; 8
+  conflicts resolved keeping current main's behaviour and the Rust-only cutover. CPU evidence
+  only: build 3,134,464 B sha `69738494…`; `cargo test --workspace` 617 passed / 0 failed; ABI
+  197 Java / 199 exports, `--verify-dll` 199/199, 0 unaccounted; factory static 19 checks
+  fail=0 (1 pre-existing context warn), 31 unit tests OK, unit run `RUN-20261214-144914-ae54f8`
+  verdict pass (22 steps); packaging `-NoLaunch` staged/committed/verified 11 files (jar
+  2,564,224 B). No client or GPU run. Remaining blockers:
+  [W7-MERGE-CANDIDATE](W7-MERGE-CANDIDATE-2026-12-14.md) §6.
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4

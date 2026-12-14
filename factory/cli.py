@@ -3718,7 +3718,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         if tier == "shader":
             # The shader tier carries the same static contracts as the other
             # tiers so a sensor case can be accepted from its own report, plus the
-            # CPU shader-catalog suite. GPU probes are pending a Rust runner.
+            # CPU shader-catalog suite and the Rust GPU probes (see below).
             steps.extend(static_steps())
         if tier == "shader":
             # The shader tier carries the same static contracts as the other

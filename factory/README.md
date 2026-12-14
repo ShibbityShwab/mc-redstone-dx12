@@ -160,10 +160,11 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   and fails stale captures. `static.lod_floor` / `static.feature_status` verify
   `renderer/tools/status/features.json`: shipped features live, LOD above its
   60 fps / 0.65x-oracle floor. Evidence age/ABI counts live in `policy.json` `w6`.
-- **W7 gap:** the C++ `dx12host` offscreen self-tests and the PIX capture sensor were deleted
-  with `native/`. The Rust equivalents are the `#[ignore]`d cargo GPU probes; a GPU-lease
-  runner that replaces those sensors is an explicit open item in
-  `docs/W7-CUTOVER-2026-12-14.md`, not silently dropped.
+- **W7 gap closed:** the C++ `dx12host` offscreen self-tests and the PIX capture sensor were
+  deleted with `native/`. Their replacement is the manifest-driven Rust `#[ignore]` GPU-probe
+  lane (`factory/gpu-probes.json` + `scripts/gpu-probes.ps1`), gated by `static.gpu_probes` and
+  executed by the `shader` (21-probe set) and `gpu` (all 51) tiers; see
+  `docs/W7-MERGE-CANDIDATE-2026-12-14.md` §3.
 - Captures/logs are run artifacts; attach them to the case with `case attach` (copied under
   the ignored `factory/evidence/<case>/` so the case JSON records size + sha256).
 

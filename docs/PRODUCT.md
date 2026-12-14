@@ -13,11 +13,13 @@ Minecraft's redstone mechanic and with AMD's "Redstone" codename, so any public 
 1. **Platform: confirmed.** Official Minecraft Java 26.4 + Fabric + Realms + existing mods is a hard
    requirement. No standalone client, no Horizon base.
 2. **Native migration: full big-bang freeze-and-rewrite in Rust.** The W7 cutover is prepared as a
-   merge candidate (2026-12-14, `swarm/w7-merge`): the C++ renderer is deleted from the working
+   merge candidate (2026-12-14, `swarm/w7-refresh`, refreshed onto current `redstone-render`
+   and the successor of `swarm/w7-merge`): the C++ renderer is deleted from the working
    tree and remains only at tag `cpp-reference-2026-12-13` as provenance/oracle. There is no
    dual-implementation shim and no long-lived C++ fallback; one small C++ translation unit
    (`renderer/crates/ffx/shim/ffx_guard.cpp`, an MSVC `__try/__except` boundary) is compiled into
-   the Rust DLL and is recorded as an explicit open item, not an exception hiding in the tree.
+   the Rust DLL and is covered by [`FFX-SEH-WAIVER-2026-12-14.md`](FFX-SEH-WAIVER-2026-12-14.md)
+   with CPU proof; owner sign-off on that waiver is still open.
    Completion (merge to `main`) waits on the owner gates in `docs/W7-CUTOVER-PLAN.md`.
    The native tree is Rust; the Java adapter stays (Minecraft is Java).
 3. **Hardware: RDNA4 only** with the AMD FidelityFX "Redstone" SDK. No NVIDIA/NGX/DLSS/DLSS-G/Reflex,
@@ -191,7 +193,8 @@ Minecraft Java 26.4 official client
   types) → W2 device/heaps/PSO/barriers/swapchain/surface → W3 raster/HUD/blit/LOD passes → W4 DXR/RT →
   W5 FFX (upscale → FG → RR → NRC) → W6 integration/parity/fix → W7 cutover: delete C++ and the C++
   build lane, one native tree (rehearsed on `swarm/w7-dryrun`, merge candidate on
-  `swarm/w7-merge`, 2026-12-14; `docs/W7-CUTOVER-2026-12-14.md`).
+  `swarm/w7-merge`, refreshed onto current main as `swarm/w7-refresh` @ `fda1adb`, 2026-12-14;
+  `docs/W7-MERGE-CANDIDATE-2026-12-14.md`, `docs/W7-CUTOVER-2026-12-14.md`).
 * **Verification is the bottleneck, not code generation.** The factory's unit tier is the inner loop;
   gfx/core tiers need the one GPU/client lease; differential C++/Rust captures and the 10-minute soak
   are the serious gates. This is why the "100 agents write the renderer" plan is not the right shape.
