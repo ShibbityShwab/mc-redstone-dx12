@@ -97,3 +97,19 @@ whole 25.61 dB
 That makes the remaining visual gap a material-path issue, not animation:
 inspect the cutout/translucent terrain pipelines (blend, fog, lightmap,
 samplers) rather than the static wall gate.
+
+## Mip-viewport fix (2026-12-14)
+
+The material gap was the pass viewport using base texture dimensions instead of
+the attached mip. Atlas mips were drawn into a fraction of each level, so every
+distant cutout/translucent surface sampled broken mips. The fix
+(`AttachmentSize::for_mip_level`) makes the frozen core capture:
+
+```text
+whole 49.12 dB   wall 62.48 dB   sky/water 53.10 dB   0.19% >0.05
+```
+
+The all-on frozen capture is **not** a valid steady-state signal: `tick freeze`
+also freezes NRC/RR history, and the two renderers capture different training
+states (whole 37.06 dB, NRC-off 15.58 dB). Use the warm static all-on gate for
+the full stack until a non-frozen, steady-state dynamic method exists.

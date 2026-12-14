@@ -267,6 +267,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   cutout foliage and water are **darker in Rust**. The gap is a vanilla cutout/translucent material path,
   not clouds/water animation. Next target: pipeline/blend/fog/lightmap state for
   `terrain_cutout_improved_fog` and `terrain_translucent_improved_fog`.
+- W6 mip-viewport fix (2026-12-14): root cause was the **pass viewport using base texture dimensions**,
+  not the attached mip. Atlas mips were rendered into the top-left fraction only, corrupting every distant
+  cutout/translucent surface. `AttachmentSize::for_mip_level` + pass recorder now size by mip; a GPU A/B
+  (C++ 16/32 filled columns, Rust pre-fix 32/32, fixed 16/32) pins it. In-client frozen capture:
+  whole **25.61 → 49.12 dB**, wall **62.48 dB**, sky/water **53.10 dB**, 0.19% >0.05. Core material
+  parity is fixed. All-on frozen captures remain unstable (37.06 dB; NRC-off 15.58) because
+  `tick freeze` prevents NRC/RR history from reaching steady state — the static all-on wall gate is still
+  the authoritative full-stack result.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
@@ -338,7 +346,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; all-on wall gates pass; frozen capture isolates a cutout/translucent foliage+water material gap; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; all-on wall gates pass; core material mip gap fixed (frozen 49.1 dB); dynamic all-on needs a warm method; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -371,7 +379,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: fix the cutout/translucent foliage+water material path, owner decision on LOD Java/JNI
+- **W6/W7 next**: add a warm (non-frozen) dynamic all-on parity method, owner decision on LOD Java/JNI
   batching (or accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
