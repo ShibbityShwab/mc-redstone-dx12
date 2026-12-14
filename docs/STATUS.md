@@ -274,7 +274,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - After the RDNA4 gate rebuild, a repeat `allon-static` run gave wall **50.80 dB** / MAE 0.001272,
   **PASS** (`factory/evidence/parity/parity-20261214-131446-28f6/`). The preceding 49.98 dB had a moved
   C++ capture; it is within A/A wobble, not a renderer regression.
-- Factory instance consistency (2026-12-14): current Rust DLL `79a1897b…` matches `renderer/out`;
+- Factory instance consistency (2026-12-14): current Rust DLL `35e83ca3…` matches `renderer/out`;
   the factory was repackaged with that DLL and AMD notices. The base jar still embeds a stale
   `f6c1b51e…` DLL and is deliberately not shippable; use `-ourDLL.jar`/release dist.
 - W6 frozen dynamic isolation (2026-12-14, `tick freeze`, RT/FSR4 off): wall **50.17 dB** but whole
@@ -341,9 +341,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
   AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
 - FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
-  `configureSurface`) while C++ passed. The offline single-pass/5 s-bounded version (`a8ae434`) also hung;
-  `DX12_FFX_TRUST=off` passed on the same DLL. Reverted again (`4b8c7d0`); branch-only until the
-  Authenticode phase is removed or proven non-blocking. A hash/version-only gate is the next candidate.
+  `configureSurface`) while C++ passed. The offline single-pass version (`a8ae434`) and the hash-only
+  version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
+  Reverted again (`b3af841`); **branch frozen**. Next investigation needs a process stack dump at the
+  hang, not another verification policy. Trust remains a release-QA check in the deploy script.
   **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
   `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
   decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is

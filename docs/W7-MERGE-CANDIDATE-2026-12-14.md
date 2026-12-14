@@ -9,6 +9,7 @@ integration candidate a human/owner can merge; it is not a completion claim.
 | Merge base | `ea3c773` (`parity(W6): long-warm settle isolates RTGI radiance gap`) |
 | Base commit | `b9d4f76 docs(status): second FFX trust hang; reverted; branch-only` |
 | W7 side | `4402a7e W7 fix(security audit F2)`, parent `08ae875 W7: cut over to the Rust-only native tree (dry-run)` |
+| Branch tip | `c0ca87b` = the merge above + a second merge of `b595b4f` (current main tip, docs/STATUS only). The branch **contains** current main, so merging it into main fast-forwards. |
 | Method | `git merge --no-ff` in the `w7-merge` worktree, 13 content conflicts resolved by hand; CPU-only checks in the merge worktree; one `-NoLaunch` packaging dry-run into a throwaway Prism root under `%TEMP%` |
 | Not used | no Minecraft client, no GPU lease, no in-world run, no client smoke, no benchmark, no parity capture |
 | Verdict | merge candidate **builds/tests/ABI/static/packaging green**; owner, legal, signing and client-evidence blockers remain (section 5) |
@@ -76,7 +77,7 @@ that no longer has `native/`:
 3. **Shader provenance tests skip without the tag checkout** and actually compare bytes when it is
    present (both states were run; section 4).
 4. **The one C++ translation unit stays**: `renderer/crates/ffx/shim/ffx_guard.cpp` (MSVC SEH
-   boundary, `cc`). It is statically linked into the shipped DLL. See blocker 11.
+   boundary, `cc`). It is statically linked into the shipped DLL. See blocker 10.
 5. **`scripts/build-renderer.ps1` prints "ffx bundle: not staged"** on a normal dev build. A
    release build must pass `-BundleDir`/`-RequireBundle`; the packaging dry-run below verified the
    five pinned AMD DLLs and their signatures from the factory instance instead.
@@ -200,7 +201,7 @@ Owner gates and external facts; none is a code change a swarm may make silently.
 | 10 | **C++ SEH TU waiver**: `renderer/crates/ffx/shim/ffx_guard.cpp` | OPEN - record an explicit waiver naming the file, or replace the TU. `PRODUCT.md` now names it. |
 | 11 | **F3 dependency audit / F4 licence expression / F6 AMD bundle provenance / F7 DLL search path / F11 unsigned DLL** | OPEN - F4's notice bundle (main side) survives; the rest are release gates. |
 | 12 | **ABI v2 naming** (`docs/abi/v2-memo`) | OPEN owner decision; v1 is preserved (`additions=[]`, `mode=v1`). |
-| 13 | **Reduced ABI gate** (section 3.2): `cpp_sigs=197` -> `0` without a tag checkout | ACCEPTED WITH DISCLOSURE here; restore by running `--check` with `--repo-root` at the tag worktree. |
+| 13 | **Reduced ABI gate** (section 3, item 2): `cpp_sigs=197` -> `0` without a tag checkout | ACCEPTED WITH DISCLOSURE here; restore by running `--check` with `--repo-root` at the tag worktree. |
 
 Not claimed: parity, in-world correctness, shipped-default changes, or that the W7 cutover is
 complete. This branch is a merge candidate only.
