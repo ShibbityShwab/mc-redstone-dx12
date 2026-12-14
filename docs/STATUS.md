@@ -243,10 +243,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   visual parity measurement and a real remaining gap, not a capture artifact.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
   **131 implemented and 68 bare default-return stubs** after the handle, indirect-draw and compute fixes.
-  Some are intentional (W6 dead parallel-bundle,
-  NGX/DLSS/XeSS, orphans), but product-reachable stubs remain: async render/window family,
-  LOD/shader-pack compute pipeline + dispatch, and texture readback/dump. The capture and indirect-draw
-  stubs are fixed. This list is now the enforcement backlog; ABI presence alone is no longer completion.
+  Of those, **54 are explicitly allowlisted** as W6 dead parallel-bundle / AMD-only NGX-XeSS / orphan exports
+  (`renderer/tools/abi/intentional_stubs.txt`). **14 remain unaccounted**, all named: 11 async-render/
+  hidden-window/adapter exports, texture readback/dump (2), and hand-denoise measure (1). No product stub is
+  allowlisted. This is the enforced backlog; ABI presence alone is no longer completion.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
   tracked `INDIRECT_ARGUMENT` transitions, real `dx12DrawIndexedIndirect`/`dx12DrawIndirect`/
   `...Count` exports. GPU test rendered the expected 512 pixels for all three paths, typed false paths
