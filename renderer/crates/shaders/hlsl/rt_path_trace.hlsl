@@ -63,7 +63,7 @@ cbuffer PathTraceConstants : register(b0)
     float4 PathParams;      // x = max bounces, y = tMax, z = firefly clamp, w = seed
     float4 SurfaceDefaults; // rgb = default albedo, w = default roughness
     float4 SurfaceParams;   // x = dielectric F0, y = min roughness, z/w = pSpec clamp
-    float4 Counts;          // x = material count, y = light count, zw reserved
+    float4 Counts;          // x = material count, y = light count, z = cloud strength, w reserved
     float4 LightParams;     // x = gridCells, y = cellSize, z = cellCap, w = indexBase
 };
 
@@ -273,11 +273,78 @@ void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float r
     roughness = clamp(roughness, max(SurfaceParams.y, 0.0), 1.0);
 }
 
+// Deterministic direction-based procedural sky: Rayleigh-like zenith/horizon gradient, sun disk
+// + halo, and bounded value-noise cloud coverage. No temporal input; identical for a given
+// direction/flags frame. CPU mirror: PathTraceConstants/sky_radiance in path_trace.rs.
+float SkyHash(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float SkyValueNoise(float2 p)
+{
+    const float2 i = floor(p);
+    const float2 f = frac(p);
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    const float a = SkyHash(i);
+    const float b = SkyHash(i + float2(1.0, 0.0));
+    const float c = SkyHash(i + float2(0.0, 1.0));
+    const float d = SkyHash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float SkyFbm(float2 p)
+{
+    float value = 0.0;
+    float amplitude = 0.5;
+    [loop] for (int octave = 0; octave < 4; ++octave)
+    {
+        value += amplitude * SkyValueNoise(p);
+        p = p * 2.03 + float2(17.1, 9.2);
+        amplitude *= 0.5;
+    }
+    return value;
+}
+
 float3 SkyRadiance(float3 dir)
 {
-    const float up = saturate(dir.y * 0.5 + 0.5);
-    const float w = up * up;
-    return lerp(SkyHorizon.rgb * SkyHorizon.w, SkyZenith.rgb * SkyZenith.w, w);
+    dir = normalize(dir);
+    const float3 zenith = SkyZenith.rgb * SkyZenith.w;
+    const float3 horizon = SkyHorizon.rgb * SkyHorizon.w;
+    const float up = saturate(dir.y);
+    const float horizonWeight = pow(1.0 - up, 3.0);
+    float3 sky = lerp(zenith, horizon, horizonWeight);
+    if (dir.y < 0.0)
+        sky *= lerp(1.0, 0.25, saturate(-dir.y));
+
+    // Sun disk (angular radius from the sun-cone cosine) plus tight and broad halos.
+    const float3 sunDir = normalize(SunDirection.xyz);
+    const float cosSun = saturate(dot(dir, sunDir));
+    const float cosRadius = clamp(SunColor.w, 0.0, 1.0);
+    const float disk = smoothstep(cosRadius - 0.0004, cosRadius + 0.0004, cosSun);
+    const float tightHalo = pow(cosSun, 300.0) * 0.35;
+    const float broadHalo = pow(cosSun, 12.0) * 0.12;
+    const float sunVisible = saturate(sunDir.y * 4.0);
+    sky += SunColor.rgb * SunDirection.w * (disk * 1.6 + tightHalo + broadHalo) * sunVisible;
+
+    // Optional clouds: Counts.z is the cloud strength (0 = clear sky, default in probe). The
+    // noise is projected from direction onto a virtual plane; the horizon is faded to avoid
+    // stretch singularities. Final radiance is hard-bounded well below the firefly clamp.
+    const float cloudStrength = saturate(Counts.z);
+    if (cloudStrength > 0.0 && dir.y > 0.0)
+    {
+        const float2 cloudUV = dir.xz / max(dir.y, 0.08) * 1.35 + float2(3.1, 1.7);
+        const float density = SkyFbm(cloudUV);
+        const float coverage = smoothstep(0.50, 0.78, density);
+        const float horizonFade = smoothstep(0.02, 0.22, dir.y);
+        const float3 cloudLit = lerp(float3(0.55, 0.58, 0.64), float3(0.95, 0.94, 0.90),
+                                     saturate(density * 1.2))
+            + SunColor.rgb * 0.15 * saturate(dot(dir, sunDir));
+        sky = lerp(sky, cloudLit, coverage * horizonFade * cloudStrength * 0.85);
+    }
+    return min(max(sky, 0.0), float3(32.0, 32.0, 32.0));
 }
 
 // ---------------------------------------------------------------------------

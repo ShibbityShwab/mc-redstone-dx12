@@ -397,10 +397,10 @@ final class Dx12PathTracePass {
         b.putFloat(base + 180, 0.02f);
         b.putFloat(base + 184, 0.05f);
         b.putFloat(base + 188, 0.95f);
-        // 12 Counts: no proxy material rows (default material), block light count, reserved
+        // 12 Counts: no proxy material rows (default material), block light count, cloud strength
         b.putFloat(base + 192, 0.0f);
         b.putFloat(base + 196, Math.max(0, f.lightCount));
-        b.putFloat(base + 200, 0.0f);
+        b.putFloat(base + 200, 0.55f);
         b.putFloat(base + 204, 0.0f);
         // 13 LightParams: 16^3 cells, 8-block cells, cap 24, index base 4096
         b.putFloat(base + 208, 16.0f);

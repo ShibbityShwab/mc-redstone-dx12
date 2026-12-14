@@ -485,3 +485,41 @@ per-signal temporal filter; C11 accumulates the post-RR guided composite in line
 separately reprojected RGBA16F signal histories. Populated entity/particle visual validation is also
 still missing (only the passing deterministic GPU proxy probe exists). C8 stays reverted. These
 larger items remain open for a follow-up; no Remix parity or visual-superiority claim is made.
+
+## 17. Procedural physical-ish sky: sun disk/halo + Rayleigh-like gradient + bounded clouds
+
+After populated-proxy validation (`stage-props`: entities=4–8, boxes=4–8; proxy-off control ran
+86.8/83.2 fps; particle enumeration is unavailable on 26.4 due `NoSuchFieldException: particles` —
+left honest), the flat two-colour `SkyRadiance` lerp was replaced with a deterministic,
+direction-based procedural sky in `rt_path_trace.hlsl`:
+
+- **Rayleigh-like zenith/horizon gradient:** `lerp(zenith, horizon, pow(1−up, 3))` using the
+  existing `SkyZenith`/`SkyHorizon` rgb×strength constants; downward directions fade toward 0.25×
+  horizon.
+- **Sun disk + halo:** angular disk from the existing `SunColor.w = cos(sun-cone half-angle)` with
+  a narrow smoothstep, plus a tight `cos^300` halo and broad `cos^12` halo, scaled by
+  `SunDirection.w` (sun strength) and `SunColor.rgb`; only active when the sun direction is above
+  the horizon (`saturate(sunDir.y*4)`).
+- **Bounded procedural clouds:** deterministic value-noise fBm (4 octaves) projected from
+  direction onto a virtual cloud plane, horizon-faded, blended with a cloud coverage smoothstep.
+  Strength is the previously reserved `Counts.z`; **0 = clear**, 1 = full. Java path-trace
+  constants now send `Counts.z = 0.55f` (default cloud coverage); the Rust `PathTraceConstants`
+  default and GPU-probe `set_counts` leave `Counts.z = 0` (clear) so probe baseline assertions are
+  unchanged unless explicitly enabled.
+- Final sky RGB is hard-bounded to `[0, 32]` — well below the firefly clamp — for indirect/
+  reflection/refraction energy safety.
+- CPU mirror `sky_radiance` + `sky_hash`/`sky_value_noise`/`sky_fbm` in `path_trace.rs` matches the
+  shader. New deterministic tests cover zenith/horizon gradient ordering, finite/bounded values,
+  cloud determinism/optional effect/below-horizon fade, sun-disk and halo energy vs sun-off,
+  near/far halo ordering, below-horizon sun suppression. `cargo test -p redstone-rt --lib
+  path_trace` → **15 passed**; `path_trace_gpu` CPU lane → **2 passed, 1 ignored**; DXC compiled the
+  HLSL and clippy `-D warnings` is clean.
+
+**Limits / follow-up:** this is a stylised procedural sky, not a measured atmospheric model; cloud
+coverage is static (no time/wind animation), earth-shadow/night sky uses the existing strength
+constants, and the sky is still bounded/energy-clamped rather than full spectral radiance. The
+GPU probe's exact hit/direct-diffuse/translucent counts and opaque indirect coverage should remain
+unchanged (the probe leaves clouds off); its indirect-energy magnitudes will change because the
+sky gradient/halo now contribute more physically-shaped environment radiance. Lead must re-run the
+GPU probe and stage/props captures; no client result is claimed here. C8 remains on main per lead
+and default path trace remains off. Manifest maturity `stage-c12-procedural-sky-preview`.

@@ -104,7 +104,8 @@ pub struct PathTraceConstants {
     pub surface_defaults: [f32; 4],
     /// `x` = dielectric F0, `y` = min roughness, `z`/`w` = pSpec clamp.
     pub surface_params: [f32; 4],
-    /// `x` = material rows in the proxy buffer, `y` = block-light count, `zw` reserved.
+    /// `x` = material rows in the proxy buffer, `y` = block-light count, `z` = cloud strength
+    /// (0 clear, 1 full; optional bounded procedural coverage), `w` reserved.
     pub counts: [f32; 4],
     /// `x` = grid cells per axis, `y` = cell size in blocks, `z` = cell cap, `w` = index base.
     pub light_params: [f32; 4],
@@ -541,6 +542,122 @@ fn slab_interval(
     if t_near > 0.0 { Some(t_near) } else { None }
 }
 
+// --- CPU mirror of the procedural sky in rt_path_trace.hlsl -------------------------------
+
+fn sky_frac(value: f32) -> f32 {
+    value - value.floor()
+}
+
+fn sky_hash(p: [f32; 2]) -> f32 {
+    let mut x = sky_frac(p[0] * 123.34);
+    let mut y = sky_frac(p[1] * 456.21);
+    let d = x * (x + 45.32) + y * (y + 45.32);
+    x += d;
+    y += d;
+    sky_frac(x * y)
+}
+
+fn sky_value_noise(p: [f32; 2]) -> f32 {
+    let ix = p[0].floor();
+    let iy = p[1].floor();
+    let fx = p[0] - ix;
+    let fy = p[1] - iy;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = sky_hash([ix, iy]);
+    let b = sky_hash([ix + 1.0, iy]);
+    let c = sky_hash([ix, iy + 1.0]);
+    let d = sky_hash([ix + 1.0, iy + 1.0]);
+    let top = a + (b - a) * ux;
+    let bottom = c + (d - c) * ux;
+    top + (bottom - top) * uy
+}
+
+fn sky_fbm(mut p: [f32; 2]) -> f32 {
+    let mut value = 0.0f32;
+    let mut amplitude = 0.5f32;
+    for _ in 0..4 {
+        value += amplitude * sky_value_noise(p);
+        p = [p[0] * 2.03 + 17.1, p[1] * 2.03 + 9.2];
+        amplitude *= 0.5;
+    }
+    value
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `SkyRadiance(dir)`: Rayleigh-like gradient, bounded sun disk/halo and optional
+/// deterministic clouds driven by `counts[2]` (cloud strength). Final channels are clamped to
+/// `[0, 32]` exactly like the shader.
+pub fn sky_radiance(dir: [f32; 3], constants: &PathTraceConstants) -> [f32; 3] {
+    let d = normalize(dir);
+    let zenith = [
+        constants.sky_zenith[0] * constants.sky_zenith[3],
+        constants.sky_zenith[1] * constants.sky_zenith[3],
+        constants.sky_zenith[2] * constants.sky_zenith[3],
+    ];
+    let horizon = [
+        constants.sky_horizon[0] * constants.sky_horizon[3],
+        constants.sky_horizon[1] * constants.sky_horizon[3],
+        constants.sky_horizon[2] * constants.sky_horizon[3],
+    ];
+    let up = d[1].clamp(0.0, 1.0);
+    let horizon_weight = (1.0 - up).powf(3.0);
+    let mut sky = [
+        zenith[0] + (horizon[0] - zenith[0]) * horizon_weight,
+        zenith[1] + (horizon[1] - zenith[1]) * horizon_weight,
+        zenith[2] + (horizon[2] - zenith[2]) * horizon_weight,
+    ];
+    if d[1] < 0.0 {
+        let factor = 1.0 + (0.25 - 1.0) * (-d[1]).clamp(0.0, 1.0);
+        for c in &mut sky {
+            *c *= factor;
+        }
+    }
+    let sun_dir = normalize([
+        constants.sun_direction[0],
+        constants.sun_direction[1],
+        constants.sun_direction[2],
+    ]);
+    let cos_sun = dot(d, sun_dir).clamp(0.0, 1.0);
+    let cos_radius = constants.sun_color[3].clamp(0.0, 1.0);
+    let disk = smoothstep(cos_radius - 0.0004, cos_radius + 0.0004, cos_sun);
+    let tight_halo = cos_sun.powf(300.0) * 0.35;
+    let broad_halo = cos_sun.powf(12.0) * 0.12;
+    let sun_visible = (sun_dir[1] * 4.0).clamp(0.0, 1.0);
+    let sun_scale =
+        constants.sun_direction[3] * (disk * 1.6 + tight_halo + broad_halo) * sun_visible;
+    for channel in 0..3 {
+        sky[channel] += constants.sun_color[channel] * sun_scale;
+    }
+    let cloud_strength = constants.counts[2].clamp(0.0, 1.0);
+    if cloud_strength > 0.0 && d[1] > 0.0 {
+        let inv_y = 1.35 / d[1].max(0.08);
+        let cloud_uv = [d[0] * inv_y + 3.1, d[2] * inv_y + 1.7];
+        let density = sky_fbm(cloud_uv);
+        let coverage = smoothstep(0.50, 0.78, density);
+        let horizon_fade = smoothstep(0.02, 0.22, d[1]);
+        let lit = (density * 1.2f32).clamp(0.0, 1.0);
+        let cloud_color = [
+            0.55 + (0.95 - 0.55) * lit + constants.sun_color[0] * 0.15 * cos_sun,
+            0.58 + (0.94 - 0.58) * lit + constants.sun_color[1] * 0.15 * cos_sun,
+            0.64 + (0.90 - 0.64) * lit + constants.sun_color[2] * 0.15 * cos_sun,
+        ];
+        let mix = coverage * horizon_fade * cloud_strength * 0.85;
+        for channel in 0..3 {
+            sky[channel] = sky[channel] + (cloud_color[channel] - sky[channel]) * mix;
+        }
+    }
+    [
+        sky[0].clamp(0.0, 32.0),
+        sky[1].clamp(0.0, 32.0),
+        sky[2].clamp(0.0, 32.0),
+    ]
+}
+
 fn ggx_alpha(roughness: f32) -> f32 {
     (roughness * roughness).max(1e-4)
 }
@@ -826,6 +943,10 @@ mod tests {
             "bool IntersectEntityBoxes(",
             "const uint count = min((uint)max(EntityBoxes[0].x, 0.0), 32u);",
             "if (useEntity)",
+            "float SkyValueNoise(float2 p)",
+            "float SkyFbm(float2 p)",
+            "const float disk = smoothstep(cosRadius - 0.0004, cosRadius + 0.0004, cosSun);",
+            "const float cloudStrength = saturate(Counts.z);",
             "RWTexture2D<float4> OutDirectDiffuse : register(u0);",
             "RWTexture2D<float4> OutIndirectDiffuse : register(u1);",
             "RWTexture2D<float4> OutDirectSpecular : register(u2);",
@@ -1010,6 +1131,77 @@ mod tests {
         assert!(
             ray_aabb_intersect([2.0, 0.0, -4.0], [0.0, 0.0, 1.0], min, max, 0.1, 100.0).is_none()
         );
+    }
+
+    #[test]
+    fn procedural_sky_is_deterministic_bounded_and_clouds_are_optional() {
+        let mut clear = PathTraceConstants::default();
+        clear.counts[2] = 0.0;
+        let zenith = sky_radiance([0.0, 1.0, 0.0], &clear);
+        let horizon = sky_radiance([1.0, 0.0, 0.0], &clear);
+        for value in zenith.into_iter().chain(horizon) {
+            assert!(value.is_finite());
+            assert!((0.0..=32.0).contains(&value));
+        }
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        assert!(
+            luma(horizon) > luma(zenith),
+            "horizon should be brighter than zenith"
+        );
+
+        let direction = normalize([0.3, 0.5, 1.0]);
+        let mut cloudy = clear;
+        cloudy.counts[2] = 0.8;
+        let a = sky_radiance(direction, &cloudy);
+        let b = sky_radiance(direction, &cloudy);
+        assert_eq!(
+            a, b,
+            "cloud noise must be deterministic for a direction/flag"
+        );
+        let clear_value = sky_radiance(direction, &clear);
+        let delta: f32 = (0..3).map(|i| (a[i] - clear_value[i]).abs()).sum();
+        assert!(
+            delta > 1.0e-4,
+            "nonzero cloud strength must alter sky at an upward ray"
+        );
+        for value in a.into_iter().chain(clear_value) {
+            assert!(value.is_finite() && (0.0..=32.0).contains(&value));
+        }
+        // Cloud coverage is faded out below the horizon.
+        let below = normalize([0.2, -0.5, 0.8]);
+        assert_eq!(sky_radiance(below, &clear), sky_radiance(below, &cloudy));
+    }
+
+    #[test]
+    fn procedural_sky_sun_disk_and_halo_add_bounded_energy() {
+        let mut constants = PathTraceConstants::default();
+        constants.counts[2] = 0.0;
+        constants.sun_direction = [0.5, 0.8, 0.2, 4.0];
+        constants.sun_color = [1.0, 0.96, 0.92, 0.9999];
+        let sun = normalize([0.5, 0.8, 0.2]);
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let on_sun = sky_radiance(sun, &constants);
+        let opposite = sky_radiance([-sun[0], -sun[1], -sun[2]], &constants);
+        assert!(
+            luma(on_sun) > luma(opposite) + 0.5,
+            "sun disk must add strong radiance"
+        );
+        assert!(on_sun.iter().all(|v| v.is_finite() && *v <= 32.0));
+        assert!(opposite.iter().all(|v| v.is_finite() && *v >= 0.0));
+        let mut no_sun = constants;
+        no_sun.sun_direction[3] = 0.0;
+        assert!(luma(on_sun) > luma(sky_radiance(sun, &no_sun)));
+        // Tight halo energy is larger near the sun than far from it at equal sky elevation.
+        let near = normalize([sun[0] + 0.02, sun[1], sun[2]]);
+        let far = normalize([sun[0], sun[1], sun[2] + 0.6]);
+        assert!(luma(sky_radiance(near, &constants)) > luma(sky_radiance(far, &constants)));
+        // Sun below the horizon contributes no disk/halo energy.
+        let mut below = constants;
+        below.sun_direction = [-0.5, -0.8, -0.2, 4.0];
+        let below_on = sky_radiance([-0.5, -0.8, -0.2], &below);
+        let mut below_off = below;
+        below_off.sun_direction[3] = 0.0;
+        assert_eq!(below_on, sky_radiance([-0.5, -0.8, -0.2], &below_off));
     }
 
     #[test]
