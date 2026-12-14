@@ -857,7 +857,8 @@ mod tests {
             "PathPayload exitHit;",
             "exitOrigin = Pe - Ne * RT_PATH_BIAS;",
             "exitOrigin = Pe + Ne * RT_PATH_BIAS;",
-            "exitDistance = exitHit.t;",
+            "exitDistance += exitHit.t;",
+            "internalBounce < 2",
             "radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);",
         ] {
             assert!(
