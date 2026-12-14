@@ -336,6 +336,20 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   NRC off + denoise off cloud **41.42 dB**. The cloud noise is introduced by the **RR denoiser**, not
   NRC and not the cloud PSO (which is oracle-identical). Next target: RR denoise guide/history on cloud
   pixels. `swarm-rr-cloud` is assigned.
+- Dynamic masked gate (2026-12-14, `dynamic-masked`; `renderer/tools/parity_compare.py` +
+  `parity_repro.py`): the recommended gate is implemented. The mask is rebuilt per report from the
+  per-pixel median of all captures (3+3), excludes **cloud + 4 px halo, foliage and HUD** (kept
+  **79.23%**), and uses only content/position rules, never the diff. On the six stable-settle captures:
+  masked A/A floor **50.15 dB**, masked cross-vendor **42.60 dB** (42.38–42.89, 9 pairs, sd 0.18), masked
+  MAE 0.00238, >0.05 0.600%. Gate: masked PSNR **≥41.5 dB** / MAE **≤0.0028** / >0.05 **≤0.8%**, required
+  masked floor **≥47.0 dB**; the whole frame (36.44 dB) and every region stay informational, and a
+  black/different/mismatched scene is `inconclusive` via the mask content/agreement preconditions.
+  **This is a regression bound, not parity**: the kept region is still 7.55 dB below its A/A floor.
+  **Provenance finding:** the six 2026-12-14 launches record different `build.jarSha256` content ids
+  (C++ `6b57…`/`25ab…`/`52f2…`, Rust `90a0…`/`61bb…`/`98bc…`), so that corpus cannot be replayed through
+  `capture --no-launch` or certified by the report's `mod_jar` check; a fresh one-deploy 3+3 run is the
+  remaining in-world step. Docs/tests: `renderer/docs/PARITY-REPRO.md` §5, 24 CPU tests (one corpus test
+  skipped unless `PARITY_CAPTURE_CORPUS` is set).
 - RDNA4/product audit (2026-12-14, `docs/RDNA4-AUDIT-2026-12-14.md`): the tree is **AMD-targeted but not
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
@@ -475,8 +489,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: land the offline-safe FFX trust verification, gate the cloud-excluded dynamic subset,
-  complete owner/legal/signing decisions and W7 merge review, then final cutover. Read
+- **W6/W7 next**: land the offline-safe FFX trust verification, run the implemented cloud-excluded
+  dynamic gate on a fresh one-deploy 3+3 session, complete owner/legal/signing decisions and W7 merge
+  review, then final cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).

@@ -1,5 +1,5 @@
 {
-  "_comment": "Quick in-session A/A on the dynamic pose (animated sky/water). Use for the A/A floor report only: the dynamic parity gate is informational, so the report certifies whether the cross-vendor delta is outside this floor, not pass/fail. For across-launch A/A use parity-dynamic.json with 'capture --launches 3'.",
+  "_comment": "Quick in-session A/A on the dynamic pose (animated sky/water). Use for the A/A floor only: the across-launch masked gate (`--gate dynamic-masked`) requires `parity-dynamic.json` with `capture --launches 3` so the 3+3 captures measure launch variance; the whole-frame `dynamic` gate remains informational. This file's three rows share one launch, so they do not measure launch-to-launch variance.",
   "pose": [20.17, 68.62, -381.82, 45.0],
   "profile": {},
   "scenarios": [
