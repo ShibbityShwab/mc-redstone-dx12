@@ -78,14 +78,70 @@ of the Java mod (the jar) therefore declares `Apache-2.0` in its
 =====================================================================
 
 AMD FidelityFX SDK:
-* Headers are vendored in `native/third_party/fsr4/`. Each vendored header
-  retains its AMD copyright and permission notice; the SDK's license is
-  reproduced in `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`.
-* AMD FidelityFX runtime binaries (`amd_fidelityfx_*.dll`) are NOT committed
-  to this repository. They remain copyrighted and licensed by Advanced Micro
-  Devices, Inc., and are obtained from AMD's FidelityFX SDK and loaded at
-  runtime by the user. Nothing in this repository grants rights to those
-  binaries.
+* Public FidelityFX SDK 2.4.0 headers are vendored in
+  `native/third_party/fsr4/`. Each vendored header retains its AMD copyright
+  and permission notice, and the SDK's full license text is reproduced in
+  `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`.
+* Distribution model for the AMD runtime binaries (owner decision D8,
+  2026-12-14): the five AMD-signed DX12 FidelityFX binaries are distributed
+  as a bundle with release installations and are NOT committed to this
+  repository. `.gitignore` excludes `*.dll`, and no AMD binary appears in
+  this repository's git history. The bundled set is:
+
+      amd_fidelityfx_dx12.dll                   (SDK file:
+                                                 amd_fidelityfx_loader_dx12.dll)
+      amd_fidelityfx_upscaler_dx12.dll
+      amd_fidelityfx_denoiser_dx12.dll
+      amd_fidelityfx_framegeneration_dx12.dll
+      amd_fidelityfx_radiancecache_dx12.dll
+
+  Release packaging installs them beside `dx12_mc.dll` in the instance's
+  `dx12mod/` directory (`scripts/deploy-dx12-26.4.ps1`) together with AMD's
+  notice (`AMD-FIDELITYFX-NOTICE.txt`), the full AMD license
+  (`LICENSE-FidelityFX-SDK.md`) and a SHA-256 manifest. Exact SDK version,
+  file versions, sizes, hashes, signatures and the canonical notice text are
+  recorded in `docs/DLL-BUNDLE-NOTICES.md`.
+* User-supplied installs remain supported. The native loaders search
+  `DX12_*_DLL_DIR`, then the `dx12_mc.dll` directory, then the system search
+  path, so a user may install the AMD SDK binaries from AMD; the deploy
+  script also accepts `-FsrDllDir` for a local SDK copy. Bundled and
+  user-supplied binaries are both governed by AMD's terms, not by this
+  repository's MIT or Apache-2.0 grants.
+* AMD's license for the bundled binaries. The vendored FidelityFX SDK license
+  applies a binary-redistribution grant to all files "except as noted below"
+  (lines 1-35, including a no-reverse-engineering condition and disclaimers).
+  Its exception list (lines 37-982) names the signed DX12 binaries at lines
+  649-657, and lines 983-992 place that exception list under this MIT-style
+  grant:
+
+      Copyright (C)  Advanced Micro Devices, Inc. All rights reserved.
+
+      Permission is hereby granted, free of charge, to any person obtaining a
+      copy of this software and associated documentation files (the
+      “Software”), to deal in the Software without restriction, including
+      without limitation the rights to use, copy, modify, merge, publish,
+      distribute, sublicense, and/or sell copies of the Software, and to
+      permit persons to whom the Software is furnished to do so, subject to
+      the following conditions:
+
+      The above copyright notice and this permission notice shall be included
+      in all copies or substantial portions of the Software.
+
+      THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+      EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+      MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+      IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+      CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+      TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+      SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+  This project's own MIT/Apache-2.0 grants do not extend to the AMD binaries;
+  the redistribution basis relied on is AMD's grant above. The deployed
+  loader is a renamed copy of the SDK file (the exception grant includes the
+  right to modify and distribute). Whether the exception list covers the
+  signed binaries as fully as this notice assumes is a question for the
+  owner/AMD (see `docs/DLL-BUNDLE-NOTICES.md` section 6); this file does not
+  represent AMD review or legal approval.
 
 Other SDK material:
 * Intel XeSS headers are vendored in `native/third_party/xess/` under the

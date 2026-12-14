@@ -66,10 +66,15 @@ Third-party components:
 
 * AMD FidelityFX SDK headers are vendored in `native/third_party/fsr4/` and
   retain AMD's copyright and license notices; see
-  `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`. AMD FidelityFX runtime
-  binaries are not committed to this repository. They remain
-  AMD-copyrighted and AMD-licensed, and are obtained and loaded at runtime by
-  the user.
+  `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`. The five AMD-signed
+  FidelityFX DX12 runtime binaries are distributed bundled with release
+  installations and are not committed to this repository (`.gitignore`
+  excludes `*.dll`); they are installed beside `dx12_mc.dll`. They remain
+  AMD-copyrighted and AMD-licensed and are not covered by the MIT grant
+  above. The AMD copyright and permission notice, the pinned versions/sizes/
+  SHA-256, and the bundle-versus-user-supplied distinction are recorded in
+  `NOTICE` section 4 and `docs/DLL-BUNDLE-NOTICES.md`. Installing those
+  binaries from a user-supplied AMD SDK copy remains supported.
 * Intel XeSS headers are vendored in `native/third_party/xess/` under the
   license in `native/third_party/xess/LICENSE.txt`; no XeSS runtime binary is
   committed. The NVIDIA NGX/DLSS SDK is not committed either.
