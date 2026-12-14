@@ -136,17 +136,14 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   invocation. Gate is artifact-based (`wpix` > 100 KiB + `png`); event lists/counters need
   Windows Developer Mode and are not gated. Report-only until it has a pass history.
 - **W6 static gates (CPU-only).** `static.abi_stub_audit` imports the canonical
-  `renderer/tools/abi/{gen_abi.py,stub_audit.py}` parsers and gates the 199-export /
-  197-Java / 2-orphan ABI contract with 0 unaccounted stubs. `static.validation_log_policy`
-  reads `renderer/tools/validation/{policy.json,evidence.json}` and the classifier
-  `audit_log.py`: 0 ERROR/CORRUPTION classes, warning 820 documented W2 debt only; a local
-  sink log is re-audited when present. `static.parity_evidence` recomputes the
-  `renderer/tools/parity/evidence.json` static gates (wall PSNR/MAE, HDR/FG 49 dB override),
-  verifies capture PNGs, and fails stale evidence. `static.lod_floor` /
-  `static.feature_status` read `renderer/tools/status/features.json`: shipped features must
-  be live, and LOD must stay above its 60 fps / 0.65x-oracle regression floor while the
-  optimization target remains documented. Evidence age limits are in `policy.json` `w6`;
-  changing an ABI count or freshness band is an owner-gated policy change.
+  `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
+  unaccounted stubs. `static.validation_log_policy` reads
+  `renderer/tools/validation/{policy,evidence}.json` (0 ERROR/CORRUPTION, warning 820
+  documented W2 debt; a local sink log is re-audited when present).
+  `static.parity_evidence` recomputes `renderer/tools/parity/evidence.json` static gates
+  and fails stale captures. `static.lod_floor` / `static.feature_status` verify
+  `renderer/tools/status/features.json`: shipped features live, LOD above its
+  60 fps / 0.65x-oracle floor. Evidence age/ABI counts live in `policy.json` `w6`.
 - Captures/logs are run artifacts; attach them to the case with `case attach` (copied under
   the ignored `factory/evidence/<case>/` so the case JSON records size + sha256).
 
@@ -190,10 +187,6 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 actory/offline-launch.json is absent. Benchmark-world reset (guard.world_install) runs before every client launch either way.
 - `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
 - ../docs/SPECS.md, ../docs/specs/sources.json, ../docs/specs/anchors.json, ../scripts/specs.py — pinned spec/reference layer (static.spec_pins).
-- ../renderer/tools/abi/{gen_abi.py,stub_audit.py,abi_manifest.json,intentional_stubs.txt} — ABI v1 inventory + bare-stub audit (static.abi_stub_audit).
-- ../renderer/tools/validation/{audit_log.py,policy.json,evidence.json} — validation-sink classifier, W2-debt policy, committed evidence summary (static.validation_log_policy).
-- ../renderer/tools/parity/evidence.json + ../renderer/tools/parity_compare.py + ../renderer/docs/PARITY.md — W6 parity metrics, thresholds, captures (static.parity_evidence).
-- ../renderer/tools/status/features.json — shipped-feature status matrix and LOD regression floor (static.feature_status, static.lod_floor).
 - **Benchmark world:** client tiers run `guard.world_install` first: a hash-verified template (fixed seed 20261213, fresh factory terrain) beside the Prism instance is copied over the factory save every run (manifest `bench/worlds/FrozenAB2.manifest.json` committed; world files not). A run cannot mutate the baseline world; the user save is untouched. Baseline is the per-row median of 3 core matrices (`docs/BENCHMARK-WORLD-2026-12-13.md`).
 - `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.
 - `../docs/BENCHMARKING-2026-12-12.md` — no official Minecraft Java benchmark; the `gfx` eval spec.
