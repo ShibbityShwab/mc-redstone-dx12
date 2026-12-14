@@ -95,10 +95,7 @@ fn main() {
         },
         Spec {
             id: "RtSunConeShadow",
-            source: repo
-                .join("native")
-                .join("shaders")
-                .join("rt_sun_cone_shadow.hlsl"),
+            source: manifest.join("hlsl").join("rt_sun_cone_shadow.hlsl"),
             output: "rt_sun_cone_shadow_shipped.dxil",
             defines: &[
                 "-DRT_SUN_CONE_SAMPLES=4",
@@ -111,7 +108,7 @@ fn main() {
         },
         Spec {
             id: "RtLighting",
-            source: repo.join("native").join("shaders").join("rt_lighting.hlsl"),
+            source: manifest.join("hlsl").join("rt_lighting.hlsl"),
             output: "rt_lighting_shipped.dxil",
             defines: &[
                 "-DRT_SUN_CONE_SAMPLES=4",
@@ -126,10 +123,7 @@ fn main() {
         },
         Spec {
             id: "RtReflections",
-            source: repo
-                .join("native")
-                .join("shaders")
-                .join("rt_reflections.hlsl"),
+            source: manifest.join("hlsl").join("rt_reflections.hlsl"),
             output: "rt_reflections_shipped.dxil",
             defines: &[],
             target: TARGET,

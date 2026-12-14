@@ -218,7 +218,7 @@ function Write-Dx12FfxRecord($Record) {
 
 $ffxManifest = Get-Dx12FfxManifest $repo
 $ffxNotice = Get-Dx12FfxNoticeText $repo
-$sdkLicencePath = Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'
+$sdkLicencePath = Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'
 if (-not (Test-Path -LiteralPath $sdkLicencePath)) { throw "missing AMD licence text: $sdkLicencePath" }
 $ffxLicenceText = [IO.File]::ReadAllText($sdkLicencePath)
 

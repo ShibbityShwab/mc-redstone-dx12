@@ -493,10 +493,9 @@ const DXIL_DEMO_ENTRY: EntryPoint = EntryPoint {
 
 // The authored sources are embedded from the frozen C++ oracle tree. `src/` is
 // four levels below the repo root, which is why the path starts with `../../../../`.
-const RT_SUN_CONE_SHADOW_HLSL: &str =
-    include_str!("../../../../native/shaders/rt_sun_cone_shadow.hlsl");
-const RT_LIGHTING_HLSL: &str = include_str!("../../../../native/shaders/rt_lighting.hlsl");
-const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_reflections.hlsl");
+const RT_SUN_CONE_SHADOW_HLSL: &str = include_str!("../hlsl/rt_sun_cone_shadow.hlsl");
+const RT_LIGHTING_HLSL: &str = include_str!("../hlsl/rt_lighting.hlsl");
+const RT_REFLECTIONS_HLSL: &str = include_str!("../hlsl/rt_reflections.hlsl");
 // NRC is W5-owned: the renderer keeps its own pinned copy (byte-identical to the frozen
 // `native/shaders/nrc_gi.hlsl` at `cpp-reference-2026-12-13`, SHA-256 below) so the stale
 // generated C++ header cannot become the Rust source of truth. `tests/catalog.rs` pins all
@@ -544,7 +543,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtSunConeShadow,
         display_name: "RT sun-cone shadow visibility mask",
-        source_path: "native/shaders/rt_sun_cone_shadow.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_sun_cone_shadow.hlsl",
         source: RT_SUN_CONE_SHADOW_HLSL,
         entry: SUN_CONE_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -570,7 +569,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtLighting,
         display_name: "RT radiance (RTGI) library",
-        source_path: "native/shaders/rt_lighting.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_lighting.hlsl",
         source: RT_LIGHTING_HLSL,
         entry: RADIANCE_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -598,7 +597,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtReflections,
         display_name: "RT water reflections library",
-        source_path: "native/shaders/rt_reflections.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_reflections.hlsl",
         source: RT_REFLECTIONS_HLSL,
         entry: REFLECTION_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -1460,8 +1459,6 @@ mod tests {
                 "renderer/crates/shaders/hlsl/nrc_gi.hlsl".to_owned()
             } else if shader.id == ShaderId::MvCs {
                 "renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl".to_owned()
-            } else if shader.cpp_header.is_some() {
-                format!("native/shaders/{}.hlsl", shader.id.slug())
             } else {
                 format!("renderer/crates/shaders/hlsl/{}.hlsl", shader.id.slug())
             };

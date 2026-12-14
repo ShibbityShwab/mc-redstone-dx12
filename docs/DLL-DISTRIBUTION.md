@@ -202,7 +202,7 @@ be loaded if it exports the right symbols.
 
 The five DLLs are the only AMD SDK binaries needed at runtime. The repository has
 one AMD licence text:
-`native/third_party/fsr4/LICENSE-FidelityFX-SDK.md` (992 lines).
+`renderer/LICENSES/AMD-FIDELITYFX-SDK.md` (992 lines).
 
 ### 4.1 Structure of the text
 

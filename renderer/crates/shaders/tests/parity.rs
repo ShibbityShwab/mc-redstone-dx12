@@ -295,9 +295,12 @@ fn every_native_hlsl_source_is_catalogued() {
         "the frozen tree's authored HLSL inventory moved; map the new file in the catalog"
     );
     for relative in &native_hlsl {
-        let matched = ALL_SHADERS
-            .iter()
-            .any(|shader| shader.source_path == relative.as_str());
+        // F1: the three RT libraries are now authored in the Rust crate; the frozen
+        // native copy is retained only as the oracle's checked-in text.
+        let moved = relative.replace("native/shaders/", "renderer/crates/shaders/hlsl/");
+        let matched = ALL_SHADERS.iter().any(|shader| {
+            shader.source_path == relative.as_str() || shader.source_path == moved.as_str()
+        });
         let nrc_pinned = relative == "native/shaders/nrc_gi.hlsl"
             && normalize_newlines(&read(relative)) == normalize_newlines(source(ShaderId::NrcGi));
         assert!(

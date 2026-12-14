@@ -222,7 +222,7 @@ function Test-Bundle([string]$Dir, $Facts) {
         Check ($prefix + 'AMD notice canonical') ((Normalize-Text (Get-Text $noticePath)) -eq $Facts.Notice) ''
     }
     $licencePath = Join-Path $Dir 'LICENSE-FidelityFX-SDK.md'
-    $repoLicence = Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'
+    $repoLicence = Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'
     Check ($prefix + 'AMD licence') ((Get-Sha $licencePath) -eq (Get-Sha $repoLicence)) $licencePath
     $sumsPath = Join-Path $Dir 'SHA256SUMS.txt'
     Check ($prefix + 'SHA256SUMS') (Test-Path -LiteralPath $sumsPath) $sumsPath
@@ -255,7 +255,7 @@ function Get-FfxProblems([string]$Dx12mod, $Facts, [string]$ExpectedDllSha) {
     $sumsPath = Join-Path $Dx12mod 'SHA256SUMS.txt'
     if (-not (Test-Path -LiteralPath $noticePath -PathType Leaf)) { $problems.Add('missing AMD-FIDELITYFX-NOTICE.txt') }
     elseif ((Normalize-Text (Get-Text $noticePath)) -ne $Facts.Notice) { $problems.Add('AMD notice does not match the canonical block') }
-    if ((Get-Sha $licencePath) -ne (Get-Sha (Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'))) {
+    if ((Get-Sha $licencePath) -ne (Get-Sha (Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'))) {
         $problems.Add('LICENSE-FidelityFX-SDK.md does not match the repository licence')
     }
     $total = [int64]0

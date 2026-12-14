@@ -2,7 +2,7 @@
 
 Status: owner-approved 2026-12-14. Basis: `docs/OWNER-DECISIONS.md` D8 ("bundle for
 one-install v1, if you accept the notice edits"), the vendored AMD FidelityFX SDK
-licence text at `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md`, and the
+licence text at `renderer/LICENSES/AMD-FIDELITYFX-SDK.md`, and the
 provenance inventory in `docs/PROVENANCE.md` / `docs/DLL-DISTRIBUTION.md`.
 
 This document is the **canonical record** for the bundled payload: the pinned
@@ -89,7 +89,7 @@ project's MIT or Apache-2.0 licences.
 Versions, sizes and SHA-256 are recorded in FIDELITYFX-MANIFEST.json and
 SHA256SUMS.txt installed with these files. The full AMD licence text is in
 LICENSE-FidelityFX-SDK.md (also in this repository at
-native/third_party/fsr4/LICENSE-FidelityFX-SDK.md).
+renderer/LICENSES/AMD-FIDELITYFX-SDK.md).
 
 Copyright (C)  Advanced Micro Devices, Inc. All rights reserved.
 
@@ -111,7 +111,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Basis: native/third_party/fsr4/LICENSE-FidelityFX-SDK.md. The exception list
+Basis: renderer/LICENSES/AMD-FIDELITYFX-SDK.md. The exception list
 (lines 37-982) names the five signed DX12 binaries at lines 649-657 and puts
 that list under the MIT-style grant at lines 983-992; the text above is that
 grant. The deployed loader is a renamed copy of the SDK file (the SDK name is
@@ -121,7 +121,7 @@ notice does not represent AMD review or approval of this distribution.
 
 ## 4. Licence basis (text only)
 
-`native/third_party/fsr4/LICENSE-FidelityFX-SDK.md` (992 lines) is structured as:
+`renderer/LICENSES/AMD-FIDELITYFX-SDK.md` (992 lines) is structured as:
 
 1. **Top grant, lines 1-35.** Applies to all files "except as noted below";
    permits installation, reproduction, copying and distribution **in binary
