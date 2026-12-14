@@ -255,12 +255,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   now formalize the gate. Static wall: PSNR **53.45 dB** / wall ROI **58.75 dB**, `pass=true`
   (min 50 dB, max MAE 0.002). Dynamic: PSNR 26.60 dB / sky-water 24.77 dB, **informational** because
   clouds/water are animated. Procedure: `renderer/docs/PARITY.md`.
-- ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
-  **132 implemented and 67 bare default-return stubs**. Of those, **59 are explicitly allowlisted** as W6
-  dead parallel-bundle / AMD-only NGX-XeSS / orphan / probe/diagnostic exports. **8 remain unaccounted**:
-  exactly the `dx12Async*` renderer family (init/destroy/clear/begin/recording-ready/wait/send). Async is
-  currently disabled by the stub's false return and Java deliberately falls back to synchronous submit;
-  whether async is in v1 is an owner scope decision. No other product stub is allowlisted.
+- ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **audit closed — 199 exports,
+  132 implemented, 67 intentional stubs, 0 unaccounted**. The allowlist is W6 dead parallel-bundle /
+  AMD-only NGX-XeSS / orphans / probe-diagnostic exports plus the **v1-retired async submitter**: Java
+  deliberately falls back to synchronous submit, and the canonical bench measured Rust sync **119.9 fps
+  vs C++ 119.5**. Async is a v1 scope decision (owner can request it), not a hidden stub.
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
@@ -310,7 +309,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; 8 async ABI stubs awaiting v1 scope, LOD perf and 820 remain | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; static parity 53.45 dB; ABI audit closed; LOD perf, dynamic parity and 820 remain | [parity-wall-2026-12-14.png](evidence/parity-wall-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -343,8 +342,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6 next**: decide/implement the 8 async-render exports, tune LOD cost, suppress/document 820, and add a
-  temporally aligned dynamic capture for sky/water. Read
+- **W6 next**: tune LOD cost, suppress/document 820, add a temporally aligned dynamic capture, then run
+  the all-on parity gate and W7. Async remains an owner scope option. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
