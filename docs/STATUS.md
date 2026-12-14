@@ -131,6 +131,10 @@ is a user-facing configuration, not a baseline.
     0.486, material/GPU probe clean, contact sheet bright. Still **incomplete Stage-C**: RR does not yet
     consume the four new signals, roughness/normal/emissive are not per-hit, entities are not in the
     TLAS, water is a Fresnel/diffuse carrier, and there is no temporal accumulation for the new signals.
+  - **Stage-C history slice (2026-12-14, `5cbb3aa`):** display-space preview history (camera-continuous,
+    ±0.06 clamp, 0.65 history mix) is active in-client at 1715×964; no copy failure or validation
+    errors; stage-on 102.39 fps, on-b 104.99 fps. It is not linear-HDR signal accumulation and does
+    not replace AMD RR; four-signal RR consumption remains the top Stage-C item.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
