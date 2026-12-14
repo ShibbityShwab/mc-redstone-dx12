@@ -1,0 +1,24 @@
+
+running 1 test
+install_loader-c0e87528d1f4f40e.exe : 
+At C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\scripts\qa-ins
+tall.ps1:104 char:13
++             & $FilePath @Arguments *> $LogPath
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+thread 'bundled_redstone_dlls_load_from_the_install_directory' (6192) panicked at 
+crates\ffx\tests\install_loader.rs:57:5:
+loader resolved 'amd_fidelityfx_dx12.dll' but the install layout is 'C:\Users\ShibbityShwab\Documents\deepseek-harness\
+default-workspace\mc-redstone-dx12-swarm\release-artifacts\bundle\fidelityfx-sdk-2.4.0\signedbin'
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test bundled_redstone_dlls_load_from_the_install_directory ... FAILED
+
+failures:
+
+failures:
+    bundled_redstone_dlls_load_from_the_install_directory
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s
+

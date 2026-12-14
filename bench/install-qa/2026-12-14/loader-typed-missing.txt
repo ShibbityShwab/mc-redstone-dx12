@@ -1,0 +1,9 @@
+
+running 3 tests
+test a_missing_dll_is_a_typed_error_not_a_panic ... [install-qa] typed DllNotFound (fixture): redstone_install_qa_missing.dll not found (searched: C:\Users\SHIBBI~1\AppData\Local\Temp\redstone-install-qa-missing-13700\redstone_install_qa_missing.dll [126], C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\renderer\target\debug\build\redstone-ffx\c0e87528d1f4f40e\out\redstone_install_qa_missing.dll [126], redstone_install_qa_missing.dll [126]); set DX12_FSR4_DLL_DIR to the directory containing the signed FidelityFX DLLs
+ok
+test a_missing_provider_is_a_typed_dll_not_found ... ignored, QA: run through scripts/qa-install.ps1 with an empty DX12_QA_MISSING_DIR
+test bundled_redstone_dlls_load_from_the_install_directory ... ignored, QA: needs the signed AMD DLLs; run through scripts/qa-install.ps1
+
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

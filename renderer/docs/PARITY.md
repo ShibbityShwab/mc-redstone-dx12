@@ -9,8 +9,10 @@ window resolution). Do not compare the old screenshot fallback.
 - `bench/scenarios/parity-static.json` — wall-facing pose, no animated sky/water
   in frame. This is the **strict renderer gate**.
 - `bench/scenarios/parity-dynamic.json` — normal view with animated clouds,
-  water and trees. This is **informational**; temporal animation alone moves
-  whole-frame PSNR by several dB.
+  water and trees. The whole-frame value is **informational**; the
+  `dynamic-masked` gate below thresholds the cloud+halo/foliage/HUD-excluded
+  region instead, because the whole-frame gap is a known non-opaque-material
+  delta (see `docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md`).
 
 Both scenarios run with the Redstone effects off so the comparison isolates the
 core renderer:
@@ -190,3 +192,46 @@ Validation/DRED clean. One in-game long-warm sample after the fix is 35.73 dB
 whole / 47.79 wall / 31.31 sky, radiance 0.3376 / 22.0% coverage. This is
 **mechanism evidence only**, not a parity gate: the A/A study above shows the
 single-capture metric is not attributable, and the three-sample mean is required.
+
+## Dynamic masked regression gate (2026-12-14)
+
+The dynamic-pose gap is not a general renderer regression. On the six
+stable-settle captures the squared error is **clouds 56.7%**, **foliage 21.5%**
+and sky 11.7% (mostly cloud spill), while the opaque wall (45% of the frame) is
+already at 1.5x its own A/A floor
+(`docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md`). Gating the whole frame therefore
+asks for a parity certification of a known, separately tracked material delta.
+
+The `dynamic-masked` gate (`renderer/tools/parity_repro.py report --gate
+dynamic-masked`) measures the **cloud + 4 px halo / foliage / HUD-excluded
+region** and keeps the whole frame and every excluded class informational:
+
+```text
+masked kept region            79.23% of the frame (excluded 20.77%)
+masked A/A floor              50.15 dB  (3 C++ pairs 50.15-50.36, 3 Rust 50.78-51.94)
+masked cross-vendor           42.60 dB median (42.38-42.89, 9 pairs, sd 0.18)
+masked MAE / >0.05%           0.00238 median (max 0.00251) / 0.600% (max 0.635%)
+whole frame (informational)   36.44 dB
+excluded (informational)      cloud 25.51 dB (57.1% SSE), foliage 32.85 (22.1%),
+                              HUD 49.30 (0.3%)
+```
+
+The gate thresholds are masked PSNR **≥ 41.5 dB**, masked MAE **≤ 0.0028**,
+masked `>0.05%` **≤ 0.8%**, with a required masked A/A floor **≥ 47.0 dB**. The
+PSNR threshold is 8.65 dB below the measured A/A floor (outside same-renderer
+noise) and 1.10 dB below the measured cross median, so it detects a >1.1 dB
+regression in the kept region while the corpus cross spread is 0.18 dB. This is
+a regression bound, **not** a parity claim: the kept region is still 7.55 dB
+below its A/A floor, and the excluded material deltas stay open work.
+
+The mask is rebuilt on every report from the per-pixel median of all captures
+(3+3), uses only colour/position rules on that content template (never the
+diff), and refuses to certify a scene it cannot prove: a black/failed frame, a
+different composition, a non-matching partition or a content (triangle) mismatch
+is `inconclusive`, not `pass`. Exact commands, mask rules, preconditions and the
+CPU test/corpus command are in
+[PARITY-REPRO.md](PARITY-REPRO.md) §3 and §5.
+
+Historical context: the older `dynamic` gate (`parity_compare --mode dynamic`)
+still exists as the informational whole-frame reading; it applies no parity
+threshold.

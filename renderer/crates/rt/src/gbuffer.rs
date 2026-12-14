@@ -8,19 +8,28 @@
 //!   6 UAVs live in a second table at `u0..u5`. The C++ oracle merged them on one table with the
 //!   UAV range based at descriptor offset 5 (`kUavBase = kSrvCount`, `rt_gbuffer.cpp:90-92`), the
 //!   exact "write a guide into t0" hazard class this layout removes.
-//! * **A 48-DWORD constant block that the HLSL declares word for word.** `InvVP` (16), `CurVP`
-//!   (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4). The oracle's block is 44 words with
-//!   only the two W rows of the VP matrices; the port keeps the whole matrices because the guide
-//!   formulas need the full inverse and the linear-depth clip space.
+//! * **A 56-DWORD constant block that the HLSL declares word for word.** `InvVP` (16), `CurVP`
+//!   (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4), the LabPBR header (4) and `PrevW`
+//!   (4, the previous frame's W row for the motion guide's linear-depth delta).
 //!
 //! Outputs (one 3-slot frame ring, `RGBA16F`/`R32F`, left in `NON_PIXEL_SHADER_RESOURCE`):
 //! normals `(octa RG | roughness | material)`, diffuse/specular albedo (sqrt-encoded),
 //! `linearDepth` `0 = sky`, motion `(prevUV-curUV, prevZ-curZ)`, hit count.
 //!
-//! The concrete depth/motion handles the oracle took from the FSR capture are not part of the
-//! W4.7 ABI (Java passes colour, visibility, the water mask and the camera block). [`GbufferRuntime`]
-//! takes them as [`GbufferInputs`]; the JNI layer feeds the depth the mask dispatch already received
-//! and `None` for motion, and the status line reports which guides were REAL.
+//! **No-surface classification.** A texel is "no surface" exactly when the raw reversed-Z depth
+//! satisfies the shared [`SkyDepth::is_sky`] rule (`<= 3e-4`): sky, the 26.4 far-plane sky band and
+//! cloud/transparent texels share that band (the parity pose's clouds are ~319 blocks out,
+//! reversed-Z 1.57e-4) — the same rule the NRC sky guard already applies. Those texels get the
+//! `linearDepth = 0` sentinel and neutral guides, so the Ray
+//! Regeneration denoiser passes them through (`linearDepthBounds`) and the RR resolve's own
+//! `linZ == 0` guard leaves their visibility at 1. Before this, only an *exactly* zero depth was
+//! sky, so cloud pixels ran AMD's surface contract with a depth-derived normal and an albedo
+//! estimated from the alpha-blended cloud colour, which is ill-posed and produced a streaked
+//! visibility field over the cloud footprint.
+//!
+//! The depth handle is the one the mask dispatch received; the motion handle is the shared FSR4
+//! capture's MV texture (the same one `native/src/rt_gbuffer.cpp` consumes), supplied by the JNI
+//! layer. The status line reports which guides were REAL.
 
 #![allow(unsafe_code)] // the guide readback records D3D12 copies; the block carries a SAFETY note.
 
@@ -28,7 +37,7 @@ use redstone_diag::{counter, evidence};
 use redstone_gpu::Device;
 use redstone_gpu::GpuFormat;
 use redstone_gpu::cmd::CommandContext;
-use redstone_gpu::contracts::{BufferDescription, StrideBytes};
+use redstone_gpu::contracts::{BufferDescription, SkyDepth, StrideBytes};
 use redstone_gpu::descriptor::DescriptorWriter;
 use redstone_gpu::resource::{
     Buffer, BufferUsage, MapAccess, ResourceUse, SrvViewDescription, Texture, TextureDescription,
@@ -47,8 +56,25 @@ pub const SRV_COUNT: u32 = 10;
 /// UAVs in the guide table (`u0..u5`).
 pub const UAV_COUNT: u32 = 6;
 
-/// Root-constant DWORDs: 48 for the camera/size/flags block plus the 4-word LabPBR header.
-pub const CONSTANT_DWORDS: usize = 52;
+/// Root-constant DWORDs: the camera/size/flags block (48) + the LabPBR header (4) + `PrevW` (4).
+pub const CONSTANT_DWORDS: usize = 56;
+
+/// The reversed-Z epsilon that separates a "no surface" texel (sky, the 26.4 far-plane sky band,
+/// cloud/transparent pixels) from real geometry.
+///
+/// This is the shared [`SkyDepth::FAR_EPSILON`] rule the NRC sky guard (`IsSkyDepth`) uses, and the
+/// value the guide HLSL (`GBUF_SKY_EPS`) declares. The two must stay equal: the guide writes the
+/// `linearDepth = 0` sentinel for exactly these texels so the Ray Regeneration denoiser's
+/// `linearDepthBounds` passthrough and the resolve's `linZ == 0` guard leave clouds untouched.
+pub const NO_SURFACE_DEPTH_EPSILON: f32 = SkyDepth::FAR_EPSILON;
+
+/// `true` when a raw reversed-Z depth is "no surface" (sky/cloud/far) by the shared [`SkyDepth`]
+/// oracle. This is the CPU mirror of the HLSL `isSky` test; the two are pinned together by
+/// `the_hlsl_uses_the_shared_no_surface_epsilon`.
+#[must_use]
+pub fn is_no_surface_depth(reversed_z: f32) -> bool {
+    SkyDepth::is_sky(reversed_z)
+}
 
 /// Frame-ring slots (one complete guide set per in-flight frame).
 pub const RING_SLOTS: u32 = 3;
@@ -161,7 +187,8 @@ impl GuideSlot {
 pub struct GbufferInputs<'a> {
     /// Scene depth (reversed-Z); `None` makes every texel sky.
     pub depth: Option<&'a Texture>,
-    /// Motion vectors in pixels; `None` writes a zero guide (the W4.7 ABI has no MV handle).
+    /// Motion vectors in pixels (the shared FSR4 capture's MV texture); `None` writes a zero guide
+    /// and the provenance line reports `motion=MISSING`.
     pub motion: Option<&'a Texture>,
     /// Sun visibility mask.
     pub visibility: Option<&'a Texture>,
@@ -324,11 +351,12 @@ impl Default for GbufferConfig {
     }
 }
 
-/// The 52-DWORD constants block, in the shader's register order.
+/// The 56-DWORD constants block, in the shader's register order.
 #[derive(Debug, Clone, Copy)]
 pub struct GbufConstants {
-    /// 52 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
-    /// then the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`materialPad`.
+    /// 56 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
+    /// the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`materialPad` (4) and
+    /// `PrevW` (4, the previous frame's W row for the motion guide's linear-depth delta).
     pub words: [u32; CONSTANT_DWORDS],
 }
 
@@ -355,13 +383,25 @@ impl GbufConstants {
         Self { words }
     }
 
-    /// `InvVP` at words 0..15 and `CurVP` at 16..31.
-    pub fn set_matrices(&mut self, inv_view_proj: &[f32; 16], view_proj: &[f32; 16]) {
+    /// `InvVP` at words 0..15, `CurVP` at 16..31 and `PrevW` at 52..55.
+    ///
+    /// `PrevW` is the W row of the previous frame's world->clip matrix: the same layout the C++
+    /// oracle copies (`memcpy(pc.prevW, cam.prevViewProj + 12, sizeof(float) * 4)`), so the guide
+    /// can write the FFX `motionVectors.z` contract (`PreviousLinearDepth - CurrentLinearDepth`).
+    pub fn set_matrices(
+        &mut self,
+        inv_view_proj: &[f32; 16],
+        view_proj: &[f32; 16],
+        prev_view_proj: &[f32; 16],
+    ) {
         for (index, value) in inv_view_proj.iter().enumerate() {
             self.words[index] = value.to_bits();
         }
         for (index, value) in view_proj.iter().enumerate() {
             self.words[16 + index] = value.to_bits();
+        }
+        for (index, value) in prev_view_proj[12..16].iter().enumerate() {
+            self.words[52 + index] = value.to_bits();
         }
     }
 
@@ -948,7 +988,8 @@ impl GbufferRuntime {
             "guides normal=DERIVED(depth,silhouette-guarded,SHARED) \
              albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) \
              roughness=TABLE(default {:.2}{}) material=TABLE(0=opaque{}) \
-             labpbr={} depth={depth} motion={motion} signal=direct-diffuse",
+             labpbr={} depth={depth} motion={motion} \
+             no-surface=sky+cloud+far(reversed-Z<={:.1e}) signal=direct-diffuse",
             self.config.default_roughness,
             if self.last_water_real {
                 format!("/water {:.2}", self.config.water_roughness)
@@ -964,6 +1005,7 @@ impl GbufferRuntime {
             } else {
                 "MISSING (no material table)".to_owned()
             },
+            NO_SURFACE_DEPTH_EPSILON,
         )
     }
 
@@ -1394,7 +1436,11 @@ impl GbufferRuntime {
 
         let sun = camera.sun_towards();
         let mut constants = GbufConstants::zeroed();
-        constants.set_matrices(&camera.inv_view_proj, &camera.view_proj);
+        constants.set_matrices(
+            &camera.inv_view_proj,
+            &camera.view_proj,
+            &camera.prev_view_proj,
+        );
         constants.set_camera_position(camera.position);
         constants.set_sun(sun, self.config.sun_strength);
         constants.set_size(width, height);
@@ -1607,11 +1653,11 @@ mod tests {
     }
 
     #[test]
-    fn the_constants_block_is_52_dwords() {
+    fn the_constants_block_is_56_dwords() {
         let constants = GbufConstants::zeroed();
         assert_eq!(constants.words.len(), CONSTANT_DWORDS);
-        assert_eq!(CONSTANT_DWORDS * 4, 208, "52 DWORDs = 208 B");
-        assert_eq!(std::mem::size_of::<GbufConstants>(), 52 * 4);
+        assert_eq!(CONSTANT_DWORDS * 4, 224, "56 DWORDs = 224 B");
+        assert_eq!(std::mem::size_of::<GbufConstants>(), 56 * 4);
     }
 
     #[test]
@@ -1620,7 +1666,11 @@ mod tests {
         let identity: [f32; 16] = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
-        constants.set_matrices(&identity, &identity);
+        let mut previous: [f32; 16] = [0.0; 16];
+        for (index, value) in previous.iter_mut().enumerate() {
+            *value = index as f32;
+        }
+        constants.set_matrices(&identity, &identity, &previous);
         constants.set_camera_position([1.0, 2.0, 3.0]);
         constants.set_sun([0.0, 1.0, 0.0], 0.85);
         constants.set_size(857, 482);
@@ -1648,6 +1698,35 @@ mod tests {
         assert_eq!(constants.words[49], 2048, "table hash slots");
         assert_eq!(constants.words[50], 4096, "section hash slots");
         assert_eq!(constants.words[51], 0, "material pad");
+        // PrevW = floats 12..15 of prevViewProj (the oracle's `cam.prevViewProj + 12`).
+        for index in 0..4 {
+            assert_eq!(
+                f32::from_bits(constants.words[52 + index]),
+                12.0 + index as f32,
+                "PrevW"
+            );
+        }
+    }
+
+    #[test]
+    fn the_no_surface_classification_is_the_shared_sky_depth_rule() {
+        // Exact-GF sky clear, the measured 26.4 far-plane band, and cloud/far texels: no surface.
+        assert!(is_no_surface_depth(0.0));
+        assert!(is_no_surface_depth(SkyDepth::MEASURED_FAR_SKY));
+        assert!(is_no_surface_depth(1.569e-4), "cloud band");
+        assert!(
+            is_no_surface_depth(SkyDepth::FAR_EPSILON),
+            "boundary is inclusive"
+        );
+        // Real geometry: 2.5e-3 reversed-Z is ~20 blocks (beyond ~167 blocks is inside the band by
+        // design, the NRC rule's documented acceptance).
+        assert!(!is_no_surface_depth(2.5e-3));
+        assert!(!is_no_surface_depth(0.5));
+        // `is_sky` rejects what cannot be a reversed-Z surface depth.
+        assert!(!is_no_surface_depth(-1.0));
+        assert!(!is_no_surface_depth(f32::NAN));
+        assert!(!is_no_surface_depth(f32::INFINITY));
+        assert_eq!(NO_SURFACE_DEPTH_EPSILON, 3.0e-4);
     }
 
     #[test]
@@ -1675,9 +1754,15 @@ mod tests {
         ] {
             assert!(source.contains(needle), "missing {needle}");
         }
-        // Sky linear depth is 0 and the sky epsilon is the oracle's 1e-6.
-        assert!(source.contains("GBUF_SKY_EPS 1e-6"));
+        // The no-surface rule is the shared `SkyDepth::FAR_EPSILON` (3e-4), not 1e-6: sky, the
+        // 26.4 far-plane band and cloud/transparent texels all get the 0 sentinel.
+        assert!(source.contains("GBUF_SKY_EPS 3e-4"));
+        assert!(source.contains("(depth >= 0.0) && (depth <= GBUF_SKY_EPS)"));
         assert!(source.contains("LinearDepthOut[id.xy] = 0.0"));
+        // The motion guide's B channel is the FFX contract (Previous - Current linear depth).
+        assert!(source.contains("float4 PrevW;"));
+        assert!(source.contains("dot(PrevW, float4(P, 1.0))"));
+        assert!(source.contains("prevLinearDepth - linearDepth"));
         // The LabPBR lookup is guarded exactly like the oracle's `gMaterialRows == 0` path.
         assert!(
             source.contains("materialRows > 0u && tableHashSlots > 0u && sectionHashSlots > 0u")
@@ -1699,6 +1784,7 @@ mod tests {
             "uint tableHashSlots;",
             "uint sectionHashSlots;",
             "uint materialPad;",
+            "float4 PrevW;",
         ];
         let mut offset = 0;
         for declaration in order {
@@ -1711,8 +1797,8 @@ mod tests {
             );
             offset = position;
         }
-        // 16 + 16 + 4 + 4 + 4 + 4 + 4 = 52 DWORDs; the Rust setters use exactly these offsets.
-        assert_eq!(16 + 16 + 4 * 4 + 4, CONSTANT_DWORDS);
+        // 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 = 56 DWORDs; the Rust setters use exactly these offsets.
+        assert_eq!(16 + 16 + 4 * 4 + 4 + 4, CONSTANT_DWORDS);
     }
 
     #[test]

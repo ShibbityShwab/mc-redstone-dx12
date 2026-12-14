@@ -170,9 +170,15 @@ function Resolve-Dx12FabricApi([string]$Explicit, [string]$RepoRoot, [string]$Mc
         }
         return (Resolve-Path -LiteralPath $env:DX12_FABRIC_API_JAR).Path
     }
-    $installed = Get-ChildItem (Join-Path $McDir 'mods') -Filter 'fabric-api-*.jar' -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($installed) { return $installed.FullName }
+    # Only a real mods\ directory is searched. Passing a FILE to Get-ChildItem used to return
+    # that file, so a jar that had been written to a file named `mods` was reported as the
+    # installed Fabric API (install QA finding F1).
+    $modsDir = Join-Path $McDir 'mods'
+    if (Test-Path -LiteralPath $modsDir -PathType Container) {
+        $installed = Get-ChildItem -LiteralPath $modsDir -File -Filter 'fabric-api-*.jar' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($installed) { return $installed.FullName }
+    }
     $legacy = Get-Dx12LegacyWorkspace $RepoRoot
     $cands = @(
         (Join-Path $legacy '.tmp\fabric-api-26.4\fabric-api-0.169.2+26.4.jar')

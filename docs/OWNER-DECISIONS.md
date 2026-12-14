@@ -68,10 +68,15 @@ this repo; if you want a neutral name, it needs a search we cannot run.
 
 ### 2.0 The fact that makes this a decision, not a preference
 
-**A fresh install today gets FSR 4 Native AA and HDR auto — and no ray tracing, no
-Frame Generation, no Radiance Caching, no LOD.** The Java field
-defaults are off — `render_scale=100`, `rt_shadows=0`, `rt_denoise=0`,
-`rt_hand_denoise=0`, `rt_nrc=0`, `amd_fg=0`, `lod_enabled=0`, `hud_native=0`
+**A fresh install today gets the owner-approved all-on profile.** The Java field
+defaults are `render_scale=67`, `hud_native=1`, `rt_shadows=1`, `rt_denoise=1`,
+`rt_hand_denoise=1`, `rt_nrc=1`, `amd_fg=1`, `hdr=1` (auto), `lod_enabled=0`
+([Dx12Config.java](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java));
+the all-on default landed in `632e38b` and is tested by `Dx12ConfigDefaultsTest`.
+LOD remains off pending the batching/correctness work.
+The historical compatibility profile was `render_scale=100`,
+`rt_shadows=0`, `rt_denoise=0`, `rt_hand_denoise=0`, `rt_nrc=0`, `amd_fg=0`,
+`lod_enabled=0`, `hud_native=0`
 ([Dx12Config.java:142](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L142),
 [:179](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L179),
 [:191](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L191),
@@ -79,16 +84,14 @@ defaults are off — `render_scale=100`, `rt_shadows=0`, `rt_denoise=0`,
 [:217](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L217),
 [:263](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L263),
 [:284](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L284),
-[:404](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L404));
-only `hdr=1` (auto) is on. The "shipped all-on profile" is a key block applied by
-the harness/owner instance ([bench.ps1](../scripts/bench.ps1), "Shipped profile"
-block), not a code default.
+[:404](../java-mod/src/main/java/com/xgdt/dx12/config/Dx12Config.java#L404)).
+The "shipped all-on profile" is now also enforced by the harness/owner instance
+([bench.ps1](../scripts/bench.ps1), "Shipped profile" block).
 
-There is also **no preset mechanism** in the Java UI (grep: no product preset code;
-`PRODUCT.md` §4 item 1 promises Quality/Balanced/Performance/Compatibility). So choosing a
-default means either editing eight field defaults or building the preset UI. Doing
-nothing ships a compatibility renderer with FSR 4 at 1:1 and no ray tracing — which
-is a third option nobody asked for, but it *is* what silence selects.
+There is still **no preset mechanism** in the Java UI (grep: no product preset code;
+`PRODUCT.md` §4 item 1 promises Quality/Balanced/Performance/Compatibility). The
+owner chose all-on directly in the field defaults; a clean preset remains post-v1
+UI work, not a W7 dependency.
 
 ### D2 — All-on vs clean profile
 

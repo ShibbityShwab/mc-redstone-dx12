@@ -109,7 +109,7 @@ probe under a factory GPU lease.
 | Material store | `rt::materials` | block table (`blockId, rgb, flags`), per-node 16³ grids, 2048-slot table hash, 4096-slot section hash, flat grids, flags; the oracle's `jni_bridge_p5.cpp` layouts |
 | Scene glue | `rt::scene`/`rt::accel` | `set_materials`/`set_material_grid` rebroadcast into the G-buffer view and reclassify the glass set on **either** arrival order; `material_at`/`material_albedo_at`/counts |
 | Glass classification | `rt::scene` | translucent quad → base cell → glass id set → world-space triangle stream in `GlassSet::replace_section`; `dx12RtGlassMask` non-empty |
-| G-buffer LabPBR | `rt::gbuffer`/`rt_gbuffer.hlsl` | `t5..t9` structured buffers replace the 1×1 dummies; 52-DWORD constants; per-pixel albedo override from the table |
+| G-buffer LabPBR | `rt::gbuffer`/`rt_gbuffer.hlsl` | `t5..t9` structured buffers replace the 1×1 dummies; 56-DWORD constants (52 + `PrevW`); per-pixel albedo override from the table |
 | Block lights | `rt::lights`/`rt::rtpso::RadiancePipeline` | 256-light store, camera-centred 16³ candidate grid (cap 24), per-ring-set `LightData`/`LightGrid` UPLOAD buffers, `PassParams.w` from `dx12RtxLightsCount` |
 | ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtxMaterialsSet/Count`, `dx12RtSectionMaterials`, `dx12RtMaterialSections/At`, `dx12RtxMaterialAlbedoAt`, `dx12RtxLightsConfigure/Set/Count` (199 exports kept) |
 | Probes | `rt/tests/gbuffer_gpu.rs` (2), `rt/tests/radiance_gpu.rs` (lights block), `redstone-native` ABI test | material albedo override, glass triangles/coverage, 4-light radiance lift, clean validation/DRED |
@@ -1038,8 +1038,10 @@ ABI test):
 `t5..t9` are now `StructuredBuffer` SRVs (table 16 B stride, table hash 16 B, grids 4 B, section
 hash 16 B, flags 4 B), bound from `rt::gbuffer`'s own UPLOAD buffers (empty 1-element buffers and
 zero counts when no table exists). The constant block grew from 48 to **52 DWORDs** with
-`uint materialRows, tableHashSlots, sectionHashSlots, materialPad`; `rt::compute::ComputePipeline`
-takes the constant count per pipeline, so the hand denoiser stays at 48. The lookup is the oracle's
+`uint materialRows, tableHashSlots, sectionHashSlots, materialPad`, and to **56 DWORDs** on
+2026-12-14 with `float4 PrevW` (the previous frame's W row for the motion guide's linear-depth
+delta); `rt::compute::ComputePipeline` takes the constant count per pipeline, so the hand denoiser
+stays at 48. The lookup is the oracle's
 code, with absolute world `P` from the full inverse VP: section hash → grid index → cell id → table
 hash → row → `albedo = asfloat(row.yzw)`, guarded by all three counts being non-zero.
 

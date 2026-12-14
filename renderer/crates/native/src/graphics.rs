@@ -1154,6 +1154,39 @@ mod tests {
             }
         }
 
+        /// Minecraft 26.4's `RenderPipelines.clouds` (fancy clouds), exactly as the Java packer
+        /// writes it:
+        ///
+        /// * location `pipeline/clouds`, shaders `core/clouds`, `BlendFunction.TRANSLUCENT`,
+        ///   `PrimitiveTopology.QUADS`, `DepthStencilState.DEFAULT`,
+        ///   `withCull(hasBackFaceCulling=true)` and **no** `withVertexBinding` (the vertex
+        ///   shader expands quads from `gl_VertexIndex` and `CloudFaces`);
+        /// * bind group layouts PROJECTION + DYNAMIC_TRANSFORMS + FOG + CLOUD_INFO (four CBVs,
+        ///   b0..b3) plus `CloudFaces`, an `isamplerBuffer` -> wire binding type 2 (texel SRV, t4).
+        ///
+        /// `DepthStencilState.DEFAULT` is `(CompareOp.GREATER_THAN_OR_EQUAL, writeDepth = true)`
+        /// (javap of the client jar), i.e. D32_FLOAT / write=1 / cmp5 in the native evidence line.
+        fn clouds() -> Self {
+            Self {
+                color_count: 1,
+                color_bytes: target(6, TARGET_BLEND_ALPHA),
+                has_depth: true,
+                depth_bytes: {
+                    let mut bytes = 51i32.to_le_bytes().to_vec(); // D32_FLOAT
+                    bytes.push(1); // DepthStencilState.DEFAULT.writeDepth
+                    bytes.push(5); // CompareOp.GREATER_THAN_OR_EQUAL
+                    bytes
+                },
+                topology: 7, // PrimitiveTopology.QUADS
+                cull: 1,     // CloudParameters.hasBackFaceCulling
+                polygon: 0,
+                elements: Vec::new(),
+                semantics: Vec::new(),
+                entries: vec![(0, 0), (0, 1), (0, 2), (0, 3), (2, 4)],
+                tail: Vec::new(),
+            }
+        }
+
         fn build(&self) -> Vec<u8> {
             let mut w = Writer::new()
                 .i32(VS.len() as i32)
@@ -1276,6 +1309,80 @@ mod tests {
                 dst_alpha: 9,
                 alpha_op: 0,
             })
+        );
+    }
+
+    /// The vanilla cloud pass is a translucent, depth-writing, QUADS-only draw with an empty
+    /// vertex layout. This pins the whole native translation against the 26.4 pipeline
+    /// definition (see [`Desc::clouds`]) and against the evidence line the DLL logs:
+    ///
+    /// ```text
+    /// topo=QUADS(7) raster=solid/back/ccw rt=[RGBA8_UNORM/maskF/blend11>9]
+    /// depth=D32_FLOAT/write=1/cmp5 inputs=0 bindings=[b0,b1,b2,b3,t4]
+    /// ```
+    ///
+    /// It exists because the dynamic-pose C++/Rust gap was attributed to this pass ("coverage
+    /// realised per-pixel instead of blended"). Any future attempt to close that gap by changing
+    /// the cloud PSO (alpha-to-coverage, a cutout alpha test, dropped depth writes, a different
+    /// blend) has to break this test first.
+    #[test]
+    fn clouds_pipeline_is_the_264_translucent_quad_pass() {
+        let desc = parse_desc(&Desc::clouds().build()).expect("cloud descriptor parses");
+
+        assert_eq!(desc.topology, PrimitiveTopology::Quads);
+        assert_eq!(topology_label(desc.topology), "QUADS");
+        assert!(desc.cull_enabled, "fancy clouds cull back faces");
+        assert_eq!(desc.polygon_mode, 0);
+        // No vertex binding at all: the VS expands the quad from the cloud-faces texel buffer.
+        assert!(desc.vertex_elements.is_empty());
+        assert!(
+            redstone_gpu::corrected_vertex_strides(&desc.vertex_elements)
+                .expect("empty layout")
+                .is_empty()
+        );
+
+        // TRANSLUCENT = SRC_ALPHA / INV_SRC_ALPHA for colour, ONE / INV_SRC_ALPHA for alpha.
+        assert_eq!(desc.color_targets.len(), 1);
+        let target = desc.color_targets[0];
+        assert_eq!(
+            target.format,
+            Some(GpuFormat::try_new(6).expect("RGBA8_UNORM"))
+        );
+        assert_eq!(target.write_mask, 0x0F);
+        assert_eq!(target.blend, Some(BlendState::ALPHA));
+        assert_eq!(color_target_summary(&desc), "[RGBA8_UNORM/maskF/blend11>9]");
+
+        // DepthStencilState.DEFAULT = (GREATER_THAN_OR_EQUAL, writeDepth = true).
+        assert_eq!(
+            desc.depth,
+            Some(DepthState {
+                format: GpuFormat::try_new(51).expect("D32_FLOAT"),
+                write: true,
+                compare: 5,
+            })
+        );
+        assert_eq!(depth_summary(&desc), "D32_FLOAT/write=1/cmp5");
+
+        // Four CBVs (Projection, DynamicTransforms, Fog, CloudInfo) then the CloudFaces texel
+        // buffer at t4. A sampler binding here would mean the wire type was misread.
+        assert_eq!(desc.bindings.len(), 5);
+        assert!(
+            desc.bindings[..4]
+                .iter()
+                .all(|binding| binding.kind == BindingKind::ConstantBuffer)
+        );
+        for (index, binding) in desc.bindings[..4].iter().enumerate() {
+            assert_eq!(binding.register, index as u32);
+        }
+        assert_eq!(desc.bindings[4].kind, BindingKind::TexelBuffer);
+        assert_eq!(desc.bindings[4].register, 4);
+        assert_eq!(desc.bindings[4].kind.static_sampler(), None);
+        assert_eq!(binding_summary(&desc.bindings), "[b0,b1,b2,b3,t4]");
+
+        // The rasterizer the evidence line reports.
+        assert_eq!(
+            rasterizer_summary(rasterizer_state(&desc)),
+            "solid/back/ccw"
         );
     }
 

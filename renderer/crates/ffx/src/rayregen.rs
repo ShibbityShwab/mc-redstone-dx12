@@ -2040,6 +2040,11 @@ pub struct LiveDispatchInputs<'a> {
     pub output: &'a Texture,
     pub render_size: (u32, u32),
     pub camera: RtDenoiseCamera,
+    /// This frame's subpixel projection jitter in render pixels (the FSR4 capture's
+    /// `jitterPx/jitterPy`), fed to the denoiser as `jitterOffsets` so temporal history is
+    /// reprojected through the projection that actually rendered the frame. Zero when no
+    /// capture exists (the legacy probe path).
+    pub jitter: (f32, f32),
     pub frame_phase: u32,
     pub reset: bool,
 }
@@ -2756,11 +2761,14 @@ impl RayRegenRuntime {
                 };
                 let line = format!(
                     "[rt-denoise] dispatch ok: {width}x{height} route={} signal={} frame={} \
-                     reset={} slot={} provider='{}' ({millis:.2} ms, dispatches={})",
+                     reset={} jitter=({:.2},{:.2}) slot={} provider='{}' ({millis:.2} ms, \
+                     dispatches={})",
                     route.name(),
                     signal,
                     frame_index,
                     u8::from(reset),
+                    inputs.jitter.0,
+                    inputs.jitter.1,
                     slot,
                     provider
                         .as_ref()
@@ -2819,21 +2827,25 @@ fn live_guide(
     unsafe { guide_resource(role, texture.raw(), state) }
 }
 
-fn live_common_desc(
-    list: &ID3D12GraphicsCommandList,
+/// Build the CPU-side denoiser descriptor (everything except the command list).
+///
+/// Split out so a CPU test can pin the contract fields (`jitterOffsets`, the linear depth
+/// bounds, the reset flag and the camera delta) without a D3D12 device.
+fn live_denoiser_desc(
     guides: &[FfxApiResource; 5],
     camera: &RtDenoiseCamera,
     render_size: (u32, u32),
     frame_index: u32,
     reset: bool,
     camera_position_delta: [f32; 3],
+    jitter: (f32, f32),
 ) -> DispatchDescDenoiser {
     DispatchDescDenoiser {
         header: FfxApiHeader {
             r#type: FFX_API_DISPATCH_DESC_TYPE_DENOISER,
             next: ptr::null_mut(),
         },
-        command_list: Interface::as_raw(list),
+        command_list: ptr::null_mut(),
         linear_depth: guides[0],
         motion_vectors: guides[1],
         normals: guides[2],
@@ -2844,7 +2856,15 @@ fn live_common_desc(
             y: 1.0,
             z: 1.0,
         },
-        jitter_offsets: FfxApiFloatCoords2D { x: 0.0, y: 0.0 },
+        // `ffx_denoiser.h`: "The subpixel jitter offset applied to the camera projection.
+        // (Expressed in screen pixels)". The frame IS jittered (the FSR4 Halton jitter mutates
+        // the world projection), so a constant (0,0) misstates the projection the denoiser
+        // must reproject history with. The frozen C++ host passes the capture's `jitterPx/Py`;
+        // this is the same quantity.
+        jitter_offsets: FfxApiFloatCoords2D {
+            x: jitter.0,
+            y: jitter.1,
+        },
         camera_position_delta: FfxApiFloatCoords3D {
             x: camera_position_delta[0],
             y: camera_position_delta[1],
@@ -2864,6 +2884,30 @@ fn live_common_desc(
             0
         },
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn live_common_desc(
+    list: &ID3D12GraphicsCommandList,
+    guides: &[FfxApiResource; 5],
+    camera: &RtDenoiseCamera,
+    render_size: (u32, u32),
+    frame_index: u32,
+    reset: bool,
+    camera_position_delta: [f32; 3],
+    jitter: (f32, f32),
+) -> DispatchDescDenoiser {
+    let mut desc = live_denoiser_desc(
+        guides,
+        camera,
+        render_size,
+        frame_index,
+        reset,
+        camera_position_delta,
+        jitter,
+    );
+    desc.command_list = Interface::as_raw(list);
+    desc
 }
 
 fn run_guarded(
@@ -3032,6 +3076,7 @@ fn record_legacy_frame(
         frame_index,
         reset,
         camera_position_delta,
+        inputs.jitter,
     );
     let signal = FfxApiDenoiserSignal {
         input: signal_in,
@@ -3227,6 +3272,7 @@ fn record_gbuffer_frame(
         frame_index,
         reset,
         camera_position_delta,
+        inputs.jitter,
     );
     let mut direct = DispatchDescDenoiserDirectDiffuse {
         header: FfxApiHeader {
@@ -4185,6 +4231,7 @@ pub fn run_live_gbuffer_probe(device: &Device) -> Result<LiveProbeSummary, FfxEr
             output: &output,
             render_size: (width, height),
             camera,
+            jitter: (0.0, 0.0),
             frame_phase: frame,
             reset: frame == 0,
         };
@@ -4473,5 +4520,48 @@ mod tests {
         assert!(line.contains("rt-radiance slot=2 64x64"), "{line}");
         assert!(line.contains("ratio(means)=0.929"), "{line}");
         assert!(line.contains("denoiser preserves radiance scale"), "{line}");
+    }
+
+    #[test]
+    fn the_live_desc_carries_the_frame_jitter_and_the_reset_contract() {
+        // ffx_denoiser.h: jitterOffsets is "the subpixel jitter offset applied to the camera
+        // projection (screen pixels)". The frozen host passes the FSR4 capture's jitterPx/Py; a
+        // hardcoded (0,0) misstates the projection every frame and misaligns temporal history,
+        // which on the cloud footprint shows up as a streaked resolved visibility.
+        let guides = [FfxApiResource::default(); 5];
+        let camera = RtDenoiseCamera::default();
+        let desc = live_denoiser_desc(
+            &guides,
+            &camera,
+            (1280, 720),
+            7,
+            false,
+            [0.5, -0.25, 0.0],
+            (0.11, -0.50),
+        );
+        assert_eq!(desc.jitter_offsets.x, 0.11);
+        assert_eq!(desc.jitter_offsets.y, -0.50);
+        assert_eq!(desc.frame_index, 7);
+        assert_eq!(desc.flags, 0);
+        assert!(desc.command_list.is_null(), "the CPU builder sets no list");
+        assert_eq!(desc.linear_depth_bounds.min, 0.05);
+        assert_eq!(desc.linear_depth_bounds.max, 2048.0);
+        assert_eq!(desc.motion_vector_scale.z, 1.0);
+        assert!((desc.camera_position_delta.x - 0.5).abs() < 1e-6);
+        assert_eq!(desc.view, camera.view);
+        assert_eq!(desc.projection, camera.projection);
+        let reset = live_denoiser_desc(&guides, &camera, (1, 1), 0, true, [0.0; 3], (0.0, 0.0));
+        assert_eq!(reset.flags, FFX_DENOISER_DISPATCH_RESET);
+        assert_eq!(reset.jitter_offsets.x, 0.0);
+    }
+
+    #[test]
+    fn the_resolve_sky_guard_is_the_passthrough_the_guide_relies_on() {
+        // The guide writes the 0 linear-depth sentinel for sky/cloud/far texels (the shared
+        // SkyDepth rule); the resolve must map that sentinel to visibility 1 untouched, or the
+        // composite's `1 - s*(1-v)` term would darken the cloud footprint again.
+        let resolve = redstone_shaders::source(ShaderId::RrGbufferResolve);
+        assert!(resolve.contains("abs(linZ) > 1e-6"));
+        assert!(resolve.contains("isSky ? 1.0 : v"));
     }
 }

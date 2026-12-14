@@ -62,6 +62,14 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR and HDR10 FG live; NRC A–D live; **validation errors 0** (527/538/654), only 820 perf warnings; NRC tuning/parity next |
 | W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
 
+- **W7 shader blocker — code closed, execution open (2026-12-14).** The factory `shader`
+  tier is no longer CPU-only in code: `factory/gpu-probes.json` classifies all 51 Rust
+  `#[ignore]` probes (4 documented non-GPU exclusions) and `scripts/gpu-probes.ps1` runs
+  them one cargo-test process at a time under the GPU lease, with per-probe validation and
+  DRED evidence. `shader` runs the 21-probe subset; the new `gpu` tier runs all 51. This was
+  CPU-verified only (build, `--list` 51/51, classifier unit tests, 19/19 static); no GPU
+  probe or client ran. See [GPU-SENSOR-2026-12-14.md](GPU-SENSOR-2026-12-14.md).
+
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
 packed-vertex decode; `c703c89` W1 diagnostics sink, shader catalog, footprint math; `6dfb9c4` Java
@@ -333,6 +341,28 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   regions match at 52.70 dB (1.5× A/A); cloud/water/foliage flat interiors are 16–30× the A/A ratio and
   the Rust cloud layer has 2.85× the Laplacian² energy with 3.5× per-frame noise. The gap is the
   non-opaque material pass, not wall/sky/AA; gate the cloud-excluded subset, not this pose.
+- Cloud RT attribution (2026-12-14, NRC/RR ablations): NRC off + denoise on cloud **19.79 dB**;
+  NRC off + denoise off cloud **41.42 dB**. The cloud noise is introduced by the **RR denoiser**, not
+  NRC and not the cloud PSO (which is oracle-identical).
+- RR cloud fix (2026-12-14, `e3456ab`): clouds are no-surface guides under the shared
+  `SkyDepth::FAR_EPSILON=3e-4` rule, with real FSR4 jitter and the capture MV/Z guide. In-client:
+  Rust RR-off vs RR-on cloud **25.46 → 45.83 dB**; cross C++×Rust all-on cloud **25.5 → 40.87 dB**
+  (whole 34.4). The C++ reference retains the old `1e-6` guide and is self-inconsistent on clouds
+  (19.87 dB); this is not a cross-build parity claim.
+- Dynamic masked gate (2026-12-14, `dynamic-masked`; `renderer/tools/parity_compare.py` +
+  `parity_repro.py`): the recommended gate is implemented. The mask is rebuilt per report from the
+  per-pixel median of all captures (3+3), excludes **cloud + 4 px halo, foliage and HUD** (kept
+  **79.23%**), and uses only content/position rules, never the diff. On the six stable-settle captures:
+  masked A/A floor **50.15 dB**, masked cross-vendor **42.60 dB** (42.38–42.89, 9 pairs, sd 0.18), masked
+  MAE 0.00238, >0.05 0.600%. Gate: masked PSNR **≥41.5 dB** / MAE **≤0.0028** / >0.05 **≤0.8%**, required
+  masked floor **≥47.0 dB**; the whole frame (36.44 dB) and every region stay informational, and a
+  black/different/mismatched scene is `inconclusive` via the mask content/agreement preconditions.
+  **This is a regression bound, not parity**: the kept region is still 7.55 dB below its A/A floor.
+  **Provenance finding:** the six 2026-12-14 launches record different `build.jarSha256` content ids
+  (C++ `6b57…`/`25ab…`/`52f2…`, Rust `90a0…`/`61bb…`/`98bc…`), so that corpus cannot be replayed through
+  `capture --no-launch` or certified by the report's `mod_jar` check; a fresh one-deploy 3+3 run is the
+  remaining in-world step. Docs/tests: `renderer/docs/PARITY-REPRO.md` §5, 24 CPU tests (one corpus test
+  skipped unless `PARITY_CAPTURE_CORPUS` is set).
 - RDNA4/product audit (2026-12-14, `docs/RDNA4-AUDIT-2026-12-14.md`): the tree is **AMD-targeted but not
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
@@ -345,6 +375,16 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
   Reverted again (`b3af841`); **branch frozen**. Next investigation needs a process stack dump at the
   hang, not another verification policy. Trust remains a release-QA check in the deploy script.
+- Rust GPU tier (2026-12-14, `RUN-20261214-144219-2cea07`): **51/51 probes pass**, 0 skipped,
+  validation errors/corruption 0, only documented warnings (`820`:28, `1008`:61), DRED armed 51/51.
+  The earlier 27/51 triage fixed probe teardown, NRC buffer state, the 65-DWORD root-signature probe,
+  and two RGBA16F ordinals.
+- Install QA (2026-12-14, 78 checks): **78/78 pass**. Transactional deploy, file-named `mods/`
+  refusal, locked-DLL rollback, payload-equivalence dist check, and location-first FFX loading
+  (`DX12_ALLOW_SYSTEM_FFX=1` restores the old fallback) are all verified on scratch instances.
+- C++ SEH shim (2026-12-14, committed `f9d56e3`): the 34-line `ffx_guard.cpp` stays as an owner
+  waiver because Rust cannot catch SEH; CPU fault injection passes. Owner signature and the
+  post-fault `ffxDestroyContext` path remain open.
   **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
   `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
   decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is
@@ -395,6 +435,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   The speed number is invalid. Reverted in `3e46922`; evidence
   [multidraw-chunkloss-2026-12-14.png](evidence/multidraw-chunkloss-2026-12-14.png). Do not enable without a
   correctness fix; Java/JNI batching remains open.
+- LOD Java batching prototype (2026-12-14, branch `swarm/lod-batch` @7392bfa): default-off deferred queue,
+  10 equivalence tests, ABI v1 unchanged. 26.4 bytecode proves each terrain draw has a **distinct root
+  CBV**, so a v1 replay removes **zero JNI calls** and is a net loss. A whole-batch ABI v2 entry has a
+  measured 12–13% ceiling; not merged. Next: one `DX12_DRAW_BATCH=1` client diagnostic before authorizing v2.
 - Per-draw optimization (2026-12-14): cached push plans/SRV tables/cached heap handles cut the GPU-layer
   microbenchmark **374 → 127 ns/draw** (LOD shape) and **886 → 166–214 ns/draw** (terrain), validation clean.
   In-client, however, `drawIndexed` only moved **2.53 → 2.22 ms** vs C++ **1.24**, frame **16.2 vs 13.39 ms**,
@@ -425,6 +469,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   ([VERTEX-DECODE.md](../renderer/docs/VERTEX-DECODE.md)).
 - SHADERS: catalog with hashes; the NRC header is stale by 311 lines (W5)
   ([SHADERS.md](../renderer/docs/SHADERS.md)).
+- Release install path (2026-12-14, non-client lane): the three install-QA findings are fixed and
+  `scripts/qa-install.ps1` passes **77/77 checks** (previous run: 62 checks, 3 production findings).
+  Deploy creates/asserts `mods\`+`dx12mod\`, stages + hash-verifies the payload, then commits by
+  rename with per-file backups, a journal and rollback (a locked destination now exits **1** and
+  leaves the previous install byte-identical). The loader is location-first and the bare
+  `System32`/`PATH` fallback is opt-in (`DX12_ALLOW_SYSTEM_FFX=1`). Evidence
+  [INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md); in-client install QA remains a
+  client-lane gate.
 
 ## 3. Known issues / open evidence
 
@@ -435,7 +487,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; dynamic gap is clouds/foliage (56.7/21.5% of SSE), wall at A/A; RDNA4 enforced; FFX trust pending offline fix; W7 blockers; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; RR cloud guide fixed (cloud cross 25.5→40.87 dB), foliage/water remain; RDNA4 enforced; FFX trust frozen; W7 blockers; LOD residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
@@ -468,8 +520,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: land the offline-safe FFX trust verification, gate the cloud-excluded dynamic subset,
-  complete owner/legal/signing decisions and W7 merge review, then final cutover. Read
+- **W6/W7 next**: close the remaining foliage/water dynamic gap, run the masked dynamic gate on a fresh
+  one-deploy 3+3 session, resolve the frozen FFX-trust decision, complete owner/legal/signing decisions
+  and W7 merge review, then final cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).

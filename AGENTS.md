@@ -249,16 +249,18 @@ had measured the wrong thing.
 not a second build system.
 
 - `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
-  the factory Prism instance, the built Rust DLL, the client kill-scope contract and the test toolchain
-  (cargo, MSVC, DXC) are present.
+  the factory Prism instance, the built Rust DLL, the client kill-scope contract, the test toolchain
+  (cargo, MSVC, DXC) and the Rust GPU-probe sensors are present.
 - `python factory/cli.py tick --tier unit` is the fast inner loop (Rust CPU suite -> cases; warm runs are
   tens of seconds). Explicit runs:
-  `run start --tier unit|shader|smoke|gfx|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
+  `run start --tier unit|shader|gpu|smoke|gfx|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
   `gfx` runs the safe scene benchmark (`bench/scenes/*.json` via `scripts/gfx-suite.py`), gating
   `gfx.safety`/`gfx.masks` plus device-removal/DRED; scenes must be self-contained or the tier fails.
-  `shader` runs the Rust shader-catalog suite + static contracts; the C++ dx12host/PIX sensors were deleted
-  at W7 and a Rust GPU-lease runner is an open item. `integration` is the client-lane acceptance tier
-  (refusal proofs + save guard + one PID-scoped smoke run).
+  `shader` runs static contracts + the Rust shader-catalog suite + the shader-set Rust `#[ignore]` GPU
+  probes; `gpu` runs the complete 51-probe Rust suite offscreen (no client, lease held by the factory;
+  per-probe validation/DRED evidence from `factory/gpu-probes.json`). The C++ `dx12host`/PIX/sun-cone
+  sensors were deleted with `native/` at W7; `scripts/gpu-probes.ps1` is the GPU lane that replaced them.
+  `integration` is the client-lane acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing
   scripts with `powershell.exe -File` and argument lists, so quoting and 5.1 pitfalls stay out of agent text.
 - GPU/client work takes a lease stored in the shared git directory (`lease acquire --kind gpu|client`).

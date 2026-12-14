@@ -135,13 +135,22 @@ file name(s), in this order:
 | `denoiser` | `DX12_FSR4_DLL_DIR` | `amd_fidelityfx_denoiser_dx12.dll` |
 | `radiancecache` | `DX12_NRC_DLL_DIR`, `DX12_FSR4_DLL_DIR` | `amd_fidelityfx_radiancecache_dx12.dll` |
 
-For every file name the candidate list is: each environment directory, then the directory of the
-module containing this code (`dx12_mc.dll`), then the bare file name on the system path. Env and
+Candidates are ordered by **location first, file name second**: every environment directory for
+all accepted file names, then the directory of the module containing this code (`dx12_mc.dll`) for
+all file names, then - opt-in only - the bare file names on the system search path. Env and
 module-directory candidates are absolute paths, so a same-named DLL on `PATH` cannot win. A path
-that appears twice (same env and module directory) is loaded once. The loader DLL and the upscaler
-are the only modules loaded by the normal path; `probe_redstone_dlls()` is the explicit "all five"
-gate used by the probe/offline harness, because preloading 37 MB of providers for a disabled
-feature would repeat the oracle's mistake.
+that appears twice (same env and module directory) is loaded once.
+
+The bare-name (system search path) fallback is **off unless `DX12_ALLOW_SYSTEM_FFX=1`**. The
+release ships and hash-verifies the five signed DLLs, so `C:\Windows\System32\amd_fidelityfx_dx12.dll`
+(installed by the AMD driver, a different version from the pinned SDK 2.4.0 bundle) must not be
+able to shadow them. The 2026-12-14 install QA proved the old file-name-first order did exactly
+that for a bundle that carried only the canonical `amd_fidelityfx_loader_dx12.dll` name
+(`docs/INSTALL-QA-2026-12-14.md` F3). With the fallback off, a missing provider fails as the typed
+`DllNotFound` whose `searched` list ends with `system search path (skipped: DX12_ALLOW_SYSTEM_FFX=1
+allows a driver copy)`. The loader DLL and the upscaler are the only modules loaded by the normal
+path; `probe_redstone_dlls()` is the explicit "all five" gate used by the probe/offline harness,
+because preloading 37 MB of providers for a disabled feature would repeat the oracle's mistake.
 
 The loader preloads `amd_fidelityfx_upscaler_dx12.dll` from the same directory before
 `ffxCreateContext`, pinning provider resolution to the signed binary we found. The loader DLL's
@@ -658,13 +667,21 @@ compose).
 ## 7. SEH shim
 
 Rust cannot express `__try/__except`; `shim/ffx_guard.cpp` is built by `cc` from `build.rs` and
-linked as a static library. It exports two C symbols, `ffx_dispatch_guarded` and
-`ffx_create_guarded`, called only by `guarded.rs`. It is not an ABI export: the cdylib still
-exports **199** `Java_*` symbols (`gen_abi.py --verify-dll`). The dispatch wrapper also runs the
-call under `catch_unwind` so a future descriptor-builder panic cannot cross the FFX boundary. The
-create guard exists for the FG swapchain/context create: the wrap provider has a proven
-crash-on-failure record, and a guarded create reports `ContextCreateCrashed` and falls back to plain
-present.
+linked as a static library. It defines two C symbols, `ffx_dispatch_guarded` and
+`ffx_create_guarded`, called only by `guarded.rs` (raw provider pointers are `pub(crate)`). They are
+**not** ABI exports: the cdylib still exports **199** `Java_*` symbols (`gen_abi.py --verify-dll`,
+`extra=0`). The dispatch wrapper also runs the call under `catch_unwind` so a future descriptor-builder
+panic cannot cross the FFX boundary. The create guard exists for the FG swapchain/context create: the
+wrap provider has a proven crash-on-failure record, and a guarded create reports
+`ContextCreateCrashed` and falls back to plain present.
+
+This is the only C++ translation unit in the crate and in the shipped DLL. It is a waived exception
+boundary, not renderer code: the product waiver, the CPU-only proof
+(`cargo test -p redstone-ffx --lib guarded::tests`, which calls this TU with a faulting stand-in and
+gets `SEH_CRASHED` back), the rejected Rust-only alternatives (vectored-exception-handler boundary,
+guard thread, abort/process isolation) and the risk register are in
+`docs/FFX-SEH-WAIVER-2026-12-14.md`. Coverage is dispatch + create only; after a caught fault the
+context is poisoned and the feature latches off for the process.
 
 ## 8. GPU evidence (W5.2 capture + FSR4, W5.3 Frame Generation)
 

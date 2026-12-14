@@ -30,6 +30,12 @@ everything needed to decide whether two runs are comparable:
     requested) and the state/config preconditions;
   * the 3-sample mean of radiance and mask statistics (never the last JSON
     sample);
+  * for ``--gate dynamic-masked``: the dynamic-pose region partition of
+    ``docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md`` (cloud + 4 px halo, foliage and
+    HUD excluded), its content/agreement preconditions, the masked A/A floor and
+    masked cross-vendor statistics, and a threshold verdict on that region only.
+    Whole-frame and per-region numbers stay informational, so the excluded
+    material deltas remain visible instead of being hidden by the mask;
   * a pass / fail / inconclusive verdict.
 
 Run ``parity_repro.py capture --help`` and ``parity_repro.py report --help``.
@@ -64,7 +70,12 @@ REPORT_SCHEMA = "parity-repro-report/1"
 WALL_ROI = (0.47, 0.0, 1.0, 0.70)
 SKY_ROI = (0.0, 0.0, 0.47, 0.70)
 ROIS = ("whole", "wall", "sky")
-ROI_LABEL = {"whole": "whole frame", "wall": "wall ROI", "sky": "sky/water ROI"}
+ROI_LABEL = {
+    "whole": "whole frame",
+    "wall": "wall ROI",
+    "sky": "sky/water ROI",
+    "masked": "masked kept region",
+}
 
 # Gate thresholds. Every one of these comes from docs/PARITY-BENCH-ANALYSIS-2026-12-14.md
 # section 8 ("Proposed thresholds for W6 / W7"); do not tune them here without a
@@ -126,7 +137,46 @@ GATES = {
         "min_aa_psnr": 45.0,
         "primary_roi": "whole",
     },
+    "dynamic-masked": {
+        "label": "dynamic pose, cloud+halo/foliage/HUD excluded (masked regression gate)",
+        "kind": "gate",
+        "masked": True,
+        # Calibrated 2026-12-14 on the six stable-settle captures in
+        # docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md (3 C++ / 3 Rust, all-on):
+        # masked kept region = 79.23% of the frame; masked A/A floor 50.15 dB;
+        # masked cross-vendor median 42.60 dB (range 42.38-42.89), MAE median
+        # 0.00238 (max 0.00251), >0.05 median 0.600% (max 0.635%).
+        # The threshold is a regression bound 1.10 dB below the measured median
+        # and 8.65 dB below the A/A floor; it does not lower any existing gate.
+        # Re-derive it with a fresh 3+3 A/A corpus before changing it.
+        "checks": [
+            {"roi": "masked", "metric": "psnr", "op": ">=", "value": 41.5},
+            {"roi": "masked", "metric": "mae", "op": "<=", "value": 0.0028},
+            {"roi": "masked", "metric": "pct_gt_005", "op": "<=", "value": 0.8},
+        ],
+        "min_aa_psnr": 47.0,
+        "primary_roi": "masked",
+    },
 }
+
+# Masked-gate content preconditions (docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md).
+# The shared template is the per-pixel median of every capture on both sides.
+# The minima are a content fingerprint of the calibrated pose, not thresholds:
+# they refuse a black/failed scene, a cloud-free pose or a different world that
+# would otherwise compare two unrelated pictures. Measured values in brackets.
+MASK_CONTENT_MIN_PCT = {
+    "sky": 5.0,      # [13.44]
+    "cloud": 2.0,    # [4.56]
+    "water": 3.0,    # [9.91]
+    "foliage": 4.0,  # [9.80]
+    "wall": 25.0,    # [45.15]
+}
+MASK_KEPT_PCT_RANGE = (65.0, 95.0)  # [79.23]  a mask that excludes nothing useful fails
+MASK_IOU_MIN = {"cloud": 0.85, "foliage": 0.85, "water": 0.90, "keep": 0.95}
+# [cross-side: cloud 0.936, foliage 0.918, water 0.998, keep 0.989]
+MASK_AREA_RATIO_RANGE = {"cloud": (0.80, 1.25), "foliage": (0.80, 1.25)}
+# [cloud cpp/rust 0.946, foliage 1.015]
+MASK_SHARED_KEEP_IOU_MIN = 0.97  # [cpp 0.995, rust 0.993]
 
 DEFAULT_OVERRIDES = (
     "amd_fg=0;hdr=0;render_scale=100;hud_native=0;"
@@ -881,44 +931,79 @@ def _load_image(path: Path) -> np.ndarray:
         return np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
 
 
-def _pair_metrics(a: np.ndarray, b: np.ndarray) -> dict:
-    from parity_compare import metrics, roi  # the gate's own metric code
+def _roi_names(partition: dict | None) -> list[str]:
+    names = list(ROIS)
+    if partition is not None:
+        names.append("masked")
+        for name in partition["region_order"]:
+            if partition["areas_pct"][name] > 0.0:
+                names.append(name)
+    return names
 
-    return {
+
+def _pair_metrics(a: np.ndarray, b: np.ndarray, partition: dict | None = None) -> dict:
+    from parity_compare import metrics, region_metrics, roi  # the gate's own metric code
+
+    result = {
         "whole": metrics(a, b),
         "wall": metrics(roi(a, *WALL_ROI), roi(b, *WALL_ROI)),
         "sky": metrics(roi(a, *SKY_ROI), roi(b, *SKY_ROI)),
     }
+    if partition is not None:
+        masked = region_metrics(a, b, partition)
+        result["masked"] = masked["masked"]
+        result["regions"] = masked["regions"]
+    return result
 
 
-def _aa_block(captures: list[dict], images: list[np.ndarray]) -> dict:
+def _pair_public(m: dict, partition: dict | None) -> dict:
+    """The per-pair metric subset stored in the report (keeps the JSON small)."""
+    out = {
+        "whole": m["whole"],
+        "wall": m["wall"],
+        "sky": m["sky"],
+    }
+    if partition is not None:
+        out["masked"] = m["masked"]
+        for name, stats in m["regions"].items():
+            out[name] = stats
+    return out
+
+
+def _summarize_metrics(pairs: list[dict], roi_names: list[str]) -> dict:
+    stats = {}
+    for roi_name in roi_names:
+        values = [p[roi_name] for p in pairs if roi_name in p]
+        entry = {
+            metric: _summary([v[metric] for v in values])
+            for metric in ("psnr", "mae", "pct_gt_005")
+        }
+        if values and "sse_share_pct" in values[0]:
+            entry["sse_share_pct"] = _summary([v["sse_share_pct"] for v in values])
+        stats[roi_name] = entry
+    return stats
+
+
+def _aa_block(
+    captures: list[dict],
+    images: list[np.ndarray],
+    partition: dict | None = None,
+) -> dict:
     pairs = []
     for i in range(len(captures)):
         for j in range(i + 1, len(captures)):
-            m = _pair_metrics(images[i], images[j])
-            pairs.append(
-                {
-                    "a": i,
-                    "b": j,
-                    "a_id": captures[i].get("id"),
-                    "b_id": captures[j].get("id"),
-                    "a_launch": captures[i].get("launch_index"),
-                    "b_launch": captures[j].get("launch_index"),
-                    "whole": {"psnr": m["whole"]["psnr"], "mae": m["whole"]["mae"],
-                              "pct_gt_005": m["whole"]["pct_gt_005"]},
-                    "wall": {"psnr": m["wall"]["psnr"], "mae": m["wall"]["mae"],
-                             "pct_gt_005": m["wall"]["pct_gt_005"]},
-                    "sky": {"psnr": m["sky"]["psnr"], "mae": m["sky"]["mae"],
-                            "pct_gt_005": m["sky"]["pct_gt_005"]},
-                }
-            )
-    roi_stats = {}
-    for roi_name in ROIS:
-        roi_stats[roi_name] = {
-            metric: _summary([p[roi_name][metric] for p in pairs])
-            for metric in ("psnr", "mae", "pct_gt_005")
-        }
-    return {"pairs": pairs, "roi": roi_stats}
+            m = _pair_metrics(images[i], images[j], partition)
+            entry = {
+                "a": i,
+                "b": j,
+                "a_id": captures[i].get("id"),
+                "b_id": captures[j].get("id"),
+                "a_launch": captures[i].get("launch_index"),
+                "b_launch": captures[j].get("launch_index"),
+            }
+            entry.update(_pair_public(m, partition))
+            pairs.append(entry)
+    return {"pairs": pairs, "roi": _summarize_metrics(pairs, _roi_names(partition))}
 
 
 def _cross_block(
@@ -927,6 +1012,7 @@ def _cross_block(
     cpp_imgs: list[np.ndarray],
     rust_imgs: list[np.ndarray],
     max_tris_delta: float,
+    partition: dict | None = None,
 ) -> dict:
     pairs = []
     for i, c_cap in enumerate(cpp_caps):
@@ -944,35 +1030,23 @@ def _cross_block(
                 )
                 continue
             content_ok, content_reason = _content_pair_ok(c_cap, r_cap, max_tris_delta)
-            m = _pair_metrics(cpp_imgs[i], rust_imgs[j])
-            pairs.append(
-                {
-                    "cpp": i, "rust": j,
-                    "cpp_id": c_cap.get("id"), "rust_id": r_cap.get("id"),
-                    "valid": content_ok,
-                    "content_ok": content_ok,
-                    "content_reason": content_reason,
-                    "tris_ratio": _tris_ratio(c_cap, r_cap),
-                    "whole": {"psnr": m["whole"]["psnr"], "mae": m["whole"]["mae"],
-                              "pct_gt_005": m["whole"]["pct_gt_005"]},
-                    "wall": {"psnr": m["wall"]["psnr"], "mae": m["wall"]["mae"],
-                             "pct_gt_005": m["wall"]["pct_gt_005"]},
-                    "sky": {"psnr": m["sky"]["psnr"], "mae": m["sky"]["mae"],
-                            "pct_gt_005": m["sky"]["pct_gt_005"]},
-                }
-            )
+            m = _pair_metrics(cpp_imgs[i], rust_imgs[j], partition)
+            entry = {
+                "cpp": i, "rust": j,
+                "cpp_id": c_cap.get("id"), "rust_id": r_cap.get("id"),
+                "valid": content_ok,
+                "content_ok": content_ok,
+                "content_reason": content_reason,
+                "tris_ratio": _tris_ratio(c_cap, r_cap),
+            }
+            entry.update(_pair_public(m, partition))
+            pairs.append(entry)
     valid = [p for p in pairs if p.get("valid")]
-    stats = {}
-    for roi_name in ROIS:
-        stats[roi_name] = {
-            metric: _summary([p[roi_name][metric] for p in valid])
-            for metric in ("psnr", "mae", "pct_gt_005")
-        }
     return {
         "pairs": pairs,
         "valid_pairs": len(valid),
         "total_pairs": len(pairs),
-        "stats": stats,
+        "stats": _summarize_metrics(valid, _roi_names(partition)),
     }
 
 
@@ -1105,6 +1179,131 @@ def _statistics_block(cpp: dict, rust: dict) -> dict:
 
 def _check(checks: list[dict], name: str, ok: bool, detail: str = "") -> None:
     checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    union = int(np.logical_or(a, b).sum())
+    if union == 0:
+        return 1.0
+    return float(np.logical_and(a, b).sum()) / float(union)
+
+
+def _mask_block(
+    cpp_imgs: list[np.ndarray], rust_imgs: list[np.ndarray]
+) -> tuple[dict, dict]:
+    """Build the dynamic-pose partition and its content/agreement preconditions.
+
+    The template is the per-pixel median of every capture on both sides, exactly
+    as in docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md. Per-side templates are built
+    only to test that both renderers agree on the scene partition; the metrics
+    use the shared template's keep mask so both sides are measured on the same
+    pixel footprint.
+    """
+    from parity_compare import classify_regions, mask_sha256, median_template
+
+    try:
+        shared = classify_regions(median_template(cpp_imgs + rust_imgs))
+        cpp_part = classify_regions(median_template(cpp_imgs))
+        rust_part = classify_regions(median_template(rust_imgs))
+    except Exception as exc:  # RegionError or shape mismatch; refuse, never guess
+        raise ToolError(f"cannot build the dynamic-pose region mask: {exc}") from None
+
+    checks: list[dict] = []
+    frame = tuple(shared["frame"])
+    _check(
+        checks, "mask_frame",
+        tuple(cpp_part["frame"]) == frame and tuple(rust_part["frame"]) == frame,
+        "shared %dx%d, cpp %dx%d, rust %dx%d"
+        % (frame[0], frame[1], cpp_part["frame"][0], cpp_part["frame"][1],
+           rust_part["frame"][0], rust_part["frame"][1]),
+    )
+    lo, hi = MASK_KEPT_PCT_RANGE
+    kept = shared["kept_pct"]
+    _check(
+        checks, "mask_kept_fraction",
+        lo <= kept <= hi,
+        "kept %.2f%% of the frame (need %.0f-%.0f%%); excluded cloud+%dpx halo, foliage, HUD"
+        % (kept, lo, hi, shared["halo_px"]),
+    )
+    for name, minimum in MASK_CONTENT_MIN_PCT.items():
+        area = shared["areas_pct"][name]
+        _check(
+            checks, f"mask_content_{name}",
+            area >= minimum,
+            "shared template %s area %.2f%% (need >= %.1f%%; calibrated pose composition)"
+            % (name, area, minimum),
+        )
+    ious = {
+        "cloud": _iou(cpp_part["classes"]["cloud"], rust_part["classes"]["cloud"]),
+        "foliage": _iou(cpp_part["classes"]["foliage"], rust_part["classes"]["foliage"]),
+        "water": _iou(cpp_part["classes"]["water"], rust_part["classes"]["water"]),
+        "keep": _iou(cpp_part["keep"], rust_part["keep"]),
+    }
+    for name, minimum in MASK_IOU_MIN.items():
+        _check(
+            checks, f"mask_cross_{name}_iou",
+            ious[name] >= minimum,
+            "cpp x rust %s IoU %.3f (need >= %.2f); a different scene moves this"
+            % (name, ious[name], minimum),
+        )
+    area_ratio = {
+        "cloud": (cpp_part["areas_pct"]["cloud"] / rust_part["areas_pct"]["cloud"]
+                  if rust_part["areas_pct"]["cloud"] else None),
+        "foliage": (cpp_part["areas_pct"]["foliage"] / rust_part["areas_pct"]["foliage"]
+                    if rust_part["areas_pct"]["foliage"] else None),
+    }
+    for name, (lower, upper) in MASK_AREA_RATIO_RANGE.items():
+        ratio = area_ratio[name]
+        _check(
+            checks, f"mask_cross_{name}_area",
+            ratio is not None and lower <= ratio <= upper,
+            "cpp/rust %s area ratio %s (need %.2f-%.2f)"
+            % (name, _fmt(ratio, 3), lower, upper),
+        )
+    shared_keep_iou = {
+        "cpp": _iou(cpp_part["keep"], shared["keep"]),
+        "rust": _iou(rust_part["keep"], shared["keep"]),
+    }
+    for side_name, iou in shared_keep_iou.items():
+        _check(
+            checks, f"mask_shared_keep_{side_name}",
+            iou >= MASK_SHARED_KEEP_IOU_MIN,
+            "%s keep mask vs shared keep mask IoU %.3f (need >= %.2f)"
+            % (side_name, iou, MASK_SHARED_KEEP_IOU_MIN),
+        )
+
+    def side_public(part: dict) -> dict:
+        return {
+            "areas_pct": part["areas_pct"],
+            "excluded_pct": part["excluded_pct"],
+            "kept_pct": part["kept_pct"],
+            "keep_sha256": mask_sha256(part["keep"]),
+        }
+
+    block = {
+        "method": shared["method"],
+        "halo_px": shared["halo_px"],
+        "frame": [frame[0], frame[1]],
+        "excluded_regions": list(shared["excluded_regions"]),
+        "template_captures": len(cpp_imgs) + len(rust_imgs),
+        "shared": side_public(shared),
+        "sides": {"cpp": side_public(cpp_part), "rust": side_public(rust_part)},
+        "agreement": {
+            "iou": ious,
+            "area_ratio": area_ratio,
+            "shared_keep_iou": shared_keep_iou,
+        },
+        "checks": checks,
+        "ok": all(c["ok"] for c in checks),
+        "thresholds": {
+            "content_min_pct": dict(MASK_CONTENT_MIN_PCT),
+            "kept_pct_range": list(MASK_KEPT_PCT_RANGE),
+            "iou_min": dict(MASK_IOU_MIN),
+            "area_ratio_range": {k: list(v) for k, v in MASK_AREA_RATIO_RANGE.items()},
+            "shared_keep_iou_min": MASK_SHARED_KEEP_IOU_MIN,
+        },
+    }
+    return block, shared
 
 
 def _config_diff(cpp_cfg: dict, rust_cfg: dict) -> list[dict]:
@@ -1353,14 +1552,16 @@ def _verdict(
     if failures:
         for c in failures:
             reasons.append(
-                f"{c['roi']}.{c['metric']} observed {_fmt_metric(c['metric'], c['observed_median'])} "
+                f"{_roi_label(c['roi'])}.{c['metric']} observed "
+                f"{_fmt_metric(c['metric'], c['observed_median'])} "
                 f"misses {c['op']} {c['threshold']:g}"
             )
         return "fail", reasons
 
     for c in gate_checks:
         reasons.append(
-            f"{c['roi']}.{c['metric']} observed {_fmt_metric(c['metric'], c['observed_median'])} "
+            f"{_roi_label(c['roi'])}.{c['metric']} observed "
+            f"{_fmt_metric(c['metric'], c['observed_median'])} "
             f"{c['op']} {c['threshold']:g} (median of the valid cross-vendor pairs)"
         )
     noise_dominated = []
@@ -1371,7 +1572,8 @@ def _verdict(
             noise_dominated.append(roi_name)
     if noise_dominated:
         reasons.append(
-            "note: on " + ", ".join(noise_dominated) + " the cross-vendor PSNR is within "
+            "note: on " + ", ".join(_roi_label(name) for name in noise_dominated)
+            + " the cross-vendor PSNR is within "
             f"{margin_db:.1f} dB of the A/A floor, so the value is a similarity bound, not "
             "an attributable per-renderer delta"
         )
@@ -1384,6 +1586,7 @@ def _gate_public(gate_name: str) -> dict:
         "name": gate_name,
         "label": gate["label"],
         "kind": gate["kind"],
+        "masked": bool(gate.get("masked")),
         "checks": gate["checks"],
         "min_aa_psnr": gate["min_aa_psnr"],
         "primary_roi": gate["primary_roi"],
@@ -1454,10 +1657,21 @@ def cmd_report(args: argparse.Namespace) -> int:
     _check(checks, "overrides", overrides_cpp == overrides_rust,
            f"cpp={overrides_cpp!r} rust={overrides_rust!r}")
 
-    cpp_aa = _aa_block(cpp["captures"], cpp_imgs)
-    rust_aa = _aa_block(rust["captures"], rust_imgs)
+    partition = None
+    mask_block = None
+    if gate.get("masked"):
+        shapes = {img.shape for img in cpp_imgs + rust_imgs}
+        if len(shapes) != 1:
+            raise ToolError(
+                f"masked gate needs one capture size on both sides, got {sorted(shapes)}"
+            )
+        mask_block, partition = _mask_block(cpp_imgs, rust_imgs)
+        checks.extend(mask_block["checks"])
+
+    cpp_aa = _aa_block(cpp["captures"], cpp_imgs, partition)
+    rust_aa = _aa_block(rust["captures"], rust_imgs, partition)
     aa_floor = {}
-    for roi_name in ROIS:
+    for roi_name in _roi_names(partition):
         aa_floor[roi_name] = {
             "psnr": min(cpp_aa["roi"][roi_name]["psnr"]["min"],
                         rust_aa["roi"][roi_name]["psnr"]["min"]),
@@ -1467,7 +1681,9 @@ def cmd_report(args: argparse.Namespace) -> int:
                               rust_aa["roi"][roi_name]["pct_gt_005"]["max"]),
         }
 
-    cross = _cross_block(cpp["captures"], rust["captures"], cpp_imgs, rust_imgs, max_tris_delta)
+    cross = _cross_block(
+        cpp["captures"], rust["captures"], cpp_imgs, rust_imgs, max_tris_delta, partition
+    )
     if cross["valid_pairs"] < args.min_valid_pairs:
         reasons = sorted(
             {
@@ -1487,6 +1703,55 @@ def cmd_report(args: argparse.Namespace) -> int:
     gate_checks, noise_mismatches = _gate_checks(gate, aa_floor, cross, margin_db)
     verdict, reasons = _verdict(gate, checks, gate_checks, noise_mismatches, aa_floor, cross, margin_db)
     exit_code = {"pass": EXIT_PASS, "fail": EXIT_FAIL, "inconclusive": EXIT_INCONCLUSIVE}[verdict]
+
+    informational = None
+    if gate.get("masked"):
+        # The whole-frame number and the excluded classes are always reported,
+        # never gated: cloud rendering and cutout-leaf lighting are the tracked
+        # non-opaque-material deltas. Keeping them visible is what stops the
+        # mask from hiding a regression instead of scoping it.
+        region_stats = {
+            name: cross["stats"][name]
+            for name in partition["region_order"]
+            if name in cross["stats"]
+        }
+        informational = {
+            "gated_roi": "masked",
+            "whole": cross["stats"]["whole"],
+            "masked_floor": aa_floor["masked"],
+            "regions": region_stats,
+            "excluded_regions": list(partition["excluded_regions"]),
+            "note": "whole-frame and per-region numbers are informational; only the "
+                    "masked ROI is gated",
+        }
+        whole_stat = cross["stats"]["whole"]["psnr"]
+        masked_stat = cross["stats"]["masked"]["psnr"]
+        whole_psnr = whole_stat["median"] if whole_stat else None
+        masked_psnr = masked_stat["median"] if masked_stat else None
+        if whole_psnr is None or masked_psnr is None:
+            reasons.append(
+                "informational (not gated): no content-valid cross pairs, so the whole-frame "
+                "and region numbers are unavailable"
+            )
+        else:
+            reasons.append(
+                "informational (not gated): whole-frame %.2f dB; cloud %s dB, foliage %s dB, "
+                "HUD %s dB"
+                % (
+                    whole_psnr,
+                    _fmt(cross["stats"].get("cloud", {}).get("psnr", {}).get("median"), 2),
+                    _fmt(cross["stats"].get("foliage", {}).get("psnr", {}).get("median"), 2),
+                    _fmt(cross["stats"].get("hud", {}).get("psnr", {}).get("median"), 2),
+                )
+            )
+            gap = aa_floor["masked"]["psnr"] - masked_psnr
+            if verdict == "pass" and gap > margin_db:
+                reasons.append(
+                    "note: masked cross-vendor PSNR %.2f dB is %.2f dB below its A/A floor "
+                    "%.2f dB; dynamic-masked is a regression bound on the kept region, not a "
+                    "parity certification. Excluded regions are tracked in the informational block."
+                    % (masked_psnr, gap, aa_floor["masked"]["psnr"])
+                )
     stats = _statistics_block(cpp, rust)
 
     same_dll = bool(cpp_build.get("dllSha256")) and cpp_build.get("dllSha256") == rust_build.get("dllSha256")
@@ -1501,7 +1766,10 @@ def cmd_report(args: argparse.Namespace) -> int:
         "gui_scale", "cpp_launches_consistent", "rust_launches_consistent",
         "mod_jar", "adapter", "overrides",
     }
-    scene_checks = [c for c in checks if c["name"] in scene_check_names]
+    scene_checks = [
+        c for c in checks
+        if c["name"] in scene_check_names or c["name"].startswith("mask_")
+    ]
     state_checks_list = [c for c in checks if c["name"] in state_check_names]
     report = {
         "schema": REPORT_SCHEMA,
@@ -1567,6 +1835,8 @@ def cmd_report(args: argparse.Namespace) -> int:
             "min_aa_psnr": gate["min_aa_psnr"],
         },
         "cross": cross,
+        "mask": mask_block,
+        "informational": informational,
         "gate_checks": gate_checks,
         "statistics": stats,
     }
@@ -1633,6 +1903,12 @@ def _md_psnr_range(stat: dict | None) -> str:
     return f"{stat['median']:.2f} ({stat['min']:.2f}-{stat['max']:.2f})"
 
 
+def _roi_label(name: str) -> str:
+    if name in ROI_LABEL:
+        return ROI_LABEL[name]
+    return f"{name} region"
+
+
 def _md_mae_range(stat: dict | None) -> str:
     if not stat:
         return "-"
@@ -1651,6 +1927,9 @@ def _render_markdown(report: dict) -> str:
     add(f"- generated: `{report['generated_at']}`")
     add(f"- comparison: **{report['cross_kind']}**; gate `{gate['name']}` "
         f"({'thresholds apply' if gate['kind'] == 'gate' else 'informational: no parity threshold'})")
+    if gate.get("masked"):
+        add("- scope: only the **masked kept region** is gated (cloud+halo, foliage and HUD "
+            "excluded); whole-frame and per-region numbers are informational")
     add(f"- A/A margin: **{report['margin_db']:.1f} dB**; "
         f"scene-content limit: triangles within **{report['max_tris_delta'] * 100:.1f}%**")
     add("")
@@ -1670,6 +1949,9 @@ def _render_markdown(report: dict) -> str:
         f"({scene_pre['valid_pairs']}/{scene_pre['total_pairs']} content-valid pairs; "
         f"triangles within {scene_pre['triangles_limit'] * 100:.1f}%)"
     )
+    if report.get("mask"):
+        add(f"- Mask content/agreement: **{'PASS' if report['mask']['ok'] else 'FAIL'}** "
+            f"({report['mask']['method']}, {report['mask']['template_captures']} template captures)")
     add(f"- Presentation state and config: **{'PASS' if (state_pre['ok'] and config_pre['ok']) else 'FAIL'}**")
     add(f"- All checks: **{'PASS' if report['preconditions']['ok'] else 'FAIL'}**")
     add("")
@@ -1685,6 +1967,41 @@ def _render_markdown(report: dict) -> str:
         for side_name in ("cpp", "rust"):
             for warning in warnings.get(side_name) or []:
                 add(f"- {side_name}: {warning}")
+        add("")
+    mask = report.get("mask")
+    if mask:
+        add("## Mask (dynamic-pose region partition)")
+        add("")
+        add(
+            "Built from the per-pixel **median of all %d captures** (`%s`, halo %d px); the "
+            "rules are colour/position rules on the content template, never on the diff, so "
+            "the mask cannot be chosen from the error it measures. The gate excludes **%s**; "
+            "the shared keep mask covers **%.2f%%** of the frame (`sha256 %s`)."
+            % (
+                mask["template_captures"],
+                mask["method"],
+                mask["halo_px"],
+                ", ".join(mask["excluded_regions"]),
+                mask["shared"]["kept_pct"],
+                mask["shared"]["keep_sha256"][:16],
+            )
+        )
+        add("")
+        add("| class | shared area | cpp area | rust area | cross IoU | cpp/rust area |")
+        add("|---|---|---|---|---|---|")
+        for name in ("sky", "cloud", "water", "foliage", "wall", "hand", "hud", "other"):
+            shared_area = mask["shared"]["areas_pct"].get(name)
+            cpp_area = mask["sides"]["cpp"]["areas_pct"].get(name)
+            rust_area = mask["sides"]["rust"]["areas_pct"].get(name)
+            iou = mask["agreement"]["iou"].get(name)
+            ratio = mask["agreement"]["area_ratio"].get(name)
+            add(
+                f"| {name} | {_fmt(shared_area, 2)}% | {_fmt(cpp_area, 2)}% | "
+                f"{_fmt(rust_area, 2)}% | {_fmt(iou, 3)} | {_fmt(ratio, 3)} |"
+            )
+        add("")
+        add(f"Excluded: **{_fmt(mask['shared']['excluded_pct'], 2)}%** of the frame; "
+            f"kept: **{_fmt(mask['shared']['kept_pct'], 2)}%**.")
         add("")
     add("## State / scene / build")
     add("")
@@ -1732,16 +2049,18 @@ def _render_markdown(report: dict) -> str:
 
     add("## A/A floor (same renderer, same config, pairwise)")
     add("")
+    masked = bool(report.get("mask"))
+    aa_roi_names = list(ROIS) + (["masked"] if masked else [])
     add("| side | ROI | PSNR dB median (min-max) | MAE median (min-max) | >0.05% median (max) |")
     add("|---|---|---|---|---|")
     for side_name in ("cpp", "rust"):
         aa = report["aa"][side_name]["roi"]
-        for roi_name in ROIS:
+        for roi_name in aa_roi_names:
             psnr = aa[roi_name]["psnr"]
             mae = aa[roi_name]["mae"]
             pct = aa[roi_name]["pct_gt_005"]
             add(
-                f"| {side_name} | {ROI_LABEL[roi_name]} | {_md_psnr_range(psnr)} | "
+                f"| {side_name} | {_roi_label(roi_name)} | {_md_psnr_range(psnr)} | "
                 f"{_md_mae_range(mae)} | {pct['median']:.2f} ({pct['max']:.2f}) |"
             )
     add("")
@@ -1749,9 +2068,9 @@ def _render_markdown(report: dict) -> str:
     add("")
     add("| ROI | PSNR floor dB | MAE floor | >0.05% floor |")
     add("|---|---|---|---|")
-    for roi_name in ROIS:
+    for roi_name in aa_roi_names:
         floor = report["aa"]["floor"][roi_name]
-        add(f"| {ROI_LABEL[roi_name]} | **{_fmt(floor['psnr'], 2)}** | "
+        add(f"| {_roi_label(roi_name)} | **{_fmt(floor['psnr'], 2)}** | "
             f"{_fmt(floor['mae'], 5)} | {_fmt(floor['pct_gt_005'], 3)}% |")
     add("")
 
@@ -1759,14 +2078,19 @@ def _render_markdown(report: dict) -> str:
     add("")
     add(f"Content-valid pairs: **{report['cross']['valid_pairs']}/{report['cross']['total_pairs']}**.")
     add("")
-    add("| pair | valid | tris ratio | whole PSNR | whole MAE | wall PSNR | wall MAE | sky PSNR |")
-    add("|---|---|---|---|---|---|---|---|")
+    if masked:
+        add("| pair | valid | tris ratio | whole PSNR | whole MAE | wall PSNR | wall MAE | sky PSNR | **masked PSNR** |")
+        add("|---|---|---|---|---|---|---|---|---|")
+    else:
+        add("| pair | valid | tris ratio | whole PSNR | whole MAE | wall PSNR | wall MAE | sky PSNR |")
+        add("|---|---|---|---|---|---|---|---|")
     for pair in report["cross"]["pairs"]:
         whole = pair.get("whole")
         if not pair.get("valid") and whole is None:
-            add(f"| cpp[{pair['cpp']}] x rust[{pair['rust']}] | **no** | - | - | - | - | - | - |")
+            add(f"| cpp[{pair['cpp']}] x rust[{pair['rust']}] | **no** | - | - | - | - | - | - |"
+                + (" - |" if masked else ""))
             continue
-        add(
+        line = (
             f"| cpp[{pair['cpp']}] x rust[{pair['rust']}] | "
             f"{'yes' if pair.get('valid') else '**no**'} | "
             f"{_fmt(pair.get('tris_ratio'), 4)} | "
@@ -1774,22 +2098,51 @@ def _render_markdown(report: dict) -> str:
             f"{pair['wall']['psnr']:.2f} | {pair['wall']['mae']:.5f} | "
             f"{pair['sky']['psnr']:.2f} |"
         )
+        if masked:
+            line += f" **{pair['masked']['psnr']:.2f}** |"
+        add(line)
     add("")
     add("Median (range) over the content-valid pairs:")
     add("")
     add("| ROI | PSNR dB | MAE | >0.05% |")
     add("|---|---|---|---|")
-    for roi_name in ROIS:
+    cross_roi_names = list(ROIS) + (["masked"] if masked else [])
+    for roi_name in cross_roi_names:
         stats = report["cross"]["stats"][roi_name]
         if not stats["psnr"]:
-            add(f"| {ROI_LABEL[roi_name]} | - | - | - |")
+            add(f"| {_roi_label(roi_name)} | - | - | - |")
             continue
         add(
-            f"| {ROI_LABEL[roi_name]} | {_md_psnr_range(stats['psnr'])} | "
+            f"| {_roi_label(roi_name)} | {_md_psnr_range(stats['psnr'])} | "
             f"{_md_mae_range(stats['mae'])} | "
             f"{stats['pct_gt_005']['median']:.2f} ({stats['pct_gt_005']['max']:.2f}) |"
         )
     add("")
+    if masked:
+        add("### Per-region cross-vendor result (informational)")
+        add("")
+        add("| region | area | A/A floor dB | cross dB median (range) | MSE ratio | SSE share | MAE |")
+        add("|---|---|---|---|---|---|---|")
+        for name in ("sky", "cloud", "water", "foliage", "wall", "hand", "hud", "other"):
+            stats = report["cross"]["stats"].get(name)
+            if not stats or not stats["psnr"]:
+                continue
+            floor = report["aa"]["floor"].get(name)
+            floor_psnr = floor["psnr"] if floor else None
+            cross_psnr = stats["psnr"]["median"]
+            ratio = 10.0 ** ((floor_psnr - cross_psnr) / 10.0) if floor_psnr is not None else None
+            share = stats.get("sse_share_pct")
+            add(
+                f"| {name} | {_fmt(report['mask']['shared']['areas_pct'].get(name), 2)}% | "
+                f"{_fmt(floor_psnr, 2)} | {_md_psnr_range(stats['psnr'])} | "
+                f"{_fmt(ratio, 2)}x | {_fmt(share['median'] if share else None, 2)}% | "
+                f"{_fmt(stats['mae']['median'], 5)} |"
+            )
+        add("")
+        add("`MSE ratio` is `10^((A/A floor - cross) / 10)`: 1.0x means the cross result is at "
+            "the same-renderer noise floor. The masked ROI is the only gated number; the "
+            "region table exists so the excluded material deltas stay visible.")
+        add("")
 
     add("## Gate checks")
     add("")
@@ -1801,7 +2154,7 @@ def _render_markdown(report: dict) -> str:
             if c["observed_range"] is not None:
                 observed += f" (range {_fmt_metric(c['metric'], c['observed_range'])})"
             add(
-                f"| {ROI_LABEL[c['roi']]} | {c['metric']} | {c['op']} {c['threshold']:g} | "
+                f"| {_roi_label(c['roi'])} | {c['metric']} | {c['op']} {c['threshold']:g} | "
                 f"{observed} | {'PASS' if c['pass'] else '**FAIL**'} | "
                 f"{'ok' if c['threshold_above_noise'] else '**inside noise**'}: {c['noise_detail']} |"
             )
@@ -1814,6 +2167,36 @@ def _render_markdown(report: dict) -> str:
         add(f"- {primary} A/A floor **{floor:.2f} dB** vs cross-vendor **{observed:.2f} dB** "
             f"(gap {gap:.2f} dB; {report['margin_db']:.1f} dB needed to attribute).")
     add("")
+    info = report.get("informational")
+    if info:
+        add("## Informational (not gated)")
+        add("")
+        whole = info["whole"]["psnr"]
+        add(
+            "The mask scopes the threshold; it does not hide the rest of the frame. These "
+            "numbers are reported on every run and are **not** part of the verdict:"
+        )
+        add("")
+        add("| ROI | PSNR dB median (range) | MAE | >0.05% |")
+        add("|---|---|---|---|")
+        whole_pct = info["whole"].get("pct_gt_005") or {}
+        add(
+            f"| whole frame | {_md_psnr_range(whole)} | {_md_mae_range(info['whole']['mae'])} | "
+            f"{_fmt(whole_pct.get('median'), 2)} |"
+        )
+        for name in ("sky", "cloud", "water", "foliage", "wall", "hand", "hud", "other"):
+            stats = info["regions"].get(name)
+            if not stats or not stats.get("psnr"):
+                continue
+            add(
+                f"| {name}{' (excluded)' if name in info['excluded_regions'] else ''} | "
+                f"{_md_psnr_range(stats['psnr'])} | {_md_mae_range(stats['mae'])} | "
+                f"{_fmt(stats['pct_gt_005']['median'], 2)} |"
+            )
+        add("")
+        add(f"Masked ROI A/A floor: **{_fmt(info['masked_floor']['psnr'], 2)} dB**; "
+            f"excluded classes: {', '.join(info['excluded_regions'])}.")
+        add("")
 
     add("## 3-sample means (never the last JSON sample)")
     add("")
@@ -1911,7 +2294,14 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--out", default="", help="manifest path")
     cap.set_defaults(func=cmd_capture)
 
-    rep = sub.add_parser("report", help="compare two side manifests and emit JSON + Markdown")
+    rep = sub.add_parser(
+        "report",
+        help="compare two side manifests and emit JSON + Markdown",
+        description="Compare two >=3-capture side manifests. Gates: "
+        + ", ".join(GATES)
+        + ". 'dynamic-masked' gates the cloud+4px-halo/foliage/HUD-excluded "
+        "dynamic pose; whole-frame and per-region numbers stay informational.",
+    )
     rep.add_argument("--cpp", required=True, help="cpp manifest JSON")
     rep.add_argument("--rust", required=True, help="rust manifest JSON")
     rep.add_argument("--gate", choices=tuple(GATES), default="static")

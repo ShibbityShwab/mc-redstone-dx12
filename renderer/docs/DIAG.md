@@ -161,6 +161,30 @@ Descriptions are collapsed to one line (CR/LF/TAB → space) and truncated to 14
 values. Messages recorded without an active session are ignored (the C++ sink behaves the same
 before `validationBeginSession`).
 
+### Policy (`renderer/tools/validation/policy.json`)
+
+`renderer/tools/validation/audit_log.py` classifies a sink log deterministically: every session
+must be complete, `error`/`corruption` totals must be zero, every warning id must appear in
+`allowedWarnings`, and ids in `ignoreIds` (`0`, the live-object report at process exit) are
+counted but not gated. The factory's `static.validation_log_policy` check and the GPU tier's
+`gpu.probe.*` classification both use it.
+
+| Id | Disposition | Scope |
+|---|---|---|
+| `820` | documented W2 debt | clear-value mismatch on render-pass clears; perf only |
+| `1008` | third-party provider internal | only with `'FFX_RESOURCE'`/`'NRC_Params'` in the description — AMD's signed denoiser/radiance-cache DLLs record two descs for the same internal resource in one barrier batch. Our own resources stay a violation. |
+
+An id in `zeroClassIds` (`527`, `538`, `654`, `921`, `1328`) must never appear at all. `1328`
+(`CreateCommittedResource` ignoring a `UNORDERED_ACCESS` initial state) is the class that GPU run
+`RUN-20261214-141420-d69ea3` caught in the live NRC path: D3D12 creates every *buffer* in `COMMON`
+and ignores a UAV creation state, so a buffer that must be a UAV needs an explicit
+`COMMON → UNORDERED_ACCESS` transition before first use.
+
+The GPU probes drive the process-global bridge, whose `OnceLock` never drops; they tear it down
+explicitly at the end of the test (`ProbeSession` in `crates/native/src/state.rs`) so every probe
+session ends with its inventory and `[val-session] end` line. An incomplete session is therefore
+a real signal (a crash or an early exit), not a probe-lane artefact.
+
 ## 6. Counters
 
 Named `AtomicU64` values, registered by `'static` literal name, retained for process lifetime

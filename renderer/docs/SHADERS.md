@@ -295,7 +295,7 @@ hash; `tests/parity.rs` asserts those against the catalog row.
 
 **W4.7/W4.8/W4.10 (landed).** The three `cs_6_0` artifacts are consumed by
 `rt::gbuffer::GbufferRuntime` and `rt::hand_denoise::HandDenoiseRuntime` through
-`rt::compute::ComputePipeline` (per-pipeline root-constant count: the **52-DWORD** guide block and
+`rt::compute::ComputePipeline` (per-pipeline root-constant count: the **56-DWORD** guide block and
 the 48-DWORD denoiser block, a named 10+6 SRV/UAV table for the guides and a named 5+2 table for the
 denoiser, 3-set descriptor ring). The guide table's `t5..t9` are the oracle's LabPBR
 `StructuredBuffer`s (table/tableHash/grids/sectionHash/flags), not textures, and the constant block

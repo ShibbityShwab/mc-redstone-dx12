@@ -84,6 +84,7 @@ REQUIRED_SCRIPTS = [
     "scripts/build-renderer.ps1",
     "scripts/test-renderer.ps1",
     "scripts/factory-client.ps1",
+    "scripts/gpu-probes.ps1",
     "renderer/Cargo.toml",
     "renderer/crates/shaders/src/catalog.rs",
 ]
@@ -94,6 +95,18 @@ KILL_SCOPE_FORBIDDEN = ["Stop-Process -Name", "Stop-Process -Id $_.", "taskkill 
                         "Get-Process prismlauncher | Stop-Process", "kill-process -name"]
 SAVE_GUARD_SCHEMA = "factory/save-guard/1"
 CLIENT_SCHEMA = "factory/client/1"
+GPU_PROBE_SCHEMA = "factory/gpu-probes/1"
+GPU_PROBE_SETS = ("shader", "gpu")
+GPU_PROBE_REQUIREMENTS = ("fsr4", "dxc")
+GPU_PROBE_DEFAULT_TIMEOUT = 180
+GPU_PROBE_MAX_TIMEOUT = 1800
+FFX_REQUIRED_DLLS = [
+    "amd_fidelityfx_dx12.dll",
+    "amd_fidelityfx_upscaler_dx12.dll",
+    "amd_fidelityfx_framegeneration_dx12.dll",
+    "amd_fidelityfx_denoiser_dx12.dll",
+    "amd_fidelityfx_radiancecache_dx12.dll",
+]
 
 
 class FactoryError(Exception):
@@ -1131,6 +1144,10 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
         "static.abi_contract": ["factory/", "renderer/tools/abi/",
                                 "renderer/docs/ABI.md",
                                 "renderer/crates/native/src/exports/"],
+        "static.gpu_probes": ["factory/gpu-probes.json", "scripts/gpu-probes.ps1",
+                              "renderer/crates/"],
+        "gpu.build": ["factory/", "scripts/gpu-probes.ps1", "renderer/"],
+        "gpu.evidence": ["factory/", "scripts/gpu-probes.ps1", "renderer/"],
         "static.validation_log_policy": ["factory/", "renderer/tools/validation/"],
         "static.parity_evidence": ["factory/", "renderer/tools/parity/",
                                    "renderer/docs/PARITY.md", "docs/evidence/"],
@@ -1156,12 +1173,15 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
             atomic_write_json(Path(existing["_path"]), current)
             current["_path"] = Path(existing["_path"])
             return {"case": current, "created": False}
+    scope = scope_map.get(check_id, [])
+    if not scope and check_id.startswith("gpu."):
+        scope = ["renderer/", "factory/", "scripts/"]
     created = create_case(
         repo, title,
         severity="P3" if check.get("reportOnly") else "P2",
         lane=str(report.get("tier") or "unit"),
         risk="low",
-        scope=scope_map.get(check_id, []),
+        scope=scope,
         checks=[check_id],
         fingerprint=fingerprint,
         source={"kind": "tick", "runId": run_id, "report": report.get("reportPath")},
@@ -1464,10 +1484,11 @@ def check_sensors(repo: Path) -> dict:
     """Static contract for the sensors that survived the W7 C++ cutover.
 
     W7 deleted `native/tests/build-and-run-dx12host.ps1` and the PIX capture
-    sensor with the frozen tree. The Rust GPU probes exist but are `#[ignore]`d
-    cargo tests; wiring them into the shader tier needs a GPU-lease runner and is
-    an explicit open item (docs/W7-CUTOVER-2026-12-14.md). Until then the
-    surviving sensors are the client watchdog and the world-template installer.
+    sensor with the frozen tree. The replacement GPU lane is the manifest-driven
+    Rust probe runner (`scripts/gpu-probes.ps1` + `factory/gpu-probes.json`),
+    gated by `static.gpu_probes` and executed by the shader/gpu tiers; this check
+    covers the remaining scripts: the client watchdog and the world-template
+    installer.
     """
     check_id = "static.sensors"
     errors, rows = [], []
@@ -1495,6 +1516,214 @@ def check_sensors(repo: Path) -> dict:
         "detail": ("sensors verified: client watchdog + world-template installer"
                    if not errors else "; ".join(errors[:5])),
         "data": {"rows": rows, "errors": errors},
+    }
+
+
+def gpu_probes_path(repo: Path) -> Path:
+    return repo / "factory" / "gpu-probes.json"
+
+
+def load_gpu_probes(repo: Path) -> dict:
+    path = gpu_probes_path(repo)
+    if not path.is_file():
+        raise FactoryError(EXIT_REFUSED, f"missing GPU probe manifest: {rel(repo, path)}")
+    data = read_json(path)
+    if data.get("schema") != GPU_PROBE_SCHEMA:
+        raise FactoryError(EXIT_REFUSED,
+                           f"{rel(repo, path)}: schema is {data.get('schema')!r}, "
+                           f"expected {GPU_PROBE_SCHEMA!r}")
+    return data
+
+
+def _iter_ignored_rust_tests(repo: Path) -> list[dict]:
+    """Every `#[ignore]`d Rust test under renderer/crates, with its file and line."""
+    root = repo / "renderer" / "crates"
+    if not root.is_dir():
+        return []
+    ignored = []
+    for path in sorted(root.rglob("*.rs")):
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines):
+            match = re.match(r"\s*#\[ignore(?:\s*=\s*\"(.*?)\")?\]", line)
+            if not match:
+                continue
+            fn_name = None
+            for probe_index in range(index + 1, min(index + 9, len(lines))):
+                fn = re.match(r"\s*(?:pub\s+)?fn\s+([A-Za-z0-9_]+)",
+                              lines[probe_index])
+                if fn:
+                    fn_name = fn.group(1)
+                    break
+            if not fn_name:
+                continue
+            rel_path = path.relative_to(repo).as_posix()
+            ignored.append({"file": rel_path, "function": fn_name,
+                            "line": index + 1, "message": match.group(1) or ""})
+    return ignored
+
+
+def check_gpu_probes(repo: Path) -> dict:
+    """The committed Rust GPU-probe manifest must classify every ignored test.
+
+    This is the deterministic half of the W7 blocker: the shader tier no longer
+    has to be CPU-only because a manifest-driven runner exists, but the runner is
+    only trustworthy if a new `#[ignore]` probe cannot silently escape it. Any
+    added/removed/renamed ignored test is a manifest drift failure here.
+    """
+    check_id = "static.gpu_probes"
+    path = gpu_probes_path(repo)
+    errors: list[str] = []
+    rows: list[dict] = []
+    if not (repo / "renderer" / "crates").is_dir():
+        # The frozen C++-only checkout has no Rust probe tree; the lane is not
+        # applicable there, and this check must not turn its unit tier red.
+        return {"id": check_id, "name": "Rust GPU probe manifest classifies every #[ignore] test",
+                "status": "pass",
+                "detail": "renderer/crates absent; Rust GPU probe lane not applicable",
+                "data": {"applicable": False, "errors": []}}
+    try:
+        data = load_gpu_probes(repo)
+    except Exception as exc:
+        return {"id": check_id, "name": "Rust GPU probe manifest classifies every #[ignore] test",
+                "status": "fail", "detail": str(exc), "data": {"errors": [str(exc)]}}
+    runner = repo / "scripts" / "gpu-probes.ps1"
+    if not runner.is_file():
+        errors.append(f"missing runner {rel(repo, runner)}")
+    else:
+        runner_text = runner.read_text(encoding="utf-8", errors="replace")
+        for marker in ("GPU-PROBES BUILD: PASS", "GPU-PROBES PROBE: PASS",
+                       "--ignored", "--exact", "DX12_DEBUG_LAYER"):
+            if marker not in runner_text:
+                errors.append(f"{rel(repo, runner)}: missing runner marker {marker!r}")
+    if (data.get("build") or {}).get("action") != "build":
+        errors.append("manifest.build.action must be 'build'")
+
+    ignored = _iter_ignored_rust_tests(repo)
+    if not ignored:
+        errors.append("no #[ignore]d tests found under renderer/crates (Rust tree missing?)")
+    by_file_fn = {(row["file"], row["function"]): row for row in ignored}
+    package_by_crate = {
+        "ffx": "redstone-ffx", "gpu": "redstone-gpu",
+        "rt": "redstone-rt", "native": "redstone-native",
+    }
+
+    probes = data.get("probes")
+    if not isinstance(probes, list) or not probes:
+        errors.append("manifest.probes must be a non-empty list")
+        probes = []
+    excluded = data.get("excluded")
+    if not isinstance(excluded, list):
+        errors.append("manifest.excluded must be a list")
+        excluded = []
+    declared_probes = {(str(p.get("file", "")).replace("\\", "/"),
+                        str(p.get("test", "")).rsplit("::", 1)[-1])
+                       for p in probes if isinstance(p, dict)}
+    declared_excluded = {(str(p.get("file", "")).replace("\\", "/"),
+                          str(p.get("test", "")).rsplit("::", 1)[-1])
+                         for p in excluded if isinstance(p, dict)}
+
+    ids = set()
+    test_keys = set()
+    shader_count = 0
+    for probe in probes:
+        if not isinstance(probe, dict):
+            errors.append("manifest.probes entries must be objects")
+            continue
+        probe_id = str(probe.get("id") or "")
+        package = str(probe.get("package") or "")
+        target = str(probe.get("target") or "")
+        test = str(probe.get("test") or "")
+        file = str(probe.get("file") or "").replace("\\", "/")
+        sets = probe.get("sets")
+        requires = probe.get("requires", [])
+        timeout = probe.get("timeoutSec")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", probe_id):
+            errors.append(f"invalid probe id {probe_id!r}")
+        elif probe_id in ids:
+            errors.append(f"duplicate probe id {probe_id!r}")
+        ids.add(probe_id)
+        key = (file, test.rsplit("::", 1)[-1])
+        if key in test_keys:
+            errors.append(f"duplicate probe test {file}::{test}")
+        test_keys.add(key)
+        parts = Path(file).parts
+        if len(parts) < 5 or parts[:2] != ("renderer", "crates"):
+            errors.append(f"{probe_id}: file must live under renderer/crates")
+            continue
+        crate = parts[2]
+        expected_package = package_by_crate.get(crate)
+        if package != expected_package:
+            errors.append(f"{probe_id}: package {package!r} should be {expected_package!r}")
+        parsed = by_file_fn.get(key)
+        if not parsed:
+            errors.append(f"{probe_id}: no #[ignore] fn {test.rsplit('::', 1)[-1]} in {file}")
+        if target == "lib":
+            if parts[3] != "src":
+                errors.append(f"{probe_id}: target=lib but file is not under the crate src")
+            if "::tests::" not in test:
+                errors.append(f"{probe_id}: lib test path must be '<module>::tests::<fn>'")
+        elif target.startswith("test:"):
+            stem = target.split(":", 1)[1]
+            if (len(parts) < 5 or parts[3] != "tests"
+                    or Path(parts[4]).stem != stem):
+                errors.append(f"{probe_id}: target {target!r} does not match {file}")
+            if test != test.rsplit("::", 1)[-1]:
+                errors.append(f"{probe_id}: integration test name must be the bare fn name")
+        else:
+            errors.append(f"{probe_id}: target must be 'lib' or 'test:<stem>'")
+        if not isinstance(sets, list) or not sets or any(x not in GPU_PROBE_SETS for x in sets):
+            errors.append(f"{probe_id}: sets must be a non-empty subset of {GPU_PROBE_SETS}")
+        elif "shader" in sets:
+            shader_count += 1
+        if not isinstance(requires, list) or any(x not in GPU_PROBE_REQUIREMENTS for x in requires):
+            errors.append(f"{probe_id}: requires must be a subset of {GPU_PROBE_REQUIREMENTS}")
+        if not isinstance(timeout, int) or not (30 <= timeout <= GPU_PROBE_MAX_TIMEOUT):
+            errors.append(f"{probe_id}: timeoutSec must be an int in 30..{GPU_PROBE_MAX_TIMEOUT}")
+        rows.append({"id": probe_id, "package": package, "target": target,
+                     "test": test, "sets": sets if isinstance(sets, list) else [],
+                     "requires": requires if isinstance(requires, list) else []})
+
+    for entry in excluded:
+        if not isinstance(entry, dict):
+            errors.append("manifest.excluded entries must be objects")
+            continue
+        file = str(entry.get("file") or "").replace("\\", "/")
+        test = str(entry.get("test") or "")
+        reason = str(entry.get("reason") or "").strip()
+        key = (file, test.rsplit("::", 1)[-1])
+        if not reason:
+            errors.append(f"excluded {file}::{test}: reason is required")
+        if key not in by_file_fn:
+            errors.append(f"excluded {file}::{test}: no such #[ignore] test")
+        if key in declared_probes:
+            errors.append(f"excluded {file}::{test}: also declared as a probe")
+
+    all_ignored = set(by_file_fn)
+    classified = declared_probes | declared_excluded
+    missing = sorted(all_ignored - classified)
+    for file, fn_name in missing:
+        errors.append(f"unclassified #[ignore] test {file}::{fn_name}")
+    stale = sorted(classified - all_ignored)
+    for file, fn_name in stale:
+        errors.append(f"manifest names a missing #[ignore] test {file}::{fn_name}")
+    if data.get("defaultTimeoutSec") != GPU_PROBE_DEFAULT_TIMEOUT:
+        errors.append(f"defaultTimeoutSec must be {GPU_PROBE_DEFAULT_TIMEOUT}")
+    build = data.get("build") or {}
+    if not isinstance(build.get("timeoutSec"), int) or build.get("timeoutSec") <= 0:
+        errors.append("build.timeoutSec must be a positive int")
+    if not shader_count:
+        errors.append("at least one probe must be in the 'shader' set")
+
+    return {
+        "id": check_id,
+        "name": "Rust GPU probe manifest classifies every #[ignore] test",
+        "status": "fail" if errors else "pass",
+        "detail": ("; ".join(errors[:6]) if errors else
+                   f"{len(probes)} probes ({shader_count} in the shader set), "
+                   f"{len(excluded)} documented non-GPU exclusions, 0 unclassified"),
+        "data": {"errors": errors, "probes": len(probes), "shaderProbes": shader_count,
+                 "excluded": len(excluded), "ignoredTests": len(ignored),
+                 "manifest": rel(repo, path), "rows": rows},
     }
 
 
@@ -2815,7 +3044,7 @@ def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_shader_sources, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
-               check_sensors, check_gfx_scenes, check_offline_launch,
+               check_sensors, check_gpu_probes, check_gfx_scenes, check_offline_launch,
                check_world_template, check_spec_pins, check_abi_stub_audit,
                check_abi_contract,
                check_validation_log_policy, check_parity_evidence,
@@ -2899,6 +3128,410 @@ def classify_build(res: dict) -> tuple[str, str]:
     lines = [line.strip() for line in ((res.get("stderrTail") or "")
                                        + (res.get("stdoutTail") or "")).splitlines() if line.strip()]
     return "fail", ("; ".join(lines[-2:])[:300] or f"exit {res.get('exitCode')}")
+
+
+# ---------------------------------------------------------------------------
+# Rust GPU probe runner (factory shader/gpu tiers)
+# ---------------------------------------------------------------------------
+
+def gpu_probes_for_set(repo: Path, mode: str) -> list[dict]:
+    data = load_gpu_probes(repo)
+    probes = [p for p in (data.get("probes") or []) if isinstance(p, dict)]
+    if mode == "gpu":
+        return probes
+    if mode == "shader":
+        return [p for p in probes if "shader" in (p.get("sets") or [])]
+    raise FactoryError(EXIT_REFUSED, f"unknown GPU probe set: {mode!r}")
+
+
+def _first_existing_file(paths) -> str | None:
+    for path in paths:
+        if not path:
+            continue
+        candidate = Path(path)
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _windows_kits_dxc() -> list[str]:
+    out = []
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = os.environ.get(variable)
+        if not root:
+            continue
+        bin_dir = Path(root) / "Windows Kits" / "10" / "bin"
+        if not bin_dir.is_dir():
+            continue
+        try:
+            versions = sorted((p for p in bin_dir.iterdir() if p.is_dir()),
+                              key=lambda p: p.name, reverse=True)
+        except OSError:
+            continue
+        for version in versions:
+            out.append(str(version / "x64" / "dxc.exe"))
+    return out
+
+
+def _ffx_dir(repo: Path) -> tuple[str | None, list[str]]:
+    candidates = []
+    env_dir = os.environ.get("DX12_FSR4_DLL_DIR")
+    if env_dir:
+        candidates.append(env_dir)
+    try:
+        candidates.append(str(instance_dir(repo, factory_instance(repo))
+                              / ".minecraft" / "dx12mod"))
+    except Exception:
+        pass
+    candidates.append(str(repo / "renderer" / "out"))
+    best_missing: list[str] | None = None
+    for raw in candidates:
+        directory = Path(raw)
+        if not directory.is_dir():
+            continue
+        missing = [name for name in FFX_REQUIRED_DLLS
+                   if not (directory / name).is_file()]
+        if not missing:
+            return str(directory.resolve()), []
+        if best_missing is None:
+            best_missing = missing
+    return None, best_missing if best_missing is not None else list(FFX_REQUIRED_DLLS)
+
+
+def gpu_environment(repo: Path) -> dict:
+    """Resolve the tools a Rust GPU probe needs, without touching the GPU."""
+    repo = repo.resolve()
+    dxc_candidates = []
+    if os.environ.get("DX12_DXC_EXE"):
+        dxc_candidates.append(os.environ["DX12_DXC_EXE"])
+    if os.environ.get("DX12_DXC_DIR"):
+        dxc_candidates.append(str(Path(os.environ["DX12_DXC_DIR"]) / "dxc.exe"))
+    dxc_candidates += [
+        str(repo / "tools" / "dxc" / "bin" / "x64" / "dxc.exe"),
+        str(repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxc.exe"),
+        str(repo.parent.parent / "tools" / "dxc" / "bin" / "x64" / "dxc.exe"),
+    ]
+    dxc_candidates += _windows_kits_dxc()
+    dxc_exe = _first_existing_file(dxc_candidates) or shutil.which("dxc.exe")
+    dxc_dir = None
+    if dxc_exe:
+        beside = Path(dxc_exe).parent
+        if (beside / "dxcompiler.dll").is_file():
+            dxc_dir = str(beside)
+    if not dxc_dir:
+        dll_candidates = []
+        if os.environ.get("DX12_DXC_DIR"):
+            dll_candidates.append(Path(os.environ["DX12_DXC_DIR"]) / "dxcompiler.dll")
+        if dxc_exe:
+            dll_candidates.append(Path(dxc_exe).parent / "dxcompiler.dll")
+        for path in dxc_candidates:
+            dll_candidates.append(Path(path).parent / "dxcompiler.dll")
+        found_dll = _first_existing_file(dll_candidates)
+        if found_dll:
+            dxc_dir = str(Path(found_dll).parent)
+    ffx, ffx_missing = _ffx_dir(repo)
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    debug_layer = (system_root / "System32" / "d3d12sdklayers.dll").is_file()
+    cargo = shutil.which("cargo.exe") or shutil.which("cargo")
+    pass_env = {}
+    if dxc_exe:
+        pass_env["DX12_DXC_EXE"] = dxc_exe
+    if dxc_dir:
+        pass_env["DX12_DXC_DIR"] = dxc_dir
+    if ffx:
+        pass_env["DX12_FSR4_DLL_DIR"] = ffx
+    return {
+        "cargo": cargo,
+        "dxcExe": dxc_exe,
+        "dxcDir": dxc_dir,
+        "dxcAvailable": bool(dxc_exe or dxc_dir),
+        "ffxDir": ffx,
+        "ffxMissing": ffx_missing,
+        "debugLayer": debug_layer,
+        "passEnv": pass_env,
+    }
+
+
+def gpu_probe_command(repo: Path, probe: dict) -> list[str]:
+    command = [
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(repo / "scripts" / "gpu-probes.ps1"),
+        "-Action", "probe", "-RepoRoot", str(repo),
+        "-Package", str(probe["package"]), "-TestName", str(probe["test"]),
+    ]
+    target = str(probe.get("target") or "")
+    if target.startswith("test:"):
+        command += ["-TestTarget", target.split(":", 1)[1]]
+    return command
+
+
+def _gpu_validation_evidence(repo: Path, workspace: Path) -> dict:
+    """Classify one probe's validation sink with the committed W6 policy."""
+    log_path = workspace / "dll-diag-validation.log"
+    policy_path = repo / "renderer" / "tools" / "validation" / "policy.json"
+    tool_path = repo / "renderer" / "tools" / "validation" / "audit_log.py"
+    if not log_path.is_file():
+        return {"status": "missing", "sessions": 0, "errors": 0, "corruption": 0,
+                "warnings": {}, "violations": [f"validation sink missing: {log_path}"]}
+    try:
+        policy = read_json(policy_path)
+        tool = _load_python_tool(tool_path, "factory_gpu_probe_validation")
+        result = tool.classify_text(log_path.read_text(encoding="utf-8", errors="replace"),
+                                    policy)
+    except Exception as exc:
+        return {"status": "error", "sessions": 0, "errors": 0, "corruption": 0,
+                "warnings": {}, "violations": [f"validation sink unreadable: {exc}"]}
+    return {
+        "status": result.get("classification", "error"),
+        "sessions": int(result.get("sessionCount") or 0),
+        "errors": int(result.get("errors") or 0),
+        "corruption": int(result.get("corruption") or 0),
+        "warnings": result.get("warnings") or {},
+        "violations": result.get("violations") or [],
+    }
+
+
+def _gpu_dred_evidence(workspace: Path) -> dict:
+    log_path = workspace / "dll-diag.log"
+    if not log_path.is_file():
+        return {"status": "missing", "armed": False, "deviceLost": [],
+                "detail": f"diagnostic sink missing: {log_path}"}
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    armed = "[dx12-dred] DRED enabled" in text
+    unavailable = "DRED unavailable" in text
+    device_lost = [line.strip() for line in text.splitlines()
+                   if "[dx12-device] DEVICE LOST" in line][:4]
+    return {"status": "armed" if armed and not unavailable and not device_lost else "fail",
+            "armed": armed, "unavailable": unavailable, "deviceLost": device_lost,
+            "detail": ("DRED armed; no device-lost line" if armed and not unavailable
+                       and not device_lost else
+                       ("DRED unavailable" if unavailable else
+                        ("device lost" if device_lost else "no DRED armed evidence")))}
+
+
+def classify_gpu_probe(res: dict, probe: dict, repo: Path,
+                       workspace: Path) -> tuple[str, str, dict]:
+    """Classify one probe: cargo result + validation sink + DRED evidence."""
+    probe_id = str(probe.get("id"))
+    timeout = int(probe.get("timeoutSec") or GPU_PROBE_DEFAULT_TIMEOUT)
+    out = (res.get("stdoutTail") or "") + "\n" + (res.get("stderrTail") or "")
+    if res.get("timedOut"):
+        return ("error", f"timeout after {timeout}s; process tree killed", {})
+    build_errors = [line.strip() for line in out.splitlines()
+                    if "error: could not compile" in line or re.search(r"error\[E\d+\]", line)]
+    if build_errors:
+        return ("fail", "cargo build failed: " + "; ".join(build_errors[:3]), {})
+    passed_line = re.search(r"test result: ok\. 1 passed; 0 failed", out)
+    if res.get("exitCode") != 0:
+        failures = [line.strip() for line in out.splitlines()
+                    if re.search(r"panicked at|assertion|test result: FAILED|"
+                                 r"FAILED", line)][:4]
+        return ("fail", ("; ".join(failures) if failures
+                         else f"cargo test exit {res.get('exitCode')}")[:400], {})
+    if not passed_line:
+        tail = [line.strip() for line in out.splitlines() if line.strip()][-3:]
+        return ("fail", ("cargo test did not report '1 passed; 0 failed': "
+                         + " / ".join(tail))[:400], {})
+
+    validation = _gpu_validation_evidence(repo, workspace)
+    if validation["status"] != "pass":
+        first = (validation.get("violations") or ["validation evidence unavailable"])[0]
+        return ("fail", f"validation: {first}"[:400],
+                {"probe": probe_id, "validation": validation})
+    dred = _gpu_dred_evidence(workspace)
+    if dred["status"] != "armed":
+        return ("fail", f"DRED: {dred['detail']}"[:400],
+                {"probe": probe_id, "validation": validation, "dred": dred["status"]})
+    data = {
+        "probe": probe_id,
+        "package": probe.get("package"),
+        "test": probe.get("test"),
+        "workspace": rel(repo, workspace),
+        "validation": validation,
+        "dred": "armed",
+    }
+    warnings = validation.get("warnings") or {}
+    detail = (f"1 passed; validation sessions={validation['sessions']} "
+              f"errors={validation['errors']} warnings={warnings or '{}'}; DRED armed")
+    return "pass", detail, data
+
+
+def _gpu_skip_reason(probe: dict, environment: dict) -> str:
+    if not environment.get("debugLayer"):
+        return ("skipped: D3D12 debug layer unavailable "
+                "(install the Graphics Tools capability); validation cannot be captured")
+    requires = probe.get("requires") or []
+    if "fsr4" in requires and not environment.get("ffxDir"):
+        missing = environment.get("ffxMissing") or FFX_REQUIRED_DLLS
+        return ("skipped: signed AMD FidelityFX DLLs not found (set DX12_FSR4_DLL_DIR, "
+                "deploy to the factory instance, or stage renderer/out); missing: "
+                + ", ".join(missing))
+    if "dxc" in requires and not environment.get("dxcAvailable"):
+        return ("skipped: dxc.exe/dxcompiler.dll not found (set DX12_DXC_EXE or "
+                "DX12_DXC_DIR); RT probes need the shader compiler")
+    return ""
+
+
+def _gpu_probe_env(environment: dict, workspace: Path) -> dict:
+    env = dict(os.environ)
+    env.update({str(k): str(v) for k, v in (environment.get("passEnv") or {}).items()})
+    env.update({
+        "DX12_DEBUG_LAYER": "1",
+        "DX12_DRED": "1",
+        "DX12_WORKSPACE": str(workspace),
+        "CARGO_TERM_COLOR": "never",
+    })
+    return env
+
+
+def make_gpu_build_step(mode: str):
+    """Build all Rust test binaries once, under the lease, before any probe."""
+    def step(repo: Path, ctx: dict) -> dict:
+        manifest = load_gpu_probes(repo)
+        probes = gpu_probes_for_set(repo, mode)
+        environment = gpu_environment(repo)
+        root = Path(ctx["runDir"]) / "gpu-probes"
+        root.mkdir(parents=True, exist_ok=True)
+        build_timeout = int((manifest.get("build") or {}).get("timeoutSec")
+                            or GPU_PROBE_MAX_TIMEOUT)
+        atomic_write_json(root / "environment.json", {
+            "schema": "factory/gpu-probe-env/1",
+            "mode": mode,
+            "probes": [p.get("id") for p in probes],
+            "environment": environment,
+            "buildTimeoutSec": build_timeout,
+        })
+        if not environment.get("cargo"):
+            return {"id": "gpu.build", "name": "build Rust GPU probe binaries",
+                    "status": "error",
+                    "detail": "cargo.exe not found; install Rust 1.100.0",
+                    "data": {"environment": environment}}
+        if not environment.get("debugLayer"):
+            return {"id": "gpu.build", "name": "build Rust GPU probe binaries",
+                    "status": "error",
+                    "detail": ("D3D12 debug layer unavailable (d3d12sdklayers.dll missing); "
+                               "install the Windows Graphics Tools capability"),
+                    "data": {"environment": environment}}
+        logs = Path(ctx["runDir"]) / "logs"
+        cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+               "-File", str(repo / "scripts" / "gpu-probes.ps1"),
+               "-Action", "build", "-RepoRoot", str(repo)]
+        res = run_process(cmd, repo, build_timeout,
+                          logs / "gpu_build.stdout.log",
+                          logs / "gpu_build.stderr.log",
+                          env=_gpu_probe_env(environment, root))
+        if res.get("timedOut"):
+            status, detail = "error", f"build timeout after {build_timeout}s"
+        elif res.get("exitCode") != 0:
+            lines = [line.strip() for line in
+                     ((res.get("stderrTail") or "") + (res.get("stdoutTail") or "")).splitlines()
+                     if line.strip()]
+            status, detail = "fail", ("; ".join(lines[-3:])[:400]
+                                      or f"build exit {res.get('exitCode')}")
+        elif "GPU-PROBES BUILD: PASS" not in (res.get("stdoutTail") or ""):
+            status, detail = "fail", "build did not print GPU-PROBES BUILD: PASS"
+        else:
+            status, detail = "pass", f"{len(probes)} probe binary target(s) built"
+        return {"id": "gpu.build", "name": "build Rust GPU probe binaries",
+                "status": status, "detail": detail,
+                "exitCode": res.get("exitCode"), "timedOut": res.get("timedOut"),
+                "stdoutPath": res.get("stdoutPath"), "stderrPath": res.get("stderrPath"),
+                "data": {"mode": mode, "probes": len(probes),
+                         "environment": {k: environment.get(k) for k in
+                                         ("cargo", "dxcExe", "dxcDir", "ffxDir",
+                                          "debugLayer")}}}
+    return step
+
+
+def make_gpu_probe_step(repo: Path, probe: dict):
+    """Run one `#[ignore]` probe in its own cargo process and workspace."""
+    def step(repo: Path, ctx: dict) -> dict:
+        step_id = f"gpu.probe.{probe['id']}"
+        env_path = Path(ctx["runDir"]) / "gpu-probes" / "environment.json"
+        try:
+            env_data = read_json(env_path)
+        except Exception as exc:
+            return {"id": step_id, "name": str(probe["id"]), "status": "error",
+                    "detail": f"probe environment missing: {exc}"}
+        environment = env_data.get("environment") or {}
+        skip = _gpu_skip_reason(probe, environment)
+        if skip:
+            return {"id": step_id, "name": str(probe["id"]), "status": "skipped",
+                    "detail": skip,
+                    "data": {"probe": probe["id"], "requires": probe.get("requires") or []}}
+        workspace = Path(ctx["runDir"]) / "gpu-probes" / str(probe["id"])
+        workspace.mkdir(parents=True, exist_ok=True)
+        for name in ("dll-diag.log", "dll-diag-validation.log"):
+            (workspace / name).unlink(missing_ok=True)
+        timeout = int(probe.get("timeoutSec") or GPU_PROBE_DEFAULT_TIMEOUT)
+        logs = Path(ctx["runDir"]) / "logs"
+        res = run_process(gpu_probe_command(repo, probe), repo, timeout,
+                          logs / f"gpu_probe_{probe['id']}.stdout.log",
+                          logs / f"gpu_probe_{probe['id']}.stderr.log",
+                          env=_gpu_probe_env(environment, workspace))
+        status, detail, data = classify_gpu_probe(res, probe, repo, workspace)
+        return {"id": step_id, "name": str(probe["id"]), "status": status,
+                "detail": detail, "durationSec": res.get("durationSec"),
+                "exitCode": res.get("exitCode"), "timedOut": res.get("timedOut"),
+                "stdoutPath": res.get("stdoutPath"), "stderrPath": res.get("stderrPath"),
+                "data": data}
+    return step
+
+
+def make_gpu_evidence_step(mode: str):
+    """Coverage/aggregate gate after all probes: every expected probe ran, one passed."""
+    def step(repo: Path, ctx: dict) -> dict:
+        run = load_run(repo, ctx["runId"])
+        expected = [p["id"] for p in gpu_probes_for_set(repo, mode)]
+        by_id = {s.get("id"): s for s in run.get("steps", [])}
+        passed, skipped, failed, missing = [], [], [], []
+        sessions = errors = corruption = dred_armed = 0
+        warnings: dict[str, int] = {}
+        for probe_id in expected:
+            result = by_id.get(f"gpu.probe.{probe_id}")
+            if result is None:
+                missing.append(probe_id)
+                continue
+            status = result.get("status")
+            if status == "pass":
+                passed.append(probe_id)
+                data = result.get("data") or {}
+                validation = data.get("validation") or {}
+                sessions += int(validation.get("sessions") or 0)
+                errors += int(validation.get("errors") or 0)
+                corruption += int(validation.get("corruption") or 0)
+                for key, value in (validation.get("warnings") or {}).items():
+                    warnings[str(key)] = warnings.get(str(key), 0) + int(value)
+                if data.get("dred") == "armed":
+                    dred_armed += 1
+            elif status == "skipped":
+                skipped.append({"id": probe_id, "reason": result.get("detail")})
+            else:
+                failed.append({"id": probe_id, "detail": result.get("detail")})
+        if missing:
+            status = "fail"
+            detail = "probe step missing from the run: " + ", ".join(missing[:6])
+        elif failed:
+            status = "fail"
+            detail = (f"{len(failed)}/{len(expected)} probe(s) failed: "
+                      + "; ".join(f"{x['id']}: {x['detail']}" for x in failed[:4]))
+        elif not passed:
+            status = "fail"
+            detail = (f"no GPU probe passed ({len(skipped)} skipped); "
+                      "the tier has no execution evidence")
+        else:
+            status = "pass"
+            detail = (f"{len(passed)}/{len(expected)} probe(s) passed, {len(skipped)} skipped; "
+                      f"validation sessions={sessions} errors={errors} corruption={corruption} "
+                      f"warnings={warnings or '{}'}; DRED armed={dred_armed}/{len(passed)}")
+        return {"id": "gpu.evidence", "name": "Rust GPU probe coverage/evidence",
+                "status": status, "detail": detail,
+                "data": {"mode": mode, "expected": len(expected), "passed": passed,
+                         "skipped": skipped, "failed": failed, "missing": missing,
+                         "validation": {"sessions": sessions, "errors": errors,
+                                        "corruption": corruption, "warnings": warnings},
+                         "dredArmed": dred_armed}}
+    return step
 
 
 def _opt_report(repo: Path) -> dict | None:
@@ -3000,6 +3633,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.factory_instance", check_factory_instance),
                         ("static.client_kill_scope", check_client_kill_scope),
                         ("static.sensors", check_sensors),
+                        ("static.gpu_probes", check_gpu_probes),
                         ("static.gfx_scenes", check_gfx_scenes),
                         ("static.offline_launch", check_offline_launch),
                         ("static.world_template", check_world_template),
@@ -3011,6 +3645,19 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.lod_floor", check_lod_floor),
                         ("static.feature_status", check_feature_status)):
             out.append({"kind": "py", "id": sid, "fn": fn})
+        return out
+
+    def gpu_steps(mode: str) -> list[dict]:
+        """Build once, then one isolated cargo-test process per Rust GPU probe."""
+        out = [{"kind": "py", "id": "gpu.build", "fn": make_gpu_build_step(mode)}]
+        for probe in gpu_probes_for_set(repo, mode):
+            probe_id = str(probe["id"])
+            out.append({"kind": "py", "id": f"gpu.probe.{probe_id}",
+                        "fn": make_gpu_probe_step(repo, probe),
+                        "skipIfPriorFail": ["gpu.build"]})
+        out.append({"kind": "py", "id": "gpu.evidence",
+                    "fn": make_gpu_evidence_step(mode),
+                    "skipIfPriorFail": ["gpu.build"]})
         return out
 
     def client_steps(tier_name: str, fast: bool, timeout: int, soak: bool = False) -> list[dict]:
@@ -3073,13 +3720,26 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
             # tiers so a sensor case can be accepted from its own report, plus the
             # CPU shader-catalog suite. GPU probes are pending a Rust runner.
             steps.extend(static_steps())
+        if tier == "shader":
+            # The shader tier carries the same static contracts as the other
+            # tiers so a sensor case can be accepted from its own report, plus the
+            # CPU shader-catalog suite and the shader-set Rust GPU probes.
+            steps.extend(static_steps())
             steps.append(ps_step("shader.renderer_catalog", "scripts/test-renderer.ps1",
                                  ["-RepoRoot", str(repo), "-Package", "redstone-shaders"],
                                  300, classify_renderer_tests))
-            # W7 deleted the C++ dx12host/PIX/sun-cone sensor scripts with the
-            # frozen tree. The Rust GPU probes are `#[ignore]`d cargo tests; the
-            # GPU-lease runner that replaces these sensors is an open item
-            # (docs/W7-CUTOVER-2026-12-14.md). Nothing here touches a device.
+        if tier == "shader" or include_gpu:
+            # W7 deleted the C++ dx12host/PIX/sun-cone sensor scripts with the frozen
+            # tree. The Rust #[ignore] probes from factory/gpu-probes.json are the
+            # replacement GPU lane: `scripts/gpu-probes.ps1` builds the test binaries
+            # once and runs one probe per cargo-test process under the GPU lease.
+            steps.extend(gpu_steps("shader"))
+        return steps
+    if tier == "gpu":
+        # Complete offscreen Rust GPU-probe suite: no Minecraft, no client
+        # instance, no deploy; the run_exec GPU lease is the only shared resource.
+        steps.extend(static_steps())
+        steps.extend(gpu_steps("gpu"))
         return steps
     if tier == "integration":
         # Deterministic proof bundle for the integration lane itself: static
@@ -3228,6 +3888,7 @@ def run_exec(args) -> int:
     rdir = run_dir(repo, run_id)
     lock = threading.Lock()
     stop = threading.Event()
+    lease_holder = {"lease": None, "kind": None}
 
     def save():
         with lock:
@@ -3239,6 +3900,14 @@ def run_exec(args) -> int:
                 run["heartbeat"] = epoch()
                 try:
                     save_run(repo, run_id, run)
+                except Exception:
+                    pass
+            # A GPU probe run can outlive a short lease. The heartbeat is the
+            # liveness proof other worktrees read, so renew it with the run.
+            held = lease_holder.get("lease")
+            if held:
+                try:
+                    renew_lease(repo, lease_holder["kind"], held["leaseId"])
                 except Exception:
                     pass
 
@@ -3255,7 +3924,7 @@ def run_exec(args) -> int:
         tier = run["tier"]
         include_gpu = bool(run.get("includeGpu"))
         needs_client = tier in ("smoke", "core", "full", "integration", "gfx")
-        needs_gpu = include_gpu or needs_client
+        needs_gpu = tier in ("shader", "gpu") or include_gpu or needs_client
         if needs_gpu:
             hold = hold_view(repo)
             if hold.get("held"):
@@ -3298,6 +3967,8 @@ def run_exec(args) -> int:
                     return EXIT_REFUSED
             lease = acquire_lease(repo, lease_kind, f"factory:{run_id}", 7200,
                                   note=f"tier={tier} run={run_id}")
+            lease_holder["lease"] = lease
+            lease_holder["kind"] = lease_kind
             run["lease"] = {"kind": lease_kind, "leaseId": lease["leaseId"]}
             save()
         run_ctx = {"runId": run_id, "runDir": rdir, "tier": tier}
@@ -3433,6 +4104,8 @@ def run_exec(args) -> int:
                 release_lease(repo, lease_kind, lease["leaseId"])
             except Exception:
                 pass
+            lease_holder["lease"] = None
+            lease_holder["kind"] = None
 
 
 def start_run(repo: Path, tier: str, case_id: str | None, include_gpu: bool) -> dict:
@@ -3682,6 +4355,31 @@ def cmd_doctor(args) -> int:
                 if p.exists()), repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll")
     add("dxc", dxc.exists(), str(dxc),
         "renderer/crates/shaders/build.rs needs dxc.exe for build-time DXIL", kind="warn")
+    try:
+        gpu_env = gpu_environment(repo)
+        gpu_manifest = load_gpu_probes(repo)
+        gpu_probes = gpu_manifest.get("probes") or []
+        add("rust gpu probes", bool(gpu_probes),
+            f"{len(gpu_probes)} probes in factory/gpu-probes.json "
+            f"({sum(1 for p in gpu_probes if 'shader' in (p.get('sets') or []))} in the shader set)",
+            "the shader/gpu tiers need the committed manifest", kind="warn")
+        add("gpu cargo", bool(gpu_env.get("cargo")),
+            gpu_env.get("cargo") or "cargo.exe not found on PATH",
+            "install Rust 1.100.0 for `run start --tier gpu`", kind="warn")
+        add("gpu debug layer", bool(gpu_env.get("debugLayer")),
+            "d3d12sdklayers.dll present" if gpu_env.get("debugLayer")
+            else "not installed; the gpu tier cannot capture validation",
+            "install the Windows Graphics Tools capability", kind="warn")
+        add("gpu dxc", bool(gpu_env.get("dxcAvailable")),
+            gpu_env.get("dxcExe") or gpu_env.get("dxcDir") or "dxc/dxcompiler not found",
+            "RT probes need dxc; set DX12_DXC_EXE or DX12_DXC_DIR", kind="warn")
+        add("gpu signed DLLs", bool(gpu_env.get("ffxDir")),
+            gpu_env.get("ffxDir") or ("missing: " + ", ".join(gpu_env.get("ffxMissing") or [])),
+            "FFX probes need the five signed AMD DLLs (deploy or set DX12_FSR4_DLL_DIR)",
+            kind="warn")
+    except Exception as exc:
+        add("rust gpu probes", False, f"probe environment/manifest error: {exc}",
+            "fix factory/gpu-probes.json", kind="warn")
     dll = repo / "renderer" / "out" / "dx12_mc.dll"
     add("built DLL", dll.exists(), str(dll), "run scripts/build-renderer.ps1", kind="warn")
     hold = hold_view(repo)
@@ -3892,7 +4590,7 @@ def cmd_next(args) -> int:
 
 TIER_BY_LANE = {"unit": "unit", "shader": "shader", "smoke": "smoke", "core": "core",
                 "full": "full", "integration": "integration", "gfx": "gfx",
-                "opt": "opt", "refactor": "unit"}
+                "opt": "opt", "gpu": "gpu", "refactor": "unit"}
 
 
 def case_tier(case: dict) -> str:
@@ -4581,7 +5279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = csub.add_parser("new", parents=[common], help="create a case")
     p.add_argument("--title", required=True)
     p.add_argument("--severity", default="P2", choices=["P0", "P1", "P2", "P3"])
-    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "refactor"])
+    p.add_argument("--lane", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "gpu", "refactor"])
     p.add_argument("--risk", default="low", choices=["low", "high"])
     p.add_argument("--scope", action="append", default=[])
     p.add_argument("--check", action="append", default=[])
@@ -4709,7 +5407,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[common], help="detached evaluation runs")
     rsub = run.add_subparsers(dest="run_command", required=True)
     p = rsub.add_parser("start", parents=[common])
-    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
+    p.add_argument("--tier", required=True, choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "gpu"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.set_defaults(func=cmd_run_start)
@@ -4736,7 +5434,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run_cancel)
 
     p = sub.add_parser("tick", parents=[common], help="run the unit sensor, then create/update cases")
-    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt"])
+    p.add_argument("--tier", default="unit", choices=["unit", "shader", "smoke", "core", "full", "integration", "gfx", "opt", "gpu"])
     p.add_argument("--case", default=None)
     p.add_argument("--include-gpu", action="store_true")
     p.add_argument("--timeout", type=float, default=1800)

@@ -2685,6 +2685,12 @@ struct NrcLiveState {
     read_pending: bool,
     /// The frame whose kernels the pending copy read.
     copied_frame: u64,
+    /// Whether the nine engine-owned working buffers have been promoted `COMMON` →
+    /// `UNORDERED_ACCESS` once (the `providerBuffersPromoted` analogue). D3D12 ignores a
+    /// buffer's creation-time UAV state and creates it in `COMMON`, so the promotion must be an
+    /// explicit transition before the first kernel — otherwise the readback's
+    /// `UAV → COPY_SOURCE → UAV` barriers name a state the buffer was never in.
+    working_promoted: bool,
 }
 
 // SAFETY: `params_ptr` is a persistent mapping owned by `params`, which the state owns; every use
@@ -2857,11 +2863,13 @@ impl NrcLiveState {
                 device,
                 bytes.max(4),
                 D3D12_HEAP_TYPE_DEFAULT,
-                // The frozen host creates every engine-owned working buffer in UNORDERED_ACCESS
-                // (`nrc_gi.cpp:1092-1118`): they are only ever touched by the seven compute
-                // kernels and the readback copies, so there is no promotion to wait for and the
-                // readback's UAV -> COPY_SOURCE -> UAV transitions are truthful from frame one.
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                // D3D12 creates every buffer in COMMON and *ignores* a UAV creation state (debug
+                // layer warning 1328, which failed GPU run RUN-20261214-141420-d69ea3 for all
+                // nine of these buffers). Creating in COMMON states what really happens; the
+                // one-time COMMON -> UNORDERED_ACCESS promotion in `record_frame` then makes the
+                // readback's UAV -> COPY_SOURCE -> UAV barriers truthful from frame one. The
+                // frozen host asked for UAV here and got the same COMMON resource.
+                D3D12_RESOURCE_STATE_COMMON,
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             )
             .map_err(|error| FfxError::Argument {
@@ -2983,11 +2991,30 @@ impl NrcLiveState {
             read_value: 0,
             read_pending: false,
             copied_frame: 0,
+            working_promoted: false,
         };
         evidence(
             "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t2)/UAV(u0..u15) slots=19",
         );
         Ok(state)
+    }
+
+    /// The nine engine-owned working buffers, in creation order.
+    ///
+    /// They are the resources the seven kernels write through UAVs and the readback copies
+    /// source. `metric` and `gi_calib` are also copied in `submit_readback_copy`.
+    fn working_resources(&self) -> [&ID3D12Resource; 9] {
+        [
+            &self.held_target,
+            &self.held_prev,
+            &self.grid_slot,
+            &self.held_slot,
+            &self.train_slot,
+            &self.metric,
+            &self.grid_geom,
+            &self.grid_vis,
+            &self.gi_calib,
+        ]
     }
 
     fn cpu_handle(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
@@ -4131,6 +4158,28 @@ impl NrcRuntime {
             }
             evidence(format!(
                 "[dx12-nrc-gi] frame {frame}: promoted the five provider buffers COMMON -> \
+                 UNORDERED_ACCESS"
+            ));
+        }
+
+        // The nine working buffers are created in COMMON for the same reason and need the same
+        // one-time promotion: their first kernel is a UAV write and the readback copy asserts
+        // `UAV -> COPY_SOURCE`. Creating them in UAV only *looked* right because D3D12 ignores a
+        // buffer's UAV creation state (debug layer warning 1328, GPU run
+        // RUN-20261214-141420-d69ea3). `submit_readback_copy` only runs once a frame has been
+        // recorded, so this transition is always ordered before the first copy.
+        if !state.working_promoted {
+            state.working_promoted = true;
+            for resource in state.working_resources() {
+                record_transition(
+                    &list,
+                    resource,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                );
+            }
+            evidence(format!(
+                "[dx12-nrc-gi] frame {frame}: promoted the nine live working buffers COMMON -> \
                  UNORDERED_ACCESS"
             ));
         }

@@ -1,0 +1,747 @@
+{
+  "schema": "factory/gpu-probes/1",
+  "description": "Authoritative inventory of the Rust #[ignore] GPU probes. Every ignored test under renderer/crates must be classified here (as a probe or an explicit exclusion); static.gpu_probes fails on drift. The runner executes one cargo test process per probe under the factory GPU lease, with DX12_DEBUG_LAYER=1, DX12_DRED=1 and an isolated DX12_WORKSPACE so validation/DRED evidence is captured per probe.",
+  "build": {
+    "action": "build",
+    "timeoutSec": 2400
+  },
+  "defaultTimeoutSec": 180,
+  "sets": {
+    "shader": "representative subset run by the shader tier; the C++ oracle sensors stay additive",
+    "gpu": "complete offscreen Rust GPU probe suite (no Minecraft client)"
+  },
+  "probes": [
+    {
+      "id": "ffx-capture",
+      "package": "redstone-ffx",
+      "target": "test:capture_gpu",
+      "test": "capture_writes_depth_and_nonzero_finite_motion_vectors",
+      "file": "renderer/crates/ffx/tests/capture_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "ffx-framegen",
+      "package": "redstone-ffx",
+      "target": "test:framegen_gpu",
+      "test": "framegen_for_hwnd_swapchain_context_and_prepare",
+      "file": "renderer/crates/ffx/tests/framegen_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "ffx-framegen-hdr10",
+      "package": "redstone-ffx",
+      "target": "test:framegen_gpu",
+      "test": "framegen_hdr10_for_hwnd_swapchain_context_and_prepare",
+      "file": "renderer/crates/ffx/tests/framegen_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "ffx-fsr4",
+      "package": "redstone-ffx",
+      "target": "test:fsr4_gpu",
+      "test": "fsr4_context_and_synthetic_dispatch",
+      "file": "renderer/crates/ffx/tests/fsr4_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "ffx-radiance-cache",
+      "package": "redstone-ffx",
+      "target": "test:radiance_cache_gpu",
+      "test": "radiance_cache_synthetic_context_contract_inference_readback",
+      "file": "renderer/crates/ffx/tests/radiance_cache_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "ffx-radiance-cache-live",
+      "package": "redstone-ffx",
+      "target": "test:radiance_cache_live_gpu",
+      "test": "nrc_live_stages_a_to_d_and_provider_on_synthetic_scene",
+      "file": "renderer/crates/ffx/tests/radiance_cache_live_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "ffx-rayregen",
+      "package": "redstone-ffx",
+      "target": "test:rayregen_gpu",
+      "test": "ray_regeneration_synthetic_prepare_dispatch_readback",
+      "file": "renderer/crates/ffx/tests/rayregen_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "ffx-rayregen-live",
+      "package": "redstone-ffx",
+      "target": "test:rayregen_live_gpu",
+      "test": "live_ray_regeneration_gbuffer_chain",
+      "file": "renderer/crates/ffx/tests/rayregen_live_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "gpu-command-smoke",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "cmd::tests::command_smoke_probe_requires_a_lease",
+      "file": "renderer/crates/gpu/src/cmd.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-resource-layer",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "descriptor::tests::resource_layer_probe_requires_a_lease",
+      "file": "renderer/crates/gpu/src/descriptor.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-device-fence",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "device::tests::device_creation_and_fence_probe_require_a_lease",
+      "file": "renderer/crates/gpu/src/device.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-root-signature",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "pipeline::tests::root_signature_creation_requires_a_lease",
+      "file": "renderer/crates/gpu/src/pipeline.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-acceleration-structure",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease",
+      "file": "renderer/crates/gpu/src/resource.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-surface-swapchain",
+      "package": "redstone-gpu",
+      "target": "lib",
+      "test": "surface::tests::surface_creation_present_and_resize_require_a_lease",
+      "file": "renderer/crates/gpu/src/surface.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "gpu-draw-path-perf",
+      "package": "redstone-gpu",
+      "target": "test:draw_path_perf_gpu",
+      "test": "lod_draw_shape_cpu_profile_and_image_are_clean",
+      "file": "renderer/crates/gpu/tests/draw_path_perf_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "gpu-indirect-draw",
+      "package": "redstone-gpu",
+      "target": "test:indirect_draw_gpu",
+      "test": "indirect_draws_reach_the_offscreen_target",
+      "file": "renderer/crates/gpu/tests/indirect_draw_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-mip-attachment",
+      "package": "redstone-gpu",
+      "target": "test:mip_attachment_gpu",
+      "test": "mip_level_attachment_uses_the_level_viewport",
+      "file": "renderer/crates/gpu/tests/mip_attachment_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-parallel-bundle",
+      "package": "redstone-gpu",
+      "target": "test:parallel_bundle_gpu",
+      "test": "parallel_descriptor_fence_executor_and_bundle_are_validation_clean",
+      "file": "renderer/crates/gpu/tests/parallel_bundle_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "gpu-self-test-token",
+      "package": "redstone-gpu",
+      "target": "test:self_test_command_layer_gpu",
+      "test": "command_self_test_token_survives_an_out_of_band_submit",
+      "file": "renderer/crates/gpu/tests/self_test_command_layer_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-session-dxr",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_session_dxr_smoke_export_path_returns_a_pass_line",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-rt-scene",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_rt_scene_export_path_uploads_builds_and_clears",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-mask-pipeline",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_mask_export_path_builds_the_authored_pipeline",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-radiance-pipelines",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-gbuffer-hand",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_gbuffer_and_hand_export_paths_record_the_compute_passes",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-rayregen-smoke",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::ray_regen_smoke_test_runs_on_the_session_device_and_releases_its_context",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-nrc-prewarm",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::nrc_prewarm_ensure_bind_contract_and_shutdown_on_the_session_device",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "native-compute-dispatch",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_compute_dispatch_writes_a_uav_and_reads_it_back",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-hdr-clear-present",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_forced_hdr_null_source_clear_and_present_is_validation_clean",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-async-submit",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_async_submitter_stress_offscreen_is_validation_clean",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-world-pass-blit",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "native-hdr10-hud",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_hdr10_present_callback_hud_arms_and_composes_in_pq",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-cas-sharpening",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::cas_sharpening_increases_high_frequency_energy_on_the_sdr_present",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-hdr10-pq-cas",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_hdr10_present_writes_the_pq_curve_and_cas_energy",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-fsr4-hdr10",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "native-blit",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_native_blit_path_upscales_a_synthetic_frame",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "native-present-dump",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_present_dump_round_trips_a_known_top_and_bottom_row",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-present-dump-hdr10",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_present_dump_decodes_hdr10_pq_codes_back_to_sdr",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "native-framegen-live",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_native_framegen_live_path_prepares_and_interpolates",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 300
+    },
+    {
+      "id": "native-surface-restore",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_surface_restores_its_own_swapchain_after_a_released_fi_attach",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "native-rayregen-live",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::ray_regen_live_bridge_dispatches_and_reads_back_the_radiance_ring",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "fsr4"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "native-p33-parallel",
+      "package": "redstone-native",
+      "target": "lib",
+      "test": "state::tests::the_p33_parallel_subsystem_initializes_and_replays_a_bundle",
+      "file": "renderer/crates/native/src/state.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-dxr-smoke",
+      "package": "redstone-rt",
+      "target": "test:dxr_smoke_gpu",
+      "test": "dxr_smoke_probe_requires_a_lease",
+      "file": "renderer/crates/rt/tests/dxr_smoke_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-gbuffer",
+      "package": "redstone-rt",
+      "target": "test:gbuffer_gpu",
+      "test": "gbuffer_guides_match_the_synthetic_depth_plane",
+      "file": "renderer/crates/rt/tests/gbuffer_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-gbuffer-material-table",
+      "package": "redstone-rt",
+      "target": "test:gbuffer_gpu",
+      "test": "the_material_table_overrides_the_estimated_albedo",
+      "file": "renderer/crates/rt/tests/gbuffer_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-gbuffer-camera-independent",
+      "package": "redstone-rt",
+      "target": "test:gbuffer_gpu",
+      "test": "the_guides_do_not_depend_on_the_camera_world_position",
+      "file": "renderer/crates/rt/tests/gbuffer_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-gbuffer-world-grid",
+      "package": "redstone-rt",
+      "target": "test:gbuffer_gpu",
+      "test": "the_material_grid_is_looked_up_in_world_coordinates",
+      "file": "renderer/crates/rt/tests/gbuffer_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-hand-denoise",
+      "package": "redstone-rt",
+      "target": "test:hand_denoise_gpu",
+      "test": "hand_denoise_reduces_penumbra_variance_and_resets",
+      "file": "renderer/crates/rt/tests/hand_denoise_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-radiance-reflections",
+      "package": "redstone-rt",
+      "target": "test:radiance_gpu",
+      "test": "radiance_and_reflections_match_the_synthetic_scene",
+      "file": "renderer/crates/rt/tests/radiance_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 240
+    },
+    {
+      "id": "rt-scene",
+      "package": "redstone-rt",
+      "target": "test:rt_scene_gpu",
+      "test": "rt_scene_build_probe_requires_a_lease",
+      "file": "renderer/crates/rt/tests/rt_scene_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 120
+    },
+    {
+      "id": "rt-sun-mask",
+      "package": "redstone-rt",
+      "target": "test:sun_mask_gpu",
+      "test": "authored_mask_dispatch_matches_the_scene",
+      "file": "renderer/crates/rt/tests/sun_mask_gpu.rs",
+      "sets": [
+        "shader",
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "rt-sun-mask-probe",
+      "package": "redstone-rt",
+      "target": "test:sun_mask_gpu",
+      "test": "sun_mask_dispatch_probe_requires_a_lease",
+      "file": "renderer/crates/rt/tests/sun_mask_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [
+        "dxc"
+      ],
+      "timeoutSec": 180
+    }
+  ],
+  "excluded": [
+    {
+      "file": "renderer/crates/gpu/tests/clear_value_probe_windows.rs",
+      "test": "warning_820_is_a_creation_time_pairing_contract",
+      "reason": "WARP/software-device debug-layer test; deliberately not part of the hardware GPU lease lane"
+    },
+    {
+      "file": "renderer/crates/gpu/tests/clear_value_probe_windows.rs",
+      "test": "the_command_context_clear_path_is_warning_free_and_pixel_identical",
+      "reason": "Microsoft Basic Render Driver (software) test; deliberately not part of the hardware GPU lease lane"
+    },
+    {
+      "file": "renderer/crates/native/src/state.rs",
+      "test": "state::tests::bridge_lock_and_handle_lookup_profile",
+      "reason": "CPU-only bridge profiling helper; running it under a GPU lease would measure the wrong thing"
+    },
+    {
+      "file": "renderer/crates/rt/src/dxr/mod.rs",
+      "test": "mod::tests::dxc_compiles_the_smoke_library_to_a_dxil_container",
+      "reason": "CPU-only DXC packaging check; creates no D3D12 device, so it is not a GPU probe"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "a_missing_provider_is_a_typed_dll_not_found",
+      "reason": "Install-QA loader fixture; exercises file resolution/DllNotFound, not a GPU device"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "bundled_redstone_dlls_load_from_the_install_directory",
+      "reason": "Install-QA loader fixture; exercises the installed layout, not a GPU device"
+    },
+    {
+      "file": "renderer/crates/ffx/tests/install_loader.rs",
+      "test": "the_product_does_not_fall_back_to_a_system_copy",
+      "reason": "Install-QA loader fixture; exercises DLL search order, not a GPU device"
+    }
+  ]
+}

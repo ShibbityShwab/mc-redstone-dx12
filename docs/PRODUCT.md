@@ -138,6 +138,15 @@ the factory gates.** The Java adapter stays; Minecraft is Java. "All Rust" means
 side, not the mod. There is no shipped C++ fallback and no per-module dispatch shim: the Rust DLL
 replaces `dx12_mc.dll` at the ABI level.
 
+**One exception-boundary TU remains (waiver requested).** `renderer/crates/ffx/shim/ffx_guard.cpp`
+(34 lines) is compiled by `cc` and statically linked into `dx12_mc.dll`: two `__try/__except`
+wrappers around `ffxDispatch`/`ffxCreateContext`, because Rust cannot install an SEH frame on a Rust
+function and the AMD provider access-violates on an invalid descriptor. It is not a renderer path, a
+fallback or an ABI export; the DLL still exports 199 `Java_*` symbols. The alternatives (a Rust
+vectored-exception-handler boundary, a guard thread, abort/process isolation, deletion), the CPU-only
+proof tests and the risk register are in
+[`FFX-SEH-WAIVER-2026-12-14.md`](FFX-SEH-WAIVER-2026-12-14.md). The waiver itself is an owner gate.
+
 **Why Rust is worth it here:** ownership makes resource/fence lifetime explicit; `Send`/`Sync` catches
 render-thread mistakes; enums make state/feature switches exhaustive; refactors are compiler-checked;
 `unsafe` becomes a countable, reviewable surface; dependency and build hygiene is much better for
@@ -259,8 +268,10 @@ Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency 
 
 1. **Platform constraint — DECIDED 2026-12-13:** official Java + Fabric + Realms with existing mods is
    a hard requirement.
-2. **Rust shape — DECIDED 2026-12-13, completed at W7:** full big-bang freeze-and-rewrite. C++ frozen
-   as reference (tag-only after the cutover); no shim; Rust native tree from scratch.
+2. **Rust shape — DECIDED 2026-12-13:** full big-bang freeze-and-rewrite. C++ frozen as reference; no
+   fallback/dispatch shim; Rust native tree from scratch. One MSVC-compiled SEH exception-boundary TU
+   (`renderer/crates/ffx/shim/ffx_guard.cpp`) is the only C++ in the shipped DLL; its waiver is
+   [`FFX-SEH-WAIVER-2026-12-14.md`](FFX-SEH-WAIVER-2026-12-14.md) and owner sign-off is still open.
 3. **Name — working name Redstone Render adopted; final public name TBD** (neutral alternative remains
    possible before public release).
 4. **v1 scope — TBD.** Default: Rust parity with the current feature set and stability first; new

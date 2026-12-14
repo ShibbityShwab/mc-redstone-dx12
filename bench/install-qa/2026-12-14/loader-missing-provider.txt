@@ -1,0 +1,7 @@
+
+running 1 test
+test a_missing_provider_is_a_typed_dll_not_found ... [install-qa] typed DllNotFound: amd_fidelityfx_upscaler_dx12.dll not found (searched: C:\Users\ShibbityShwab\AppData\Local\Temp\install-qa-run7\empty-dll-dir\amd_fidelityfx_upscaler_dx12.dll [126], C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\install-qa\renderer\target\debug\build\redstone-ffx\c0e87528d1f4f40e\out\amd_fidelityfx_upscaler_dx12.dll [126], amd_fidelityfx_upscaler_dx12.dll [126]); set DX12_FSR4_DLL_DIR to the directory containing the signed FidelityFX DLLs
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+

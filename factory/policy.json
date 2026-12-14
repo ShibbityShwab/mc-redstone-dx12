@@ -40,11 +40,18 @@
       "timeoutSec": 600
     },
     "shader": {
-      "description": "CPU shader-catalog suite plus static contracts. W7 deleted the C++ dx12host/PIX/sun-cone sensors; Rust GPU probes are pending a GPU-lease runner (docs/W7-CUTOVER-2026-12-14.md)",
-      "gpu": false,
+      "description": "Static contracts plus the Rust shader-catalog suite plus the shader-set Rust #[ignore] GPU probes from factory/gpu-probes.json; GPU lease required. W7 deleted the C++ dx12host/PIX/sun-cone sensors with native/ (docs/W7-CUTOVER-2026-12-14.md)",
+      "gpu": true,
       "client": false,
       "reportOnly": true,
-      "timeoutSec": 900
+      "timeoutSec": 1800
+    },
+    "gpu": {
+      "description": "Complete offscreen Rust #[ignore] GPU-probe suite from factory/gpu-probes.json: one cargo-test process per probe, DX12_DEBUG_LAYER=1 + DX12_DRED=1 + per-probe DX12_WORKSPACE, validation/DRED gates; GPU lease required, no Minecraft client",
+      "gpu": true,
+      "client": false,
+      "reportOnly": false,
+      "timeoutSec": 3600
     },
     "smoke": {
       "description": "build + deploy + one smoke scenario via scripts/check.ps1 -Fast on the dedicated factory instance, PID-scoped",
@@ -109,6 +116,7 @@
     "gfx": "safe graphics benchmark scenes (masks/PNG/health/pose)",
     "core": "full matrix gate (one client launch)",
     "opt": "performance experiments; paired runs, owner-gated",
+    "gpu": "offscreen Rust GPU probes (no client)",
     "refactor": "behavior-preserving changes; unit + core"
   },
   "principles": {
@@ -138,6 +146,9 @@
       "static.*",
       "unit.*",
       "shader.renderer_catalog",
+      "gpu.build",
+      "gpu.probe.*",
+      "gpu.evidence",
       "smoke.check",
       "gfx.suite",
       "gfx.safety",
@@ -162,6 +173,18 @@
     "note": "Only deterministic checks close a case (case accept); LLM judges never override a failing deterministic check."
   },
   "sensors": {
+    "rustGpuProbes": {
+      "tier": "shader|gpu",
+      "manifest": "factory/gpu-probes.json",
+      "runner": "scripts/gpu-probes.ps1",
+      "sets": {
+        "shader": "representative subset (21 probes) run by the shader tier",
+        "gpu": "all 51 offscreen probes run by the gpu tier"
+      },
+      "classification": "cargo 'test result: ok. 1 passed; 0 failed' + audit_log.py policy on the per-probe dll-diag-validation.log (0 errors/corruption, only documented warning 820) + '[dx12-dred] DRED enabled' in dll-diag.log",
+      "requires": "GPU lease; D3D12 debug layer; dxc/dxcompiler for RT probes; signed AMD DLLs for FFX probes (missing dependencies are reported as skipped, never as a renderer pass)",
+      "artifacts": "factory/runs/<id>/gpu-probes/<probe>/dll-diag*.log + logs/gpu_probe_<probe>.*.log"
+    },
     "deviceHung": {
       "check": "guard.device_hung",
       "mode": "report-only",
@@ -213,6 +236,6 @@
     "manual": "python factory/cli.py tick --tier unit",
     "schedule": "DSH schedule_create, daily 09:00 Asia/Bangkok, target this controller session (enabled 2026-12-12)",
     "failure": "tick creates/updates cases from failed checks",
-    "crash": "client tiers' guard.device_hung + DRED gates cover the crash/device-loss evidence channel; the C++ dx12host/PIX sensors were deleted at W7 and their Rust GPU runner is an open item"
+    "crash": "client tiers' guard.device_hung + DRED gates cover the crash/device-loss evidence channel; the C++ dx12host/PIX sensors were deleted at W7 and replaced by the Rust GPU-probe lane (scripts/gpu-probes.ps1 + factory/gpu-probes.json)"
   }
 }

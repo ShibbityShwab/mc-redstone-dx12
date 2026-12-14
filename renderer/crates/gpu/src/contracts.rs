@@ -62,6 +62,31 @@ pub const SBT_SHADER_IDENTIFIER_BYTES: u32 = 32;
 /// compute path already enforced `constCount > 64` in C++ (`dx12_device.cpp:4919`).
 pub const ROOT_CONSTANT_DWORD_LIMIT: u32 = 64;
 
+/// D3D12's total root-signature budget, in DWORDs.
+///
+/// The 64-DWORD budget covers the whole signature, not just its constants: 1 DWORD per 32-bit
+/// root constant, 1 per descriptor table and 2 per root descriptor. [`ROOT_CONSTANT_DWORD_LIMIT`]
+/// is therefore only the usable constant count when the signature declares nothing else — 64
+/// constants plus the merged SRV/UAV table costs 65 and `CreateRootSignature` returns
+/// `E_INVALIDARG` with no message. GPU run `RUN-20261214-141420-d69ea3` measured exactly that:
+/// `pipeline::tests::root_signature_creation_requires_a_lease` built a `ComputeRootPlan` with
+/// `srv=2 uav=1 consts=64` and panicked at `CreateRootSignature`. [`root_signature_cost`] is the
+/// one place that arithmetic lives.
+pub const ROOT_SIGNATURE_DWORD_LIMIT: u32 = 64;
+
+/// The D3D12 root-signature cost of a plan, in DWORDs.
+///
+/// `constant_dwords` counts 32-bit root constants, `descriptor_tables` counts root parameters of
+/// type `TABLE` (each is one DWORD no matter how many descriptors it addresses) and
+/// `root_descriptors` counts root CBV/SRV/UAV descriptors (two DWORDs each).
+pub const fn root_signature_cost(
+    constant_dwords: u32,
+    descriptor_tables: u32,
+    root_descriptors: u32,
+) -> u32 {
+    constant_dwords + descriptor_tables + root_descriptors * 2
+}
+
 // ---------------------------------------------------------------------------
 // Contract errors
 // ---------------------------------------------------------------------------

@@ -113,8 +113,9 @@ linear/clamp, voxel LOD → point-mip-linear/clamp, 3D noise → linear/wrap), m
 4146-4174.
 
 `ComputeRootPlan` is `[0] = b0 <const_count × 32-bit values>` (omitted at 0) plus one merged
-SRV-then-UAV table. `const_count` goes through `contracts::RootConstantLayout`, so the
-64-DWORD budget is rejected before `CreateRootSignature` can return an unlabelled
+SRV-then-UAV table. `const_count` goes through `contracts::RootConstantLayout` and the whole
+plan through `contracts::root_signature_cost`, so the 64-DWORD budget (constants + 1 per table
++ 2 per root descriptor) is rejected before `CreateRootSignature` can return an unlabelled
 `E_INVALIDARG` (`CONTRACTS.md` §5). `srv + uav` is capped at the oracle's 60.
 
 `RootSignatureCache` keys signatures by the plan (`RootSignatureKey::Graphics(plan)` /
@@ -223,7 +224,7 @@ this API:
 
 | Export | Bridge behaviour |
 |---|---|
-| `dx12CreateComputePipeline(byte[] cs, srv, uav, consts)` | `graphics::compile_compute` runs `D3DCompile` with the frozen oracle's profile (`cs_5_1`, entry `main`, flags 0, source name `compute`); `ComputePipeline::create` builds the root signature (shared through `RootSignatureCache`), the PSO and the per-pipeline shader-visible `3 × (srv + uav)` heap. The handle is a generation-checked registry entry; `srv`/`uav` negative or `srv + uav > 60`, `consts > 64`, an empty source, a compile error and a PSO failure all return `0` with one `[dx12-native] createComputePipeline …` error line. Compilation runs **before** `Session::create`, so a bad shader cannot allocate a device as a side effect. |
+| `dx12CreateComputePipeline(byte[] cs, srv, uav, consts)` | `graphics::compile_compute` runs `D3DCompile` with the frozen oracle's profile (`cs_5_1`, entry `main`, flags 0, source name `compute`); `ComputePipeline::create` builds the root signature (shared through `RootSignatureCache`), the PSO and the per-pipeline shader-visible `3 × (srv + uav)` heap. The handle is a generation-checked registry entry; `srv`/`uav` negative or `srv + uav > 60`, an empty source, a compile error, a PSO failure and an over-budget root signature (`consts + 1 per table > 64`, `CONTRACTS.md` §5) all return `0` with one `[dx12-native] createComputePipeline …` error line. Compilation runs **before** `Session::create`, so a bad shader cannot allocate a device as a side effect. |
 | `dx12DispatchCompute(ctx, pipeline, constants, srv[4 arrays], uav[4 arrays], groups)` | The Java parallel arrays are flattened into `ComputeDispatchBinding { buffer, offset, count, stride }` in **element** units; the bridge requires `srv.len == plan.srv_count()`, `uav.len == plan.uav_count()` and `constants.len <= plan.const_count()`, then calls `CommandContext::dispatch_compute` (tracked SRV/UAV transitions, per-slot descriptor writes, root constants, `Dispatch`, UAV barrier, draw-state invalidation). Success returns `null`; every rejection returns a diagnostic `String` (never an exception), which is the contract both Java callers rely on. |
 | `dx12DestroyComputePipeline(handle)` | Takes the registry entry and drops the PSO/root signature/heap immediately, or through the session's `RetireQueue` while a list is open or the queue fence is behind — the same rule as graphics pipelines and resources. |
 

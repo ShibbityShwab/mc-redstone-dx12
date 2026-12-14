@@ -23,8 +23,10 @@
 //!    ranges live in [`RootSignaturePlan`] and the NULL tail in
 //!    [`PushTableLayout`](crate::heap::PushTableLayout); both are derived from the same
 //!    `extra_*_registers` list.
-//! 4. **`CreateRootSignature` has a 64-DWORD root-constant budget.** The compute plan goes
-//!    through [`RootConstantLayout`] so `E_INVALIDARG` cannot be expressed.
+//! 4. **`CreateRootSignature` has a 64-DWORD budget for the whole signature.** Constants cost 1
+//!    DWORD each, descriptor tables 1 and root descriptors 2, so 64 constants *plus* a table is
+//!    65 and fails. Both plans go through [`root_signature_cost`] so that `E_INVALIDARG` (no
+//!    message, `0x80070057`) cannot be expressed; the GPU tier measured the boundary.
 //!
 //! What this module does **not** do: compile HLSL. `redstone-shaders` owns DXC/D3DCompile and
 //! the DXBC reflection that produces the extra registers; the builders consume finished
@@ -49,7 +51,10 @@ use windows::core::{Interface, PCSTR, PCWSTR};
 
 use redstone_diag::{Level, counter, diag};
 
-use crate::contracts::{ContractError, ROOT_CONSTANT_DWORD_LIMIT, RootConstantLayout, StrideBytes};
+use crate::contracts::{
+    ContractError, ROOT_CONSTANT_DWORD_LIMIT, ROOT_SIGNATURE_DWORD_LIMIT, RootConstantLayout,
+    StrideBytes, root_signature_cost,
+};
 use crate::descriptor::{DescriptorError, TextureView};
 use crate::device::Device;
 use crate::error::{GpuError, Hr, hr_code};
@@ -190,6 +195,21 @@ pub enum PipelineError {
         /// Requested DWORDs.
         dwords: u32,
         /// [`ROOT_CONSTANT_DWORD_LIMIT`].
+        limit: u32,
+    },
+
+    /// The whole root signature exceeds the D3D12 64-DWORD budget.
+    ///
+    /// Constants, descriptor tables and root descriptors share one budget, so a plan whose
+    /// constants alone fit can still be illegal. Returning this instead of the `E_INVALIDARG`
+    /// propagates the reason: `CreateRootSignature` failures carry no message.
+    #[error("root signature costs {dwords} DWORDs ({breakdown}), limit is {limit}")]
+    RootSignatureBudget {
+        /// Total cost in DWORDs.
+        dwords: u32,
+        /// Where the DWORDs go, e.g. `constants=64 tables=1 root_descriptors=0`.
+        breakdown: String,
+        /// [`ROOT_SIGNATURE_DWORD_LIMIT`].
         limit: u32,
     },
 
@@ -1278,6 +1298,20 @@ impl RootSignaturePlan {
             }
             uav_registers.push(*register);
         }
+        // The graphics plan spends 2 DWORDs per root CBV descriptor and 1 per descriptor table;
+        // there are no root constants here. Over budget is `E_INVALIDARG` at create time.
+        let tables = u32::from(!srv_registers.is_empty()) + u32::from(!uav_registers.is_empty());
+        let cost = root_signature_cost(0, tables, cbv_registers.len() as u32);
+        if cost > ROOT_SIGNATURE_DWORD_LIMIT {
+            return Err(PipelineError::RootSignatureBudget {
+                dwords: cost,
+                breakdown: format!(
+                    "constants=0 tables={tables} root_descriptors={}",
+                    cbv_registers.len()
+                ),
+                limit: ROOT_SIGNATURE_DWORD_LIMIT,
+            });
+        }
         Ok(Self {
             cbv_registers,
             srv_registers,
@@ -1367,6 +1401,21 @@ impl ComputeRootPlan {
                 dwords: const_count,
                 limit: ROOT_CONSTANT_DWORD_LIMIT,
             })?;
+        // The constants and the merged SRV/UAV table share one 64-DWORD budget. The plan used to
+        // accept `consts=64` regardless of the table and then fail inside `CreateRootSignature`
+        // with an unlabelled `E_INVALIDARG` (GPU run `RUN-20261214-141420-d69ea3`).
+        let tables = u32::from(srv_count.saturating_add(uav_count) > 0);
+        let cost = root_signature_cost(const_layout.dword_count(), tables, 0);
+        if cost > ROOT_SIGNATURE_DWORD_LIMIT {
+            return Err(PipelineError::RootSignatureBudget {
+                dwords: cost,
+                breakdown: format!(
+                    "constants={} tables={tables} root_descriptors=0",
+                    const_layout.dword_count()
+                ),
+                limit: ROOT_SIGNATURE_DWORD_LIMIT,
+            });
+        }
         Ok(Self {
             srv_count,
             uav_count,
@@ -2192,54 +2241,9 @@ fn build_graphics_pipeline(
     let vertex_strides = corrected_vertex_strides(&desc.vertex_elements)?;
 
     // 2) Blend state. Blending on a non-blendable format would make PSO creation fail, so it
-    // is disabled per target with the oracle's one-line note (4548-4557).
-    let mut blend = D3D12_BLEND_DESC {
-        AlphaToCoverageEnable: false.into(),
-        // Each colour target carries its own blend state, exactly like the client's per-slot
-        // `ColorTarget` list.
-        IndependentBlendEnable: true.into(),
-        RenderTarget: [D3D12_RENDER_TARGET_BLEND_DESC::default(); MAX_RENDER_TARGETS],
-    };
-    for (index, target) in desc.color_targets.iter().enumerate() {
-        let Some(format) = target.format else {
-            continue;
-        };
-        let rtv_format = format.texture_format()?;
-        let entry = &mut blend.RenderTarget[index];
-        let mut blend_enabled = target.blend.is_some();
-        if blend_enabled && !is_blendable_format(rtv_format) {
-            diag!(
-                Level::Warn,
-                "[dx12-gpu] pipeline rtv[{index}] format 0x{:X} is not blendable in D3D12; blend \
-                 disabled for this PSO",
-                rtv_format.0
-            );
-            counter!("gpu.pipeline.blend_disabled_non_blendable").inc();
-            blend_enabled = false;
-        }
-        entry.BlendEnable = blend_enabled.into();
-        entry.LogicOpEnable = false.into();
-        match target.blend {
-            Some(state) => {
-                entry.SrcBlend = blend_factor(state.src_color);
-                entry.DestBlend = blend_factor(state.dst_color);
-                entry.BlendOp = blend_op(state.color_op);
-                entry.SrcBlendAlpha = blend_factor(state.src_alpha);
-                entry.DestBlendAlpha = blend_factor(state.dst_alpha);
-                entry.BlendOpAlpha = blend_op(state.alpha_op);
-            }
-            None => {
-                entry.SrcBlend = D3D12_BLEND_ONE;
-                entry.DestBlend = D3D12_BLEND_ZERO;
-                entry.BlendOp = D3D12_BLEND_OP_ADD;
-                entry.SrcBlendAlpha = D3D12_BLEND_ONE;
-                entry.DestBlendAlpha = D3D12_BLEND_ZERO;
-                entry.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-            }
-        }
-        entry.LogicOp = D3D12_LOGIC_OP_NOOP;
-        entry.RenderTargetWriteMask = target.write_mask;
-    }
+    // is disabled per target with the oracle's one-line note (4548-4557). The translation lives
+    // in a pure function so the PSO's blend half is pinned without a device.
+    let blend = blend_state_descriptor(desc)?;
 
     // 3) Rasterizer state: the descriptor's fill/cull/winding. The default is the oracle's
     //    solid + cull-back + counter-clockwise PSO; the ABI's `cullEnabled`/`polygonMode`
@@ -2351,6 +2355,69 @@ fn build_graphics_pipeline(
         desc: Arc::new(desc.clone()),
         key,
     })
+}
+
+/// The `D3D12_BLEND_DESC` half of a graphics PSO (oracle 4520-4570).
+///
+/// Pure so it can be asserted without a device: `AlphaToCoverageEnable` is **always false** (the
+/// client's `ColorTargetState` has no alpha-to-coverage input and the oracle never enabled it) and
+/// `IndependentBlendEnable` is **always true**, with each used colour target carrying its own
+/// factors. A non-blendable target format silently loses its blend, exactly like the oracle
+/// (4548-4557) — otherwise `CreateGraphicsPipelineState` fails with `E_INVALIDARG`.
+fn blend_state_descriptor(desc: &GraphicsPipelineDesc) -> Result<D3D12_BLEND_DESC, PipelineError> {
+    let mut blend = D3D12_BLEND_DESC {
+        AlphaToCoverageEnable: false.into(),
+        // Each colour target carries its own blend state, exactly like the client's per-slot
+        // `ColorTarget` list.
+        IndependentBlendEnable: true.into(),
+        RenderTarget: [D3D12_RENDER_TARGET_BLEND_DESC::default(); MAX_RENDER_TARGETS],
+    };
+    for (index, target) in desc
+        .color_targets
+        .iter()
+        .take(MAX_RENDER_TARGETS)
+        .enumerate()
+    {
+        let Some(format) = target.format else {
+            continue;
+        };
+        let rtv_format = format.texture_format()?;
+        let entry = &mut blend.RenderTarget[index];
+        let mut blend_enabled = target.blend.is_some();
+        if blend_enabled && !is_blendable_format(rtv_format) {
+            diag!(
+                Level::Warn,
+                "[dx12-gpu] pipeline rtv[{index}] format 0x{:X} is not blendable in D3D12; blend \
+                 disabled for this PSO",
+                rtv_format.0
+            );
+            counter!("gpu.pipeline.blend_disabled_non_blendable").inc();
+            blend_enabled = false;
+        }
+        entry.BlendEnable = blend_enabled.into();
+        entry.LogicOpEnable = false.into();
+        match target.blend {
+            Some(state) => {
+                entry.SrcBlend = blend_factor(state.src_color);
+                entry.DestBlend = blend_factor(state.dst_color);
+                entry.BlendOp = blend_op(state.color_op);
+                entry.SrcBlendAlpha = blend_factor(state.src_alpha);
+                entry.DestBlendAlpha = blend_factor(state.dst_alpha);
+                entry.BlendOpAlpha = blend_op(state.alpha_op);
+            }
+            None => {
+                entry.SrcBlend = D3D12_BLEND_ONE;
+                entry.DestBlend = D3D12_BLEND_ZERO;
+                entry.BlendOp = D3D12_BLEND_OP_ADD;
+                entry.SrcBlendAlpha = D3D12_BLEND_ONE;
+                entry.DestBlendAlpha = D3D12_BLEND_ZERO;
+                entry.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            }
+        }
+        entry.LogicOp = D3D12_LOGIC_OP_NOOP;
+        entry.RenderTargetWriteMask = target.write_mask;
+    }
+    Ok(blend)
 }
 
 fn depth_stencil_state(depth: Option<DepthState>) -> D3D12_DEPTH_STENCIL_DESC {
@@ -2892,6 +2959,74 @@ mod tests {
         assert!(is_blendable_format(DXGI_FORMAT_UNKNOWN));
     }
 
+    /// Minecraft 26.4's cloud pass (`RenderPipelines.clouds`, fancy) as the Java descriptor
+    /// reaches the PSO: QUADS, `BlendFunction.TRANSLUCENT`, `DepthStencilState.DEFAULT`
+    /// (GREATER_EQUAL + `writeDepth`), an RGBA8_UNORM colour target and no vertex layout (the
+    /// vertex shader expands the quads from `CloudFaces` / `gl_VertexIndex`).
+    ///
+    /// The 2026-12-14 dynamic-pose gap was attributed to this pass as "coverage realised
+    /// per-pixel instead of blended", i.e. alpha-to-coverage or a cutout alpha test creeping into
+    /// the PSO. The native `createGraphicsPipeline` evidence line already proves the descriptor
+    /// is faithful; this pins the blended, non-coverage PSO half without a GPU so the hypothesis
+    /// cannot come back as a silent "fix".
+    #[test]
+    fn clouds_pso_state_is_the_264_translucent_quad_pass() {
+        let cloud = GraphicsPipelineDesc::new(vec![1, 2, 3, 4], vec![5, 6, 7, 8])
+            .with_color_targets(vec![ColorTargetDescription::blended(
+                rgba8(),
+                BlendState::ALPHA,
+            )])
+            .with_depth(DepthState {
+                format: depth32(),
+                write: true,
+                compare: 5,
+            })
+            .with_topology(PrimitiveTopology::Quads);
+        cloud.validate().expect("cloud descriptor is legal");
+
+        let blend = blend_state_descriptor(&cloud).expect("blend state");
+        // No alpha-to-coverage: coverage is realised by the blend, not by a sample mask.
+        assert!(!blend.AlphaToCoverageEnable.as_bool());
+        assert!(blend.IndependentBlendEnable.as_bool());
+        let target = blend.RenderTarget[0];
+        assert!(target.BlendEnable.as_bool());
+        // TRANSLUCENT = (SRC_ALPHA, INV_SRC_ALPHA) for colour, (ONE, INV_SRC_ALPHA) for alpha.
+        assert_eq!(target.SrcBlend, D3D12_BLEND_SRC_ALPHA);
+        assert_eq!(target.DestBlend, D3D12_BLEND_INV_SRC_ALPHA);
+        assert_eq!(target.BlendOp, D3D12_BLEND_OP_ADD);
+        assert_eq!(target.SrcBlendAlpha, D3D12_BLEND_ONE);
+        assert_eq!(target.DestBlendAlpha, D3D12_BLEND_INV_SRC_ALPHA);
+        assert_eq!(target.BlendOpAlpha, D3D12_BLEND_OP_ADD);
+        assert_eq!(target.RenderTargetWriteMask, 0x0F);
+        assert!(!blend.RenderTarget[1].BlendEnable.as_bool());
+
+        // DepthStencilState.DEFAULT for reversed-Z: GREATER_EQUAL with depth writes on.
+        let depth = depth_stencil_state(cloud.depth());
+        assert!(depth.DepthEnable.as_bool());
+        assert_eq!(depth.DepthWriteMask, D3D12_DEPTH_WRITE_MASK_ALL);
+        assert_eq!(depth.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
+        assert!(!depth.StencilEnable.as_bool());
+
+        assert_eq!(cloud.render_target_count(), 1);
+        // QUADS has no D3D12 topology: the pass is a triangle list (as in the oracle).
+        assert_eq!(
+            PrimitiveTopology::Quads.topology_type(),
+            D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+        );
+        assert_eq!(
+            PrimitiveTopology::Quads.d3d12(),
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        );
+        // The VS derives every vertex; there is no vertex buffer to fetch.
+        assert!(
+            corrected_vertex_strides(cloud.vertex_elements())
+                .expect("empty layout")
+                .is_empty()
+        );
+        // RGBA8_UNORM blends, so the oracle's non-blendable guard must not fire here.
+        assert!(is_blendable_format(DXGI_FORMAT_R8G8B8A8_UNORM));
+    }
+
     #[test]
     fn dxgi_texel_sizes_cover_the_vertex_formats_and_reject_block_compression() {
         assert_eq!(dxgi_texel_bytes(DXGI_FORMAT_R32G32B32A32_FLOAT), Some(16));
@@ -3089,9 +3224,21 @@ mod tests {
         assert_eq!(layout.srv_table, Some(1));
         assert_eq!(layout.cbv_count, 0);
         // 64 DWORDs is legal; 65 is not (`E_INVALIDARG` with no message, CONTRACTS.md §5).
-        assert!(ComputeRootPlan::new(1, 0, 64).is_ok());
+        // Constants alone are not the budget: the merged SRV/UAV table costs one more DWORD, so
+        // 64 constants *with* a table is 65 and must be rejected at plan time. 63 + table = 64.
+        assert!(ComputeRootPlan::new(0, 0, 64).is_ok(), "64 constants, no table");
+        assert!(ComputeRootPlan::new(2, 1, 63).is_ok(), "63 constants + table = 64");
         assert!(matches!(
-            ComputeRootPlan::new(1, 0, 65),
+            ComputeRootPlan::new(2, 1, 64),
+            Err(PipelineError::RootSignatureBudget {
+                dwords: 65,
+                limit: 64,
+                ..
+            })
+        ));
+        // 65 constants stay rejected by the constant layout itself.
+        assert!(matches!(
+            ComputeRootPlan::new(0, 0, 65),
             Err(PipelineError::ComputeConstants {
                 dwords: 65,
                 limit: 64
@@ -3105,6 +3252,22 @@ mod tests {
         let plan = ComputeRootPlan::new(2, 1, 0).expect("plan");
         assert_eq!(plan.layout().root_constants, None);
         assert_eq!(plan.layout().srv_table, Some(0));
+    }
+
+    #[test]
+    fn root_signature_cost_counts_tables_and_root_descriptors() {
+        // The cost arithmetic the two plans share (CONTRACTS.md §5).
+        assert_eq!(root_signature_cost(64, 0, 0), 64);
+        assert_eq!(root_signature_cost(63, 1, 0), 64);
+        assert_eq!(root_signature_cost(0, 1, 1), 3);
+        assert_eq!(root_signature_cost(48, 2, 0), 50);
+        assert_eq!(root_signature_cost(0, 2, 20), 42);
+        // Graphics: the oracle's real signatures are far below the limit (8 CBVs + 2 tables).
+        let bindings = [
+            ShaderBinding::new(BindingKind::ConstantBuffer, 0),
+            ShaderBinding::new(BindingKind::Texture, 0),
+        ];
+        assert!(RootSignaturePlan::graphics(&bindings, &[1], &[0]).is_ok());
     }
 
     #[test]
@@ -3479,8 +3642,20 @@ mod tests {
         assert!(Arc::ptr_eq(&signature, &cached));
         assert_eq!(cache.stats().hits, 1);
         assert_eq!(cache.stats().misses, 1);
-        // A compute signature with the 64-DWORD budget exercised must also create.
-        let compute = ComputeRootPlan::new(2, 1, 64).expect("compute plan");
+        // A compute signature with the 64-DWORD budget exercised must also create. The budget is
+        // the whole signature: 63 constants + the merged table = 64. 64 constants + the table
+        // costs 65 and `CreateRootSignature` rejects it with E_INVALIDARG, so the plan must refuse
+        // it before the device call (GPU run RUN-20261214-141420-d69ea3 found the unlabelled
+        // HRESULT when this probe still asked for 64 + table).
+        assert!(matches!(
+            ComputeRootPlan::new(2, 1, 64),
+            Err(PipelineError::RootSignatureBudget {
+                dwords: 65,
+                limit: 64,
+                ..
+            })
+        ));
+        let compute = ComputeRootPlan::new(2, 1, 63).expect("compute plan: 63 constants + table");
         let compute_signature = cache
             .get_or_create(&device, &RootSignatureKey::Compute(compute))
             .expect("compute root signature");
@@ -3488,7 +3663,7 @@ mod tests {
         assert_eq!(compute_signature.layout().srv_table, Some(1));
         assert_eq!(cache.len(), 2);
         println!(
-            "root signature probe ok: graphics=2 params, compute srv=2 uav=1 consts=64, \
+            "root signature probe ok: graphics=2 params, compute srv=2 uav=1 consts=63 + table, \
              cache hits={} misses={}",
             cache.stats().hits,
             cache.stats().misses

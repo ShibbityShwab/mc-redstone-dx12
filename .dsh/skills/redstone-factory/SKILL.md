@@ -25,7 +25,7 @@ arguments, runs without a shell, and returns one JSON object.
    evidence only. `next --json` bounds the next case.
 5. **Read the state first.** `status --json` and `doctor --json`; if a prerequisite is
    missing, report it instead of guessing.
-6. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`
+6. **Respect the GPU/client lease and the user hold.** `smoke`, `core`, `full`, `shader`, `gpu`
    and any GPU or client work need a lease. If `client status --json` reports a user hold or
    a running `javaw`/PrismLauncher, stop and ask; do not kill it.
 7. **Fixers work in a worktree and produce a case-scoped diff.** The case has `scope`
@@ -49,9 +49,16 @@ arguments, runs without a shell, and returns one JSON object.
 
 - Inner: `run start --tier unit` (CPU only; a warm `cargo test --workspace` is tens of
   seconds), `run wait`, `run report`. Use after every renderer/static edit.
-- Shader: `run start --tier shader` (CPU only after W7). Runs the Rust shader-catalog suite
-  plus static contracts. The C++ dx12host/PIX/sun-cone sensors were deleted with `native/`;
-  a Rust GPU-lease runner that replaces them is an open W7 item, not a hidden fallback.
+- Shader: `run start --tier shader` (GPU lease). Static contracts + the Rust shader-catalog
+  suite + the 21-probe shader-set Rust `#[ignore]` GPU probes from `factory/gpu-probes.json`.
+  The C++ dx12host/PIX/sun-cone sensors were deleted with `native/` at W7;
+  `scripts/gpu-probes.ps1` is the GPU lane that replaced them.
+- Rust GPU probes: `run start --tier gpu` (GPU lease, no client). Builds the test binaries
+  once, then runs one `#[ignore]` probe per cargo-test process (the D3D12 session is
+  process-global) with `DX12_DEBUG_LAYER=1`, `DX12_DRED=1` and a per-probe
+  `DX12_WORKSPACE`; `gpu.evidence` gates coverage and the validation/DRED aggregate. One
+  probe, `scripts/gpu-probes.ps1 -Action probe ...`, only works while the factory holds the
+  GPU lease.
 - Integration: `run start --tier integration` (quiet machine, client lease): static
   contracts + user-hold refusal + unowned-kill refusal cases + save guard + one PID-scoped
   smoke run on `DX12-26.4-factory`. This is the acceptance lane for the integration lane

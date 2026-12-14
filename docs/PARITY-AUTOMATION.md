@@ -63,6 +63,11 @@ Notes:
 - The dynamic case is informational by design (`parity_compare --mode dynamic`
   always exits 0). It still goes through the same settle proof, so a dynamic
   capture that never quiesces makes the run partial rather than silently green.
+  This runner is the **single-capture** automation path. The separate
+  `parity_repro.py` A/A tool has the `dynamic-masked` regression gate on the
+  cloud+4px-halo/foliage/HUD-excluded dynamic pose; it needs 3+ captures per
+  side and is not wired into this script
+  (`renderer/docs/PARITY-REPRO.md` section 5).
 
 ## Stable settle (required by this gate)
 
