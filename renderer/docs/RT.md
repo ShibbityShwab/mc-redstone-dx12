@@ -477,9 +477,9 @@ rt stats: sections=1 built=1 tris=2 tlas=yes
 `redstone_rt::sun_mask::probe` dispatches a synthetic sun-visibility kernel over the **scene's
 active TLAS**, using the same DXC/RTPSO/SBT machinery as the smoke:
 
-* HLSL (`crates/rt/src/sun_mask.hlsl`): root constants `b0` (sun direction, receiver height,
-  scale, `TMax`), TLAS SRV `t0`, `RWTexture2D<float>` `u0`; `ClosestHit` writes 0 (shadowed),
-  `Miss` writes 1 (lit).
+* HLSL (`crates/shaders/hlsl/sun_mask_probe.hlsl`, catalogued as `ShaderId::SunMaskProbe`):
+  root constants `b0` (sun direction, receiver height, scale, `TMax`), TLAS SRV `t0`,
+  `RWTexture2D<float>` `u0`; `ClosestHit` writes 0 (shadowed), `Miss` writes 1 (lit).
 * Root signature: `ComputeRootPlan::new(1, 1, 8)` → root constants at 0, merged descriptor table at
   1 (`t0` = slot 0, `u0` = slot 1); the TLAS SRV is written with the new
   `DescriptorWriter::write_acceleration_structure_srv`.

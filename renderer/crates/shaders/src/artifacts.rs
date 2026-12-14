@@ -114,6 +114,23 @@ pub struct BakedArtifact {
     pub entry: &'static str,
     /// The define-set key, for shaders whose artifact depends on one.
     pub sun_cone: Option<SunConeDefines>,
+    /// The DXC `-T <profile>` the artifact was compiled for (`"lib_6_3"`, `"cs_6_0"`, `"cs_6_5"`).
+    ///
+    /// Recorded so a test can prove the compiled profile matches [`ShaderDesc::target`] without
+    /// trusting the build script's loop variable.
+    ///
+    /// [`ShaderDesc::target`]: crate::catalog::ShaderDesc::target
+    pub target: &'static str,
+    /// The exact `-D` arguments the artifact was compiled with (empty when define-free).
+    ///
+    /// This is the artifact key the oracle passes at run time; [`runtime_defines`] returns the
+    /// same set for a live compile, so an artifact can prove it is the shipped profile.
+    pub defines: &'static [&'static str],
+    /// FNV-1a 64 over the newline-normalised source the compiler read.
+    ///
+    /// Equals [`crate::hash`] for the same [`ShaderId`]; a mismatch means the compiler read
+    /// different text than the catalog embedded (a stale or redirected source path).
+    pub source_fnv1a64: u64,
     /// The DXIL container (`DXBC` magic).
     pub bytes: &'static [u8],
     /// The compiler's `--version` line at build time.
@@ -214,6 +231,70 @@ mod tests {
             assert!(baked_artifacts().is_empty());
         } else {
             assert!(!baked_dxc().is_empty());
+        }
+    }
+
+    #[test]
+    fn artifacts_record_the_catalog_profile_defines_and_source() {
+        use crate::catalog::{CompilePath, EntryKind};
+
+        for artifact in baked_artifacts() {
+            assert_eq!(
+                artifact.target,
+                crate::target(artifact.shader).as_str(),
+                "{}: artifact profile drifted from the catalog",
+                artifact.shader.slug()
+            );
+            assert_eq!(
+                artifact.source_fnv1a64,
+                crate::hash(artifact.shader),
+                "{}: the compiler read a different source than the catalog embeds",
+                artifact.shader.slug()
+            );
+            let entry = crate::entry(artifact.shader);
+            match entry.kind {
+                EntryKind::Library => assert!(
+                    artifact.entry.is_empty(),
+                    "{}: a library artifact must not name an -E entry",
+                    artifact.shader.slug()
+                ),
+                EntryKind::PerEntry => assert!(
+                    entry.contains(artifact.entry),
+                    "{}: {:?} is not a catalog entry",
+                    artifact.shader.slug(),
+                    artifact.entry
+                ),
+            }
+            let expected_defines: Vec<String> = runtime_defines(artifact.shader, artifact.sun_cone);
+            let actual_defines: Vec<String> = artifact
+                .defines
+                .iter()
+                .map(|define| (*define).to_owned())
+                .collect();
+            assert_eq!(
+                actual_defines,
+                expected_defines,
+                "{}: artifact defines drifted from runtime_defines",
+                artifact.shader.slug()
+            );
+            assert!(
+                artifact.bytes.starts_with(b"DXBC"),
+                "{}: not a DXIL container",
+                artifact.shader.slug()
+            );
+        }
+        if baked_dxc().is_empty() {
+            assert!(baked_artifacts().is_empty());
+        } else {
+            let build_time_sources = crate::ALL_SHADERS
+                .iter()
+                .filter(|shader| shader.compile_path == CompilePath::BuildTimeDxc)
+                .count();
+            assert_eq!(
+                baked_artifacts().len(),
+                build_time_sources + 6,
+                "every build-time source contributes one artifact; NRC contributes seven"
+            );
         }
     }
 }

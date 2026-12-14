@@ -70,11 +70,13 @@ pub enum ShaderId {
     HandDenoiseSpatial,
     /// Hand-denoiser temporal reprojection pass (`rt_hand_denoise_temporal.hlsl`, W4.8).
     HandDenoiseTemporal,
+    /// Shared capture motion-vector + depth-copy compute (`hlsl/ffx/mv_cs.hlsl`, W5.2).
+    MvCs,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
@@ -87,6 +89,7 @@ impl ShaderId {
         Self::RtGbuffer,
         Self::HandDenoiseSpatial,
         Self::HandDenoiseTemporal,
+        Self::MvCs,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -105,6 +108,7 @@ impl ShaderId {
             Self::RtGbuffer => "rt_gbuffer",
             Self::HandDenoiseSpatial => "rt_hand_denoise_spatial",
             Self::HandDenoiseTemporal => "rt_hand_denoise_temporal",
+            Self::MvCs => "mv_cs",
         }
     }
 }
@@ -265,8 +269,12 @@ pub struct ShaderDesc {
     /// `source sha256` recorded in [`Self::cpp_header`].
     pub cpp_sha256: Option<&'static str>,
     /// SHA-256 of the generated header's **embedded source text**, when it differs from the
-    /// recorded hash (a stale header that has moved since it was generated). `None` means the
+    /// recorded hash (a header whose recorded line and body disagree). `None` means the
     /// header has no independently pinned body or its body matches [`Self::cpp_sha256`].
+    ///
+    /// This is *not* the stale-source detector: a header generated from an older `.hlsl`
+    /// still records the hash of that older text, so its body matches its recording while
+    /// both differ from [`Self::source`]. That state is reported by [`HeaderSync::Stale`].
     pub cpp_body_sha256: Option<&'static str>,
     /// Generation script, when this source is embedded into C++.
     pub generator: Option<&'static str>,
@@ -376,6 +384,11 @@ const SUN_MASK_PROBE_HLSL: &str = include_str!("../hlsl/sun_mask_probe.hlsl");
 const RT_GBUFFER_HLSL: &str = include_str!("../hlsl/rt_gbuffer.hlsl");
 const HAND_DENOISE_SPATIAL_HLSL: &str = include_str!("../hlsl/rt_hand_denoise_spatial.hlsl");
 const HAND_DENOISE_TEMPORAL_HLSL: &str = include_str!("../hlsl/rt_hand_denoise_temporal.hlsl");
+/// W5.2: the shared capture motion-vector pass extracted from `ngx_dlss_render.cpp`'s
+/// `kMvShader` literal. It lives under `hlsl/ffx/` because the `redstone-ffx` capture
+/// module owns the consumer, but the catalog owns the source and the build-time artifact
+/// (`PORTING-MANIFEST-ffx.md` §10).
+const MV_CS_HLSL: &str = include_str!("../hlsl/ffx/mv_cs.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -468,17 +481,25 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/nrc_gi_hlsl.h"),
         cpp_sha256: Some("eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e"),
-        cpp_body_sha256: Some("a3d64df835d7bea71a77117dedaba88517331db6037e8050fc12fe14a5063109"),
+        // The header is internally consistent: its recorded hash equals the SHA-256 of the
+        // exact C++ literal body it embeds (verified by `tests/parity.rs`). It is still
+        // stale relative to the current `.hlsl`, which is a different text.
+        cpp_body_sha256: None,
         generator: Some("native/shaders/embed-nrc.ps1"),
         wave: "W5",
         owner: "redstone-ffx::radiance_cache (W5)",
         notes: "W5-owned. The pinned copy is the frozen source at tag \
                 cpp-reference-2026-12-13 (sha256 ba30a880…, 1303 lines). The generated C++ \
-                header native/src/nrc_gi_hlsl.h is STALE: it records `source sha256 = \
-                eba62f2b…`, embeds a body whose own SHA-256 is a3d64df8… and is 1278 lines — \
-                25 lines shorter, missing the three 2026-12-11 sanitize/clamp blocks \
-                (calibration, composite prediction, final GI clamp). The ~311-line figure in the \
-                W5 hand-off is not what this tree contains. BuildTimeDxc since W5.7: the build \
+                header native/src/nrc_gi_hlsl.h is a SELF-CONSISTENT OLDER REVISION: it \
+                records `source sha256 = eba62f2b…` and embeds a body that hashes to the \
+                same eba62f2b… (1281 lines), but that body is 22 lines shorter than the \
+                current `.hlsl`. It lacks the three 2026-12-11 sanitize/clamp blocks \
+                (9-, 8- and 7-line replacements, of which the first two are the one-line \
+                `pred = max(...)` forms). The old test parser dropped the three literal-\
+                opener newlines and reported a3d64df8…/1278 lines; the corrected audit \
+                (`SHADER-PARITY-AUDIT-2026-12-14.md`) pins the actual body. The ~311-line \
+                figure in the W5 hand-off is not what this tree contains. BuildTimeDxc since \
+                W5.7: the build \
                 compiles one `-T cs_6_5 -E <entry>` artifact per entry (the oracle's \
                 nrc_gi.cpp:268-311 plan), keyed by `BakedArtifact::entry`; the frame path looks \
                 them up with `redstone_shaders::find_entry`.",
@@ -646,6 +667,29 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         notes: "Pass B: motion reprojection + 3x3 TAA clamp; history parity/reset by \
                 root constants. Both passes share one 7-descriptor table.",
     },
+    ShaderDesc {
+        id: ShaderId::MvCs,
+        display_name: "Shared capture motion-vector + depth-copy (compute)",
+        source_path: "renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl",
+        source: MV_CS_HLSL,
+        entry: MAIN_ENTRY,
+        target: TargetProfile::Cs6_0,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018", "-E main"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W5",
+        owner: "redstone-ffx::capture (W5.2)",
+        notes: "Ported from `ngx_dlss_render.cpp`'s `kMvShader` (the only depth/MV producer \
+                in the C++ tree). Code lines are unchanged; two explanatory comments were \
+                translated and the `uint2` typed-UAV warning comment was dropped. The C++ \
+                oracle compiles `cs_5_1`; the catalog builds `cs_6_0 -E main` (the capture \
+                pipeline consumes the DXIL directly, so no runtime `D3DCompile`). \
+                `tests/parity.rs` pins the code-only equivalence to the frozen literal.",
+    },
 ];
 
 /// Every shader the oracle compiles/ships that has no authored `.hlsl` in this
@@ -761,8 +805,9 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W4.7 redstone-rt::gbuffer: extract the literal to .hlsl, embed/hash \
-               here, then port the UAV/table contract (kUavBase=5).",
+        todo: "No extraction planned: the stage is the authored `RtGbuffer` rewrite (W4.7), \
+               which fixes the oracle's merged-table UAV base. The literal stays the oracle \
+               reference; tests/parity.rs pins both texts.",
     },
     PendingShader {
         slug: "rt_hand_denoise_spatial_cs",
@@ -772,8 +817,8 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W4.8 redstone-rt::hand_denoise: extract to .hlsl; 48-DWORD root \
-               constant block shared with the temporal pass.",
+        todo: "No extraction planned: the stage is the authored `HandDenoiseSpatial` rewrite \
+               (W4.8). The literal stays the oracle reference; tests/parity.rs pins both texts.",
     },
     PendingShader {
         slug: "rt_hand_denoise_temporal_cs",
@@ -783,20 +828,8 @@ pub static PENDING_SHADERS: &[PendingShader] = &[
         entry: MAIN_ENTRY,
         target: TargetProfile::Cs5_1,
         compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W4.8 redstone-rt::hand_denoise: extract to .hlsl; history drop is a \
-               shader flag, not a UAV clear.",
-    },
-    PendingShader {
-        slug: "mv_cs",
-        display_name: "Shared capture motion-vector compute shader",
-        source_of_truth: "native/src/ngx_dlss_render.cpp",
-        definition: "kMvShader (ngx_dlss_render.cpp:294)",
-        entry: MAIN_ENTRY,
-        target: TargetProfile::Cs5_1,
-        compile_path: CompilePath::RuntimeD3DCompile,
-        todo: "W5 redstone-rt::frame_capture: the only depth/MV producer in the \
-               tree; keep it neutral (not DLSS-specific) when the capture layer \
-               is extracted.",
+        todo: "No extraction planned: the stage is the authored `HandDenoiseTemporal` rewrite \
+               (W4.8). The literal stays the oracle reference; tests/parity.rs pins both texts.",
     },
     // --- Path E: checked-in DXIL blobs (no generator committed) ---
     PendingShader {
@@ -1099,6 +1132,8 @@ mod tests {
             // Rust source of truth.
             let expected_path = if shader.id == ShaderId::NrcGi {
                 "renderer/crates/shaders/hlsl/nrc_gi.hlsl".to_owned()
+            } else if shader.id == ShaderId::MvCs {
+                "renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl".to_owned()
             } else if shader.cpp_header.is_some() {
                 format!("native/shaders/{}.hlsl", shader.id.slug())
             } else {
@@ -1215,6 +1250,13 @@ mod tests {
                 &["CSMain"],
                 CompilePath::BuildTimeDxc,
             ),
+            (
+                ShaderId::MvCs,
+                TargetProfile::Cs6_0,
+                EntryKind::PerEntry,
+                &["main"],
+                CompilePath::BuildTimeDxc,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -1272,8 +1314,8 @@ mod tests {
     fn pending_entries_are_complete() {
         assert_eq!(
             PENDING_SHADERS.len(),
-            9 + 4 + 3,
-            "expected 9 blit/framegen, 4 inline compute, 3 embedded DXIL entries"
+            9 + 3 + 3,
+            "expected 9 blit/framegen, 3 inline compute, 3 embedded DXIL entries"
         );
         for shader in PENDING_SHADERS {
             assert!(!shader.slug.is_empty());
@@ -1404,8 +1446,8 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=12"));
-        assert!(first.contains("pending=16"));
+        assert!(first.contains("authored=13"));
+        assert!(first.contains("pending=15"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {
             assert!(

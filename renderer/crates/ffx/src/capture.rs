@@ -53,7 +53,6 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_FLOAT};
 
-const MV_CS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mv_cs.dxil"));
 const CAPTURE_SLOTS: usize = 3;
 const FLOATS: usize = 98;
 const R32F_ORDINAL: u32 = 44;
@@ -663,14 +662,20 @@ impl FrameCapture {
         if self.pipeline_failed {
             return Err(CaptureError::ShaderUnavailable);
         }
-        if MV_CS.is_empty() {
+        // The MV shader is a catalog-owned build-time artifact (`ShaderId::MvCs`); a build
+        // without DXC has no artifact and the capture path degrades exactly as before.
+        let Some(mv_cs) =
+            redstone_shaders::find_shader_entry(redstone_shaders::ShaderId::MvCs, "main")
+        else {
             self.pipeline_failed = true;
             evidence(
-                "[dx12-capture] MV compute shader unavailable (built without dxc.exe); \
+                "[dx12-capture] MV compute shader unavailable (redstone-shaders has no \
+                 build-time MvCs artifact; built without dxc.exe or the catalog is stale); \
                  FSR4 capture falls back to the bilinear path",
             );
             return Err(CaptureError::ShaderUnavailable);
-        }
+        };
+        let mv_cs = mv_cs.bytes;
         let root = create_root_signature(device)?;
         let state = unsafe {
             device
@@ -678,8 +683,8 @@ impl FrameCapture {
                 .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     pRootSignature: ManuallyDrop::new(Some(root.clone())),
                     CS: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: MV_CS.as_ptr().cast(),
-                        BytecodeLength: MV_CS.len(),
+                        pShaderBytecode: mv_cs.as_ptr().cast(),
+                        BytecodeLength: mv_cs.len(),
                     },
                     ..Default::default()
                 })
@@ -716,7 +721,7 @@ impl FrameCapture {
         evidence(format!(
             "[dx12-capture] MV compute pipeline ready: shader=mv_cs DXIL={} B \
              rootSig=b0/t0/u0,u1 constants=52D groups=8x8 slots={CAPTURE_SLOTS}",
-            MV_CS.len()
+            mv_cs.len()
         ));
         Ok(())
     }

@@ -23,6 +23,10 @@
 //! fallback. A DXC that *is* found but fails to compile a source is a hard build error — that is a
 //! broken artifact, not a missing tool.
 //!
+//! Every emitted record carries the profile, the exact `-D` set and the FNV-1a 64 hash of the
+//! newline-normalised source, so `artifacts`/`tests/parity.rs` can prove the artifact was compiled
+//! from the same text and for the same target/entry the catalog describes.
+//!
 //! # Discovery order
 //!
 //! 1. `DX12_DXC_EXE` (full path to `dxc.exe`),
@@ -186,6 +190,15 @@ fn main() {
             entry: "CSMain",
             sun_cone: None,
         },
+        Spec {
+            id: "MvCs",
+            source: manifest.join("hlsl").join("ffx").join("mv_cs.hlsl"),
+            output: "mv_cs.dxil",
+            defines: &[],
+            target: "cs_6_0",
+            entry: "main",
+            sun_cone: None,
+        },
         // NRC's seven kernels: the oracle compiles each entry separately with
         // `-T cs_6_5 -E <entry>` (`nrc_gi.cpp:268-311`), so the catalog's `PerEntry` source
         // becomes seven artifacts of the same `ShaderId`, keyed by `BakedArtifact::entry`.
@@ -294,11 +307,26 @@ fn main() {
             ),
             None => "None".to_owned(),
         };
+        // The artifact's source identity, computed the same way as `redstone_shaders::hash`:
+        // FNV-1a 64 over the newline-normalised text. This ties the compiled bytes to the
+        // catalog row even though the compiler (not `include_str!`) read the file.
+        let source_text = fs::read_to_string(&spec.source)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", spec.source.display()));
+        let normalized = source_text.replace("\r\n", "\n");
+        let source_hash = fnv1a64(normalized.as_bytes());
+        let defines = spec
+            .defines
+            .iter()
+            .map(|define| format!("{define:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         entries.push_str(&format!(
             "    BakedArtifact {{\n        shader: ShaderId::{id},\n        sun_cone: {key},\n        \
-             entry: {entry:?},\n        bytes: include_bytes!(r\"{path}\"),\n        dxc: \
-             BAKED_DXC,\n    }},\n",
+             entry: {entry:?},\n        target: {target:?},\n        defines: &[{defines}],\n        \
+             source_fnv1a64: 0x{source_hash:016x}u64,\n        bytes: \
+             include_bytes!(r\"{path}\"),\n        dxc: BAKED_DXC,\n    }},\n",
             id = spec.id,
+            target = spec.target,
             entry = spec.entry,
             path = forward_slashes(&output),
         ));
@@ -446,4 +474,14 @@ fn windows_kits_dxc() -> Option<PathBuf> {
 /// A path with forward slashes, safe inside an `include_bytes!` raw string on every host.
 fn forward_slashes(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
+}
+
+/// FNV-1a 64-bit, matching `redstone_shaders::digest::fnv1a64`.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }

@@ -182,8 +182,8 @@ Test: after every effect dispatch, assert the bound root signature pointer equal
 | `redstone-ffx` (`renderer/crates/ffx/`, package already exists) | `upscale.rs`, `framegen.rs`, `rayregen.rs`, `radiance_cache.rs`, `ladder.rs`, `diag.rs` | effect state machines, per-frame recording, stats lines, capability/fallback ladder |
 | `redstone-gpu` | `bind.rs`, `swapchain.rs`, `resources.rs` | `FfxDispatchGuard`, FI-swapchain variant, explicit-stride buffers, texture wrappers |
 | `redstone-passes` | `blit.rs`, `hud.rs` | upscale-source selection + latch, post-interpolation HUD composite |
-| `redstone-rt` | `frame_capture/{capture,motion_policy}.rs`, `mv_cs.hlsl` | §5 extraction, G-buffer guides for RR |
-| `redstone-shaders` | `ffx/mv_cs.hlsl`, `ffx/rr_prepare.hlsl`, `ffx/rr_resolve.hlsl` | DXIL at build time (no runtime `D3DCompile`) |
+| `redstone-rt` | `frame_capture/{capture,motion_policy}.rs` | §5 extraction, G-buffer guides for RR |
+| `redstone-shaders` | `hlsl/ffx/mv_cs.hlsl`, `hlsl/rr_prepare.hlsl`, `hlsl/rr_gbuffer_prepare.hlsl`, `hlsl/rr_gbuffer_resolve.hlsl` | DXIL at build time (no runtime `D3DCompile`) |
 
 W5 exit: four effects feature-complete and independently switchable; each passes its §11 gate against the
 C++ oracle on the same profile; `cargo clippy -p redstone-ffx -p ffx-sys -- -D warnings`; `dx12host`

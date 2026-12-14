@@ -40,8 +40,8 @@ fn header_recorded_sha256(relative: &str) -> String {
 
 #[test]
 fn catalog_sizes_are_pinned() {
-    assert_eq!(ALL_SHADERS.len(), 12, "authored shader count");
-    assert_eq!(PENDING_SHADERS.len(), 16, "pending (C++-only) shader count");
+    assert_eq!(ALL_SHADERS.len(), 13, "authored shader count");
+    assert_eq!(PENDING_SHADERS.len(), 15, "pending (C++-only) shader count");
     assert_eq!(ShaderId::ALL.len(), ALL_SHADERS.len());
     assert_eq!(
         ALL_SHADERS
@@ -60,7 +60,8 @@ fn catalog_sizes_are_pinned() {
             "sun_mask_probe",
             "rt_gbuffer",
             "rt_hand_denoise_spatial",
-            "rt_hand_denoise_temporal"
+            "rt_hand_denoise_temporal",
+            "mv_cs"
         ]
     );
 }
@@ -157,24 +158,37 @@ fn authored_catalog_paths_exist() {
     }
 }
 
-/// The HLSL text embedded in a generated `*_hlsl.h` (chunked `R"NzRcGi(...)NzRcGi"` literals).
+/// The **exact** C++ raw-string literal contents of a generated `*_hlsl.h`, concatenated.
 ///
-/// Newline-normalised: the header file is CRLF, the embedded literal content is LF.
+/// This includes every byte the C++ compiler puts in the string: the newline after an
+/// opener that ends a line, the newline before the closer, and (for `embed-nrc.ps1`'s
+/// chunked headers) one newline per chunk opener. It is the text whose SHA-256 the
+/// generator may have recorded; it is *not* necessarily the newline-normalised `.hlsl`
+/// text (RT headers gain one harmless leading newline from the generator's layout).
 fn generated_header_body(relative: &str) -> String {
     let text = read(relative);
+    let start = text
+        .find("R\"")
+        .unwrap_or_else(|| panic!("{relative} has no raw string literal"))
+        + 2;
+    let delimiter_end = text[start..]
+        .find('(')
+        .map(|offset| start + offset)
+        .unwrap_or_else(|| panic!("{relative}: malformed raw string literal"));
+    let delimiter = &text[start..delimiter_end];
+    let opener = format!("R\"{delimiter}(");
+    let closer = format!("){delimiter}\"");
     let mut inside = false;
     let mut body = String::new();
     for line in text.lines() {
-        if line == ")NzRcGi\"" {
+        if inside && line.starts_with(&closer) {
             inside = false;
             continue;
         }
-        if let Some(rest) = line.strip_prefix("R\"NzRcGi(") {
+        if let Some(position) = line.find(&opener) {
             inside = true;
-            if !rest.is_empty() {
-                body.push_str(rest);
-                body.push('\n');
-            }
+            body.push_str(&line[position + opener.len()..]);
+            body.push('\n');
             continue;
         }
         if inside {
@@ -182,7 +196,7 @@ fn generated_header_body(relative: &str) -> String {
             body.push('\n');
         }
     }
-    body.trim_end_matches('\n').to_owned()
+    body
 }
 
 /// One `const char* <symbol> = R"(...)"` literal from the frozen C++ host, minus the leading
@@ -261,15 +275,18 @@ fn rr_compute_shaders_are_verbatim_literals_with_pinned_hashes() {
 
 #[test]
 fn nrc_pinned_copy_and_stale_header_are_documented() {
-    // W5's NRC prerequisite. Three different hashes prove three different texts:
+    // W5's NRC prerequisite. The header is an *older but self-consistent* revision:
     //   * the *current* source (renderer/shaders/hlsl/nrc_gi.hlsl == native/shaders, 1303 lines);
-    //   * the hash native/src/nrc_gi_hlsl.h *records* (eba62f2b…);
-    //   * the hash of what that header *actually embeds* (a3d64df8…, 1278 lines).
-    // The W5 hand-off said "~311 lines stale"; the tree contains a 25-line delta (three
-    // 2026-12-11 sanitize/clamp blocks plus three blank lines), so the number is pinned here.
+    //   * native/src/nrc_gi_hlsl.h records eba62f2b… and embeds the exact body that hashes to
+    //     eba62f2b… (1281 lines) — so re-running the generator on that old text would reproduce
+    //     it, but it is 22 lines shorter than the current source.
+    // The earlier test extracted the chunked literal by dropping every line that was exactly
+    // `)NzRcGi"`, which lost the newline after three opener lines and produced a3d64df8…/1278
+    // lines — a parser artifact, not a header body. The real delta is 24 removed + 2 added
+    // lines (the three 2026-12-11 sanitize/clamp blocks), pinned here.
     const SOURCE_SHA: &str = "ba30a88076ae4fbf234bef57f4511a3df9d75b155e8537f748b1225f513c6b48";
     const DECLARED_SHA: &str = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
-    const BODY_SHA: &str = "a3d64df835d7bea71a77117dedaba88517331db6037e8050fc12fe14a5063109";
+    const BODY_SHA: &str = DECLARED_SHA;
 
     let pinned = read("renderer/crates/shaders/hlsl/nrc_gi.hlsl");
     let frozen = read("native/shaders/nrc_gi.hlsl");
@@ -292,12 +309,21 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
     let header = "native/src/nrc_gi_hlsl.h";
     assert_eq!(header_recorded_sha256(header), DECLARED_SHA);
     let body = generated_header_body(header);
-    assert_eq!(sha256_hex(normalize_newlines(&body).as_bytes()), BODY_SHA);
-    assert_eq!(body.lines().count(), 1278);
+    assert_eq!(
+        sha256_hex(normalize_newlines(&body).as_bytes()),
+        BODY_SHA,
+        "the header's recorded hash must equal the exact body it embeds"
+    );
+    assert_ne!(
+        normalize_newlines(&body),
+        normalize_newlines(&pinned),
+        "the header body is stale relative to the current source"
+    );
+    assert_eq!(body.lines().count(), 1281);
     assert_eq!(
         pinned.lines().count() - body.lines().count(),
-        25,
-        "the documented stale-header delta is 25 lines, not the ~311 in the hand-off"
+        22,
+        "the correct stale-header delta is 22 lines (24 removed, 2 added)"
     );
     // The three 2026-12-11 sanitize/clamp blocks exist in the current source and not in the header.
     for marker in [
@@ -313,8 +339,9 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
     }
     assert_eq!(
         descriptor(ShaderId::NrcGi).cpp_body_sha256,
-        Some(BODY_SHA),
-        "the catalog must record the stale header's embedded-body hash"
+        None,
+        "the header body matches its recorded hash; cpp_body_sha256 is only for a \
+         recording/body disagreement"
     );
     assert_eq!(
         oracle_header_sync(ShaderId::NrcGi),
@@ -471,7 +498,7 @@ fn manifest_is_stable_and_covers_both_tiers() {
     let first = manifest();
     assert_eq!(first, manifest());
     assert!(first.starts_with("redstone-shaders catalog v1\n"));
-    assert!(first.contains("authored=12 pending=16 rt_libraries=3"));
+    assert!(first.contains("authored=13 pending=15 rt_libraries=3"));
     for shader in ALL_SHADERS {
         assert!(first.contains(shader.id.slug()), "{}", shader.id.slug());
     }

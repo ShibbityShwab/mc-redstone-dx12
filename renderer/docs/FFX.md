@@ -107,7 +107,10 @@ provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A�
   frozen calibration reduction), and the two GPU probes (§8.5, §8.7, §9.4).
 * `src/barrier.rs` — the `OwnedBarrier` transition/UAV helpers shared by the RR and NRC probes (the
   `windows` bindings own one COM reference per barrier; leaking it per frame is not acceptable).
-* `shaders/mv_cs.hlsl` — the only shader in the crate; ported from the frozen `kMvShader`.
+* No shader sources: the capture MV shader is catalog-owned at
+  `renderer/crates/shaders/hlsl/ffx/mv_cs.hlsl` and compiled by the `redstone-shaders` build
+  script (`ShaderId::MvCs`, `cs_6_0 -E main`); `capture.rs` looks the artifact up with
+  `find_shader_entry`.
 * `shim/ffx_guard.cpp` — the only C++ in the crate (`__try/__except`).
 * `tests/capture_gpu.rs` / `tests/fsr4_gpu.rs` / `tests/framegen_gpu.rs` / `tests/rayregen_gpu.rs`
   / `tests/radiance_cache_gpu.rs` / `tests/radiance_cache_live_gpu.rs` — lease-gated capture,
@@ -1346,9 +1349,10 @@ Deferred in this milestone, with the blocker:
 2. **Crate placement deviation**: manifest §5 names `redstone-rt::frame_capture`; this task's write
    scope put `capture.rs` in `redstone-ffx` instead. The six JNI aliases are kept and the module is
    neutral, so moving it into `redstone-rt` in W6 is a mechanical move, not a rewrite.
-3. **Build-time DXC dependency**: the MV shader is compiled by `dxc.exe` from `ffx/build.rs`. Without
-   DXC the artifact is empty, `CaptureError::ShaderUnavailable` is reported once, and FSR4 falls back
-   to the bilinear path; the build still succeeds.
+3. **Build-time DXC dependency**: the catalog-owned MV shader is compiled by `dxc.exe` from
+   `redstone-shaders/build.rs` (not `ffx/build.rs` since the 2026-12-14 audit). Without DXC the
+   catalog's `MvCs` artifact is absent, `CaptureError::ShaderUnavailable` is reported once, and FSR4
+   falls back to the bilinear path; both builds still succeed.
 4. **Present fallback breadth**: it reuses the caller's open encoder (Java's shared encoder) and
    does **not** create a dedicated encoder like the oracle; a present-only frame with no open list
    returns `false` and uses the normal present. It also does not composite `hud_native` (the blit
