@@ -251,6 +251,21 @@ public final class Dx12Native {
         long outTex, long sceneColorView, long uniformBuffer, int uniformOffset, int width,
         int height, float cameraX, float cameraY, float cameraZ);
 
+    /**
+     * Opt-in DXR path-tracing prototype ({@code rt_path_trace=1}, ABI v2 addition).
+     *
+     * <p>Traces the existing main and water TLASes with the existing block-light store and writes
+     * four RGBA16F signals: direct diffuse, indirect diffuse, direct specular, indirect specular.
+     * {@code uniformBuffer}/{@code uniformOffset} point at a 224-byte {@code PathTraceConstants}
+     * block written by the caller. Java only calls this while {@code rt_path_trace=1}; the native
+     * pipeline is created lazily on the first call, so the shipped default never creates or
+     * dispatches it.
+     */
+    public static native boolean dx12RtDispatchPathTrace(long ctx, long directDiffuseTex,
+        long indirectDiffuseTex, long directSpecularTex, long indirectSpecularTex,
+        long uniformBuffer, int uniformOffset, int width, int height,
+        float cameraX, float cameraY, float cameraZ);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

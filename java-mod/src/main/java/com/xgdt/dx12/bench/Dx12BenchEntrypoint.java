@@ -736,6 +736,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
                     case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
                     case "rtx_reflections" -> cfg.setRtxReflections(Integer.parseInt(val));
+                    case "rt_path_trace" -> cfg.setRtPathTrace(Integer.parseInt(val));
                     default -> {
                         this.warnings.add("unknown profile key '" + key + "' ignored");
                         log("WARN unknown profile key '" + key + "'");
@@ -1623,6 +1624,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             case "rtx_lights" -> cfg.setRtxLights(Integer.parseInt(val));
             case "rtx_sky" -> cfg.setRtxSky(Integer.parseInt(val));
             case "rtx_reflections" -> cfg.setRtxReflections(Integer.parseInt(val));
+            case "rt_path_trace" -> cfg.setRtPathTrace(Integer.parseInt(val));
             default -> {
                 // Unknown keys are left exactly as they are: we never changed them.
             }

@@ -1,0 +1,326 @@
+package com.xgdt.dx12.dx12;
+
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.List;
+
+/**
+ * Stage-A opt-in DXR path-tracing prototype driver ({@code rt_path_trace=1}).
+ *
+ * <p>This class owns the four linear RGBA16F path-trace signals, the 224-byte
+ * {@code PathTraceConstants} ring and the partial preview composite. It is only invoked by
+ * {@link Dx12RtShadowDriver} while {@code rt_path_trace=1}; the shipped default never allocates
+ * these targets or calls the ABI-v2 {@code dx12RtDispatchPathTrace} export.
+ *
+ * <p><b>Readiness: partial Stage A.</b> The pass runs on the real main/water TLASes and its
+ * four signals are written, but the composite below is an explicitly approximate preview:
+ * it tone-maps direct+indirect diffuse+specular and replaces covered pixels. It does not yet
+ * consume the four signals through AMD RR, nor does it have real per-hit textures/materials,
+ * entities or water refraction. The existing hybrid composite still runs first; on path-trace
+ * failure or {@code rt_path_trace=0} that image is left untouched.
+ */
+final class Dx12PathTracePass {
+    private static final int USAGE_UAV = 32;
+    private static final int CONST_BYTES = 224;
+    private static final int CONST_SLOT = 256;
+    private static final int CONST_RING = 3;
+
+    private static final String COMPOSITE_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float4> DirectDiffuse : register(t1);
+        Texture2D<float4> IndirectDiffuse : register(t2);
+        Texture2D<float4> DirectSpecular : register(t3);
+        Texture2D<float4> IndirectSpecular : register(t4);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
+            float4 scene = SceneColor.Load(int3(p, 0));
+            float4 dd = DirectDiffuse.Load(int3(p, 0));
+            float4 id = IndirectDiffuse.Load(int3(p, 0));
+            float4 ds = DirectSpecular.Load(int3(p, 0));
+            float4 is = IndirectSpecular.Load(int3(p, 0));
+            float coverage = saturate(dd.a);
+            float3 radiance = max(dd.rgb + id.rgb + ds.rgb + is.rgb, 0.0);
+            float3 mapped = radiance / (1.0 + radiance);
+            mapped = pow(saturate(mapped), 1.0 / 2.2);
+            // Partial Stage-A preview: replace covered pixels with the tone-mapped path-traced
+            // signal; uncovered (sky) pixels keep the existing raw scene colour.
+            return float4(lerp(scene.rgb, mapped, coverage * 0.92), scene.a);
+        }
+        """;
+
+    /** Per-frame values copied from Dx12RtShadowDriver's already-computed camera/sun state. */
+    static final class Frame {
+        int width;
+        int height;
+        int frameIndex;
+        float cameraX, cameraY, cameraZ;
+        float rightX, rightY, rightZ;
+        float upX, upY, upZ;
+        float forwardX, forwardY, forwardZ;
+        float tanHalfX, tanHalfY;
+        float sunX, sunY, sunZ, sunStrength;
+        float sunR, sunG, sunB, cosCone;
+        float skyR, skyG, skyB, skyStrength;
+        int lightCount;
+        int colorFormatOrdinal;
+        long sceneColorCopyView;
+        long uniformBuffer;
+        int uniformSlot;
+    }
+
+    private Dx12GpuTexture[] targets = new Dx12GpuTexture[4];
+    private Dx12GpuTextureView[] views = new Dx12GpuTextureView[4];
+    private int width;
+    private int height;
+    private Dx12GpuBuffer constantsBuffer;
+    private GpuBufferSlice.MappedView constantsView;
+    private ByteBuffer constantsMapped;
+    private long compositePipeline;
+    private int compositeFormat = -1;
+    long dispatches;
+    long failures;
+    long composites;
+    boolean firstOkLogged;
+    boolean failLogged;
+
+    private void ensureConstants() {
+        if (constantsBuffer != null) {
+            return;
+        }
+        int bytes = CONST_SLOT * CONST_RING;
+        constantsBuffer = new Dx12GpuBuffer(GpuBuffer.USAGE_MAP_WRITE, bytes);
+        constantsView = constantsBuffer.map(0L, bytes, false, true);
+        constantsMapped = constantsView.data();
+        constantsMapped.order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private void ensureTargets(int w, int h) {
+        if (targets[0] != null && width == w && height == h) {
+            return;
+        }
+        closeTargets();
+        width = w;
+        height = h;
+        String[] names = {
+            "rt-path-trace direct diffuse",
+            "rt-path-trace indirect diffuse",
+            "rt-path-trace direct specular",
+            "rt-path-trace indirect specular",
+        };
+        for (int i = 0; i < targets.length; i++) {
+            targets[i] = new Dx12GpuTexture(
+                GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, names[i],
+                GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
+            views[i] = new Dx12GpuTextureView(targets[i], 0, 1);
+        }
+        System.err.println("[rt-path-trace] Stage-A partial preview targets created " + w + "x" + h
+            + " signals=4 (direct/indirect diffuse + direct/indirect specular, RGBA16F)");
+        System.err.flush();
+    }
+
+    private void writeConstants(Frame f) {
+        ensureConstants();
+        int slot = Math.floorMod(f.frameIndex, CONST_RING);
+        int base = slot * CONST_SLOT;
+        ByteBuffer b = constantsMapped;
+        b.order(ByteOrder.LITTLE_ENDIAN);
+        float w = Math.max(1, f.width);
+        float h = Math.max(1, f.height);
+        // 0 Viewport
+        b.putFloat(base, w);
+        b.putFloat(base + 4, h);
+        b.putFloat(base + 8, 1.0f / w);
+        b.putFloat(base + 12, 1.0f / h);
+        // 1 CameraPos
+        b.putFloat(base + 16, f.cameraX);
+        b.putFloat(base + 20, f.cameraY);
+        b.putFloat(base + 24, f.cameraZ);
+        b.putFloat(base + 28, 1.0f);
+        // 2 CameraRight + tanHalfX
+        b.putFloat(base + 32, f.rightX);
+        b.putFloat(base + 36, f.rightY);
+        b.putFloat(base + 40, f.rightZ);
+        b.putFloat(base + 44, f.tanHalfX);
+        // 3 CameraUp + tanHalfY
+        b.putFloat(base + 48, f.upX);
+        b.putFloat(base + 52, f.upY);
+        b.putFloat(base + 56, f.upZ);
+        b.putFloat(base + 60, f.tanHalfY);
+        // 4 CameraForward + frame index
+        b.putFloat(base + 64, f.forwardX);
+        b.putFloat(base + 68, f.forwardY);
+        b.putFloat(base + 72, f.forwardZ);
+        b.putFloat(base + 76, (float) f.frameIndex);
+        // 5 SunDirection + strength
+        b.putFloat(base + 80, f.sunX);
+        b.putFloat(base + 84, f.sunY);
+        b.putFloat(base + 88, f.sunZ);
+        b.putFloat(base + 92, f.sunStrength);
+        // 6 SunColor + cos(cone half-angle)
+        b.putFloat(base + 96, f.sunR);
+        b.putFloat(base + 100, f.sunG);
+        b.putFloat(base + 104, f.sunB);
+        b.putFloat(base + 108, f.cosCone);
+        // 7 SkyZenith
+        b.putFloat(base + 112, f.skyR);
+        b.putFloat(base + 116, f.skyG);
+        b.putFloat(base + 120, f.skyB);
+        b.putFloat(base + 124, f.skyStrength);
+        // 8 SkyHorizon (slightly brighter/warmer than zenith; same strength scale)
+        b.putFloat(base + 128, Math.min(1.0f, f.skyR * 1.15f + 0.02f));
+        b.putFloat(base + 132, Math.min(1.0f, f.skyG * 1.10f + 0.02f));
+        b.putFloat(base + 136, Math.min(1.0f, f.skyB * 1.02f + 0.02f));
+        b.putFloat(base + 140, f.skyStrength * 0.75f);
+        // 9 PathParams: 2 continuations, 128 block max, firefly clamp 64, frame salt
+        b.putFloat(base + 144, 2.0f);
+        b.putFloat(base + 148, 128.0f);
+        b.putFloat(base + 152, 64.0f);
+        b.putFloat(base + 156, (float) (f.frameIndex & 0xFFF));
+        // 10 SurfaceDefaults: neutral proxy albedo, roughness 0.70
+        b.putFloat(base + 160, 0.80f);
+        b.putFloat(base + 164, 0.80f);
+        b.putFloat(base + 168, 0.80f);
+        b.putFloat(base + 172, 0.70f);
+        // 11 SurfaceParams: dielectric F0 0.04, min roughness 0.02, pSpec 0.05..0.95
+        b.putFloat(base + 176, 0.04f);
+        b.putFloat(base + 180, 0.02f);
+        b.putFloat(base + 184, 0.05f);
+        b.putFloat(base + 188, 0.95f);
+        // 12 Counts: no proxy material rows (default material), block light count, reserved
+        b.putFloat(base + 192, 0.0f);
+        b.putFloat(base + 196, Math.max(0, f.lightCount));
+        b.putFloat(base + 200, 0.0f);
+        b.putFloat(base + 204, 0.0f);
+        // 13 LightParams: 16^3 cells, 8-block cells, cap 24, index base 4096
+        b.putFloat(base + 208, 16.0f);
+        b.putFloat(base + 212, 8.0f);
+        b.putFloat(base + 216, 24.0f);
+        b.putFloat(base + 220, 4096.0f);
+    }
+
+    private long compositePipeline(int formatOrdinal) {
+        if (compositePipeline != 0L && compositeFormat == formatOrdinal) {
+            return compositePipeline;
+        }
+        if (compositePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(compositePipeline);
+            compositePipeline = 0L;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
+            new int[]{3, 3, 3, 3, 3}, 0, 0);
+        compositePipeline = handle;
+        compositeFormat = formatOrdinal;
+        return handle;
+    }
+
+    /**
+     * Record the path-trace dispatch and, if it succeeds, apply the partial preview composite.
+     * Returns true only when both the native dispatch and the preview draw recorded.
+     */
+    boolean run(long ctx, Dx12GpuTexture color, Dx12GpuTexture sceneCopy,
+                Dx12GpuTextureView sceneCopyView, Frame f) {
+        if (color == null || sceneCopy == null || sceneCopyView == null) {
+            return false;
+        }
+        ensureConstants();
+        ensureTargets(f.width, f.height);
+        writeConstants(f);
+        int offset = Math.floorMod(f.frameIndex, CONST_RING) * CONST_SLOT;
+        boolean ok;
+        try {
+            ok = Dx12Native.dx12RtDispatchPathTrace(ctx,
+                targets[0].handle(), targets[1].handle(), targets[2].handle(), targets[3].handle(),
+                constantsBuffer.handle(), offset, f.width, f.height,
+                f.cameraX, f.cameraY, f.cameraZ);
+        } catch (Throwable t) {
+            ok = false;
+            if (!failLogged) {
+                failLogged = true;
+                System.err.println("[rt-path-trace] Stage-A dispatch failed (hybrid image kept): "
+                    + t);
+                System.err.flush();
+            }
+        }
+        if (!ok) {
+            failures++;
+            return false;
+        }
+        dispatches++;
+        if (!firstOkLogged) {
+            firstOkLogged = true;
+            System.err.println("[rt-path-trace] Stage-A partial preview first dispatch ok: "
+                + f.width + "x" + f.height + " signals=4 lights=" + Math.max(0, f.lightCount)
+                + " (preview composite only; RR signal consumption is not wired yet)");
+            System.err.flush();
+        }
+        long pipeline = compositePipeline(f.colorFormatOrdinal);
+        if (pipeline == 0L) {
+            failures++;
+            if (!failLogged) {
+                failLogged = true;
+                System.err.println("[rt-path-trace] preview composite pipeline creation failed");
+                System.err.flush();
+            }
+            return false;
+        }
+        int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
+        Dx12Native.dx12BeginRenderPass(ctx, new long[]{color.handle()}, new int[]{0},
+            new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, f.width, f.height);
+        try {
+            Dx12Native.dx12SetPipeline(ctx, pipeline, false);
+            Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                new Dx12ShaderPackRenderer.Dx12TextureRef(sceneCopy, sceneCopyView,
+                    f.colorFormatOrdinal, 3),
+                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[0], views[0], texfmt, 3),
+                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[1], views[1], texfmt, 3),
+                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3),
+                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3)),
+                f.uniformBuffer, f.uniformSlot);
+            Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
+        } finally {
+            Dx12Native.dx12EndRenderPass(ctx);
+        }
+        composites++;
+        return true;
+    }
+
+    private void closeTargets() {
+        for (int i = 0; i < views.length; i++) {
+            if (views[i] != null) {
+                views[i].close();
+                views[i] = null;
+            }
+            if (targets[i] != null) {
+                targets[i].close();
+                targets[i] = null;
+            }
+        }
+    }
+
+    void close() {
+        closeTargets();
+        if (constantsView != null) {
+            constantsView.close();
+            constantsView = null;
+        }
+        if (constantsBuffer != null) {
+            constantsBuffer.close();
+            constantsBuffer = null;
+        }
+        constantsMapped = null;
+        if (compositePipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(compositePipeline);
+            compositePipeline = 0L;
+        }
+        compositeFormat = -1;
+        width = 0;
+        height = 0;
+    }
+}

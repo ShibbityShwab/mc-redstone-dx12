@@ -160,6 +160,7 @@ $profileKeys = [ordered]@{
     'rtx_lights'         = '0'
     'rtx_sky'            = '0'
     'rtx_reflections'    = '0'
+    'rt_path_trace'      = '0'
 }
 switch ($Profile) {
     'rawmask'  { $profileKeys['rt_denoise'] = '0' }

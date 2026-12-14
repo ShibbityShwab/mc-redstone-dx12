@@ -410,16 +410,13 @@ Notes:
 * `bench.ps1` leaves `options.txt maxFps` at 240 (it does not restore maxFps); restore it yourself
   if the owner plays afterwards. It restores the shipped profile and `inactivityFpsLimit`.
 
-### 6.2 Ultimate path-traced target (primary; refuses until `rt_path_trace` is wired)
+### 6.2 Ultimate path-traced target (Stage-A partial; `rt_path_trace=1` wired, runnable)
 
 ```powershell
-# today: exits 2 "UNAVAILABLE" and launches NOTHING; no run dir is written
-python scripts\showroom.py run `
-  --manifest bench\showroom\showroom-1440p-ultimate.json `
-  --run-id showroom-1440p-ultimate `
-  --instance-id DX12-26.4-factory --pid-scoped
-
-# once the bench entrypoint accepts rt_path_trace (and required_diag matches the real diag tag):
+# Stage-A partial preview: rt_path_trace=1 is accepted, dispatches the DXR prototype and applies
+# the partial preview composite. Full RR consumption/materials/entities remain Stage-B/C work.
+# The report's maturity is stage-a-partial; COMPLETE is a mechanical capture gate, not a
+# full-Remix-parity claim.
 $env:DX12_RT_COMPOSITE = "1"        # optional: res-rt-options opt-in, only after it is merged
 python scripts\showroom.py run `
   --manifest bench\showroom\showroom-1440p-ultimate.json `
@@ -430,18 +427,20 @@ python scripts\showroom.py run `
 What must be true before the ultimate suite can report COMPLETE:
 
 1. `Dx12BenchEntrypoint.java` accepts the live key `rt_path_trace` (and `Dx12Config` applies it;
-   `plan` / preflight will say "all manifest keys are accepted").
-2. The all-on launch logs a diag line matching `required_diag.path_trace` (`(?i)path[ _-]?trac`) and
-   `effectiveConfig.rt_path_trace == 1` on every ultimate all-on row.
+   `plan` / preflight says "all manifest keys are accepted"). Done in Stage A.
+2. The all-on launch logs a diag line matching `required_diag.path_trace`
+   (`\[rt-path-trace\] dispatch ok:`) and `effectiveConfig.rt_path_trace == 1` on every ultimate
+   all-on row.
 3. Every capture is 2560x1440 and complete; diag mechanism lines for FSR4, rt-shadow, RR, NRC, FG and
    HDR10 fmt=24 hdr=1 are present; off launches behave.
 4. Median rendered fps of the all-on rows is >= 60 at 2560x1440 with MaxFps 240 not binding.
 5. User review signed. Until all of these hold the report is INCOMPLETE and no path-traced claim may
    be made.
 
-A probe run is possible with `--allow-unavailable`; it will launch and its report will be
-INCOMPLETE with explicit `config_mismatch` (`rt_path_trace: missing`), `suite_unavailable`, and
-`required_feature_not_observed` gaps. Do not interpret a probe as an ultimate capture.
+The suite is now runnable without `--allow-unavailable`. An older DLL/checkout that does not accept
+the key still refuses preflight; do not interpret an `--allow-unavailable` probe as an ultimate
+capture. Mechanical COMPLETE does not close the Stage-B/C gaps documented in
+`docs/PATH-TRACE-STAGE-A-2026-12-14.md`.
 
 ### 6.3 Manual one-launch commands (equivalent, for a targeted re-run)
 
@@ -589,12 +588,16 @@ recorded in [`bench/showroom/references.json`](../bench/showroom/references.json
   rt_shadow_strength rt_nrc rt_lighting rtx_lights rtx_sky rtx_reflections`) and `bench.ps1`
   `-Overrides` (`amd_fg hdr render_scale ...`). It is runnable with the command in 6.1 once a built
   DLL/jar and the factory instance are available.
-* **Ultimate suite**: preflight finds `rt_path_trace` is **not accepted** by
-  `Dx12BenchEntrypoint.java` in this checkout; `run` exits 2 with "UNAVAILABLE", writes no run dir
-  and launches nothing. This is the required behaviour, not a bug. `rt_path_trace` is a reserved key
-  in the offscreen-only path-tracing prototype (`swarm-res-pathtrace`); the prototype shader header
-  says it is deliberately not wired into the shipped client. Once Stage-A wiring + tests land, the
-  same checks will pass and the suite becomes runnable; before COMPLETE it still cannot claim.
+* **Ultimate suite - Stage-A partial, now runnable**: `rt_path_trace` is accepted by
+  `Dx12BenchEntrypoint.java`/`Dx12Config`, and the default-off path is wired through
+  `Dx12RtShadowDriver` -> `Dx12Native.dx12RtDispatchPathTrace` -> `redstone_rt::path_trace` into the
+  four RGBA16F signals on the existing main/water TLASes. An approximate tone-mapped preview
+  composite makes the path-traced contribution visible (and gives `pt-off` vs `on` a real image
+  delta). **Full AMD RR consumption of the four signals, per-hit LabPBR textures/materials,
+  entities/particles, water refraction and final BRDF are not done yet.** Mechanical COMPLETE
+  requires the exact `[rt-path-trace] dispatch ok:` diag line and all-on median rendered fps >= 60
+  at 2560x1440; it certifies capture/completeness of those gates, not full Remix-class visual
+  completeness. See `docs/PATH-TRACE-STAGE-A-2026-12-14.md`.
 * **Hybrid is what the shipped profile actually is**: RT sun-cone shadows, hand/RR denoise, NRC
   sun/ambient cache, FSR4 upscale, FG, HDR10 auto. RT lighting, block lights, physical sky and RT
   reflections are experimental/default-off; `rtx_reflections` is a probe-phase pass without a
@@ -618,20 +621,21 @@ recorded in [`bench/showroom/references.json`](../bench/showroom/references.json
   the stage capture will look wrong or the log will show a rejected command; fix the manifest and
   re-run. `stage`/`waterline` have no ROI boxes yet; add normalized boxes after the first good
   capture if automated ROI metrics are wanted there. Ultimate's `required_diag` regex is broad
-  pending the actual diag tag. `bench.ps1` leaves `maxFps` at 240 after a run. The `DX12_RT_COMPOSITE`
-  env opt-in is only useful after res-rt-options merges and is not required for hybrid.
+  pending the actual diag tag (now tightened to `[rt-path-trace] dispatch ok:` for ultimate).
+  `bench.ps1` leaves `maxFps` at 240 after a run. The `DX12_RT_COMPOSITE` env opt-in is only useful
+  after res-rt-options merges and is not required for hybrid.
 
 ## 10. Open items for the lead
 
-1. Wire `rt_path_trace=1` through config → bench entrypoint applyOverrides → native path tracer
-   (Stage-A); add a diag dispatch line; then tighten `required_diag` in the ultimate manifest and
-   run it. Until then do not advertise the ultimate suite as runnable.
+1. Run the now-runnable ultimate Stage-A suite (1440p, `rt_path_trace=1`) and inspect mechanical
+   gaps plus `pt-off` vs `on` deltas. Do not describe its COMPLETE as full path-traced Remix parity:
+   the four signals are not yet RR-consumed and materials/entities/water are Stage-B/C work.
 2. Run the hybrid suite final captures at 1440p all-on on the RX 9070 XT with Windows HDR on (check
    diag fmt=24 hdr=1); review `contact.png`, `contact-*.png`, `blind-courtyard.png`, the report gaps
    and the user review block. The lead/owner is the reviewer; agent visual judgment is advisory.
 3. After the first ultimate capture: validate the stage geometry/commands, add ROI boxes for stage
-   and waterline, update the path-trace diag regex, and check median rendered fps >= 60 (if below
-   60, tune/reduce render_scale or path-trace cost, record it as a gap - do not lower MaxFps/raise
-   cap to hide it; MaxFps 240 is already non-binding).
+   and waterline, and check median rendered fps >= 60 (if below 60, tune/reduce render_scale or
+   path-trace cost, record it as a gap - do not lower MaxFps/raise cap to hide it; MaxFps 240 is
+   already non-binding).
 4. Only after a COMPLETE ultimate run + signed user review may a scoped "better than Remix"
    statement be considered. Anything less stays a hybrid fallback report with **NO CLAIM**.

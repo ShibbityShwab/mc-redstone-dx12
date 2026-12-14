@@ -16,6 +16,10 @@
     {
       "name": "dx12DrawIndexedBatch",
       "reason": "26.4's terrain DrawSeparate path issues 1188 per-draw JNI dx12PushDescriptors+dx12DrawIndexed calls and changes one root CBV (ChunkSection) per draw. A single ExecuteIndirect cannot vary a root CBV between records, so this additive entry replays the per-draw CBV and draw arguments in one native call while preserving PSO/VB/IB/descriptor state; Java falls back to the serial pair on a v1 DLL."
+    },
+    {
+      "name": "dx12RtDispatchPathTrace",
+      "reason": "Stage-A opt-in DXR path-tracing prototype (rt_path_trace=1): the existing two-texture RTGI radiance export cannot carry the four direct/indirect diffuse/specular RGBA16F signals or read a caller-owned PathTraceConstants block. This additive entry dispatches the path-trace pipeline into those four textures and is called only while the default-off opt-in key is enabled."
     }
   ],
   "additions_policy": "ABI v2 additions are {name, reason} records for new Java natives in a declared class. Each must be listed in `methods` with status implemented, absent from the frozen export snapshot, and anchored in data/java-signatures.txt by --dump-signatures in the same reviewed change. The slot is mandatory: v1 declares it empty (`mode=v1`). A second declaration class belongs in `declaration_classes`; gen_abi.py still generates only the v1 class until an owner-approved v2 generator change.",
@@ -193,6 +197,7 @@
     { "name": "dx12RtDenoiseStatus", "semantics": "Denoiser status text plus the last dispatch summary.", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
     { "name": "dx12RtDispatch", "semantics": "Dispatches the RT sun-visibility mask from scene depth into an RGBA16F UAV.", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
     { "name": "dx12RtDispatchRadiance", "semantics": "Dispatches multi-light RTGI radiance (shadowed + unshadowed reference) from scene depth.", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
+    { "name": "dx12RtDispatchPathTrace", "semantics": "ABI v2: dispatches the opt-in DXR path-tracing prototype into four caller-owned RGBA16F direct/indirect diffuse+specular signal targets using a caller-owned PathTraceConstants block (rt_path_trace=1 only).", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
     { "name": "dx12RtDispatchReflections", "semantics": "Dispatches water reflections (one ray per water pixel) into an RGBA16F UAV.", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
     { "name": "dx12RtEnsurePipeline", "semantics": "Creates the RT shadow RTPSO without recording any command.", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },
     { "name": "dx12RtGbufferConfigure", "semantics": "Enables/disables the shared G-buffer guide pass (driver-managed, not a user switch).", "crate": "redstone-rt", "wave": "W4", "status": "implemented" },

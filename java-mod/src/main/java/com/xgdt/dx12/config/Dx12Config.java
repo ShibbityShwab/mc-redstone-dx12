@@ -95,6 +95,12 @@ public class Dx12Config {
      * composite blend lands next.
      */
     private static final String KEY_RTX_REFLECTIONS = "rtx_reflections";
+    /**
+     * Opt-in DXR path-tracing prototype (Stage A): 0 = off (shipped default), 1 = dispatch the
+     * four-signal path-tracing pass and show its partial preview composite. The shipped hybrid
+     * stack remains unchanged while this key is 0.
+     */
+    private static final String KEY_RT_PATH_TRACE = "rt_path_trace";
     private static final String KEY_RT_DENOISE_PENUMBRA = "rt_denoise_penumbra";
     /**
      * REMOVED user switch, tolerated on load for one release. The shared
@@ -228,6 +234,8 @@ public class Dx12Config {
     private int rtxSky = 0;
     /** RT water reflections: 0 = off (default), 1 = trace reflection rays for water pixels. */
     private int rtxReflections = 0;
+    /** Opt-in DXR path-tracing prototype: 0 = off (default), 1 = dispatch + partial preview. */
+    private int rtPathTrace = 0;
     /**
      * Radius, in tenths of a render pixel, of the legacy dithered disk tap
      * applied to the sun-visibility mask before denoising.
@@ -606,6 +614,15 @@ public class Dx12Config {
     public void setRtxReflections(int enabled) {
         this.rtxReflections = enabled == 1 ? 1 : 0;
         props.setProperty(KEY_RTX_REFLECTIONS, String.valueOf(this.rtxReflections));
+        save();
+    }
+
+    /** Opt-in DXR path-tracing prototype: 0 = off (default), 1 = dispatch + partial preview. */
+    public int getRtPathTrace() { return rtPathTrace; }
+
+    public void setRtPathTrace(int enabled) {
+        this.rtPathTrace = enabled == 1 ? 1 : 0;
+        props.setProperty(KEY_RT_PATH_TRACE, String.valueOf(this.rtPathTrace));
         save();
     }
 
@@ -1001,6 +1018,8 @@ public class Dx12Config {
                 rtxSky = parseInt(props.getProperty(KEY_RTX_SKY, "0"), 0) == 1 ? 1 : 0;
                 rtxReflections = parseInt(props.getProperty(KEY_RTX_REFLECTIONS, "0"), 0) == 1
                     ? 1 : 0;
+                rtPathTrace = parseInt(props.getProperty(KEY_RT_PATH_TRACE, "0"), 0) == 1
+                    ? 1 : 0;
                 rtDenoisePenumbra = Math.max(0, Math.min(200,
                     parseInt(props.getProperty(KEY_RT_DENOISE_PENUMBRA, "0"), 0)));
                 // The former `gbuffer` switch is gone: the shared G-buffer is an
@@ -1108,6 +1127,7 @@ public class Dx12Config {
         props.setProperty(KEY_RT_LIGHTING, String.valueOf(rtLighting));
         props.setProperty(KEY_RTX_SKY, String.valueOf(rtxSky));
         props.setProperty(KEY_RTX_REFLECTIONS, String.valueOf(rtxReflections));
+        props.setProperty(KEY_RT_PATH_TRACE, String.valueOf(rtPathTrace));
         props.setProperty(KEY_RT_DENOISE_PENUMBRA, String.valueOf(rtDenoisePenumbra));
                 props.setProperty(KEY_RT_HAND_DENOISE, String.valueOf(rtHandDenoise));
                 props.setProperty(KEY_RT_HAND_DENOISE_STRENGTH,

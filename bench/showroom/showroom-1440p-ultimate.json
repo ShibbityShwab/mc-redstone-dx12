@@ -1,9 +1,9 @@
 {
   "schema": "redstone-showroom/1",
   "suite": "ultimate",
-  "maturity": "target",
-  "title": "Redstone Renderer 1440p Ultimate path-traced showroom (target; requires rt_path_trace=1)",
-  "description": "PRIMARY TARGET suite: full path-traced GI/reflections + RR/NRC/FSR4/FG/HDR all-on at 2560x1440, targeting >=60 rendered fps on RX 9070 XT and an honest comparison with RTX Remix. The ultimate opt-in key is `rt_path_trace=1` (proposed by the lead, pending the res-pathtrace implementation). Before the running build accepts that key this suite is UNAVAILABLE: scripts/showroom.py run refuses to launch it unless --allow-unavailable is passed, and an allowed probe run is reported INCOMPLETE with explicit config/required-mechanism gaps. The shipped hybrid fallback lives in showroom-1440p.json. See docs/SHOWROOM-AMD-REDSTONE.md.",
+  "maturity": "stage-a-partial",
+  "title": "Redstone Renderer 1440p Ultimate path-traced showroom (Stage-A partial; rt_path_trace=1 wired)",
+  "description": "PRIMARY TARGET suite, now mechanically RUNNABLE in Stage-A partial mode: `rt_path_trace=1` is a real Java/native opt-in key, dispatches the DXR path-tracing prototype on the main+water TLASes into four RGBA16F signals, and applies an explicitly partial tone-mapped preview composite at 2560x1440 with NRC/FSR4/FG/HDR all-on. It does NOT yet consume the four signals through AMD RR, nor does it have full per-hit LabPBR textures, entities/particles, water refraction or final material BRDF - read docs/PATH-TRACE-STAGE-A-2026-12-14.md. Mechanical COMPLETE requires the exact `[rt-path-trace] dispatch ok:` diag line and all-on median rendered fps >= 60 at 1440p; COMPLETE is not a visual-superiority claim and does not erase the Stage-A gaps. The shipped hybrid fallback lives in showroom-1440p.json. See docs/SHOWROOM-AMD-REDSTONE.md.",
   "world": "FrozenAB2",
   "primaryPose": "stage",
   "target": {
@@ -36,15 +36,15 @@
   "requires": {
     "live_keys": ["rt_path_trace"],
     "optional_env": ["DX12_RT_COMPOSITE=1"],
-    "note": "rt_path_trace is the proposed ultimate opt-in key; if the bench entrypoint does not accept it the suite is UNAVAILABLE. rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so the path tracer owns GI, sky and reflections instead of the legacy probe passes or double work. Update profile_pins (and required_diag) once res-pathtrace confirms the final key set and diag tag."
+    "note": "rt_path_trace=1 is wired in Stage-A: Dx12Config + Dx12BenchEntrypoint accept it, Dx12RtShadowDriver writes the 224-byte PathTraceConstants and dispatches Dx12Native.dx12RtDispatchPathTrace into four RGBA16F signals, then applies the partial preview composite. rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so legacy probe passes do not double-run. required_diag now names the exact native evidence tag. Full RR signal consumption and material/entity completeness remain Stage-B/C gaps."
   },
   "required_diag": [
     {
       "id": "path_trace",
       "label": "DXR path-tracer dispatch / init line",
-      "pattern": "(?i)path[ _-]?trac",
+      "pattern": "\\[rt-path-trace\\] dispatch ok:",
       "launches": ["allon"],
-      "note": "Broad tag-agnostic match pending the res-pathtrace diag tag; tighten once confirmed. A missing match is a hard gap (required_feature_not_observed)."
+      "note": "Exact tag emitted by redstone_rt::path_trace::dispatch on the first successful native PathTracePipeline dispatch. A missing match is a hard gap (required_feature_not_observed)."
     }
   ],
   "poses": {

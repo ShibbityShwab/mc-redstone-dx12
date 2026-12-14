@@ -615,6 +615,17 @@ public final class Dx12RtShadowDriver {
     private float uniformCameraX;
     private float uniformCameraY;
     private float uniformCameraZ;
+    /** Camera basis/sun captured alongside the uniform slot for the opt-in path-trace preview. */
+    private float uniformCamRightX = 1.0f, uniformCamRightY, uniformCamRightZ;
+    private float uniformCamUpX, uniformCamUpY = 1.0f, uniformCamUpZ;
+    private float uniformCamFwdX, uniformCamFwdY, uniformCamFwdZ = 1.0f;
+    private float uniformTanHalfX = 1.0f;
+    private float uniformTanHalfY = 1.0f;
+    private float uniformSunX = 0.0f, uniformSunY = 1.0f, uniformSunZ = 0.0f;
+    /** Stage-A opt-in path-tracing prototype (never allocated/called while rt_path_trace=0). */
+    private final Dx12PathTracePass pathTrace = new Dx12PathTracePass();
+    private long pathTraceOk;
+    private long pathTraceFail;
 
     private long frameIndex;
     private long lastNanos;
@@ -885,8 +896,11 @@ public final class Dx12RtShadowDriver {
         pushLightingMode();
         // rtx_reflections gates the water scene upload (TRANSLUCENT sections). Off = the section
         // hook skips translucent geometry exactly like before this feature existed.
+        final boolean pathTraceOn = Dx12Config.getInstance().getRtPathTrace() == 1;
+        // The path tracer needs the existing water TLAS (primary water + reflected rays), so
+        // upload layer-2 sections when either rtx_reflections or rt_path_trace is enabled.
         Dx12RtScene.setWaterSceneEnabled(
-            Dx12Config.getInstance().getRtxReflections() == 1);
+            Dx12Config.getInstance().getRtxReflections() == 1 || pathTraceOn);
         // LabPBR phase 1b foundation: upload the block material table once per session
         // (background thread: one directory scan + one decode per block).
         if (!this.materialsPushed
@@ -1184,6 +1198,70 @@ public final class Dx12RtShadowDriver {
             Dx12Native.dx12EndRenderPass(ctx);
         }
         this.compositeOk++;
+        // Stage-A opt-in path-tracing prototype (rt_path_trace=1). The existing hybrid composite
+        // above still ran; the helper dispatches the four-signal DXR pass and, only if it
+        // succeeds, applies the clearly-partial path-traced preview composite. With the key at
+        // its default 0 nothing here runs and the shipped image is untouched.
+        if (pathTraceOn) {
+            try {
+                Dx12PathTracePass.Frame pf = new Dx12PathTracePass.Frame();
+                pf.width = colorWidth;
+                pf.height = colorHeight;
+                pf.frameIndex = (int) (this.frameIndex % 65536L);
+                pf.cameraX = this.uniformCameraX;
+                pf.cameraY = this.uniformCameraY;
+                pf.cameraZ = this.uniformCameraZ;
+                pf.rightX = this.uniformCamRightX;
+                pf.rightY = this.uniformCamRightY;
+                pf.rightZ = this.uniformCamRightZ;
+                pf.upX = this.uniformCamUpX;
+                pf.upY = this.uniformCamUpY;
+                pf.upZ = this.uniformCamUpZ;
+                pf.forwardX = this.uniformCamFwdX;
+                pf.forwardY = this.uniformCamFwdY;
+                pf.forwardZ = this.uniformCamFwdZ;
+                pf.tanHalfX = this.uniformTanHalfX;
+                pf.tanHalfY = this.uniformTanHalfY;
+                pf.sunX = this.uniformSunX;
+                pf.sunY = this.uniformSunY;
+                pf.sunZ = this.uniformSunZ;
+                // Absolute radiance units for the preview; the shipped hybrid composite has its
+                // own unrelated scale. Recalibrate only with an image A/B.
+                pf.sunStrength = 3.0f;
+                pf.sunR = 1.0f;
+                pf.sunG = 0.95f;
+                pf.sunB = 0.88f;
+                pf.cosCone = (float) Math.cos(Math.toRadians(0.6));
+                pf.skyR = 0.35f;
+                pf.skyG = 0.45f;
+                pf.skyB = 0.60f;
+                pf.skyStrength = 0.35f;
+                int lightCount = 0;
+                try {
+                    lightCount = Dx12Native.dx12RtxLightsCount();
+                } catch (Throwable ignored) {
+                    // Older DLL/disabled store: path trace still uses the default fallback.
+                }
+                pf.lightCount = lightCount;
+                pf.colorFormatOrdinal = color.getFormat().ordinal();
+                pf.sceneColorCopyView = this.colorCopyView.handle();
+                pf.uniformBuffer = this.uniformBuffer.handle();
+                pf.uniformSlot = slot;
+                if (this.pathTrace.run(ctx, color, this.colorCopy, this.colorCopyView, pf)) {
+                    this.pathTraceOk++;
+                } else {
+                    this.pathTraceFail++;
+                    if (this.pathTraceFail == 1) {
+                        noteFailure("path-trace Stage-A failed (hybrid image kept)");
+                    }
+                }
+            } catch (Throwable t) {
+                this.pathTraceFail++;
+                if (this.pathTraceFail == 1) {
+                    noteFailure("path-trace Stage-A threw (hybrid image kept): " + t);
+                }
+            }
+        }
         maybeDumpMaskStats();
         if (radianceRan) {
             maybeDumpRadianceStats();
@@ -1762,6 +1840,9 @@ public final class Dx12RtShadowDriver {
         float sunAngle = sky == null ? 0.0f : sky.sunAngle;
         float sunX = -(float) Math.sin(sunAngle);
         float sunY = (float) Math.cos(sunAngle);
+        this.uniformSunX = sunX;
+        this.uniformSunY = sunY;
+        this.uniformSunZ = 0.0f;
         buffer.putFloat(base + 48, sunX);
         buffer.putFloat(base + 52, sunY);
         buffer.putFloat(base + 56, 0.0f);
@@ -1895,6 +1976,17 @@ public final class Dx12RtShadowDriver {
         buffer.putFloat(base + 324, tanHalfY);
         buffer.putFloat(base + 328, 0.0f);
         buffer.putFloat(base + 332, 0.0f);
+        this.uniformCamRightX = camRight.x;
+        this.uniformCamRightY = camRight.y;
+        this.uniformCamRightZ = camRight.z;
+        this.uniformCamUpX = camUp.x;
+        this.uniformCamUpY = camUp.y;
+        this.uniformCamUpZ = camUp.z;
+        this.uniformCamFwdX = -camBack.x;
+        this.uniformCamFwdY = -camBack.y;
+        this.uniformCamFwdZ = -camBack.z;
+        this.uniformTanHalfX = tanHalfX;
+        this.uniformTanHalfY = tanHalfY;
         if (!this.basisLogged) {
             this.basisLogged = true;
             String playerRot = minecraft.player == null ? "?"
@@ -3495,6 +3587,11 @@ public final class Dx12RtShadowDriver {
     private void invalidate() {
         releaseNrc();
         closeTargets();
+        try {
+            this.pathTrace.close();
+        } catch (Throwable ignored) {
+            // Resources may already be gone with the device; close is best-effort.
+        }
         if (this.compositePipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(this.compositePipeline);
             this.compositePipeline = 0L;

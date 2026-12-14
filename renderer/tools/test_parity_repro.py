@@ -61,6 +61,7 @@ CFG = {
     "rt_sun_cone_live": "0",
     "rtx_lights": "0",
     "rtx_reflections": "0",
+    "rt_path_trace": "0",
     "rtx_sky": "0",
 }
 JAR_SHA = hashlib.sha256(b"redstonerender-test-jar").hexdigest()

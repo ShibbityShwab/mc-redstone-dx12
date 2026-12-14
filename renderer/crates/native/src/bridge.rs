@@ -2561,6 +2561,56 @@ pub(crate) fn rt_dispatch_reflections(
     }
 }
 
+/// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype into four RGBA16F
+/// signal targets using the caller's `PathTraceConstants` buffer/offset.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_path_trace(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    direct_diffuse_texture: jlong,
+    indirect_diffuse_texture: jlong,
+    direct_specular_texture: jlong,
+    indirect_specular_texture: jlong,
+    uniform_buffer: jlong,
+    uniform_offset: jint,
+    width: jint,
+    height: jint,
+    camera_x: jfloat,
+    camera_y: jfloat,
+    camera_z: jfloat,
+) -> JniResult<jboolean> {
+    if uniform_offset < 0 || width <= 0 || height <= 0 {
+        report(BridgeError::Argument {
+            message: format!(
+                "dx12RtDispatchPathTrace: uniformOffset={uniform_offset} width={width} \
+                 height={height}"
+            ),
+        });
+        return Ok(JNI_FALSE);
+    }
+    match state::rt_dispatch_path_trace(
+        state::as_handle(ctx),
+        state::as_handle(direct_diffuse_texture),
+        state::as_handle(indirect_diffuse_texture),
+        state::as_handle(direct_specular_texture),
+        state::as_handle(indirect_specular_texture),
+        state::as_handle(uniform_buffer),
+        uniform_offset as u32,
+        width as u32,
+        height as u32,
+        camera_x,
+        camera_y,
+        camera_z,
+    ) {
+        Ok(true) => Ok(JNI_TRUE),
+        Ok(false) => Ok(JNI_FALSE),
+        Err(error) => {
+            fail(env, error)?;
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
 /// `dx12RtReflectionStats`: the five-band reflection summary (null when unavailable).
 pub(crate) fn rt_reflection_stats(
     env: &mut Env<'_>,

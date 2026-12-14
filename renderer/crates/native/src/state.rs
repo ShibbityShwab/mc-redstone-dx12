@@ -1479,6 +1479,9 @@ pub(crate) struct Session {
     pub(crate) rt_radiance_retired: Vec<redstone_rt::rtpso::RadiancePipeline>,
     /// The W4.5 reflection pipeline (created lazily by `dx12RtDispatchReflections`).
     pub(crate) rt_reflections: Option<redstone_rt::rtpso::ReflectionPipeline>,
+    /// The opt-in DXR path-tracing prototype pipeline (`rt_path_trace=1`), created lazily by
+    /// `dx12RtDispatchPathTrace` only. Never instantiated by the shipped default.
+    pub(crate) rt_path_trace: Option<redstone_rt::rtpso::PathTracePipeline>,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
@@ -1592,6 +1595,7 @@ impl Session {
             rt_radiance: None,
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
+            rt_path_trace: None,
             rt_lighting_mode: false,
             gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
@@ -3689,6 +3693,108 @@ impl Bridge {
                 redstone_diag::log(
                     Level::Warn,
                     format!("[dx12-native] dx12RtDispatchReflections: {error}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype dispatch.
+    ///
+    /// Stage-A wiring: four caller-owned RGBA16F signal targets, the caller's
+    /// `PathTraceConstants` buffer/offset, and the existing main/water TLAS plus the existing
+    /// block-light store. The pipeline is created lazily only when Java calls this export while
+    /// `rt_path_trace=1`; the default-off client never reaches it.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_dispatch_path_trace(
+        &mut self,
+        ctx: u64,
+        direct_diffuse_texture: u64,
+        indirect_diffuse_texture: u64,
+        direct_specular_texture: u64,
+        indirect_specular_texture: u64,
+        uniform_buffer: u64,
+        uniform_offset: u32,
+        width: u32,
+        height: u32,
+        camera_x: f32,
+        camera_y: f32,
+        camera_z: f32,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
+        if !ensure_path_trace_pipeline(session)? {
+            return Ok(false);
+        }
+        let encoder = encoders.get_mut(ctx)?;
+        let Session {
+            device,
+            rt_path_trace,
+            rt,
+            lights,
+            ..
+        } = session;
+        let Some(pipeline) = rt_path_trace.as_mut() else {
+            return Ok(false);
+        };
+        let direct_diffuse = texture_object(
+            objects,
+            direct_diffuse_texture,
+            "dx12RtDispatchPathTrace direct diffuse",
+        )?;
+        let indirect_diffuse = texture_object(
+            objects,
+            indirect_diffuse_texture,
+            "dx12RtDispatchPathTrace indirect diffuse",
+        )?;
+        let direct_specular = texture_object(
+            objects,
+            direct_specular_texture,
+            "dx12RtDispatchPathTrace direct specular",
+        )?;
+        let indirect_specular = texture_object(
+            objects,
+            indirect_specular_texture,
+            "dx12RtDispatchPathTrace indirect specular",
+        )?;
+        let uniforms = buffer_object(objects, uniform_buffer, "dx12RtDispatchPathTrace uniforms")?;
+        let set = redstone_rt::rtpso::descriptor_set(&encoder.context);
+        let payload = lights.build_grid([camera_x, camera_y, camera_z]);
+        let payload = payload.as_ref().cloned().unwrap_or_default();
+        if let Err(error) = pipeline.upload_lights(set, &payload) {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] dx12RtDispatchPathTrace: light upload failed: {error}"),
+            );
+            return Ok(false);
+        }
+        let targets = redstone_rt::path_trace::PathTraceTargets {
+            direct_diffuse,
+            indirect_diffuse,
+            direct_specular,
+            indirect_specular,
+        };
+        match redstone_rt::path_trace::dispatch(
+            device,
+            &mut encoder.context,
+            pipeline,
+            rt,
+            targets,
+            uniforms,
+            uniform_offset,
+            width,
+            height,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!("[dx12-native] dx12RtDispatchPathTrace: {error}"),
                 );
                 Ok(false)
             }
@@ -9277,6 +9383,40 @@ pub(crate) fn rt_dispatch_reflections(
     })
 }
 
+/// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype on the encoder's list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rt_dispatch_path_trace(
+    ctx: u64,
+    direct_diffuse_texture: u64,
+    indirect_diffuse_texture: u64,
+    direct_specular_texture: u64,
+    indirect_specular_texture: u64,
+    uniform_buffer: u64,
+    uniform_offset: u32,
+    width: u32,
+    height: u32,
+    camera_x: f32,
+    camera_y: f32,
+    camera_z: f32,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| {
+        bridge.rt_dispatch_path_trace(
+            ctx,
+            direct_diffuse_texture,
+            indirect_diffuse_texture,
+            direct_specular_texture,
+            indirect_specular_texture,
+            uniform_buffer,
+            uniform_offset,
+            width,
+            height,
+            camera_x,
+            camera_y,
+            camera_z,
+        )
+    })
+}
+
 /// `dx12RtReflectionStats`: five-band readback of the reflection target.
 pub(crate) fn rt_reflection_stats(
     texture: u64,
@@ -10338,6 +10478,26 @@ fn ensure_reflection_pipeline(session: &mut Session) -> Result<bool, BridgeError
             redstone_diag::log(
                 Level::Warn,
                 format!("[dx12-native] reflection RTPSO: {error}"),
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Create the opt-in path-tracing prototype RTPSO once, on first Java dispatch.
+fn ensure_path_trace_pipeline(session: &mut Session) -> Result<bool, BridgeError> {
+    if session.rt_path_trace.is_some() {
+        return Ok(true);
+    }
+    match redstone_rt::rtpso::PathTracePipeline::create(&session.device) {
+        Ok(pipeline) => {
+            session.rt_path_trace = Some(pipeline);
+            Ok(true)
+        }
+        Err(error) => {
+            redstone_diag::log(
+                Level::Warn,
+                format!("[dx12-native] path-trace RTPSO: {error}"),
             );
             Ok(false)
         }

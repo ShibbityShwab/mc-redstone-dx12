@@ -185,6 +185,44 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchRadiance
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+// ABI v2: dispatches the opt-in DXR path-tracing prototype into four RGBA16F signal targets.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchPathTrace(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    directDiffuseTex: jlong,
+    indirectDiffuseTex: jlong,
+    directSpecularTex: jlong,
+    indirectSpecularTex: jlong,
+    uniformBuffer: jlong,
+    uniformOffset: jint,
+    width: jint,
+    height: jint,
+    cameraX: jfloat,
+    cameraY: jfloat,
+    cameraZ: jfloat,
+) -> jboolean {
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::rt_dispatch_path_trace(
+            env,
+            ctx,
+            directDiffuseTex,
+            indirectDiffuseTex,
+            directSpecularTex,
+            indirectSpecularTex,
+            uniformBuffer,
+            uniformOffset,
+            width,
+            height,
+            cameraX,
+            cameraY,
+            cameraZ,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 // Dispatches water reflections (one ray per water pixel) into an RGBA16F UAV.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(
