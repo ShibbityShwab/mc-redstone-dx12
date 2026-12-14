@@ -859,6 +859,27 @@ pub(crate) enum BridgeError {
         #[source]
         source: PipelineError,
     },
+    /// The P33 partitioned descriptor allocator rejected the request.
+    #[error("{kind}: {source}")]
+    Partition {
+        kind: &'static str,
+        #[source]
+        source: redstone_gpu::PartitionError,
+    },
+    /// The P33 bundle recorder pool rejected the request.
+    #[error("{kind}: {source}")]
+    Bundle {
+        kind: &'static str,
+        #[source]
+        source: redstone_gpu::BundleError,
+    },
+    /// The P33 main command-list executor rejected the request.
+    #[error("{kind}: {source}")]
+    Executor {
+        kind: &'static str,
+        #[source]
+        source: redstone_gpu::ExecutorError,
+    },
     /// The device was lost; `report` is the `[dx12-device] DEVICE LOST …` line.
     #[error("device lost: {report}")]
     DeviceLost { report: String },
@@ -1092,7 +1113,7 @@ impl Object {
 
 /// One registered command encoder: the W2 [`CommandContext`] behind a `jlong` handle.
 pub(crate) struct CommandEncoder {
-    context: CommandContext,
+    pub(crate) context: CommandContext,
     /// Timestamp writes recorded into the current list, waiting for this encoder's submit.
     ///
     /// A query slot only becomes resolvable after its `EndQuery` reached `ExecuteCommandLists`;
@@ -1872,13 +1893,15 @@ impl Session {
 /// The mutable process-wide state every export touches.
 #[derive(Default)]
 pub(crate) struct Bridge {
-    session: Option<Session>,
-    objects: HandleTable<Object>,
-    encoders: HandleTable<CommandEncoder>,
+    pub(crate) session: Option<Session>,
+    pub(crate) objects: HandleTable<Object>,
+    pub(crate) encoders: HandleTable<CommandEncoder>,
     /// Timestamp query pools (`dx12CreateQueryPool` … `dx12DestroyQueryPool`).
     queries: HandleTable<QueryPool>,
     /// Graphics pipelines created by `dx12CreateGraphicsPipeline`.
-    pipelines: HandleTable<PipelineEntry>,
+    pub(crate) pipelines: HandleTable<PipelineEntry>,
+    /// P33 parallel-bundle/descriptor/fence/executor registries.
+    pub(crate) parallel: crate::async_parallel::ParallelState,
     /// Compute pipelines created by `dx12CreateComputePipeline` (the P69 LOD/shader-pack path).
     compute_pipelines: HandleTable<ComputePipelineEntry>,
     /// One-shot evidence that the compute dispatch export reached a real `Dispatch`.
@@ -7983,7 +8006,7 @@ fn compute_bindings<'a>(
     Ok(bindings)
 }
 
-fn require_encoder<'a>(
+pub(crate) fn require_encoder<'a>(
     encoders: &'a HandleTable<CommandEncoder>,
     objects: &HandleTable<Object>,
     handle: u64,
@@ -7993,7 +8016,7 @@ fn require_encoder<'a>(
         .map_err(|error| encoder_lookup_error(objects, handle, error))
 }
 
-fn require_encoder_mut<'a>(
+pub(crate) fn require_encoder_mut<'a>(
     encoders: &'a mut HandleTable<CommandEncoder>,
     objects: &HandleTable<Object>,
     handle: u64,
@@ -8003,7 +8026,7 @@ fn require_encoder_mut<'a>(
         .map_err(|error| encoder_lookup_error(objects, handle, error))
 }
 
-fn as_buffer(object: &Object, handle: u64) -> Result<&Buffer, BridgeError> {
+pub(crate) fn as_buffer(object: &Object, handle: u64) -> Result<&Buffer, BridgeError> {
     match object {
         Object::Buffer(buffer) => Ok(buffer),
         other => Err(BridgeError::WrongKind {
@@ -8025,7 +8048,7 @@ fn as_buffer_mut(object: &mut Object, handle: u64) -> Result<&mut Buffer, Bridge
     }
 }
 
-fn as_texture(object: &Object, handle: u64) -> Result<&Texture, BridgeError> {
+pub(crate) fn as_texture(object: &Object, handle: u64) -> Result<&Texture, BridgeError> {
     match object {
         Object::Texture(texture) => Ok(texture),
         other => Err(BridgeError::WrongKind {
@@ -8380,7 +8403,9 @@ fn bridge() -> &'static Mutex<Bridge> {
 ///
 /// A panic inside `f` poisons the mutex; diagnostics must survive a panic, so the guard is
 /// recovered from the poison exactly like `redstone_diag`'s helper does.
-fn with_bridge<T>(f: impl FnOnce(&mut Bridge) -> Result<T, BridgeError>) -> Result<T, BridgeError> {
+pub(crate) fn with_bridge<T>(
+    f: impl FnOnce(&mut Bridge) -> Result<T, BridgeError>,
+) -> Result<T, BridgeError> {
     let mut guard: MutexGuard<'_, Bridge> = bridge()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -9893,7 +9918,7 @@ fn note_nrc_frame_failure(last: &mut Option<String>, error: &str) -> bool {
 }
 
 /// Resolve a handle that must be a texture, logging the actual kind on error.
-fn texture_object<'a>(
+pub(crate) fn texture_object<'a>(
     objects: &'a HandleTable<Object>,
     handle: u64,
     what: &'static str,
@@ -9922,7 +9947,7 @@ fn texture_object<'a>(
 }
 
 /// Resolve a handle that must be a buffer.
-fn buffer_object<'a>(
+pub(crate) fn buffer_object<'a>(
     objects: &'a HandleTable<Object>,
     handle: u64,
     what: &'static str,
@@ -13488,5 +13513,178 @@ mod tests {
             "radiance stats have no coverage: {radiance}"
         );
         destroy_command_encoder(encoder);
+    }
+
+    /// The P33 parallel subsystem through the ABI helpers: the Java `Dx12AsyncContext` init gate
+    /// (non-zero descriptor allocator + bundle pool), the descriptor/fence/executor lifecycles, a
+    /// bundle round trip and the typed stale-handle paths.
+    ///
+    /// Java's `Dx12AsyncContext` constructor is the live caller: it logs
+    /// `P33 async init failed (descriptor=0x0 bundle=0x0)` and falls back to serial recording when
+    /// either handle is zero. This test fails on exactly that condition.
+    #[test]
+    #[ignore = "GPU lease required: P33 descriptor/fence/executor/bundle init and lifecycle"]
+    fn the_p33_parallel_subsystem_initializes_and_replays_a_bundle() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::async_parallel;
+
+        let _ = create_device().expect("device");
+        // The two handles the Java P33 constructor requires to be non-zero.
+        let descriptor = async_parallel::descriptor_create(8);
+        assert_ne!(descriptor, 0, "P33 descriptor allocator must be non-zero");
+        let pool = async_parallel::pool_create(8);
+        assert_ne!(pool, 0, "P33 bundle pool must be non-zero");
+        evidence(format!(
+            "[dx12-async] P33 init ok: descriptor=0x{descriptor:016X} pool=0x{pool:016X}"
+        ));
+
+        // Descriptor partition: region base, bump allocation, reset, GPU handle, CBV writer.
+        let base = async_parallel::descriptor_region_base(descriptor, 0, 0);
+        assert!(base >= 0, "region base");
+        assert_eq!(
+            async_parallel::descriptor_allocate(descriptor, 0, 0, 4),
+            base
+        );
+        assert_eq!(
+            async_parallel::descriptor_allocate(descriptor, 0, 0, 2),
+            base + 4
+        );
+        assert_ne!(
+            async_parallel::descriptor_gpu_handle(descriptor, base),
+            0,
+            "GPU handle"
+        );
+        async_parallel::descriptor_reset_frame(descriptor, 0);
+        assert_eq!(
+            async_parallel::descriptor_allocate(descriptor, 0, 0, 1),
+            base,
+            "resetFrame reuses the first slot"
+        );
+        let cbv = create_buffer(BufferUsage::UPLOAD.raw() as i32, 256).expect("cbv buffer");
+        assert!(
+            async_parallel::descriptor_write_cbv(descriptor, base, cbv, 0, 256),
+            "256-byte aligned CBV"
+        );
+        assert!(
+            !async_parallel::descriptor_write_cbv(descriptor, base, cbv, 100, 32),
+            "a misaligned CBV must be rejected"
+        );
+
+        // Bundle round trip + parent replay (an empty bundle: no PSO/draw needed).
+        let encoder = create_command_encoder().expect("encoder");
+        begin_command_list(encoder, None).expect("begin parent list");
+        let frame_slot = async_parallel::current_frame_slot(encoder);
+        let frame_value = async_parallel::current_frame_value(encoder);
+        assert!((0..4).contains(&frame_slot), "frame slot");
+        assert!(frame_value >= 0, "frame value");
+        assert!(async_parallel::bundle_begin(
+            pool,
+            0,
+            frame_slot,
+            frame_value
+        ));
+        let bundle = async_parallel::bundle_end(pool, 0);
+        assert_ne!(bundle, 0, "recorded bundle handle");
+        assert!(
+            async_parallel::execute_bundle(encoder, bundle),
+            "empty bundle replay on the parent list"
+        );
+        // Prepare helpers run on the open list: a vertex buffer, a texture view.
+        assert!(async_parallel::prepare_buffers(
+            encoder,
+            &[cbv as i64],
+            false
+        ));
+        assert!(async_parallel::prepare_buffers(
+            encoder,
+            &[cbv as i64],
+            true
+        ));
+        let texture = create_texture(4 | 8, 6, 64, 64, 1, 1).expect("texture");
+        let view = create_texture_view(texture, 0, 1).expect("view");
+        assert!(async_parallel::prepare_texture_views(
+            encoder,
+            &[view as i64]
+        ));
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the bundle replay submission completed"
+        );
+
+        // Fence manager: signal/wait/is-complete and the Java callback contract.
+        let fence = async_parallel::fence_create();
+        assert_ne!(fence, 0, "fence manager");
+        assert!(async_parallel::fence_signal(fence, 3));
+        assert!(
+            async_parallel::fence_wait(fence, 3, 5_000),
+            "the signalled value completes"
+        );
+        assert!(async_parallel::fence_is_complete(fence, 3));
+        assert!(
+            !async_parallel::fence_wait(fence, u64::MAX, 5),
+            "a non-signalled value times out"
+        );
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_callback = Arc::clone(&fired);
+        assert!(async_parallel::fence_register_callback(
+            fence,
+            3,
+            0,
+            Box::new(move |value, success| {
+                assert_eq!(value, 3);
+                assert!(success);
+                fired_callback.store(true, Ordering::SeqCst);
+            })
+        ));
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "an already-complete value invokes the callback immediately"
+        );
+
+        // Executor: non-blocking begin, a transition, an empty bundle, submit + fence + wait.
+        let executor = async_parallel::executor_create();
+        assert_ne!(executor, 0, "executor");
+        assert!(async_parallel::executor_try_begin(executor));
+        assert!(async_parallel::executor_is_frame_in_progress(executor));
+        assert!(async_parallel::executor_add_transition(
+            executor, texture, 0, 4
+        ));
+        assert!(async_parallel::executor_add_bundle(executor, bundle));
+        let executor_value = async_parallel::executor_end_frame(executor);
+        assert_ne!(executor_value, 0, "executor submit fence");
+        assert_eq!(
+            async_parallel::executor_last_fence(executor),
+            executor_value
+        );
+        assert!(
+            async_parallel::executor_wait_frame(executor, executor_value as i64, 5_000),
+            "the executor fence completes"
+        );
+        assert!(!async_parallel::executor_is_frame_in_progress(executor));
+
+        // Typed stale-handle/no-op paths.
+        async_parallel::descriptor_destroy(descriptor);
+        assert_eq!(
+            async_parallel::descriptor_gpu_handle(descriptor, 0),
+            0,
+            "a destroyed allocator handle is stale"
+        );
+        async_parallel::pool_destroy(pool);
+        assert!(
+            !async_parallel::bundle_begin(pool, 0, 0, 0),
+            "a destroyed pool is stale"
+        );
+        async_parallel::fence_destroy(fence);
+        assert!(!async_parallel::fence_signal(fence, 9));
+        async_parallel::executor_destroy(executor);
+        assert!(!async_parallel::executor_try_begin(executor));
+
+        destroy_resource(cbv);
+        destroy_resource(texture);
+        destroy_command_encoder(encoder);
+        assert_probe_device_clean("P33 parallel bundle");
     }
 }

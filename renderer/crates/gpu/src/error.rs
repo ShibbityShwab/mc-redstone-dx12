@@ -98,6 +98,15 @@ pub enum GpuError {
         /// Raw `WAIT_EVENT` value.
         code: u32,
     },
+
+    /// A helper thread could not be started (fence monitor, async worker bookkeeping).
+    #[error("{context} failed: {message}")]
+    ThreadSpawn {
+        /// Static call-site label.
+        context: &'static str,
+        /// The OS error text.
+        message: String,
+    },
 }
 
 impl GpuError {
@@ -121,6 +130,7 @@ impl GpuError {
             | Self::DeviceCreation { last_hr: hr, .. }
             | Self::DeviceLost { hr, .. } => Some(*hr),
             Self::WaitFailed { code } => Some(*code),
+            Self::ThreadSpawn { .. } => None,
             Self::NoAdapters
             | Self::AdapterIndex { .. }
             | Self::DeviceMissing
