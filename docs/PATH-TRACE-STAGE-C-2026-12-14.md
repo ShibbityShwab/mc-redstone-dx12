@@ -215,3 +215,26 @@ still does not perturb normals. True map sampling would require carrying per-hit
 atlas/material-id path) and texture arrays through the TLAS and shader; that, entities/particles
 in the TLAS, water transport, linear-HDR accumulation/NRC retraining and the full 27-row matrix
 remain future work. Manifest maturity is `stage-c5-pbr-values-preview`.
+
+## 9. Deterministic LabPBR `_s` decode fixture/test (no visual change; addresses missing-pack caveat)
+
+Lead’s Stage-C5 client capture showed the installed showroom pack/world has **no LabPBR `_s`
+sidecars**: `textures=1322 labpbr_n=0 labpbr_s=0`, `pbrSmooth=738 pbrMetal=0 pbrEmissive=0`.
+Therefore the nonzero R/G/B decode was not exercised in that client session. This follow-up adds a
+hermetic contract test and fixture:
+
+- New pure helper
+  [`LabPbrSidecar.java`](../java-mod/src/main/java/com/xgdt/dx12/dx12/LabPbrSidecar.java) owns the
+  decode and flag-pack contract (no Minecraft/AWT types). `BlockMaterialLibrary` now calls it for
+  both the `_s` averaging and `packFlags`, so the test exercises production code.
+- Deterministic fixture
+  [`labpbr_s_known.png`](../java-mod/src/test/resources/com/xgdt/dx12/dx12/fixtures/labpbr_s_known.png):
+  2×2 RGBA with R=204 on all four texels, G=255/255/255/0, B=128 everywhere, A=255. Expected:
+  roughness = 1 − 0.8 = **0.20**, metalness = **0.75**, emissive = **128/255 ≈ 0.50196**.
+- `LabPbrSidecarTest` (JUnit 5, 7 tests) covers: synthetic ARGB values, the committed PNG fixture
+  through `ImageIO`, pack/unpack quantization and low-bit preservation, clamping/NaN bounds,
+  zero-code default fallback, invalid/transparent inputs, alpha weighting and animated vertical
+  strip first-frame selection. Local run: **7 tests found / 7 successful / 0 failed**.
+- This proves the decode and bounds on known values; it does not create sidecars in the installed
+  pack. A client visual PBR check still needs a test resource pack containing `_s` maps; no visual
+  change is expected or claimed for the current no-sidecar showroom.

@@ -156,18 +156,16 @@ public final class BlockMaterialLibrary {
                     // Bits 8..27 carry coarse per-block PBR values decoded from the real _s
                     // sidecar when present: roughness 8b, metalness 4b, emissive 8b. Low bits
                     // keep their existing sidecar/glass/foliage meaning for old consumers.
-                    final int roughnessCode = Math.round(Math.max(0.04f, Math.min(0.97f,
-                        m.roughness())) * 255f) & 0xFF;
-                    final int metalCode = Math.round(Math.max(0.0f, Math.min(1.0f,
-                        m.metalness())) * 15f) & 0xF;
-                    final int emissiveCode = Math.round(Math.max(0.0f, Math.min(1.0f,
-                        m.emissive())) * 255f) & 0xFF;
+                    final int roughnessCode = LabPbrSidecar.roughnessCode(m.roughness());
+                    final int metalCode = LabPbrSidecar.metalnessCode(m.metalness());
+                    final int emissiveCode = LabPbrSidecar.emissiveCode(m.emissive());
                     if (roughnessCode != 178) pbrRows[0]++;
                     if (metalCode != 0) pbrRows[1]++;
                     if (emissiveCode != 0) pbrRows[2]++;
-                    flags.add((m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0)
-                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0)
-                        | (roughnessCode << 8) | (metalCode << 16) | (emissiveCode << 20));
+                    final int lowBits = (m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0)
+                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0);
+                    flags.add(LabPbrSidecar.packFlags(lowBits, m.roughness(), m.metalness(),
+                        m.emissive()));
                 } catch (Throwable ignored) {
                     // one bad block must not abort the table
                 }
@@ -355,29 +353,8 @@ public final class BlockMaterialLibrary {
                 return null;
             }
             final int frameH = (h > w * 3 / 2 && h % w == 0) ? w : h;
-            final int step = Math.max(1, Math.max(w, frameH) / 64);
-            double smooth = 0.0, metal = 0.0, emissive = 0.0, weight = 0.0;
-            for (int y = 0; y < frameH; y += step) {
-                for (int x = 0; x < w; x += step) {
-                    int argb = img.getRGB(x, y);
-                    int a = (argb >>> 24) & 0xFF;
-                    if (a < 8) {
-                        continue;
-                    }
-                    double wgt = a / 255.0;
-                    smooth += (((argb >>> 16) & 0xFF) / 255.0) * wgt;
-                    metal += (((argb >>> 8) & 0xFF) / 255.0) * wgt;
-                    emissive += ((argb & 0xFF) / 255.0) * wgt;
-                    weight += wgt;
-                }
-            }
-            if (!(weight > 1e-9)) {
-                return null;
-            }
-            float roughness = (float) Math.max(0.04, Math.min(0.97, 1.0 - smooth / weight));
-            float metalness = (float) Math.max(0.0, Math.min(1.0, metal / weight));
-            float emissiveAvg = (float) Math.max(0.0, Math.min(1.0, emissive / weight));
-            return new float[] {roughness, metalness, emissiveAvg};
+            final int[] pixels = img.getRGB(0, 0, w, frameH, null, 0, w);
+            return LabPbrSidecar.average(pixels, w, frameH);
         } catch (Throwable t) {
             FAILED_DECODES.incrementAndGet();
             return null;
