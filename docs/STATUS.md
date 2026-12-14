@@ -395,6 +395,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   starts 8 workers + 512 pairs with no Java call sites; the descriptor mirror writes every entry twice.
   `swarm-pso-cache`, `d3d12-caps`, and `bundle-cleanup` are implementing the low-risk parts. Agility
   version selection is host-gated by `javaw.exe`, so preview/RDNA4-only features stay out.
+- 26.4 DXGI surface fix integrated (2026-12-14, `7493e04`): `preferDXGI` is separate from vsync,
+  `isDXGI()` reports the actual surface, present modes are `{IMMEDIATE,MAILBOX,FIFO}` tear-aware, and
+  `FIFO_RELAXED` is never selectable. Java 30 tests/build pass; Rust 237/85 lib tests pass; 36/36
+  bytecode checks. No client run yet.
+- D3D12 capability gate integrated (2026-12-14, `46ebbd4`): one `[dx12-caps]` line probes shader
+  model, shader cache, OPTIONS12, wave lanes, UMA and LUID; refuses only FL12_1/DXR1.0/SM6.5, with
+  `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` as the parity/offscreen escape. Live host values still need one
+  GPU probe.
 - FFX prior-art audit (2026-12-14, `docs/PRIOR-ART-FFX-2026-12-14.md`): AMD's samples use an explicit
   path + `LOAD_LIBRARY_SEARCH_*`, not runtime signature checks; they quiesce FG callbacks before
   destroying contexts, and create NRC contexts synchronously. `swarm-ffx-loader` and `fg-quiesce` are
