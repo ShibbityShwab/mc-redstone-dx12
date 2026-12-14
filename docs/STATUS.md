@@ -265,6 +265,10 @@ is a user-facing configuration, not a baseline.
     4 launches/9 rows, mechanical COMPLETE. Proxies are primary AABB only, not TLAS; particles and
     first-person held items remain uncovered. Artifact:
     `bench/showroom/runs/showroom-1440p-stage-props/contact-stage-props.png`.
+  - **Owner-review brief (2026-12-14):** `docs/SHOWROOM-OWNER-REVIEW-2026-12-14.md` consolidates the
+    reviewable evidence (C11 27-row, hybrid fallback, stage-props), what is actually running, what is
+    not, and the honest RTX Remix comparison ceiling. No superiority claim; owner visual review and
+    priority decisions remain pending.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
