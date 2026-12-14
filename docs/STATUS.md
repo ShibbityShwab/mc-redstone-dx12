@@ -384,6 +384,15 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
   refusing. `swarm-rdna-gate` and `swarm-ffx-trust` are implementing the product gates.
+- Prior-art audit (2026-12-14, `docs/PRIOR-ART-2026-12-14.md` + `PRIOR-ART-MINECRAFT`): only four things
+  are true drop-in reuse (AMD signed FFX DLLs/headers, `windows`/`jni` crates, Mojang RenderPearl API);
+  the rest is adapt/reference/bespoke. **Illusion/DXRMC** is the closest public D3D12 Minecraft
+  renderer. 26.4 already exposes `isDXGI`/`dxgiSurface`, `RenderPassLayout` subpasses/OIT, and both
+  `multiDrawIndexed` forms — our adapter misreads/stubs all three. `swarm-mc-subpass`, `mc-mdi`,
+  `mc-surface`, and `prior-illusion` are implementing/auditing them.
+- NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
+  DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
+  radiance-cache guide and MIT sample shader.
 - Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
   found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
   AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
