@@ -390,6 +390,17 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   renderer. 26.4 already exposes `isDXGI`/`dxgiSurface`, `RenderPassLayout` subpasses/OIT, and both
   `multiDrawIndexed` forms — our adapter misreads/stubs all three. `swarm-mc-subpass`, `mc-mdi`,
   `mc-surface`, and `prior-illusion` are implementing/auditing them.
+- D3D12 prior-art audit (2026-12-14, `docs/PRIOR-ART-D3D12-2026-12-14.md`): identity PSO cache is
+  already strong but has no disk persistence; resources are committed-only; the P33 bundle executor
+  starts 8 workers + 512 pairs with no Java call sites; the descriptor mirror writes every entry twice.
+  `swarm-pso-cache`, `d3d12-caps`, and `bundle-cleanup` are implementing the low-risk parts. Agility
+  version selection is host-gated by `javaw.exe`, so preview/RDNA4-only features stay out.
+- FFX prior-art audit (2026-12-14, `docs/PRIOR-ART-FFX-2026-12-14.md`): AMD's samples use an explicit
+  path + `LOAD_LIBRARY_SEARCH_*`, not runtime signature checks; they quiesce FG callbacks before
+  destroying contexts, and create NRC contexts synchronously. `swarm-ffx-loader` and `fg-quiesce` are
+  implementing the loader/lifecycle fixes. Runtime trust enforcement stays frozen: every revision still
+  hangs Rust startup, and the audit's recommendation to merge `dfaf8d6` is not accepted until a stack
+  dump explains it.
 - NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
   DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
   radiance-cache guide and MIT sample shader.
