@@ -85,6 +85,15 @@ is a user-facing configuration, not a baseline.
   verdict **pass** (22 checks); packaging `-NoLaunch` staged/committed/verified **11 files**
   (jar 2,562,570 B sha `7dc49f9a…`). No client or GPU run. Remaining blockers:
   [W7-FINAL-CANDIDATE](W7-FINAL-CANDIDATE-2026-12-14.md) §6.
+- **W7 cutover merged (2026-12-14, `142b1a7`).** `native/` is absent and tracked `native/*` is
+  **0**; the C++ oracle is available only at tag `cpp-reference-2026-12-13` (pre-merge safety tag
+  `pre-w7-cutover-2026-12-14`). The public identity is **Redstone Renderer** (`509a88f`), retaining
+  the `redstonerender` id/package. ABI check is `cpp_sigs=0` with **200 effective exports / 198 Java
+  / 141 implemented / 59 stubs**; `verify-dll` 200/200. Full `cargo test --workspace` and Java build
+  pass. 1440p all-on measured **118.49 fps** at 2560×1440 (`configureSurface` log), above the owner's
+  ≥60 fps gate. GPU tier `RUN-20261214-172208-7a11c4` passes **51/51**. Owner accepted the documented
+  dynamic cloud/foliage residual and private unsigned AMD-DLL distribution; technical residuals remain
+  in `docs/W7-FINAL-CANDIDATE-2026-12-14.md` §6.
 - **Previous refresh (history, superseded).** `swarm/w7-refresh` merged `d6bc3f6` and then
   `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional install +
   install QA, the FFX SEH waiver and the owner packet; CPU evidence was build 3,134,464 B,
