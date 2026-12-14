@@ -254,6 +254,23 @@ OS `d3dcompiler_47.dll`, which the graphics-pipeline path already loads. The mac
 | `redstone-ffx::*` (W5) | `ForeignDispatch` around every provider dispatch, then `set_pipeline` + `push_descriptors` again |
 | `redstone-rt` (W4) | `RootSignatureCache` sharing for the G-buffer/hand-denoise plans; `RootConstants<N>` for their 48-DWORD blocks |
 
+### 9.1 Mip-level attachments size the pass from the level
+
+`ColorAttachment::with_mip(k)` / `DepthAttachment::with_mip(k)` bind subresource `k`, and 26.4's
+texture-atlas upload passes `colorMips[i] = k` for `TextureAtlas.mipViews[k]`. `begin_render_pass`
+therefore derives the attachment from `AttachmentSize::for_mip_level(width, height, k)` —
+`width >> k` x `height >> k` — not from the base texture. The base size made a 16×16 mip pass use a
+64×64 viewport, so only the top-left quarter of each sprite landed in the mip: **mip 0 (all near
+terrain) was correct while every distant surface sampled zoomed/dark atlas mips** (the frozen
+C++/Rust dynamic-parity gap). A mip 0 pass is unchanged (`k = 0` is the base size).
+
+Offscreen A/B against the frozen C++ DLL (left-half NDC quad into mip 1 of a 64×64 RGBA8
+texture, 32×32 pass rect, readback `dx12CopyTextureToBuffer(mip = 1)`): the C++ oracle fills 16/32
+columns, the pre-fix Rust DLL filled 32/32, the fixed DLL fills 16/32; mip 0 fills 32/64 in all
+three. The durable regression is `tests/mip_attachment_gpu.rs` (lease-gated; asserts the filled
+half, the level viewport and a validation-clean session), with the CPU contracts
+`contracts::tests::mip_level_*` in front of it.
+
 ## 10. Verification (this task)
 
 CPU tests in `pipeline::tests` (no device): enum maps (topology/blend/compare/blendable

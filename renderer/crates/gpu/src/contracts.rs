@@ -1052,6 +1052,25 @@ impl AttachmentSize {
         Ok(Self { width, height })
     }
 
+    /// The dimensions of mip level `mip` of a `width` x `height` texture.
+    ///
+    /// The 26.4 atlas upload binds one **mip-level** render-target view per level
+    /// (`TextureAtlas.mipViews[level]`, passed as `colorMips[i] = baseMip`), and the D3D12 viewport
+    /// of that pass must cover that level, not the base texture. Using the base size made the
+    /// viewport `2^mip` times too large, so a mip render only kept the top-left fraction of each
+    /// sprite: distant terrain then sampled those wrong mips (dark/zoomed textures) while mip 0 —
+    /// i.e. every near surface — stayed correct.
+    ///
+    /// Levels past the chain clamp to 1x1 exactly like D3D12's mip arithmetic; a non-zero base
+    /// size is still required.
+    pub fn for_mip_level(width: u32, height: u32, mip: u32) -> Result<Self, ContractError> {
+        // The base size must be a real attachment; a level past the chain clamps to 1x1.
+        Self::new(width, height)?;
+        let level_width = width.checked_shr(mip).unwrap_or(0).max(1);
+        let level_height = height.checked_shr(mip).unwrap_or(0).max(1);
+        Self::new(level_width, level_height)
+    }
+
     /// Attachment width in pixels.
     pub const fn width(self) -> u32 {
         self.width
@@ -1683,6 +1702,58 @@ mod tests {
         let buggy_icon_px = ITEM_PX as f32 * (ITEM_PX as f32 / attachment.width() as f32);
         assert!(buggy_icon_px < 5.0);
         assert!(approx_eq(pass.scissor().width() as f32, ITEM_PX as f32));
+    }
+
+    #[test]
+    fn mip_level_attachment_size_is_the_level_dimensions() {
+        // A 1024x1024 atlas: level 0 is the base, level 4 is 64x64 (the water/foliage LOD).
+        assert_eq!(
+            AttachmentSize::for_mip_level(1024, 1024, 0).unwrap(),
+            AttachmentSize::new(1024, 1024).unwrap()
+        );
+        assert_eq!(
+            AttachmentSize::for_mip_level(1024, 1024, 4).unwrap(),
+            AttachmentSize::new(64, 64).unwrap()
+        );
+        assert_eq!(
+            AttachmentSize::for_mip_level(64, 32, 1).unwrap(),
+            AttachmentSize::new(32, 16).unwrap()
+        );
+        // A level past the chain clamps to the last representable level, never to zero.
+        assert_eq!(
+            AttachmentSize::for_mip_level(64, 64, 40).unwrap(),
+            AttachmentSize::new(1, 1).unwrap()
+        );
+        // The base size must still be non-zero.
+        assert_eq!(
+            AttachmentSize::for_mip_level(0, 64, 1),
+            Err(ContractError::ZeroAttachmentSize)
+        );
+    }
+
+    #[test]
+    fn mip_level_pass_keeps_the_level_viewport_and_full_level_scissor() {
+        // The atlas mip upload pass: attachment = mip 2 of a 64x64 texture (16x16) and the
+        // Java-side full-attachment rect (0,0,16,16). The viewport must be 16x16, not 64x64.
+        let attachment = AttachmentSize::for_mip_level(64, 64, 2).unwrap();
+        let pass = PassViewport::for_attachment(attachment, None).unwrap();
+        assert!(approx_eq(pass.viewport().width(), 16.0));
+        assert!(approx_eq(pass.viewport().height(), 16.0));
+        assert_eq!(pass.scissor().width(), 16);
+        assert_eq!(pass.scissor().height(), 16);
+        assert!(pass.covers_attachment(attachment));
+
+        // The pre-fix base-size viewport: a pass that binds mip 2 but builds its size from the
+        // base texture gets a 64x64 viewport, so the 16x16 mip keeps only the top-left quarter
+        // of the drawn sprite (the dark/zoomed distant textures). The only correct viewport is
+        // exactly the level size.
+        let buggy = AttachmentSize::new(64, 64).unwrap();
+        let buggy_pass = PassViewport::for_attachment(buggy, None).unwrap();
+        assert!(approx_eq(buggy_pass.viewport().width(), 64.0));
+        assert!(approx_eq(
+            buggy_pass.viewport().width(),
+            4.0 * pass.viewport().width()
+        ));
     }
 
     #[test]

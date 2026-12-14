@@ -5818,17 +5818,39 @@ impl Bridge {
         };
         let attachment_size = attachments
             .first()
-            .map(|attachment| (attachment.texture.width(), attachment.texture.height()))
-            .or_else(|| {
-                depth_attachment
-                    .as_ref()
-                    .map(|attachment| (attachment.texture.width(), attachment.texture.height()))
+            .map(|attachment| {
+                (
+                    attachment.texture.width(),
+                    attachment.texture.height(),
+                    attachment.mip,
+                )
             })
+            .or_else(|| {
+                depth_attachment.as_ref().map(|attachment| {
+                    (
+                        attachment.texture.width(),
+                        attachment.texture.height(),
+                        attachment.mip,
+                    )
+                })
+            })
+            .map(|(width, height, mip)| {
+                // A mip-level attachment (the 26.4 per-level atlas upload, `colorMips[i]`) sizes
+                // the pass from its own level; the base size made the viewport 2^mip too large
+                // and the mip kept only the top-left quarter of each sprite.
+                redstone_gpu::contracts::AttachmentSize::for_mip_level(width, height, mip)
+            })
+            .transpose()
+            .map_err(|source| BridgeError::Contract {
+                kind: "dx12BeginRenderPass attachment size",
+                source,
+            })?
             .ok_or_else(|| BridgeError::Argument {
                 message: "dx12BeginRenderPass: no usable attachment (every colour handle is 0 and \
                           depthTexture is 0)"
                     .to_owned(),
             })?;
+        let attachment_size = (attachment_size.width(), attachment_size.height());
         let has_depth = depth_attachment.is_some();
         let render_area = render_area_for(area, attachment_size);
         let viewport = encoder

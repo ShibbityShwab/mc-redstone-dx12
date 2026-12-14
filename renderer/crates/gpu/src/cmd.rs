@@ -2621,13 +2621,20 @@ impl CommandContext {
         }
         let attachment_texture = colors
             .first()
-            .map(|color| color.texture)
-            .or_else(|| depth.as_ref().map(|depth| depth.texture));
-        let Some(attachment_texture) = attachment_texture else {
+            .map(|color| (color.texture, color.mip))
+            .or_else(|| depth.as_ref().map(|depth| (depth.texture, depth.mip)));
+        let Some((attachment_texture, attachment_mip)) = attachment_texture else {
             return Err(CommandError::EmptyRenderPass);
         };
-        let attachment =
-            AttachmentSize::new(attachment_texture.width(), attachment_texture.height())?;
+        // A mip-level attachment (26.4's per-level atlas upload) has to size the viewport from
+        // **that level**, not the base texture: with the base size a 16x16 mip pass got a 64x64
+        // viewport and only kept the top-left quarter of each sprite, so every distant (mip != 0)
+        // surface sampled a wrong atlas level while mip 0 stayed correct.
+        let attachment = AttachmentSize::for_mip_level(
+            attachment_texture.width(),
+            attachment_texture.height(),
+            attachment_mip,
+        )?;
         let viewport = PassViewport::for_attachment(attachment, render_area)?;
         debug_assert!(viewport.covers_attachment(attachment));
 

@@ -467,6 +467,16 @@ Semantics this layer reproduces (each one is a hazard from `AGENTS.md` §6):
   back-buffer view).
 * **Per-attachment mip slices.** `colorMips[i]`/`depthMip` reach `rtv_for`/`dsv_for`, so the
   texture-atlas upload writes `mipViews[level]` instead of always mip 0.
+* **A mip attachment sizes its pass from that level.** `colorMips[i] = k` means the viewport and
+  scissor cover the *level* (`width >> k` x `height >> k`, `AttachmentSize::for_mip_level`), not
+  the base texture. The base size made a 16×16 mip pass use a 64×64 viewport, so a mip render only
+  kept the top-left quarter of each sprite: mip 0 (all near terrain) stayed correct while every
+  distant surface sampled zoomed, dark atlas mips. The 26.4 atlas upload (`TextureAtlas.mipViews`,
+  `Dx12CommandEncoderBackend.java:226-233`) is the only caller that passes a non-zero mip today.
+  Evidence: the Java `MipViewportHarness` draws a left-half NDC quad into mip 1 of a 64×64 texture
+  with the Java adapter's 32×32 pass rect — the frozen C++ oracle fills 16/32 columns, the pre-fix
+  Rust build filled 32/32, the fixed build 16/32; `cargo test -p redstone-gpu --test
+  mip_attachment_gpu -- --ignored` is the same regression at the W2 layer (validation clean).
 * **Clear values.** The clear colour/flag pair is what Java sends; a value that differs from the
   texture's creation-time `D3D12_CLEAR_VALUE` still clears but loses the fast path (W2 logs one
   evidence line and counts `gpu.cmd.clear.color.mismatch`) — a harness clear to `(0,0,0,0)` matches
