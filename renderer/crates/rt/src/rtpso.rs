@@ -62,9 +62,10 @@ pub const RADIANCE_DESCRIPTORS: u32 = 6;
 pub const REFLECTION_DESCRIPTORS: u32 = 5;
 /// Surface class: descriptors per set (`t0` depth, `t1` main TLAS, `t2` water TLAS, `u0` class).
 pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
-/// Path-tracing prototype: descriptors per set (`t0` main TLAS, `t1` water TLAS, `t2` materials,
-/// `t3,t4` lights/grid, `u0..u3` direct/indirect diffuse + direct/indirect specular).
-pub const PATH_TRACE_DESCRIPTORS: u32 = 9;
+/// Path-tracing prototype: descriptors per set (`t0` main TLAS, `t1` water TLAS, `t2` proxy
+/// materials, `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `u0..u3`
+/// direct/indirect diffuse + direct/indirect specular).
+pub const PATH_TRACE_DESCRIPTORS: u32 = 10;
 
 /// The authored mask's payload (`struct ShadowPayload { float visible; }`).
 pub const MASK_PAYLOAD_BYTES: u32 = 4;
@@ -140,7 +141,8 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
-/// Path-trace `t0..t4` (main TLAS, water TLAS, materials, light data, light grid).
+/// Path-trace `t0..t5` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
+/// material data).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
@@ -152,6 +154,10 @@ pub const PATH_TRACE_MATERIAL_STRIDE: u64 = 16;
 /// Bytes of one proxy-material buffer.
 pub const PATH_TRACE_MATERIAL_BYTES: u64 =
     PATH_TRACE_MATERIAL_CAPACITY as u64 * PATH_TRACE_MATERIAL_STRIDE;
+/// Header words in the packed per-hit LabPBR lookup buffer bound at `t5`.
+pub const PATH_TRACE_MATERIAL_HEADER_WORDS: usize = 12;
+/// Bytes of the empty LabPBR lookup header.
+pub const PATH_TRACE_MATERIAL_HEADER_BYTES: u64 = PATH_TRACE_MATERIAL_HEADER_WORDS as u64 * 4;
 
 /// `rt_sun_angle` / `rt_samples`, clamped exactly like the oracle's `clampSunCone`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -416,7 +422,7 @@ const PATH_TRACE_PARAMS: &[ParamSpec] = &[
     ParamSpec::Table(&[RangeSpec {
         kind: SRV,
         base_register: 0,
-        count: 5,
+        count: 6,
     }]),
     ParamSpec::Table(&[RangeSpec {
         kind: UAV,
@@ -1001,6 +1007,11 @@ pub struct PathTracePipeline {
     materials: [Buffer; LIGHT_SETS],
     lights: [Buffer; LIGHT_SETS],
     grid: [Buffer; LIGHT_SETS],
+    /// Packed LabPBR block-albedo lookup (header + table/hash/grids/section-hash/flags words),
+    /// bound at `t5`. Rebuilt only when the material-store revision changes.
+    material_data: Buffer,
+    material_revision: u64,
+    material_has_data: bool,
     material_count: u32,
     light_count: u32,
     grid_stored: u32,
@@ -1046,9 +1057,10 @@ impl PathTracePipeline {
             zeroed_buffer(device, LIGHT_GRID_BYTES)?,
             zeroed_buffer(device, LIGHT_GRID_BYTES)?,
         ];
+        let material_data = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t4/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
+             rootSig=b0/t0..t5/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
              (offscreen prototype; not wired to shipped default)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,
@@ -1063,6 +1075,9 @@ impl PathTracePipeline {
             materials,
             lights,
             grid,
+            material_data,
+            material_revision: 0,
+            material_has_data: false,
             material_count: 0,
             light_count: 0,
             grid_stored: 0,
@@ -1117,6 +1132,81 @@ impl PathTracePipeline {
     /// `LightGrid` structured buffer for descriptor set `set` (`t4`).
     pub fn grid(&self, set: u32) -> &Buffer {
         &self.grid[set as usize % LIGHT_SETS]
+    }
+
+    /// Packed LabPBR lookup buffer bound at `t5`.
+    pub fn material_data(&self) -> &Buffer {
+        &self.material_data
+    }
+
+    /// Rebuild the packed LabPBR lookup buffer from the current material-store snapshot.
+    ///
+    /// The shader reads the 12-word header (counts and word offsets) followed by the raw table,
+    /// table-hash, flags, grids and section-hash words. The buffer is replaced only when the
+    /// revision or shape changes, and the device is idled before an old buffer can be dropped
+    /// while an earlier frame's `DispatchRays` may still be reading it.
+    pub fn upload_material_snapshot(
+        &mut self,
+        device: &Device,
+        view: Option<&crate::materials::MaterialView<'_>>,
+    ) -> Result<(), DxrError> {
+        let Some(view) = view.filter(|view| view.is_usable()) else {
+            if !self.material_has_data && self.material_revision == 0 {
+                return Ok(());
+            }
+            device.wait_idle(None)?;
+            self.material_data = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
+            self.material_revision = 0;
+            self.material_has_data = false;
+            return Ok(());
+        };
+        if self.material_has_data && self.material_revision == view.revision {
+            return Ok(());
+        }
+        let header = PATH_TRACE_MATERIAL_HEADER_WORDS as u32;
+        let table_offset = header;
+        let table_hash_offset = table_offset + view.table.len() as u32;
+        let flags_offset = table_hash_offset + view.table_hash.len() as u32;
+        let grids_offset = flags_offset + view.flags.len() as u32;
+        let section_hash_offset = grids_offset + view.grids.len() as u32;
+        let total_words = section_hash_offset + view.section_hash.len() as u32;
+        let mut words = Vec::with_capacity(total_words as usize);
+        words.extend_from_slice(&[
+            view.table_rows,
+            view.table_hash_slots,
+            view.section_hash_slots,
+            view.grid_sections,
+            table_offset,
+            table_hash_offset,
+            grids_offset,
+            section_hash_offset,
+            flags_offset,
+            view.flag_count,
+            0,
+            0,
+        ]);
+        words.extend_from_slice(view.table);
+        words.extend_from_slice(view.table_hash);
+        words.extend_from_slice(view.flags);
+        words.extend_from_slice(view.grids);
+        words.extend_from_slice(view.section_hash);
+        let mut next = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(4, total_words as u64 * 4)?,
+        )?;
+        {
+            let mut mapped = next.map(MapAccess::Write, 0, total_words as u64 * 4)?;
+            for (destination, word) in mapped.as_mut_slice().chunks_exact_mut(4).zip(&words) {
+                destination.copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        next.unmap();
+        device.wait_idle(None)?;
+        self.material_data = next;
+        self.material_revision = view.revision;
+        self.material_has_data = true;
+        Ok(())
     }
 
     /// Materials in the latest upload; copy into `PathTraceConstants::counts.x`.
@@ -1327,7 +1417,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 9);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 10);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,

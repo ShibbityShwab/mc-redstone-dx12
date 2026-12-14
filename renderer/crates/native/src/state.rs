@@ -3764,6 +3764,16 @@ impl Bridge {
         )?;
         let uniforms = buffer_object(objects, uniform_buffer, "dx12RtDispatchPathTrace uniforms")?;
         let set = redstone_rt::rtpso::descriptor_set(&encoder.context);
+        let material_view = rt.material_view();
+        if let Err(error) = pipeline.upload_material_snapshot(device, Some(&material_view)) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtDispatchPathTrace: material lookup upload failed, \
+                     using default albedo: {error}"
+                ),
+            );
+        }
         let payload = lights.build_grid([camera_x, camera_y, camera_z]);
         let payload = payload.as_ref().cloned().unwrap_or_default();
         if let Err(error) = pipeline.upload_lights(set, &payload) {

@@ -1,0 +1,103 @@
+# Path tracing Stage-C — materials slice (honest partial)
+
+Status: **Stage-C materials slice, opt-in `rt_path_trace=1`, default off.** Branch
+`swarm/res-pathtrace`, based on main `dc26eab`. Lead's Stage-B capture already established:
+stage-on luma **0.540** vs pt-off **0.489**, **105.7 fps** on vs **113.4 fps** hybrid at
+2560×1440 (internal 1715×964), no black silhouettes, six stage rows complete, mechanical gates
+pass. No client capture or full 27-row run was produced by this round; no visual-superiority
+claim.
+
+## 1. What this commit adds
+
+The path-tracing shader previously used a neutral proxy albedo (`0.80 / 0.80 / 0.80`, roughness
+0.70, f0 0.04) for every opaque hit. That meant no real coloured GI/bounce from the stage's red
+and blue wool, quartz, ice or stone-brick materials. Stage-C adds **true per-hit LabPBR
+block-albedo lookup for both primary and secondary hits**, using the existing material store
+snapshot already maintained for the G-buffer:
+
+| Layer | Change |
+|---|---|
+| Shader (`rt_path_trace.hlsl`) | New `t5 StructuredBuffer<uint> MaterialData`; `LookupLabPbrAlbedo(P)` maps the world block position through the section hash / 16³ grid / table hash to the existing `(blockId, r, g, b)` table row and returns its linear float RGB bits. `LoadMaterial(P, instancePlusOne)` now uses that block albedo when the lookup succeeds and falls back to proxy/default material otherwise. Hash rules mirror `rt_gbuffer.hlsl` (same section-node split, 8-probe linear probing, GRID_CELLS=4096). |
+| Pipeline (`rtpso.rs`) | `PATH_TRACE_DESCRIPTORS` 9→10; SRV range `t0..t5`; new `material_data` packed UPLOAD buffer plus `upload_material_snapshot(device, MaterialView)`. The 12-word header records table/grid/hash counts and offsets; raw table, table-hash, flags, grids and section-hash words follow. The buffer is rebuilt only when the material revision changes and only after `device.wait_idle`, so a previous frame's `DispatchRays` cannot read a replaced buffer. Empty/unusable material stores reset to a zero header (shader default). |
+| Dispatch (`path_trace.rs`) | Binds the packed material buffer at `t5`, shifts the four UAV descriptors to slots 6..9, and queries the UAV root table at slot 6. |
+| Native bridge (`native/src/state.rs`) | `dx12RtDispatchPathTrace` passes `rt.material_view()` into `upload_material_snapshot` before each dispatch; failure logs a warning and keeps the default-albedo fallback. No new JNI/ABI surface and no Java change. |
+| Tests | Shader contract asserts the `t5` binding; descriptor ring test pins `PATH_TRACE_DESCRIPTORS == 10`; `the_prototype_is_opt_in_and_explicit` now reflects Stage-A's wired opt-in pipeline and the new snapshot upload. |
+
+**Effect:** path-traced diffuse/specular energy now carries real block-level colours for both
+the primary hit and secondary bounce vertices. On the showroom stage, bounce light from red/blue
+wool and quartz should colour nearby surfaces as GI tint and specular highlights; the
+hybrid-guided preview still preserves the raster texture/entity/water carrier.
+
+## 2. What is explicitly still not done
+
+This is **not** the complete Stage-C and not full path-traced Remix parity:
+
+- **No AMD RR consumption of the four new signals.** The preview still reads raw
+  direct/indirect diffuse and specular for guided modulation. Existing RR/NRC continue to filter
+  their old G-buffer inputs.
+- **Materials are block-average albedo only, not full per-hit textures.** The LabPBR table has
+  no per-pixel normal/roughness/metal/emissive maps in this path; the lookup supplies average
+  block RGB only. Roughness remains default 0.70 and f0 0.04; texture/normal-map sampling and
+  metal/emissive parameters are still future work.
+- **Entities/particles/held items remain outside the TLAS.** They stay visible only through the
+  hybrid carrier; no ray-traced secondary hits, shadows or reflections from them.
+- **Water/glass:** primary water is still a Fresnel reflector in the ray path; no refraction,
+  transmission, absorption/tint or glass material transport yet.
+- **No per-signal temporal accumulation, NRC retraining or final linear-HDR ACES-style tone map.**
+  The preview remains a calibrated display-space guided composite with a simple shoulder.
+- **No full 27-row ultimate run.** Only the lead's 6-row Stage-B capture exists; the full
+  courtyard/waterline/stage matrix must be captured after this change.
+
+Manifest maturity is now **`stage-c-materials-slice`**, not completed Stage-C. Mechanical
+`COMPLETE` remains only the diag + 1440p>=60 + capture/config gate.
+
+## 3. Verification here (no client/GPU lease)
+
+- `cargo check -p redstone-native --all-targets --offline` → clean (after fmt).
+- `cargo test -p redstone-rt --lib path_trace --offline` → **9 passed, 0 failed**.
+- `cargo test -p redstone-rt --test path_trace_gpu --offline` → **1 passed, 1 ignored**
+  (analytic CPU model; GPU probe remains lease-gated).
+- DXC build of `rt_path_trace.hlsl` succeeded through the shader build script (the new HLSL
+  binding and lookup compile).
+- Manifest/rubric JSON parse; `scripts/showroom.py plan --manifest ... --launches allon --poses
+  stage` remains accepted.
+- No client capture or GPU lease was used; the material-lookup correctness on the GPU (validation
+  clean, no out-of-bounds descriptor access) must be confirmed by the lead's next run.
+
+## 4. Lead commands
+
+```powershell
+cd C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12-swarm\res-pathtrace
+
+# Existing 6-row stage smoke for quick A/B (uses current built DLL/jar)
+python scripts\showroom.py run `
+  --manifest bench\showroom\showroom-1440p-ultimate.json `
+  --run-id showroom-1440p-ultimate-stage-c `
+  --instance-id DX12-26.4-factory --pid-scoped
+
+python scripts\showroom.py report --run-dir bench\showroom\runs\showroom-1440p-ultimate-stage-c
+```
+
+Check:
+
+1. `[rt-path-trace] dispatch ok:` still present; no `[dx12-native] ... material lookup upload
+   failed` warnings; no validation errors/device-removal.
+2. Stage-on luma should remain around or above hybrid (`pt-off` 0.489, Stage-B on 0.540); colours
+   on quartz/stone near the coloured walls should show path-traced GI tint/bounce; no black
+   silhouettes.
+3. `pt-off` vs `on` full-frame delta should stay above the A/A floor; the new blocks should not
+   darken untouched surfaces.
+
+For the full 27-row ultimate matrix once Stage-C is genuinely complete, run all poses (no
+`--poses stage`):
+
+```powershell
+python scripts\showroom.py run `
+  --manifest bench\showroom\showroom-1440p-ultimate.json `
+  --run-id showroom-1440p-ultimate-full `
+  --instance-id DX12-26.4-factory --pid-scoped
+python scripts\showroom.py report --run-dir bench\showroom\runs\showroom-1440p-ultimate-full
+```
+
+Do not label the full suite "Stage-C complete" or use a Remix visual-superiority claim until RR
+consumption, materials/entities/water and full matrix capture are actually present.

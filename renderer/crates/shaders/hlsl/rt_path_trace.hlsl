@@ -34,6 +34,9 @@
 //   t2 Materials: StructuredBuffer<float4> (rgb albedo, w roughness), per instance
 //   t3 LightData: StructuredBuffer<float4>, 2 float4 per light (same as radiance)
 //   t4 LightGrid: StructuredBuffer<uint>, counts + candidate indices (same grid)
+//   t5 MaterialData: StructuredBuffer<uint>, packed LabPBR block-albedo lookup
+//      (12-word header + table/table-hash/flags/grids/section-hash words; uploaded from the
+//      material store's current snapshot by the native bridge)
 //   u0..u3 the four RGBA16F signal targets
 // ===========================================================================
 
@@ -69,6 +72,7 @@ RaytracingAccelerationStructure WaterScene : register(t1);
 StructuredBuffer<float4> Materials : register(t2);
 StructuredBuffer<float4> LightData : register(t3);
 StructuredBuffer<uint> LightGrid : register(t4);
+StructuredBuffer<uint> MaterialData : register(t5);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
@@ -127,15 +131,95 @@ float3 BlockFaceNormal(float3 P, float3 D)
     return N;
 }
 
-void LoadMaterial(uint instancePlusOne, out float3 albedo, out float roughness,
+uint4 MaterialWord4(uint wordOffset, uint index)
+{
+    const uint base = wordOffset + index * 4u;
+    return uint4(MaterialData[base], MaterialData[base + 1u],
+                 MaterialData[base + 2u], MaterialData[base + 3u]);
+}
+
+// Per-hit LabPBR block-albedo lookup by world block position. The packed layout is built by
+// PathTracePipeline::upload_material_snapshot from the existing MaterialStore snapshot; the
+// hash rules match rt_gbuffer.hlsl (section node split, 8-probe hashes, 16^3 cell grid).
+bool LookupLabPbrAlbedo(float3 P, out float3 albedo)
+{
+    albedo = float3(0.0, 0.0, 0.0);
+    const uint tableRows = MaterialData[0];
+    const uint tableHashSlots = MaterialData[1];
+    const uint sectionHashSlots = MaterialData[2];
+    const uint gridSections = MaterialData[3];
+    if (tableRows == 0u || tableHashSlots == 0u || sectionHashSlots == 0u || gridSections == 0u)
+        return false;
+
+    const uint tableOffset = MaterialData[4];
+    const uint tableHashOffset = MaterialData[5];
+    const uint gridsOffset = MaterialData[6];
+    const uint sectionHashOffset = MaterialData[7];
+    const int3 wb = (int3)floor(P);
+    const uint z22 = (uint)(wb.z >> 4) & 0x3FFFFFu;
+    const uint y20 = (uint)(wb.y >> 4) & 0xFFFFFu;
+    const uint x22 = (uint)(wb.x >> 4) & 0x3FFFFFu;
+    const uint lo = (z22 << 20) | y20;
+    const uint hi = (x22 << 10) | (z22 >> 12);
+    uint slot = (lo ^ (hi * 2654435761u)) & (sectionHashSlots - 1u);
+    int gridIndex = -1;
+    [loop] for (uint probe = 0u; probe < 8u; ++probe)
+    {
+        const uint4 entry = MaterialWord4(sectionHashOffset, slot);
+        if (entry.w == 0u) break;
+        if (entry.x == lo && entry.y == hi)
+        {
+            gridIndex = (int)entry.z;
+            break;
+        }
+        slot = (slot + 1u) & (sectionHashSlots - 1u);
+    }
+    if (gridIndex < 0 || (uint)gridIndex >= gridSections) return false;
+
+    const int lx = wb.x & 15;
+    const int ly = wb.y & 15;
+    const int lz = wb.z & 15;
+    const uint cell = (uint)((ly * 16 + lz) * 16 + lx);
+    const uint blockId = MaterialData[gridsOffset + (uint)gridIndex * 4096u + cell];
+    if (blockId == 0u) return false;
+    uint tslot = (blockId * 2654435761u) & (tableHashSlots - 1u);
+    [loop] for (uint rowProbe = 0u; rowProbe < 8u; ++rowProbe)
+    {
+        const uint4 hashEntry = MaterialWord4(tableHashOffset, tslot);
+        if (hashEntry.w == 0u) break;
+        if (hashEntry.x == blockId)
+        {
+            const uint rowBase = tableOffset + hashEntry.y * 4u;
+            if (rowBase + 3u < tableOffset + tableRows * 4u)
+            {
+                albedo = float3(asfloat(MaterialData[rowBase + 1u]),
+                                asfloat(MaterialData[rowBase + 2u]),
+                                asfloat(MaterialData[rowBase + 3u]));
+                return true;
+            }
+            return false;
+        }
+        tslot = (tslot + 1u) & (tableHashSlots - 1u);
+    }
+    return false;
+}
+
+void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float roughness,
                   out float3 f0)
 {
     albedo = SurfaceDefaults.rgb;
     roughness = SurfaceDefaults.w;
     f0 = float3(SurfaceParams.x, SurfaceParams.x, SurfaceParams.x);
 
+    float3 blockAlbedo;
+    const bool hasBlockAlbedo = LookupLabPbrAlbedo(P, blockAlbedo);
+    if (hasBlockAlbedo)
+    {
+        albedo = saturate(blockAlbedo);
+    }
+
     const uint count = min((uint)max(Counts.x, 0.0), (uint)RT_PATH_MATERIAL_MAX);
-    if (count > 0u && instancePlusOne > 0u)
+    if (!hasBlockAlbedo && count > 0u && instancePlusOne > 0u)
     {
         const uint index = min(instancePlusOne - 1u, count - 1u);
         const float4 row = Materials[index];
@@ -411,7 +495,7 @@ void PathTraceRayGen()
     else
     {
         N = BlockFaceNormal(P, primary);
-        LoadMaterial(primaryInstance, albedo, roughness, f0);
+        LoadMaterial(P, primaryInstance, albedo, roughness, f0);
     }
 
     float3 directDiffuse, directSpecular;
@@ -498,7 +582,7 @@ void PathTraceRayGen()
 
         P = nextOrigin + L * next.t;
         N = BlockFaceNormal(P, L);
-        LoadMaterial(next.instance, albedo, roughness, f0);
+        LoadMaterial(P, next.instance, albedo, roughness, f0);
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);

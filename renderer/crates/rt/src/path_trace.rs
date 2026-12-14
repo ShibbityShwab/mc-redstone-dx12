@@ -317,10 +317,20 @@ pub fn dispatch(
             pipeline.grid(set),
             &grid_view,
         )?;
+        let material_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(4)?,
+            0,
+            pipeline.material_data().size(),
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(set, 5, PATH_TRACE_DESCRIPTORS),
+            pipeline.material_data(),
+            &material_view,
+        )?;
         for (index, texture) in targets.all().iter().enumerate() {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
-                heap_slot(set, 5 + index as u32, PATH_TRACE_DESCRIPTORS),
+                heap_slot(set, 6 + index as u32, PATH_TRACE_DESCRIPTORS),
                 texture,
                 &view,
             )?;
@@ -362,7 +372,7 @@ pub fn dispatch(
                 PATH_TRACE_ROOT_UAVS,
                 pipeline
                     .heap()
-                    .gpu_handle(heap_slot(set, 5, PATH_TRACE_DESCRIPTORS))?,
+                    .gpu_handle(heap_slot(set, 6, PATH_TRACE_DESCRIPTORS))?,
             );
             list4.SetPipelineState1(pipeline.state());
         }
@@ -715,6 +725,7 @@ mod tests {
             "StructuredBuffer<float4> Materials : register(t2);",
             "StructuredBuffer<float4> LightData : register(t3);",
             "StructuredBuffer<uint> LightGrid : register(t4);",
+            "StructuredBuffer<uint> MaterialData : register(t5);",
             "RWTexture2D<float4> OutDirectDiffuse : register(u0);",
             "RWTexture2D<float4> OutIndirectDiffuse : register(u1);",
             "RWTexture2D<float4> OutDirectSpecular : register(u2);",
@@ -732,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn the_prototype_stays_offscreen_and_explicit() {
+    fn the_prototype_is_opt_in_and_explicit() {
         let pipeline_source = include_str!("rtpso.rs");
         // This is the Rust native crate under renderer/crates/native, not the deleted C++ tree.
         // Read at runtime so the static no-native-build-input gate stays clean.
@@ -743,8 +754,12 @@ mod tests {
         .expect("read the Rust native state");
         let native_state = native_state.as_str();
         assert!(pipeline_source.contains("pub struct PathTracePipeline"));
-        assert!(!native_state.contains("PathTracePipeline"));
-        assert!(!native_state.contains("rt_path_trace"));
+        // Stage-A wired the pipeline through the native bridge and a second ABI-v2 export; it is
+        // still opt-in because Java calls the export only while rt_path_trace=1 and the pipeline
+        // is created lazily inside ensure_path_trace_pipeline.
+        assert!(native_state.contains("ensure_path_trace_pipeline"));
+        assert!(native_state.contains("rt_dispatch_path_trace"));
+        assert!(pipeline_source.contains("pub fn upload_material_snapshot"));
     }
 
     #[test]
