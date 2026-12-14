@@ -12,7 +12,18 @@
     }
   ],
   "createdAt": "2026-12-14T05:40:36.215474Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-14T05:44:02.946067Z",
+      "candidate": "08fbb290167b548fc8326b48c79f999d6b10dca9",
+      "checks": [
+        "static.lod_floor",
+        "static.feature_status"
+      ],
+      "report": "factory/runs/RUN-20261214-124311-ab8360/report.json",
+      "runId": "RUN-20261214-124311-ab8360"
+    }
+  ],
   "fingerprint": "w6:lod-feature-status",
   "history": [
     {
@@ -20,6 +31,30 @@
       "by": "factory",
       "event": "created",
       "note": "Shipped features must be live/opt-in with evidence and STATUS.md claims; LOD must stay above 60 fps and 0.65x the C++ oracle (measured 61.8-62.9 vs 91.1), with the perf target still documented as unmet."
+    },
+    {
+      "at": "2026-12-14T05:43:59.429870Z",
+      "by": "swarm-factory",
+      "event": "state:new->triaged",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:44:00.741663Z",
+      "by": "swarm-factory",
+      "event": "state:triaged->working",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:44:02.456980Z",
+      "by": "swarm-factory",
+      "event": "state:working->review",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:44:02.947572Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "accepted on RUN-20261214-124311-ab8360"
     }
   ],
   "id": "CASE-0018",
@@ -37,7 +72,7 @@
     "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
     "kind": "manual"
   },
-  "status": "new",
+  "status": "done",
   "title": "W6 LOD floor + shipped feature status",
-  "updatedAt": "2026-12-14T05:40:36.215474Z"
+  "updatedAt": "2026-12-14T05:44:02.947572Z"
 }

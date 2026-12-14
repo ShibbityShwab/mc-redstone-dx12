@@ -7,7 +7,17 @@
     }
   ],
   "createdAt": "2026-12-14T05:40:35.738073Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-14T05:43:58.635296Z",
+      "candidate": "08fbb290167b548fc8326b48c79f999d6b10dca9",
+      "checks": [
+        "static.parity_evidence"
+      ],
+      "report": "factory/runs/RUN-20261214-124233-51d5d7/report.json",
+      "runId": "RUN-20261214-124233-51d5d7"
+    }
+  ],
   "fingerprint": "w6:parity-evidence",
   "history": [
     {
@@ -15,6 +25,30 @@
       "by": "factory",
       "event": "created",
       "note": "Recomputes wall PSNR/MAE gates (50 dB static/all-on, 49 dB HDR/FG), verifies capture PNGs and 30-day freshness, and cross-checks parity_compare.py defaults."
+    },
+    {
+      "at": "2026-12-14T05:43:57.379459Z",
+      "by": "swarm-factory",
+      "event": "state:new->triaged",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:57.831560Z",
+      "by": "swarm-factory",
+      "event": "state:triaged->working",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:58.231176Z",
+      "by": "swarm-factory",
+      "event": "state:working->review",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:58.636801Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "accepted on RUN-20261214-124233-51d5d7"
     }
   ],
   "id": "CASE-0017",
@@ -33,7 +67,7 @@
     "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
     "kind": "manual"
   },
-  "status": "new",
+  "status": "done",
   "title": "W6 parity evidence freshness + static gate metrics",
-  "updatedAt": "2026-12-14T05:40:35.738073Z"
+  "updatedAt": "2026-12-14T05:43:58.636801Z"
 }

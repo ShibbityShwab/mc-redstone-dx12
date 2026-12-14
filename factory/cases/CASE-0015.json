@@ -7,7 +7,17 @@
     }
   ],
   "createdAt": "2026-12-14T05:40:34.760744Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-14T05:43:55.357644Z",
+      "candidate": "08fbb290167b548fc8326b48c79f999d6b10dca9",
+      "checks": [
+        "static.abi_stub_audit"
+      ],
+      "report": "factory/runs/RUN-20261214-124136-17745b/report.json",
+      "runId": "RUN-20261214-124136-17745b"
+    }
+  ],
   "fingerprint": "w6:abi-stub-audit",
   "history": [
     {
@@ -15,6 +25,30 @@
       "by": "factory",
       "event": "created",
       "note": "CPU-only gate imports renderer/tools/abi/gen_abi.py and stub_audit.py; enforces 199 exports (197 Java + 2 orphans), 17 allowed stubs, 0 unaccounted."
+    },
+    {
+      "at": "2026-12-14T05:43:53.622891Z",
+      "by": "swarm-factory",
+      "event": "state:new->triaged",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:54.601927Z",
+      "by": "swarm-factory",
+      "event": "state:triaged->working",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:54.987990Z",
+      "by": "swarm-factory",
+      "event": "state:working->review",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:55.357644Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "accepted on RUN-20261214-124136-17745b"
     }
   ],
   "id": "CASE-0015",
@@ -31,7 +65,7 @@
     "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
     "kind": "manual"
   },
-  "status": "new",
+  "status": "done",
   "title": "W6 ABI v1 stub audit gate: 199 exports, 0 unaccounted",
-  "updatedAt": "2026-12-14T05:40:34.760744Z"
+  "updatedAt": "2026-12-14T05:43:55.357644Z"
 }

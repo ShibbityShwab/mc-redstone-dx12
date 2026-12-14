@@ -7,7 +7,17 @@
     }
   ],
   "createdAt": "2026-12-14T05:40:35.308469Z",
-  "evidence": [],
+  "evidence": [
+    {
+      "acceptedAt": "2026-12-14T05:43:56.981465Z",
+      "candidate": "08fbb290167b548fc8326b48c79f999d6b10dca9",
+      "checks": [
+        "static.validation_log_policy"
+      ],
+      "report": "factory/runs/RUN-20261214-124203-740d27/report.json",
+      "runId": "RUN-20261214-124203-740d27"
+    }
+  ],
   "fingerprint": "w6:validation-log-policy",
   "history": [
     {
@@ -15,6 +25,30 @@
       "by": "factory",
       "event": "created",
       "note": "Policy + evidence summary; 0 errors/corruption, only warning 820 W2 perf debt, complete sessions, freshness. Re-audits a local sink log when present."
+    },
+    {
+      "at": "2026-12-14T05:43:55.691834Z",
+      "by": "swarm-factory",
+      "event": "state:new->triaged",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:56.103161Z",
+      "by": "swarm-factory",
+      "event": "state:triaged->working",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:56.443332Z",
+      "by": "swarm-factory",
+      "event": "state:working->review",
+      "note": ""
+    },
+    {
+      "at": "2026-12-14T05:43:56.982497Z",
+      "by": "factory",
+      "event": "state:review->done",
+      "note": "accepted on RUN-20261214-124203-740d27"
     }
   ],
   "id": "CASE-0016",
@@ -31,7 +65,7 @@
     "by": "fe0ddcc8-6623-475b-bbce-ae6aee836691",
     "kind": "manual"
   },
-  "status": "new",
+  "status": "done",
   "title": "W6 validation log policy gate: errors 0, warning 820 documented",
-  "updatedAt": "2026-12-14T05:40:35.308469Z"
+  "updatedAt": "2026-12-14T05:43:56.982497Z"
 }
