@@ -342,8 +342,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   non-opaque material pass, not wall/sky/AA; gate the cloud-excluded subset, not this pose.
 - Cloud RT attribution (2026-12-14, NRC/RR ablations): NRC off + denoise on cloud **19.79 dB**;
   NRC off + denoise off cloud **41.42 dB**. The cloud noise is introduced by the **RR denoiser**, not
-  NRC and not the cloud PSO (which is oracle-identical). Next target: RR denoise guide/history on cloud
-  pixels. `swarm-rr-cloud` is assigned.
+  NRC and not the cloud PSO (which is oracle-identical).
+- RR cloud fix (2026-12-14, `e3456ab`): clouds are no-surface guides under the shared
+  `SkyDepth::FAR_EPSILON=3e-4` rule, with real FSR4 jitter and the capture MV/Z guide. In-client:
+  Rust RR-off vs RR-on cloud **25.46 → 45.83 dB**; cross C++×Rust all-on cloud **25.5 → 40.87 dB**
+  (whole 34.4). The C++ reference retains the old `1e-6` guide and is self-inconsistent on clouds
+  (19.87 dB); this is not a cross-build parity claim.
 - Dynamic masked gate (2026-12-14, `dynamic-masked`; `renderer/tools/parity_compare.py` +
   `parity_repro.py`): the recommended gate is implemented. The mask is rebuilt per report from the
   per-pixel median of all captures (3+3), excludes **cloud + 4 px halo, foliage and HUD** (kept
@@ -483,7 +487,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; dynamic gap is clouds/foliage (56.7/21.5% of SSE), wall at A/A; RDNA4 enforced; FFX trust pending offline fix; W7 blockers; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; RR cloud guide fixed (cloud cross 25.5→40.87 dB), foliage/water remain; RDNA4 enforced; FFX trust frozen; W7 blockers; LOD residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
@@ -516,9 +520,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: land the offline-safe FFX trust verification, run the implemented cloud-excluded
-  dynamic gate on a fresh one-deploy 3+3 session, complete owner/legal/signing decisions and W7 merge
-  review, then final cutover. Read
+- **W6/W7 next**: close the remaining foliage/water dynamic gap, run the masked dynamic gate on a fresh
+  one-deploy 3+3 session, resolve the frozen FFX-trust decision, complete owner/legal/signing decisions
+  and W7 merge review, then final cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
