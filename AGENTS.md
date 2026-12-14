@@ -48,6 +48,14 @@ Do not port the Minecraft client itself: the game is Java. "All Rust" means the 
    action after a focus change is consumed by activation. Use in-process hooks (the bench entrypoint) or
    `bring_to_front` before interacting, and never conclude "the code is broken" from a failed synthetic
    click — check `guiScale` first (auto = 4 → 1 GUI px = 4 physical px).
+9. **Research first; do not reinvent a solved subsystem.** Before implementing a generic D3D12, FFX,
+   swapchain, descriptor, barrier, denoiser, or RenderPearl piece, search AMD's FidelityFX SDK/Cauldron
+   samples, Microsoft's DirectX-Graphics-Samples, the Minecraft renderer ecosystem (Sodium, Iris,
+   VulkanMod, LumenFX, NeoForge RenderPearl changes), and maintained Rust crates. Prefer adapting a
+   proven implementation or framework; record the source URL/commit and license in
+   `docs/PRIOR-ART.md`/the relevant porting doc. Translation from C++ to Rust is expected. Keep a custom
+   implementation only when the oracle behavior or the JNI/Minecraft contract genuinely requires it, and
+   say why. This is a private open-source project, but provenance still matters.
 
 ---
 
