@@ -23,6 +23,11 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Gdi",
     # CreateEventW's declaration is gated on Win32_Security in windows 0.101 (fence waits).
     "Win32_Security",
+    # GetFileVersionInfoSizeW/GetFileVersionInfoW/VerQueryValueW for the PSO cache's
+    # runtime/compiler version header (D3D12 + d3dcompiler_47.dll).
+    "Win32_Storage_FileSystem",
+    # GetSystemDirectoryW locates the OS d3d12.dll/d3dcompiler_47.dll for that header.
+    "Win32_System_SystemInformation",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     # GetWindowRect / message pump / hidden-window probe for the swapchain and HDR output pick.

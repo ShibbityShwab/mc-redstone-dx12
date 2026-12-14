@@ -61,7 +61,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, D3D12_MESSAGE, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
     D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12CreateDevice,
     D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12CommandSignature, ID3D12Debug, ID3D12Debug1,
-    ID3D12Debug3, ID3D12Device, ID3D12Device5, ID3D12DeviceRemovedExtendedData,
+    ID3D12Debug3, ID3D12Device, ID3D12Device1, ID3D12Device5, ID3D12DeviceRemovedExtendedData,
     ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence, ID3D12InfoQueue, ID3D12InfoQueue1,
     ID3D12RootSignature,
 };
@@ -693,6 +693,14 @@ impl Device {
     /// The raw device, for W2 resource/command/pipeline modules.
     pub fn raw_device(&self) -> &ID3D12Device {
         &self.device
+    }
+
+    /// `ID3D12Device1` for the opt-in `ID3D12PipelineLibrary` PSO cache.
+    ///
+    /// `ID3D12Device1` is an OS-runtime interface (Windows 10 1607+); a `None` means the
+    /// persistent PSO cache is a no-op for this host.
+    pub fn device1(&self) -> Option<ID3D12Device1> {
+        self.device.cast().ok()
     }
 
     /// `ID3D12Device5` when DXR tier 1.0+ was reported.

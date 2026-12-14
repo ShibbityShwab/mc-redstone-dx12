@@ -131,7 +131,9 @@ Everything else is a **note**, never a refusal:
   legacy barrier path stays (enhanced barriers need Agility 1.6, which a plugin DLL cannot
   select inside `javaw.exe`);
 * no `SHADER_CACHE_SUPPORT_LIBRARY` → `shader-cache-library-unavailable`; PSO persistence
-  would fall back to cached blobs (`ShaderCachePlan::SinglePso`) or automatic caches;
+  would fall back to cached blobs (`ShaderCachePlan::SinglePso`) or automatic caches. The
+  opt-in library cache (`DX12_PSO_CACHE=1`, default off) is a no-op in this case and keeps the
+  in-memory identity cache (`PSO-CACHE.md`);
 * wave lanes outside 32..64, no wave ops, a UMA adapter, or a feature level/shader model
   below the RDNA4 expectation → one of `fl-below-rdna4`, `sm-below-rdna4`,
   `wave-outside-rdna4`, `uma-adapter`, etc.;

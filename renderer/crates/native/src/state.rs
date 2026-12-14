@@ -1551,13 +1551,16 @@ impl Session {
             draw_heap.slots()
         ));
         counter!("native.session.created").inc();
+        // W2 PSO persistence: an OS-runtime pipeline library keyed by PipelineKey; an
+        // unsupported/disabled/unwritable cache degrades to the in-memory identity cache.
+        let pipeline_cache = PipelineCache::with_persistent_library(&device);
         Ok(Self {
             device,
             srv_heap,
             sampler_heap,
             draw_heap,
             roots: RootSignatureCache::new(),
-            pipeline_cache: PipelineCache::new(),
+            pipeline_cache,
             sync: CommandSync::new(),
             blit: BlitPipelines::default(),
             hud: HudOverlayState::default(),

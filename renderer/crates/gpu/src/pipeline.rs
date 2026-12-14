@@ -62,6 +62,7 @@ use crate::heap::{
     DescriptorHeap, DescriptorHeapType, HeapError, HeapSlot, PushAllocation, PushRing,
     PushRingConfig, PushTableLayout,
 };
+use crate::pso_cache::{PsoCacheConfig, PsoCacheStats, PsoLibrary, graphics_library_name};
 use crate::resource::{Buffer, ClearHint, GpuFormat, ResourceError, Texture};
 
 /// Maximum colour attachments a D3D12 graphics PSO can declare.
@@ -1906,6 +1907,16 @@ impl PipelineKey {
     pub fn hex(self) -> String {
         format!("{:016x}:{:016x}", self.first, self.second)
     }
+
+    /// The 128-bit digest as 32 hex characters without a separator.
+    ///
+    /// This is the stable token used in `ID3D12PipelineLibrary` names
+    /// ([`pso_cache::graphics_library_name`](crate::pso_cache::graphics_library_name)): it
+    /// contains no character that a debug name or a log line treats specially, and it is the
+    /// same value across runs for the same `CreateInfo`.
+    pub fn compact_hex(self) -> String {
+        format!("{:016x}{:016x}", self.first, self.second)
+    }
 }
 
 const FNV_OFFSET_A: u64 = 0xcbf2_9ce4_8422_2325;
@@ -2059,8 +2070,141 @@ impl<V> IdentityCache<V> {
     }
 }
 
-/// The graphics pipeline cache.
-pub type PipelineCache = IdentityCache<GraphicsPipeline>;
+/// The graphics pipeline cache plus the optional persistent `ID3D12PipelineLibrary`.
+///
+/// The in-memory half is exactly [`IdentityCache<GraphicsPipeline>`](IdentityCache); the
+/// `Deref`/`DerefMut` impls keep the historical `lookup`/`remove`/`stats`/... call sites
+/// source-compatible. [`Self::get_or_create`] adds the disk path: a library hit returns the
+/// driver's stored PSO without `CreateGraphicsPipelineState`; a miss creates and stores it.
+///
+/// With no library (feature unsupported, `DX12_PSO_CACHE=0`, or any open/write failure) the
+/// behaviour is bit-for-bit the pre-persistence identity cache.
+#[derive(Debug, Default)]
+pub struct PipelineCache {
+    entries: IdentityCache<GraphicsPipeline>,
+    library: Option<PsoLibrary>,
+}
+
+impl PipelineCache {
+    /// An empty in-memory cache with no persistent library.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Open the persistent library with the shipped environment policy and attach it.
+    ///
+    /// This is the session's one-liner; an unsupported/disabled/unusable cache yields an
+    /// in-memory-only cache (the open path logs exactly one evidence line).
+    pub fn with_persistent_library(device: &Device) -> Self {
+        let library = PsoLibrary::open(device, PsoCacheConfig::from_env());
+        Self {
+            entries: IdentityCache::new(),
+            library,
+        }
+    }
+
+    /// Attach an already-opened library (tests and explicit configurations).
+    pub fn with_library(library: PsoLibrary) -> Self {
+        Self {
+            entries: IdentityCache::new(),
+            library: Some(library),
+        }
+    }
+
+    /// The persistent library, when one is open.
+    pub fn library(&self) -> Option<&PsoLibrary> {
+        self.library.as_ref()
+    }
+
+    /// Mutable access for an explicit flush.
+    pub fn library_mut(&mut self) -> Option<&mut PsoLibrary> {
+        self.library.as_mut()
+    }
+
+    /// Detach and return the library (drops it, flushing anything still dirty).
+    pub fn take_library(&mut self) -> Option<PsoLibrary> {
+        self.library.take()
+    }
+
+    /// Serialize the library now; `true` when there is nothing left to write.
+    pub fn flush_library(&mut self) -> bool {
+        self.library.as_mut().is_none_or(PsoLibrary::flush)
+    }
+
+    /// A copy of the persistent-cache counters, when a library is attached.
+    pub fn pso_cache_stats(&self) -> Option<PsoCacheStats> {
+        self.library.as_ref().map(PsoLibrary::stats)
+    }
+
+    /// Resolve `desc` to a pipeline, using the persistent library before creating each PSO.
+    ///
+    /// The root signature is always created/reused through [`RootSignatureCache`] (a pipeline
+    /// library stores PSOs, not root signatures). The library compares the full
+    /// `D3D12_GRAPHICS_PIPELINE_STATE_DESC` on load, so a descriptor change is a miss even if
+    /// the digest bucket is shared.
+    pub fn get_or_create(
+        &mut self,
+        device: &Device,
+        desc: &GraphicsPipelineDesc,
+        roots: &mut RootSignatureCache,
+    ) -> Result<Arc<GraphicsPipeline>, PipelineError> {
+        if let Some(pipeline) = self.entries.lookup(desc) {
+            counter!("gpu.pipeline.cache.hit").inc();
+            return Ok(pipeline);
+        }
+        counter!("gpu.pipeline.cache.miss").inc();
+        desc.validate()?;
+        let plan = desc.root_signature_plan()?;
+        let root = roots.get_or_create(device, &RootSignatureKey::Graphics(plan))?;
+        let pipeline = Arc::new(build_graphics_pipeline(
+            device,
+            desc,
+            root,
+            &mut self.library,
+        )?);
+        let key = pipeline.key;
+        let stored = Arc::new(desc.clone());
+        if !self.entries.insert(stored, Arc::clone(&pipeline)) {
+            // Another descriptor with identical content won the race (single-threaded today,
+            // possible once W6 adds the render thread); return the cached one instead.
+            if let Some(existing) = self.entries.lookup(desc) {
+                return Ok(existing);
+            }
+        }
+        diag!(
+            Level::Debug,
+            "[dx12-gpu] pipeline created key={} vs={}B ps={}B rts={} bindings={} extra_srv={} \
+             extra_uav={} variants={}",
+            key.hex(),
+            desc.vs_bytecode.len(),
+            desc.ps_bytecode.len(),
+            desc.render_target_count(),
+            desc.bindings.len(),
+            desc.extra_srv_registers.len(),
+            desc.extra_uav_registers.len(),
+            if pipeline.without_depth_is_distinct() {
+                2
+            } else {
+                1
+            }
+        );
+        Ok(pipeline)
+    }
+}
+
+impl std::ops::Deref for PipelineCache {
+    type Target = IdentityCache<GraphicsPipeline>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for PipelineCache {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Graphics pipeline
@@ -2157,58 +2301,18 @@ impl GraphicsPipeline {
     }
 }
 
-impl IdentityCache<GraphicsPipeline> {
-    /// Resolve `desc` to a pipeline, creating it (and any missing root signature) on a miss.
-    pub fn get_or_create(
-        &mut self,
-        device: &Device,
-        desc: &GraphicsPipelineDesc,
-        roots: &mut RootSignatureCache,
-    ) -> Result<Arc<GraphicsPipeline>, PipelineError> {
-        if let Some(pipeline) = self.lookup(desc) {
-            return Ok(pipeline);
-        }
-        desc.validate()?;
-        let plan = desc.root_signature_plan()?;
-        let root = roots.get_or_create(device, &RootSignatureKey::Graphics(plan))?;
-        let pipeline = Arc::new(build_graphics_pipeline(device, desc, root)?);
-        let key = pipeline.key;
-        let stored = Arc::new(desc.clone());
-        if !self.insert(stored, Arc::clone(&pipeline)) {
-            // Another descriptor with identical content won the race (single-threaded today,
-            // possible once W6 adds the render thread); return the cached one instead.
-            if let Some(existing) = self.lookup(desc) {
-                return Ok(existing);
-            }
-        }
-        diag!(
-            Level::Debug,
-            "[dx12-gpu] pipeline created key={} vs={}B ps={}B rts={} bindings={} extra_srv={} \
-             extra_uav={} variants={}",
-            key.hex(),
-            desc.vs_bytecode.len(),
-            desc.ps_bytecode.len(),
-            desc.render_target_count(),
-            desc.bindings.len(),
-            desc.extra_srv_registers.len(),
-            desc.extra_uav_registers.len(),
-            if pipeline.without_depth_is_distinct() {
-                2
-            } else {
-                1
-            }
-        );
-        Ok(pipeline)
-    }
-}
-
 fn build_graphics_pipeline(
     device: &Device,
     desc: &GraphicsPipelineDesc,
     root: Arc<RootSignature>,
+    library: &mut Option<PsoLibrary>,
 ) -> Result<GraphicsPipeline, PipelineError> {
     let key = PipelineKey::of(desc);
     let key_text = key.hex();
+    // Stable library names: the digest is name-independent, and the two PSO variants must not
+    // overwrite each other in the library.
+    let depth_library_name = graphics_library_name(key, true);
+    let no_depth_library_name = graphics_library_name(key, false);
 
     // 1) Input layout. The semantic store must outlive `D3D12_INPUT_ELEMENT_DESC::SemanticName`.
     let mut elements: Vec<D3D12_INPUT_ELEMENT_DESC> =
@@ -2295,6 +2399,8 @@ fn build_graphics_pipeline(
         dsv_format,
         "withDepth",
         &key_text,
+        &depth_library_name,
+        library.as_mut(),
     )?;
 
     // 5) The no-depth variant. A PSO with neither RTV nor DSV is illegal, so a pipeline with
@@ -2317,6 +2423,8 @@ fn build_graphics_pipeline(
             DXGI_FORMAT_UNKNOWN,
             "withoutDepth",
             &key_text,
+            &no_depth_library_name,
+            library.as_mut(),
         )?
     } else {
         with_depth.clone()
@@ -2457,6 +2565,8 @@ fn create_graphics_pso(
     dsv_format: DXGI_FORMAT,
     variant: &'static str,
     key: &str,
+    library_name: &str,
+    mut library: Option<&mut PsoLibrary>,
 ) -> Result<ID3D12PipelineState, PipelineError> {
     let input_layout = D3D12_INPUT_LAYOUT_DESC {
         pInputElementDescs: if elements.is_empty() {
@@ -2487,6 +2597,24 @@ fn create_graphics_pso(
     // The PSO desc's root signature field is `ManuallyDrop<Option<..>>`; one AddRef is taken
     // for the call and recovered afterwards so no reference leaks per created variant.
     desc.pRootSignature = std::mem::ManuallyDrop::new(Some(root.clone()));
+
+    // 1) Persistent library first. A hit skips CreateGraphicsPipelineState entirely; the
+    //    runtime compared the full descriptor (including the root signature content), so this
+    //    can only return a PSO this renderer stored for this exact CreateInfo.
+    if let Some(pso) = library
+        .as_mut()
+        .and_then(|library| library.load_graphics(library_name, &desc))
+    {
+        // SAFETY: the field was set exactly once above.
+        let _owned_root = std::mem::ManuallyDrop::into_inner(desc.pRootSignature);
+        counter!("gpu.pipeline.variant.from_library").inc();
+        diag!(
+            Level::Debug,
+            "[dx12-gpu] pso library hit variant={variant} key={key}"
+        );
+        return Ok(pso);
+    }
+
     // SAFETY: every pointer in `desc` (bytecode, input elements, root signature) outlives the
     // call and the out parameter is a valid writable Option for ID3D12PipelineState.
     let created = unsafe {
@@ -2501,6 +2629,11 @@ fn create_graphics_pso(
         hr: hr_code(&error),
         key: key.to_owned(),
     })?;
+    // 2) Persist the freshly created variant. Any library failure is already counted/logged and
+    //    must not fail pipeline creation; the in-memory cache is authoritative.
+    if let Some(library) = library {
+        library.store_graphics(library_name, &pso);
+    }
     counter!("gpu.pipeline.variant.created").inc();
     Ok(pso)
 }

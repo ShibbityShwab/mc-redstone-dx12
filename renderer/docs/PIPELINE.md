@@ -55,6 +55,22 @@ replaced by the block atlas (`CONTRACTS.md` §4, `AGENTS.md` §6).
 Name is still useful: `GraphicsPipelineDesc::with_name` writes the `ID3D12Object` debug name
 (PSO + root signature) so a debug-layer message is attributable without a pointer.
 
+### 2.1 Persistent PSO library
+
+`PipelineCache` optionally owns a persistent `ID3D12PipelineLibrary` (`pso_cache.rs`). The
+identity is still ours: each PSO is stored as `rr-g<compact 32-hex key>-<d|n>`, and the library's
+own descriptor comparison is the final gate. `PipelineCache::get_or_create` keeps its signature;
+a library hit returns the stored PSO without `CreateGraphicsPipelineState`, a miss creates and
+stores it.
+
+The file is wrapped in a versioned header (renderer, adapter LUID, driver, runtime, feature
+level, shader model, compiler; see `PSO-CACHE.md` §4) and written temp-file + atomic rename.
+Version/checksum mismatches delete the file and open an empty library; every other library
+failure falls back to the in-memory cache without failing pipeline creation. The gate is
+`D3D12_FEATURE_SHADER_CACHE` / `D3D12_SHADER_CACHE_SUPPORT_LIBRARY` — the OS runtime
+`ID3D12Device1::CreatePipelineLibrary`, **no Agility requirement**. The full contract, counter
+list and unrun GPU probe are in `renderer/docs/PSO-CACHE.md`.
+
 ## 3. Vertex stride comes from the input layout
 
 `VertexElement` has `location`, `binding`, `format`, `offset`, `step_rate`, `semantic` — and

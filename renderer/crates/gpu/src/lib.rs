@@ -60,6 +60,7 @@ pub mod fence;
 pub mod footprint;
 pub mod heap;
 pub mod pipeline;
+pub mod pso_cache;
 pub mod resource;
 pub mod surface;
 pub mod swapchain;
@@ -114,6 +115,12 @@ pub use pipeline::{
     IdentityCacheStats, PipelineCache, PipelineError, PipelineKey, PrimitiveTopology,
     RasterizerState, RootLayout, RootSignature, RootSignatureCache, RootSignatureKey,
     RootSignaturePlan, ShaderBinding, StaticSamplerPreset, VertexElement, corrected_vertex_strides,
+};
+pub use pso_cache::{
+    CACHE_FILE_NAME, CACHE_FORMAT_VERSION, CacheFileLoad, CacheVersionMismatch, DIRECTORY_ENV,
+    DecodedCacheFile, ENABLE_ENV, IncompatibleKind, PsoCacheConfig, PsoCacheFileError,
+    PsoCacheStats, PsoCacheVersion, PsoLibrary, check_version, decode_cache_file,
+    encode_cache_file, graphics_library_name, read_cache_file,
 };
 pub use resource::{
     Barrier, BarrierKind, BarrierQueue, BarrierStats, Buffer, BufferUsage, ClearHint, GpuFormat,
