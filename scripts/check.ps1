@@ -1,6 +1,6 @@
 # check.ps1 - one command that answers "is this checkout still good?".
 #
-#   .\scripts\check.ps1                 # build native + java, then full matrix vs baseline
+#   .\scripts\check.ps1                 # build Rust DLL + java, then full matrix vs baseline
 #   .\scripts\check.ps1 -Fast           # build, then one smoke scenario (~15 s in-world)
 #   .\scripts\check.ps1 -SkipBuild      # gate the already-built payload
 #   .\scripts\check.ps1 -KeepClient     # leave the client in-world when done
@@ -79,10 +79,10 @@ Write-Host ("scenarios: " + $Scenarios)
 Write-Host ("baseline : " + $baselinePath)
 
 # ---------------------------------------------------------------------------
-# 1. Build (native from native/, java from java-mod/) unless -SkipBuild.
+# 1. Build (Rust renderer from renderer/, java from java-mod/) unless -SkipBuild.
 # ---------------------------------------------------------------------------
 if (-not $SkipBuild) {
-    $null = Invoke-Step 'build native' (Join-Path $PSScriptRoot 'build-native-26.4.ps1') @('-RepoRoot', $repo)
+    $null = Invoke-Step 'build renderer' (Join-Path $PSScriptRoot 'build-renderer.ps1') @('-RepoRoot', $repo)
     $deployArgs = @('-NoLaunch', '-RepoRoot', $repo)
     if ($InstanceId) { $deployArgs += @('-InstanceId', $InstanceId) }
     if ($PidScoped) { $deployArgs += @('-PidScoped') }

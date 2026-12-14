@@ -1,7 +1,13 @@
 # Redstone Render — native renderer (Rust)
 
-This directory is the **new native renderer**. The C++ tree in `../native/` is frozen at tag
-`cpp-reference-2026-12-13` and is used only as the behavioural oracle; do not add features there.
+This directory is the **native renderer and the only native tree**. The C++ renderer was frozen at
+tag `cpp-reference-2026-12-13` and deleted from the working tree at W7; it is provenance only, not a
+build input. Read `../docs/W7-CUTOVER-2026-12-14.md` for the cutover record, remaining references
+and rollback plan.
+
+**Provenance convention:** a `native/...` path anywhere under `renderer/` (source comments, doc
+tables, test pins) names a file in that frozen tag, not in HEAD. Tests that actually compare against
+those files skip unless `REDSTONE_CPP_ORACLE_ROOT` points at a tag worktree.
 
 ## Contract
 
@@ -39,6 +45,9 @@ This directory is the **new native renderer**. The C++ tree in `../native/` is f
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\scripts\build-renderer.ps1
 # output: renderer/out/dx12_mc.dll (+ target/release/redstone_native.pdb)
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\scripts\test-renderer.ps1
+# CPU-only cargo test --workspace; GPU probes are #[ignore]d in the source
 ```
 
 The build script resolves the MSVC environment through `scripts/common.ps1` (same resolution order as
@@ -50,5 +59,6 @@ the C++ build), uses a repo-local TMP, and copies the cdylib to `dx12_mc.dll`.
 2. Do not edit `../native/`, the Java mod, or another crate without an explicit task scope.
 3. `cargo check -p <crate>` must pass before handing off; `cargo clippy -p <crate> -- -D warnings` for
    finished modules.
-4. Keep the C++ oracle runnable: the old DLL can still be deployed for A/B evidence until W7.
+4. The C++ oracle is tag-only after W7: `git worktree add ..\cpp-oracle cpp-reference-2026-12-13`
+   and point provenance tests at it with `REDSTONE_CPP_ORACLE_ROOT`. Do not restore it to `HEAD`.
 5. No NVIDIA/Intel code paths, no new SDKs, no `todo!()` in shipped paths.

@@ -6,10 +6,10 @@
 # Why this file exists: the scripts used to hardcode
 #   C:\Users\<user>\...\default-workspace            (the author's machine)
 # and its live build trees (dx12native\, dx12port-loom-26.4\, bench\).  The repo
-# now owns the sources (native\, java-mod\, scripts\), so every path is derived
-# from THIS checkout.  Anything that cannot live in the repo (JDK, MSVC, CMake,
-# Ninja, the NVIDIA NGX SDK, AMD's signed FSR runtime DLLs, the Prism instance)
-# is resolved in this order:
+# now owns the sources (renderer\, java-mod\, scripts\), so every path is derived
+# from THIS checkout.  Anything that cannot live in the repo (JDK, MSVC,
+# AMD's signed FSR runtime DLLs, the Prism instance, fabric-api) is resolved in
+# this order:
 #
 #     1. explicit script parameter
 #     2. environment variable (see the name in each resolver)
@@ -83,53 +83,6 @@ function Resolve-Dx12Jdk([string]$Explicit, [string]$RepoRoot) {
         "(Searched Program Files, Eclipse Adoptium, and the legacy layout beside the repo.)")
 }
 
-function Resolve-Dx12Ngx([string]$Explicit, [string]$RepoRoot) {
-    $candidates = @()
-    if ($Explicit) { $candidates += $Explicit }
-    if ($env:DX12_NGX_ROOT) { $candidates += $env:DX12_NGX_ROOT }
-    $candidates += (Join-Path $RepoRoot 'native\third_party\dlss')
-    $candidates += (Join-Path $RepoRoot 'DLSS')
-    $legacy = Get-Dx12LegacyWorkspace $RepoRoot
-    $candidates += (Join-Path $legacy 'dx12native\DLSS')
-    foreach ($c in $candidates) {
-        if (-not $c) { continue }
-        $header = Join-Path $c 'include\nvsdk_ngx.h'
-        $lib = Join-Path $c 'lib\Windows_x86_64\x64\nvsdk_ngx_d.lib'
-        if ((Test-Path -LiteralPath $header) -and (Test-Path -LiteralPath $lib)) {
-            return (Resolve-Path -LiteralPath $c).Path
-        }
-    }
-    throw ("NVIDIA NGX (DLSS) SDK not found. Pass -NgxRoot <sdk-root> or set DX12_NGX_ROOT; " +
-        "the directory must contain include\nvsdk_ngx.h and lib\Windows_x86_64\x64\nvsdk_ngx_d.lib. " +
-        "It is not committed to the repo (NVIDIA SDK).")
-}
-
-function Resolve-Dx12Cmake([string]$Explicit, [string]$RepoRoot) {
-    $candidates = @()
-    if ($Explicit) { $candidates += $Explicit }
-    if ($env:DX12_CMAKE) { $candidates += $env:DX12_CMAKE }
-    $cmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
-    if ($cmd) { $candidates += $cmd.Source }
-    $legacy = Get-Dx12LegacyWorkspace $RepoRoot
-    $candidates += (Get-Dx12VersionedChild @((Join-Path $legacy 'tools\cmake\*\bin\cmake.exe')))
-    $hit = Find-Dx12Existing $candidates
-    if ($hit) { return $hit }
-    throw "cmake.exe not found. Add CMake to PATH, or pass -CmakeExe / set DX12_CMAKE."
-}
-
-function Resolve-Dx12Ninja([string]$Explicit, [string]$RepoRoot) {
-    $candidates = @()
-    if ($Explicit) { $candidates += $Explicit }
-    if ($env:DX12_NINJA) { $candidates += $env:DX12_NINJA }
-    $cmd = Get-Command ninja.exe -ErrorAction SilentlyContinue
-    if ($cmd) { $candidates += $cmd.Source }
-    $legacy = Get-Dx12LegacyWorkspace $RepoRoot
-    $candidates += (Join-Path $legacy 'tools\ninja\ninja.exe')
-    $hit = Find-Dx12Existing $candidates
-    if ($hit) { return $hit }
-    throw "ninja.exe not found. Add Ninja to PATH, or pass -NinjaExe / set DX12_NINJA."
-}
-
 function Resolve-Dx12VcVars([string]$Explicit) {
     $candidates = @()
     if ($Explicit) { $candidates += $Explicit }
@@ -190,7 +143,6 @@ function Find-Dx12FsrDll([string]$InstanceName, [string]$SdkName, [string]$RepoR
     $dirs = @()
     if ($ExplicitDir) { $dirs += $ExplicitDir }
     if ($env:DX12_FSR_DLL_DIR) { $dirs += $env:DX12_FSR_DLL_DIR }
-    $dirs += (Join-Path $RepoRoot 'native\runtime')
     $dirs += (Join-Path $RepoRoot 'tools\fsr-sdk-2.4\signedbin')
     $legacy = Get-Dx12LegacyWorkspace $RepoRoot
     $dirs += (Join-Path $legacy 'tools\fsr-sdk-2.4\signedbin')
@@ -223,7 +175,6 @@ function Resolve-Dx12FabricApi([string]$Explicit, [string]$RepoRoot, [string]$Mc
     if ($installed) { return $installed.FullName }
     $legacy = Get-Dx12LegacyWorkspace $RepoRoot
     $cands = @(
-        (Join-Path $RepoRoot 'native\runtime\fabric-api-0.169.2+26.4.jar'),
         (Join-Path $legacy '.tmp\fabric-api-26.4\fabric-api-0.169.2+26.4.jar')
     )
     $hit = Find-Dx12Existing $cands

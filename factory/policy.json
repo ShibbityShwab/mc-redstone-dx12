@@ -11,14 +11,14 @@
   },
   "tiers": {
     "unit": {
-      "description": "CPU harnesses plus static contracts; no client launch",
+      "description": "Rust CPU test suite (cargo test --workspace), ABI contract plus static contracts; no client launch",
       "gpu": false,
       "client": false,
       "timeoutSec": 600
     },
     "shader": {
-      "description": "Authored HLSL sun-cone harness plus offscreen dx12host self-tests and a PIX capture sensor on DXR; GPU lease required",
-      "gpu": true,
+      "description": "CPU shader-catalog suite plus static contracts. W7 deleted the C++ dx12host/PIX/sun-cone sensors; Rust GPU probes are pending a GPU-lease runner (docs/W7-CUTOVER-2026-12-14.md)",
+      "gpu": false,
       "client": false,
       "reportOnly": true,
       "timeoutSec": 900
@@ -114,9 +114,7 @@
     "gateChecks": [
       "static.*",
       "unit.*",
-      "shader.dx12host",
-      "shader.sun_cone (report-only until CASE-0001 is fixed)",
-      "shader.pix_capture (report-only; artifact-classified)",
+      "shader.renderer_catalog",
       "smoke.check",
       "gfx.suite",
       "gfx.safety",
@@ -135,26 +133,6 @@
     "note": "Only deterministic checks close a case (case accept); LLM judges never override a failing deterministic check."
   },
   "sensors": {
-    "dx12host": {
-      "tier": "shader",
-      "script": "native/tests/build-and-run-dx12host.ps1",
-      "exports": [
-        "dxrSmokeTestStandalone",
-        "fsr4SmokeTestStandalone",
-        "rtDenoiseSmokeTestStandalone",
-        "nrcGiSelfTestStandalone"
-      ],
-      "classify": "PASS lines, never the process exit code: teardown can crash after a successful export",
-      "artifacts": "factory/runs/<id>/dx12host/"
-    },
-    "pixCapture": {
-      "tier": "shader",
-      "script": "native/tests/build-and-run-pix-capture.ps1",
-      "target": "native/tools/pix_present_test.cpp (Present-capable fixture; PIX GPU capture is Present-delimited)",
-      "requires": "PIX pixtool; event-list/counters additionally need Windows Developer Mode",
-      "classify": "wpix > 100 KiB and png exist; report-only",
-      "reportOnly": true
-    },
     "deviceHung": {
       "check": "guard.device_hung",
       "mode": "report-only",
@@ -206,6 +184,6 @@
     "manual": "python factory/cli.py tick --tier unit",
     "schedule": "DSH schedule_create, daily 09:00 Asia/Bangkok, target this controller session (enabled 2026-12-12)",
     "failure": "tick creates/updates cases from failed checks",
-    "crash": "PIX capture sensor + dx12host self-tests cover the crash/device-loss evidence channel"
+    "crash": "client tiers' guard.device_hung + DRED gates cover the crash/device-loss evidence channel; the C++ dx12host/PIX sensors were deleted at W7 and their Rust GPU runner is an open item"
   }
 }

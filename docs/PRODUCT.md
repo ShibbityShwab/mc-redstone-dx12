@@ -12,9 +12,10 @@ Minecraft's redstone mechanic and with AMD's "Redstone" codename, so any public 
 
 1. **Platform: confirmed.** Official Minecraft Java 26.4 + Fabric + Realms + existing mods is a hard
    requirement. No standalone client, no Horizon base.
-2. **Native migration: full big-bang freeze-and-rewrite in Rust.** The C++ renderer is frozen as a
-   reference/oracle; there is no dual-implementation shim and no long-lived C++ fallback. The new native
-   tree is Rust from the start; the Java adapter stays (Minecraft is Java).
+2. **Native migration: full big-bang freeze-and-rewrite in Rust.** The migration completed at the W7
+   cutover (2026-12-14): the C++ renderer is deleted from the working tree and remains only at tag
+   `cpp-reference-2026-12-13` as provenance/oracle. There is no dual-implementation shim and no
+   long-lived C++ fallback. The native tree is Rust; the Java adapter stays (Minecraft is Java).
 3. **Hardware: RDNA4 only** with the AMD FidelityFX "Redstone" SDK. No NVIDIA/NGX/DLSS/DLSS-G/Reflex,
    no Intel XeSS. Non-RDNA4 GPUs are unsupported on this product line (clear unsupported message, not
    a fallback renderer).
@@ -170,7 +171,8 @@ Minecraft Java 26.4 official client
   W1 pure leaves (math, 26.4 packed-vertex decode, config, diagnostics, descriptor/stride contract
   types) → W2 device/heaps/PSO/barriers/swapchain/surface → W3 raster/HUD/blit/LOD passes → W4 DXR/RT →
   W5 FFX (upscale → FG → RR → NRC) → W6 integration/parity/fix → W7 cutover: delete C++ and the C++
-  build lane, one native tree.
+  build lane, one native tree (done on branch `swarm/w7-dryrun`, 2026-12-14;
+  `docs/W7-CUTOVER-2026-12-14.md`).
 * **Verification is the bottleneck, not code generation.** The factory's unit tier is the inner loop;
   gfx/core tiers need the one GPU/client lease; differential C++/Rust captures and the 10-minute soak
   are the serious gates. This is why the "100 agents write the renderer" plan is not the right shape.
@@ -189,9 +191,10 @@ clippy `-D warnings`, nextest, proptest, Miri/Kani for pure logic, cargo-deny/ve
 `#![forbid(unsafe_code)]` outside `ffi`/`ffx-sys`, and an unsafe-block budget in CI.
 
 **Effort reality:** ~9–15 engineer-months to full parity is a defensible human estimate; the agent
-swarm can compress calendar time only as far as verification allows. Big-bang means there is no
-partially shipped Rust renderer during the rewrite; the C++ tree stays in git as the oracle and can
-still be built/deployed for A/B evidence until cutover. Do not promise a date before W2 compiles.
+swarm can compress calendar time only as far as verification allows. Big-bang meant there was no
+partially shipped Rust renderer during the rewrite; the C++ tree remains in git at tag
+`cpp-reference-2026-12-13` for provenance and tag-checkout A/B evidence, but is no longer in HEAD or
+the build lane (W7).
 
 ## 8. Naming and standardization (the "one bench" rule)
 
@@ -199,7 +202,7 @@ still be built/deployed for A/B evidence until cutover. Do not promise a date be
    baseline. The deprecated single-pass wrapper was deleted and its v1 spec archived as
    `docs/archive/HARNESS-26.4.md`; the sweep covered `factory/cli.py`, its tests, scenarios, the s5
    scripts and every live doc (done 2026-12-13).
-2. **Tools are unversioned**: `build-native.ps1`, `deploy.ps1` (Minecraft/Fabric versions come from
+2. **Tools are unversioned**: `build-renderer.ps1`, `deploy.ps1` (Minecraft/Fabric versions come from
    `java-mod/gradle.properties`, not filenames). No `v1/v2/v3` suffixes except third-party SDK
    versions; history lives in git.
 3. **One product identity**: mod id `redstonerender`, name "Redstone Render", jar
@@ -238,7 +241,7 @@ still be built/deployed for A/B evidence until cutover. Do not promise a date be
 6. Write the W0 porting manifest (every C++ translation unit → target crate/module, dependencies,
    hazards, tests) and mirror it into factory cases/write scopes.
 7. Start W1 in 8-agent waves; keep the frozen C++ renderer deployable for A/B until the Rust DLL is
-   benchmarkable.
+   benchmarkable, then cut over (W7). The C++ tree is now tag-only.
 
 Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency changes, merge to main.
 
@@ -246,8 +249,8 @@ Owner gates that remain yours: shipped defaults, visual quality, SDK/dependency 
 
 1. **Platform constraint — DECIDED 2026-12-13:** official Java + Fabric + Realms with existing mods is
    a hard requirement.
-2. **Rust shape — DECIDED 2026-12-13:** full big-bang freeze-and-rewrite. C++ frozen as reference; no
-   shim; Rust native tree from scratch.
+2. **Rust shape — DECIDED 2026-12-13, completed at W7:** full big-bang freeze-and-rewrite. C++ frozen
+   as reference (tag-only after the cutover); no shim; Rust native tree from scratch.
 3. **Name — working name Redstone Render adopted; final public name TBD** (neutral alternative remains
    possible before public release).
 4. **v1 scope — TBD.** Default: Rust parity with the current feature set and stability first; new

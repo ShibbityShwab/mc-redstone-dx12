@@ -1,17 +1,19 @@
 # JNI ABI v1 — Redstone Render native renderer
 
 **Generated file. Do not edit by hand.** `python renderer/tools/abi/gen_abi.py` regenerates
-this document and the Rust stubs in `renderer/crates/native/src/exports/`.
+this document; add `--emit-rust` to regenerate the stub scaffold in
+`renderer/crates/native/src/exports/` (the checked-in stubs contain real bodies, so that
+step is opt-in).
 
 ## Summary
 
 - Java class: `com.xgdt.dx12.dx12.Dx12Native`; every method is `public static native`.
 - Java native declarations: **197**.
-- Frozen C++ DLL (`native/out/dx12_mc.dll`, tag `cpp-reference-2026-12-13`) `Java_*` exports: **199**.
+- Frozen C++ DLL `Java_*` exports: **199** (committed `dumpbin` snapshot `renderer/tools/abi/data/cpp-exports.txt`; source tree at tag `cpp-reference-2026-12-13`, deleted from the working copy at W7).
 - Frozen C++ DLL total named exports: **208**; the other **9** are standalone (non-JNI) C test entry points outside ABI v1.
 - Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **199** `Java_*` names; `gen_abi.py --check` gates the source-side contract.
 - Orphan exports (native symbol, no Java declaration): **2**.
-- Exports with no Java call site outside `Dx12Native.java`: **50** (declared and exported, never invoked by the adapter today).
+- Exports with no Java call site outside `Dx12Native.java`: **56** (declared and exported, never invoked by the adapter today).
 
 The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI
 return/parameter categories. A generated Rust stub returns a safe default so the Java adapter
@@ -20,7 +22,7 @@ still loads; each wave replaces its stubs with real behaviour.
 ## Verification (W0 scaffold, recorded 2026-12-13)
 
 - `scripts/build-renderer.ps1`: `cargo build --release` exit 0; produces `renderer/out/dx12_mc.dll`.
-- `dumpbin /exports` on the Rust DLL vs the frozen C++ DLL: **199/199** `Java_*`
+- `dumpbin /exports` on the Rust DLL vs the frozen snapshot: **199/199** `Java_*`
   names, `missing=0 extra=0` (`gen_abi.py --verify-dll renderer/out/dx12_mc.dll`).
 - Temp-JVM smoke (`System.load` + reflective invoke of every declaration, no Minecraft):
   **197/197** Java natives resolved, 0 failures; `dx12CreateDevice` returned the probe
@@ -79,7 +81,7 @@ does not reproduce them:
 
 ### Declared but never called (porting-priority evidence)
 
-**50 of 199** exports have zero `Dx12Native.<method>` call sites outside the
+**56 of 199** exports have zero `Dx12Native.<method>` call sites outside the
 declaration class. The frozen DLL still implements them, so ABI v1 keeps the symbols, but they are
 not on the critical path for parity and most are listed with wave W6 (permanent stub) rather than
 being ported. Counts below are a static grep of `java-mod/src/main/java` at this commit.
@@ -126,20 +128,26 @@ being ported. Counts below are a static grep of `java-mod/src/main/java` at this
 | `dx12CreateHiddenWindow` | 0 | `redstone-gpu` | W2 | 0 Java call sites; kept for device probes |
 | `dx12DestroyHiddenWindow` | 0 | `redstone-gpu` | W2 | — |
 | `dx12DlssIsFgActive` | 0 | `redstone-native` | W6 | AMD-only product (PRODUCT 6): no NGX path; permanent false stub. 0 Java call sites |
+| `dx12DlssIsFgAvailable` | 0 | `redstone-native` | W6 | AMD-only product: permanent false stub |
 | `dx12DlssIsSrActive` | 0 | `redstone-native` | W6 | AMD-only product: permanent false stub. 0 Java call sites |
 | `dx12DrawIndexedIndirectCount` | 0 | `redstone-abi` | W6 | ORPHAN: exported by the frozen DLL but has no Java declaration and no Java caller; ABI v1 keeps a false stub |
 | `dx12ExecuteBundle` | 0 | `redstone-gpu` | W6 | dead: 0 Java call sites (audit 2.10) |
 | `dx12GetActiveColorTexture` | 0 | `redstone-gpu` | W2 | 0 Java call sites |
 | `dx12GetFsr4Status` | 0 | `redstone-ffx` | W5 | 0 Java call sites |
+| `dx12GetNgxStatus` | 0 | `redstone-native` | W6 | AMD-only product: permanent unavailable text. Java UI still queries it until the W6 cleanup |
+| `dx12GetXessStatus` | 0 | `redstone-native` | W6 | AMD-only product: permanent unavailable text |
 | `dx12RtDenoiseSmokeTest` | 0 | `redstone-rt` | W4 | 0 Java call sites; offline acceptance probe |
 | `dx12RtGbufferWaterMask` | 0 | `redstone-abi` | W6 | ORPHAN: no Java declaration; superseded by the waterMask argument of dx12RtGbufferFrame; ABI v1 keeps a no-op stub |
 | `dx12RtHandDenoiseMeasure` | 0 | `redstone-rt` | W4 | 0 Java call sites; offline acceptance probe |
+| `dx12SetDlssConfig` | 0 | `redstone-native` | W6 | AMD-only product: no NGX path; permanent false stub |
+| `dx12SetNgxConfig` | 0 | `redstone-native` | W6 | AMD-only product: permanent no-op stub |
+| `dx12SetXessConfig` | 0 | `redstone-native` | W6 | AMD-only product: no XeSS path; permanent false stub |
 | `dx12XessIsActive` | 0 | `redstone-native` | W6 | AMD-only product: permanent false stub. 0 Java call sites |
 | `dx12XessIsAvailable` | 0 | `redstone-native` | W6 | AMD-only product: permanent false stub. 0 Java call sites |
 
 ### Documentation drift
 
-`AGENTS.md` and earlier docs claim **173 exports**; `docs/PRODUCT.md` says 197 natives / 199
+Pre-W2 docs claimed **173 exports**; `AGENTS.md`/`docs/PRODUCT.md` now state the measured 197/199
 exports. Measured on the frozen tag: **197** Java declarations, **199**
 `Java_*` exports, **2** orphans. The 173 figure is stale; the two orphan symbols are
 the entire difference between the Java declaration count and the export count.
@@ -151,9 +159,10 @@ no-ops or are dropped from the contract together with a Java-side change.
 ## Regeneration
 
 ```powershell
-# refresh the raw DLL export snapshot (MSVC build tools / dumpbin required)
-python renderer/tools/abi/gen_abi.py --dump-exports
-# regenerate renderer/docs/ABI.md + the Rust stubs
+# refresh the raw DLL export snapshot from a tag check-out (MSVC/dumpbin required)
+#   git worktree add ..\cpp-oracle cpp-reference-2026-12-13
+#   python renderer/tools/abi/gen_abi.py --dump-exports --dll ..\cpp-oracle\native\out\dx12_mc.dll
+# regenerate renderer/docs/ABI.md (add --emit-rust only to rebuild the stub scaffold)
 python renderer/tools/abi/gen_abi.py
 # contract check (Java declarations vs frozen export snapshot vs manifest)
 python renderer/tools/abi/gen_abi.py --check
@@ -164,6 +173,14 @@ python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
 
 The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curated metadata
 (one-line semantics, target crate, target wave) is `renderer/tools/abi/abi_manifest.json`.
+
+## W7 provenance
+
+The C++ tree (`native/`) and its build lane were deleted at W7 (2026-12-14). The
+`--check` mode therefore reads the committed export snapshot and manifest only; it does
+not need `native/src/`. A tag check-out can still be supplied with `--cpp-src` to parse
+the frozen JNI bridges, and the two orphan signatures are stored in the manifest so
+regeneration works without the tree.
 
 ## Java contract notes
 
@@ -274,10 +291,10 @@ The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curate
 | 84 | `dx12DlssBeginFrame` | `public static native void dx12DlssBeginFrame(boolean active, boolean notRenderingGameFrames)` | `(ZZ)V` | Starts the per-frame depth/camera capture that feeds DLSS and the AMD temporal paths. | `redstone-ffx` | W5 | 2 |
 | 85 | `dx12DlssCaptureFrame` | `public static native boolean dx12DlssCaptureFrame(long ctx, long surface, long depthTex, float[] data)` | `(JJJ[F)Z` | Captures depth + a 98-float camera block and generates motion vectors in the shared capture path. | `redstone-ffx` | W5 | 1 |
 | 86 | `dx12DlssIsFgActive` | `public static native boolean dx12DlssIsFgActive()` | `()Z` | True when NGX DLSS frame generation is active. | `redstone-native` | W6 | 0 |
-| 87 | `dx12DlssIsFgAvailable` | `public static native boolean dx12DlssIsFgAvailable()` | `()Z` | True when NGX DLSS frame generation is available. | `redstone-native` | W6 | 1 |
+| 87 | `dx12DlssIsFgAvailable` | `public static native boolean dx12DlssIsFgAvailable()` | `()Z` | True when NGX DLSS frame generation is available. | `redstone-native` | W6 | 0 |
 | 88 | `dx12DlssIsSrActive` | `public static native boolean dx12DlssIsSrActive()` | `()Z` | True when NGX DLSS super resolution is active. | `redstone-native` | W6 | 0 |
 | 89 | `dx12DlssIsSrAvailable` | `public static native boolean dx12DlssIsSrAvailable()` | `()Z` | True when NGX DLSS super resolution is available. | `redstone-native` | W6 | 1 |
-| 90 | `dx12DlssReset` | `public static native void dx12DlssReset()` | `()V` | Resets DLSS temporal history and the AMD FG history on scene/size/config changes. | `redstone-ffx` | W5 | 3 |
+| 90 | `dx12DlssReset` | `public static native void dx12DlssReset()` | `()V` | Resets DLSS temporal history and the AMD FG history on scene/size/config changes. | `redstone-ffx` | W5 | 1 |
 | 91 | `dx12Draw` | `public static native boolean dx12Draw(long ctx, int vertexCount, int instanceCount, int firstVertex, int firstInstance)` | `(JIIII)Z` | Records DrawInstanced on the open pass. | `redstone-gpu` | W2 | 8 |
 | 92 | `dx12DrawIndexed` | `public static native boolean dx12DrawIndexed(long ctx, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance)` | `(JIIIII)Z` | Records DrawIndexedInstanced on the open pass. | `redstone-gpu` | W2 | 3 |
 | 93 | `dx12DrawIndexedIndirect` | `public static native boolean dx12DrawIndexedIndirect(long ctx, long commands, long offset, int drawCount)` | `(JJJI)Z` | Records ExecuteIndirect(DrawIndexedInstanced). | `redstone-gpu` | W2 | 2 |
@@ -303,11 +320,11 @@ The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curate
 | 113 | `dx12GetFenceValue` | `public static native long dx12GetFenceValue(long ctx)` | `(J)J` | Current global queue fence value. | `redstone-gpu` | W2 | 2 |
 | 114 | `dx12GetFsr4Status` | `public static native String dx12GetFsr4Status()` | `()Ljava/lang/String;` | One-line FSR4 status text. | `redstone-ffx` | W5 | 0 |
 | 115 | `dx12GetHdrStatus` | `public static native String dx12GetHdrStatus()` | `()Ljava/lang/String;` | One-line HDR status: mode, display colour space, peak luminance, paper white. | `redstone-gpu` | W2 | 1 |
-| 116 | `dx12GetNgxStatus` | `public static native String dx12GetNgxStatus()` | `()Ljava/lang/String;` | NGX/DLSS status text. | `redstone-native` | W6 | 1 |
+| 116 | `dx12GetNgxStatus` | `public static native String dx12GetNgxStatus()` | `()Ljava/lang/String;` | NGX/DLSS status text. | `redstone-native` | W6 | 0 |
 | 117 | `dx12GetQueueHandle` | `public static native long dx12GetQueueHandle()` | `()J` | Returns the global ID3D12CommandQueue* pointer (0 = uninitialised). | `redstone-gpu` | W2 | 1 |
 | 118 | `dx12GetTimestampFrequency` | `public static native long dx12GetTimestampFrequency()` | `()J` | GPU timestamp frequency in ticks per second. | `redstone-gpu` | W2 | 2 |
 | 119 | `dx12GetTimestampNow` | `public static native long dx12GetTimestampNow(long ctx)` | `(J)J` | Reads the GPU timestamp now (blocking). | `redstone-gpu` | W2 | 1 |
-| 120 | `dx12GetXessStatus` | `public static native String dx12GetXessStatus()` | `()Ljava/lang/String;` | XeSS status text. | `redstone-native` | W6 | 1 |
+| 120 | `dx12GetXessStatus` | `public static native String dx12GetXessStatus()` | `()Ljava/lang/String;` | XeSS status text. | `redstone-native` | W6 | 0 |
 | 121 | `dx12InitAsyncRenderer` | `public static native void dx12InitAsyncRenderer(int workerCount)` | `(I)V` | Starts the dedicated render thread (workerCount is currently ignored). | `redstone-gpu` | W2 | 1 |
 | 122 | `dx12IsListOpen` | `public static native boolean dx12IsListOpen(long ctx)` | `(J)Z` | True when the context's command list is open for recording. | `redstone-gpu` | W2 | 1 |
 | 123 | `dx12IsSurfaceSuboptimal` | `public static native boolean dx12IsSurfaceSuboptimal(long surface)` | `(J)Z` | Whether the last present reported a suboptimal/occluded status. | `redstone-gpu` | W2 | 1 |
@@ -368,17 +385,17 @@ The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curate
 | 178 | `dx12RunDxrSmokeTest` | `public static native String dx12RunDxrSmokeTest()` | `()Ljava/lang/String;` | DXR smoke test: single-triangle BLAS/TLAS, RTPSO, DispatchRays 64x64 and GPU readback. | `redstone-rt` | W4 | 1 |
 | 179 | `dx12SetAmdFgConfig` | `public static native void dx12SetAmdFgConfig(boolean enabled)` | `(Z)V` | Enables the AMD FG swapchain wrapper; must be pushed before the surface is created. | `redstone-ffx` | W5 | 1 |
 | 180 | `dx12SetAmdFgInterpGatePx` | `public static native void dx12SetAmdFgInterpGatePx(int px)` | `(I)V` | Sets the camera-motion gate in pixels above which no interpolated frame is generated. | `redstone-ffx` | W5 | 2 |
-| 181 | `dx12SetDlssConfig` | `public static native boolean dx12SetDlssConfig(boolean sr, int quality, int preset, boolean fg, int frames)` | `(ZIIZI)Z` | Pushes the NGX DLSS super-resolution/frame-generation config. | `redstone-native` | W6 | 1 |
+| 181 | `dx12SetDlssConfig` | `public static native boolean dx12SetDlssConfig(boolean sr, int quality, int preset, boolean fg, int frames)` | `(ZIIZI)Z` | Pushes the NGX DLSS super-resolution/frame-generation config. | `redstone-native` | W6 | 0 |
 | 182 | `dx12SetFrameGenParams` | `public static native void dx12SetFrameGenParams(int mode, float weight)` | `(IF)V` | Legacy CPU-free frame-interpolation knobs (mode, weight); superseded by AMD FG. | `redstone-ffx` | W5 | 1 |
 | 183 | `dx12SetHdrConfig` | `public static native void dx12SetHdrConfig(int mode, int paperWhiteNits)` | `(II)V` | Pushes HDR10 mode and paper-white nits; must precede surface creation because it fixes the swapchain format/colour space. | `redstone-gpu` | W2 | 1 |
 | 184 | `dx12SetHudOverlay` | `public static native void dx12SetHudOverlay(long texture, int width, int height)` | `(JII)V` | Pushes the GUI colour texture blitted over the back buffer after upscaling (0 = off). | `redstone-passes` | W3 | 2 |
 | 185 | `dx12SetIndexBuffer` | `public static native boolean dx12SetIndexBuffer(long ctx, long buffer, int indexType)` | `(JJI)Z` | Binds an index buffer (indexType 0 = R16_UINT, 1 = R32_UINT). | `redstone-gpu` | W2 | 4 |
-| 186 | `dx12SetNgxConfig` | `public static native void dx12SetNgxConfig(String appId, String projectId, String appDataPath)` | `(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V` | Pushes NGX application/project IDs and data path (log only, no render effect). | `redstone-native` | W6 | 1 |
+| 186 | `dx12SetNgxConfig` | `public static native void dx12SetNgxConfig(String appId, String projectId, String appDataPath)` | `(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V` | Pushes NGX application/project IDs and data path (log only, no render effect). | `redstone-native` | W6 | 0 |
 | 187 | `dx12SetPipeline` | `public static native boolean dx12SetPipeline(long ctx, long pipeline, boolean hasDepth)` | `(JJZ)Z` | Binds a graphics pipeline, selecting the with-depth or without-depth PSO variant. | `redstone-gpu` | W2 | 12 |
 | 188 | `dx12SetScissor` | `public static native boolean dx12SetScissor(long ctx, int x, int y, int width, int height)` | `(JIIII)Z` | Sets the scissor rect of the open pass. | `redstone-gpu` | W2 | 2 |
 | 189 | `dx12SetUpscaleParams` | `public static native void dx12SetUpscaleParams(int mode, float sharpness)` | `(IF)V` | Pushes the blit upscale mode (0 = bilinear, 1 = CAS) and sharpness. | `redstone-passes` | W3 | 1 |
 | 190 | `dx12SetVertexBuffer` | `public static native boolean dx12SetVertexBuffer(long ctx, int slot, long buffer, long offset, int stride)` | `(JIJJI)Z` | Binds a vertex buffer view to a slot with an explicit per-vertex stride. | `redstone-gpu` | W2 | 3 |
-| 191 | `dx12SetXessConfig` | `public static native boolean dx12SetXessConfig(boolean enabled, int quality)` | `(ZI)Z` | Pushes the XeSS super-resolution config. | `redstone-native` | W6 | 1 |
+| 191 | `dx12SetXessConfig` | `public static native boolean dx12SetXessConfig(boolean enabled, int quality)` | `(ZI)Z` | Pushes the XeSS super-resolution config. | `redstone-native` | W6 | 0 |
 | 192 | `dx12Submit` | `public static native long dx12Submit(long ctx)` | `(J)J` | Executes the recorded list, signals the queue fence and returns the new fence value. | `redstone-gpu` | W2 | 2 |
 | 193 | `dx12SurfacePresentModes` | `public static native int[] dx12SurfacePresentModes()` | `()[I` | Returns the supported present-mode ordinals for the swapchain. | `redstone-gpu` | W2 | 1 |
 | 194 | `dx12UnmapBuffer` | `public static native void dx12UnmapBuffer(long bufferHandle)` | `(J)V` | Unmaps a buffer previously mapped by dx12MapBuffer. | `redstone-gpu` | W2 | 1 |

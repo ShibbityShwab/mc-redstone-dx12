@@ -47,11 +47,11 @@ arguments, runs without a shell, and returns one JSON object.
 
 ## Loop
 
-- Inner: `run start --tier unit` (~10 s CPU), `run wait`, `run report`. Use after every
-  native/static edit.
-- Shader: `run start --tier shader` (GPU lease). Runs the offscreen dx12host self-tests
-  (PASS-line classified), the PIX capture sensor (report-only) and the sun-cone harness
-  (report-only while CASE-0001 is red).
+- Inner: `run start --tier unit` (CPU only; a warm `cargo test --workspace` is tens of
+  seconds), `run wait`, `run report`. Use after every renderer/static edit.
+- Shader: `run start --tier shader` (CPU only after W7). Runs the Rust shader-catalog suite
+  plus static contracts. The C++ dx12host/PIX/sun-cone sensors were deleted with `native/`;
+  a Rust GPU-lease runner that replaces them is an open W7 item, not a hidden fallback.
 - Integration: `run start --tier integration` (quiet machine, client lease): static
   contracts + user-hold refusal + unowned-kill refusal cases + save guard + one PID-scoped
   smoke run on `DX12-26.4-factory`. This is the acceptance lane for the integration lane

@@ -7,10 +7,12 @@ hardware ray-traced sun shadows.
 It is distributed as a Fabric mod **plus** a native `dx12_mc.dll` — because Minecraft Java is a Java game
 whose renderer is swappable. See [Architecture](#architecture) for why that is not a shortcut.
 
-> **Rewrite in progress (2026-12-13):** the native renderer is being rewritten in Rust under `renderer/`.
-> The C++ tree in `native/` is frozen at tag `cpp-reference-2026-12-13`; this README describes that
-> baseline until the Rust renderer reaches parity. The authoritative product definition is
-> `docs/PRODUCT.md`; current state and open issues are in `docs/STATUS.md`.
+> **W7 cutover dry-run (2026-12-14):** the native renderer is Rust under `renderer/`; the C++ tree
+> `native/` was deleted from this branch and remains only at tag `cpp-reference-2026-12-13` as
+> provenance/oracle. `renderer/out/dx12_mc.dll` is the only native artifact. The feature table below
+> records the frozen reference renderer's measured baseline, which is the Rust parity target. The
+> authoritative product definition is `docs/PRODUCT.md`; current state and open issues are in
+> `docs/STATUS.md`; the cutover record and rollback plan are in `docs/W7-CUTOVER-2026-12-14.md`.
 
 > **Status: experimental.** It runs, renders and is usable, but several defects are open (see
 > [Known issues](#known-issues)). Not affiliated with Mojang, Microsoft, NVIDIA or AMD.
@@ -26,15 +28,15 @@ Minecraft 26.4 (Java) — world, entities, physics, UI, networking
 java-mod/ (Fabric mod)        ← implements that API as a D3D12 backend
         │  every pipeline / command / resource → JNI
         ▼
-native/ (dx12_mc.dll, C++)    ← the actual renderer
-        device · queues · swapchain · PSOs · heaps · barriers
-        + FSR 4 upscaling        (fsr4_upscale.cpp)
-        + FSR Ray Regeneration   (fsr_ray_regeneration.cpp)
-        + FSR Frame Generation   (amd_fg.cpp)
-        + FSR Radiance Caching   (fsr_radiance_cache.cpp, nrc_gi.cpp)
-        + DXR sun-cone shadows   (dx12_rt_scene.cpp + shaders/rt_sun_cone_shadow.hlsl)
-        + hand denoiser          (rt_hand_denoise.cpp)
-        + G-buffer               (rt_gbuffer.cpp; automatic inside rt_denoise=1)
+renderer/ (dx12_mc.dll, Rust) ← the actual renderer (the only native tree)
+        device · queues · swapchain · PSOs · heaps · barriers   (crates/gpu)
+        + FSR 4 upscaling        (crates/ffx)
+        + FSR Ray Regeneration   (crates/ffx)
+        + FSR Frame Generation   (crates/ffx)
+        + FSR Radiance Caching   (crates/ffx)
+        + DXR sun-cone shadows   (crates/rt + crates/shaders/hlsl/rt_sun_cone_shadow.hlsl)
+        + hand denoiser          (crates/rt)
+        + G-buffer               (crates/rt; automatic inside rt_denoise=1)
 ```
 
 **Why a mod and not a standalone client:** 26.x introduced `renderpearl`, an abstraction layer whose backend
@@ -92,7 +94,7 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 |---|---|
 | Minecraft | 26.4 (Fabric loader 0.20.1, Fabric API 0.169.2+26.4) |
 | JDK | 25 (Temurin 25.0.5.1) |
-| Native toolchain | MSVC 2022 BuildTools, CMake ≥ 3.2x, Ninja, DXC (x64) |
+| Native toolchain | Rust 1.100 (`renderer/rust-toolchain.toml`), MSVC 2022 BuildTools, DXC (x64) |
 | GPU | AMD RDNA4 tested (RX 9070 XT). DXR 1.1 required for shadows; RDNA4 for the ML features |
 | Driver | Adrenalin 26.11.2 (RT + FSR 4 + FG) |
 | OS | Windows 11 |
@@ -111,8 +113,11 @@ $env:JAVA_HOME = "<path-to-jdk-25>"
 $env:GRADLE_USER_HOME = "<path-to-gradle-home>"
 .\gradlew.bat build --no-daemon
 
-# Native renderer (produces native/build-native/bin/dx12_mc.dll)
-.\scripts\build-native-26.4.ps1
+# Native renderer (produces renderer/out/dx12_mc.dll; the only native artifact)
+.\scripts\build-renderer.ps1
+
+# CPU test suite (no GPU, no client; GPU probes are #[ignore]d in the source)
+.\scripts\test-renderer.ps1
 ```
 
 The scripts are **repo-relative**: they derive every path from this checkout and take the
@@ -122,8 +127,8 @@ parameter → env → repo default → legacy layout → clear error):
 | What | Parameter | Environment | Default |
 |---|---|---|---|
 | JDK 25 | `-JdkHome` | `DX12_JDK_HOME` / `JAVA_HOME` | auto-detect |
-| NVIDIA NGX SDK (DLSS) | `-NgxRoot` | `DX12_NGX_ROOT` | `native/third_party/dlss` |
-| CMake / Ninja / MSVC | `-CmakeExe` / `-NinjaExe` / `-VcVars` | `DX12_CMAKE` / `DX12_NINJA` / `DX12_VCVARS` | PATH |
+| MSVC / vcvars | `-VcVars` | `DX12_VCVARS` | auto-detect |
+| DXC (build-time shaders) | — | `DX12_DXC_EXE` / `DX12_DXC_DIR` | `tools/dxc` / PATH |
 | Prism instances | `-PrismInstances` | `PRISM_INSTANCES` | `%APPDATA%\PrismLauncher\instances` |
 | Prism instance | `-InstanceId` | `DX12_INSTANCE` | `DX12-26.4` |
 | AMD signed FSR DLLs | `-FsrDllDir` | `DX12_FSR_DLL_DIR` | SDK/legacy locations |
@@ -162,7 +167,7 @@ per scenario.
 
 ```
 java-mod/     Fabric mod: renderpearl backend, mixins, settings UI, bench entrypoint
-native/       D3D12 renderer: src/, shaders/ (.hlsl), third_party/ (vendored FSR/NGX/XeSS headers), tests/
+renderer/     Rust renderer: crates/ (gpu, passes, rt, ffx, shaders, native), tools/, docs/; out/dx12_mc.dll
 bench/        bench scenarios (scenarios/) and artifacts (matrix-*.jsonl, baseline-matrix.jsonl)
 docs/         status, audits, harness, porting notes, Remix gap analysis, NRC research
 scripts/      build / deploy / benchmark helpers (paths are parameters/env, see Build)

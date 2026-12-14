@@ -5,9 +5,12 @@ Inputs (all repo-relative by default):
   java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java
       the Java half of the contract (the authoritative declaration list)
   renderer/tools/abi/data/cpp-exports.txt
-      raw `dumpbin /exports native/out/dx12_mc.dll` snapshot (the frozen C++ oracle)
-  native/src/jni_bridge*.cpp
-      the C++ half of the contract (current semantics + JNI C signature)
+      raw `dumpbin /exports` snapshot of the frozen C++ DLL at tag
+      `cpp-reference-2026-12-13` (the only C++ ABI artifact in the tree after W7)
+  native/src/jni_bridge*.cpp    [optional]
+      the C++ half of the contract when a tag check-out is available; W7 deleted
+      it from the working tree. `abi_manifest.json` carries the frozen semantics
+      and the two orphan signatures, so --check and regeneration do not need it.
   renderer/tools/abi/abi_manifest.json
       curated per-method metadata: semantics, target crate, target wave, defaults
 
@@ -17,7 +20,10 @@ Outputs:
   renderer/crates/native/src/exports/w1..w6.rs
 
 Modes:
-  (default)           regenerate the doc + stubs from the manifest
+  (default)           regenerate renderer/docs/ABI.md from the manifest
+  --emit-rust         also regenerate the JNI stub scaffold. Opt-in: after W0 the
+                      checked-in stubs contain real implementations, so the
+                      default must never overwrite them.
   --check             verify Java declarations, DLL exports and manifest agree; non-zero on drift
   --survey            print the extraction table used to curate the manifest
   --dump-exports      refresh data/cpp-exports.txt through dumpbin
@@ -233,17 +239,30 @@ def build_methods(
         raise SystemExit("ABI drift:\n  " + "\n  ".join(problems))
 
     methods: list[Method] = []
+    orphan_signatures = manifest.get("orphan_signatures") or {}
     for entry in entries:
         name = entry["name"]
         if entry["crate"] not in CRATES:
             raise SystemExit(f"{name}: bad crate {entry['crate']!r}")
         if entry["wave"] not in WAVES:
             raise SystemExit(f"{name}: bad wave {entry['wave']!r}")
+        cpp_export = cpp.get(name)
+        if cpp_export is None and name in orphan_signatures:
+            # W7 deleted native/src, so the two orphan signatures live in the
+            # manifest as frozen provenance instead of being parsed from C++.
+            signature = orphan_signatures[name]
+            cpp_export = CppExport(
+                name=name,
+                ret=signature["ret"],
+                params=[tuple(param) for param in signature.get("params", [])],
+                body=[],
+                source="abi_manifest.json (frozen at cpp-reference-2026-12-13)",
+            )
         methods.append(
             Method(
                 name=name,
                 java=java.get(name),
-                cpp=cpp.get(name),
+                cpp=cpp_export,
                 semantics=entry["semantics"],
                 crate=entry["crate"],
                 wave=entry["wave"],
@@ -414,7 +433,12 @@ def emit_doc(
 ) -> None:
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
-    stale = [m for m in methods if m.java is not None and m.cpp is None]
+    # "Stale" means the Java class declares a native that the frozen DLL does not
+    # export. It must be computed from the snapshot, not from `m.cpp`: after W7
+    # there are no parsed C++ bridge sources, and every Java method would look
+    # stale if `m.cpp is None` were the test.
+    export_names = {symbol[len(SYMBOL_PREFIX):] for symbol in java_exports}
+    stale = [m for m in methods if m.java is not None and m.name not in export_names]
     uncalled = [m for m in methods if callers.get(m.name, 0) == 0]
     by_crate = {c: 0 for c in CRATES}
     by_wave = {w: 0 for w in WAVES}
@@ -426,13 +450,17 @@ def emit_doc(
         "# JNI ABI v1 — Redstone Render native renderer",
         "",
         "**Generated file. Do not edit by hand.** `python renderer/tools/abi/gen_abi.py` regenerates",
-        "this document and the Rust stubs in `renderer/crates/native/src/exports/`.",
+        "this document; add `--emit-rust` to regenerate the stub scaffold in",
+        "`renderer/crates/native/src/exports/` (the checked-in stubs contain real bodies, so that",
+        "step is opt-in).",
         "",
         "## Summary",
         "",
         f"- Java class: `{JNI_CLASS}`; every method is `public static native`.",
         f"- Java native declarations: **{len(java)}**.",
-        f"- Frozen C++ DLL (`native/out/dx12_mc.dll`, tag `cpp-reference-2026-12-13`) `Java_*` exports: **{len(java_exports)}**.",
+        f"- Frozen C++ DLL `Java_*` exports: **{len(java_exports)}** "
+        "(committed `dumpbin` snapshot `renderer/tools/abi/data/cpp-exports.txt`; "
+        "source tree at tag `cpp-reference-2026-12-13`, deleted from the working copy at W7).",
         f"- Frozen C++ DLL total named exports: **{len(java_exports) + len(other_exports)}**; the other "
         f"**{len(other_exports)}** are standalone (non-JNI) C test entry points outside ABI v1.",
         f"- Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **{len(java_exports)}** `Java_*` names; "
@@ -448,7 +476,7 @@ def emit_doc(
         "## Verification (W0 scaffold, recorded 2026-12-13)",
         "",
         "- `scripts/build-renderer.ps1`: `cargo build --release` exit 0; produces `renderer/out/dx12_mc.dll`.",
-        f"- `dumpbin /exports` on the Rust DLL vs the frozen C++ DLL: **{len(java_exports)}/{len(java_exports)}** `Java_*`",
+        f"- `dumpbin /exports` on the Rust DLL vs the frozen snapshot: **{len(java_exports)}/{len(java_exports)}** `Java_*`",
         "  names, `missing=0 extra=0` (`gen_abi.py --verify-dll renderer/out/dx12_mc.dll`).",
         "- Temp-JVM smoke (`System.load` + reflective invoke of every declaration, no Minecraft):",
         f"  **{len(java)}/{len(java)}** Java natives resolved, 0 failures; `dx12CreateDevice` returned the probe",
@@ -517,7 +545,7 @@ def emit_doc(
         "",
         "### Documentation drift",
         "",
-        "`AGENTS.md` and earlier docs claim **173 exports**; `docs/PRODUCT.md` says 197 natives / 199",
+        "Pre-W2 docs claimed **173 exports**; `AGENTS.md`/`docs/PRODUCT.md` now state the measured 197/199",
         f"exports. Measured on the frozen tag: **{len(java)}** Java declarations, **{len(java_exports)}**",
         f"`Java_*` exports, **{len(orphans)}** orphans. The 173 figure is stale; the two orphan symbols are",
         "the entire difference between the Java declaration count and the export count.",
@@ -529,9 +557,10 @@ def emit_doc(
         "## Regeneration",
         "",
         "```powershell",
-        "# refresh the raw DLL export snapshot (MSVC build tools / dumpbin required)",
-        "python renderer/tools/abi/gen_abi.py --dump-exports",
-        "# regenerate renderer/docs/ABI.md + the Rust stubs",
+        "# refresh the raw DLL export snapshot from a tag check-out (MSVC/dumpbin required)",
+        "#   git worktree add ..\\cpp-oracle cpp-reference-2026-12-13",
+        "#   python renderer/tools/abi/gen_abi.py --dump-exports --dll ..\\cpp-oracle\\native\\out\\dx12_mc.dll",
+        "# regenerate renderer/docs/ABI.md (add --emit-rust only to rebuild the stub scaffold)",
         "python renderer/tools/abi/gen_abi.py",
         "# contract check (Java declarations vs frozen export snapshot vs manifest)",
         "python renderer/tools/abi/gen_abi.py --check",
@@ -542,6 +571,14 @@ def emit_doc(
         "",
         "The checked-in raw dump is `renderer/tools/abi/data/cpp-exports.txt`; the curated metadata",
         "(one-line semantics, target crate, target wave) is `renderer/tools/abi/abi_manifest.json`.",
+        "",
+        "## W7 provenance",
+        "",
+        "The C++ tree (`native/`) and its build lane were deleted at W7 (2026-12-14). The",
+        "`--check` mode therefore reads the committed export snapshot and manifest only; it does",
+        "not need `native/src/`. A tag check-out can still be supplied with `--cpp-src` to parse",
+        "the frozen JNI bridges, and the two orphan signatures are stored in the manifest so",
+        "regeneration works without the tree.",
         "",
         "## Java contract notes",
         "",
@@ -637,6 +674,12 @@ def main() -> int:
     ap.add_argument("--manifest", type=Path, default=Path("renderer/tools/abi/abi_manifest.json"))
     ap.add_argument("--doc", type=Path, default=Path("renderer/docs/ABI.md"))
     ap.add_argument("--native-src", type=Path, default=Path("renderer/crates/native/src"))
+    ap.add_argument("--cpp-src", type=Path, default=Path("native/src"),
+                    help="frozen C++ JNI bridge sources (absent after W7)")
+    ap.add_argument("--dll", type=Path, default=Path("native/out/dx12_mc.dll"),
+                    help="frozen C++ DLL for --dump-exports (tag check-out only)")
+    ap.add_argument("--emit-rust", action="store_true",
+                    help="also regenerate the JNI stub scaffold (overwrites hand-written bodies)")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--survey", action="store_true")
     ap.add_argument("--dump-exports", action="store_true")
@@ -646,11 +689,12 @@ def main() -> int:
     repo = args.repo_root
     exports_path = repo / args.exports
     if args.dump_exports:
-        dump_exports(repo / "native/out/dx12_mc.dll", exports_path)
+        dump_exports(repo / args.dll, exports_path)
 
     java = parse_java(repo / args.java)
     java_exports, other_exports = parse_all_exports(exports_path.read_text(encoding="utf-8"))
-    cpp = parse_cpp_bridges(sorted((repo / "native/src").glob("jni_bridge*.cpp")))
+    cpp_dir = repo / args.cpp_src
+    cpp = parse_cpp_bridges(sorted(cpp_dir.glob("jni_bridge*.cpp"))) if cpp_dir.is_dir() else {}
 
     if args.verify_dll:
         return verify_dll(args.verify_dll, java_exports)
@@ -663,18 +707,20 @@ def main() -> int:
     methods = build_methods(manifest, java, cpp, java_exports)
 
     if args.check:
+        source_note = "" if cpp else " (frozen C++ tree absent; snapshot + manifest only)"
         print(
             f"OK java={len(java)} exports={len(java_exports)} manifest={len(methods)} "
             f"orphans={len([m for m in methods if m.java is None])} "
-            f"cpp_sources={len({c.source for c in cpp.values()})}"
+            f"cpp_sources={len({c.source for c in cpp.values()})}{source_note}"
         )
         return 0
 
     callers = count_java_callers(repo / args.java_root, [m.name for m in methods])
     emit_doc(methods, repo / args.doc, java_exports, other_exports, callers)
-    emit_rust(methods, repo / args.native_src)
     print(f"wrote {repo / args.doc}")
-    print(f"wrote {repo / args.native_src / 'exports'} ({len(methods)} stubs)")
+    if args.emit_rust:
+        emit_rust(methods, repo / args.native_src)
+        print(f"wrote {repo / args.native_src / 'exports'} ({len(methods)} stubs)")
     return 0
 
 

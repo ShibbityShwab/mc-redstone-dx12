@@ -4,8 +4,9 @@
 #   .\scripts\build-renderer.ps1 -Clean
 #   .\scripts\build-renderer.ps1 -RepoRoot C:\repo -VcVars <vcvars64.bat>
 #
-# The MSVC environment is resolved exactly like the C++ build (scripts\common.ps1), because the
-# Windows linker needs the MSVC/Windows SDK LIB/INCLUDE variables even when cargo drives the link.
+# The MSVC environment is resolved through scripts\common.ps1 (the same vcvars resolution the
+# other scripts use), because the Windows linker needs the MSVC/Windows SDK LIB/INCLUDE
+# variables even when cargo drives the link.
 param(
     [string]$RepoRoot = '',
     [string]$VcVars = '',

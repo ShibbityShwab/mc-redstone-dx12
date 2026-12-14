@@ -8,13 +8,14 @@
 //!
 //! # What is embedded
 //!
-//! The authored HLSL sources are embedded with [`include_str!`], so Cargo tracks
-//! them: editing a `.hlsl` rebuilds this crate and changes [`hash`]. The three
-//! RT libraries are embedded from `native/shaders/*.hlsl`; NRC is embedded from
-//! its pinned copy in `renderer/crates/shaders/hlsl/` because the generated C++
-//! header for it is stale (W5.4). The generated C++ copies (`native/src/*_hlsl.h`)
-//! are *not* embedded; [`oracle_header_sync`] compares their recorded SHA-256
-//! against the embedded source instead.
+//! The authored HLSL sources are embedded with [`include_str!`] from
+//! `renderer/crates/shaders/hlsl/`, so Cargo tracks them: editing a `.hlsl`
+//! rebuilds this crate and changes [`hash`]. W7 moved the last three RT libraries
+//! (and NRC's pinned copy) out of `native/shaders/`; the C++ tree is now
+//! provenance at tag `cpp-reference-2026-12-13`, not a build input. The generated
+//! C++ copies (`native/src/*_hlsl.h` at that tag) are *not* embedded;
+//! [`oracle_header_sync`] compares their recorded SHA-256 against the embedded
+//! source instead, which keeps the stale NRC header documented (W5.4).
 //!
 //! Shaders the C++ build compiles from inline C++ literals or ships as checked-in
 //! DXIL blobs have no `.hlsl` source. They are catalogued by name/path in

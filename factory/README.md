@@ -76,15 +76,15 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 
 | Tier | What runs | Client/GPU |
 |---|---|---|
-| `unit` | native motion harness, texture-copy math harness, HLSL embed drift/immutability, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, context budget | no |
-| `shader` | offscreen `dx12host` GPU self-tests (PASS-line classified), PIX capture sensor (report-only), authored-HLSL sun-cone harness (report-only; known red) | GPU lease |
+| `unit` | Rust CPU suite (`cargo test --workspace`), JNI ABI contract, authored-shader sources, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, spec-registry pins, context budget | no |
+| `shader` | Rust shader-catalog suite + static contracts. The C++ `dx12host`/PIX/sun-cone sensors were deleted at W7; a Rust GPU-lease runner that replaces them is an open item | no (GPU probes pending) |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
 | `core` | `scripts/check.ps1` (full matrix vs baseline; one automatic recheck of a flaky gate failure) plus the committed 10-minute `case-0003-soak.json` matrix (skipped if the gate failed), then the `runtime.device_removed` + `runtime.dred.breadcrumbs` gates (DRED armed via `DX12_DRED=1`) | client lease |
 | `integration` | deterministic lane proof: static contracts, user-hold refusal, unowned-kill refusal cases, save guard, then one PID-scoped smoke run | client lease |
 | `full` | core plus determinism work (not yet wired in v1) | client lease |
 
-`unit` is the inner loop (~10 s). `smoke`/`core` are the expensive integration lane and
+`unit` is the inner loop (a warm `cargo test --workspace` run is tens of seconds). `smoke`/`core` are the expensive integration lane and
 require absolute ownership of the client. Use `factory client hold` before playing; use
 `factory client release` afterwards.
 
@@ -124,17 +124,17 @@ the verifier must re-run the acceptance tier from a clean state before the case 
 
 ## Sensors
 
-- **dx12host offscreen self-tests** (`native/tests/build-and-run-dx12host.ps1`): builds the
-  no-JVM loader and runs `dxrSmokeTestStandalone`, `fsr4SmokeTestStandalone`,
-  `rtDenoiseSmokeTestStandalone`, `nrcGiSelfTestStandalone` against the built DLL on its own
-  D3D12 device. Classification is on the PASS lines, never the exit code: process teardown
-  can crash after a successful export. One work directory per run keeps `dll-diag.log` and
-  the PGM/PPM dumps from mixing.
-- **PIX capture** (`native/tests/build-and-run-pix-capture.ps1`): PIX GPU captures are
-  Present-delimited and pixtool has no daemon, so the sensor launches the committed
-  Present-capable fixture `native/tools/pix_present_test.cpp` and captures in one pixtool
-  invocation. Gate is artifact-based (`wpix` > 100 KiB + `png`); event lists/counters need
-  Windows Developer Mode and are not gated. Report-only until it has a pass history.
+- **Rust CPU suite** (`scripts/test-renderer.ps1`, unit tier): `cargo test --workspace`.
+  Every GPU probe under `renderer/crates/*/tests/*_gpu.rs` is `#[ignore]`d in the source, so
+  this never creates a device or takes a GPU lease. The same script with
+  `-Package redstone-shaders` is the shader tier's catalog check.
+- **ABI contract** (`unit.abi_contract`, unit tier): `renderer/tools/abi/gen_abi.py --check`
+  compares the Java declarations, the committed `data/cpp-exports.txt` snapshot and the
+  curated manifest. After W7 the snapshot is the only remaining C++ ABI artifact.
+- **W7 gap:** the C++ `dx12host` offscreen self-tests and the PIX capture sensor were deleted
+  with `native/`. The Rust equivalents are the `#[ignore]`d cargo GPU probes; a GPU-lease
+  runner that replaces those sensors is an explicit open item in
+  `docs/W7-CUTOVER-2026-12-14.md`, not silently dropped.
 - Captures/logs are run artifacts; attach them to the case with `case attach` (copied under
   the ignored `factory/evidence/<case>/` so the case JSON records size + sha256).
 
@@ -172,11 +172,11 @@ configured via `org.gradle.java.installations.paths` in the ignored GRADLE_USER_
 - `tests/test_cli.py` — hermetic CLI tests (`python -m unittest discover -s factory/tests`).
 - `runs/`, `evidence/`, `tmp/`, `STATUS.md`, `env.local.json` — ignored runtime/machine output.
 - `../scripts/factory-client.ps1` — PID/ownership-verified client launch/stop.
-- `../native/tests/build-and-run-dx12host.ps1`, `../native/tests/build-and-run-pix-capture.ps1` — GPU sensors.
+- `../scripts/build-renderer.ps1`, `../scripts/test-renderer.ps1` — Rust DLL build and CPU test suite.
+- `../renderer/tools/abi/gen_abi.py` — JNI ABI source contract (`unit.abi_contract`).
 - `../scripts/client-watch.ps1` — client watchdog for smoke/gfx/core/integration: screenshots, frame/log stall, hung window, DEVICE LOST, working set; `guard.client_watch` fails a run that froze/device-lost/ran away.
 - **Offline lane (always):** client tiers replay a machine-local captured javaw template with dummy credentials through `CreateProcess` with a restricted handle list, so factory runs never sign in to Prism/Microsoft. A missing template is a refusal, not a Prism fallback (clean checkouts set `DX12_OFFLINE_TEMPLATE`). The hash-verified benchmark world is installed before every launch. Startup UI is skipped (`onboardAccessibility:false`, `tutorialStep:none`, `narrator:0`, `skipMultiplayerWarning:true`). Details: docs/OFFLINE-CLIENT-2026-12-13.md.
 actory/offline-launch.json is absent. Benchmark-world reset (guard.world_install) runs before every client launch either way.
-- `../native/tools/pix_present_test.cpp` — Present-capable fixture for the PIX capture sensor.
 - ../docs/SPECS.md, ../docs/specs/sources.json, ../docs/specs/anchors.json, ../scripts/specs.py — pinned spec/reference layer (static.spec_pins).
 - **Benchmark world:** client tiers run `guard.world_install` first: a hash-verified template (fixed seed 20261213, fresh factory terrain) beside the Prism instance is copied over the factory save every run (manifest `bench/worlds/FrozenAB2.manifest.json` committed; world files not). A run cannot mutate the baseline world; the user save is untouched. Baseline is the per-row median of 3 core matrices (`docs/BENCHMARK-WORLD-2026-12-13.md`).
 - `../bench/scenes/*.json` + `../scripts/gfx-suite.py` — safe scene suite (platform, safe spawn/gamerules) and runner; artifacts in `../bench/gfx-suite/`.

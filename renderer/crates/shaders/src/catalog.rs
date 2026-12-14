@@ -2,33 +2,35 @@
 //!
 //! # Two tiers
 //!
-//! * [`ALL_SHADERS`] — **authored** HLSL that exists as a real `.hlsl` file in
-//!   the frozen C++ tree and is embedded here with [`include_str!`]. The
-//!   catalog exposes its source, entry points, profile, compile path and a
-//!   stable content hash. The files are read-only oracle inputs: this crate
-//!   never edits `native/`.
-//! * [`PENDING_SHADERS`] — shaders the C++ build compiles from C++ string
-//!   literals or ships as checked-in DXIL blobs. They have **no** `.hlsl`
-//!   source, so they are catalogued by name/path/symbol only: no text is
-//!   copied into Rust, and each entry carries the TODO that will retire it.
+//! * [`ALL_SHADERS`] — **authored** HLSL that lives in this crate
+//!   (`renderer/crates/shaders/hlsl/*.hlsl`) and is embedded here with
+//!   [`include_str!`]. The catalog exposes its source, entry points, profile,
+//!   compile path and a stable content hash. W7 moved the last three sources out
+//!   of the frozen C++ tree; this crate is now the only source of truth.
+//! * [`PENDING_SHADERS`] — shaders the frozen C++ build compiled from C++
+//!   string literals or shipped as checked-in DXIL blobs. They have **no**
+//!   `.hlsl` source, so they are catalogued by name/path/symbol only: no text is
+//!   copied into Rust, and each entry carries the TODO that will retire it. The
+//!   paths/symbols are provenance into tag `cpp-reference-2026-12-13`; the files
+//!   are not in the working tree after the W7 cutover.
 //!
 //! # Source of truth
 //!
-//! The authored shader sources are `native/shaders/*.hlsl`, and the C++ build
-//! consumes generated copies:
+//! The authored shader sources live under `renderer/crates/shaders/hlsl/`.
+//! Before W7 the same text was embedded into generated C++ headers:
 //!
 //! ```text
-//! native/shaders/rt_sun_cone_shadow.hlsl --embed-hlsl.ps1--> native/src/rt_sun_cone_hlsl.h
-//! native/shaders/rt_lighting.hlsl        --embed-hlsl.ps1--> native/src/rt_lighting_hlsl.h
-//! native/shaders/rt_reflections.hlsl     --embed-hlsl.ps1--> native/src/rt_reflections_hlsl.h
-//! native/shaders/nrc_gi.hlsl             --embed-nrc.ps1-->  native/src/nrc_gi_hlsl.h
+//! renderer/crates/shaders/hlsl/rt_sun_cone_shadow.hlsl <-- native/src/rt_sun_cone_hlsl.h
+//! renderer/crates/shaders/hlsl/rt_lighting.hlsl        <-- native/src/rt_lighting_hlsl.h
+//! renderer/crates/shaders/hlsl/rt_reflections.hlsl     <-- native/src/rt_reflections_hlsl.h
+//! renderer/crates/shaders/hlsl/nrc_gi.hlsl             <-- native/src/nrc_gi_hlsl.h
 //! ```
 //!
-//! Each generated header records `source sha256 = <64 hex>`.
-//! [`oracle_header_sync`] recomputes that hash over the embedded source and
-//! reports whether the header is in sync — which catches the "stale generated
-//! header" failure the C++ build cannot (no build step re-runs the scripts;
-//! `native/CMakeLists.txt:58-97` only embeds what was committed).
+//! [`cpp_header`](ShaderDesc::cpp_header) and [`generator`](ShaderDesc::generator)
+//! keep those historical paths as provenance into the frozen tag; the files
+//! themselves were deleted with the C++ tree at W7. [`oracle_header_sync`] still
+//! compares the catalog's recorded C++ `source sha256` against the embedded
+//! source, which is how the stale NRC header remains documented.
 //!
 //! # Hash choice
 //!
@@ -260,15 +262,18 @@ pub struct ShaderDesc {
     pub defines: &'static [&'static str],
     /// Compile flags the oracle requests (DXC spelling).
     pub flags: &'static [&'static str],
-    /// Generated C++ header that mirrors this source, when one exists.
+    /// Generated C++ header that mirrored this source before the W7 cutover.
+    ///
+    /// Historical provenance only: the path exists at tag
+    /// `cpp-reference-2026-12-13`, not in the working tree.
     pub cpp_header: Option<&'static str>,
-    /// `source sha256` recorded in [`Self::cpp_header`].
+    /// `source sha256` recorded in [`Self::cpp_header`] at the frozen tag.
     pub cpp_sha256: Option<&'static str>,
     /// SHA-256 of the generated header's **embedded source text**, when it differs from the
     /// recorded hash (a stale header that has moved since it was generated). `None` means the
     /// header has no independently pinned body or its body matches [`Self::cpp_sha256`].
     pub cpp_body_sha256: Option<&'static str>,
-    /// Generation script, when this source is embedded into C++.
+    /// Generation script in the frozen C++ tree (historical provenance).
     pub generator: Option<&'static str>,
     /// Wave that owns the source/compile decision.
     pub wave: &'static str,
@@ -352,16 +357,16 @@ const DXIL_DEMO_ENTRY: EntryPoint = EntryPoint {
     names: &["RayGen", "ClosestHit", "AnyHit", "Miss"],
 };
 
-// The authored sources are embedded from the frozen C++ oracle tree. `src/` is
-// four levels below the repo root, which is why the path starts with `../../../../`.
-const RT_SUN_CONE_SHADOW_HLSL: &str =
-    include_str!("../../../../native/shaders/rt_sun_cone_shadow.hlsl");
-const RT_LIGHTING_HLSL: &str = include_str!("../../../../native/shaders/rt_lighting.hlsl");
-const RT_REFLECTIONS_HLSL: &str = include_str!("../../../../native/shaders/rt_reflections.hlsl");
-// NRC is W5-owned: the renderer keeps its own pinned copy (byte-identical to the frozen
-// `native/shaders/nrc_gi.hlsl` at `cpp-reference-2026-12-13`, SHA-256 below) so the stale
-// generated C++ header cannot become the Rust source of truth. `tests/catalog.rs` pins all
-// three hashes: the copy, the header's recorded hash and whatever the header actually embeds.
+// Every authored source lives in this crate. W7 moved the three that used to be embedded
+// straight out of `native/shaders/`; the moved bytes are unchanged, so the SHA-256 pins
+// in this table and in `tests/catalog.rs` still describe the frozen oracle's text.
+const RT_SUN_CONE_SHADOW_HLSL: &str = include_str!("../hlsl/rt_sun_cone_shadow.hlsl");
+const RT_LIGHTING_HLSL: &str = include_str!("../hlsl/rt_lighting.hlsl");
+const RT_REFLECTIONS_HLSL: &str = include_str!("../hlsl/rt_reflections.hlsl");
+// NRC is W5-owned: the renderer keeps its own pinned copy of the frozen
+// `native/shaders/nrc_gi.hlsl` at `cpp-reference-2026-12-13` (SHA-256 below) so the stale
+// generated C++ header cannot become the Rust source of truth. `tests/catalog.rs` pins
+// every recorded hash; the frozen files themselves are only available at the tag.
 const NRC_GI_HLSL: &str = include_str!("../hlsl/nrc_gi.hlsl");
 /// W5.6: the three Ray Regeneration compute passes extracted from
 /// `native/src/fsr_ray_regeneration.cpp` (entry renamed `main` → `CSMain` for the build-time
@@ -383,7 +388,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtSunConeShadow,
         display_name: "RT sun-cone shadow visibility mask",
-        source_path: "native/shaders/rt_sun_cone_shadow.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_sun_cone_shadow.hlsl",
         source: RT_SUN_CONE_SHADOW_HLSL,
         entry: SUN_CONE_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -397,7 +402,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/rt_sun_cone_hlsl.h"),
         cpp_sha256: Some("bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"),
         cpp_body_sha256: None,
-        generator: Some("native/shaders/embed-hlsl.ps1"),
+        generator: Some("cpp-reference-2026-12-13: native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::rtpso / redstone-rt::sun_mask (W4.2/W4.3)",
         notes: "The only RT library with an embedded-DXIL fallback in C++ \
@@ -409,7 +414,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtLighting,
         display_name: "RT radiance (RTGI) library",
-        source_path: "native/shaders/rt_lighting.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_lighting.hlsl",
         source: RT_LIGHTING_HLSL,
         entry: RADIANCE_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -424,7 +429,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/rt_lighting_hlsl.h"),
         cpp_sha256: Some("93a61e95f8a7fc56d397c99daab462bf5e7775e52fe44fed82bcfe9cf1677385"),
         cpp_body_sha256: None,
-        generator: Some("native/shaders/embed-hlsl.ps1"),
+        generator: Some("cpp-reference-2026-12-13: native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::radiance (W4.4)",
         notes: "No embedded-DXIL fallback: a compile failure leaves the radiance pass \
@@ -437,7 +442,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     ShaderDesc {
         id: ShaderId::RtReflections,
         display_name: "RT water reflections library",
-        source_path: "native/shaders/rt_reflections.hlsl",
+        source_path: "renderer/crates/shaders/hlsl/rt_reflections.hlsl",
         source: RT_REFLECTIONS_HLSL,
         entry: REFLECTION_ENTRY,
         target: TargetProfile::Lib6_3,
@@ -447,7 +452,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/rt_reflections_hlsl.h"),
         cpp_sha256: Some("a97c110555e21d9097f8ce5211581798f184cfd381076109a1835c65c1845496"),
         cpp_body_sha256: None,
-        generator: Some("native/shaders/embed-hlsl.ps1"),
+        generator: Some("cpp-reference-2026-12-13: native/shaders/embed-hlsl.ps1"),
         wave: "W4",
         owner: "redstone-rt::reflections (W4.5)",
         notes: "Declares `WaterScene` (a TLAS) at t2 and `SceneColor` at t3; the \
@@ -469,7 +474,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_header: Some("native/src/nrc_gi_hlsl.h"),
         cpp_sha256: Some("eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e"),
         cpp_body_sha256: Some("a3d64df835d7bea71a77117dedaba88517331db6037e8050fc12fe14a5063109"),
-        generator: Some("native/shaders/embed-nrc.ps1"),
+        generator: Some("cpp-reference-2026-12-13: native/shaders/embed-nrc.ps1"),
         wave: "W5",
         owner: "redstone-ffx::radiance_cache (W5)",
         notes: "W5-owned. The pinned copy is the frozen source at tag \
@@ -989,7 +994,7 @@ pub fn manifest() -> String {
         CPP_RT_LIBRARY_COUNT
     );
     out.push('\n');
-    out.push_str("AUTHORED (include_str!; native/shaders/*.hlsl stay read-only)\n");
+    out.push_str("AUTHORED (include_str!; renderer/crates/shaders/hlsl/*.hlsl)\n");
     let _ = writeln!(
         out,
         "{:<22} {:<8} {:<12} {:<32} {:<18} {:<16} header",
@@ -1041,7 +1046,7 @@ pub fn manifest() -> String {
             if let HeaderSync::Stale { recorded } = oracle_header_sync(shader.id) {
                 let _ = writeln!(
                     out,
-                    "- {}: generated header {} is STALE (recorded {}, source {}); re-run {}",
+                    "- {}: frozen header {} was STALE at the tag (recorded {}, source {}); provenance only, no C++ embed step remains ({})",
                     shader.id.slug(),
                     shader.cpp_header.unwrap_or("?"),
                     &recorded[..16],
@@ -1099,8 +1104,6 @@ mod tests {
             // Rust source of truth.
             let expected_path = if shader.id == ShaderId::NrcGi {
                 "renderer/crates/shaders/hlsl/nrc_gi.hlsl".to_owned()
-            } else if shader.cpp_header.is_some() {
-                format!("native/shaders/{}.hlsl", shader.id.slug())
             } else {
                 format!("renderer/crates/shaders/hlsl/{}.hlsl", shader.id.slug())
             };

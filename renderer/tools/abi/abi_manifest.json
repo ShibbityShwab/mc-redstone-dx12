@@ -2,11 +2,22 @@
   "abi_version": 1,
   "java_class": "com.xgdt.dx12.dx12.Dx12Native",
   "generated_by": "renderer/tools/abi/gen_abi.py",
-  "source_of_truth": "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java (declarations) + native/out/dx12_mc.dll (symbols)",
+  "source_of_truth": "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java (declarations) + renderer/tools/abi/data/cpp-exports.txt (frozen C++ DLL snapshot at tag cpp-reference-2026-12-13)",
   "orphans": [
     "dx12DrawIndexedIndirectCount",
     "dx12RtGbufferWaterMask"
   ],
+  "orphan_signatures": {
+    "dx12DrawIndexedIndirectCount": {
+      "ret": "jboolean",
+      "params": [["jlong", "ctx"], ["jlong", "commands"], ["jlong", "offset"],
+                 ["jlong", "countBuffer"], ["jlong", "countOffset"], ["jint", "maxCommandCount"]]
+    },
+    "dx12RtGbufferWaterMask": {
+      "ret": "void",
+      "params": [["jlong", "handle"]]
+    }
+  },
   "crate_policy": {
     "redstone-gpu": "device, queues, heaps, PSO cache, barriers, copies, swapchain, command-list recording",
     "redstone-passes": "raster/HUD/blit passes, shader-pack compute bridge",

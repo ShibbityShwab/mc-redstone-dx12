@@ -1,5 +1,5 @@
-# Builds the Java mod from THIS repo's java-mod\ tree, packages it with the native
-# dx12_mc.dll, installs into a Prism instance and launches it.
+# Builds the Java mod from THIS repo's java-mod\ tree, packages it with the Rust
+# renderer's dx12_mc.dll, installs into a Prism instance and launches it.
 #
 #   .\scripts\deploy-dx12-26.4.ps1                 # build + package + install + launch
 #   .\scripts\deploy-dx12-26.4.ps1 -SkipBuild      # reuse the last build
@@ -48,14 +48,15 @@ $ErrorActionPreference = 'Continue'
 $repo     = Get-Dx12RepoRoot $RepoRoot
 $proj     = Join-Path $repo 'java-mod'
 $libs     = Join-Path $proj 'build\libs'
-$nativeOut = Join-Path $repo 'native\out\dx12_mc.dll'
-$buildOut  = Join-Path $repo 'native\build-native\bin\dx12_mc.dll'
+$outDir     = Join-Path $repo 'renderer\out'
+$buildOut   = Join-Path $repo 'renderer\target\release\redstone_native.dll'
 if (-not $DllPath) {
-    if (Test-Path -LiteralPath $buildOut) { $DllPath = $buildOut }
-    elseif (Test-Path -LiteralPath $nativeOut) { $DllPath = $nativeOut }
+    $built = Join-Path $outDir 'dx12_mc.dll'
+    if (Test-Path -LiteralPath $built) { $DllPath = $built }
+    elseif (Test-Path -LiteralPath $buildOut) { $DllPath = $buildOut }
 }
 if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath)) {
-    throw "no dx12_mc.dll: run scripts\build-native-26.4.ps1 first, or pass -DllPath"
+    throw "no dx12_mc.dll: run scripts\build-renderer.ps1 first, or pass -DllPath"
 }
 $ourDll = (Resolve-Path -LiteralPath $DllPath).Path
 

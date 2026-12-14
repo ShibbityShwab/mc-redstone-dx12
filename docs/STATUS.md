@@ -3,7 +3,8 @@
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
 
-Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is not merged to `main`.
+Last verified: 2026-12-14 (Asia/Bangkok). Branch `redstone-render`; this work is not merged to `main`.
+The W7 cutover dry-run is committed on `swarm/w7-dryrun` (`docs/W7-CUTOVER-2026-12-14.md`).
 
 ## 1. Current truth
 
@@ -11,7 +12,8 @@ Last verified: 2026-12-13 (Asia/Bangkok). Branch `redstone-render`; this work is
 |---|---|---|
 | Branch / head | `redstone-render` (advancing; W2 device/resources/swapchain + rebrand committed 2026-12-13) | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
-| Oracle role | `native/` + `java-mod/` are reference only; deployable for A/B, no new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
+| Oracle role | C++ `native/` exists only at the tag (deleted from HEAD at W7); build/deploy A/B needs a tag worktree. `java-mod/` is the product adapter | [W7-CUTOVER](W7-CUTOVER-2026-12-14.md) |
+| W7 cutover dry-run | branch `swarm/w7-dryrun`: C++ tree deleted, Rust-only build/deploy/factory lane, CPU checks green | [W7-CUTOVER](W7-CUTOVER-2026-12-14.md) |
 | Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
 | Last verified baseline | 9/9 rows, run tag `hdr-default`, 2026-12-13T04:44Z | [baseline-matrix.jsonl](../bench/baseline-matrix.jsonl) |
 | Open default decision | all-on shipped profile vs the owner-observed clean profile (below) | [PRODUCT.md](PRODUCT.md) §4, §10 |
@@ -59,7 +61,7 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
 | W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR and HDR10 FG live; NRC A–D live; **validation errors 0** (527/538/654), only 820 perf warnings; NRC tuning/parity next |
-| W6 / W7 | not started | integration/parity/fix; cutover and C++ deletion |
+| W6 / W7 | W6 in progress; W7 dry-run on `swarm/w7-dryrun` | integration/parity/fix; cutover and C++ deletion (dry-run record: [W7-CUTOVER](W7-CUTOVER-2026-12-14.md)) |
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
@@ -364,7 +366,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | NRC composite veil/glare (CASE-0002) | factory-accepted 2026-12-13: sky delta 0.0, veil DC 0.00136, AC 0.00464, coverage 0.083%, p99 0.0161, all inside the research-backed bounds; owner visual sign-off still pending | CASE-0002, RUN-20261213-101558-3dc7af |
 | RR pop-in (owner-observed) | still open; rotation/history candidates listed, no fix recorded in the case ledger; needs an owner re-test on the current build | [ARTIFACTS-2026-12-10.md](archive/ARTIFACTS-2026-12-10.md) |
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
-| Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
+| Stale NRC header (historical) | The frozen `native/src/nrc_gi_hlsl.h` was 25 lines behind the source; the pinned Rust copy is the source of truth and the header was deleted at W7 | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
 | Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static all-on + core material gates pass; dynamic all-on RTGI radiance ~6% low (scene counts matched); LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
@@ -400,15 +402,16 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 ## 6. Where to look next
 
 - **W6/W7 next**: align dynamic RTGI/shadow radiance (~6%), owner decision on LOD Java/JNI batching
-  (or accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
+  (or accept 62-vs-91 residual), 820 cleanup; the W7 cutover dry-run is committed on
+  `swarm/w7-dryrun` ([W7-CUTOVER](W7-CUTOVER-2026-12-14.md)). Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
-- **Then W6/W7** in wave order: integrate/parity/fix, then cutover and delete the C++ reference; each wave has a row in
+- **Then W6/W7** in wave order: integrate/parity/fix, then the cutover that deletes the C++ reference; each wave has a row in
   [PORTING-MANIFEST.md](../renderer/docs/PORTING-MANIFEST.md) and an acceptance test.
-- **Gates, not adjectives**: unit tier is the inner loop (~10 s); GPU/client tiers are serialized through
+- **Gates, not adjectives**: unit tier is the inner loop (Rust CPU suite; warm runs are tens of seconds); GPU/client tiers are serialized through
   the factory lease; serious gates are a differential C++/Rust capture, the 10-minute soak and the ABI
   export diff. Product framing and the full plan: [PRODUCT.md](PRODUCT.md) §7, §9.
 
 Evidence rule: measured numbers name their artifact; quoted numbers name the dated report. Do not edit
-`native/` or `java-mod/` without an explicit task.
+`java-mod/` without an explicit task; the C++ tree is tag-only after W7.

@@ -2,8 +2,9 @@
 
 Status: **W1 deliverable, extended by W4.2, the W5.4 NRC resync and the W5.6 RR shader
 extraction** (2026-12-13, branch `redstone-render`). This document is the contract for
-`renderer/crates/shaders`; the C++ tree `native/` at tag `cpp-reference-2026-12-13` is the behavioural
-oracle and is read-only. Read alongside `renderer/README.md`,
+`renderer/crates/shaders`. After the W7 cutover every authored source lives in
+`renderer/crates/shaders/hlsl/`; the C++ tree exists only at tag `cpp-reference-2026-12-13` as
+historical provenance. Read alongside `renderer/README.md`,
 `renderer/docs/PORTING-MANIFEST-support.md` §4, `renderer/docs/PORTING-MANIFEST-rt.md` §6 and
 `renderer/docs/PORTING-MANIFEST-ffx.md` §10.
 
@@ -318,21 +319,21 @@ not change that: a test binary built without DXC has an empty artifact table and
 
 ## 6. Adding, changing, or extracting a shader
 
-**Change an existing oracle shader** (only in a task that owns the oracle change — `native/` is frozen for
-port work):
+**Change an existing shader** (W7 shape — the Rust crate is the source of truth):
 
-1. Edit `native/shaders/<name>.hlsl`.
-2. Re-run the generator so the C++ header matches:
-   `powershell -ExecutionPolicy Bypass -File .\native\shaders\embed-hlsl.ps1` (or `embed-nrc.ps1` for
-   `nrc_gi.hlsl`). Never hand-edit `native/src/*_hlsl.h`.
-3. Run `cargo test -p redstone-shaders`. `rt_authored_sources_match_their_generated_headers` fails if the
-   header is stale; `stable_hash_snapshot_for_one_shader` fails for the sun-cone change, so update the
-   snapshot in the same commit and say why in the message.
+1. Edit `renderer/crates/shaders/hlsl/<name>.hlsl`.
+2. Run `cargo test -p redstone-shaders`. A pinned hash change requires updating the catalog
+   (`source_sha256`/`cpp_sha256` metadata) in the same commit and saying why in the message. The
+   `rt_authored_sources_match_their_generated_headers` test compares the catalog's recorded C++
+   hash against the embedded source but no longer reads the deleted headers unless
+   `REDSTONE_CPP_ORACLE_ROOT` points at a tag check-out.
+3. If the change must stay byte-identical to the frozen text, compare against the tag worktree:
+   `git worktree add ..\cpp-oracle cpp-reference-2026-12-13` then set `REDSTONE_CPP_ORACLE_ROOT`.
 
 **Add a new Rust-owned shader** (the post-W1 shape, when a wave stops relying on the oracle tree):
 
-1. Put the source in `renderer/crates/shaders/hlsl/<name>.hlsl` (create the directory with the first
-   shader). Rust-owned shaders live in the crate; only oracle shaders live under `native/`.
+1. Put the source in `renderer/crates/shaders/hlsl/<name>.hlsl`; that directory is the only
+   shader source location after W7.
 2. Add `const <NAME>_HLSL: &str = include_str!("../hlsl/<name>.hlsl");` (path from `src/catalog.rs`) and a
    `ShaderDesc` row with target/entry/compile path/flags/defines/owner.
 3. Extend `expected_entries_and_profiles` and `catalog_sizes_are_pinned`; add a snapshot only if the text
@@ -342,8 +343,9 @@ port work):
 
 **Extract a pending shader** (W3/W4/W5):
 
-1. Move the C++ literal into a real `.hlsl` in the owning crate and add a `ShaderDesc` row; delete the
-   `PendingShader` row and keep `tests/catalog.rs` counts in sync.
+1. Move the C++ literal (from a tag check-out; it is no longer in HEAD) into a real `.hlsl` in the
+   owning crate and add a `ShaderDesc` row; delete the `PendingShader` row and keep
+   `tests/catalog.rs` counts in sync.
 2. If the text must stay byte-identical for the A/B with the C++ oracle (the blit/HDR/CAS/HUD family
    especially — see §3.1), add a test comparing the Rust HLSL against the C++ literal/header text
    before switching the runtime over. W5.8's `blit::tests` already pin the transfer/clamp shape and
