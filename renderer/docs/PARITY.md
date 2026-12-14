@@ -157,6 +157,23 @@ not a gate**, until an A/A reproducibility run exists. The RT radiance means are
 0.3654 vs 0.3439, but image means agree to 0.41% — the residual is spatial, not a
 global gain. Do not tune NRC/RTGI against a single capture.
 
+## Stable-settle A/A remeasure (2026-12-14)
+
+Three captures per build with `-StableSettle`, matched scene content (855–865
+sections, 1.48–1.51M tris), zero `windowDelta`:
+
+```text
+C++ A/A:  whole 48.20–48.46 dB, wall 53.88–55.00
+Rust A/A: whole 46.67–47.16 dB, wall 52.53–54.72
+C++ vs Rust: whole 36.47 dB, wall 47.15, sky 32.09
+```
+
+The cross-renderer result is still roughly 10 dB below the worst A/A pair, so the
+dynamic difference is real, not just noise. It is nonetheless not safe to tune a
+single capture; future dynamic gates need these repeated A/A runs. Full evidence:
+`docs/AA-REPRO-2026-12-14.md`. The older fixed-warmup corpus figures
+(C++47.56/Rust30.88) are superseded by this stable-settle measurement.
+
 ## RT G-buffer guide fix (2026-12-14)
 
 The Rust guide mixed camera-relative `P` with world-space camera/material

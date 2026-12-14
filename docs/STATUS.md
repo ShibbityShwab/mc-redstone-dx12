@@ -308,6 +308,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   validation/DRED clean. In-game long-warm single sample: whole **35.73 dB**, wall 47.79, sky 31.31,
   radiance raw 0.3376/coverage 22.0 — **not a parity claim**, confounded by unresolved A/A and the
   single-sample dither; do not tune against it.
+- Stable-settle A/A remeasure (2026-12-14, six captures, `docs/AA-REPRO-2026-12-14.md`): C++ whole
+  **48.20–48.46 dB** / wall 53.88–55.00; Rust whole **46.67–47.16 dB** / wall 52.53–54.72; cross-renderer
+  whole **36.47 dB**, wall 47.15. Scene content was matched (855–865 sections, 1.48–1.51M tris; stable
+  settle, zero windowDelta). The dynamic cross-renderer gap is real but below the A/A floor; the old
+  corpus figures (C++47.56/Rust30.88) used fixed warmups and are superseded.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
