@@ -50,6 +50,8 @@
 #![allow(dead_code)]
 
 pub mod adapter;
+/// Opt-in Independent Devices (Agility SDK) probe — not used by `Device::create`.
+pub mod agility;
 pub mod caps;
 pub mod cmd;
 pub mod contracts;
@@ -69,8 +71,9 @@ pub use adapter::{
     ALLOW_UNSUPPORTED_ENV, AdapterClass, AdapterEntry, AdapterInfo, AdapterList, AdapterLuid,
     AdapterSelection, PRODUCT_REQUIREMENT, product_gate,
 };
+pub use agility::{AgilityProbeConfig, AgilityProbeReport, probe_independent_device};
 pub use caps::{
-    CAPS_TAG, DeviceCaps, GraphicsAdvisory, GraphicsFailure, GraphicsGate, Options12,
+    CAPS_TAG, DeviceCaps, GraphicsAdvisory, GraphicsFailure, GraphicsGate, Options12, Options21,
     PRODUCT_GRAPHICS_REQUIREMENT, RDNA4_ASSUMPTIONS, REQUIRED_FEATURE_LEVEL,
     REQUIRED_RAYTRACING_TIER, REQUIRED_SHADER_MODEL, Rdna4Assumptions, ShaderCachePlan,
     ShaderCacheSupport, ShaderModel, TriState, UNUSED_RUNTIME_FEATURES, WaveLanes, assess_graphics,

@@ -55,8 +55,9 @@ are deliberately raw COM interfaces so the next modules do not re-wrap types.
 8. Re-read the bound adapter by `ID3D12Device::GetAdapterLuid` + `EnumAdapterByLuid` (so the
    W2 swapchain uses the adapter that actually created the device).
 9. Query `OPTIONS5` (DXR tier), `OPTIONS7` (mesh shader + sampler feedback), `OPTIONS6`
-    (VRS), `SHADER_MODEL`, `SHADER_CACHE`, `OPTIONS12`, `OPTIONS1` (wave lanes) and
-    `ARCHITECTURE1`; log the oracle's `device: FL …` and `deviceCapabilities()` lines, then
+    (VRS), `SHADER_MODEL`, `SHADER_CACHE`, `OPTIONS12`, `OPTIONS21` (work graphs +
+    execute-indirect tier), `OPTIONS1` (wave lanes) and `ARCHITECTURE1`; log the oracle's
+    `device: FL …` and `deviceCapabilities()` lines, then
     the single `[dx12-caps] …` line. Run [`assess_graphics`]; a hard-requirement miss is the
     typed `GpuError::UnsupportedGraphicsCaps` (§3.2), every optional/Agility-only/preview
     capability is only a note in the line.
@@ -128,8 +129,14 @@ renderer cannot work without.
 Everything else is a **note**, never a refusal:
 
 * `OPTIONS12` absent or `EnhancedBarriersSupported=FALSE` → `no-options12`/`no-agility`; the
-  legacy barrier path stays (enhanced barriers need Agility 1.6, which a plugin DLL cannot
-  select inside `javaw.exe`);
+  legacy barrier path stays. **Measured 2026-12-14:** the host OS inbox runtime (Windows 11
+  26H2 build 26300, `D3D12Core.dll` 26100.9818) reports `EnhancedBarriersSupported=TRUE` with
+  no Agility SDK loaded, so the line says `enhancedBarriers=yes(runtime)`: legacy barriers are
+  a not-yet-migrated choice, not a host limit. See `docs/DX12-ULTIMATE-ROADMAP-2026-12-14.md`;
+* `OPTIONS21` → `workGraphs=1.0|none` and `execIndirect=…` in the caps line (`unsupported`
+  when the runtime rejects the query). Work graphs are retail since Agility SDK 1.613.3 / SM
+  6.8; whether the inbox runtime + driver exposes them is measured here, not assumed. The
+  shipped renderer has no work-graph consumer yet, so this is informational only;
 * no `SHADER_CACHE_SUPPORT_LIBRARY` → `shader-cache-library-unavailable`; PSO persistence
   would fall back to cached blobs (`ShaderCachePlan::SinglePso`) or automatic caches. The
   opt-in library cache (`DX12_PSO_CACHE=1`, default off) is a no-op in this case and keeps the
@@ -140,19 +147,22 @@ Everything else is a **note**, never a refusal:
 * shader model 6.5 (>= floor) but < 6.6 → `sm-below-nrc-wmma`, mirroring the frozen NRC
   probe's warning; the Rust `cs_6_5` kernels still work.
 
-The typed standards are `RDNA4_ASSUMPTIONS` (FL 12_2, SM 6.8 OS-runtime ceiling, wave 32..64,
-discrete, no enhanced barriers) and `UNUSED_RUNTIME_FEATURES` (every Agility-only and preview
-feature the product deliberately does not use: enhanced barriers, SM 6.9/6.10, DXR 1.2, fence
-barriers, tight alignment, batched async command lists, shader-cache sessions, and the
-1.722-preview clustered-geometry/partitioned-TLAS/indirect-AS/work-graph set). The evidence line
-carries `agility=off preview=off` unconditionally, so the policy is observable in a log.
+The typed standards are `RDNA4_ASSUMPTIONS` (FL 12_2, SM 6.8 expectation, wave 32..64,
+discrete, product does not use Agility-only features yet) and `UNUSED_RUNTIME_FEATURES` (the
+features the product deliberately does not use today, with the factual requirement/reason:
+enhanced barriers (available on the inbox runtime, not migrated), SM 6.9/6.10, DXR 1.2, fence
+barriers, tight alignment, batched async command lists, shader-cache sessions, work graphs
+(measured, no consumer) and the 1.722-preview clustered-geometry/partitioned-TLAS/indirect-AS
+set). The evidence line carries `agility=off preview=off` unconditionally: it describes the
+**product's** use of Agility/preview features, not what the runtime can do (hence
+`enhancedBarriers=yes(runtime)` can appear next to `agility=off`).
 
 A refusal logs `[dx12-caps] REFUSED <failures>` and returns
 `GpuError::UnsupportedGraphicsCaps` whose message contains
 `AMD RDNA4 + AMD FidelityFX SDK 2.4 required` (so the Java `AdapterGate` recognition keeps
 working). The documented `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` override applies to this gate too:
 it logs `[dx12-caps] OVERRIDE …` and continues. On a supported RDNA4 board the gate is expected
-to accept with at most `notes=no-agility`.
+to accept; the measured 2026-12-14 host line ends `gate=ok notes=none`.
 
 `Device::graphics_gate()` exposes the typed verdict and `Device::caps_line()` returns the exact
 line that was logged.
@@ -264,7 +274,21 @@ Commands:
 cd renderer
 cargo run -p dx12host -- --list-adapters   # DXGI only, no D3D12 device
 cargo run -p dx12host -- --diag-selftest   # CPU only, writes one evidence line
+cargo run -p dx12host -- --probe-agility   # Independent Devices probe; GPU LEASE REQUIRED
 cargo run -p dx12host -- --help
+```
+
+`--probe-agility` is the **opt-in** Agility SDK probe (added 2026-12-14). It reads
+`DX12_AGILITY_SDK_VERSION` (e.g. `621`) and `DX12_AGILITY_SDK_PATH` (the directory containing a
+matching `D3D12Core.dll`), calls `D3D12GetInterface(CLSID_D3D12SDKConfiguration)` ->
+`ID3D12SDKConfiguration1::CreateDeviceFactory` -> `ID3D12DeviceFactory::CreateDevice`, and prints
+the independent device's SHADER_MODEL / DXR / OPTIONS12 / OPTIONS21. It is never called by the
+renderer, creates no queue and submits no GPU work:
+
+```powershell
+$env:DX12_AGILITY_SDK_VERSION = "621"
+$env:DX12_AGILITY_SDK_PATH = 'C:\path\to\D3D12'   # holds D3D12Core.dll
+.\renderer\target\release\dx12host.exe --probe-agility
 ```
 
 `--probe-device` creates a device and therefore needs the factory GPU lease. It was **not run**

@@ -60,12 +60,12 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D12::{
     D3D_HIGHEST_SHADER_MODEL, D3D12_FEATURE_ARCHITECTURE1, D3D12_FEATURE_D3D12_OPTIONS1,
     D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_D3D12_OPTIONS7,
-    D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_ARCHITECTURE1,
+    D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_D3D12_OPTIONS21, D3D12_FEATURE_DATA_ARCHITECTURE1,
     D3D12_FEATURE_DATA_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
     D3D12_FEATURE_DATA_D3D12_OPTIONS6, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS12, D3D12_FEATURE_DATA_SHADER_CACHE,
-    D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_CACHE, D3D12_FEATURE_SHADER_MODEL,
-    D3D12_RAYTRACING_TIER_1_0, ID3D12Device, ID3D12Device5,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS21,
+    D3D12_FEATURE_DATA_SHADER_CACHE, D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_CACHE,
+    D3D12_FEATURE_SHADER_MODEL, D3D12_RAYTRACING_TIER_1_0, ID3D12Device, ID3D12Device5,
 };
 use windows::core::Interface;
 
@@ -132,12 +132,25 @@ pub const RDNA4_ASSUMPTIONS: Rdna4Assumptions = Rdna4Assumptions {
     uses_preview_features: false,
 };
 
-/// Features the product deliberately does **not** use: each needs an Agility SDK that only the
-/// host executable can select (a plugin DLL cannot add `D3D12SDKVersion`/`D3D12SDKPath` to
-/// `javaw.exe`), or is preview-only. The second element names the blocked requirement so the
-/// list can be re-audited when the host gains an Agility shim.
+/// Features the product deliberately does **not** use **yet**. The second element is the
+/// requirement or the reason, kept factual so the list can be re-audited:
+///
+/// * `D3D12_OPTIONS12` / enhanced barriers are present on the current OS inbox runtime
+///   (`docs/DX12-ULTIMATE-ROADMAP-2026-12-14.md` §2); the product still records legacy barriers
+///   because the migration has not been measured.
+/// * SM 6.9/6.10, DXR 1.2, fence barriers, batched async commands, shader-cache sessions and
+///   tight alignment need a runtime newer than the OS inbox runtime. The Independent Devices
+///   API (`ID3D12SDKConfiguration1::CreateDeviceFactory`) is the in-process path that is being
+///   probed with `dx12host --probe-agility`; it is not used by the product.
+/// * Work graphs are retail since Agility SDK 1.613.3 / SM 6.8 and were enabled on RX 9000 by
+///   AMD driver 25.10.2. Whether the OS inbox runtime exposes them is measured by the
+///   `OPTIONS21` probe (`workGraphs=`); the dispatcher is not written yet.
+/// * DXR clustered geometry / partitioned TLAS / indirect AS builds are 1.722-preview only.
 pub const UNUSED_RUNTIME_FEATURES: &[(&str, &str)] = &[
-    ("enhanced-barriers", "D3D12_OPTIONS12 (Agility 1.6+)"),
+    (
+        "enhanced-barriers",
+        "OPTIONS12 reports support; not migrated (legacy barriers kept)",
+    ),
     ("shader-model-6.9", "Agility 1.619+"),
     ("shader-model-6.10", "Agility 1.621+"),
     ("dxr-1.2", "Agility 1.619+ with SM 6.9"),
@@ -148,7 +161,10 @@ pub const UNUSED_RUNTIME_FEATURES: &[(&str, &str)] = &[
     ("dxr-clustered-geometry", "Agility 1.722-preview"),
     ("partitioned-tlas", "Agility 1.722-preview"),
     ("indirect-as-builds", "Agility 1.722-preview"),
-    ("work-graphs", "preview runtime"),
+    (
+        "work-graphs",
+        "retail since Agility 1.613.3 / SM 6.8; measured by OPTIONS21, no consumer",
+    ),
 ];
 
 /// A shader model with the `D3D_SHADER_MODEL` encoding (`0x68` = 6.8, `0x6A` = 6.10).
@@ -411,8 +427,11 @@ impl TriState {
 /// `D3D12_FEATURE_DATA_D3D12_OPTIONS12`, present only when the runtime understands the query.
 ///
 /// The OS runtime can reject the query outright (`None`), which is itself the signal that the
-/// Agility 1.6 feature set is unavailable. Enhanced barriers are reported by the driver but the
-/// product keeps legacy barriers regardless (they need Agility 1.6; prior-art audit §3.5).
+/// OPTIONS12 feature set is unavailable. Enhanced barriers are **measured**, not assumed: the
+/// 2026-12-14 host inbox runtime (Windows 11 26H2 build 26300, `D3D12Core.dll` 26100.9818)
+/// reports `EnhancedBarriersSupported = TRUE` even with no Agility SDK loaded, so the product's
+/// legacy barriers are a choice (not migrated yet), not a runtime limit. The product still keeps
+/// legacy barriers; see `docs/DX12-ULTIMATE-ROADMAP-2026-12-14.md` §2/§4.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options12 {
     /// `D3D12_FEATURE_DATA_D3D12_OPTIONS12::EnhancedBarriersSupported`.
@@ -424,12 +443,51 @@ pub struct Options12 {
 }
 
 impl Options12 {
-    /// `enhancedBarriers=…` fragment: `no` is expected in this host (no Agility 1.6).
+    /// `enhancedBarriers=…` fragment. `yes(runtime)` is the measured 2026-12-14 host state;
+    /// `no(no-agility)` keeps the historical spelling for a runtime that does not expose it.
     pub const fn enhanced_barriers_text(self) -> &'static str {
         if self.enhanced_barriers {
-            "yes(agility)"
+            "yes(runtime)"
         } else {
             "no(no-agility)"
+        }
+    }
+}
+
+/// `D3D12_FEATURE_DATA_D3D12_OPTIONS21`: Work Graphs tier (SM 6.8-era retail feature, Agility
+/// SDK 1.613.3, AMD RX 9000 driver 25.10.2) and the execute-indirect tier.
+///
+/// `None` means the runtime rejected the `OPTIONS21` query. A `Some` with
+/// `work_graphs_tier == 0` means the runtime knows the query but the driver reports no work
+/// graphs. Neither is a refusal: the shipped renderer does not consume work graphs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options21 {
+    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS21::WorkGraphsTier` (raw enum: 0 = none, 10 = 1.0).
+    pub work_graphs_tier: i32,
+    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS21::ExecuteIndirectTier` (raw enum, 10/11).
+    pub execute_indirect_tier: i32,
+    /// `SampleCmpGradientAndBiasSupported`.
+    pub sample_cmp_gradient_and_bias: bool,
+    /// `ExtendedCommandInfoSupported`.
+    pub extended_command_info: bool,
+}
+
+impl Options21 {
+    /// `"1.0"`, `"none"` or an unknown raw tier as `<major>.<minor>`.
+    pub fn work_graphs_text(self) -> String {
+        if self.work_graphs_tier <= 0 {
+            "none".to_owned()
+        } else {
+            tier_text(self.work_graphs_tier)
+        }
+    }
+
+    /// `"1.0"`/`"1.1"` for the execute-indirect tier (raw enum 10/11).
+    pub fn execute_indirect_text(self) -> String {
+        if self.execute_indirect_tier <= 0 {
+            "none".to_owned()
+        } else {
+            tier_text(self.execute_indirect_tier)
         }
     }
 }
@@ -505,6 +563,9 @@ pub struct DeviceCaps {
     pub shader_cache: Option<ShaderCacheSupport>,
     /// `D3D12_FEATURE_D3D12_OPTIONS12` (`None` when the runtime rejects the query).
     pub options12: Option<Options12>,
+    /// `D3D12_FEATURE_D3D12_OPTIONS21` — work graphs + execute-indirect tier (`None` when
+    /// the runtime rejects the query). Advisory only: no shipped consumer.
+    pub options21: Option<Options21>,
     /// `D3D12_FEATURE_D3D12_OPTIONS1` (`None` when the query fails).
     pub wave_lanes: Option<WaveLanes>,
     /// `D3D12_FEATURE_ARCHITECTURE1` (`None` when the query fails).
@@ -534,6 +595,7 @@ impl DeviceCaps {
             shader_model: ShaderModel::NONE,
             shader_cache: None,
             options12: None,
+            options21: None,
             wave_lanes: None,
             architecture: None,
         }
@@ -606,6 +668,7 @@ impl DeviceCaps {
             shader_model: query_shader_model(device),
             shader_cache: query_shader_cache(device),
             options12: query_options12(device),
+            options21: query_options21(device),
             wave_lanes: query_wave_lanes(device),
             architecture: query_architecture(device),
         }
@@ -709,9 +772,17 @@ impl DeviceCaps {
             ),
             None => "uma=unknown".to_owned(),
         };
+        let options21 = match self.options21 {
+            Some(options) => format!(
+                "workGraphs={} execIndirect={}",
+                options.work_graphs_text(),
+                options.execute_indirect_text()
+            ),
+            None => "workGraphs=unsupported execIndirect=unsupported".to_owned(),
+        };
         format!(
             "{CAPS_TAG} fl={} sm={} dxr={} mesh={} vrs={} samplerFeedback={} {shader_cache} \
-             {options12} {wave} {architecture} agility={} preview={} gate={} notes={} \
+             {options12} {wave} {architecture} {options21} agility={} preview={} gate={} notes={} \
              adapter=\"{}\" luid={}",
             feature_level_text(self.feature_level),
             self.shader_model,
@@ -825,11 +896,11 @@ pub enum GraphicsAdvisory {
         /// The mechanism the driver does support.
         plan: ShaderCachePlan,
     },
-    /// `D3D12_FEATURE_D3D12_OPTIONS12` could not be queried: an OS runtime without the
-    /// Agility 1.6 feature set. Enhanced barriers stay unavailable; legacy barriers are used.
+    /// `D3D12_FEATURE_D3D12_OPTIONS12` could not be queried: this runtime predates OPTIONS12.
+    /// Enhanced barriers stay unavailable; legacy barriers are used.
     Options12Unsupported,
-    /// `OPTIONS12` was queried but reports no enhanced barriers (no Agility 1.6). The product
-    /// uses legacy barriers.
+    /// `OPTIONS12` was queried but reports no enhanced barriers. The product uses legacy
+    /// barriers.
     EnhancedBarriersUnavailable,
 }
 
@@ -889,12 +960,10 @@ impl GraphicsAdvisory {
                 plan.label()
             ),
             Self::Options12Unsupported => {
-                "D3D12_OPTIONS12 is unsupported (OS runtime, no Agility 1.6): legacy barriers"
-                    .to_owned()
+                "D3D12_OPTIONS12 is unsupported by this runtime: legacy barriers".to_owned()
             }
             Self::EnhancedBarriersUnavailable => {
-                "OPTIONS12 reports no enhanced barriers (no Agility 1.6): legacy barriers"
-                    .to_owned()
+                "OPTIONS12 reports no enhanced barriers: legacy barriers".to_owned()
             }
         }
     }
@@ -1148,6 +1217,31 @@ fn query_options12(device: &ID3D12Device) -> Option<Options12> {
     }
 }
 
+fn query_options21(device: &ID3D12Device) -> Option<Options21> {
+    let mut data = D3D12_FEATURE_DATA_D3D12_OPTIONS21::default();
+    // SAFETY: `data` is a correctly sized, writable D3D12_FEATURE_DATA_D3D12_OPTIONS21 and the
+    // device is live for the whole call. A runtime that predates work graphs rejects the query
+    // with E_INVALIDARG; that is reported as `None`, not as a failure.
+    match unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS21,
+            std::ptr::addr_of_mut!(data).cast(),
+            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS21>() as u32,
+        )
+    } {
+        Ok(()) => Some(Options21 {
+            work_graphs_tier: data.WorkGraphsTier.0,
+            execute_indirect_tier: data.ExecuteIndirectTier.0,
+            sample_cmp_gradient_and_bias: data.SampleCmpGradientAndBiasSupported.as_bool(),
+            extended_command_info: data.ExtendedCommandInfoSupported.as_bool(),
+        }),
+        Err(error) => {
+            debug_query_failure("OPTIONS21", &error);
+            None
+        }
+    }
+}
+
 fn query_wave_lanes(device: &ID3D12Device) -> Option<WaveLanes> {
     let mut data = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
     // SAFETY: `data` is a correctly sized, writable D3D12_FEATURE_DATA_D3D12_OPTIONS1 and the
@@ -1233,6 +1327,12 @@ mod tests {
                 enhanced_barriers: false,
                 relaxed_format_casting: false,
                 ms_primitives_include_culled: TriState::Unknown,
+            }),
+            options21: Some(Options21 {
+                work_graphs_tier: 10,
+                execute_indirect_tier: 11,
+                sample_cmp_gradient_and_bias: true,
+                extended_command_info: true,
             }),
             wave_lanes: Some(WaveLanes {
                 wave_ops: true,
@@ -1366,7 +1466,8 @@ mod tests {
              shaderCache=0x1F(single-pso,library,auto-inproc,auto-disk,driver-managed) \
              cachePlan=library options12=yes enhancedBarriers=no(no-agility) \
              relaxedFormatCasting=no waveOps=yes wave=32..64 totalLanes=128 uma=no \
-             cacheCoherentUma=no tileBased=no isolatedMmu=yes agility=off preview=off gate=ok \
+             cacheCoherentUma=no tileBased=no isolatedMmu=yes workGraphs=1.0 execIndirect=1.1 \
+             agility=off preview=off gate=ok \
              notes=no-agility adapter=\"AMD Radeon RX 9070 XT\" luid=0000456600000000"
         );
         assert_eq!(line.matches(CAPS_TAG).count(), 1);
@@ -1388,10 +1489,44 @@ mod tests {
         );
         assert!(line.contains("waveOps=unknown wave=unknown"), "{line}");
         assert!(line.contains("uma=unknown"), "{line}");
+        assert!(
+            line.contains("workGraphs=unsupported execIndirect=unsupported"),
+            "{line}"
+        );
         assert!(line.contains("gate=refused(sm)"), "{line}");
         assert!(
             line.contains("notes=wave-unavailable,shader-cache-unsupported,no-options12"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn options21_work_graphs_are_reported_without_becoming_a_gate() {
+        let caps = rdna4_caps();
+        let options21 = caps.options21.expect("rdna4_caps carries OPTIONS21");
+        assert_eq!(options21.work_graphs_text(), "1.0");
+        assert_eq!(options21.execute_indirect_text(), "1.1");
+        assert!(options21.sample_cmp_gradient_and_bias);
+        assert!(options21.extended_command_info);
+        let none = Options21::default();
+        assert_eq!(none.work_graphs_text(), "none");
+        assert_eq!(none.execute_indirect_text(), "none");
+        // Support is informational only: no advisory code and the gate stays accepted.
+        let gate = assess_graphics(&caps);
+        assert!(gate.accepted);
+        assert_eq!(gate.notes_text(), "no-agility");
+    }
+
+    #[test]
+    fn enhanced_barrier_text_distinguishes_runtime_support_from_agility() {
+        let yes = Options12 {
+            enhanced_barriers: true,
+            ..Options12::default()
+        };
+        assert_eq!(yes.enhanced_barriers_text(), "yes(runtime)");
+        assert_eq!(
+            Options12::default().enhanced_barriers_text(),
+            "no(no-agility)"
         );
     }
 

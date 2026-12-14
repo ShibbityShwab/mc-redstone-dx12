@@ -12,12 +12,17 @@
 //! * `--command-smoke` records two command lists (upload + readback copy + clear), submits,
 //!   waits the fence and reads one byte back. It **does** submit GPU work and needs the lease;
 //!   it is the W2 command-core acceptance probe (`renderer/docs/COMMAND.md` §8).
+//! * `--probe-agility` is the opt-in D3D12 Independent Devices probe: it loads a side-by-side
+//!   `D3D12Core.dll` via `ID3D12SDKConfiguration1::CreateDeviceFactory` and creates one device,
+//!   then reads SHADER_MODEL / DXR / OPTIONS12 / OPTIONS21. It never changes the product's
+//!   device path; inputs are `DX12_AGILITY_SDK_VERSION` + `DX12_AGILITY_SDK_PATH`. GPU LEASE
+//!   REQUIRED (creates a device; submits no GPU work).
 
 use std::process::ExitCode;
 
 use redstone_gpu::cmd::command_smoke;
 use redstone_gpu::device_smoke_test;
-use redstone_gpu::{AdapterList, Device};
+use redstone_gpu::{AdapterList, AgilityProbeConfig, Device, probe_independent_device};
 
 /// One parsed command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +30,7 @@ enum Command {
     ListAdapters,
     ProbeDevice,
     GpuCommandSmoke,
+    ProbeAgility,
     DiagSelfTest,
     Help,
 }
@@ -43,6 +49,7 @@ fn main() -> ExitCode {
         Command::ListAdapters => list_adapters(),
         Command::ProbeDevice => probe_device(),
         Command::GpuCommandSmoke => command_smoke_test(),
+        Command::ProbeAgility => probe_agility(),
         Command::DiagSelfTest => diag_selftest(),
         Command::Help => {
             print_usage();
@@ -62,6 +69,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "--list-adapters" => Ok(Command::ListAdapters),
         "--probe-device" => Ok(Command::ProbeDevice),
         "--command-smoke" => Ok(Command::GpuCommandSmoke),
+        "--probe-agility" => Ok(Command::ProbeAgility),
         "--diag-selftest" => Ok(Command::DiagSelfTest),
         "--help" | "-h" => Ok(Command::Help),
         other => Err(format!("unknown command: {other}")),
@@ -78,6 +86,10 @@ fn print_usage() {
          \x20 dx12host --command-smoke   record/submit two lists (upload, readback, clear),\n\
          \x20                             wait the fence and read one byte back;\n\
          \x20                             GPU LEASE REQUIRED\n\
+         \x20 dx12host --probe-agility   Independent Devices probe (Agility SDK from a DLL):\n\
+         \x20                             reads DX12_AGILITY_SDK_VERSION + DX12_AGILITY_SDK_PATH;\n\
+         \x20                             creates one device on the side-by-side D3D12Core.dll\n\
+         \x20                             and prints SM/DXR/OPTIONS12/OPTIONS21; GPU LEASE REQUIRED\n\
          \x20 dx12host --diag-selftest   resolve diagnostic sinks and write one evidence line;\n\
          \x20                             CPU-only\n\
          \x20 dx12host --help\n\
@@ -175,6 +187,46 @@ fn print_device(device: &Device) {
         device.dred_armed(),
         device.info_queue_available()
     );
+}
+
+fn probe_agility() -> ExitCode {
+    println!(
+        "dx12host: --probe-agility — GPU LEASE REQUIRED: this creates one D3D12 device on a \
+         side-by-side D3D12Core.dll via ID3D12SDKConfiguration1::CreateDeviceFactory; no queue, \
+         command list or GPU work is created."
+    );
+    let config = match AgilityProbeConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("dx12host: --probe-agility: {error}");
+            eprintln!(
+                "dx12host: set DX12_AGILITY_SDK_VERSION (e.g. 621) and DX12_AGILITY_SDK_PATH \
+                 (directory containing D3D12Core.dll)"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    match probe_independent_device(&config) {
+        Ok(report) => {
+            println!("getInterface: ok (ID3D12SDKConfiguration1)");
+            println!(
+                "deviceFactory: ok version={} path={}",
+                report.sdk_version, report.sdk_path
+            );
+            println!("device: ok adapter={:?}", report.adapter);
+            println!("shaderModel: {}", report.shader_model);
+            println!("raytracingTier: {}", report.raytracing_tier);
+            println!("options12: {}", report.options12);
+            println!("options21: {}", report.options21);
+            println!("evidence: {}", report.evidence_line);
+            println!("agility probe: OK (no GPU work submitted)");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("dx12host: --probe-agility FAILED: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn command_smoke_test() -> ExitCode {
@@ -322,6 +374,10 @@ mod tests {
         assert_eq!(
             parse(&args(&["--command-smoke"])),
             Ok(Command::GpuCommandSmoke)
+        );
+        assert_eq!(
+            parse(&args(&["--probe-agility"])),
+            Ok(Command::ProbeAgility)
         );
         assert_eq!(
             parse(&args(&["--diag-selftest"])),
