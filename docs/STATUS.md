@@ -160,6 +160,13 @@ is a user-facing configuration, not a baseline.
     G=255/255/255/0 → metalness 0.75, B=128 → emissive 0.50196), plus bounds/NaN/alpha/strip/default
     tests. Main-tree strict offline Gradle build and fixture tests pass. **Still no sidecar data in the
     installed showroom pack** (`labpbr_s=0`), so this proves the contract only, not a visual PBR change.
+  - **Stage-C6 primary water/glass transport (2026-12-14, `933d4b0`):** primary translucent hits now
+    trace a dielectric reflection plus Snell-refracted ray with bounded Beer–Lambert absorption
+    (water IOR 1.33/glass 1.50); stage glass shows visible refraction patterns. In-client stage-on
+    63.37 fps (A/A on-b 89.22), luma .542 vs pt-off .488; RR/history active. GPU probe updated for
+    translucent coverage: hits=2324, opaqueDiffuse=48, translucent=1824, specular=1660, indirect=82,
+    validation clean; DXIL 36952 B. **Partial:** single primary interface only, no exit interface,
+    caustics or secondary translucent hits; not yet full transport.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes

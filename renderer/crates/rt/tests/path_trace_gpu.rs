@@ -499,6 +499,8 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     let mut nonzero_dd = 0u64;
     let mut nonzero_ds = 0u64;
     let mut nonzero_indirect = 0u64;
+    let mut opaque_dd = 0u64;
+    let mut translucent = 0u64;
     let clamp = DEFAULT_FIREFLY_CLAMP + 1.0;
     for y in 0..GRID {
         for x in 0..GRID {
@@ -515,15 +517,28 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                     assert!(value <= clamp, "firefly clamp violated: {value}");
                 }
             }
-            let covered = pixels.iter().all(|p| p[3] > 0.5);
+            // Opaque hits carry all four signals. A primary water/glass hit carries direct
+            // reflection/refraction in the two direct signals and intentionally zeros indirect.
+            let covered = pixels[0][3] > 0.5 && pixels[2][3] > 0.5;
+            let indirect_covered = pixels[1][3] > 0.5 && pixels[3][3] > 0.5;
             let uncovered = pixels
                 .iter()
                 .all(|p| p[3] == 0.0 && p[0] == 0.0 && p[1] == 0.0 && p[2] == 0.0);
             if covered {
                 hits += 1;
+                if !indirect_covered {
+                    assert!(
+                        pixels[1] == [0.0; 4] && pixels[3] == [0.0; 4],
+                        "translucent primary pixel must zero both indirect signals at ({x},{y})"
+                    );
+                    translucent += 1;
+                }
                 let luminance = |p: [f32; 4]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
                 if luminance(pixels[0]) > 1e-5 {
                     nonzero_dd += 1;
+                    if indirect_covered {
+                        opaque_dd += 1;
+                    }
                 }
                 if luminance(pixels[2]) > 1e-5 {
                     nonzero_ds += 1;
@@ -540,6 +555,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     }
     println!(
         "path_trace: pixels={total} hits={hits} sky={sky} directDiffuse={nonzero_dd} \
+         opaqueDirectDiffuse={opaque_dd} translucent={translucent} \
          directSpecular={nonzero_ds} indirect={nonzero_indirect} clamp={DEFAULT_FIREFLY_CLAMP} \
          DXIL={}B",
         pipeline.dxil_bytes()
@@ -563,9 +579,15 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         "sky count disagrees with the CPU analytic scene"
     );
     assert_eq!(
-        nonzero_dd, expected.direct_diffuse,
-        "direct diffuse pixels must equal the visible sun-facing box top (48), not an arbitrary \
-         share of all hits: got {nonzero_dd}/{hits}"
+        opaque_dd, expected.direct_diffuse,
+        "opaque direct diffuse pixels must equal the visible sun-facing box top (48), not an \
+         arbitrary share of all hits: got {opaque_dd} opaque of {hits} hits \
+         ({nonzero_dd} nonzero direct diffuse including water transport)"
+    );
+    assert_eq!(
+        translucent, expected.water,
+        "primary translucent coverage must equal the visible water quad ({})",
+        expected.water
     );
     assert_eq!(
         hits + sky,
@@ -576,9 +598,10 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         nonzero_ds * 50 >= hits,
         "expected >=2% of hits with direct specular, got {nonzero_ds}/{hits}"
     );
+    let opaque_hits = hits - translucent;
     assert!(
-        nonzero_indirect * 10 >= hits,
-        "expected >=10% of hits with indirect energy, got {nonzero_indirect}/{hits}"
+        nonzero_indirect * 10 >= opaque_hits,
+        "expected >=10% of opaque hits with indirect energy, got {nonzero_indirect}/{opaque_hits}"
     );
     validate(&device, &mut validation, debug_layer);
 }
