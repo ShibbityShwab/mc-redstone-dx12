@@ -251,6 +251,20 @@ is a user-facing configuration, not a baseline.
     Four RR outputs are already the denoised per-signal temporally filtered results; C11 accumulates
     the post-RR guided composite, not four separate histories. Populated entity visual pose still
     missing; offscreen proxy test passes (370 pixels). No functional NRC/HDR change in this commit.
+  - **Stage-C8 two-bounce TIR revalidated (2026-12-14, `ba2ecc6`):** after the fence fix, two-bounce
+    internal TIR is back on main and captured cleanly. GPU probe: DXIL 39752 B, hits=2324, opaqueDD=48,
+    translucent=1824, entityProxyPixels=370, validation clean. Client stage-on **85.81 fps**, on-b
+    87.18, RR four-signal active, mechanical COMPLETE, no device loss. Earlier revert is superseded;
+    still single-primary transport with bounded two-bounce TIR, no caustics.
+  - **Populated `stage-props` pose (2026-12-14, `940eada`):** separate opt-in manifest adds two armor
+    stands, dropped diamond/gold ingots and particle commands. All-on-only capture census:
+    **entities=4–8 particles=0 boxes=4–8**; particle enumeration unavailable on 26.4
+    (`NoSuchFieldException: particles`). Proxy-on luma .5063 vs proxy-off .5094; same-run A/A MAE
+    .0054–.0068 vs proxy-on/proxy-off .0121 (8.2% pixels >0.05 vs 1.8–2.8% A/A). Control with
+    `DX12_PT_PROXIES=0` logs disabled and stage-on **86.8 / 83.2 fps**. Full stage-props manifest ran
+    4 launches/9 rows, mechanical COMPLETE. Proxies are primary AABB only, not TLAS; particles and
+    first-person held items remain uncovered. Artifact:
+    `bench/showroom/runs/showroom-1440p-stage-props/contact-stage-props.png`.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
