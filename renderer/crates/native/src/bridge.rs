@@ -1386,13 +1386,79 @@ pub(crate) fn draw_indexed(
     }
 }
 
-/// `dx12DrawIndexedIndirect` / `dx12DrawIndirect`: stubbed, with a one-shot reason line.
-pub(crate) fn indirect_draw_not_wired(
+/// `dx12DrawIndexedIndirect`: record `ExecuteIndirect(DRAW_INDEXED)` on the open pass.
+///
+/// The ABI returns `jboolean`; every rejection (no open list, no open pass, a non-buffer or
+/// stale `commands` handle, an unaligned/oversized argument range) is `false` plus a logged
+/// reason, which is what Java's `Dx12LodRenderer` turns into `IllegalStateException`. The frozen
+/// C++ took the same false-return contract (`dx12_device.cpp:5711-5730`).
+pub(crate) fn draw_indexed_indirect(
     _env: &mut Env<'_>,
-    name: &'static str,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    draw_count: jint,
 ) -> JniResult<jboolean> {
-    state::indirect_draw_not_wired(name);
-    Ok(JNI_FALSE)
+    match state::draw_indexed_indirect(
+        state::as_handle(ctx),
+        state::as_handle(commands),
+        offset,
+        draw_count,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12DrawIndirect`: record `ExecuteIndirect(DRAW)` on the open pass.
+pub(crate) fn draw_indirect(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    draw_count: jint,
+) -> JniResult<jboolean> {
+    match state::draw_indirect(
+        state::as_handle(ctx),
+        state::as_handle(commands),
+        offset,
+        draw_count,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12DrawIndexedIndirectCount`: `ExecuteIndirect` with a GPU-side `UINT` count buffer.
+pub(crate) fn draw_indexed_indirect_count(
+    _env: &mut Env<'_>,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    count_buffer: jlong,
+    count_offset: jlong,
+    max_command_count: jint,
+) -> JniResult<jboolean> {
+    match state::draw_indexed_indirect_count(
+        state::as_handle(ctx),
+        state::as_handle(commands),
+        offset,
+        state::as_handle(count_buffer),
+        count_offset,
+        max_command_count,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
 }
 
 /// `dx12MapBuffer`: a direct `ByteBuffer` over the buffer's persistent mapping.

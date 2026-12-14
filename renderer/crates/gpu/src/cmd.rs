@@ -231,6 +231,19 @@ pub enum CommandError {
         alignment: u64,
     },
 
+    /// D3D12 requires the `ExecuteIndirect` argument/count offset to be 4-byte aligned.
+    #[error("{op}: {field}={value} is not {alignment}-byte aligned")]
+    UnalignedIndirect {
+        /// Call site.
+        op: &'static str,
+        /// Which argument (`offset` or `countOffset`).
+        field: &'static str,
+        /// Offending value.
+        value: u64,
+        /// Required alignment.
+        alignment: u64,
+    },
+
     /// A texture region lies outside the mip.
     #[error("{op}: region {x},{y} {width}x{height} is outside the {mip_width}x{mip_height} mip")]
     RegionOutOfBounds {
@@ -1114,6 +1127,8 @@ pub struct CommandStats {
     pub render_passes: u64,
     /// Draw calls.
     pub draws: u64,
+    /// `ExecuteIndirect` draws recorded (indexed, non-indexed and counted).
+    pub indirect_draws: u64,
     /// Compute dispatches.
     pub dispatches: u64,
     /// `push_descriptors` calls.
@@ -1133,8 +1148,8 @@ impl CommandStats {
     pub fn summary(&self) -> String {
         format!(
             "lists={}/{} submits={} empty={} barriers={} uav_barriers={} copies={} bytes={} \
-             repacks={} clears={} passes={} draws={} dispatches={} pushes={} descriptors={} \
-             fastpaths={} rebinds={} deletes={}",
+             repacks={} clears={} passes={} draws={} indirect={} dispatches={} pushes={} \
+             descriptors={} fastpaths={} rebinds={} deletes={}",
             self.lists_begun,
             self.lists_ended,
             self.submits,
@@ -1147,6 +1162,7 @@ impl CommandStats {
             self.clears,
             self.render_passes,
             self.draws,
+            self.indirect_draws,
             self.dispatches,
             self.descriptor_pushes,
             self.descriptors_written,
@@ -3006,6 +3022,146 @@ impl CommandContext {
         Ok(())
     }
 
+    // -- indirect draws ----------------------------------------------------
+
+    /// Record `ExecuteIndirect(DRAW_INDEXED)` inside the open render pass.
+    ///
+    /// The oracle's `drawIndexedIndirect` (`dx12_device.cpp:5711-5730`): an open command list and
+    /// an open render pass are required, `commands` is the argument buffer, the args are read at
+    /// `offset` as `draw_count` **20-byte** `D3D12_DRAW_INDEXED_ARGUMENTS` records, and the
+    /// buffer is transitioned to `INDIRECT_ARGUMENT` through the tracker before the call (the
+    /// end-of-list restore puts it back to `COMMON`).
+    ///
+    /// D3D12 requires `offset % 4 == 0` and the whole argument range to fit the buffer; both are
+    /// typed errors instead of an `ExecuteIndirect` validation error. A `draw_count` of zero
+    /// records nothing and returns `Ok` (the D3D12 call would be a no-op).
+    pub fn draw_indexed_indirect(
+        &mut self,
+        device: &Device,
+        commands: &Buffer,
+        offset: u64,
+        draw_count: u32,
+    ) -> Result<(), CommandError> {
+        self.draw_indirect_impl(
+            "drawIndexedIndirect",
+            device.command_signatures().indexed(),
+            crate::device::DRAW_INDEXED_ARGUMENT_STRIDE,
+            commands,
+            offset,
+            draw_count,
+            None,
+        )
+    }
+
+    /// Record `ExecuteIndirect(DRAW)` inside the open render pass.
+    ///
+    /// The oracle's `drawIndirect` (`dx12_device.cpp:5755-5768`): the same contract as
+    /// [`Self::draw_indexed_indirect`] with **16-byte** `D3D12_DRAW_ARGUMENTS` records and the
+    /// non-indexed command signature.
+    pub fn draw_indirect(
+        &mut self,
+        device: &Device,
+        commands: &Buffer,
+        offset: u64,
+        draw_count: u32,
+    ) -> Result<(), CommandError> {
+        self.draw_indirect_impl(
+            "drawIndirect",
+            device.command_signatures().non_indexed(),
+            crate::device::DRAW_ARGUMENT_STRIDE,
+            commands,
+            offset,
+            draw_count,
+            None,
+        )
+    }
+
+    /// Record `ExecuteIndirect(DRAW_INDEXED)` with a GPU-side count
+    /// (`dx12_device.cpp:5732-5753`).
+    ///
+    /// Both the argument buffer and the count buffer are transitioned to `INDIRECT_ARGUMENT`; the
+    /// count buffer must hold one `UINT` at `count_offset` (4-byte aligned). `max_command_count`
+    /// bounds how many argument records may execute.
+    pub fn draw_indexed_indirect_count(
+        &mut self,
+        device: &Device,
+        commands: &Buffer,
+        offset: u64,
+        count_buffer: &Buffer,
+        count_offset: u64,
+        max_command_count: u32,
+    ) -> Result<(), CommandError> {
+        self.draw_indirect_impl(
+            "drawIndexedIndirectCount",
+            device.command_signatures().indexed(),
+            crate::device::DRAW_INDEXED_ARGUMENT_STRIDE,
+            commands,
+            offset,
+            max_command_count,
+            Some((count_buffer, count_offset)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_indirect_impl(
+        &mut self,
+        op: &'static str,
+        signature: &ID3D12CommandSignature,
+        stride: u32,
+        commands: &Buffer,
+        offset: u64,
+        draw_count: u32,
+        count: Option<(&Buffer, u64)>,
+    ) -> Result<(), CommandError> {
+        let list = self.require_list(op)?;
+        if !self.in_render_pass {
+            return Err(CommandError::NoRenderPass { op });
+        }
+        check_indirect_range(op, "offset", stride, offset, draw_count, commands.size())?;
+        if let Some((count_buffer, count_offset)) = count {
+            check_indirect_range(op, "countOffset", 4, count_offset, 1, count_buffer.size())?;
+        }
+        if draw_count == 0 {
+            // `ExecuteIndirect` with zero commands is a no-op; skipping it keeps the argument
+            // buffer's tracked state untouched.
+            counter!("gpu.cmd.indirect.empty").inc();
+            return Ok(());
+        }
+        self.transition_buffer(commands, ResourceUse::IndirectArgument)?;
+        if let Some((count_buffer, _)) = count {
+            self.transition_buffer(count_buffer, ResourceUse::IndirectArgument)?;
+        }
+        // The count argument is a borrowed interface: `Param<ID3D12Resource>` for
+        // `Option<&ID3D12Resource>` passes NULL for `None`, which is the oracle's `nullptr`.
+        let (count_resource, count_offset) = match count {
+            Some((count_buffer, count_offset)) => (Some(count_buffer.raw()), count_offset),
+            None => (None, 0),
+        };
+        // SAFETY: the list is open inside a pass, both buffers were range-checked against
+        // `stride`, and the signature was created with this device.
+        unsafe {
+            list.ExecuteIndirect(
+                signature,
+                draw_count,
+                commands.raw(),
+                offset,
+                count_resource,
+                count_offset,
+            )
+        };
+        self.stats.draws += 1;
+        self.stats.indirect_draws += 1;
+        counter!("gpu.cmd.draws").inc();
+        counter!("gpu.cmd.draws.indirect").inc();
+        diag!(
+            Level::Debug,
+            "[dx12-cmd] {op} draws={draw_count} offset={offset} stride={stride} \
+             count_buffer={} count_offset={count_offset}",
+            if count.is_some() { "yes" } else { "none" }
+        );
+        Ok(())
+    }
+
     /// Record a compute dispatch with its root constants and per-slot binding table.
     pub fn dispatch_compute(
         &mut self,
@@ -3202,6 +3358,39 @@ fn check_range(op: &'static str, start: u64, size: u64, limit: u64) -> Result<()
         });
     }
     Ok(())
+}
+
+/// Validate one `ExecuteIndirect` argument range.
+///
+/// D3D12 requires `offset` to be 4-byte aligned; the runtime reads exactly
+/// `draw_count * stride` bytes from it, so an offset/count that leaves the buffer is a caller
+/// bug the debug layer reports only as a generic `ExecuteIndirect` error. Keeping the rule here
+/// makes it a typed [`CommandError`] with the offending numbers.
+fn check_indirect_range(
+    op: &'static str,
+    field: &'static str,
+    stride: u32,
+    offset: u64,
+    draw_count: u32,
+    size: u64,
+) -> Result<(), CommandError> {
+    if offset % 4 != 0 {
+        return Err(CommandError::UnalignedIndirect {
+            op,
+            field,
+            value: offset,
+            alignment: 4,
+        });
+    }
+    let bytes = u64::from(draw_count).checked_mul(u64::from(stride)).ok_or(
+        CommandError::RangeOutOfBounds {
+            op,
+            start: offset,
+            end: u64::MAX,
+            size,
+        },
+    )?;
+    check_range(op, offset, bytes, size)
 }
 
 fn rect_of(op: &'static str, rect: ScissorRect) -> Result<RECT, CommandError> {
@@ -4635,6 +4824,56 @@ overflow_unique=0\n\
 
         drop(file);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn indirect_argument_ranges_require_alignment_and_capacity() {
+        // One 20-byte indexed record fits exactly.
+        assert!(check_indirect_range("drawIndexedIndirect", "offset", 20, 0, 1, 20).is_ok());
+        // Two records need 40 bytes; 39 is one short.
+        assert!(matches!(
+            check_indirect_range("drawIndexedIndirect", "offset", 20, 0, 2, 39),
+            Err(CommandError::RangeOutOfBounds {
+                start: 0,
+                end: 40,
+                size: 39,
+                ..
+            })
+        ));
+        // A zero-count call still has to point at (or past) the end of the buffer.
+        assert!(check_indirect_range("drawIndirect", "offset", 16, 16, 0, 16).is_ok());
+        // D3D12 requires a 4-byte aligned argument offset.
+        assert!(matches!(
+            check_indirect_range("drawIndirect", "offset", 16, 2, 1, 64),
+            Err(CommandError::UnalignedIndirect {
+                field: "offset",
+                value: 2,
+                alignment: 4,
+                ..
+            })
+        ));
+        // The offset + range addition must not wrap.
+        assert!(matches!(
+            check_indirect_range(
+                "drawIndexedIndirect",
+                "offset",
+                20,
+                u64::MAX - 3,
+                1,
+                u64::MAX
+            ),
+            Err(CommandError::RangeOutOfBounds { end: u64::MAX, .. })
+        ));
+        // A 4-byte count slot at an unaligned count offset is rejected the same way.
+        assert!(matches!(
+            check_indirect_range("drawIndexedIndirectCount", "countOffset", 4, 6, 1, 16),
+            Err(CommandError::UnalignedIndirect { .. })
+        ));
+        // A count slot that does not fit the count buffer is a range error.
+        assert!(matches!(
+            check_indirect_range("drawIndexedIndirectCount", "countOffset", 4, 12, 1, 12),
+            Err(CommandError::RangeOutOfBounds { .. })
+        ));
     }
 
     /// End-to-end proof: create resources, record two lists on two ring slots, submit, wait,

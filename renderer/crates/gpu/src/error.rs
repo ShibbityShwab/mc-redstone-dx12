@@ -61,6 +61,10 @@ pub enum GpuError {
     #[error("D3D12CreateDevice succeeded but returned no ID3D12Device")]
     DeviceMissing,
 
+    /// `CreateCommandSignature` reported success but returned no interface.
+    #[error("CreateCommandSignature succeeded but returned no ID3D12CommandSignature")]
+    CommandSignatureMissing,
+
     /// A call failed with one of the three device-removal HRESULTs.
     ///
     /// `report` is the exact `[dx12-device] DEVICE LOST ...` line that was written to the
@@ -120,6 +124,7 @@ impl GpuError {
             Self::NoAdapters
             | Self::AdapterIndex { .. }
             | Self::DeviceMissing
+            | Self::CommandSignatureMissing
             | Self::FenceTimeout { .. } => None,
         }
     }

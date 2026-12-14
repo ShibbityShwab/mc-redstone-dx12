@@ -81,8 +81,8 @@ pub use descriptor::{
 /// Alias matching the porting manifest's module name (`redstone-gpu::format`).
 pub use device::formats as format;
 pub use device::{
-    Device, DeviceCaps, DeviceConfig, FormatSupport, Queue, device_smoke_test, formats,
-    resolve_validation_plan,
+    CommandSignatures, DRAW_ARGUMENT_STRIDE, DRAW_INDEXED_ARGUMENT_STRIDE, Device, DeviceCaps,
+    DeviceConfig, FormatSupport, Queue, device_smoke_test, formats, resolve_validation_plan,
 };
 pub use error::GpuError;
 pub use fence::{DEFAULT_WAIT_TIMEOUT, Fence, FenceValues};

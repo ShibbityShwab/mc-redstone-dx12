@@ -31,6 +31,8 @@ may still reference.
 | `ColorAttachment`, `DepthAttachment`, `CommandContext::{begin_render_pass, end_render_pass, set_scissor}` | `cmd` | 3589-3754 |
 | `DrawState`, `ForeignDispatch`, `CommandContext::rebind_own_draw_state` | `cmd` (+ `pipeline`) | 5145-5155 |
 | `CommandContext::{set_pipeline, set_vertex_buffer, set_index_buffer, push_descriptors, draw_indexed_instanced, draw_instanced, dispatch_compute}` | `cmd` | 5157-5775 |
+| `CommandContext::{draw_indexed_indirect, draw_indirect, draw_indexed_indirect_count}` | `cmd` | 5711-5768 |
+| `Device::command_signatures`, `CommandSignatures::{indexed, non_indexed}`, `DRAW_INDEXED_ARGUMENT_STRIDE` (20), `DRAW_ARGUMENT_STRIDE` (16) | `device` | 1378-1405 |
 | `subresource_index`, `COPY_SCRATCH_*`, `COMMAND_WAIT_TIMEOUT` | `cmd` | 3420-3427, 2288, 2638 |
 | `command_smoke`, `CommandSmokeReport` | `cmd` | probe only (`--command-smoke`) |
 
@@ -216,6 +218,45 @@ fence, so it needs no `&Device` and can run from the render thread later.
   returns a guard that holds the draw state, exposes the command list, and invalidates on
   drop — use it around every FFX/provider call (`success or failure`).
 
+### 7.1 Indirect draws
+
+The two `ID3D12CommandSignature`s are created **once with the device** and live in
+`Device::command_signatures()`, exactly like the frozen oracle's `gCtx.cmdSigIndexed` /
+`cmdSigNonIndexed` (`dx12_device.cpp:1378-1405`):
+
+| signature | argument type | record | byte stride |
+|---|---|---|---|
+| `indexed` | `D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED` | `D3D12_DRAW_INDEXED_ARGUMENTS` (indexCount, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation) | 20 |
+| `non_indexed` | `D3D12_INDIRECT_ARGUMENT_TYPE_DRAW` | `D3D12_DRAW_ARGUMENTS` (vertexCount, instanceCount, startVertexLocation, startInstanceLocation) | 16 |
+
+`CommandContext::{draw_indexed_indirect, draw_indirect}` and the orphan
+`draw_indexed_indirect_count` implement the oracle's contract
+(`dx12_device.cpp:5711-5768`):
+
+1. **Open list and open render pass are required** (`NoOpenList` / `NoRenderPass`); the
+   `Device` supplies the signature, so the oracle's nullable `cmdSigIndexed` branch cannot
+   occur.
+2. **The argument range is validated before recording**: `offset % 4 == 0` (D3D12's argument
+   alignment) and `offset + draw_count * stride <= commands.size()`; a violation is
+   `CommandError::UnalignedIndirect` / `RangeOutOfBounds`. The counted variant validates the
+   `UINT` count slot the same way (`countOffset % 4 == 0`, four bytes in the count buffer).
+3. The argument buffer is transitioned to `INDIRECT_ARGUMENT` through the
+   `ResourceStateTracker`; the counted variant transitions the count buffer too. `end` emits
+   the tracked restore to `COMMON`, so a compute-written args buffer (the LOD path) is legal
+   next frame without a manual barrier. The offscreen test reuses the same args/count buffers
+   across three lists, so a missing restore would surface as the debug layer's "Before state …
+   does not match" error; its validation window is clean.
+4. `ExecuteIndirect(signature, draw_count, commands.raw(), offset, count_or_null, count_offset)`
+   is recorded; a zero `draw_count` is a successful no-op (the D3D12 call would execute
+   nothing) and does not touch the buffer's tracked state.
+5. The counters are `gpu.cmd.draws` + `gpu.cmd.draws.indirect`, and
+   `CommandStats::indirect_draws` appears as `indirect=` in `CommandStats::summary()`.
+
+The JNI exports (`dx12DrawIndexedIndirect`, `dx12DrawIndirect`,
+`dx12DrawIndexedIndirectCount`) return the ABI `jboolean`: every rejection above becomes
+`false` with one logged `[dx12-native]` reason line, which is what the Java callers turn into
+`IllegalStateException` (`JNI-BRIDGE.md` §4.6).
+
 ## 8. `dx12host --command-smoke` and the deferred GPU run
 
 ```powershell
@@ -262,12 +303,29 @@ cd renderer
 cargo test -p redstone-gpu -- --ignored command_smoke
 cargo test -p redstone-gpu -- --ignored root_signature_creation
 cargo test -p redstone-gpu --test self_test_command_layer_gpu -- --ignored --nocapture
+cargo test -p redstone-gpu --test indirect_draw_gpu -- --ignored --nocapture
 ```
 
 `self_test_command_layer_gpu` is the Java command-layer self-test's offscreen twin: it first
 submits through a context with its own `CommandSync` (the DXR smoke probe), then exercises the
 256-byte buffer write→copy→readback and the 8x8 RGBA8 texture write→copy→readback 25 times,
 asserting each Java `createFence` token equals its own submission's fence value (§3 rule 7).
+
+`indirect_draw_gpu` is the `ExecuteIndirect` acceptance regression. It records three offscreen
+passes into a 64×8 RGBA8 target — `draw_indexed_indirect` (20-byte args), the GPU-counted
+`draw_indexed_indirect_count` and `draw_indirect` (16-byte args) — each clearing black and then
+drawing the same fullscreen red triangle, so a missing/incorrect `ExecuteIndirect` leaves black
+pixels and fails the readback. It also asserts the typed false paths (no list, no pass,
+unaligned args, unaligned count, out-of-range count) and asserts the device is not removed.
+With `DX12_DEBUG_LAYER=1` its `ValidationTail` window must be clean. Measured evidence on the
+RX 9070 XT under the factory GPU lease:
+
+```text
+[dx12-device] command signatures: indexed_stride=20 draw_stride=16
+PASS: drawIndexedIndirect + drawIndexedIndirectCount + drawIndirect each rendered the
+      expected 512 pixels of 64x8 RGBA8; fence=3 validation=on clean=yes
+      (corruption=0 error=0 warning=0 info=0 message=0 unknown=0) draws=3 indirect=3 barriers=41
+```
 
 Expected evidence (`dll-diag.log` plus stdout):
 
@@ -310,15 +368,15 @@ cargo check --workspace                                   # clean
 cargo build --workspace --release --locked                # clean
 ```
 
-`redstone-gpu`'s ignored (GPU) tests are exactly five:
+`redstone-gpu`'s ignored (GPU) unit tests are five:
 `device::tests::device_creation_and_fence_probe_require_a_lease`,
 `descriptor::tests::resource_layer_probe_requires_a_lease`,
 `surface::tests::surface_creation_present_and_resize_require_a_lease`, and the two added by
 this task: `cmd::tests::command_smoke_probe_requires_a_lease` and
-`pipeline::tests::root_signature_creation_requires_a_lease`. The CPU gates above execute no GPU
+`pipeline::tests::root_signature_creation_requires_a_lease`; the two integration GPU tests are
+`self_test_command_layer_gpu` and `indirect_draw_gpu` (§8). The CPU gates above execute no GPU
 work; the leased run (§8) is the operator step that proves submission, and with
-`DX12_DEBUG_LAYER=1` the probe itself fails on any validation message that is not
-clean.
+`DX12_DEBUG_LAYER=1` the probes themselves fail on any validation message that is not clean.
 
 CPU tests added by this module (`cmd::tests`): ring/slot rotation, fence-ticket ordering,
 open-list accounting, the deferred-delete machine (blocked while open, back-fill only at
@@ -349,3 +407,6 @@ trailing line waits for its newline, repeats/totals do not change distinct count
 | Arbitrary-value colour clears | Allowed (W3 clears to fog/background colours) but counted (`gpu.cmd.clear.color.mismatch`) and logged once when the value differs from the creation-time hint; `clear_color_optimized` is the pairing-safe API. The optimized clear value is derived only by `resource.rs`, so it cannot be set by a caller argument (manifest §4) |
 | Debug-layer severity in the probe | `Device::drain_info_queue` exposes `(index, description)` only and the stored 820 description has no severity/id, so the probe asserts on the **validation sink** window (`ValidationTail`: `[val] first sev=WARNING id=820 …`, from this process's `[val-session] begin` line onward). The sink is fed by the InfoQueue1 callback and flushes per line (`sink.rs`), so it is readable immediately after the fence wait. `classify_validation_message` still parses tag-style text (tests + future use) |
 | `--command-smoke` | Not executed in this task; the exact lease command is §8 |
+| Indirect argument validation | D3D12 requires a 4-byte aligned `ArgumentBufferOffset` and a fully in-bounds `drawCount * stride` range; the oracle forwarded both unchecked. Here they are typed `UnalignedIndirect`/`RangeOutOfBounds` errors surfaced as the export's `false`, so a Java LOD-args bug is attributable instead of a generic `ExecuteIndirect` debug-layer error |
+| Zero indirect count | Skipped: the oracle called `ExecuteIndirect` with `MaxCommandCount = 0`; the Rust path records nothing and returns `Ok` (same visible result, no untracked args-buffer touch). Counted as `gpu.cmd.indirect.empty` |
+| `dx12DrawIndexedIndirectCount` | The ABI's orphan export (no Java declaration) is wired to the real counted path rather than left a false stub; the GPU offscreen test executes it. No Java-side caller exists, so it is exercised only by `indirect_draw_gpu` |

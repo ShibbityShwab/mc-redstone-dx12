@@ -641,20 +641,31 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DlssIsSrAvailable(
 }
 
 // Records ExecuteIndirect(DrawIndexedInstanced) with a GPU-side count buffer.
-// note: ORPHAN: exported by the frozen DLL but has no Java declaration and no Java caller; ABI v1 keeps a false stub
+// note: ORPHAN: exported by the frozen DLL but has no Java declaration and no Java caller; the
+// ABI v1 entry point now records the real D3D12 call (see renderer/docs/ABI.md).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirectCount(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _commands: jlong,
-    _offset: jlong,
-    _countBuffer: jlong,
-    _countOffset: jlong,
-    _maxCommandCount: jint,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    countBuffer: jlong,
+    countOffset: jlong,
+    maxCommandCount: jint,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::draw_indexed_indirect_count(
+            env,
+            ctx,
+            commands,
+            offset,
+            countBuffer,
+            countOffset,
+            maxCommandCount,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Replays a recorded bundle on the main command list and invalidates the PSO cache.

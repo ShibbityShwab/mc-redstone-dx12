@@ -618,13 +618,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed(
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirect(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _commands: jlong,
-    _offset: jlong,
-    _drawCount: jint,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    drawCount: jint,
 ) -> jboolean {
     env.with_env(|env| -> JniResult<jboolean> {
-        crate::bridge::indirect_draw_not_wired(env, "dx12DrawIndexedIndirect")
+        crate::bridge::draw_indexed_indirect(env, ctx, commands, offset, drawCount)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -634,13 +634,13 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirec
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndirect(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
-    _commands: jlong,
-    _offset: jlong,
-    _drawCount: jint,
+    ctx: jlong,
+    commands: jlong,
+    offset: jlong,
+    drawCount: jint,
 ) -> jboolean {
     env.with_env(|env| -> JniResult<jboolean> {
-        crate::bridge::indirect_draw_not_wired(env, "dx12DrawIndirect")
+        crate::bridge::draw_indirect(env, ctx, commands, offset, drawCount)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -688,7 +688,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetActiveColorText
     env.with_env(|_env| -> JniResult<jlong> {
         Ok(crate::state::active_color_texture_handle() as jlong)
     })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Returns the currently active surface handle.

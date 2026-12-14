@@ -52,18 +52,20 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER, D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
     D3D12_AUTO_BREADCRUMB_OP_SETPIPELINESTATE1, D3D12_AUTO_BREADCRUMB_OP_WRITEBUFFERIMMEDIATE,
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
-    D3D12_DRED_ALLOCATION_NODE, D3D12_DRED_ENABLEMENT_FORCED_ON, D3D12_FEATURE_D3D12_OPTIONS5,
-    D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS6, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT, D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FENCE_FLAG_NONE,
-    D3D12_FORMAT_SUPPORT1, D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL,
-    D3D12_FORMAT_SUPPORT1_RENDER_TARGET, D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE,
-    D3D12_FORMAT_SUPPORT1_TEXTURE2D, D3D12_FORMAT_SUPPORT2, D3D12_MESSAGE,
-    D3D12_MESSAGE_CALLBACK_FLAG_NONE, D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID,
-    D3D12_MESSAGE_SEVERITY, D3D12_RAYTRACING_TIER_1_0, D3D12CreateDevice, D3D12GetDebugInterface,
-    ID3D12CommandQueue, ID3D12Debug, ID3D12Debug1, ID3D12Debug3, ID3D12Device, ID3D12Device5,
+    D3D12_COMMAND_SIGNATURE_DESC, D3D12_DRED_ALLOCATION_NODE, D3D12_DRED_ENABLEMENT_FORCED_ON,
+    D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_D3D12_OPTIONS7,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS6,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_FEATURE_DATA_FORMAT_SUPPORT,
+    D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FENCE_FLAG_NONE, D3D12_FORMAT_SUPPORT1,
+    D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL, D3D12_FORMAT_SUPPORT1_RENDER_TARGET,
+    D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE, D3D12_FORMAT_SUPPORT1_TEXTURE2D, D3D12_FORMAT_SUPPORT2,
+    D3D12_INDIRECT_ARGUMENT_DESC, D3D12_INDIRECT_ARGUMENT_TYPE, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+    D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, D3D12_MESSAGE, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
+    D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12_RAYTRACING_TIER_1_0,
+    D3D12CreateDevice, D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12CommandSignature,
+    ID3D12Debug, ID3D12Debug1, ID3D12Debug3, ID3D12Device, ID3D12Device5,
     ID3D12DeviceRemovedExtendedData, ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence,
-    ID3D12InfoQueue, ID3D12InfoQueue1,
+    ID3D12InfoQueue, ID3D12InfoQueue1, ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
@@ -84,6 +86,92 @@ pub const FEATURE_LEVELS: [D3D_FEATURE_LEVEL; 2] = [D3D_FEATURE_LEVEL_12_2, D3D_
 
 /// Human-readable form of [`FEATURE_LEVELS`] for errors and logs.
 pub const FEATURE_LEVELS_TEXT: &str = "12_2, 12_1";
+
+/// Byte stride of one `D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED` record.
+///
+/// The record is `D3D12_DRAW_INDEXED_ARGUMENTS`: indexCount, instanceCount,
+/// startIndexLocation, baseVertexLocation, startInstanceLocation (five 4-byte fields).
+pub const DRAW_INDEXED_ARGUMENT_STRIDE: u32 = 20;
+
+/// Byte stride of one `D3D12_INDIRECT_ARGUMENT_TYPE_DRAW` record.
+///
+/// The record is `D3D12_DRAW_ARGUMENTS`: vertexCount, instanceCount, startVertexLocation,
+/// startInstanceLocation (four 4-byte fields).
+pub const DRAW_ARGUMENT_STRIDE: u32 = 16;
+
+/// The two `ExecuteIndirect` command signatures, created once with the device.
+///
+/// The frozen oracle creates both in `createDevice` and keeps them in `gCtx`
+/// (`dx12_device.cpp:1378-1405`). Each is a single-argument signature with no root signature:
+/// the argument layout is fixed by the D3D12 record structs, so the only thing the signature
+/// decides is the type and the byte stride. Keeping them on the device makes the
+/// "no signature" branch of the oracle's indirect-draw functions structurally impossible while
+/// preserving the exact `ByteStride` values the C++ used.
+#[derive(Debug)]
+pub struct CommandSignatures {
+    indexed: ID3D12CommandSignature,
+    non_indexed: ID3D12CommandSignature,
+}
+
+impl CommandSignatures {
+    /// Create both signatures on `device`.
+    fn create(device: &ID3D12Device) -> Result<Self, GpuError> {
+        let indexed = create_command_signature(
+            device,
+            D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
+            DRAW_INDEXED_ARGUMENT_STRIDE,
+            "CreateCommandSignature(indexed)",
+        )?;
+        let non_indexed = create_command_signature(
+            device,
+            D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+            DRAW_ARGUMENT_STRIDE,
+            "CreateCommandSignature(non-indexed)",
+        )?;
+        counter!("gpu.device.command_signature.ok").inc();
+        Ok(Self {
+            indexed,
+            non_indexed,
+        })
+    }
+
+    /// The `DRAW_INDEXED` signature (`ExecuteIndirect` for `DrawIndexedInstanced` arguments).
+    pub fn indexed(&self) -> &ID3D12CommandSignature {
+        &self.indexed
+    }
+
+    /// The `DRAW` signature (`ExecuteIndirect` for `DrawInstanced` arguments).
+    pub fn non_indexed(&self) -> &ID3D12CommandSignature {
+        &self.non_indexed
+    }
+}
+
+fn create_command_signature(
+    device: &ID3D12Device,
+    argument_type: D3D12_INDIRECT_ARGUMENT_TYPE,
+    byte_stride: u32,
+    context: &'static str,
+) -> Result<ID3D12CommandSignature, GpuError> {
+    let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+        Type: argument_type,
+        ..Default::default()
+    };
+    let description = D3D12_COMMAND_SIGNATURE_DESC {
+        ByteStride: byte_stride,
+        NumArgumentDescs: 1,
+        pArgumentDescs: &argument,
+        NodeMask: 0,
+    };
+    let mut signature: Option<ID3D12CommandSignature> = None;
+    // SAFETY: `description` points at `argument`, which is alive for the whole call, and the
+    // out parameter is a valid writable slot. A null root signature is what the oracle passes
+    // for a signature with no root parameters.
+    unsafe {
+        device.CreateCommandSignature(&description, None::<&ID3D12RootSignature>, &mut signature)
+    }
+    .map_err(|error| GpuError::hresult(context, &error))?;
+    signature.ok_or(GpuError::CommandSignatureMissing)
+}
 
 /// The CPU-visible part of the adapter/device decision; [`DeviceConfig::from_env`] is the only
 /// constructor used by the host, the explicit constructors exist for tests and later W2 code.
@@ -530,6 +618,8 @@ pub struct Device {
     caps: DeviceCaps,
     queue: Queue,
     fence: Fence,
+    /// `ExecuteIndirect` signatures created with the device (`dx12_device.cpp:1378-1405`).
+    command_signatures: CommandSignatures,
     info_queue: Option<ID3D12InfoQueue>,
     info_queue1: Option<ID3D12InfoQueue1>,
     info_callback_cookie: Option<u32>,
@@ -680,6 +770,18 @@ impl Device {
         evidence("[dx12-device] fence: initial_value=0");
         counter!("gpu.fence.create.ok").inc();
 
+        // The two ExecuteIndirect signatures are device-lifetime objects, exactly like the
+        // oracle's `gCtx.cmdSigIndexed`/`cmdSigNonIndexed` (1378-1405).
+        let command_signatures = CommandSignatures::create(&device).map_err(|error| {
+            drain_info_queue_on_failure(info_queue.as_ref());
+            abort_validation();
+            creation_failure(error)
+        })?;
+        evidence(format!(
+            "[dx12-device] command signatures: indexed_stride={DRAW_INDEXED_ARGUMENT_STRIDE} \
+             draw_stride={DRAW_ARGUMENT_STRIDE}"
+        ));
+
         evidence(format!(
             "[dx12-device] device ready: adapter=\"{}\" FL={} queue=direct fence=0 \
              validation={} dred={}",
@@ -698,6 +800,7 @@ impl Device {
             caps,
             queue: Queue::from_raw(queue_raw, timestamp_frequency),
             fence: Fence::from_raw(fence_raw, 0),
+            command_signatures,
             info_queue,
             info_queue1,
             info_callback_cookie,
@@ -741,6 +844,15 @@ impl Device {
     /// The queue fence.
     pub fn fence(&self) -> &Fence {
         &self.fence
+    }
+
+    /// The `ExecuteIndirect` command signatures created with this device.
+    ///
+    /// [`CommandSignatures::indexed`] is for `D3D12_DRAW_INDEXED_ARGUMENTS` records
+    /// (20-byte stride); [`CommandSignatures::non_indexed`] is for `D3D12_DRAW_ARGUMENTS`
+    /// records (16-byte stride).
+    pub fn command_signatures(&self) -> &CommandSignatures {
+        &self.command_signatures
     }
 
     /// The config this device was created with.
@@ -875,6 +987,7 @@ impl fmt::Debug for Device {
             .field("caps", &self.caps)
             .field("queue", &self.queue)
             .field("fence", &self.fence)
+            .field("command_signatures", &self.command_signatures)
             .field("debug_layer", &self.debug_layer)
             .field("gpu_validation", &self.gpu_validation)
             .field("dred_armed", &self.dred_armed)

@@ -28,3 +28,12 @@ windows = { version = "0.101.0", features = [
     # GetWindowRect / message pump / hidden-window probe for the swapchain and HDR output pick.
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# The leased indirect-draw test compiles its two tiny HLSL stages with the OS fxc
+# (d3dcompiler_47.dll), the same compiler path `redstone-native` uses for the client's
+# `dx12CreateGraphicsPipeline`. Dev-only: the library keeps no fxc dependency.
+windows = { version = "0.101.0", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+] }

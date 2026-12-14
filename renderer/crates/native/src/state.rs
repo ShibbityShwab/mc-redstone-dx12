@@ -6095,6 +6095,151 @@ impl Bridge {
         Ok(())
     }
 
+    // -- indirect draws ----------------------------------------------------
+
+    /// `dx12DrawIndexedIndirect`: `ExecuteIndirect(DRAW_INDEXED)` on the open render pass.
+    fn draw_indexed_indirect(
+        &mut self,
+        handle: u64,
+        commands: u64,
+        offset: i64,
+        draw_count: i32,
+    ) -> Result<(), BridgeError> {
+        let offset = non_negative_u64("offset", offset)?;
+        let draw_count = non_negative_u32("drawCount", draw_count)?;
+        self.record_indexed_indirect(
+            handle,
+            commands,
+            offset,
+            draw_count,
+            None,
+            "drawIndexedIndirect",
+        )
+    }
+
+    /// `dx12DrawIndexedIndirectCount`: `ExecuteIndirect` with a GPU-side draw count.
+    ///
+    /// The orphan export (no Java declaration) now records the real D3D12 call: the argument
+    /// buffer and the `UINT` count buffer are both transitioned to `INDIRECT_ARGUMENT` by the
+    /// command layer, exactly like the frozen C++ (`dx12_device.cpp:5732-5753`).
+    fn draw_indexed_indirect_count(
+        &mut self,
+        handle: u64,
+        commands: u64,
+        offset: i64,
+        count_buffer: u64,
+        count_offset: i64,
+        max_command_count: i32,
+    ) -> Result<(), BridgeError> {
+        let offset = non_negative_u64("offset", offset)?;
+        let count_offset = non_negative_u64("countOffset", count_offset)?;
+        let max_command_count = non_negative_u32("maxCommandCount", max_command_count)?;
+        self.record_indexed_indirect(
+            handle,
+            commands,
+            offset,
+            max_command_count,
+            Some((count_buffer, count_offset)),
+            "drawIndexedIndirectCount",
+        )
+    }
+
+    /// `dx12DrawIndirect`: `ExecuteIndirect(DRAW)` on the open render pass.
+    fn draw_indirect(
+        &mut self,
+        handle: u64,
+        commands: u64,
+        offset: i64,
+        draw_count: i32,
+    ) -> Result<(), BridgeError> {
+        let offset = non_negative_u64("offset", offset)?;
+        let draw_count = non_negative_u32("drawCount", draw_count)?;
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let buffer = as_buffer(objects.get(commands)?, commands)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        encoder
+            .context
+            .draw_indirect(&session.device, buffer, offset, draw_count)
+            .map_err(|source| BridgeError::Command {
+                kind: "drawIndirect",
+                source,
+            })?;
+        let stats = encoder.context.stats();
+        diag!(
+            Level::Debug,
+            "[dx12-native] drawIndirect ok ctx=0x{handle:016X} draws={draw_count} \
+             offset={offset} stride={} indirect_total={}",
+            redstone_gpu::DRAW_ARGUMENT_STRIDE,
+            stats.indirect_draws
+        );
+        counter!("native.draw_indirect").inc();
+        first_draw_evidence(handle, "drawIndirect", u64::from(draw_count));
+        Ok(())
+    }
+
+    /// Shared body of the indexed indirect exports.
+    fn record_indexed_indirect(
+        &mut self,
+        handle: u64,
+        commands: u64,
+        offset: u64,
+        max_command_count: u32,
+        count: Option<(u64, u64)>,
+        op: &'static str,
+    ) -> Result<(), BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let buffer = as_buffer(objects.get(commands)?, commands)?;
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let result = match count {
+            None => encoder.context.draw_indexed_indirect(
+                &session.device,
+                buffer,
+                offset,
+                max_command_count,
+            ),
+            Some((count_handle, count_offset)) => {
+                let count_buffer = as_buffer(objects.get(count_handle)?, count_handle)?;
+                encoder.context.draw_indexed_indirect_count(
+                    &session.device,
+                    buffer,
+                    offset,
+                    count_buffer,
+                    count_offset,
+                    max_command_count,
+                )
+            }
+        };
+        result.map_err(|source| BridgeError::Command { kind: op, source })?;
+        let stats = encoder.context.stats();
+        diag!(
+            Level::Debug,
+            "[dx12-native] {op} ok ctx=0x{handle:016X} draws={max_command_count} \
+             offset={offset} stride={} count_buffer={} indirect_total={}",
+            redstone_gpu::DRAW_INDEXED_ARGUMENT_STRIDE,
+            if count.is_some() { "yes" } else { "none" },
+            stats.indirect_draws
+        );
+        if op == "drawIndexedIndirect" {
+            counter!("native.draw_indexed_indirect").inc();
+        } else {
+            counter!("native.draw_indexed_indirect_count").inc();
+        }
+        first_draw_evidence(handle, op, u64::from(max_command_count));
+        Ok(())
+    }
+
     // -- HUD overlay -------------------------------------------------------
 
     /// `dx12SetHudOverlay`: store (or clear) the native-resolution GUI colour target.
@@ -7370,15 +7515,23 @@ fn first_push_evidence(handle: u64, bindings: usize, requests: &[PushBindingRequ
 
 /// One-time evidence that the first draw of each shape reached the GPU list.
 ///
-/// One flag per export: a shared flag would report only whichever non-indexed/indexed draw came
-/// first, which is exactly the ambiguity this line exists to remove.
+/// One flag per export: a shared flag would report only whichever draw came first, which is
+/// exactly the ambiguity this line exists to remove.
 fn first_draw_evidence(handle: u64, what: &'static str, count: u64) {
     static FIRST_DRAW: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED: AtomicBool = AtomicBool::new(false);
-    let first = if what == "draw" {
-        !FIRST_DRAW.swap(true, Ordering::Relaxed)
-    } else {
-        !FIRST_DRAW_INDEXED.swap(true, Ordering::Relaxed)
+    static FIRST_DRAW_INDIRECT: AtomicBool = AtomicBool::new(false);
+    static FIRST_DRAW_INDEXED_INDIRECT: AtomicBool = AtomicBool::new(false);
+    static FIRST_DRAW_INDEXED_INDIRECT_COUNT: AtomicBool = AtomicBool::new(false);
+    let first = match what {
+        "draw" => !FIRST_DRAW.swap(true, Ordering::Relaxed),
+        "drawIndexed" => !FIRST_DRAW_INDEXED.swap(true, Ordering::Relaxed),
+        "drawIndirect" => !FIRST_DRAW_INDIRECT.swap(true, Ordering::Relaxed),
+        "drawIndexedIndirect" => !FIRST_DRAW_INDEXED_INDIRECT.swap(true, Ordering::Relaxed),
+        "drawIndexedIndirectCount" => {
+            !FIRST_DRAW_INDEXED_INDIRECT_COUNT.swap(true, Ordering::Relaxed)
+        }
+        _ => false,
     };
     if !first {
         return;
@@ -8945,22 +9098,45 @@ pub(crate) fn draw_indexed(
     })
 }
 
-/// `dx12DrawIndexedIndirect` / `dx12DrawIndirect`: still stubbed.
-///
-/// W2 has no `ExecuteIndirect` recording API (only `draw_instanced`/`draw_indexed_instanced`), and
-/// a raw `ExecuteIndirect` would have to leave the draw-state cache valid without a rebind, which
-/// W2 has no public path for. Both exports return `false` (Java logs/throws at the call site) and
-/// this one-shot line says why, so a `Dx12LodRenderer` failure is attributable instead of silent.
-pub(crate) fn indirect_draw_not_wired(name: &'static str) {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    counter!("native.draw_indirect.stubbed").inc();
-    if WARNED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    evidence(format!(
-        "[dx12-native] {name} is not wired in W3: W2 has no ExecuteIndirect recording API, so \
-         GPU-driven draws stay stubbed (the LOD/indirect path is the only caller). Returning false."
-    ));
+/// `dx12DrawIndexedIndirect`.
+pub(crate) fn draw_indexed_indirect(
+    handle: u64,
+    commands: u64,
+    offset: i64,
+    draw_count: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.draw_indexed_indirect(handle, commands, offset, draw_count))
+}
+
+/// `dx12DrawIndirect`.
+pub(crate) fn draw_indirect(
+    handle: u64,
+    commands: u64,
+    offset: i64,
+    draw_count: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.draw_indirect(handle, commands, offset, draw_count))
+}
+
+/// `dx12DrawIndexedIndirectCount` (the ABI's orphan export, now wired).
+pub(crate) fn draw_indexed_indirect_count(
+    handle: u64,
+    commands: u64,
+    offset: i64,
+    count_buffer: u64,
+    count_offset: i64,
+    max_command_count: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.draw_indexed_indirect_count(
+            handle,
+            commands,
+            offset,
+            count_buffer,
+            count_offset,
+            max_command_count,
+        )
+    })
 }
 
 /// `dx12MapBuffer`: map the range and hand back the mapped pointer plus its length.

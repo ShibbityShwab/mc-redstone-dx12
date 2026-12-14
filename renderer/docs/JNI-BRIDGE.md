@@ -44,7 +44,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Readback | `dx12ReadbackSurfacePixels` is the oracle's diagnostic serializing 3×3 sample (wait idle → one-shot copy to a READBACK buffer → fence wait → `int[36]`); HDR10 texels are 10-bit-channel scaled, not PQ-decoded |
 | Ray tracing (W4.0–W4.10) | `dx12RunDxrSmokeTest` runs `redstone_rt::dxr` (BLAS → TLAS → RTPSO → 64-byte SBT → `DispatchRays` → readback, `DXR smoke: hit=… miss=…`). W4.1 adds the real scene: `dx12RtUpdateSection` decodes the 26.4 packed section stream into BLAS geometry (water splices the cached SOLID palette), `dx12RtBuildScene` records ≤24 BLAS builds + a 4-slot TLAS (+ a separate water TLAS) on the caller's open list with retire tickets, `dx12RtRemoveSection`/`dx12RtClearScene` drop geometry, and `dx12RtStats` returns `sections=%d built=%d tris=%d tlas=%s`. W4.2/W4.3 add the authored mask: `dx12RtEnsurePipeline` builds the sun-cone RTPSO from the build-time shader artifact (runtime DXC fallback for other define sets), `dx12RtDispatch` records it over the scene's active TLAS with the 336-byte `ShaderPackUniforms`, `dx12RtSetSunCone`/`dx12RtSetBuiltinMode` carry the driver's config, and `dx12RtMaskStats` returns the five-band summary + PGM dumps. W4.4/W4.5 add the other two independent state objects: `dx12RtxLightingConfigure` latches `rt_lighting`, `dx12RtDispatchRadiance` records `rt_lighting.hlsl` (two RGBA16F targets + the per-set light buffers) over the main TLAS, `dx12RtDispatchReflections` records `rt_reflections.hlsl` (water TLAS primary ray, main TLAS reflection, `SceneColor` at `t3`), and `dx12RtRadianceStats`/`dx12RtReflectionStats` return the shared five-band readback. W4.7/W4.8 add the two compute pipelines: `dx12RtGbufferConfigure/Frame/Status` record `rt_gbuffer.hlsl` into three guide rings (colour + visibility + water mask + the depth the mask dispatch received) and return the one-shot `gbuffer guides …` readback, and `dx12RtHandDenoiseConfigure/Dispatch/Status` record the spatial + temporal passes with guide fallbacks and history reset. W4.10 wires the LabPBR/light data: `dx12RtxMaterialsSet/Count` + `dx12RtSectionMaterials` + `dx12RtMaterialSections/At` + `dx12RtxMaterialAlbedoAt` fill the scene's material store (and classify `dx12RtGlassMask`), the G-buffer binds the five structured buffers at `t5..t9`, and `dx12RtxLightsConfigure/Set/Count` fill the 256-light store whose camera-centred grid the radiance dispatch uploads. Every failure is a `false`/`null` + one WARN/skip line (worker-thread uploads must not throw). Contract + GPU evidence: `RT.md` §8–§18 |
 | Graphics pipelines | `dx12CreateGraphicsPipeline` parses the packed desc, `D3DCompile`s `vs_5_1`/`ps_5_1`, `D3DReflect`s the DXBC for the ERROR 690 pair and builds the W2 root signature + two depth-state PSOs behind a fourth generation-checked registry; `dx12SetPipeline` binds the matching PSO variant + root signature on W2's `(root, PSO, topology)` draw-state cache; `dx12DestroyPipeline` evicts the identity-cache entry and defers the PSO release while a list is open or the GPU is behind |
-| Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed` record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail (§4.6) |
+| Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed`, and the real `dx12DrawIndexedIndirect`/`dx12DrawIndirect` (+ orphan `dx12DrawIndexedIndirectCount`) record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail, 20/16-byte `ExecuteIndirect` signatures created with the device (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
 | Evidence | eight temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **51/51**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone, the W3 scaled-blit harness **83/83** in SDR and **83/83** in HDR10, and the W3.7 HUD-composite harness **139/139** in SDR and **139/139** in HDR10 (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5/§6.6/§6.7) |
 | Remaining for the visible frame | the async renderer and `dx12GetTimestampNow` (documented `0` tombstone); the scaled present blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), **CAS sharpening and the HDR10 SDR→PQ transfer incl. the PQ HUD (W5.8, §6.6/§6.7)** are delivered, and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
@@ -356,9 +356,6 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 
 * **`dx12GetTimestampNow`**: returns the documented W3 tombstone `0` (§1.4). The query-pool
   exports themselves are wired (§4.7) on a real heap or the CPU tombstone.
-* **Indirect draws**: `dx12DrawIndexedIndirect` / `dx12DrawIndirect` return `false` with a one-shot
-  reason line; W2 has no `ExecuteIndirect` recording API (§7.2 gap 7). The LOD/GPU-driven path is
-  the only caller and is not on the title-screen path.
 * **Texture readback / dump / active colour**: `dx12ReadbackTexturePixels` (the surface siblings
   `dx12ReadbackSurfacePixels` and `dx12DumpSurfaceToPpm` are wired, §4.4/§17),
   `dx12DumpTextureToFile`, `dx12GetActiveColorTexture`. The texture readback is **not** the same
@@ -445,6 +442,9 @@ device object except the per-context frame RTV/DSV views, which W2's `FrameViewA
 | `dx12PushDescriptors` | `Dx12RenderPassBackend.pushDescriptors`, `Dx12ShaderPackRenderer.pushDescriptors` | flattens the six parallel arrays (`count` authoritative; arrays may be longer), maps type `0 → DrawBinding::ConstantBuffer`, `1/3/4/7 → Texture`, `2 → TexelBuffer`, `6 → StructuredBuffer`, `5 → StorageBuffer`, then `CommandContext::push_descriptors`: class/count validation, push-ring reservation, real descriptors + reflected NULL tail, root-table bind at the ring's real GPU offset, and the UAV barriers |
 | `dx12Draw` | `Dx12RenderPassBackend.draw`, `Dx12RtShadowDriver` (fullscreen triangle) | `draw_instanced` (requires the open pass) |
 | `dx12DrawIndexed` | `Dx12RenderPassBackend.drawIndexed` (the whole GUI/terrain hot path) | `draw_indexed_instanced`; `baseVertex` stays signed like D3D12 |
+| `dx12DrawIndexedIndirect` | `Dx12LodRenderer.quadMode` (compute-written LOD index count), `Dx12RenderPassBackend.drawIndexedIndirect` | `CommandContext::draw_indexed_indirect`: open-list + open-pass checks, `commands` must be a buffer, `offset % 4 == 0` and `offset + drawCount * 20 <= size`, the args buffer transitioned to `INDIRECT_ARGUMENT` through the tracker, then `ExecuteIndirect(sigIndexed, drawCount, args, offset, null, 0)`; a zero `drawCount` is a successful no-op |
+| `dx12DrawIndirect` | `Dx12RenderPassBackend.drawIndirect` | `CommandContext::draw_indirect`: the same contract with the 16-byte `D3D12_DRAW_ARGUMENTS` stride and the non-indexed signature |
+| `dx12DrawIndexedIndirectCount` | **orphan** (no Java declaration, no Java caller) | `CommandContext::draw_indexed_indirect_count`: both the args buffer and the `UINT` count buffer transition to `INDIRECT_ARGUMENT`, then `ExecuteIndirect(sigIndexed, maxCommandCount, args, offset, countBuffer, countOffset)`. Wired so the ABI's second orphan is no longer a false stub; the offscreen GPU test covers it. |
 | `dx12DestroyPipeline`/`dx12EndCommandList` | unchanged | see §4.2/§4.5 |
 
 Semantics this layer reproduces (each one is a hazard from `AGENTS.md` §6):
@@ -472,6 +472,16 @@ Semantics this layer reproduces (each one is a hazard from `AGENTS.md` §6):
   `NoPipeline` otherwise) and re-validates the CBV/SRV/UAV classes. No export in this layer calls
   foreign code, so there is nothing to `rebindOwnDrawState` after — the `ForeignDispatch` guard
   stays the W5 FFX contract (`COMMAND.md` §7).
+* **Indirect draws.** The two `ID3D12CommandSignature`s are created once with the device
+  (`D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED`, `ByteStride = 20`, and
+  `D3D12_INDIRECT_ARGUMENT_TYPE_DRAW`, `ByteStride = 16`, both with a null root signature — the
+  frozen oracle's `dx12_device.cpp:1378-1405`). `CommandContext` records `ExecuteIndirect` with
+  the signature it was handed, so the oracle's "no signature" failure branch is structurally
+  impossible. The argument offset must be 4-byte aligned and the whole `drawCount * stride` range
+  must fit the buffer; a mismatch is a typed `CommandError` returned as `false` (the Java callers
+  throw `IllegalStateException`), not a generic debug-layer `ExecuteIndirect` error. End-of-list
+  returns the args (and count) buffer from `INDIRECT_ARGUMENT` to `COMMON` through the normal
+  tracker restore.
 * **Deferred frees.** Nothing here destroys a resource; the destroy paths stay in §4.1/§4.5.
 
 ### 4.7 Wired timestamp query pools (W3.6)
@@ -911,8 +921,9 @@ No draw is recorded: the pipeline is bound and the list is submitted empty. The 
 The render-pass / clear / draw block (§4.6/§6.4) and the W2 rasterizer state (§7.2 gap 1, closed)
 are delivered. What remains on the visible-frame path, in priority order:
 
-1. **Indirect draws** (`dx12DrawIndexedIndirect`/`dx12DrawIndirect`): stubbed, one-shot reason line
-   (§7.2 gap 7).
+1. **Indirect draws — delivered (now wired)**: `dx12DrawIndexedIndirect`/`dx12DrawIndirect` (and the
+   orphan `dx12DrawIndexedIndirectCount`) record real `ExecuteIndirect` calls on the open list and
+   pass; the GPU offscreen regression is `crates/gpu/tests/indirect_draw_gpu.rs` (§7.2 gap 7).
 2. **FSR/CAS upscaling and the HDR10 SDR→PQ transfer — delivered (W5.2 + W5.8).** The fullscreen
    sampling blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), CAS
    sharpening and the HDR10 PQ present/overlay are wired; the HDR10 variants are measured (§6.6 +
@@ -972,7 +983,10 @@ run. The flows, in order:
     `indexType = 2`, a null buffer and a destroyed encoder are `false`; a degenerate scissor is
     skipped with one warning (§7.2 gap 8); a nested `dx12BeginRenderPass` is reported, never thrown;
     a texture handle passed as a texture view throws `IllegalStateException` naming the actual kind;
-    both indirect exports are `false` with the one-shot W2-gap line.
+    the two indirect exports are now **wired**; the scratch harness's older
+    `expectFalse` + W2-gap diag-line checks therefore predate this change and need updating
+    before that harness is re-run. Their real coverage is the leased offscreen test
+    `crates/gpu/tests/indirect_draw_gpu.rs` (`COMMAND.md` §7.1/§8).
 
 ```powershell
 # from the repo root, after .\scripts\build-renderer.ps1
@@ -1411,12 +1425,13 @@ that same policy: malformed data throws, environment failures keep the oracle's 
    text** to the JNI export, so this wave compiles in-process through `windows`
    (`Win32_Graphics_Direct3D_Fxc` + `Win32_Graphics_Direct3D11`). When `redstone-shaders` grows a
    compiler, the bridge should call it so there is one compile path and one cache.
-7. **No `ExecuteIndirect` recording API.** W2 has `draw_instanced`/`draw_indexed_instanced` only, so
-   `dx12DrawIndexedIndirect`/`dx12DrawIndirect` stay stubs (a raw `ExecuteIndirect` would need the
-   open list through `ForeignDispatch`, whose `Drop` invalidates `current_pipeline` and makes the
-   next `push_descriptors` fail with `NoPipeline`). The LOD renderer is the only caller and it is
-   off the title-screen path. Fix: `CommandContext::draw_indexed_indirect(buffer, offset, count,
-   draw_arguments)` that keeps the draw state valid.
+7. **`ExecuteIndirect` recording API — closed.** `CommandContext::draw_indexed_indirect`,
+   `draw_indirect` and `draw_indexed_indirect_count` keep the draw state valid (they are ordinary
+   context methods, not a `ForeignDispatch` raw-list escape), create nothing per call, and take the
+   device-lifetime `CommandSignatures` (20/16-byte strides). The bridge wires all three exports, so
+   the LOD/GPU-driven path no longer fails at `Dx12LodRenderer.quadMode`. The false paths (no list,
+   no pass, wrong-kind/stale buffer, unaligned/oversized argument range) are typed errors returned
+   as `false`, and the offscreen GPU test asserts each one.
 8. **`ScissorRect` cannot express an empty scissor.** `ScissorRect::new` rejects a zero extent,
    while D3D12 treats an empty `D3D12_RECT` as "clip everything" — the oracle's behaviour for a
    degenerate GUI region. The bridge skips the call with one warning (`native.scissor.empty`) and
@@ -1556,8 +1571,10 @@ in dependency order:
    with the native-resolution GUI on top in SDR and HDR10. Still open: the DLSS/XeSS providers and
    the AMD-FG HUD routes under HDR (live FG attach is refused on HDR10, so the blit composites the
    PQ HUD; `FFX.md` §9.2).
-2. **Indirect draws (§7.2 gap 7)**: a `CommandContext` API for `ExecuteIndirect` that keeps the
-   draw state valid, then wire `dx12DrawIndexedIndirect`/`dx12DrawIndirect`.
+2. **Indirect draws — delivered (now wired, §7.2 gap 7)**: `CommandContext::draw_indexed_indirect`/
+   `draw_indirect`/`draw_indexed_indirect_count` and the two device-lifetime command signatures;
+   `dx12DrawIndexedIndirect`/`dx12DrawIndirect`/`dx12DrawIndexedIndirectCount` are wired and the
+   GPU offscreen test reads the drawn pixels back.
 3. **Empty scissor (§7.2 gap 8)**: an `Empty` scissor the bridge can record instead of skipping.
 4. **Raw handle accessors**: add `Device::raw_device_handle`/`Queue::raw_handle` (or re-export the
    `Interface` trait) to wire `dx12GetDeviceHandle`/`dx12GetQueueHandle` for W5 FFX.

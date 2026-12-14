@@ -669,10 +669,7 @@ impl DescriptorHeap {
     /// debug layer reports ERROR 654 for it. This is the only constructor of
     /// [`CpuReadableDescriptor`], and it rejects a shader-visible heap, so the invalid copy cannot
     /// be expressed through the safe API.
-    pub fn cpu_readable_handle(
-        &self,
-        slot: HeapSlot,
-    ) -> Result<CpuReadableDescriptor, HeapError> {
+    pub fn cpu_readable_handle(&self, slot: HeapSlot) -> Result<CpuReadableDescriptor, HeapError> {
         if self.shader_visible {
             return Err(HeapError::ShaderVisibleCopySource { kind: self.kind });
         }
