@@ -463,6 +463,11 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     @Override
     public void submitRenderPass() {
         Dx12RenderPassBackend pass = this.currentRenderPass;
+        if (pass != null) {
+            // The indexed batch records its native draws at flush time; it must run before the
+            // pass closes, otherwise queued terrain draws would be silently dropped.
+            pass.flushIndexedBatch();
+        }
         Dx12Native.dx12EndRenderPass(this.ctx);
         this.currentRenderPass = null;
         // P27 诊断：animate_sprite_blit / interpolate 图集合成 pass 结束 → 记录待 dump 的 pass。
@@ -733,6 +738,11 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
 
     @Override
     public void submit() {
+        if (this.currentRenderPass != null) {
+            // Safety net: a pass that was never explicitly submitted must still replay its
+            // queued indexed draws before the list closes, never drop them.
+            this.currentRenderPass.flushIndexedBatch();
+        }
         // P33 async：独立渲染线程流水线
         //
         // 流程：
@@ -903,6 +913,16 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                         + " pushJni=" + profMs(Dx12RenderPassBackend.gProfPushJniNs * inv) + "ms"
                         + " drawJni=" + profMs(Dx12RenderPassBackend.gProfDrawJniNs * inv) + "ms");
                 }
+                // ABI v2 indexed batch: the terrain 1188-draw path's JNI reduction. flush/frame is
+                // the number of native batch calls; draws/flush its payload (should be ~the group
+                // size, not 1). fallbacks>0 means the serial pair ran instead.
+                long batchFlushes = Dx12RenderPassBackend.gProfBatchFlushes;
+                System.err.println("[dx12-java] P3 mdi: flush/frame=" + (batchFlushes * inv)
+                    + " draws/frame=" + (Dx12RenderPassBackend.gProfBatchDraws * inv)
+                    + " draws/flush=" + (batchFlushes == 0 ? 0
+                        : Dx12RenderPassBackend.gProfBatchDraws / batchFlushes)
+                    + " native=" + profMs(Dx12RenderPassBackend.gProfBatchNativeNs * inv) + "ms"
+                    + " fallbacks=" + (Dx12RenderPassBackend.gProfBatchFallbacks * inv));
                 // P3b：并行批量路径四段拆分（主线程串行 vs worker 并行）。
                 System.err.println("[dx12-java] P3 batch: build=" + profMs(Dx12RenderPassBackend.gProfBuildNs * inv)
                     + "ms prepare=" + profMs(Dx12RenderPassBackend.gProfPrepareNs * inv)
@@ -935,6 +955,10 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                 Dx12RenderPassBackend.gProfPushJavaNs = 0;
                 Dx12RenderPassBackend.gProfPushJniNs = 0;
                 Dx12RenderPassBackend.gProfDrawJniNs = 0;
+                Dx12RenderPassBackend.gProfBatchFlushes = 0;
+                Dx12RenderPassBackend.gProfBatchDraws = 0;
+                Dx12RenderPassBackend.gProfBatchFallbacks = 0;
+                Dx12RenderPassBackend.gProfBatchNativeNs = 0;
                 Dx12RenderPassBackend.gProfBuildNs = 0;
                 Dx12RenderPassBackend.gProfPrepareNs = 0;
                 Dx12RenderPassBackend.gProfWorkersNs = 0;
@@ -977,6 +1001,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         // EndCommandList/Destroy 才是安全的。
         settlePendingSubmit();
         if (this.currentRenderPass != null) {
+            this.currentRenderPass.flushIndexedBatch();
             Dx12Native.dx12EndRenderPass(this.ctx);
             this.currentRenderPass = null;
         }

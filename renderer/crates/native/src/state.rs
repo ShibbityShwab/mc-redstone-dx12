@@ -2048,7 +2048,7 @@ impl Bridge {
             if reused { "reused" } else { "created" }
         ));
         Ok(format!(
-            "{adapter} (D3D_FEATURE_LEVEL_{feature_level}); {self_test}"
+            "{adapter} (D3D_FEATURE_LEVEL_{feature_level}); {self_test}; abi=2"
         ))
     }
 
@@ -6436,6 +6436,160 @@ impl Bridge {
         Ok(())
     }
 
+    /// `dx12DrawIndexedBatch`: replay `count` indexed draws in one native call, optionally
+    /// setting one root CBV before each record.
+    ///
+    /// The caller pushed the non-varying descriptors and bound the pipeline/vertex/index state
+    /// first; this method only sets the varying root CBV (the terrain {@code ChunkSection}) and
+    /// records the draws. It never changes the PSO, descriptor tables or vertex/index buffers,
+    /// so the serial path's state is preserved exactly.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_indexed_batch(
+        &mut self,
+        handle: u64,
+        count: i32,
+        cbv_index: i32,
+        cbv_buffers: &[i64],
+        cbv_offsets: &[i64],
+        index_counts: &[i32],
+        first_indices: &[i32],
+        base_vertices: &[i32],
+        instance_count: i32,
+        first_instance: i32,
+    ) -> Result<(), BridgeError> {
+        let count = usize::try_from(count).map_err(|_| BridgeError::Argument {
+            message: format!("drawIndexedBatch count {count} is negative"),
+        })?;
+        let instance_count = non_negative_u32("instanceCount", instance_count)?;
+        let first_instance = non_negative_u32("firstInstance", first_instance)?;
+        if count == 0 {
+            return Ok(());
+        }
+        if index_counts.len() < count || first_indices.len() < count || base_vertices.len() < count
+        {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "drawIndexedBatch arrays are short: count={count} idxCount={} firstIdx={} \
+                     baseVert={}",
+                    index_counts.len(),
+                    first_indices.len(),
+                    base_vertices.len()
+                ),
+            });
+        }
+        let cbv = match cbv_index {
+            -1 => None,
+            index if index >= 0 => {
+                Some(u32::try_from(index).map_err(|_| BridgeError::Argument {
+                    message: format!("drawIndexedBatch cbvIndex {index} overflows u32"),
+                })?)
+            }
+            other => {
+                return Err(BridgeError::Argument {
+                    message: format!("drawIndexedBatch cbvIndex {other} is below -1"),
+                });
+            }
+        };
+        if cbv.is_some() && (cbv_buffers.len() < count || cbv_offsets.len() < count) {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "drawIndexedBatch short CBV arrays: count={count} buffers={} offsets={}",
+                    cbv_buffers.len(),
+                    cbv_offsets.len()
+                ),
+            });
+        }
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        // Resolve the per-draw CBV addresses and validate the draw arguments before borrowing
+        // the mutable encoder. A short or negative entry is a typed rejection, never a panic.
+        let mut addresses = Vec::with_capacity(count);
+        let mut counts = Vec::with_capacity(count);
+        let mut firsts = Vec::with_capacity(count);
+        let mut bases = Vec::with_capacity(count);
+        for index in 0..count {
+            if cbv.is_some() {
+                let offset =
+                    u64::try_from(cbv_offsets[index]).map_err(|_| BridgeError::Argument {
+                        message: format!(
+                            "drawIndexedBatch cbvOffsets[{index}]={} is negative",
+                            cbv_offsets[index]
+                        ),
+                    })?;
+                let buffer = buffer_object(
+                    objects,
+                    cbv_buffers[index] as u64,
+                    "dx12DrawIndexedBatch CBV",
+                )?;
+                let address = buffer.gpu_virtual_address().checked_add(offset).ok_or_else(|| {
+                    BridgeError::Argument {
+                        message: format!(
+                            "drawIndexedBatch cbvBuffers[{index}] + cbvOffsets[{index}] overflows u64"
+                        ),
+                    }
+                })?;
+                addresses.push(address);
+            }
+            let index_count =
+                u32::try_from(index_counts[index]).map_err(|_| BridgeError::Argument {
+                    message: format!(
+                        "drawIndexedBatch indexCounts[{index}]={} is negative",
+                        index_counts[index]
+                    ),
+                })?;
+            let first_index =
+                u32::try_from(first_indices[index]).map_err(|_| BridgeError::Argument {
+                    message: format!(
+                        "drawIndexedBatch firstIndices[{index}]={} is negative",
+                        first_indices[index]
+                    ),
+                })?;
+            counts.push(index_count);
+            firsts.push(first_index);
+            bases.push(base_vertices[index]);
+        }
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        // A root CBV must be readable as VERTEX_AND_CONSTANT_BUFFER. The serial path does this
+        // per push; the batch has one buffer, usually the same ring with different offsets, so
+        // the tracker collapses the repeats to a no-op.
+        if cbv.is_some() {
+            for handle in cbv_buffers.iter().take(count) {
+                let buffer = buffer_object(objects, *handle as u64, "dx12DrawIndexedBatch CBV")?;
+                encoder
+                    .context
+                    .transition_buffer(buffer, ResourceUse::VertexOrConstant)
+                    .map_err(|source| BridgeError::Command {
+                        kind: "drawIndexedBatch",
+                        source,
+                    })?;
+            }
+        }
+        encoder
+            .context
+            .draw_indexed_batch(
+                cbv,
+                &addresses,
+                &counts,
+                &firsts,
+                &bases,
+                instance_count,
+                first_instance,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "drawIndexedBatch",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] drawIndexedBatch ok ctx=0x{handle:016X} draws={count} \
+             cbvIndex={cbv_index} instances={instance_count} firstInstance={first_instance}"
+        );
+        counter!("native.draw_indexed_batch").inc();
+        first_draw_evidence(handle, "drawIndexedBatch", count as u64);
+        Ok(())
+    }
+
     // -- indirect draws ----------------------------------------------------
 
     /// `dx12DrawIndexedIndirect`: `ExecuteIndirect(DRAW_INDEXED)` on the open render pass.
@@ -7903,12 +8057,14 @@ fn first_push_evidence(handle: u64, bindings: usize, requests: &[PushBindingRequ
 fn first_draw_evidence(handle: u64, what: &'static str, count: u64) {
     static FIRST_DRAW: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED: AtomicBool = AtomicBool::new(false);
+    static FIRST_DRAW_INDEXED_BATCH: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDIRECT: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED_INDIRECT: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED_INDIRECT_COUNT: AtomicBool = AtomicBool::new(false);
     let first = match what {
         "draw" => !FIRST_DRAW.swap(true, Ordering::Relaxed),
         "drawIndexed" => !FIRST_DRAW_INDEXED.swap(true, Ordering::Relaxed),
+        "drawIndexedBatch" => !FIRST_DRAW_INDEXED_BATCH.swap(true, Ordering::Relaxed),
         "drawIndirect" => !FIRST_DRAW_INDIRECT.swap(true, Ordering::Relaxed),
         "drawIndexedIndirect" => !FIRST_DRAW_INDEXED_INDIRECT.swap(true, Ordering::Relaxed),
         "drawIndexedIndirectCount" => {
@@ -9591,6 +9747,36 @@ pub(crate) fn draw_indexed(
             instance_count,
             first_index,
             base_vertex,
+            first_instance,
+        )
+    })
+}
+
+/// `dx12DrawIndexedBatch` (ABI v2): replay the per-draw root CBV + draw arguments in one call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_indexed_batch(
+    handle: u64,
+    count: i32,
+    cbv_index: i32,
+    cbv_buffers: &[i64],
+    cbv_offsets: &[i64],
+    index_counts: &[i32],
+    first_indices: &[i32],
+    base_vertices: &[i32],
+    instance_count: i32,
+    first_instance: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.draw_indexed_batch(
+            handle,
+            count,
+            cbv_index,
+            cbv_buffers,
+            cbv_offsets,
+            index_counts,
+            first_indices,
+            base_vertices,
+            instance_count,
             first_instance,
         )
     })

@@ -153,7 +153,8 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
   unaccounted stubs. `static.abi_contract` re-runs `gen_abi.py --check --json` and pins
   `cpp_sigs=197`, exactly 1 reviewed Java/C++ exception, 0 unlisted/stale, the
-  descriptor chain (197/197) and the additions mode (`additions=0 mode=v1`); the
+  descriptor chain (197/197) and the additions mode (`additions=1 mode=v2`,
+  `dx12DrawIndexedBatch`); the
   `abiContract` expectations live in `policy.json`. `static.validation_log_policy` reads
   `renderer/tools/validation/{policy,evidence}.json` (0 ERROR/CORRUPTION, warning 820
   documented W2 debt; a local sink log is re-audited when present).

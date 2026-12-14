@@ -1730,6 +1730,85 @@ pub(crate) fn draw_indexed(
     }
 }
 
+/// `dx12DrawIndexedBatch`: one native call for N `DrawIndexedInstanced` records, optionally
+/// setting one root CBV before each (the terrain `ChunkSection`). Every array is length-checked
+/// here and again in the state layer; a short/negative input is a typed `false` plus a logged
+/// reason, never a panic. The Java side falls back to the serial pair on `false`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_indexed_batch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    count: jint,
+    cbv_index: jint,
+    cbv_buffers: jlongArray,
+    cbv_offsets: jlongArray,
+    index_counts: jintArray,
+    first_indices: jintArray,
+    base_vertices: jintArray,
+    instance_count: jint,
+    first_instance: jint,
+) -> JniResult<jboolean> {
+    const WHAT: &str = "dx12DrawIndexedBatch";
+    let index_counts = match read_ints(env, index_counts, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let first_indices = match read_ints(env, first_indices, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let base_vertices = match read_ints(env, base_vertices, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let (cbv_buffers, cbv_offsets) = if cbv_index >= 0 {
+        let buffers = match read_longs(env, cbv_buffers, WHAT) {
+            Ok(values) => values,
+            Err(message) => {
+                report(BridgeError::Argument { message });
+                return Ok(JNI_FALSE);
+            }
+        };
+        let offsets = match read_longs(env, cbv_offsets, WHAT) {
+            Ok(values) => values,
+            Err(message) => {
+                report(BridgeError::Argument { message });
+                return Ok(JNI_FALSE);
+            }
+        };
+        (buffers, offsets)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    match state::draw_indexed_batch(
+        state::as_handle(ctx),
+        count,
+        cbv_index,
+        &cbv_buffers,
+        &cbv_offsets,
+        &index_counts,
+        &first_indices,
+        &base_vertices,
+        instance_count,
+        first_instance,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
 /// `dx12DrawIndexedIndirect`: record `ExecuteIndirect(DRAW_INDEXED)` on the open pass.
 ///
 /// The ABI returns `jboolean`; every rejection (no open list, no open pass, a non-buffer or

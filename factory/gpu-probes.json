@@ -229,6 +229,30 @@
       "timeoutSec": 120
     },
     {
+      "id": "gpu-draw-indexed-batch",
+      "package": "redstone-gpu",
+      "target": "test:draw_indexed_batch_gpu",
+      "test": "per_draw_root_cbv_batch_renders_both_halves",
+      "file": "renderer/crates/gpu/tests/draw_indexed_batch_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 120
+    },
+    {
+      "id": "gpu-pso-library",
+      "package": "redstone-gpu",
+      "target": "test:pso_library_gpu",
+      "test": "the_pipeline_library_persists_and_reloads_a_pso",
+      "file": "renderer/crates/gpu/tests/pso_library_gpu.rs",
+      "sets": [
+        "gpu"
+      ],
+      "requires": [],
+      "timeoutSec": 180
+    },
+    {
       "id": "gpu-mip-attachment",
       "package": "redstone-gpu",
       "target": "test:mip_attachment_gpu",

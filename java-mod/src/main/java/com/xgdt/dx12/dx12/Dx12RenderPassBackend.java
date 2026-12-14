@@ -102,6 +102,41 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     /** P22：帧计数，用于每帧打印一次 DynamicTransforms offset 诊断（确认 ring buffer rotate 生效）。 */
     private int frameCount = 0;
 
+    // -----------------------------------------------------------------------
+    // Indexed batch (ABI v2 `dx12DrawIndexedBatch`)
+    //
+    // The 26.4 terrain stream (ChunkSectionsToRender$DrawSeparate.render -> frontend replay)
+    // issues one drawIndexed per section and changes exactly one root CBV ("ChunkSection")
+    // before each. A single ExecuteIndirect cannot vary a root CBV between records, so the
+    // batch is a *native* loop: the caller pushes the non-varying state once and the native
+    // side sets the per-draw CBV + records DrawIndexedInstanced for each entry. That removes
+    // the per-draw JNI pair without changing the GPU draw count or dropping the per-chunk
+    // transform that the 26.3 indirect path lost.
+    // -----------------------------------------------------------------------
+    private static final int BATCH_CAPACITY = Dx12MultiDrawIndexedArgs.MAX_BATCH_DRAWS;
+    /** `DX12_TERRAIN_BATCH=0` disables the indexed batch (serial v1 path). */
+    private static final boolean TERRAIN_BATCH_ENABLED =
+        !"0".equals(System.getenv("DX12_TERRAIN_BATCH"));
+    /** Set once when the DLL has no ABI v2 symbol or the native batch rejects a call. */
+    private static final java.util.concurrent.atomic.AtomicBoolean sBatchUnavailable =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean sBatchFallbackLogged =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private int batchCount = 0;
+    private @Nullable Dx12CompiledRenderPipeline batchPipeline;
+    private int batchCbvIndex = Dx12MultiDrawIndexedArgs.NO_CBV;
+    /** Pipeline whose {@code ChunkSection} index {@link #cachedCbvIndex} was computed for. */
+    private @Nullable Dx12CompiledRenderPipeline cachedCbvPipeline;
+    private int cachedCbvIndex = Dx12MultiDrawIndexedArgs.NO_CBV;
+    private final long[] batchCbvBuffers = new long[BATCH_CAPACITY];
+    private final long[] batchCbvOffsets = new long[BATCH_CAPACITY];
+    private final int[] batchIndexCounts = new int[BATCH_CAPACITY];
+    private final int[] batchFirstIndices = new int[BATCH_CAPACITY];
+    private final int[] batchBaseVertices = new int[BATCH_CAPACITY];
+    private final GpuBufferSlice[] batchCbvSlices = new GpuBufferSlice[BATCH_CAPACITY];
+    /** Empty arrays for `multiDrawIndexed` batches (no per-draw CBV). */
+    private static final long[] NO_LONGS = new long[0];
+
     /**
      * Reusable scratch arrays for {@link #pushDescriptors()} (DX12-JAVA-AUDIT §2.1).
      * They are grown, never reallocated per draw: the previous code allocated six arrays on
@@ -235,6 +270,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      */
     @Override
     public void setViewport(int x, int y, int width, int height) {
+        this.flushIndexedBatch();
         ++gViewportRequests;
         if (width <= 0 || height <= 0) {
             if (sViewportInvalidWarned.compareAndSet(false, true)) {
@@ -271,6 +307,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      */
     @Override
     public void nextSubpass() {
+        this.flushIndexedBatch();
         if (this.refused) {
             // No native pass was opened for a refused layout; keep the plan's index in sync with
             // the frontend's expectation but record nothing.
@@ -324,6 +361,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void writeTimestamp(GpuQueryPool pool, int index) {
+        this.flushIndexedBatch();
         Dx12Native.dx12WriteTimestamp(this.ctx,
             ((Dx12GpuQueryPool) pool).nativeHandle(), index);
     }
@@ -356,6 +394,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     }
 
     private void applyPipeline(Dx12CompiledRenderPipeline compiled) {
+        this.flushIndexedBatch();
         if (this.refused) {
             // The encoder refused this layout (see Dx12CommandEncoderBackend.refusalReason). Every
             // draw is a no-op; do not let the frontend's pipeline handle leak into native state.
@@ -429,6 +468,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     public void bindTexture(String name, @Nullable GpuTextureView textureView,
         @Nullable GpuSampler sampler) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -492,6 +532,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (this.refused) {
             return;
         }
+        if (!"ChunkSection".equals(name)) {
+            this.flushIndexedBatch();
+        }
         this.uniforms.put(name, value.slice());
         this.anyDescriptorDirty = true;
     }
@@ -508,6 +551,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      */
     @Override
     public void pushConstants(ByteBuffer data) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -560,6 +604,14 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             return;
         }
         String name = uniforms.get(index);
+        // The only per-draw state on the terrain stream is the ChunkSection root CBV; every
+        // other binding change ends the batch (the native batch replays the pushed state, so
+        // changing a descriptor it already consumed would silently retarget queued draws).
+        boolean chunkSection = "ChunkSection".equals(name)
+            && (value instanceof GpuBufferSlice || value instanceof GpuBuffer);
+        if (!chunkSection) {
+            this.flushIndexedBatch();
+        }
         if (value instanceof TextureViewAndSampler pair) {
             this.putTexture(name, pair);
             if ("WaterMaskSampler".equals(name)) {
@@ -596,6 +648,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public void setUniform(String name, GpuBufferSlice value) {
         if (this.refused) {
             return;
+        }
+        if (!"ChunkSection".equals(name)) {
+            this.flushIndexedBatch();
         }
         // P22 诊断：检查 uniform 数据是否含 NaN/Inf（投影矩阵等异常值会污染着色器）。
         // P29：每帧多次 GPU buffer map + 扫描开销大，仅在 DX12_LOG_VERBOSE=1 时执行。
@@ -800,6 +855,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void enableScissor(int x, int y, int width, int height) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -831,6 +887,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void disableScissor() {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -848,6 +905,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void setVertexBuffer(int slot, @Nullable GpuBufferSlice vertexBuffer) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -894,6 +952,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void setIndexBuffer(GpuBuffer indexBuffer, IndexType indexType) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -954,6 +1013,11 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     // B（拆根签名）：SRV 汇入单个 descriptor table 后整段只写一份，要求整批 SRV
     // 绑定完全一致；不一致的批回退串行。此计数器统计回退批次数。
     public static long gProfSrvVaryFallbacks = 0;
+    // ABI v2 indexed batch: native calls, draws replayed, serial fallbacks and native time.
+    public static long gProfBatchFlushes = 0;
+    public static long gProfBatchDraws = 0;
+    public static long gProfBatchFallbacks = 0;
+    public static long gProfBatchNativeNs = 0;
 
     /** Temporary terrain diagnostic: counts submitted draws so a stationary frame can be compared. */
     public static long gDiagDrawCount = 0;
@@ -1037,6 +1101,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 + " clockReads=" + sDiagClockReads + " (1 per 256 calls)"
                 + " texBinds=" + sTextureBinds
                 + " texPairAllocs=" + sTexturePairAllocations
+                + " batchFlushes=" + gProfBatchFlushes
+                + " batchDraws=" + gProfBatchDraws
+                + " batchFallbacks=" + gProfBatchFallbacks
                 + " pipeline=" + name
                 + " idx=" + indexCount + " inst=" + instanceCount);
         }
@@ -1050,6 +1117,20 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 + " neededVerts~=" + neededVerts
                 + (indexCount == 0 ? " [ZERO-COUNT!]" : ""));
             System.err.flush();
+        }
+        // 26.4 terrain: every draw changes one root CBV, so a single ExecuteIndirect cannot
+        // carry the batch. Queue the per-draw CBV + arguments and let the native batch replay
+        // them against the state pushed once at flush (PSO/VB/IB/descriptor table preserved).
+        if (this.queueIndexedBatchDraw(indexCount, instanceCount, firstIndex, vertexOffset,
+                firstInstance)) {
+            if (profT0 != 0L) {
+                gProfDrawIndexedCalls++;
+                gProfDrawIndexedNs += System.nanoTime() - profT0;
+            }
+            return;
+        }
+        if (!this.flushIndexedBatch()) {
+            return;   // the pending batch could not push its required bindings; skip this draw
         }
         if (!this.pushDescriptors()) {
             return;   // required binding missing: no atlas/garbage substitution, skip this draw
@@ -1068,17 +1149,244 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         }
     }
 
+    /**
+     * Queue one indexed draw into the native batch when it is a terrain-shaped draw: the
+     * pipeline declares a {@code ChunkSection} uniform buffer, and the draw has the fixed
+     * instance shape the batch replay supports. Everything else ends the batch first.
+     *
+     * <p>Returns {@code false} without changing state when the draw must go through the serial
+     * path. The caller then flushes the pending batch before recording it, preserving order.
+     */
+    private boolean queueIndexedBatchDraw(int indexCount, int instanceCount, int firstIndex,
+            int vertexOffset, int firstInstance) {
+        if (!TERRAIN_BATCH_ENABLED || sBatchUnavailable.get() || !Dx12Native.hasAbiV2()) {
+            return false;
+        }
+        Dx12CompiledRenderPipeline pipeline = this.pipeline;
+        if (pipeline == null || !pipeline.isValid()) {
+            return false;
+        }
+        // The 26.4 terrain replay always draws one instance from instance 0. A different
+        // shape is a different workload (LOD, shader packs); keep it on the proven path.
+        if (instanceCount != 1 || firstInstance != 0) {
+            return false;
+        }
+        int cbvIndex = this.chunkSectionCbvIndex(pipeline);
+        if (cbvIndex < 0) {
+            return false;
+        }
+        GpuBufferSlice section = this.uniforms.get("ChunkSection");
+        if (section == null || !(section.buffer() instanceof Dx12GpuBuffer)) {
+            return false;
+        }
+        if (section.buffer().isClosed()) {
+            // The serial path's requireUniform() produces the caller-facing error for this.
+            return false;
+        }
+        if (this.batchCount > 0
+            && (pipeline != this.batchPipeline || cbvIndex != this.batchCbvIndex)) {
+            if (!this.flushIndexedBatch()) {
+                return false;
+            }
+        }
+        if (this.batchCount >= BATCH_CAPACITY) {
+            if (!this.flushIndexedBatch()) {
+                return false;
+            }
+        }
+        if (this.batchCount == 0) {
+            this.batchPipeline = pipeline;
+            this.batchCbvIndex = cbvIndex;
+        }
+        int index = this.batchCount++;
+        this.batchCbvBuffers[index] = ((Dx12GpuBuffer) section.buffer()).handle();
+        this.batchCbvOffsets[index] = section.offset();
+        this.batchIndexCounts[index] = indexCount;
+        this.batchFirstIndices[index] = firstIndex;
+        this.batchBaseVertices[index] = vertexOffset;
+        this.batchCbvSlices[index] = section;
+        return true;
+    }
+
+    /**
+     * Dense root-CBV index of the {@code ChunkSection} binding for the active pipeline, cached
+     * per pipeline object. Returns {@link Dx12MultiDrawIndexedArgs#NO_CBV} when absent.
+     */
+    private int chunkSectionCbvIndex(Dx12CompiledRenderPipeline pipeline) {
+        if (pipeline == null) {
+            this.cachedCbvPipeline = null;
+            this.cachedCbvIndex = Dx12MultiDrawIndexedArgs.NO_CBV;
+            return this.cachedCbvIndex;
+        }
+        if (pipeline != this.cachedCbvPipeline) {
+            this.cachedCbvPipeline = pipeline;
+            this.cachedCbvIndex = Dx12MultiDrawIndexedArgs.chunkSectionCbvIndex(
+                pipeline.buildBindings());
+        }
+        return this.cachedCbvIndex;
+    }
+
+    /**
+     * Replay the queued indexed draws. The non-varying pipeline/vertex/index/descriptor state
+     * is pushed once (the last queued {@code ChunkSection} value is what {@code pushDescriptors}
+     * writes; the native batch then overwrites that one root CBV before every draw), and the
+     * per-draw arguments are replayed in arrival order.
+     *
+     * <p>Returns {@code false} only when the serial path would also have skipped every queued
+     * draw (a required binding was missing). A native rejection falls back to the serial
+     * {@code dx12PushDescriptors + dx12DrawIndexed} replay, preserving the 26.3 correctness fix.
+     */
+    boolean flushIndexedBatch() {
+        int count = this.batchCount;
+        if (count == 0) {
+            return true;
+        }
+        this.batchCount = 0;
+        // The frontend may have set the NEXT draw's ChunkSection before this flush (a state
+        // change can separate setUniform from the draw). pushDescriptors() writes that pending
+        // value, but the native batch then overwrites the root CBV with the LAST queued record's
+        // value. Mark the descriptor set dirty so the next serial draw re-pushes the pending
+        // value instead of silently using the queued record's transform. One extra push per
+        // flush at worst; the terrain path's next draw is batched and re-pushes at its own flush.
+        Dx12CompiledRenderPipeline pipeline = this.pipeline;
+        if (pipeline == null || !pipeline.isValid() || pipeline != this.batchPipeline) {
+            ++gProfBatchFallbacks;
+            this.logBatchFallbackOnce("pipeline changed before the batch flushed");
+            return false;
+        }
+        if (!this.pushDescriptors()) {
+            ++gProfBatchFallbacks;
+            return false;
+        }
+        if (!TERRAIN_BATCH_ENABLED || sBatchUnavailable.get() || !Dx12Native.hasAbiV2()) {
+            ++gProfBatchFallbacks;
+            return this.replayIndexedBatchSerial(count);
+        }
+        final long nativeStart = Dx12Native.PROF ? System.nanoTime() : 0L;
+        boolean ok;
+        try {
+            ok = Dx12Native.dx12DrawIndexedBatch(this.ctx, count, this.batchCbvIndex,
+                this.batchCbvBuffers, this.batchCbvOffsets, this.batchIndexCounts,
+                this.batchFirstIndices, this.batchBaseVertices, 1, 0);
+        } catch (UnsatisfiedLinkError error) {
+            sBatchUnavailable.set(true);
+            ok = false;
+        }
+        if (nativeStart != 0L) {
+            gProfBatchNativeNs += System.nanoTime() - nativeStart;
+        }
+        if (ok) {
+            ++gProfBatchFlushes;
+            gProfBatchDraws += count;
+            this.anyDescriptorDirty = true;
+            if (Dx12Native.LOG_VERBOSE) {
+                System.err.println("[dx12-java] indexed batch: draws=" + count
+                    + " chunkCbv=" + this.batchCbvIndex
+                    + " batchFlushes=" + gProfBatchFlushes);
+                System.err.flush();
+            }
+            return true;
+        }
+        ++gProfBatchFallbacks;
+        this.logBatchFallbackOnce("native dx12DrawIndexedBatch returned false");
+        return this.replayIndexedBatchSerial(count);
+    }
+
+    /**
+     * Serial fallback for one queued batch: exactly the calls the old per-draw path made
+     * ({@code dx12PushDescriptors} + {@code dx12DrawIndexed}) with each record's own
+     * {@code ChunkSection} slice. Used when the DLL predates the batch symbol or the native
+     * batch rejects the call, so a capability mismatch can never drop terrain.
+     */
+    private boolean replayIndexedBatchSerial(int count) {
+        GpuBufferSlice pendingChunkSection = this.uniforms.get("ChunkSection");
+        for (int i = 0; i < count; i++) {
+            GpuBufferSlice section = this.batchCbvSlices[i];
+            if (section != null) {
+                this.uniforms.put("ChunkSection", section);
+                this.anyDescriptorDirty = true;
+            }
+            if (!this.pushDescriptors()) {
+                continue;   // the serial path skipped this draw too
+            }
+            if (!Dx12Native.dx12DrawIndexed(this.ctx, this.batchIndexCounts[i], 1,
+                    this.batchFirstIndices[i], this.batchBaseVertices[i], 0)) {
+                throw new IllegalStateException("dx12DrawIndexed failed (batch fallback)");
+            }
+        }
+        // The serial replay left the last queued record's CBV bound. Restore the pending value
+        // (if the frontend set one for the next draw) and force the next push to apply it.
+        if (pendingChunkSection != null) {
+            this.uniforms.put("ChunkSection", pendingChunkSection);
+        }
+        this.anyDescriptorDirty = true;
+        return true;
+    }
+
+    private void logBatchFallbackOnce(String reason) {
+        if (sBatchFallbackLogged.compareAndSet(false, true)) {
+            System.err.println("[dx12-java] indexed batch fallback to serial ("
+                + reason + "); terrain correctness preserved");
+            System.err.flush();
+        }
+    }
+
     @Override
     public void multiDrawIndexed(IntBuffer drawParameters, int instanceCount,
         int firstInstance, int drawCount) {
         if (this.refused) {
             return;
         }
-        for (int i = 0; i < drawCount; i++) {
-            int firstIndex = drawParameters.get();
-            int indexCount = drawParameters.get();
-            int baseVertex = drawParameters.get();
-            this.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+        if (drawCount <= 0) {
+            return;
+        }
+        Dx12MultiDrawIndexedArgs.Plan plan =
+            Dx12MultiDrawIndexedArgs.plan(drawParameters, drawCount);
+        if (!this.flushIndexedBatch()) {
+            return;
+        }
+        if (!this.pushDescriptors()) {
+            return;
+        }
+        // One JNI transition for the whole interleaved batch. The native side reorders the
+        // 26.4 (firstIndex, indexCount, baseVertex) triples into DrawIndexedInstanced calls.
+        if (TERRAIN_BATCH_ENABLED && !sBatchUnavailable.get() && Dx12Native.hasAbiV2()
+            && plan.count() <= BATCH_CAPACITY
+            && Dx12MultiDrawIndexedArgs.validateCommon(plan, instanceCount, firstInstance) == null) {
+            final long nativeStart = Dx12Native.PROF ? System.nanoTime() : 0L;
+            boolean ok;
+            try {
+                ok = Dx12Native.dx12DrawIndexedBatch(this.ctx, plan.count(),
+                    Dx12MultiDrawIndexedArgs.NO_CBV, NO_LONGS, NO_LONGS,
+                    plan.indexCounts(), plan.firstIndices(), plan.baseVertices(),
+                    instanceCount, firstInstance);
+            } catch (UnsatisfiedLinkError error) {
+                sBatchUnavailable.set(true);
+                ok = false;
+            }
+            if (nativeStart != 0L) {
+                gProfBatchNativeNs += System.nanoTime() - nativeStart;
+            }
+            if (ok) {
+                ++gProfBatchFlushes;
+                gProfBatchDraws += plan.count();
+                if (Dx12Native.LOG_VERBOSE) {
+                    System.err.println("[dx12-java] multiDrawIndexed batch: "
+                        + Dx12MultiDrawIndexedArgs.summary(plan)
+                        + " instanceCount=" + instanceCount + " firstInstance=" + firstInstance);
+                    System.err.flush();
+                }
+                return;
+            }
+            this.logBatchFallbackOnce("native dx12DrawIndexedBatch returned false");
+        }
+        // v1 DLL / oversized / invalid common fields: the documented serial fallback.
+        final int count = plan.count();
+        for (int i = 0; i < count; i++) {
+            if (!Dx12Native.dx12DrawIndexed(this.ctx, plan.indexCounts()[i], instanceCount,
+                    plan.firstIndices()[i], plan.baseVertices()[i], firstInstance)) {
+                throw new IllegalStateException("dx12DrawIndexed failed (multiDrawIndexed fallback)");
+            }
         }
     }
 
@@ -1088,12 +1396,18 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (this.refused) {
             return;
         }
+        // D3D12 has no separate first-index-array binding; this is the GL-only
+        // multiDrawDirectSeparate shape. DeviceFeatures advertises it false, so the frontend
+        // rejects the call before it reaches the backend. Keep the throw (never silently loop
+        // over values whose semantics — client pointers vs offsets — we cannot verify).
         throw new UnsupportedOperationException(
-            "multiDrawDirectSeparate is not supported by the D3D12 backend");
+            "multiDrawDirectSeparate is not supported by the D3D12 backend "
+                + "(DeviceFeatures.multiDrawDirectSeparate=false)");
     }
 
     @Override
     public void drawIndexedIndirect(GpuBufferSlice commands, int drawCount) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -1212,6 +1526,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public <T> void drawMultipleIndexed(Collection<RenderPass.Draw<T>> draws,
         @Nullable GpuBuffer defaultIndexBuffer, @Nullable IndexType defaultIndexType,
         Collection<String> dynamicUniforms, T uniformArgument) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -1234,6 +1549,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void draw(int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -1255,6 +1571,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Override
     public void multiDraw(IntBuffer drawParameters, int instanceCount, int firstInstance,
         int drawCount) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }
@@ -1276,6 +1593,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
 
     @Override
     public void drawIndirect(GpuBufferSlice commands, int drawCount) {
+        this.flushIndexedBatch();
         if (this.refused) {
             return;
         }

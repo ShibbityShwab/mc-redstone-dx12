@@ -654,6 +654,40 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+// Records a batch of DrawIndexedInstanced calls, optionally setting one root CBV before each (ABI v2).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedBatch(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    count: jint,
+    cbvIndex: jint,
+    cbvBuffers: jlongArray,
+    cbvOffsets: jlongArray,
+    indexCounts: jintArray,
+    firstIndices: jintArray,
+    baseVertices: jintArray,
+    instanceCount: jint,
+    firstInstance: jint,
+) -> jboolean {
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::draw_indexed_batch(
+            env,
+            ctx,
+            count,
+            cbvIndex,
+            cbvBuffers,
+            cbvOffsets,
+            indexCounts,
+            firstIndices,
+            baseVertices,
+            instanceCount,
+            firstInstance,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 // Records ExecuteIndirect(DrawIndexedInstanced).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedIndirect(

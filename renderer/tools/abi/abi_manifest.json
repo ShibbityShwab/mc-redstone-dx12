@@ -12,7 +12,12 @@
     "gate": "renderer/tools/abi/gen_abi.py --check fails if the manifest, Rust source, allowlist or renderer/docs/ABI.md disagree."
   },
   "intentional_stub_allowlist": "renderer/tools/abi/intentional_stubs.txt",
-  "additions": [],
+  "additions": [
+    {
+      "name": "dx12DrawIndexedBatch",
+      "reason": "26.4's terrain DrawSeparate path issues 1188 per-draw JNI dx12PushDescriptors+dx12DrawIndexed calls and changes one root CBV (ChunkSection) per draw. A single ExecuteIndirect cannot vary a root CBV between records, so this additive entry replays the per-draw CBV and draw arguments in one native call while preserving PSO/VB/IB/descriptor state; Java falls back to the serial pair on a v1 DLL."
+    }
+  ],
   "additions_policy": "ABI v2 additions are {name, reason} records for new Java natives in a declared class. Each must be listed in `methods` with status implemented, absent from the frozen export snapshot, and anchored in data/java-signatures.txt by --dump-signatures in the same reviewed change. The slot is mandatory: v1 declares it empty (`mode=v1`). A second declaration class belongs in `declaration_classes`; gen_abi.py still generates only the v1 class until an owner-approved v2 generator change.",
   "orphans": [
     "dx12DrawIndexedIndirectCount",
@@ -120,6 +125,7 @@
     { "name": "dx12DlssReset", "semantics": "Resets DLSS temporal history and the AMD FG history on scene/size/config changes.", "crate": "redstone-ffx", "wave": "W5", "status": "implemented", "notes": "FG reset role is live; the DLSS reset role is a no-op on the AMD target" },
     { "name": "dx12Draw", "semantics": "Records DrawInstanced on the open pass.", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
     { "name": "dx12DrawIndexed", "semantics": "Records DrawIndexedInstanced on the open pass.", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
+    { "name": "dx12DrawIndexedBatch", "semantics": "ABI v2: records N DrawIndexedInstanced calls in one native call, optionally setting one root CBV per record (the terrain ChunkSection); the caller keeps PSO/vertex/index/descriptor state.", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
     { "name": "dx12DrawIndexedIndirect", "semantics": "Records ExecuteIndirect(DrawIndexedInstanced).", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },
     { "name": "dx12DrawIndexedIndirectCount", "semantics": "Records ExecuteIndirect(DrawIndexedInstanced) with a GPU-side count buffer.", "crate": "redstone-abi", "wave": "W6", "status": "implemented", "notes": "ORPHAN: no Java declaration or caller; implemented in Rust (`bridge::draw_indexed_indirect_count`) and records the real ExecuteIndirect call" },
     { "name": "dx12DrawIndirect", "semantics": "Records ExecuteIndirect(DrawInstanced).", "crate": "redstone-gpu", "wave": "W2", "status": "implemented" },

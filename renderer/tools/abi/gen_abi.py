@@ -1272,7 +1272,14 @@ def render_doc(
     mode = "v2" if additions else "v1"
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
-    stale = [m for m in methods if m.java is not None and m.cpp is None]
+    # A v2 addition is expected to be absent from the frozen C++ export snapshot; it is not a
+    # "stale declaration". Only an ABI-v1 Java declaration without a frozen export is stale.
+    addition_names = {entry["name"] for entry in additions}
+    stale = [
+        m
+        for m in methods
+        if m.java is not None and m.cpp is None and m.name not in addition_names
+    ]
     implemented = [m for m in methods if statuses[m.name] == "implemented"]
     stubs = [m for m in methods if statuses[m.name] == "stub"]
     uncalled = [m for m in methods if callers.get(m.name, 0) == 0]

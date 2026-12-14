@@ -5,6 +5,12 @@ file was changed by this document. The v2 additions slot stays empty (`mode=v1`)
 **Write scope:** this file. **Evidence date:** 2026-12-14, branch `redstone-render`.
 **Owner decisions required:** §8.
 
+> **Update 2026-12-14 (branch `swarm/mc-mdi`):** the first v2 addition has landed —
+> `dx12DrawIndexedBatch` (the terrain per-draw `ChunkSection` root-CBV batch). The contract is now
+> `additionsMode=v2`, **200 exports / 198 Java natives**, with the `abi=2` probe token and a v1
+> serial fallback. This is the owner-gated contract change the memo anticipated; the client smoke
+> is still pending. Details: [MDI-BATCH-2026-12-14.md](MDI-BATCH-2026-12-14.md).
+
 > **Policy conflict, stated up front.** `docs/PRODUCT.md` §8.4 (line 210) says *"no 'V2' docs"* and
 > fixes the canonical doc set at PRODUCT / ARCHITECTURE / STATUS / HARNESS / TESTING / NAMING. This
 > file is a **decision memo**, not a second contract. If the owner takes the additive path, the

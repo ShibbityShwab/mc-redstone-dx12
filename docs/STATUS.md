@@ -524,6 +524,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   10 equivalence tests, ABI v1 unchanged. 26.4 bytecode proves each terrain draw has a **distinct root
   CBV**, so a v1 replay removes **zero JNI calls** and is a net loss. A whole-batch ABI v2 entry has a
   measured 12–13% ceiling; not merged. Next: one `DX12_DRAW_BATCH=1` client diagnostic before authorizing v2.
+- MDI/terrain indexed batch (2026-12-14, branch `swarm/mc-mdi`): first ABI v2 addition
+  (`dx12DrawIndexedBatch`, probe token `abi=2`, 200 exports / 198 Java natives). The 26.4 interleaved
+  `multiDrawIndexed` is now one native batch (packed/validated `firstIndex,indexCount,baseVertex`), and
+  the 1188-draw terrain `DrawSeparate` stream queues its per-draw `ChunkSection` root CBV + arguments and
+  replays them in one native call at flush. `maxDrawIndirectDrawCount` stays **0** (26.3 chunk-loss path
+  still disabled); `multiDrawDirectSeparate` stays false. Java/ABI/Rust CPU tests + an ignored offscreen
+  per-draw-CBV pixel test pass/compile; **no client or GPU run on this branch** — the client smoke and
+  `P3 mdi` payload/attribution are open. Details: [MDI-BATCH-2026-12-14.md](MDI-BATCH-2026-12-14.md).
 - Per-draw optimization (2026-12-14): cached push plans/SRV tables/cached heap handles cut the GPU-layer
   microbenchmark **374 → 127 ns/draw** (LOD shape) and **886 → 166–214 ns/draw** (terrain), validation clean.
   In-client, however, `drawIndexed` only moved **2.53 → 2.22 ms** vs C++ **1.24**, frame **16.2 vs 13.39 ms**,

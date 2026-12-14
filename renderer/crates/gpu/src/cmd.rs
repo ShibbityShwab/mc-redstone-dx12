@@ -3598,6 +3598,97 @@ impl CommandContext {
         Ok(())
     }
 
+    /// Record a batch of `DrawIndexedInstanced` calls in one command-list pass.
+    ///
+    /// This is the native half of the ABI v2 `dx12DrawIndexedBatch` export:
+    ///
+    /// * `cbv_index == None` records plain draws (the 26.4 interleaved `multiDrawIndexed`
+    ///   contract, where all state is common).
+    /// * `cbv_index == Some(k)` sets root parameter `k` to `cbv_addresses[i]` before draw `i`.
+    ///   The 26.4 terrain stream changes exactly one root CBV (`ChunkSection`) per section and
+    ///   nothing else, which a single `ExecuteIndirect` cannot express (indirect arguments
+    ///   cannot change a root descriptor between records).
+    ///
+    /// The caller must have bound the pipeline, descriptor heap/table, vertex and index
+    /// buffers and pushed the non-varying descriptors. This method touches none of them; it
+    /// only sets the varying root CBV and records the draws in order, so PSO/VB/IB state and
+    /// every other descriptor stay exactly as the serial path left them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_indexed_batch(
+        &mut self,
+        cbv_index: Option<u32>,
+        cbv_addresses: &[u64],
+        index_counts: &[u32],
+        first_indices: &[u32],
+        base_vertices: &[i32],
+        instance_count: u32,
+        first_instance: u32,
+    ) -> Result<(), CommandError> {
+        self.require_open("drawIndexedBatch")?;
+        if !self.in_render_pass {
+            return Err(CommandError::NoRenderPass {
+                op: "drawIndexedBatch",
+            });
+        }
+        validate_draw_indexed_batch(
+            cbv_index,
+            cbv_addresses,
+            index_counts,
+            first_indices,
+            base_vertices,
+        )?;
+        if index_counts.is_empty() {
+            return Ok(());
+        }
+        // A root CBV is a root-signature parameter, not a descriptor slot. Validate it against
+        // the pipeline-derived plan when the plan exists so a Java-side index bug is a typed
+        // error instead of a D3D12 debug-layer error (or a wrong constant read).
+        if let Some(index) = cbv_index {
+            if let Some(plan) = self.draw.push_plan {
+                let cbv_count = plan.classes[..plan.class_len]
+                    .iter()
+                    .filter(|class| **class == BindingClass::ConstantBuffer)
+                    .count() as u32;
+                if index >= cbv_count {
+                    return Err(CommandError::BindingCountMismatch {
+                        op: "drawIndexedBatch",
+                        bindings: index as usize,
+                        declared: cbv_count as usize,
+                    });
+                }
+            }
+        }
+        let list = self.ring.list();
+        for i in 0..index_counts.len() {
+            if let Some(index) = cbv_index {
+                // SAFETY: the address is the bound buffer's GPU virtual address plus the
+                // caller-validated offset. The list is open inside the render pass.
+                unsafe { list.SetGraphicsRootConstantBufferView(index, cbv_addresses[i]) };
+            }
+            // SAFETY: the list is open inside the render pass; all arguments are plain integers
+            // validated by the caller/bridge.
+            unsafe {
+                list.DrawIndexedInstanced(
+                    index_counts[i],
+                    instance_count,
+                    first_indices[i],
+                    base_vertices[i],
+                    first_instance,
+                )
+            };
+            self.stats.draws += 1;
+            counter!("gpu.cmd.draws").inc();
+        }
+        counter!("gpu.cmd.draws.batch").inc();
+        diag!(
+            Level::Debug,
+            "[dx12-cmd] drawIndexedBatch draws={} cbv={:?}",
+            index_counts.len(),
+            cbv_index
+        );
+        Ok(())
+    }
+
     /// Draw non-indexed geometry inside the open render pass.
     pub fn draw_instanced(
         &mut self,
@@ -3968,6 +4059,37 @@ fn check_range(op: &'static str, start: u64, size: u64, limit: u64) -> Result<()
             start,
             end,
             size: limit,
+        });
+    }
+    Ok(())
+}
+
+/// Validate the parallel arrays of one `draw_indexed_batch` call before any native recording.
+///
+/// This is the CPU-side argument-buffer probe for the ABI v2 batch: a short array, a missing
+/// CBV address list or a mismatch is a typed error (the JNI bridge also checks lengths, so a
+/// malformed call can never reach `DrawIndexedInstanced`).
+fn validate_draw_indexed_batch(
+    cbv_index: Option<u32>,
+    cbv_addresses: &[u64],
+    index_counts: &[u32],
+    first_indices: &[u32],
+    base_vertices: &[i32],
+) -> Result<(), CommandError> {
+    const OP: &str = "drawIndexedBatch";
+    let count = index_counts.len();
+    if first_indices.len() != count || base_vertices.len() != count {
+        return Err(CommandError::BindingCountMismatch {
+            op: OP,
+            bindings: first_indices.len().min(base_vertices.len()),
+            declared: count,
+        });
+    }
+    if cbv_index.is_some() && cbv_addresses.len() != count {
+        return Err(CommandError::BindingCountMismatch {
+            op: OP,
+            bindings: cbv_addresses.len(),
+            declared: count,
         });
     }
     Ok(())
@@ -5777,6 +5899,56 @@ overflow_unique=0\n\
         assert!(matches!(
             check_indirect_range("drawIndexedIndirectCount", "countOffset", 4, 12, 1, 12),
             Err(CommandError::RangeOutOfBounds { .. })
+        ));
+    }
+
+    /// The ABI v2 indexed batch's CPU contract: a terrain-shaped 1188-record batch passes, and
+    /// every short/mismatched array is a typed error before any native recording. The per-draw
+    /// ChunkSection CBV address list is required exactly when the root index is set.
+    #[test]
+    fn the_draw_indexed_batch_contract_accepts_terrain_and_rejects_short_arrays() {
+        let count = 1188usize;
+        let index_counts = vec![6u32; count];
+        let first_indices: Vec<u32> = (0..count as u32).map(|i| i * 2).collect();
+        let base_vertices: Vec<i32> = (0..count as i32).map(|i| -i).collect();
+        let addresses: Vec<u64> = (0..count).map(|i| 0x1000 + (i as u64) * 256).collect();
+        assert!(
+            validate_draw_indexed_batch(
+                Some(2),
+                &addresses,
+                &index_counts,
+                &first_indices,
+                &base_vertices
+            )
+            .is_ok()
+        );
+        // No per-draw CBV is also valid (the interleaved multiDrawIndexed shape).
+        assert!(
+            validate_draw_indexed_batch(None, &[], &index_counts, &first_indices, &base_vertices)
+                .is_ok()
+        );
+        // An empty batch is a no-op, not an error.
+        assert!(validate_draw_indexed_batch(Some(0), &[], &[], &[], &[]).is_ok());
+        // Short arrays are rejected, never a panic.
+        assert!(matches!(
+            validate_draw_indexed_batch(
+                Some(2),
+                &addresses,
+                &index_counts,
+                &first_indices[..count - 1],
+                &base_vertices
+            ),
+            Err(CommandError::BindingCountMismatch { .. })
+        ));
+        assert!(matches!(
+            validate_draw_indexed_batch(
+                Some(2),
+                &addresses[..count - 1],
+                &index_counts,
+                &first_indices,
+                &base_vertices
+            ),
+            Err(CommandError::BindingCountMismatch { .. })
         ));
     }
 
