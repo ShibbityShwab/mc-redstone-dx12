@@ -820,6 +820,15 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                     + " batchPath=" + profMs(Dx12RenderPassBackend.gProfMultiPathNs * inv) + "ms"
                     + " drawIndexedCalls/frame=" + (Dx12RenderPassBackend.gProfDrawIndexedCalls * inv)
                     + " drawIndexed=" + profMs(Dx12RenderPassBackend.gProfDrawIndexedNs * inv) + "ms");
+                // DX12_PROF_DRAW=1: the three phases inside drawIndexed (see the field comment;
+                // the extra clock reads inflate drawIndexed by ~0.1 ms/frame, so this is opt-in).
+                if (Dx12RenderPassBackend.PROF_DRAW) {
+                    System.err.println("[dx12-java] P3 drawpath: pushes/frame="
+                        + (Dx12RenderPassBackend.gProfPushes * inv)
+                        + " pushJava=" + profMs(Dx12RenderPassBackend.gProfPushJavaNs * inv) + "ms"
+                        + " pushJni=" + profMs(Dx12RenderPassBackend.gProfPushJniNs * inv) + "ms"
+                        + " drawJni=" + profMs(Dx12RenderPassBackend.gProfDrawJniNs * inv) + "ms");
+                }
                 // P3b：并行批量路径四段拆分（主线程串行 vs worker 并行）。
                 System.err.println("[dx12-java] P3 batch: build=" + profMs(Dx12RenderPassBackend.gProfBuildNs * inv)
                     + "ms prepare=" + profMs(Dx12RenderPassBackend.gProfPrepareNs * inv)
@@ -848,6 +857,10 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                 Dx12RenderPassBackend.gProfMultiPathNs = 0;
                 Dx12RenderPassBackend.gProfDrawIndexedCalls = 0;
                 Dx12RenderPassBackend.gProfDrawIndexedNs = 0;
+                Dx12RenderPassBackend.gProfPushes = 0;
+                Dx12RenderPassBackend.gProfPushJavaNs = 0;
+                Dx12RenderPassBackend.gProfPushJniNs = 0;
+                Dx12RenderPassBackend.gProfDrawJniNs = 0;
                 Dx12RenderPassBackend.gProfBuildNs = 0;
                 Dx12RenderPassBackend.gProfPrepareNs = 0;
                 Dx12RenderPassBackend.gProfWorkersNs = 0;

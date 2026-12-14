@@ -1,0 +1,20 @@
+# Standalone JNI marshalling benchmark. NOT part of the product workspace: it exists to measure
+# the `dx12PushDescriptors` call shape on a real JVM without a D3D12 device (and therefore without
+# a GPU lease). It is its own workspace so `cargo build` inside it never touches `renderer/`.
+[workspace]
+
+[package]
+name = "jni-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.22.4"
+
+[profile.release]
+panic = "unwind"
+debug = 1

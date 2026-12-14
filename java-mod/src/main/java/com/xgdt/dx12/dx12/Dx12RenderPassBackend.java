@@ -504,6 +504,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
      *         does not record the native draw at all.
      */
     private boolean pushDescriptors() {
+        final long profPush0 = PROF_DRAW ? System.nanoTime() : 0L;
         if (!this.anyDescriptorDirty) {
             return true;
         }
@@ -636,9 +637,16 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 }
             }
         }
+        final long profPushJni0 = PROF_DRAW ? System.nanoTime() : 0L;
         if (!Dx12Native.dx12PushDescriptors(this.ctx, count, types, buffers, offsets, lengths,
                 texelFormats, views)) {
             throw new IllegalStateException("dx12PushDescriptors failed");
+        }
+        if (profPushJni0 != 0L) {
+            long now = System.nanoTime();
+            gProfPushes++;
+            gProfPushJniNs += now - profPushJni0;
+            gProfPushJavaNs += profPushJni0 - profPush0;
         }
         return true;
     }
@@ -761,6 +769,14 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public static long gProfMultiPathNs = 0;       // 批量入口主线程墙钟耗时
     public static long gProfDrawIndexedCalls = 0;  // drawIndexed 调用次数
     public static long gProfDrawIndexedNs = 0;     // drawIndexed（pushDescriptors + JNI）耗时
+    // DX12_PROF_DRAW=1：把 drawIndexed 的内部拆成「Java 描述符表遍历」/「push JNI」/「draw JNI」
+    // 三段。默认关闭：打开后每次 draw 会多读 3 次 nanoTime，测得的 drawIndexed 会被抬高约 0.1ms/帧，
+    // 因此它是独立的 env 开关，而不是挂在 DX12_PROF 上——基线数字必须可以在不插桩时复现。
+    static final boolean PROF_DRAW = "1".equals(System.getenv("DX12_PROF_DRAW"));
+    public static long gProfPushes = 0;           // 真正调用 dx12PushDescriptors 的次数
+    public static long gProfPushJavaNs = 0;       // 描述符表遍历 + 并行数组填充
+    public static long gProfPushJniNs = 0;        // dx12PushDescriptors（JNI + 原生写入）
+    public static long gProfDrawJniNs = 0;        // dx12DrawIndexed（JNI + 原生录制）
     // P3b：把并行批量路径拆成四段，定位主线程串行开销（8 worker 相对 4 worker 无收益，
     // 说明瓶颈在主线程串行段而非 worker 并行度）。
     public static long gProfBuildNs = 0;      // materialize + 逐 draw 参数/描述符取值
@@ -887,9 +903,13 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (!this.pushDescriptors()) {
             return;   // required binding missing: no atlas/garbage substitution, skip this draw
         }
+        final long profDrawJni0 = PROF_DRAW ? System.nanoTime() : 0L;
         if (!Dx12Native.dx12DrawIndexed(this.ctx, indexCount, instanceCount,
             firstIndex, vertexOffset, firstInstance)) {
             throw new IllegalStateException("dx12DrawIndexed failed");
+        }
+        if (profDrawJni0 != 0L) {
+            gProfDrawJniNs += System.nanoTime() - profDrawJni0;
         }
         if (profT0 != 0L) {
             gProfDrawIndexedCalls++;

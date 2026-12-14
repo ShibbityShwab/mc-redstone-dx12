@@ -520,12 +520,47 @@ half; this is the JNI half:
 * **The recording calls no longer clone the COM list to validate it.** `transition` uses a
   bool open-list check, and `draw_indexed_instanced`/`draw_instanced` borrow the list
   directly instead of one `AddRef`/`Release` per draw.
+* **The six `Get<Type>ArrayLength` round trips are gone.** `count` is authoritative and a short
+  parallel array is already rejected by `Get<Type>ArrayRegion`, so the bridge reads `types`
+  first, then only the arrays the decoded kinds need, and rebuilds the oracle's
+  `parallel array … has N entry/entries` message from the failure path (the length read now
+  happens only on the error path). This is the one v1-compatible half of the marshalling cost.
 
 Measured with the leased GPU profile (`crates/gpu/tests/draw_path_perf_gpu.rs`, release,
 1188-draw rounds, median of 12): LOD-shape push+draw 374–384 → 127–144 ns/draw; terrain-shape
 (4 CBV + 3 SRV) 886 → 166–188 ns/draw. The process-wide bridge lock is 8 ns and a handle
 lookup 1.2 ns (`state::tests::bridge_lock_and_handle_lookup_profile`), so the remaining
 Rust-only JNI overhead is the array-region calls, not the mutex or the registry.
+
+That GPU profile calls the command layer directly and cannot see JNI, so the marshalling half is
+measured separately by `renderer/tools/jni-bench` (its own Cargo workspace; a standalone cdylib
+loaded by a real JVM, **no D3D12 device and no GPU lease**):
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File renderer\tools\jni-bench\run.ps1
+```
+
+Each cell is the median of 9 rounds × 400,000 calls; the range covers four runs on 2026-12-14
+(JDK 25.0.5.1), which is the run-to-run spread to expect on this host:
+
+| shape | noop | current (6 arrays) | lean (this branch) | raw regions | packed v2 candidate |
+|---|---|---|---|---|---|
+| LOD (1 CBV + 1 SRV) | 34.6–35.0 ns | 237–266 | **157–182** | 133–162 | 72–86 |
+| terrain (4 CBV + 3 SRV) | 34.8–35.5 ns | 257–291 | **190–204** | 165–170 | 84–87 |
+
+At the LOD profile's 1188 draws/frame the six removed length calls are **0.28–0.32 →
+0.19–0.22 ms/frame** (≈ 80–100 ns/push).
+The raw-region variant (only the mandatory post-call `ExceptionCheck`, no safe wrapper) buys a
+further ~20–36 ns/push for ~10 lines of `unsafe`; it is measured but deliberately not adopted.
+The packed-direct-`ByteBuffer` shape (one `GetDirectBufferAddress` plus a linear parse) and the
+combined push+draw export that would remove the second JNI transition are specified as an
+additive ABI v2 in `ABI-V2-CANDIDATE.md` (a measurement annex to the normative
+`docs/ABI-V2-PLAN.md`); **ABI v1 stays at 199 exports**.
+
+The in-client `drawIndexed` timer (2.22 ms/frame) is larger than marshalling plus the GPU-layer
+recording numbers combined, so this page does not claim it explains the LOD gap. Setting
+`DX12_PROF=1 DX12_PROF_DRAW=1` adds `[dx12-java] P3 drawpath: pushes/frame=… pushJava=…ms
+pushJni=…ms drawJni=…ms` to the profiler, which attributes the remainder on the next client run.
 
 ### 4.7 Wired timestamp query pools (W3.6)
 

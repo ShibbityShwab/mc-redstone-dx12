@@ -1617,46 +1617,49 @@ thread_local! {
     static PUSH_SCRATCH: RefCell<PushScratch> = RefCell::new(PushScratch::default());
 }
 
-/// `jintArray` length, treating a null array as length 0 (the length check then reports the
-/// caller error exactly like the frozen bridge's `GetArrayLength` loop).
-fn jni_array_len_int(env: &Env<'_>, raw: jintArray) -> Result<usize, String> {
-    if raw.is_null() {
-        return Ok(0);
-    }
-    // SAFETY: `raw` is this export's array argument, a live local reference for the call.
-    let array = unsafe { JIntArray::from_raw(env, raw) };
-    array
-        .len(env)
-        .map_err(|error| format!("dx12PushDescriptors: array length is unreadable ({error})"))
-}
-
-/// `jlongArray` length, treating a null array as length 0.
-fn jni_array_len_long(env: &Env<'_>, raw: jlongArray) -> Result<usize, String> {
-    if raw.is_null() {
-        return Ok(0);
-    }
-    // SAFETY: as in `jni_array_len_int`.
-    let array = unsafe { JLongArray::from_raw(env, raw) };
-    array
-        .len(env)
-        .map_err(|error| format!("dx12PushDescriptors: array length is unreadable ({error})"))
+/// The caller-error line the frozen bridge produced for a short parallel array.
+///
+/// The length is only read here, on the failure path: `Get<Type>ArrayRegion` itself rejects a
+/// short array (`ArrayIndexOutOfBoundsException`), so the pre-flight `GetArrayLength` round trip
+/// is not needed on the hot path. `jni-bench` measured six length calls at ~95 ns per push
+/// (`renderer/tools/jni-bench`).
+fn short_array(name: &str, len: usize, count: usize) -> String {
+    format!(
+        "dx12PushDescriptors: parallel array {name} has {len} entry/entries but count is {count}"
+    )
 }
 
 /// Read `count` entries of a `jintArray` into `out` (capacity retained across pushes).
+///
+/// A short array is reported with the oracle's length message; the region call is the only
+/// validation (the caller already supplied `count`).
 fn read_ints_exact(
     env: &Env<'_>,
     raw: jintArray,
     count: usize,
-    what: &str,
+    name: &str,
     out: &mut Vec<i32>,
 ) -> Result<(), String> {
+    if raw.is_null() {
+        return Err(short_array(name, 0, count));
+    }
     // SAFETY: `raw` is this export's array argument, a live local reference for the call.
     let array = unsafe { JIntArray::from_raw(env, raw) };
     out.clear();
     out.resize(count, 0);
-    array
-        .get_region(env, 0, &mut out[..count])
-        .map_err(|error| format!("{what}: array read failed ({error})"))
+    match array.get_region(env, 0, &mut out[..count]) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let len = array.len(env).unwrap_or(0);
+            if len >= count {
+                Err(format!(
+                    "dx12PushDescriptors: {name}: array read failed ({error})"
+                ))
+            } else {
+                Err(short_array(name, len, count))
+            }
+        }
+    }
 }
 
 /// Read `count` entries of a `jlongArray` into `out` (capacity retained across pushes).
@@ -1664,24 +1667,39 @@ fn read_longs_exact(
     env: &Env<'_>,
     raw: jlongArray,
     count: usize,
-    what: &str,
+    name: &str,
     out: &mut Vec<i64>,
 ) -> Result<(), String> {
+    if raw.is_null() {
+        return Err(short_array(name, 0, count));
+    }
     // SAFETY: as in `read_ints_exact`.
     let array = unsafe { JLongArray::from_raw(env, raw) };
     out.clear();
     out.resize(count, 0);
-    array
-        .get_region(env, 0, &mut out[..count])
-        .map_err(|error| format!("{what}: array read failed ({error})"))
+    match array.get_region(env, 0, &mut out[..count]) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let len = array.len(env).unwrap_or(0);
+            if len >= count {
+                Err(format!(
+                    "dx12PushDescriptors: {name}: array read failed ({error})"
+                ))
+            } else {
+                Err(short_array(name, len, count))
+            }
+        }
+    }
 }
 
 /// Flatten `dx12PushDescriptors`' parallel arrays into `scratch.requests`.
 ///
-/// `count` is authoritative: Java reuses oversized scratch arrays, so every array length is
-/// checked against `count` (the oracle's rule) and the table size is never inferred from a length.
-/// Only the arrays the present binding kinds actually read are copied: a CBV+texture table never
-/// reads `lengths` or `texelFormats`, which is exactly the LOD/terrain shape.
+/// `count` is authoritative: Java reuses oversized scratch arrays, so the table size is never
+/// inferred from a length. Only the arrays the present binding kinds actually read are copied: a
+/// CBV+texture table never reads `lengths` or `texelFormats`, which is exactly the LOD/terrain
+/// shape. The array lengths are no longer pre-read: a short array fails inside the region call
+/// and is reported with the same `parallel array … has N entry/entries` message the pre-check
+/// produced (`jni-bench`: six length calls ≈ 95 ns per push).
 #[allow(clippy::too_many_arguments)]
 fn build_push_requests(
     env: &Env<'_>,
@@ -1694,7 +1712,6 @@ fn build_push_requests(
     views: jlongArray,
     scratch: &mut PushScratch,
 ) -> Result<(), String> {
-    const EXPORT: &str = "dx12PushDescriptors";
     if count < 0 {
         return Err(format!(
             "dx12PushDescriptors: count must not be negative (got {count})"
@@ -1705,24 +1722,9 @@ fn build_push_requests(
     if count == 0 {
         return Ok(());
     }
-    // The oracle checked every parallel array before reading any of them; keep that contract.
-    let lengths_of = [
-        ("types", jni_array_len_int(env, types)?),
-        ("buffers", jni_array_len_long(env, buffers)?),
-        ("offsets", jni_array_len_long(env, offsets)?),
-        ("lengths", jni_array_len_long(env, lengths)?),
-        ("texelFormats", jni_array_len_int(env, texel_formats)?),
-        ("views", jni_array_len_long(env, views)?),
-    ];
-    for (name, len) in lengths_of {
-        if len < count {
-            return Err(format!(
-                "dx12PushDescriptors: parallel array {name} has {len} entry/entries but count is \
-                 {count}"
-            ));
-        }
-    }
-    read_ints_exact(env, types, count, EXPORT, &mut scratch.types)?;
+    // `types` decides which of the other five arrays are read at all, so it is the one array the
+    // push always copies (the oracle copied all six every time).
+    read_ints_exact(env, types, count, "types", &mut scratch.types)?;
     let mut needs_buffers = false;
     let mut needs_lengths = false;
     let mut needs_views = false;
@@ -1749,45 +1751,21 @@ fn build_push_requests(
         needs_views |= kind == state::PushBindingKind::Texture;
     }
     if needs_buffers {
-        read_longs_exact(
-            env,
-            buffers,
-            count,
-            "dx12PushDescriptors buffers",
-            &mut scratch.buffers,
-        )?;
-        read_longs_exact(
-            env,
-            offsets,
-            count,
-            "dx12PushDescriptors offsets",
-            &mut scratch.offsets,
-        )?;
+        read_longs_exact(env, buffers, count, "buffers", &mut scratch.buffers)?;
+        read_longs_exact(env, offsets, count, "offsets", &mut scratch.offsets)?;
     }
     if needs_lengths {
-        read_longs_exact(
-            env,
-            lengths,
-            count,
-            "dx12PushDescriptors lengths",
-            &mut scratch.lengths,
-        )?;
+        read_longs_exact(env, lengths, count, "lengths", &mut scratch.lengths)?;
         read_ints_exact(
             env,
             texel_formats,
             count,
-            "dx12PushDescriptors texelFormats",
+            "texelFormats",
             &mut scratch.texel_formats,
         )?;
     }
     if needs_views {
-        read_longs_exact(
-            env,
-            views,
-            count,
-            "dx12PushDescriptors views",
-            &mut scratch.views,
-        )?;
+        read_longs_exact(env, views, count, "views", &mut scratch.views)?;
     }
     for index in 0..count {
         // Already validated above; re-decoding avoids a per-push kinds vector.
