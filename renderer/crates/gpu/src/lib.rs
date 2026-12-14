@@ -18,6 +18,12 @@
 //! CPU. The ownership, adapter-policy, validation and device-lost contracts are
 //! `renderer/docs/DEVICE.md`.
 //!
+//! [`caps`] owns the capability probe and the graphics gate: shader model, shader-cache
+//! support, `D3D12_OPTIONS12`, wave lanes (`OPTIONS1`), `ARCHITECTURE1` and the existing
+//! `OPTIONS5/6/7` tiers, rendered as one `[dx12-caps]` line with a typed `GraphicsGate`
+//! verdict. It refuses only the requirements the shipped renderer cannot work without; every
+//! Agility-only/preview/optional capability is a note (`DEVICE.md` §3.2).
+//!
 //! The W2 resource layer is [`resource`], [`heap`] and [`descriptor`]: typed texture/buffer/sampler
 //! creation with derived clear values and the `Height == 1` stride contract, descriptor heap budgets
 //! and the per-frame push ring, per-context transient RTV/DSV heaps, and the resource-state/barrier
@@ -45,6 +51,7 @@
 
 pub mod adapter;
 pub mod bundle;
+pub mod caps;
 pub mod cmd;
 pub mod contracts;
 pub mod descriptor;
@@ -69,6 +76,13 @@ pub use bundle::{
     BUNDLE_BATCHES_PER_FRAME, BUNDLE_FRAME_SLOTS, BUNDLE_SLOTS_PER_WORKER, BundleError, BundlePool,
     BundleRecorder, BundleStats,
     DRAW_INDEXED_ARGUMENT_STRIDE as BUNDLE_DRAW_INDEXED_ARGUMENT_STRIDE,
+};
+pub use caps::{
+    CAPS_TAG, DeviceCaps, GraphicsAdvisory, GraphicsFailure, GraphicsGate, Options12,
+    PRODUCT_GRAPHICS_REQUIREMENT, RDNA4_ASSUMPTIONS, REQUIRED_FEATURE_LEVEL,
+    REQUIRED_RAYTRACING_TIER, REQUIRED_SHADER_MODEL, Rdna4Assumptions, ShaderCachePlan,
+    ShaderCacheSupport, ShaderModel, TriState, UNUSED_RUNTIME_FEATURES, WaveLanes, assess_graphics,
+    feature_level_text,
 };
 pub use cmd::{
     COMMAND_WAIT_TIMEOUT, COPY_SCRATCH_ALIGNMENT, COPY_SCRATCH_BLOCK_BYTES, ColorAttachment,
@@ -97,8 +111,8 @@ pub use descriptor_partition::{
 /// Alias matching the porting manifest's module name (`redstone-gpu::format`).
 pub use device::formats as format;
 pub use device::{
-    CommandSignatures, DRAW_ARGUMENT_STRIDE, DRAW_INDEXED_ARGUMENT_STRIDE, Device, DeviceCaps,
-    DeviceConfig, FormatSupport, Queue, device_smoke_test, formats, resolve_validation_plan,
+    CommandSignatures, DRAW_ARGUMENT_STRIDE, DRAW_INDEXED_ARGUMENT_STRIDE, Device, DeviceConfig,
+    FormatSupport, Queue, device_smoke_test, formats, resolve_validation_plan,
 };
 pub use error::GpuError;
 pub use executor::{AsyncExecutor, EXECUTOR_FRAMES_IN_FLIGHT, ExecutorError, ExecutorStats};

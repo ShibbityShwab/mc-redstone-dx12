@@ -16,7 +16,7 @@ This layer creates D3D12 objects. It submits **no GPU work** and loads no shader
 | `AdapterLuid`, `AdapterInfo`, `AdapterList`, `AdapterSelection`, `preferred_adapter_index`, `select_index` | `adapter` | C12 `enumerateAdaptersJson` 6132–6181; `queryAdapterName` 629–645 |
 | `DeviceConfig`, `ValidationPlan`, `resolve_validation_plan` | `device` | `ensureDevice` env gate 1136–1188, DRED gate 663–665 |
 | `Device` | `device` | `ensureDevice` 1122–1398, `destroyDevice` 1403–1442 |
-| `DeviceCaps`, `feature_level_text` | `device` | capability probe 1259–1296, `deviceCapabilities` 1448–1460 |
+| `DeviceCaps`, `feature_level_text`, `ShaderModel`, `ShaderCacheSupport`, `Options12`, `WaveLanes`, `ArchitectureInfo`, `GraphicsGate`, `assess_graphics` | `caps` | capability probe 1259–1296, `deviceCapabilities` 1448–1460; P0.1 extension in `renderer/docs/DEVICE.md` §3.2 |
 | `format`/`formats::{dxgi_format, vertex_dxgi_format, has_depth_aspect}` | `device` | C3 maps 1514–1595 |
 | `Queue` | `device` | direct queue 1334–1342 |
 | `Fence`, `FenceValues`, `reached` | `fence` | queue fence 1344–1348, `waitForFenceValue` 2836–2926 |
@@ -54,8 +54,12 @@ are deliberately raw COM interfaces so the next modules do not re-wrap types.
    disabling the validation session for this device (oracle 1209–1224).
 8. Re-read the bound adapter by `ID3D12Device::GetAdapterLuid` + `EnumAdapterByLuid` (so the
    W2 swapchain uses the adapter that actually created the device).
-9. Query `OPTIONS5` (DXR tier), `OPTIONS7` (mesh shader + sampler feedback) and `OPTIONS6`
-   (VRS), log the oracle's `device: FL …` line, and expose `deviceCapabilities()`.
+9. Query `OPTIONS5` (DXR tier), `OPTIONS7` (mesh shader + sampler feedback), `OPTIONS6`
+    (VRS), `SHADER_MODEL`, `SHADER_CACHE`, `OPTIONS12`, `OPTIONS1` (wave lanes) and
+    `ARCHITECTURE1`; log the oracle's `device: FL …` and `deviceCapabilities()` lines, then
+    the single `[dx12-caps] …` line. Run [`assess_graphics`]; a hard-requirement miss is the
+    typed `GpuError::UnsupportedGraphicsCaps` (§3.2), every optional/Agility-only/preview
+    capability is only a note in the line.
 10. With the layer on: `ID3D12InfoQueue`, register the `ID3D12InfoQueue1` callback, start
     `redstone_diag::validation::begin`, drain creation-time messages once and clear them.
 11. Create the direct queue and queue fence (initial value 0), log the timestamp frequency.
@@ -108,6 +112,48 @@ oracle/parity lane or an offscreen probe on other hardware; the shipped product 
 filtered the list with `D3D12CreateDevice(... 12_0)`, but device creation is the GPU-lease
 boundary; the list therefore includes every DXGI adapter and `--probe-device` proves D3D12
 support for the selected one. This is the only intentional behaviour difference from C12.
+
+### 3.2 Graphics capability gate (2026-12-14)
+
+The adapter gate above is not the only product requirement. [`caps::assess_graphics`] is the
+**graphics** half: it consumes the live [`DeviceCaps`] and refuses only what the shipped
+renderer cannot work without.
+
+| Requirement | Constant | Why |
+|---|---|---|
+| Feature level 12_1 | `REQUIRED_FEATURE_LEVEL` | Product floor; `D3D12CreateDevice` only tries 12_2/12_1 |
+| DXR tier 1.0 | `REQUIRED_RAYTRACING_TIER` | RT sun shadows + Ray Regeneration are shipped, all-on by default |
+| Shader model 6.5 | `REQUIRED_SHADER_MODEL` | Owned NRC compute artifacts target `cs_6_5` (`crates/shaders/src/catalog.rs`) |
+
+Everything else is a **note**, never a refusal:
+
+* `OPTIONS12` absent or `EnhancedBarriersSupported=FALSE` → `no-options12`/`no-agility`; the
+  legacy barrier path stays (enhanced barriers need Agility 1.6, which a plugin DLL cannot
+  select inside `javaw.exe`);
+* no `SHADER_CACHE_SUPPORT_LIBRARY` → `shader-cache-library-unavailable`; PSO persistence
+  would fall back to cached blobs (`ShaderCachePlan::SinglePso`) or automatic caches;
+* wave lanes outside 32..64, no wave ops, a UMA adapter, or a feature level/shader model
+  below the RDNA4 expectation → one of `fl-below-rdna4`, `sm-below-rdna4`,
+  `wave-outside-rdna4`, `uma-adapter`, etc.;
+* shader model 6.5 (>= floor) but < 6.6 → `sm-below-nrc-wmma`, mirroring the frozen NRC
+  probe's warning; the Rust `cs_6_5` kernels still work.
+
+The typed standards are `RDNA4_ASSUMPTIONS` (FL 12_2, SM 6.8 OS-runtime ceiling, wave 32..64,
+discrete, no enhanced barriers) and `UNUSED_RUNTIME_FEATURES` (every Agility-only and preview
+feature the product deliberately does not use: enhanced barriers, SM 6.9/6.10, DXR 1.2, fence
+barriers, tight alignment, batched async command lists, shader-cache sessions, and the
+1.722-preview clustered-geometry/partitioned-TLAS/indirect-AS/work-graph set). The evidence line
+carries `agility=off preview=off` unconditionally, so the policy is observable in a log.
+
+A refusal logs `[dx12-caps] REFUSED <failures>` and returns
+`GpuError::UnsupportedGraphicsCaps` whose message contains
+`AMD RDNA4 + AMD FidelityFX SDK 2.4 required` (so the Java `AdapterGate` recognition keeps
+working). The documented `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` override applies to this gate too:
+it logs `[dx12-caps] OVERRIDE …` and continues. On a supported RDNA4 board the gate is expected
+to accept with at most `notes=no-agility`.
+
+`Device::graphics_gate()` exposes the typed verdict and `Device::caps_line()` returns the exact
+line that was logged.
 
 ## 4. Debug layer and validation sink
 
@@ -243,6 +289,7 @@ Expected evidence in `dll-diag.log`:
 [dx12-device] adapter selected: adapter[n] name="AMD Radeon RX 9070 XT" vendor=AMD vid=0x1002 ...
 [dx12-device] D3D12CreateDevice ok FL=12_2
 [dx12-device] device: FL 12_2, DXR tier 1.0 (device5=1), mesh shader tier 1, VRS tier 1, ...
+[dx12-caps] fl=12_2 sm=6.8 dxr=1.1 … gate=ok notes=no-agility adapter="AMD Radeon RX 9070 XT" …
 [dx12-device] queue: type=DIRECT timestamp_frequency=...
 [dx12-device] fence: initial_value=0
 [dx12-device] device ready: adapter="..." FL=12_2 queue=direct fence=0 validation=0 dred=0

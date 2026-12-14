@@ -53,19 +53,17 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_AUTO_BREADCRUMB_OP_SETPIPELINESTATE1, D3D12_AUTO_BREADCRUMB_OP_WRITEBUFFERIMMEDIATE,
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
     D3D12_COMMAND_SIGNATURE_DESC, D3D12_DRED_ALLOCATION_NODE, D3D12_DRED_ENABLEMENT_FORCED_ON,
-    D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_D3D12_OPTIONS7,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS6,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_FEATURE_DATA_FORMAT_SUPPORT,
-    D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FENCE_FLAG_NONE, D3D12_FORMAT_SUPPORT1,
-    D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL, D3D12_FORMAT_SUPPORT1_RENDER_TARGET,
-    D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE, D3D12_FORMAT_SUPPORT1_TEXTURE2D, D3D12_FORMAT_SUPPORT2,
-    D3D12_INDIRECT_ARGUMENT_DESC, D3D12_INDIRECT_ARGUMENT_TYPE, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT, D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FENCE_FLAG_NONE,
+    D3D12_FORMAT_SUPPORT1, D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL,
+    D3D12_FORMAT_SUPPORT1_RENDER_TARGET, D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE,
+    D3D12_FORMAT_SUPPORT1_TEXTURE2D, D3D12_FORMAT_SUPPORT2, D3D12_INDIRECT_ARGUMENT_DESC,
+    D3D12_INDIRECT_ARGUMENT_TYPE, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
     D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, D3D12_MESSAGE, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
-    D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12_RAYTRACING_TIER_1_0,
-    D3D12CreateDevice, D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12CommandSignature,
-    ID3D12Debug, ID3D12Debug1, ID3D12Debug3, ID3D12Device, ID3D12Device5,
-    ID3D12DeviceRemovedExtendedData, ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence,
-    ID3D12InfoQueue, ID3D12InfoQueue1, ID3D12RootSignature,
+    D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12CreateDevice,
+    D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12CommandSignature, ID3D12Debug, ID3D12Debug1,
+    ID3D12Debug3, ID3D12Device, ID3D12Device5, ID3D12DeviceRemovedExtendedData,
+    ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence, ID3D12InfoQueue, ID3D12InfoQueue1,
+    ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
@@ -76,6 +74,8 @@ use redstone_diag::{Level, counter, diag, dred, evidence, validation};
 use crate::adapter::{
     ALLOW_UNSUPPORTED_ENV, AdapterEntry, AdapterInfo, AdapterList, AdapterSelection, product_gate,
 };
+pub use crate::caps::{DeviceCaps, feature_level_text};
+use crate::caps::{GraphicsGate, PRODUCT_GRAPHICS_REQUIREMENT, assess_graphics};
 use crate::error::{GpuError, Hr, hr_code};
 use crate::fence::Fence;
 
@@ -257,180 +257,6 @@ pub fn resolve_validation_plan(
 
 fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value.starts_with('1'))
-}
-
-/// Format a feature level exactly like the oracle's `FL %d_%d`.
-pub fn feature_level_text(feature_level: D3D_FEATURE_LEVEL) -> String {
-    let raw = feature_level.0 as u32;
-    format!("{}_{}", (raw >> 12) & 0xF, (raw >> 8) & 0xF)
-}
-
-/// The capability summary the oracle printed at device creation and exposed to Java
-/// (`dx12_device.cpp:1280-1289, 1448-1461`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeviceCaps {
-    /// Actual `D3D_FEATURE_LEVEL` returned by the successful creation attempt.
-    pub feature_level: D3D_FEATURE_LEVEL,
-    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS5::RaytracingTier` (0, 10 = 1.0, 11 = 1.1).
-    pub raytracing_tier: i32,
-    /// Whether `ID3D12Device5` was available *and* DXR tier >= 1.0.
-    pub device5: bool,
-    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS7::MeshShaderTier` (0 or 10).
-    pub mesh_shader_tier: i32,
-    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS6::VariableShadingRateTier` (0/1/2).
-    pub vrs_tier: i32,
-    /// `D3D12_FEATURE_DATA_D3D12_OPTIONS7::SamplerFeedbackTier` (0/90/100).
-    pub sampler_feedback_tier: i32,
-}
-
-impl DeviceCaps {
-    /// Construct a summary from raw tiers. This is the CPU-testable half of the query.
-    pub fn from_tiers(
-        feature_level: D3D_FEATURE_LEVEL,
-        raytracing_tier: i32,
-        device5: bool,
-        mesh_shader_tier: i32,
-        vrs_tier: i32,
-        sampler_feedback_tier: i32,
-    ) -> Self {
-        Self {
-            feature_level,
-            raytracing_tier,
-            device5,
-            mesh_shader_tier,
-            vrs_tier,
-            sampler_feedback_tier,
-        }
-    }
-
-    /// Query the four feature-support blocks the oracle probes. GPU-only.
-    fn query(device: &ID3D12Device, feature_level: D3D_FEATURE_LEVEL) -> Self {
-        let mut raytracing_tier = 0;
-        let mut options5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-        // SAFETY: options5 is a correctly sized, writable feature struct and the device is
-        // live for the duration of the call.
-        if let Err(error) = unsafe {
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS5,
-                std::ptr::addr_of_mut!(options5).cast(),
-                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS5>() as u32,
-            )
-        } {
-            diag!(
-                Level::Debug,
-                "[dx12-device] CheckFeatureSupport(OPTIONS5) failed: HRESULT 0x{:08X}",
-                hr_code(&error)
-            );
-        } else {
-            raytracing_tier = options5.RaytracingTier.0;
-        }
-
-        let mut mesh_shader_tier = 0;
-        let mut sampler_feedback_tier = 0;
-        let mut options7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-        // SAFETY: options7 is a correctly sized, writable feature struct and the device is
-        // live for the duration of the call.
-        if let Err(error) = unsafe {
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS7,
-                std::ptr::addr_of_mut!(options7).cast(),
-                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS7>() as u32,
-            )
-        } {
-            diag!(
-                Level::Debug,
-                "[dx12-device] CheckFeatureSupport(OPTIONS7) failed: HRESULT 0x{:08X}",
-                hr_code(&error)
-            );
-        } else {
-            mesh_shader_tier = options7.MeshShaderTier.0;
-            sampler_feedback_tier = options7.SamplerFeedbackTier.0;
-        }
-
-        let mut vrs_tier = 0;
-        let mut options6 = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
-        // SAFETY: options6 is a correctly sized, writable feature struct and the device is
-        // live for the duration of the call.
-        if let Err(error) = unsafe {
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS6,
-                std::ptr::addr_of_mut!(options6).cast(),
-                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>() as u32,
-            )
-        } {
-            diag!(
-                Level::Debug,
-                "[dx12-device] CheckFeatureSupport(OPTIONS6) failed: HRESULT 0x{:08X}",
-                hr_code(&error)
-            );
-        } else {
-            vrs_tier = options6.VariableShadingRateTier.0;
-        }
-
-        let device5 = raytracing_tier >= D3D12_RAYTRACING_TIER_1_0.0
-            && device.cast::<ID3D12Device5>().is_ok();
-        Self {
-            feature_level,
-            raytracing_tier,
-            device5,
-            mesh_shader_tier,
-            vrs_tier,
-            sampler_feedback_tier,
-        }
-    }
-
-    /// The oracle's `device: FL …` line, without the `[dx12-device]` prefix.
-    pub fn summary(&self) -> String {
-        let mesh = if self.mesh_shader_tier > 0 {
-            "1"
-        } else {
-            "none"
-        };
-        let sampler_feedback = if self.sampler_feedback_tier >= 100 {
-            "1.0"
-        } else if self.sampler_feedback_tier >= 90 {
-            "0.9"
-        } else {
-            "none"
-        };
-        format!(
-            "device: FL {}, DXR tier {}.{} (device5={}), mesh shader tier {}, VRS tier {}, \
-             sampler feedback tier {}",
-            feature_level_text(self.feature_level),
-            self.raytracing_tier / 10,
-            self.raytracing_tier % 10,
-            if self.device5 { 1 } else { 0 },
-            mesh,
-            self.vrs_tier,
-            sampler_feedback
-        )
-    }
-
-    /// The oracle's `deviceCapabilities` string (`Dx12Device.deviceCapabilities()` consumer).
-    pub fn capabilities(&self) -> String {
-        let mesh = if self.mesh_shader_tier > 0 {
-            "1"
-        } else {
-            "none"
-        };
-        let sampler_feedback = if self.sampler_feedback_tier >= 100 {
-            "1.0"
-        } else if self.sampler_feedback_tier >= 90 {
-            "0.9"
-        } else {
-            "none"
-        };
-        format!(
-            "featureLevel={};raytracing={}.{};device5={};meshShader={};vrs={};samplerFeedback={}",
-            feature_level_text(self.feature_level),
-            self.raytracing_tier / 10,
-            self.raytracing_tier % 10,
-            if self.device5 { 1 } else { 0 },
-            mesh,
-            self.vrs_tier,
-            sampler_feedback
-        )
-    }
 }
 
 /// Raw format-support flags from `ID3D12Device::CheckFeatureSupport(FORMAT_SUPPORT)`.
@@ -628,6 +454,7 @@ pub struct Device {
     adapter: IDXGIAdapter1,
     adapter_info: AdapterInfo,
     caps: DeviceCaps,
+    graphics_gate: GraphicsGate,
     queue: Queue,
     fence: Fence,
     /// `ExecuteIndirect` signatures created with the device (`dx12_device.cpp:1378-1405`).
@@ -651,6 +478,13 @@ impl Device {
     /// degrade"), before the debug layer, DRED or `D3D12CreateDevice` touch the adapter. The
     /// documented [`ALLOW_UNSUPPORTED_ENV`] override replaces the refusal with an evidence line
     /// for the frozen-oracle/parity lane.
+    ///
+    /// After the device exists, the capability probe runs and logs one `[dx12-caps]` line;
+    /// [`crate::caps::assess_graphics`] then enforces only the product's hard graphics
+    /// requirements (FL 12_1, DXR 1.0, shader model 6.5) and reports every optional/
+    /// Agility-only/preview capability as a note. A graphics refusal is the typed
+    /// [`GpuError::UnsupportedGraphicsCaps`]; the same [`ALLOW_UNSUPPORTED_ENV`] override
+    /// replaces it with `[dx12-caps] OVERRIDE …`.
     pub fn create(config: DeviceConfig) -> Result<Self, GpuError> {
         let adapters = AdapterList::enumerate().map_err(creation_failure)?;
         let entry = adapters.select(config.adapter).map_err(creation_failure)?;
@@ -722,6 +556,40 @@ impl Device {
             "[dx12-device] capabilities: {}",
             caps.capabilities()
         ));
+        // The executable capability statement: one line with every probed block, the gate
+        // verdict and the advisory notes. The gate is computed before the line is written so
+        // the line and the refusal can never disagree.
+        let graphics_gate = assess_graphics(&caps);
+        evidence(caps.caps_line(&adapter_info));
+        if graphics_gate.accepted {
+            counter!("gpu.caps.gate.ok").inc();
+        } else if config.allow_unsupported_adapter {
+            evidence(format!(
+                "[dx12-caps] OVERRIDE {ALLOW_UNSUPPORTED_ENV}=1: {}",
+                graphics_gate.failures_text()
+            ));
+            counter!("gpu.caps.gate.override").inc();
+        } else {
+            evidence(format!(
+                "[dx12-caps] REFUSED {} ({PRODUCT_GRAPHICS_REQUIREMENT})",
+                graphics_gate.failures_text()
+            ));
+            counter!("gpu.caps.gate.refused").inc();
+            return Err(creation_failure(GpuError::UnsupportedGraphicsCaps {
+                failures: graphics_gate.failures_text(),
+                requirement: PRODUCT_GRAPHICS_REQUIREMENT,
+            }));
+        }
+        if caps.shader_cache.is_some_and(|cache| cache.library()) {
+            counter!("gpu.caps.shader_cache.library").inc();
+        }
+        if caps
+            .options12
+            .is_none_or(|options| !options.enhanced_barriers)
+        {
+            counter!("gpu.caps.enhanced_barriers.absent").inc();
+        }
+        counter!("gpu.caps.probe.ok").inc();
 
         let (info_queue, info_queue1, info_callback_cookie) = if layer_enabled {
             setup_info_queue(&device)
@@ -808,6 +676,7 @@ impl Device {
             adapter,
             adapter_info,
             caps,
+            graphics_gate,
             queue: Queue::from_raw(queue_raw, timestamp_frequency),
             fence: Fence::from_raw(fence_raw, 0),
             command_signatures,
@@ -844,6 +713,16 @@ impl Device {
     /// Feature level and tier summary.
     pub fn caps(&self) -> &DeviceCaps {
         &self.caps
+    }
+
+    /// The graphics capability gate verdict (hard requirements + advisory notes).
+    pub fn graphics_gate(&self) -> &GraphicsGate {
+        &self.graphics_gate
+    }
+
+    /// The single `[dx12-caps] …` evidence line this device logged.
+    pub fn caps_line(&self) -> String {
+        self.caps.caps_line(&self.adapter_info)
     }
 
     /// The device's direct queue.
@@ -995,6 +874,7 @@ impl fmt::Debug for Device {
             .debug_struct("Device")
             .field("adapter", &self.adapter_info)
             .field("caps", &self.caps)
+            .field("graphics_gate", &self.graphics_gate)
             .field("queue", &self.queue)
             .field("fence", &self.fence)
             .field("command_signatures", &self.command_signatures)
@@ -1631,48 +1511,6 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::Common::*;
 
     #[test]
-    fn caps_summary_matches_the_manifest_acceptance_line() {
-        let caps = DeviceCaps::from_tiers(D3D_FEATURE_LEVEL_12_2, 10, true, 10, 1, 100);
-        assert_eq!(
-            caps.summary(),
-            "device: FL 12_2, DXR tier 1.0 (device5=1), mesh shader tier 1, VRS tier 1, \
-             sampler feedback tier 1.0"
-        );
-        assert_eq!(
-            caps.capabilities(),
-            "featureLevel=12_2;raytracing=1.0;device5=1;meshShader=1;vrs=1;samplerFeedback=1.0"
-        );
-    }
-
-    #[test]
-    fn caps_summary_represents_absent_tiers_as_none() {
-        let caps = DeviceCaps::from_tiers(D3D_FEATURE_LEVEL_12_1, 0, false, 0, 0, 0);
-        assert_eq!(
-            caps.summary(),
-            "device: FL 12_1, DXR tier 0.0 (device5=0), mesh shader tier none, VRS tier 0, \
-             sampler feedback tier none"
-        );
-        assert_eq!(
-            caps.capabilities(),
-            "featureLevel=12_1;raytracing=0.0;device5=0;meshShader=none;vrs=0;samplerFeedback=none"
-        );
-    }
-
-    #[test]
-    fn sampler_feedback_tier_0_9_is_reported_as_0_9() {
-        let caps = DeviceCaps::from_tiers(D3D_FEATURE_LEVEL_12_2, 11, true, 10, 2, 90);
-        assert_eq!(caps.raytracing_tier / 10, 1);
-        assert_eq!(caps.raytracing_tier % 10, 1);
-        assert!(caps.summary().contains("sampler feedback tier 0.9"));
-    }
-
-    #[test]
-    fn feature_level_text_matches_the_oracle_pair() {
-        assert_eq!(feature_level_text(D3D_FEATURE_LEVEL_12_2), "12_2");
-        assert_eq!(feature_level_text(D3D_FEATURE_LEVEL_12_1), "12_1");
-    }
-
-    #[test]
     fn format_ordinals_follow_the_oracle_map() {
         assert_eq!(formats::dxgi_format(0), Some(DXGI_FORMAT_R8_UNORM));
         assert_eq!(formats::dxgi_format(4), Some(DXGI_FORMAT_R8G8B8A8_UNORM));
@@ -1776,6 +1614,21 @@ mod tests {
             device.caps().feature_level.0 >= D3D_FEATURE_LEVEL_12_1.0,
             "device reports a feature level below the product floor: {}",
             device.caps().summary()
+        );
+        assert!(
+            device.caps().shader_model >= crate::caps::REQUIRED_SHADER_MODEL,
+            "device shader model is below the product floor: {}",
+            device.caps().shader_model
+        );
+        assert!(
+            device.graphics_gate().accepted,
+            "graphics gate refused a leased device: {:?}",
+            device.graphics_gate()
+        );
+        let caps_line = device.caps_line();
+        assert!(
+            caps_line.starts_with(crate::CAPS_TAG) && caps_line.contains("gate=ok"),
+            "{caps_line}"
         );
         assert_eq!(device.fence().get_completed(), 0);
         assert_eq!(device.fence().next_value(), 0);
