@@ -1,0 +1,10 @@
+{
+  "_comment": "Quick in-session A/A: the wall pose repeated three times in one launch. Each scenario writes one capture PNG and one JSONL row. For the strict across-launch A/A (the method the corpus A/A floors were measured with) use parity-static.json with 'capture --launches 3' instead.",
+  "pose": [20.17, 68.62, -381.82, 90.0],
+  "profile": {},
+  "scenarios": [
+    { "id": "parity-wall-09000-r1", "time": 9000, "samples": 3, "warmup": 600, "capture": true },
+    { "id": "parity-wall-09000-r2", "time": 9000, "samples": 3, "warmup": 600, "capture": true },
+    { "id": "parity-wall-09000-r3", "time": 9000, "samples": 3, "warmup": 600, "capture": true }
+  ]
+}
