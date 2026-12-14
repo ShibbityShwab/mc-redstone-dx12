@@ -615,49 +615,39 @@ void PathTraceRayGen()
         float3 T;
         if (RefractDirection(primary, N, 1.0 / ior, T))
         {
-            float3 exitOrigin = P - N * RT_PATH_BIAS;
+            PathPayload exitHit;
+            exitHit.instance = 0u;
+            exitHit.t = -1.0;
+            RayDesc er;
+            er.Origin = P - N * RT_PATH_BIAS;
+            er.Direction = T;
+            er.TMin = 1e-3;
+            er.TMax = tmax;
+            TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, 0, 0, 0, er, exitHit);
+            float3 exitOrigin = er.Origin;
             float3 exitDirection = T;
-            float exitDistance = 0.0;
-            bool exited = false;
-            // Up to two internal reflections at TIR exit faces before accepting the current
-            // inside direction. This is still a bounded single-medium approximation (no
-            // caustics), but avoids immediately treating a TIR reflection as an exterior ray.
-            [loop] for (int internalBounce = 0; internalBounce < 2; ++internalBounce)
+            float exitDistance = maxThickness;
+            if (exitHit.instance != 0u)
             {
-                PathPayload exitHit;
-                exitHit.instance = 0u;
-                exitHit.t = -1.0;
-                RayDesc er;
-                er.Origin = exitOrigin;
-                er.Direction = exitDirection;
-                er.TMin = 1e-3;
-                er.TMax = tmax;
-                TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                         0xFF, 0, 0, 0, er, exitHit);
-                if (exitHit.instance == 0u)
-                    break;
-                const float3 Pe = exitOrigin + exitDirection * exitHit.t;
-                exitDistance += exitHit.t;
-                const float3 Ne = BlockFaceNormal(Pe, exitDirection); // faces against the inside ray
+                const float3 Pe = er.Origin + T * exitHit.t;
+                exitDistance = exitHit.t;
+                const float3 Ne = BlockFaceNormal(Pe, T); // faces against the inside ray
                 float3 T2;
-                if (RefractDirection(exitDirection, Ne, ior, T2))
+                if (RefractDirection(T, Ne, ior, T2))
                 {
                     // Exit into the less-dense exterior: offset to the outward side (-Ne).
                     exitOrigin = Pe - Ne * RT_PATH_BIAS;
                     exitDirection = T2;
-                    exited = true;
-                    break;
                 }
                 else
                 {
                     // Total internal reflection at the exit face: stay inside with the reflected
-                    // direction and try the next exit face.
+                    // direction (a single bounce; caustics / multi-bounce TIR remain future work).
                     exitOrigin = Pe + Ne * RT_PATH_BIAS;
-                    exitDirection = reflect(exitDirection, Ne);
+                    exitDirection = reflect(T, Ne);
                 }
             }
-            if (!exited && exitDistance <= 0.0)
-                exitDistance = maxThickness;
 
             PathPayload tp;
             tp.instance = 0u;
