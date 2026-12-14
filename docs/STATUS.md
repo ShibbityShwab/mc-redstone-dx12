@@ -216,6 +216,13 @@ is a user-facing configuration, not a baseline.
     model. Main GPU probe passes: `entityProxyPixels=370 (expected 370)`, baseline hits=2324 /
     opaqueDD=48 / translucent=1824 unchanged, validation clean, DRED no fault; CPU test 2 passed/1
     ignored. Showroom stage still has zero live entities, so visual alignment remains unverified.
+  - **Stage-C10 linear-light guided composite / ACES-fit (2026-12-14, `a2f0ba4`):** hybrid carrier
+    sRGB-decoded to linear, diffuse/GI/ambient/specular modulation in linear light, single exposure
+    (0.65), Narkowicz ACES fit then exact sRGB encode; JUnit tone-map tests pass. In-client stage-on
+    **86.91 fps**, on-b 86.75, luma **0.524** vs hybrid **0.488**, RR/history active, embedded HLSL
+    compiled, mechanical COMPLETE. **Partial:** this is not linear-HDR per-signal temporal
+    accumulation; history remains post-tonemap display-space; no NRC retraining, no populated-entity
+    visual capture, full 27-row capture in progress.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
