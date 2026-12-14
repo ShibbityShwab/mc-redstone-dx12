@@ -741,6 +741,11 @@
       "file": "renderer/crates/ffx/tests/install_loader.rs",
       "test": "the_product_does_not_fall_back_to_a_system_copy",
       "reason": "Install-QA loader fixture; exercises DLL search order, not a GPU device"
+    },
+    {
+      "file": "renderer/crates/rt/tests/path_trace_gpu.rs",
+      "test": "path_trace_signals_cover_the_synthetic_scene",
+      "reason": "Offscreen DXR path-trace R&D probe; run manually by the lead, not part of the 51-probe regression tier"
     }
   ]
 }

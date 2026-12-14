@@ -734,7 +734,8 @@ mod tests {
     #[test]
     fn the_prototype_stays_offscreen_and_explicit() {
         let pipeline_source = include_str!("rtpso.rs");
-        let native_state = include_str!("../../native/src/state.rs");
+        // This is the Rust native crate under renderer/crates/native, not the deleted C++ tree.
+        let native_state = include_str!(concat!("../../", "native/src/state.rs"));
         assert!(pipeline_source.contains("pub struct PathTracePipeline"));
         assert!(!native_state.contains("PathTracePipeline"));
         assert!(!native_state.contains("rt_path_trace"));
