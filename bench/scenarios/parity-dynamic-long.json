@@ -1,0 +1,14 @@
+{
+  "_comment": "All-on dynamic parity with a long warmup so RT scene section streaming can settle.",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": {},
+  "scenarios": [
+    {
+      "id": "parity-long-09000",
+      "time": 9000,
+      "samples": 3,
+      "warmup": 2400,
+      "capture": true
+    }
+  ]
+}

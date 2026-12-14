@@ -127,3 +127,12 @@ NRC off: whole 22.37 dB (worse)
 The RR radiance statistics agree within 0.5%. The remaining dynamic image delta
 tracks NRC/composite state, not the core material or RR path; NRC dynamic
 parity is the next target.
+
+## Long-warm settle
+
+`bench/scenarios/parity-dynamic-long.json` raises warmup to 2,400 frames. RT
+scene counts then converge (C++ 855 sections / 1,481,478 tris; Rust 844 /
+1,487,448), but all-on dynamic parity stays at 37.02 dB. RT radiance raw means
+are 0.3654 vs 0.3439 (Rust ~6% lower), so the remaining delta is RTGI/shadow
+radiance, not streaming content. Frozen all-on captures are not a steady-state
+signal (1517 vs 861 sections under tick freeze).
