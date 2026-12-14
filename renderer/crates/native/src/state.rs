@@ -10678,16 +10678,49 @@ fn ensure_path_trace_pipeline(session: &mut Session) -> Result<bool, BridgeError
     }
 }
 
+/// What [`ensure_path_trace_rr_outputs`] must do for the requested render size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathTraceRrOutputAction {
+    /// The existing native-owned outputs already match the requested size.
+    Reuse,
+    /// No previous outputs exist yet.
+    Create,
+    /// The size changed: the previous outputs may still be in use by an earlier frame.
+    Replace,
+}
+
+/// Decide whether the RR outputs need creating or replacing. A same-size request is the only
+/// path that may skip both allocation and the GPU-idle wait; a size change must replace.
+fn path_trace_rr_output_action(
+    existing: Option<(u32, u32)>,
+    width: u32,
+    height: u32,
+) -> PathTraceRrOutputAction {
+    match existing {
+        Some((w, h)) if w == width && h == height => PathTraceRrOutputAction::Reuse,
+        Some(_) => PathTraceRrOutputAction::Replace,
+        None => PathTraceRrOutputAction::Create,
+    }
+}
+
 /// Ensure the four native-owned RGBA16F outputs used by the path-trace RR context exist at the
 /// requested render size. Returns false (and logs once) if texture creation fails; the caller then
 /// leaves the raw path-trace signals untouched.
+///
+/// On a size change the old outputs are dropped only **after** the device queue is idle: an
+/// earlier submitted frame's RR dispatch still reads them through its per-slot descriptors.
+/// The new outputs are created before the wait so a creation failure leaves the previous set
+/// untouched, and the wait happens before the assignment drops the old set (a timeout keeps the
+/// old outputs and returns false, which makes the caller fall back to the raw signals).
 fn ensure_path_trace_rr_outputs(
     device: &Device,
     slot: &mut Option<([Texture; 4], u32, u32)>,
     width: u32,
     height: u32,
 ) -> bool {
-    if matches!(slot, Some((_, w, h)) if *w == width && *h == height) {
+    let existing = slot.as_ref().map(|(_, w, h)| (*w, *h));
+    let action = path_trace_rr_output_action(existing, width, height);
+    if action == PathTraceRrOutputAction::Reuse {
         return true;
     }
     let Ok(format) = GpuFormat::try_new(redstone_rt::stats::RGBA16F_ORDINAL) else {
@@ -10722,6 +10755,24 @@ fn ensure_path_trace_rr_outputs(
     let Ok(outputs) = <Vec<Texture> as TryInto<[Texture; 4]>>::try_into(created) else {
         return false;
     };
+    if action == PathTraceRrOutputAction::Replace {
+        if let Err(error) = device.wait_idle(Some(DEFAULT_WAIT_TIMEOUT)) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] path-trace RR outputs: device idle before resize failed: \
+                     {error}; keeping the previous outputs"
+                ),
+            );
+            return false;
+        }
+        if let Some((old_w, old_h)) = existing {
+            evidence(format!(
+                "[dx12-native] path-trace RR outputs resized: {old_w}x{old_h} -> {width}x{height} \
+                 (old outputs retired after device idle)"
+            ));
+        }
+    }
     *slot = Some((outputs, width, height));
     true
 }
@@ -14360,6 +14411,42 @@ mod tests {
             "native per-call overhead: bridge lock = {lock_ns:.2} ns; handle lookup = \
              {lookup_ns:.2} ns; 2 locks + 3 lookups per draw ~= {:.1} ns",
             2.0 * lock_ns + 3.0 * lookup_ns
+        );
+    }
+
+    #[test]
+    fn path_trace_rr_outputs_reuse_only_on_a_matching_size() {
+        use super::PathTraceRrOutputAction::{Create, Replace, Reuse};
+        assert_eq!(path_trace_rr_output_action(None, 640, 480), Create);
+        assert_eq!(path_trace_rr_output_action(None, 0, 0), Create);
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 640, 480),
+            Reuse
+        );
+        // Any size change must take the Replace path, which waits the device before dropping
+        // the previous outputs; it must never be mistaken for a same-size reuse.
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 1280, 720),
+            Replace
+        );
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 640, 720),
+            Replace
+        );
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 1280, 480),
+            Replace
+        );
+        // A zero-size request after a real allocation is not a reuse either: it reaches the
+        // Replace path and TextureDescription rejects it instead of returning true with a
+        // mismatched-size slot.
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 0, 480),
+            Replace
+        );
+        assert_eq!(
+            path_trace_rr_output_action(Some((640, 480)), 640, 0),
+            Replace
         );
     }
 }
