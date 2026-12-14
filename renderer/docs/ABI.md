@@ -14,7 +14,7 @@ regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerat
 - Orphan exports (native symbol, no Java declaration): **2**.
 - **Implementation status (audited from the Rust source): 182 implemented, 17 intentional stubs, 0 unaccounted.**
 - Java descriptor snapshot: **197** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
-- Exports with no Java call site outside `Dx12Native.java`: **56** (42 implemented, 14 intentional stubs).
+- Exports with no Java call site outside `Dx12Native.java`: **57** (42 implemented, 15 intentional stubs).
 
 The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI
 return/parameter categories. A generated stub returns a safe default so the Java adapter still
@@ -139,7 +139,7 @@ does not reproduce them:
 | `dx12DlssIsFgActive` | AMD-only product: NGX/DLSS frame generation removed; no product path | `redstone-native` | W6 | 0 |
 | `dx12DlssIsFgAvailable` | AMD-only product: NGX/DLSS frame generation removed; no product path | `redstone-native` | W6 | 0 |
 | `dx12DlssIsSrActive` | AMD-only product: NGX/DLSS super resolution removed; no product path | `redstone-native` | W6 | 0 |
-| `dx12DlssIsSrAvailable` | AMD-only product: NGX/DLSS super resolution removed; Java status UI still queries it | `redstone-native` | W6 | 1 |
+| `dx12DlssIsSrAvailable` | AMD-only product: NGX/DLSS super resolution removed; Java status UI still queries it | `redstone-native` | W6 | 0 |
 | `dx12DumpTextureToFile` | diagnostic texture dump; DEBUG/verbose only | `redstone-diag` | W3 | 3 |
 | `dx12GetNgxStatus` | AMD-only product: NGX/DLSS removed; returns null status text | `redstone-native` | W6 | 0 |
 | `dx12GetXessStatus` | AMD-only product: XeSS removed; returns null status text | `redstone-native` | W6 | 0 |
@@ -154,9 +154,9 @@ does not reproduce them:
 
 ### Declared but never called (adapter reachability, not status)
 
-**56 of 199** exports have zero `Dx12Native.<method>` call sites outside
+**57 of 199** exports have zero `Dx12Native.<method>` call sites outside
 the declaration class. That is an adapter/product-path fact, not a stub classification:
-42 of these are implemented in Rust and 14 are
+42 of these are implemented in Rust and 15 are
 intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at this commit.
 
 | Export | Status | Java call sites | Target crate | Wave | Note |
@@ -203,6 +203,7 @@ intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at
 | `dx12DlssIsFgActive` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS frame generation removed; returns false |
 | `dx12DlssIsFgAvailable` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS frame generation removed; returns false |
 | `dx12DlssIsSrActive` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS super resolution removed; returns false |
+| `dx12DlssIsSrAvailable` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS super resolution removed; Java status UI still queries it |
 | `dx12DrawIndexedIndirectCount` | implemented | 0 | `redstone-abi` | W6 | ORPHAN: no Java declaration or caller; implemented in Rust (`bridge::draw_indexed_indirect_count`) and records the real ExecuteIndirect call |
 | `dx12ExecuteBundle` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
 | `dx12GetActiveColorTexture` | implemented | 0 | `redstone-gpu` | W2 | 0 Java call sites |
@@ -372,7 +373,7 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 86 | `dx12DlssIsFgActive` | stub (intentional) | `public static native boolean dx12DlssIsFgActive()` | `()Z` | True when NGX DLSS frame generation is active. | `redstone-native` | W6 | 0 |
 | 87 | `dx12DlssIsFgAvailable` | stub (intentional) | `public static native boolean dx12DlssIsFgAvailable()` | `()Z` | True when NGX DLSS frame generation is available. | `redstone-native` | W6 | 0 |
 | 88 | `dx12DlssIsSrActive` | stub (intentional) | `public static native boolean dx12DlssIsSrActive()` | `()Z` | True when NGX DLSS super resolution is active. | `redstone-native` | W6 | 0 |
-| 89 | `dx12DlssIsSrAvailable` | stub (intentional) | `public static native boolean dx12DlssIsSrAvailable()` | `()Z` | True when NGX DLSS super resolution is available. | `redstone-native` | W6 | 1 |
+| 89 | `dx12DlssIsSrAvailable` | stub (intentional) | `public static native boolean dx12DlssIsSrAvailable()` | `()Z` | True when NGX DLSS super resolution is available. | `redstone-native` | W6 | 0 |
 | 90 | `dx12DlssReset` | implemented | `public static native void dx12DlssReset()` | `()V` | Resets DLSS temporal history and the AMD FG history on scene/size/config changes. | `redstone-ffx` | W5 | 1 |
 | 91 | `dx12Draw` | implemented | `public static native boolean dx12Draw(long ctx, int vertexCount, int instanceCount, int firstVertex, int firstInstance)` | `(JIIII)Z` | Records DrawInstanced on the open pass. | `redstone-gpu` | W2 | 8 |
 | 92 | `dx12DrawIndexed` | implemented | `public static native boolean dx12DrawIndexed(long ctx, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance)` | `(JIIIII)Z` | Records DrawIndexedInstanced on the open pass. | `redstone-gpu` | W2 | 3 |
