@@ -211,6 +211,11 @@ is a user-facing configuration, not a baseline.
     mechanical COMPLETE, RR active. **Stage logged `entities=0 particles=0 boxes=0` throughout**, so
     the proxy path is not visually exercised there. Proxies are not TLAS meshes, primary-only, no
     held items; true TLAS entities, linear-HDR accumulation/NRC/tone-map and full matrix remain open.
+  - **Stage-C9 proxy test (2026-12-14, `902ac2e`):** deterministic offscreen test uploads one emission
+    box through `upload_entity_boxes` and pins **370** primary proxy pixels against the CPU AABB
+    model. Main GPU probe passes: `entityProxyPixels=370 (expected 370)`, baseline hits=2324 /
+    opaqueDD=48 / translucent=1824 unchanged, validation clean, DRED no fault; CPU test 2 passed/1
+    ignored. Showroom stage still has zero live entities, so visual alignment remains unverified.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
