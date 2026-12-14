@@ -48,7 +48,7 @@ texture through the same present-blit pipeline (§6.7). The symbol set is unchan
 | Render pass / draws | `dx12BeginRenderPass`/`dx12EndRenderPass`, the four `dx12Clear*` exports, `dx12SetScissor`/`dx12SetVertexBuffer`/`dx12SetIndexBuffer`, `dx12PushDescriptors`, `dx12Draw`/`dx12DrawIndexed`, and the real `dx12DrawIndexedIndirect`/`dx12DrawIndirect` (+ orphan `dx12DrawIndexedIndirectCount`) record through W2's render-pass/draw-state APIs; viewport = full attachment, scissor = render area, per-context frame RTV/DSV heaps, real push-ring descriptors + NULL tail, 20/16-byte `ExecuteIndirect` signatures created with the device (§4.6) |
 | Timestamp queries | `dx12CreateQueryPool` registers a real `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap + READBACK buffer; `dx12WriteTimestamp` records `EndQuery` through W2's public `ForeignDispatch` raw-list guard; `dx12ReadQueryValue(s)` resolve through a one-shot list/fence and map back, skipping slots the bridge never wrote so the debug layer stays clean. A **CPU tombstone** (non-zero handle, writes counted, reads `0`) is the fallback when no device/heap exists, so `TimerQuery`'s `Minecraft.<init>` construction cannot throw. `dx12GetTimestampNow` stays `0` (§1.4/§4.7) |
 | Evidence | eight temp-JVM harnesses on a real AMD RX 9070 XT: direct-export **45/45**, real Java adapter **261/261**, real `Dx12GpuSurface` surface **51/51**, the W3.3 pipeline harness **47/47**, the W3.4 render-pass harness **243/243**, the W3.6 timestamp-query harness **25/25** real + **13/13** tombstone, the W3 scaled-blit harness **83/83** in SDR and **83/83** in HDR10, and the W3.7 HUD-composite harness **139/139** in SDR and **139/139** in HDR10 (rendered pixels / real GPU timestamps + clean validation), all with a clean validation session (§5/§6.4/§6.5/§6.6/§6.7) |
-| Remaining for the visible frame | the async renderer and `dx12GetTimestampNow` (documented `0` tombstone); the scaled present blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), **CAS sharpening and the HDR10 SDR→PQ transfer incl. the PQ HUD (W5.8, §6.6/§6.7)** are delivered, and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3) |
+| Remaining for the visible frame | `dx12GetTimestampNow` (documented `0` tombstone); the scaled present blit (§6.6), the `hud_native` overlay composite (§6.7), the FSR4 handoff (W5.2), **CAS sharpening and the HDR10 SDR→PQ transfer incl. the PQ HUD (W5.8, §6.6/§6.7)** are delivered, and the W2 rasterizer-state gap (§7.2 gap 1) is closed, so the pass/draw bridge is no longer the blocker for the P31 flipY GUI pipelines (§6.3). The **async submit/present worker** is wired since W5.s (§19) |
 
 The W2 files are untouched: the bridge consumes `redstone-gpu` exactly as documented in
 `DEVICE.md`/`RESOURCES.md`/`SURFACE.md`.
@@ -370,9 +370,12 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Device raw handles**: `dx12GetDeviceHandle`, `dx12GetQueueHandle` — need
   `windows::core::Interface::as_raw`, i.e. a raw-handle accessor from `redstone-gpu` (this crate
   deliberately does not depend on `windows`). FFX (W5) consumes them.
-* **Async renderer (W6/dead)**: `dx12InitAsyncRenderer`, the `dx12Async*` bundle/executor
-  subsystem; `Dx12AsyncContext.init()` falls back to serial recording on `0` handles, which the W3
-  session returns.
+* **Async submit/present worker — wired in W5.s (§19)**: `dx12InitAsyncRenderer`,
+  `dx12DestroyAsyncRenderer`, the five `dx12AsyncRender*`/`dx12AsyncSendCommandsReady` handshake and
+  `dx12ClearAsyncRenderCtx` drive a real worker thread (`async_render.rs`). The **parallel-bundle /
+  executor / descriptor / fence** `dx12Async*` family stays an ABI v1 no-op stub: the audit found
+  0 Java call sites, and `Dx12AsyncContext.init()` falls back to serial recording on its `0`
+  handles.
 * **RT beyond W4.10**: `dx12RtGlassMask` is wired and now non-empty when the scene has glass-classified
   translucency (the material store classifies it on either upload order, `RT.md` §18).
   `dx12RtGbufferConfigure/Frame/Status`, `dx12RtHandDenoiseConfigure/Dispatch/Status` and the
@@ -939,9 +942,11 @@ are delivered. What remains on the visible-frame path, in priority order:
    `FFX.md` §8.8). What remains of the wider block is the DLSS/XeSS providers and the AMD-FG HDR
    HUD route (`FFX.md` §9.2).
 3. **HDR push — closed (W5.8)**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
-4. **The async renderer bundle**: `Dx12AsyncContext` already falls back to serial recording on the
-   `0` handles `dx12InitAsyncRenderer` returns. Timestamp query pools are delivered (§4.7/§6.5);
-   only `dx12GetTimestampNow` remains a documented `0` tombstone.
+4. **The async submit/present worker — delivered (W5.s)**: `dx12InitAsyncRenderer` starts a real
+   worker and the five handshake exports drive the Java `submit()` flow (§19). The parallel-bundle
+   family (`Dx12AsyncContext`) still falls back to serial recording on its `0` handles; that
+   subsystem has no Java call site. Timestamp query pools are delivered (§4.7/§6.5); only
+   `dx12GetTimestampNow` remains a documented `0` tombstone.
 
 ### 6.4 Render-pass / draw harness — delivered (W3.4)
 
@@ -1590,9 +1595,11 @@ in dependency order:
    `Interface` trait) to wire `dx12GetDeviceHandle`/`dx12GetQueueHandle` for W5 FFX.
 5. **Stride path**: a stride-carrying buffer export or a contract record for FFX buffers before W5
    (`CONTRACTS.md` §1).
-6. **Threading**: the W2 async renderer, if ported, will call exports from a second thread; the
-   bridge mutex already serializes, but `dx12MapBuffer`'s ByteBuffer crosses threads by design and
-   must keep the ABI's "valid until unmap" rule.
+6. **Threading — W5.s**: the async submit/present worker calls the bridge from a second thread
+   (`async_submit_frame`/`async_present_frame`/`async_close_stray_list`); the bridge mutex
+   serializes it, the worker holds only generation-checked `u64` handles, and teardown quiesces the
+   frame before destroying a context/surface (§19). `dx12MapBuffer`'s ByteBuffer still crosses
+   threads by design and keeps the ABI's "valid until unmap" rule.
 7. **Teardown**: ABI v1 has no "destroy device" export, so the process-wide session lives until
    process exit and its `Device::Drop` (InfoQueue callback unregister + validation-session end)
    never runs. W6 needs either a new export or a JVM shutdown hook to close the validation
@@ -2281,7 +2288,8 @@ exports=199 implemented=131 stubs=68        # was implemented=128 stubs=71
 
 `dx12CreateComputePipeline`, `dx12DestroyComputePipeline` and `dx12DispatchCompute` are no longer
 in the unaccounted-stub list (68 remaining are the W6 async bundle/descriptor/executor family,
-the NGX/XeSS stubs and the texture-readback diagnostics).
+the NGX/XeSS stubs and the texture-readback diagnostics). That is the §18 record; the current
+count after the W5.s submitter wiring is in §19.4.
 
 ### 18.4 Deployment / compiler constraint
 
@@ -2311,3 +2319,111 @@ That is exactly the ABI call `dx12CreateComputePipeline(source, 2, 3, 12)` and t
 `srv=2 uav=3 consts=12 dxbc=… root=b0+merged-srv/uav-table`, and the first dispatch should read
 `srv=2 uav=3 consts=12` with `groups=<ceil(cellCount/64)>x1x1`; a fallback to CPU remains visible
 as `[lod] GPU 建网失败` in `latest.log`.
+
+## 19. W5.s async submit/present worker
+
+The LOD benchmark (`lod_enabled=1`, RT/FG/HDR off, `render_scale=100`) measured the frozen C++ at
+91.1 fps and the Rust DLL at 66.1 fps. The difference was the retired async renderer:
+`dx12AsyncRenderBeginFrame` returned `JNI_FALSE`, so Java took its synchronous fallback
+(`Dx12CommandEncoderBackend.submit`, `:688-702`) and `Close + ExecuteCommandLists + Signal +
+Present` all ran on the render thread. The C++ oracle overlaps them with the next frame's CPU work
+(`native/src/dx12_device.cpp:7009-7259`, `:7322-7470`).
+
+### 19.1 Files and protocol
+
+| Piece | Where |
+|---|---|
+| worker thread, four-phase handshake, counters, teardown | `renderer/crates/native/src/async_render.rs` |
+| worker's GPU callbacks (bridge-locked) | `renderer/crates/native/src/state.rs` (`async_submit_frame`, `async_present_frame`, `async_close_stray_list`) |
+| JNI wiring (8 exports) | `renderer/crates/native/src/exports/w2.rs` |
+| offscreen stress test | `state::tests::the_async_submitter_stress_offscreen_is_validation_clean` (`#[ignore]`, GPU lease) |
+| thread-protocol tests | `async_render::tests` (8 tests, no device) |
+
+The protocol is the oracle's, including its P48 multi-frame order:
+
+```text
+render thread                                  worker thread
+
+record commands (list already open)
+dx12AsyncRenderBeginFrame(ctx)   --- begin --->  recording-ready
+dx12AsyncRenderWaitRecordingReady <-- ready ---  wait commands-ready (5 s guard)
+dx12AsyncSendCommandsReady       --- commands ->  Close + ExecuteCommandLists + Signal
+                                                 <- submit-done (published BEFORE Present)
+continue recording next frame                    Present
+dx12AsyncRenderWaitComplete      <-- done -----  (Java settles at the next frame start)
+dx12AcquireSurface               --- gate ------> wait presented >= submitted (100 ms bound)
+```
+
+`dx12AsyncRenderWaitComplete` returning before Present is what gives the overlap. Back-buffer
+reuse is still safe: the acquire gate waits for the worker's `Present`, and the surface state
+machine rejects an acquire of a buffer that is still `Acquired`; on a gate timeout Java skips that
+frame's blit rather than writing a buffer twice (`Surface::acquire` documented in `SURFACE.md`
+§5.1).
+
+### 19.2 Wiring and guards
+
+* `dx12InitAsyncRenderer(workerCount)` starts one submission lane (`async_render::init`). D3D12 has
+  one direct queue and one recording context; the frozen oracle also spawned exactly one
+  `gRenderThread` and ignored the parameter. The requested count is logged in the init/destroy
+  evidence lines. `dx12DestroyAsyncRenderer` stops and joins it (idempotent).
+* `dx12ClearAsyncRenderCtx` abandons the current frame without touching the command list, so
+  Java's recording-ready fallback can take the list over (`dx12BeginCommandList` +
+  `dx12Submit`).
+* `dx12PresentSurface` skips when the worker owns the frame's Present (the oracle's
+  `gAsyncOwnsPresent || gAsyncRenderCtx` guard, `jni_bridge_p5.cpp:344-366`); the guard is scoped
+  to the frame's surface so a second surface still presents synchronously.
+* `dx12Fsr4Present` uses the same guard before its present-path dispatch.
+* `dx12ConfigureSurface`, `dx12DestroySurface` and `dx12DestroyCommandEncoder` abandon a frame that
+  is in flight on that surface/context and wait the worker idle first (`quiesce_if_surface` /
+  `quiesce_if_ctx`, 10 s bound). The worker holds only generation-checked `u64` handles, so even a
+  timed-out teardown cannot produce a use-after-free — a late submit resolves to a typed
+  `BridgeError::UnknownHandle`/`StaleHandle`.
+* A settle timeout while the worker is still waiting for commands **unlatches** the frame (the C++
+  audit item 2.9 leaves `gAsyncRenderCtx` set forever); a timeout during an actual submit/present
+  keeps the latch, because the worker still owns the list.
+* No call holds the control mutex while calling into the GPU state, and no call holds the bridge
+  mutex while waiting on the control mutex: the worker releases the control lock before
+  `submit`/`present`, and the JNI free functions take the control lock only before/after their
+  bridge call. The two mutexes therefore cannot deadlock. A panic in one frame is caught, stops
+  the worker, and leaves Java on the synchronous fallback.
+
+### 19.3 Evidence (offscreen, no client)
+
+With `DX12_DEBUG_LAYER=1` and `DX12_WORKSPACE=<repo>`:
+
+```text
+[dx12-async] init: worker=1 requested=1 (single submission lane; D3D12 has one direct queue)
+[dx12-async] async frame engaged (first): ctx=0x… surface=0x… generation=1
+[dx12-async] submit failed: resource handle 0xDEAD000000000001 is stale: …   (typed path)
+[dx12-async] waitComplete TIMEOUT generation=242 phase=Recording submitted=240 presented=240
+[dx12-async] destroy: requested=1 asyncFrames=244 submitted=240 presented=240 fallbackPrevious=0
+             fallbackNoSurface=0 submitFailures=1 presentFailures=0 timeouts=1
+             submitAvg=64us presentAvg=149us
+[dx12-blit] async submitter stress validation: debug_layer=1 error_lines=0
+[dx12-blit] async submitter stress device health: removed_reason=0x00000000 debug_layer=true
+```
+
+The test runs 240 offscreen frames (acquire → record clear → async begin/record/commands/settle →
+present gate), a deliberate unknown-context submit, a settle timeout and a destroy with a frame in
+flight. The validation sink records `corruption=0 error=0` (the only WARNINGs are the process-exit
+live-object report, the same pattern every GPU probe has until a `dx12DestroyDevice` export
+exists), and the DRED summary has no breadcrumb/page-fault.
+
+### 19.4 Build / ABI state (W5.s)
+
+```text
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-renderer.ps1
+  cargo exit: 0; dx12_mc.dll 2,805,760 bytes sha256=ef082944180630ef
+python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
+expected=199 actual=199 missing=0 extra=0
+python renderer/tools/abi/gen_abi.py --check
+OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
+python renderer/tools/abi/stub_audit.py
+exports=199 implemented=140 stubs=59
+```
+
+The 59 remaining stubs are the W6 parallel-bundle/descriptor/executor family (no Java call site),
+the NGX/XeSS providers, and the texture-readback diagnostics. `abi_manifest.json` still carries the
+pre-wiring notes for the eight submitter rows (e.g. "workerCount is currently ignored", the
+`JNI_FALSE` stubs); `gen_abi.py` regenerates `w2.rs` and would overwrite their implementations, so
+the manifest/notes update must land with (or before) the next regeneration.

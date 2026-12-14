@@ -16,15 +16,23 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AcquireSurface(
 }
 
 // Asks the async render thread to acquire the surface and start a frame; false when the previous frame is unfinished.
-// note: open audit item 2.9 (async-timeout latch)
+// note: the latch is recovered on a settle timeout (see async_render.rs); Java keeps the sync fallback
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderBeginFrame(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(
+            if crate::async_render::begin_frame(crate::state::as_handle(ctx)) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            },
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // True once the async render thread reached the recording-ready barrier.
@@ -34,8 +42,14 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderIsRecor
     _class: JClass<'_>,
     _ctx: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::async_render::is_recording_ready() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Blocks until the async render frame is submitted and presented (or times out).
@@ -44,10 +58,16 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitCom
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
     _ctx: jlong,
-    _timeoutMs: jlong,
+    timeoutMs: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::async_render::wait_complete(timeoutMs) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Blocks until the async render thread reaches the recording-ready barrier.
@@ -56,22 +76,36 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitRec
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
     _ctx: jlong,
-    _timeoutMs: jlong,
+    timeoutMs: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(if crate::async_render::wait_recording_ready(timeoutMs) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Signals the async render thread that command recording is complete.
-// note: return-type mismatch: Java declares boolean, frozen C++ returns void; Java declaration wins for ABI v1 (stub returns false)
+// note: Java declares boolean while the frozen C++ returned void; true means the signal was accepted
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncSendCommandsReady(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _ctx: jlong,
+    ctx: jlong,
 ) -> jboolean {
-    env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<jboolean> {
+        Ok(
+            if crate::async_render::send_commands_ready(crate::state::as_handle(ctx)) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            },
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Resets the context allocator and opens its command list.
@@ -146,8 +180,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ClearAsyncRenderCt
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::async_render::clear();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Records a full-texture colour clear.
@@ -477,8 +514,11 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyAsyncRender
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::async_render::destroy();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Destroys a CommandContext.
@@ -785,15 +825,18 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetTimestampNow(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-// Starts the dedicated render thread (workerCount is currently ignored).
+// Starts the dedicated render thread (one submission lane; workerCount is recorded for evidence).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12InitAsyncRenderer(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
-    _workerCount: jint,
+    workerCount: jint,
 ) {
-    env.with_env(|_env| -> JniResult<()> { Ok(()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_env| -> JniResult<()> {
+        crate::async_render::init(workerCount);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // True when the context's command list is open for recording.

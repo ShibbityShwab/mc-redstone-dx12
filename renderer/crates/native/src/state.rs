@@ -8590,6 +8590,19 @@ pub(crate) fn fsr4_present(
     width: i32,
     height: i32,
 ) -> bool {
+    // The worker owns the frame's command list once the async path accepted it, so a present-path
+    // FSR4 dispatch would record into a list that may already be closing/executing. The oracle
+    // skips the same handoff (`jni_bridge_p5.cpp:288-297`: `gAsyncOwnsPresent || gAsyncRenderCtx`).
+    if crate::async_render::owns_present(surface) {
+        static SKIP_LOGGED: AtomicBool = AtomicBool::new(false);
+        if !SKIP_LOGGED.swap(true, Ordering::Relaxed) {
+            evidence(
+                "[dx12-fsr] present-path skipped: the async render worker owns this frame's \
+                 present",
+            );
+        }
+        return false;
+    }
     with_bridge(|bridge| {
         Ok(bridge.fsr4_present(ctx, surface, color, depth, motion_vectors, width, height))
     })
@@ -9096,6 +9109,11 @@ pub(crate) fn destroy_command_encoder(handle: u64) {
     if handle == 0 {
         return;
     }
+    // The async worker submits this context off the render thread. Destroying it while a frame
+    // is still in flight would hand the worker a freed registry slot; abandon that one frame and
+    // wait the worker out first (the oracle's Java side settles before closing, but a context can
+    // also die without that settle; the bridge must not rely on it).
+    crate::async_render::quiesce_if_ctx(handle);
     match with_bridge(|bridge| bridge.destroy_command_encoder(handle)) {
         Ok(()) => {}
         Err(error) if error.is_handle_noise() => redstone_diag::log(
@@ -9125,6 +9143,41 @@ pub(crate) fn end_command_list(handle: u64) -> Result<(), BridgeError> {
 /// `dx12Submit`: returns the queue-fence value of this submission.
 pub(crate) fn submit(handle: u64) -> Result<u64, BridgeError> {
     with_bridge(|bridge| bridge.submit_command_list(handle))
+}
+
+// -- asynchronous submitter worker callbacks ---------------------------------
+//
+// The three calls below run on the W5.s async worker thread (oracle `renderThreadFunc`,
+// `native/src/dx12_device.cpp:7009-7259`). They take the same bridge mutex as every other export,
+// so the registry, the command context and the deferred-delete queue stay single-threaded; the
+// worker is only off the render thread's critical path. None of them touches JNI.
+
+/// Worker: close + `ExecuteCommandLists` + signal this frame (`submitCommandList` on the worker).
+pub(crate) fn async_submit_frame(ctx: u64) -> Result<u64, BridgeError> {
+    with_bridge(|bridge| bridge.submit_command_list(ctx))
+}
+
+/// Worker: present the frame's acquired back buffer (`presentSurface` on the worker).
+pub(crate) fn async_present_frame(surface: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.present_surface(surface))
+}
+
+/// Worker: close a list a stalled frame left open (the oracle's timeout guard).
+///
+/// Best effort by construction: the render thread may already have taken the list over through
+/// the synchronous fallback, in which case the context reports a closed list and this is a no-op.
+pub(crate) fn async_close_stray_list(ctx: u64) {
+    match with_bridge(|bridge| bridge.end_command_list(ctx)) {
+        Ok(()) => diag!(
+            Level::Debug,
+            "[dx12-async] closed the stray list ctx=0x{ctx:016X}"
+        ),
+        Err(error) if error.is_handle_noise() => diag!(
+            Level::Debug,
+            "[dx12-async] stray list close skipped: {error}"
+        ),
+        Err(error) => diag!(Level::Warn, "[dx12-async] stray list close failed: {error}"),
+    }
 }
 
 /// `dx12IsListOpen`.
@@ -9658,16 +9711,36 @@ pub(crate) fn configure_surface(
     height: i32,
     present_mode: i32,
 ) -> Result<(), BridgeError> {
+    // ResizeBuffers releases the back buffers. Let the async worker finish/drop the frame that
+    // presents to this surface first: the oracle drains the device before ResizeBuffers, and a
+    // concurrent Present would race the release.
+    crate::async_render::quiesce_if_surface(handle);
     with_bridge(|bridge| bridge.configure_surface(handle, width, height, present_mode))
 }
 
 /// `dx12AcquireSurface`.
 pub(crate) fn acquire_surface(handle: u64) -> Result<(), BridgeError> {
+    // P48 present gate, the oracle's `waitForPendingPresents` (`dx12_device.cpp:7279-7288`):
+    // `GetCurrentBackBufferIndex` rotates only after Present, and the async worker now owns that
+    // Present, so the next acquire must wait for it. Usually a no-op (the worker presents while
+    // the render thread records the next frame).
+    crate::async_render::wait_for_present();
     with_bridge(|bridge| bridge.acquire_surface(handle))
 }
 
 /// `dx12PresentSurface`.
 pub(crate) fn present_surface(handle: u64) -> Result<(), BridgeError> {
+    // The worker owns this frame's Present once `dx12AsyncRenderBeginFrame` accepted it; Java's
+    // `GpuSurface.present()` runs every frame and must not flip the swapchain a second time
+    // (`jni_bridge_p5.cpp:344-366`: a double Present was the "window flashes random colours" bug).
+    if crate::async_render::owns_present(handle) {
+        diag!(
+            Level::Debug,
+            "[dx12-async] dx12PresentSurface skipped: the worker owns this frame's Present \
+             handle=0x{handle:016X}"
+        );
+        return Ok(());
+    }
     with_bridge(|bridge| bridge.present_surface(handle))
 }
 
@@ -9746,6 +9819,11 @@ pub(crate) fn destroy_surface(handle: u64) {
     if handle == 0 {
         return;
     }
+    // The worker presents this surface. Destroying the swapchain while it is still presenting
+    // would race `Present`/`ResizeBuffers`; drop the in-flight frame and join the worker idle
+    // first (the oracle's `destroySurface` calls `waitForRenderThreadSubmit`,
+    // `dx12_surface.cpp:1840`).
+    crate::async_render::quiesce_if_surface(handle);
     match with_bridge(|bridge| bridge.destroy_surface(handle)) {
         Ok(()) => {}
         Err(error) if error.is_handle_noise() => redstone_diag::log(
@@ -11740,6 +11818,150 @@ mod tests {
             ));
         }
         assert_probe_device_clean("forced-HDR clear/present");
+        destroy_surface(surface);
+        destroy_command_encoder(encoder);
+        destroy_probe_window(hwnd);
+    }
+
+    /// Offscreen async-submitter stress: the Java `submit()` handshake, driven directly against
+    /// the bridge on a hidden-window swapchain, with no Minecraft client.
+    ///
+    /// Each frame is the production sequence: `acquire -> begin -> record a clear -> async begin /
+    /// recording-ready / send-commands / wait-complete -> present gate`. The test also pins the
+    /// typed failure and timeout paths:
+    ///
+    /// * an unknown encoder handle must fail the worker's submit (no Present, no hang);
+    /// * a settle timeout while the worker waits for commands must unlatch (audit item 2.9);
+    /// * destroy while a frame is in flight must join the worker promptly.
+    ///
+    /// With `DX12_DEBUG_LAYER=1` `assert_device_clean` fails on any ERROR/CORRUPTION line in this
+    /// session's validation sink; the DRED device-removal check runs in both modes.
+    #[test]
+    #[ignore = "GPU lease required: async submitter offscreen begin/record/send/wait stress"]
+    fn the_async_submitter_stress_offscreen_is_validation_clean() {
+        use crate::async_render;
+
+        let _ = create_device().expect("device");
+        let hwnd = probe_window();
+        let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
+        configure_surface(surface, 320, 180, 0).expect("configure");
+        let encoder = create_command_encoder().expect("encoder");
+        async_render::init(1);
+        assert!(async_render::is_running(), "the worker must be running");
+
+        // Typed failure path: a handle the registry never created. The worker's submit returns a
+        // typed `BridgeError` (unknown or stale handle), the settle still completes, and nothing
+        // is presented.
+        const UNKNOWN_CTX: u64 = 0xDEAD_0000_0000_0001;
+        assert!(async_render::begin_frame(UNKNOWN_CTX));
+        assert!(async_render::wait_recording_ready(5_000));
+        assert!(async_render::send_commands_ready(UNKNOWN_CTX));
+        assert!(async_render::wait_complete(10_000));
+        async_render::quiesce_if_ctx(UNKNOWN_CTX);
+        assert_eq!(
+            async_render::stats().expect("stats").submit_failures,
+            1,
+            "an unknown encoder must be the worker's typed submit failure"
+        );
+
+        const FRAMES: u64 = 240;
+        for frame in 0..FRAMES {
+            acquire_surface(surface).expect("acquire");
+            begin_command_list(encoder, None).expect("begin");
+            // The oracle's null-source present path: a clear of the acquired back buffer.
+            blit_surface(encoder, surface, 0).expect("clear");
+            assert!(
+                async_render::begin_frame(encoder),
+                "frame {frame}: async begin"
+            );
+            assert!(
+                async_render::wait_recording_ready(5_000),
+                "frame {frame}: recording ready"
+            );
+            assert!(
+                async_render::send_commands_ready(encoder),
+                "frame {frame}: commands ready"
+            );
+            assert!(
+                async_render::wait_complete(10_000),
+                "frame {frame}: submit settle"
+            );
+            async_render::wait_for_present();
+            if frame % 60 == 0 {
+                // Drain the InfoQueue into the validation sink so a per-frame error is visible
+                // even if the queue wraps before teardown.
+                with_bridge(|bridge| {
+                    if let Some(session) = bridge.session.as_ref() {
+                        let _ = session.device.drain_info_queue();
+                    }
+                    Ok(())
+                })
+                .expect("drain info queue");
+            }
+        }
+        async_render::quiesce_if_surface(surface);
+        let stats = async_render::stats().expect("stats");
+        assert_eq!(
+            stats.submitted, FRAMES,
+            "every frame reached Execute+Signal"
+        );
+        assert_eq!(stats.presented, FRAMES, "every frame reached Present");
+        assert_eq!(
+            stats.submit_failures, 1,
+            "only the deliberate unknown-ctx frame"
+        );
+        assert_eq!(stats.present_failures, 0);
+        assert_eq!(stats.fallback_previous, 0, "the worker kept up every frame");
+        assert_eq!(stats.fallback_no_surface, 0);
+
+        // Settle-timeout latch: begin a frame and never send commands. `wait_complete` must time
+        // out, recover the latch, and leave the worker idle for teardown.
+        assert!(async_render::begin_frame(encoder));
+        assert!(async_render::wait_recording_ready(5_000));
+        assert!(
+            !async_render::wait_complete(20),
+            "a frame with no commands must time out the settle"
+        );
+        async_render::quiesce_if_surface(surface);
+        assert!(
+            async_render::begin_frame(encoder),
+            "a settle timeout must not wedge the async path"
+        );
+        assert!(async_render::wait_recording_ready(5_000));
+        async_render::clear();
+        async_render::quiesce_if_ctx(encoder);
+        assert_eq!(async_render::stats().expect("stats").timeouts, 1);
+
+        // Safe shutdown with a frame in flight: begin, never send, destroy. The worker must wake
+        // from its commands wait and join promptly.
+        assert!(async_render::begin_frame(encoder));
+        assert!(async_render::wait_recording_ready(5_000));
+        let started = std::time::Instant::now();
+        async_render::destroy();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "destroy must wake a worker waiting for commands"
+        );
+        assert!(!async_render::is_running());
+
+        assert_probe_device_clean("async submitter stress");
+        let dred = with_bridge(|bridge| {
+            Ok(bridge
+                .session
+                .as_ref()
+                .and_then(|session| session.device.dred_summary()))
+        })
+        .expect("DRED summary");
+        // `dred_summary()` is `Some` whenever the device exposes the interface; a clean run is
+        // an empty breadcrumb chain with no page fault (only a device removal fills those).
+        let removed = dred
+            .as_ref()
+            .is_some_and(|summary| !summary.breadcrumbs.is_empty() || summary.page_fault.is_some());
+        assert!(
+            !removed,
+            "DRED recorded a device-removal breadcrumb: {}",
+            dred.map_or_else(String::new, |summary| summary.to_line())
+        );
         destroy_surface(surface);
         destroy_command_encoder(encoder);
         destroy_probe_window(hwnd);

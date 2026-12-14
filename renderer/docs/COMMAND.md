@@ -109,6 +109,60 @@ the last step belongs to the integration layer because `gpu::surface` is outside
 write scope, and `Surface::note_submitted(fence_value: u64)` takes exactly the ticket value.
 A submit does not wait; the caller decides when to wait.
 
+## 3.1 Asynchronous submit/present worker (W5.s)
+
+`CommandContext` has two submit callers: `dx12Submit` (Java's synchronous fallback, on the render
+thread) and the async worker (`async_render.rs`), which runs the oracle's `renderThreadFunc`
+equivalent off the render thread:
+
+| Phase | Render thread | Worker |
+|---|---|---|
+| begin | `dx12AsyncRenderBeginFrame(ctx)` | announces recording-ready |
+| record | commands already recorded / list open | waits commands-ready (5 s guard) |
+| submit | `dx12AsyncSendCommandsReady(ctx)` | `CommandContext::submit` → `end` + `ExecuteCommandLists` + `Signal` |
+| settle | `dx12AsyncRenderWaitComplete` (deferred, next frame start) | publishes submit-done **before** Present |
+| present | `dx12PresentSurface` skips (worker owns it) | `Surface::present` |
+| acquire | `dx12AcquireSurface` waits `presented >= submitted` | — |
+
+Rules this layer depends on:
+
+* **Recording stays on the render thread.** The worker never calls `CommandContext::begin`,
+  `begin_command_list` or any recording method: `allocator.Reset` would discard the frame the
+  render thread just recorded (the oracle's P33 bug). It only closes, executes, signals and
+  presents.
+* **The bridge mutex is the serializer.** All worker GPU calls go through the same
+  `Mutex<Bridge>` as every export, so the command context, the deferred-delete queue and the
+  handle registry stay single-threaded; the worker is only off the render thread's critical path.
+  The worker holds no control lock while calling the bridge, and the teardown gates take the
+  control lock before the bridge lock, which keeps the lock order acyclic.
+* **`flush_deletes` moves to the worker** (inside the bridge's `submit_command_list`, after
+  `Execute+Signal`; `CommandContext::submit` itself still does not flush) and again after Present
+  (`present_surface`). The oracle flushes after the present fence (`dx12_device.cpp:7252`) for
+  exactly this reason: display-controller work can outlive the list.
+* **Teardown quiesces first.** `dx12DestroySurface`/`dx12DestroyCommandEncoder`/
+  `dx12ConfigureSurface` abandon an in-flight frame on that surface/context and wait the worker
+  idle (10 s bound) before touching the swapchain or the registry. The worker holds only
+  generation-checked `u64` handles, so a timed-out teardown ends in a typed handle error, never a
+  use-after-free.
+* **A settle timeout is recoverable.** If the worker is still waiting for commands, the timeout
+  abandons the frame so the next `begin_frame` can engage again (the C++ audit item 2.9 left the
+  context latched forever). If the worker is mid-submit, the latch stays: it still owns the list.
+
+Verification (no client, no Minecraft):
+
+```text
+cargo test -p redstone-native --lib async_render::tests        # 8 thread-protocol tests
+DX12_WORKSPACE=<repo> DX12_DEBUG_LAYER=1 cargo test -p redstone-native --lib \
+  the_async_submitter_stress_offscreen_is_validation_clean -- --ignored --nocapture
+```
+
+The ignored test drives 240 offscreen frames of the exact production sequence on a hidden-window
+swapchain, plus an unknown-context submit (typed failure), a settle timeout (latch recovery) and a
+destroy with a frame in flight (prompt join). Evidence: `[dx12-async] destroy: … submitted=240
+presented=240 submitFailures=1 presentFailures=0 …`, `debug_layer=1 error_lines=0`,
+`removed_reason=0x00000000`. The JNI wiring and the full evidence are in
+`JNI-BRIDGE.md` §19.
+
 ## 4. Deferred deletes (`#921`)
 
 The machine is `RetireQueue<T>::{retire, flush, drain_all}` plus `CommandSync`:
@@ -424,12 +478,22 @@ inventory replay deduplicated, clean window empty; `validation_tail_reads_only_t
 an old session's messages are outside the window, a missing pid yields no window, a partial
 trailing line waits for its newline, repeats/totals do not change distinct counts).
 
+The W5.s async submitter adds eight device-free protocol tests in
+`native::async_render::tests` (round trip submit→present order, no-surface/previous-frame
+fallback, settle-timeout unlatch, clear/teardown quiescence, typed submit failure without a
+present, present failure that still completes the frame, the 5 s commands guard, and a 200-frame
+submit/present alternation), plus the leased offscreen stress test in §3.1. A settle timeout while
+the worker waits for commands must un-latch by design (the C++ audit item 2.9 latched the async
+context forever); `clear` and the teardown gates rely on that.
+
 ## 10. Deviations and open items
 
 | Item | Decision |
 |---|---|
 | Per-context fence | Not ported. The oracle keeps `ctx->fence` **and** the queue fence; one monotonically signalled queue fence proves the same ordering for a ring slot, and the W2 surface already records queue-fence values per back buffer |
-| `DX12_CMD_RING=0` A/B switch | Not ported (no consumer left; W6's async thread will revisit) |
+| `DX12_CMD_RING=0` A/B switch | Not ported. The async worker (W5.s) uses the same three-slot ring as the synchronous path and does not need the switch |
+| Async submitter lane count | One. The frozen `initAsyncRenderer` also spawns exactly one render thread and ignores `workerCount`; D3D12 has one direct queue and one recording context, so a second lane would race the frame handoff instead of adding throughput |
+| Async settle timeout | Recovered. A timeout while the worker waits for commands abandons the frame so the next begin can engage (the C++ audit item 2.9 latched `gAsyncRenderCtx` forever); a timeout during submit keeps the latch because the worker still owns the list |
 | Buffer-copy alignment | D3D12 requires 4-byte aligned offsets/sizes; the oracle forwarded whatever Java sent. Here a misaligned copy is a typed error instead of a debug-layer ERROR |
 | `copy_texture_to_buffer` compact path | Preserved (S5 residual). Fixing needs the padded readback allocation contract on the Java side |
 | `pushDescriptors` binding order | The oracle trusted the draw list to match the creation order; here a count/class mismatch is an error. Same result for the oracle's inputs, and the "setUniform(9) out of range" class cannot recur |
