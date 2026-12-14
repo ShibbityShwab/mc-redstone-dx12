@@ -98,6 +98,25 @@ final class Dx12PathTracePass {
         }
         """;
 
+    /**
+     * Stage-C history variant: blends the previous stabilized preview with the current one using
+     * a bounded neighbourhood clamp. Only bound when the camera/size/frame sequence is continuous;
+     * camera cuts/discontinuities use {@link #COMPOSITE_PS} and re-seed the history.
+     */
+    private static final String COMPOSITE_HISTORY_PS = COMPOSITE_PS
+        .replace("Texture2D<float4> IndirectSpecular : register(t4);",
+            "Texture2D<float4> IndirectSpecular : register(t4);\n"
+                + "        Texture2D<float4> History : register(t5);")
+        .replace(
+            "return float4(lerp(scene, saturate(outColor), coverage), sceneRaw.a);",
+            "float4 current = float4(lerp(scene, saturate(outColor), coverage), 1.0);\n"
+                + "            float4 hist = History.Load(int3(p, 0));\n"
+                + "            float3 lo = max(0.0, current.rgb - 0.06);\n"
+                + "            float3 hi = min(1.0, current.rgb + 0.06);\n"
+                + "            float3 ch = clamp(hist.rgb, lo, hi);\n"
+                + "            current.rgb = lerp(current.rgb, ch, 0.65);\n"
+                + "            return current;");
+
     /** Per-frame values copied from Dx12RtShadowDriver's already-computed camera/sun state. */
     static final class Frame {
         int width;
@@ -127,6 +146,22 @@ final class Dx12PathTracePass {
     private ByteBuffer constantsMapped;
     private long compositePipeline;
     private int compositeFormat = -1;
+    private long historyPipeline;
+    private int historyFormat = -1;
+    private Dx12GpuTexture historyTexture;
+    private Dx12GpuTextureView historyView;
+    private int historyWidth;
+    private int historyHeight;
+    private int historyTargetFormat = -1;
+    private boolean historyValid;
+    private boolean historyCopyBroken;
+    private boolean historyLoggedFirstUse;
+    private int lastHistoryFrame = Integer.MIN_VALUE;
+    private float lastCamX, lastCamY, lastCamZ;
+    private float lastRightX, lastRightY, lastRightZ;
+    private float lastUpX, lastUpY, lastUpZ;
+    private float lastFwdX, lastFwdY, lastFwdZ;
+    private float lastTanX, lastTanY;
     long dispatches;
     long failures;
     long composites;
@@ -149,6 +184,7 @@ final class Dx12PathTracePass {
             return;
         }
         closeTargets();
+        closeHistory();
         width = w;
         height = h;
         String[] names = {
@@ -166,6 +202,70 @@ final class Dx12PathTracePass {
         System.err.println("[rt-path-trace] Stage-B guided preview targets created " + w + "x" + h
             + " signals=4 (direct/indirect diffuse + direct/indirect specular, RGBA16F)");
         System.err.flush();
+    }
+
+    private void closeHistory() {
+        if (historyView != null) {
+            historyView.close();
+            historyView = null;
+        }
+        if (historyTexture != null) {
+            historyTexture.close();
+            historyTexture = null;
+        }
+        historyWidth = 0;
+        historyHeight = 0;
+        historyTargetFormat = -1;
+        historyValid = false;
+    }
+
+    private void ensureHistory(Dx12GpuTexture color, Frame f) {
+        int fmt = color.getFormat().ordinal();
+        if (historyTexture != null && historyWidth == f.width && historyHeight == f.height
+            && historyTargetFormat == fmt) {
+            return;
+        }
+        closeHistory();
+        historyTexture = new Dx12GpuTexture(GpuTexture.USAGE_TEXTURE_BINDING,
+            "rt-path-trace history", color.getFormat(), f.width, f.height, 1, 1);
+        historyView = new Dx12GpuTextureView(historyTexture, 0, 1);
+        historyWidth = f.width;
+        historyHeight = f.height;
+        historyTargetFormat = fmt;
+        historyValid = false;
+    }
+
+    private boolean historyContinuous(Frame f) {
+        if (!historyValid || historyCopyBroken || historyTexture == null || historyView == null) {
+            return false;
+        }
+        if (historyWidth != f.width || historyHeight != f.height
+            || historyTargetFormat != f.colorFormatOrdinal || f.frameIndex != lastHistoryFrame + 1) {
+            return false;
+        }
+        return f.cameraX == lastCamX && f.cameraY == lastCamY && f.cameraZ == lastCamZ
+            && f.rightX == lastRightX && f.rightY == lastRightY && f.rightZ == lastRightZ
+            && f.upX == lastUpX && f.upY == lastUpY && f.upZ == lastUpZ
+            && f.forwardX == lastFwdX && f.forwardY == lastFwdY && f.forwardZ == lastFwdZ
+            && f.tanHalfX == lastTanX && f.tanHalfY == lastTanY;
+    }
+
+    private void rememberPose(Frame f) {
+        lastHistoryFrame = f.frameIndex;
+        lastCamX = f.cameraX;
+        lastCamY = f.cameraY;
+        lastCamZ = f.cameraZ;
+        lastRightX = f.rightX;
+        lastRightY = f.rightY;
+        lastRightZ = f.rightZ;
+        lastUpX = f.upX;
+        lastUpY = f.upY;
+        lastUpZ = f.upZ;
+        lastFwdX = f.forwardX;
+        lastFwdY = f.forwardY;
+        lastFwdZ = f.forwardZ;
+        lastTanX = f.tanHalfX;
+        lastTanY = f.tanHalfY;
     }
 
     private void writeConstants(Frame f) {
@@ -248,19 +348,34 @@ final class Dx12PathTracePass {
         b.putFloat(base + 220, 4096.0f);
     }
 
-    private long compositePipeline(int formatOrdinal) {
-        if (compositePipeline != 0L && compositeFormat == formatOrdinal) {
-            return compositePipeline;
+    private long compositePipeline(int formatOrdinal, boolean withHistory) {
+        if (!withHistory) {
+            if (compositePipeline != 0L && compositeFormat == formatOrdinal) {
+                return compositePipeline;
+            }
+            if (compositePipeline != 0L) {
+                Dx12Native.dx12DestroyPipeline(compositePipeline);
+                compositePipeline = 0L;
+            }
+            long handle = Dx12ShaderPackRenderer.createPipeline(
+                Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
+                new int[]{3, 3, 3, 3, 3}, 0, 0);
+            compositePipeline = handle;
+            compositeFormat = formatOrdinal;
+            return handle;
         }
-        if (compositePipeline != 0L) {
-            Dx12Native.dx12DestroyPipeline(compositePipeline);
-            compositePipeline = 0L;
+        if (historyPipeline != 0L && historyFormat == formatOrdinal) {
+            return historyPipeline;
+        }
+        if (historyPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(historyPipeline);
+            historyPipeline = 0L;
         }
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
-            new int[]{3, 3, 3, 3, 3}, 0, 0);
-        compositePipeline = handle;
-        compositeFormat = formatOrdinal;
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_HISTORY_PS, formatOrdinal,
+            new int[]{3, 3, 3, 3, 3, 3}, 0, 0);
+        historyPipeline = handle;
+        historyFormat = formatOrdinal;
         return handle;
     }
 
@@ -275,6 +390,7 @@ final class Dx12PathTracePass {
         }
         ensureConstants();
         ensureTargets(f.width, f.height);
+        ensureHistory(color, f);
         writeConstants(f);
         int offset = Math.floorMod(f.frameIndex, CONST_RING) * CONST_SLOT;
         boolean ok;
@@ -304,7 +420,12 @@ final class Dx12PathTracePass {
                 + " (hybrid-guided preview; RR signal consumption is not wired yet)");
             System.err.flush();
         }
-        long pipeline = compositePipeline(f.colorFormatOrdinal);
+        boolean wantHistory = historyContinuous(f);
+        long pipeline = compositePipeline(f.colorFormatOrdinal, wantHistory);
+        if (pipeline == 0L && wantHistory) {
+            wantHistory = false;
+            pipeline = compositePipeline(f.colorFormatOrdinal, false);
+        }
         if (pipeline == 0L) {
             failures++;
             if (!failLogged) {
@@ -319,17 +440,43 @@ final class Dx12PathTracePass {
             new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, f.width, f.height);
         try {
             Dx12Native.dx12SetPipeline(ctx, pipeline, false);
-            Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
-                new Dx12ShaderPackRenderer.Dx12TextureRef(sceneCopy, sceneCopyView,
-                    f.colorFormatOrdinal, 3),
-                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[0], views[0], texfmt, 3),
-                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[1], views[1], texfmt, 3),
-                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3),
-                new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3)),
-                f.uniformBuffer, f.uniformSlot);
+            java.util.ArrayList<Dx12ShaderPackRenderer.Dx12TextureRef> refs =
+                new java.util.ArrayList<>();
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(sceneCopy, sceneCopyView,
+                f.colorFormatOrdinal, 3));
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[0], views[0], texfmt, 3));
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[1], views[1], texfmt, 3));
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3));
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3));
+            if (wantHistory) {
+                refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(historyTexture, historyView,
+                    f.colorFormatOrdinal, 3));
+            }
+            Dx12ShaderPackRenderer.pushDescriptors(ctx, refs, f.uniformBuffer, f.uniformSlot);
             Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
         } finally {
             Dx12Native.dx12EndRenderPass(ctx);
+        }
+        if (!historyCopyBroken && historyTexture != null) {
+            try {
+                Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), historyTexture.handle(),
+                    0, 0, 0, 0, 0, 0, f.width, f.height);
+                historyValid = true;
+                rememberPose(f);
+                if (wantHistory && !historyLoggedFirstUse) {
+                    historyLoggedFirstUse = true;
+                    System.err.println("[rt-path-trace] Stage-C preview history active: "
+                        + f.width + "x" + f.height
+                        + " (camera-continuous, ±0.06 clamp, 0.65 history mix)");
+                    System.err.flush();
+                }
+            } catch (Throwable t) {
+                historyCopyBroken = true;
+                historyValid = false;
+                System.err.println("[rt-path-trace] preview history copy failed; "
+                    + "continuing without temporal history: " + t);
+                System.err.flush();
+            }
         }
         composites++;
         return true;
@@ -350,6 +497,7 @@ final class Dx12PathTracePass {
 
     void close() {
         closeTargets();
+        closeHistory();
         if (constantsView != null) {
             constantsView.close();
             constantsView = null;
@@ -363,7 +511,15 @@ final class Dx12PathTracePass {
             Dx12Native.dx12DestroyPipeline(compositePipeline);
             compositePipeline = 0L;
         }
+        if (historyPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(historyPipeline);
+            historyPipeline = 0L;
+        }
         compositeFormat = -1;
+        historyFormat = -1;
+        historyCopyBroken = false;
+        historyLoggedFirstUse = false;
+        lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
         height = 0;
     }

@@ -101,3 +101,25 @@ python scripts\showroom.py report --run-dir bench\showroom\runs\showroom-1440p-u
 
 Do not label the full suite "Stage-C complete" or use a Remix visual-superiority claim until RR
 consumption, materials/entities/water and full matrix capture are actually present.
+
+## 5. Follow-up slice: preview temporal history (still not RR)
+
+After the materials slice was captured (lead evidence: `[rt-materials] table uploaded entries=738`,
+stage-on 104.7 fps, luma .540 vs pt-off .486, zero validation/capture errors; coloured bounce
+visible but subtle), `Dx12PathTracePass` gained a bounded preview-history path:
+
+- a same-format history texture (`rt-path-trace history`) and `COMPOSITE_HISTORY_PS` variant;
+- history is used only when size, target format, exact camera basis/position, and
+  `frameIndex == previous + 1` are continuous; camera cuts, resize, missed frames or a failed
+  history copy fall back to the non-history composite and re-seed;
+- the history shader clamps the previous output to `current ± 0.06` per channel before mixing
+  65 % history / 35 % current, limiting ghosting from animated clouds/water/entities;
+- after the composite draw the helper copies the colour target into the history texture through
+  `dx12CopyTextureToTexture`. If that copy ever fails, it logs once and continues without history;
+- first active-history use logs `[rt-path-trace] Stage-C preview history active: ...`.
+
+This is **display-space preview stabilization only**: it does not accumulate the four raw path
+signals in linear HDR, does not provide per-pixel motion vectors or disocclusion masks, and does
+not replace AMD RR. It should improve still-shot stability of the guided preview and is expected to
+be visually subtle at the showroom’s fixed camera. No client capture has yet verified it; the
+lead should check validation/DRED and A/A repeat after rebuild.
