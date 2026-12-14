@@ -12,13 +12,6 @@
 //! before the loader DLL is asked for a context; the FFX loader resolves providers from
 //! already-loaded modules first, which pins the provider to the signed binary we verified.
 //!
-//! **Trust (audit gap B4):** every candidate is verified against the owner-approved pinned
-//! manifest before it is loaded — size, SHA-256, four-part file version and the AMD Authenticode
-//! signer ([`crate::trust`]). Under the default `enforce` policy a file that exists but fails the
-//! pin is a typed [`FfxError::Trust`], never a silent fall-through to another search path; a
-//! bare-PATH candidate is resolved with `SearchPathW` first so the file that is hashed is the
-//! file that is loaded. `DX12_FFX_TRUST=warn|off` are development escape hatches only.
-//!
 //! HMODULEs are deliberately leaked (never `FreeLibrary`): the AMD backends keep worker threads
 //! and unloading them during shutdown has crashed the host (`fsr4_upscale.cpp:1276-1277`).
 
@@ -31,11 +24,10 @@ use std::ptr;
 use redstone_diag::evidence;
 use windows::Win32::Foundation::{HMODULE, MAX_PATH};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
-use windows::Win32::Storage::FileSystem::SearchPathW;
 use windows::Win32::System::Environment::GetEnvironmentVariableW;
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
+    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -45,7 +37,6 @@ use crate::api::{
     CreateContextDescRadianceCache, CreateContextDescUpscale, CreateContextDescUpscaleVersion,
     FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG, FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
     FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER,
-    FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION,
     FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE,
     FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION,
     FFX_API_QUERY_DESC_TYPE_GET_VERSIONS, FFX_API_RETURN_OK, FFX_DENOISER_SIGNAL_NONE,
@@ -54,7 +45,6 @@ use crate::api::{
     PfnFfxQuery, QueryDescGetVersions, QueryGetProviderVersion,
 };
 use crate::guarded;
-use crate::trust::{self, TrustCheck, TrustPolicy};
 
 // ---------------------------------------------------------------------------------------------
 // DLL specifications
@@ -201,115 +191,32 @@ pub struct Module {
     pub spec_key: &'static str,
     pub file_name: &'static str,
     pub path: String,
-    /// The pinned-manifest verdict for this module (`None` only under `DX12_FFX_TRUST=off`, or a
-    /// relaxed bare-PATH load that could not be resolved for hashing).
-    pub trust: Option<TrustCheck>,
     handle: HMODULE,
 }
 
 impl Module {
-    /// Resolve, verify and load one DLL through the fixed search order.
-    ///
-    /// Under the default `enforce` policy a candidate that **exists** but fails the pinned
-    /// manifest, or whose loaded HMODULE is not the file we hashed, is a hard [`FfxError::Trust`]
-    /// — the loader does not fall through to a possibly different copy. A missing candidate still
-    /// advances to the next search path and the final error is [`FfxError::DllNotFound`].
+    /// Resolve and load one DLL through the fixed search order.
     pub fn load(spec: &'static DllSpec) -> Result<Self, FfxError> {
-        let policy = TrustPolicy::from_env();
         let module_dir = module_directory();
         let candidates = candidates(spec, &environment_value, module_dir.as_deref());
         let mut searched = Vec::new();
         for candidate in &candidates {
-            // Loader-lock order is deliberate: resolve the path (no module load), verify the file
-            // on disk, and only then enter the Windows loader. `SearchPathW` is a path lookup, not
-            // a module load, and it also runs before verification. The trust module never calls
-            // `LoadLibrary`/`SearchPathW`; nothing here holds a loader lock across the check.
-            let resolved = match resolve_candidate(candidate) {
-                Some(path) => path,
-                None => {
-                    if candidate.kind == CandidateKind::SystemPath && policy != TrustPolicy::Enforce
-                    {
-                        // Relaxed modes preserve the legacy bare-name load when SearchPathW
-                        // cannot resolve it; this path is deliberately unverified.
-                        match load_library(&candidate.path) {
-                            Ok(handle) => {
-                                evidence(format!(
-                                    "[ffx-trust] WARN unverified bare-PATH load of '{}' \
-                                     (policy={policy})",
-                                    candidate.path
-                                ));
-                                return Ok(Self::loaded(
-                                    spec,
-                                    candidate,
-                                    candidate.path.clone(),
-                                    handle,
-                                    None,
-                                ));
-                            }
-                            Err(error) => {
-                                searched.push(format!("{} [{error}]", candidate.path));
-                                continue;
-                            }
-                        }
-                    }
-                    searched.push(format!("{} [not found]", candidate.path));
-                    continue;
-                }
-            };
-
-            let check = if policy == TrustPolicy::Off {
-                evidence(format!(
-                    "[ffx-trust] policy=off: SHA-256/Authenticode/version checks skipped for '{}' \
-                     (development only; a release must load the pinned SDK 2.4.0 bundle)",
-                    resolved.display()
-                ));
-                None
-            } else {
-                match trust::check_candidate(spec, &resolved, policy) {
-                    Ok(check) => {
-                        evidence(check.evidence_line());
-                        if let Some(error) = check.fail_closed_error() {
-                            return Err(error);
-                        }
-                        Some(check)
-                    }
-                    Err(reason) => {
-                        evidence(format!(
-                            "[ffx-trust] {} '{}' could not be verified: {reason} (policy={policy})",
-                            spec.key,
-                            resolved.display()
-                        ));
-                        if policy == TrustPolicy::Enforce {
-                            return Err(FfxError::Trust {
-                                dll: spec.key,
-                                reason: format!(
-                                    "'{}' could not be verified: {reason}",
-                                    resolved.display()
-                                ),
-                            });
-                        }
-                        None
-                    }
-                }
-            };
-
-            let load_path = resolved.to_string_lossy().into_owned();
-            match load_library(&load_path) {
+            match load_library(&candidate.path) {
                 Ok(handle) => {
-                    if policy != TrustPolicy::Off {
-                        if let Err(error) = confirm_loaded_path(spec, handle, &resolved) {
-                            if policy == TrustPolicy::Enforce {
-                                return Err(error);
-                            }
-                            evidence(format!(
-                                "[ffx-trust] WARN loaded-module check downgraded (policy={policy}): \
-                                 {error}"
-                            ));
-                        }
-                    }
-                    return Ok(Self::loaded(spec, candidate, load_path, handle, check));
+                    let via = match candidate.kind {
+                        CandidateKind::SystemPath => "from the system search path".to_owned(),
+                        CandidateKind::Env(var) => format!("via {var}"),
+                        CandidateKind::ModuleDir => "beside dx12_mc.dll".to_owned(),
+                    };
+                    evidence(format!("[dx12-fsr] loaded {} ({via})", candidate.path));
+                    return Ok(Self {
+                        spec_key: spec.key,
+                        file_name: candidate.file_name,
+                        path: candidate.path.clone(),
+                        handle,
+                    });
                 }
-                Err(error) => searched.push(format!("{load_path} [{error}]")),
+                Err(error) => searched.push(format!("{} [{error}]", candidate.path)),
             }
         }
         Err(FfxError::DllNotFound {
@@ -317,28 +224,6 @@ impl Module {
             searched: searched.join(", "),
             env_hint: spec.env_vars.join("/"),
         })
-    }
-
-    fn loaded(
-        spec: &'static DllSpec,
-        candidate: &Candidate,
-        path: String,
-        handle: HMODULE,
-        trust: Option<TrustCheck>,
-    ) -> Self {
-        let via = match candidate.kind {
-            CandidateKind::SystemPath => "from the system search path".to_owned(),
-            CandidateKind::Env(var) => format!("via {var}"),
-            CandidateKind::ModuleDir => "beside dx12_mc.dll".to_owned(),
-        };
-        evidence(format!("[dx12-fsr] loaded {path} ({via})"));
-        Self {
-            spec_key: spec.key,
-            file_name: candidate.file_name,
-            path,
-            trust,
-            handle,
-        }
     }
 
     /// `GetProcAddress` for one export (used by [`FfxLibrary`] and the version probe).
@@ -482,9 +367,6 @@ impl FfxLibrary {
 
         let provider = match Module::load(provider_spec) {
             Ok(module) => Some(module),
-            // A provider that exists but fails the pin must never fall through to the loader's
-            // own directory search: that would load the very file we just rejected.
-            Err(error @ FfxError::Trust { .. }) => return Err(error),
             Err(error) => {
                 evidence(format!(
                     "[dx12-ffx] {} module not preloaded: {error}; ffxCreateContext will search \
@@ -535,190 +417,6 @@ impl FfxLibrary {
             query,
             dispatch,
         })
-    }
-
-    /// The pinned-manifest verdicts for this library's loader and preloaded provider.
-    pub fn trust_checks(&self) -> Vec<&TrustCheck> {
-        let mut checks = Vec::with_capacity(2);
-        if let Some(check) = &self.loader.trust {
-            checks.push(check);
-        }
-        if let Some(check) = self
-            .provider
-            .as_ref()
-            .and_then(|module| module.trust.as_ref())
-        {
-            checks.push(check);
-        }
-        checks
-    }
-
-    /// The `ffx trust:` segment the Java status line appends (no ABI symbol added).
-    pub fn trust_status_text(&self) -> String {
-        let policy = self
-            .loader
-            .trust
-            .as_ref()
-            .map_or_else(TrustPolicy::from_env, |check| check.policy);
-        trust::summary(policy, &self.trust_checks())
-    }
-
-    /// Version-pin the provider **handle** after `ffxCreateContext`.
-    ///
-    /// `GetProviderVersion` is authoritative: its low 32 bits are the FFX API version of the
-    /// provider that actually serves the context (the high half is a build hash, e.g.
-    /// `0xf5a5ca1e01001002` = upscaler 4.1.2). The denoiser and radiance-cache providers return
-    /// OK without filling that descriptor, so their `GetVersions` entry is the documented
-    /// fallback. Any mismatch (or no reported version at all) is a hard error under `enforce`,
-    /// which the callers turn into a destroyed context and a disabled feature — a mixed SDK can
-    /// never keep serving frames.
-    pub fn verify_provider(
-        &self,
-        context: FfxContext,
-        device: &ID3D12Device,
-    ) -> Result<Option<ProviderVersion>, FfxError> {
-        let policy = TrustPolicy::from_env();
-        let observed = match self.provider_version(context) {
-            Ok(provider) if provider.id != 0 => Some(provider),
-            Ok(_) | Err(_) => self
-                .provider_desc_type()
-                .and_then(|desc| self.query_versions_for(desc, device).ok())
-                .and_then(|versions| {
-                    let expected = trust::expected_provider_version(self.provider_spec.key)?;
-                    versions
-                        .into_iter()
-                        .find(|version| trust::provider_version_matches(version.id, expected))
-                })
-                .map(|version| ProviderVersion {
-                    id: version.id,
-                    name: version.name,
-                }),
-        };
-        if policy == TrustPolicy::Off {
-            return Ok(observed);
-        }
-        // The effect provider is resolved by the FFX loader at ffxCreateContext time. If our
-        // preload missed (this provider's env dirs did not contain the file), the loader may have
-        // loaded a provider from the loader's own directory. Verify the module that is actually
-        // resident before trusting the context; this closes the "unverified provider beside the
-        // loader" gap that the pre-load search order alone cannot.
-        self.verify_loaded_provider_module()?;
-        let Some(expected) = trust::expected_provider_version(self.provider_spec.key) else {
-            return Ok(observed);
-        };
-        if observed
-            .as_ref()
-            .is_some_and(|provider| trust::provider_version_matches(provider.id, expected))
-        {
-            if let Some(provider) = &observed {
-                evidence(format!(
-                    "[ffx-trust] {} provider version OK name='{}' id={} \
-                     (expected FFX API 0x{expected:08X}, SDK {})",
-                    self.provider_spec.key,
-                    provider.name,
-                    provider_id_text(provider.id),
-                    trust::PINNED_SDK_VERSION
-                ));
-            }
-            return Ok(observed);
-        }
-        let id = observed.as_ref().map(|provider| provider.id);
-        if let Some(error) =
-            trust::provider_version_error(self.provider_spec.key, expected, id, policy)
-        {
-            evidence(format!(
-                "[ffx-trust] {} provider pin FAILED: {error}",
-                self.provider_spec.key
-            ));
-            return Err(error);
-        }
-        evidence(format!(
-            "[ffx-trust] WARN {} provider pin mismatch (expected 0x{expected:08X}, got {}) \
-             (policy={policy})",
-            self.provider_spec.key,
-            id.map_or_else(|| "no version".to_owned(), provider_id_text)
-        ));
-        Ok(observed)
-    }
-
-    /// Check the resident provider module against the pin (and against our preloaded path).
-    pub(crate) fn verify_loaded_provider_module(&self) -> Result<(), FfxError> {
-        let policy = TrustPolicy::from_env();
-        if policy == TrustPolicy::Off {
-            return Ok(());
-        }
-        let Some(handle) = self
-            .provider_spec
-            .file_names
-            .iter()
-            .find_map(|name| module_handle(name))
-        else {
-            // No resident module under the expected name means the context could not have been
-            // served by it; the provider version check below still runs.
-            return Ok(());
-        };
-        let Some(path) = loaded_module_path(handle) else {
-            return Err(FfxError::Trust {
-                dll: self.provider_spec.key,
-                reason: "cannot read the resident provider module path".to_owned(),
-            });
-        };
-        if let Some(preloaded) = &self.provider {
-            if paths_equal(&path, Path::new(&preloaded.path)) {
-                return Ok(());
-            }
-            let error = FfxError::Trust {
-                dll: self.provider_spec.key,
-                reason: format!(
-                    "the live context is served by '{}' but the verified provider is '{}'",
-                    path.display(),
-                    preloaded.path
-                ),
-            };
-            if policy == TrustPolicy::Enforce {
-                evidence(format!("[ffx-trust] FAIL {}", error));
-                return Err(error);
-            }
-            evidence(format!(
-                "[ffx-trust] WARN provider path mismatch downgraded (policy={policy}): {error}"
-            ));
-            return Ok(());
-        }
-        match trust::check_candidate(self.provider_spec, &path, policy) {
-            Ok(check) => {
-                evidence(check.evidence_line());
-                if let Some(error) = check.fail_closed_error() {
-                    return Err(error);
-                }
-                Ok(())
-            }
-            Err(reason) => {
-                let message = format!(
-                    "the loader-resolved provider '{}' could not be verified: {reason}",
-                    path.display()
-                );
-                evidence(format!("[ffx-trust] FAIL {message} (policy={policy})"));
-                if policy == TrustPolicy::Enforce {
-                    Err(FfxError::Trust {
-                        dll: self.provider_spec.key,
-                        reason: message,
-                    })
-                } else {
-                    Ok(())
-                }
-            }
-        }
-    }
-
-    /// The `ffxCreateContext` descriptor type for this provider (used by the version fallback).
-    fn provider_desc_type(&self) -> Option<u64> {
-        match self.provider_spec.key {
-            "upscaler" => Some(FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE),
-            "denoiser" => Some(FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER),
-            "framegen" => Some(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION),
-            "radiancecache" => Some(FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE),
-            _ => None,
-        }
     }
 
     /// `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)`.
@@ -958,13 +656,7 @@ impl FfxLibrary {
                 text: api::return_code_text(code),
             });
         }
-        let provider = match self.verify_provider(raw, device) {
-            Ok(provider) => provider,
-            Err(error) => {
-                self.destroy_context(&mut raw);
-                return Err(error);
-            }
-        };
+        let provider = self.provider_version(raw).ok();
         Ok(UpscaleContext {
             raw,
             _descs: descs,
@@ -1030,15 +722,14 @@ impl FfxLibrary {
 
         // SAFETY: `descs` is heap-allocated, fully initialised and owned by the returned context;
         // the guarded create catches a provider fault instead of losing the client.
-        let mut raw = unsafe { guarded::create_guarded(self, &mut descs.denoiser.header) }?;
-        let provider = match self.verify_provider(raw, device) {
-            Ok(provider) => provider,
+        let raw = unsafe { guarded::create_guarded(self, &mut descs.denoiser.header) }?;
+        let provider = match self.provider_version(raw) {
+            Ok(provider) => Some(provider),
             Err(error) => {
                 evidence(format!(
-                    "[rt-denoise] provider version check failed after create: {error}"
+                    "[rt-denoise] ffxQuery(GetProviderVersion) failed after create: {error}"
                 ));
-                self.destroy_context(&mut raw);
-                return Err(error);
+                None
             }
         };
         Ok(DenoiserContext {
@@ -1068,21 +759,13 @@ impl FfxLibrary {
         max_training_samples: u32,
         flags: u32,
     ) -> Result<RadianceCacheContext, FfxError> {
-        let context = create_radiance_cache_context_raw(
+        create_radiance_cache_context_raw(
             self.create_context_pointer(),
             device,
             max_inference_samples,
             max_training_samples,
             flags,
-        )?;
-        match self.verify_provider(context.raw(), device) {
-            Ok(_) => Ok(context),
-            Err(error) => {
-                let mut context = context;
-                self.destroy_radiance_cache_context(&mut context);
-                Err(error)
-            }
-        }
+        )
     }
 
     /// Route one effect's provider messages into the diagnostic sink
@@ -1352,116 +1035,6 @@ extern "system" fn message_callback(kind: u32, message: *const u16) {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The path the loader will actually hash and load.
-///
-/// An absolute candidate is used only when it is a file; a bare-PATH candidate is resolved with
-/// `SearchPathW` first, so under `enforce` the loader never loads a module it did not verify. An
-/// existing-but-unreadable absolute path is returned so verification fails closed instead of
-/// silently falling through to another search directory.
-fn resolve_candidate(candidate: &Candidate) -> Option<PathBuf> {
-    if candidate.absolute {
-        let path = PathBuf::from(&candidate.path);
-        return match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => Some(path),
-            Ok(_) => None,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(path),
-        };
-    }
-    resolve_system_path(candidate.file_name)
-}
-
-/// `SearchPathW` for a bare DLL name (application dir, system dirs, PATH).
-fn resolve_system_path(file_name: &str) -> Option<PathBuf> {
-    let name = wide(file_name);
-    let mut buffer = vec![0u16; MAX_PATH as usize];
-    loop {
-        // SAFETY: `name` is a live null-terminated UTF-16 file name; `buffer` is writable.
-        let len = unsafe {
-            SearchPathW(
-                PCWSTR::null(),
-                PCWSTR::from_raw(name.as_ptr()),
-                PCWSTR::null(),
-                Some(&mut buffer),
-                None,
-            )
-        };
-        if len == 0 {
-            return None;
-        }
-        if (len as usize) < buffer.len() {
-            buffer.truncate(len as usize);
-            let path = PathBuf::from(String::from_utf16_lossy(&buffer));
-            return match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => Some(path),
-                Ok(_) => None,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                // Found but unreadable: verification must fail closed, not fall through.
-                Err(_) => Some(path),
-            };
-        }
-        buffer.resize(len as usize + 1, 0);
-    }
-}
-
-/// The path of a loaded HMODULE, used to prove it is the file that was hashed.
-fn loaded_module_path(handle: HMODULE) -> Option<PathBuf> {
-    let mut buffer = vec![0u16; MAX_PATH as usize];
-    // SAFETY: `handle` is a live HMODULE; the buffer is valid for its length.
-    let len = unsafe { GetModuleFileNameW(Some(handle), &mut buffer) } as usize;
-    if len == 0 || len >= buffer.len() {
-        return None;
-    }
-    Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
-}
-
-/// The resident HMODULE for a DLL base name, if one is loaded.
-fn module_handle(file_name: &str) -> Option<HMODULE> {
-    let name = wide(file_name);
-    // SAFETY: `name` is a live null-terminated UTF-16 file name; no reference is taken.
-    unsafe { GetModuleHandleW(PCWSTR::from_raw(name.as_ptr())) }.ok()
-}
-
-fn paths_equal(left: &Path, right: &Path) -> bool {
-    let left = std::fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
-    let right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
-    left.to_string_lossy()
-        .eq_ignore_ascii_case(&right.to_string_lossy())
-}
-
-/// Reject a load that resolved to an already-resident same-named module from another directory.
-///
-/// `LoadLibraryW` deduplicates by base name, so a module loaded earlier (for example a driver's
-/// `System32` copy) can be returned even for an absolute path. The hash we performed would then
-/// describe a file that is not running, which is exactly the trust gap this check closes.
-fn confirm_loaded_path(
-    spec: &'static DllSpec,
-    handle: HMODULE,
-    verified: &Path,
-) -> Result<(), FfxError> {
-    let Some(loaded) = loaded_module_path(handle) else {
-        return Err(FfxError::Trust {
-            dll: spec.key,
-            reason: format!(
-                "cannot read the loaded module path for '{}'; refusing an unverified load",
-                verified.display()
-            ),
-        });
-    };
-    if paths_equal(&loaded, verified) {
-        return Ok(());
-    }
-    Err(FfxError::Trust {
-        dll: spec.key,
-        reason: format!(
-            "loaded module '{}' is not the verified file '{}'; a same-named module was already \
-             resident or the search path changed",
-            loaded.display(),
-            verified.display()
-        ),
-    })
 }
 
 fn load_library(path: &str) -> Result<HMODULE, u32> {

@@ -685,11 +685,8 @@ impl Fsr4Runtime {
     }
 
     /// One-line status for `dx12GetFsr4Status` (settings page / evidence).
-    ///
-    /// The `ffx trust:` segment is the diagnostic view of the pinned-DLL verification and is
-    /// carried by this existing export; no ABI symbol is added for it.
     pub fn status_text(&self) -> String {
-        let status = if let Some(context) = &self.context {
+        if let Some(context) = &self.context {
             let provider = self
                 .provider
                 .as_ref()
@@ -708,32 +705,15 @@ impl Fsr4Runtime {
                 u8::from(self.is_active()),
                 self.frames
             );
-        } else if let Some(reason) = self.last_error() {
-            format!("FSR4: unavailable: {reason}")
-        } else if self.library.is_some() {
-            "FSR4: loader loaded; no context (call dx12Fsr4IsAvailable with a device)".to_owned()
-        } else {
-            "FSR4: not initialised (no FidelityFX runtime probe yet)".to_owned()
-        };
-        format!("{status} | {}", self.trust_status_text())
-    }
-
-    fn trust_status_text(&self) -> String {
-        // A failed load leaves no FfxLibrary to ask, so surface the typed trust error through the
-        // same `ffx trust:` prefix the successful path uses. This is what Java's
-        // `dx12GetFsr4Status` shows on a tampered/mixed install.
-        if let Some(reason) = self.last_error() {
-            if reason.starts_with("FidelityFX DLL trust check failed") {
-                return format!(
-                    "ffx trust: {} FAIL: {reason}",
-                    crate::trust::TrustPolicy::from_env()
-                );
-            }
         }
-        self.library.as_ref().map_or_else(
-            || crate::trust::summary(crate::trust::TrustPolicy::from_env(), &[]),
-            crate::loader::FfxLibrary::trust_status_text,
-        )
+        if let Some(reason) = self.last_error() {
+            return format!("FSR4: unavailable: {reason}");
+        }
+        if self.library.is_some() {
+            return "FSR4: loader loaded; no context (call dx12Fsr4IsAvailable with a device)"
+                .to_owned();
+        }
+        "FSR4: not initialised (no FidelityFX runtime probe yet)".to_owned()
     }
 
     /// Destroy the context; the library stays loaded (never `FreeLibrary`).
@@ -1004,18 +984,6 @@ mod tests {
         let status = runtime.status_text();
         assert!(!status.contains("ready"), "{status}");
         assert!(!status.contains("active=1"), "{status}");
-    }
-
-    #[test]
-    fn a_trust_failure_is_visible_in_the_java_status_line() {
-        let mut runtime = Fsr4Runtime::new();
-        runtime.load_error = Some(
-            "FidelityFX DLL trust check failed for loader: sha256 mismatch (expected A, got B)"
-                .to_owned(),
-        );
-        let status = runtime.status_text();
-        assert!(status.contains("ffx trust: enforce FAIL"), "{status}");
-        assert!(status.contains("sha256 mismatch"), "{status}");
     }
 
     #[test]

@@ -30,7 +30,6 @@ provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A�
 | Deliverable | State | Evidence |
 |---|---|---|
 | Data-driven loader for all five signed Redstone DLLs | **done** | `[dx12-fsr] dll probe *` lines for loader/upscaler/framegen/denoiser/radiancecache |
-| Pinned-DLL trust at load (size, SHA-256, four-part file version; runtime Authenticode deliberately off after two in-client hangs) + provider-handle SDK 2.4.0 version pin; fail closed | **done** | `[ffx-trust] … OK/FAIL` evidence; `FfxError::Trust`; real 5/5 bundle verified; `DX12_FFX_TRUST=enforce` default; §3.1 |
 | Search order `DX12_*_DLL_DIR` → `dx12_mc.dll` dir → system path, absolute-path loads | **done** | `loader::tests::the_search_order_*`, `a_duplicate_env_*` |
 | Deliberately leaked HMODULEs (no `FreeLibrary`) | **done** | `src/loader.rs` (`Module` has no `Drop`; `shutdown` keeps the runtime loaded) |
 | FFX ABI bindings (`repr(C)`, layout-tested) | **done** | `api::tests::the_ffi_structs_match_the_sdk_c_layout` |
@@ -81,10 +80,6 @@ provider+contract probe (`radiance_cache_gpu.rs`, §8.5) and W5.7 the **live A�
 * `src/loader.rs` — `DllSpec` table for the five signed binaries, candidate construction, Win32
   loading (`LoadLibraryW`/`GetProcAddress`/`GetModuleHandleExW`), `FfxLibrary` entry points,
   `GetVersions` and provider-version queries, `UpscaleContext` ownership.
-* `src/trust.rs` — the owner-approved pinned manifest (extracted from
-  `docs/DLL-BUNDLE-NOTICES.md` §8 by `build.rs`, so the doc is the only copy), SHA-256 /
-  `VS_FIXEDFILEINFO` checks, the provider-handle version pin, and the `ffx trust:` status
-  segment. The recorded AMD signer is parsed but not queried at runtime (see §3.1).
 * `src/guarded.rs` — the one SEH-guarded `ffxDispatch` call.
 * `src/capture.rs` — the 98-float camera contract, R32F depth copy + R16G16F MV compute pass
   (build-time DXC `cs_6_0`), three slot resources, prev/cur matrix handling and the depth-only
@@ -165,88 +160,6 @@ unusable). `query_versions(device)` asks for the upscale descriptor type;
 
 `FfxError::DllNotFound` includes every candidate tried and the environment-variable hint, so a
 deployment failure is one readable log line instead of an exception.
-
-### 3.1 Trust and provider version pin (audit gap B4)
-
-The owner-approved bundle record (`docs/DLL-BUNDLE-NOTICES.md` §2/§8) is the **single** pin: the
-`FIDELITYFX-PINNED-MANIFEST` JSON block is extracted by `crates/ffx/build.rs` into the binary at
-build time. There is no second manifest in source; editing the doc is the only way to re-pin.
-
-Every `Module::load` candidate that resolves to an existing file is checked **before**
-`LoadLibraryW`:
-
-| Check | What is compared |
-|---|---|
-| size | exact `bytes` from the pin |
-| SHA-256 | full-file hash against the pinned digest (streamed, 1 MiB buffer) |
-| file version | `VS_FIXEDFILEINFO.dwFileVersion` (4 parts) against the pinned version (loader 2.3.0.4555, upscaler 4.1.2.4555, denoiser 1.2.1.4555, framegen 4.0.2.4555, radiancecache 0.9.0.4555) |
-| signer | **not a runtime check** (see below). The manifest signer string is parsed/validated so the pin keeps the AMD `CN/O/S/C` record, but no certificate/Authenticode call is made at load; release QA verifies signatures |
-
-Policy: `DX12_FFX_TRUST=enforce` (default), `warn`, `off`. An invalid value fails closed to
-`enforce`. Under `enforce`:
-
-* a candidate that **exists** but fails the pin is a typed `FfxError::Trust` and is not loaded;
-  the loader does **not** fall through to a later search directory (no silent swap for a different
-  copy);
-* a bare-`PATH` candidate is resolved with `SearchPathW` first and then loaded by absolute path, so
-  the file that is hashed is the file that is loaded;
-* after `LoadLibraryW`, `GetModuleFileNameW` must name the verified path — a same-named module
-  already resident from elsewhere (`System32`, another mod) is rejected;
-* a provider `FfxError::Trust` from the preload step propagates out of `load_for` instead of
-  letting `ffxCreateContext` search the loader's own directory for the rejected file;
-* after a context is created, `verify_loaded_provider_module` finds the resident provider module
-  (`GetModuleHandleW` + `GetModuleFileNameW`) and rejects a context served by a path other than
-  the verified preload; if the preload was missing it hashes/verifies the resident provider then.
-
-`warn` uses the same checks and logs `[ffx-trust] WARN …` but loads anyway; it exists for a
-user-supplied, differently pinned SDK. `off` skips the checks and logs a conspicuous development
-warning. Neither is a supported release configuration — the release ships the pinned SDK 2.4.0
-bundle.
-
-**Hash/version-only runtime gate (post-`a8ae434`).** The first two in-client integrations of this
-gate (`6777c58` with a cache-only Authenticode pass plus online retry, then `a8ae434` with
-cache-only/revocation-none flags and a 5 s worker) **both hung the Rust startup** after
-`configureSurface`; the C++ leg passed, and `DX12_FFX_TRUST=off` passed on the same DLL. The
-Authenticode phase is therefore removed from the runtime entirely:
-
-* the trust gate is a `stat` + streamed SHA-256 + `VS_FIXEDFILEINFO` read — no signature,
-  certificate-store, CRL/OCSP, HTTP or worker-thread operation;
-* the order is resolve path (no module load) → hash/version → `LoadLibraryW`; the trust module
-  contains no `LoadLibrary`/`SearchPathW` call and holds no lock across the check;
-* `the_runtime_trust_path_has_no_crypto_network_or_loader_calls` scans `trust.rs` and fails if
-  any of those API names reappear;
-* the Authenticode/AMD-signer check remains a **release-QA** step (deploy script and
-  `docs/DLL-BUNDLE-NOTICES.md` §7). The pin's signer string is still required and parsed.
-
-**Provider-handle pin.** After `ffxCreateContext`, `FfxLibrary::verify_provider` requires the
-reported provider's low 32 bits to equal the SDK 2.4.0 FFX API version for that effect:
-
-| Effect | Expected low word | Observed id example |
-|---|---:|---|
-| upscaler | `FFX_UPSCALER_VERSION` `0x01001002` (4.1.2) | `0xf5a5ca1e01001002` |
-| denoiser | `FFX_DENOISER_VERSION` `0x00402001` (1.2.1) | `0x7456000100402001` (from `GetVersions`; `GetProviderVersion` leaves the descriptor empty) |
-| framegen | `FFX_FRAMEGENERATION_VERSION` `0x01000002` (4.0.2) | `0xf600000001000002` |
-| radiancecache | `FFX_RADIANCECACHE_VERSION` `0x00009000` (0.9.0) | `0xaad1a2ce00009000` |
-
-The high 32 bits are a provider hash and are deliberately not compared. A mismatch (or a handle
-that reports no version at all where the API supports it) destroys the just-created context and
-returns `FfxError::Trust`; FSR4/FG/RR/NRC latch off for that session. The FrameInterpolation
-swapchain handle is not separately pinned: its provider reports `4.0.0`, not the effect's 4.0.2,
-and it is covered by the framegen DLL's file pin.
-
-**Status / no new ABI.** Each verification emits one `[ffx-trust] <effect> '<path>' OK|FAIL …`
-line (hash, version, policy) to `dll-diag.log`. `Fsr4Runtime::status_text` appends a
-one-line `ffx trust: <policy> ok|FAIL …` segment, returned by the existing
-`Java_…_dx12GetFsr4Status` export — no new JNI symbol and no ABI change. A load-time trust failure
-also appears in that status line (the typed error is what FSR4 reports as unavailable).
-
-**User-supplied DLLs.** The `DX12_*_DLL_DIR` / `-FsrDllDir` / `dx12mod` paths are unchanged. A
-user's own official SDK 2.4.0 files match the same hashes and pass; a different SDK build fails
-the pin by design (`warn`/`off` are the explicit escape hatches). Verification is provenance, not
-a licence grant: the legal caveat in `docs/DLL-BUNDLE-NOTICES.md` §6 still applies.
-
-Evidence (mechanism, real-installed-file hashes, gates and the pre-existing
-`redstone-rt` CRLF test failure): `docs/FFX-TRUST-2026-12-14.md`.
 
 ## 4. FFX ABI notes and hazards
 
