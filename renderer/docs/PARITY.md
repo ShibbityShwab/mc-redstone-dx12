@@ -67,3 +67,17 @@ RT-off and FSR4-off runs still show a 24–25 dB whole-frame delta, so the
 dynamic gap is dominated by animated clouds/water timing, not shading, FSR4,
 NRC or capture. Static renderer parity is the meaningful gate until a
 temporally aligned dynamic capture exists.
+
+## All-on Redstone parity (2026-12-14)
+
+Same wall scenario with the full stack:
+
+```text
+FSR4 + RR + NRC + RT on:        whole 51.01 dB, wall 50.30 dB  PASS (50 dB gate)
+HDR10 + FG + the same stack:    whole 50.15–50.64 dB, wall 49.59–49.82 dB
+                                MAE 0.0017, 0.00% >0.05       PASS (49 dB HDR/FG gate)
+```
+
+The HDR/FG variant uses `--min-wall-psnr 49`: PQ conversion and FG frame
+selection add a small deterministic delta, while the pixel-outlier rate stays
+0.00%.

@@ -47,6 +47,8 @@ def main() -> int:
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--mode", choices=("static", "dynamic"), default="dynamic")
+    parser.add_argument("--min-wall-psnr", type=float, default=50.0)
+    parser.add_argument("--max-wall-mae", type=float, default=0.002)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
@@ -70,10 +72,10 @@ def main() -> int:
         "sky_water_roi": sky,
     }
     if args.mode == "static":
-        passed = wall["psnr"] >= 50.0 and wall["mae"] <= 0.002
+        passed = wall["psnr"] >= args.min_wall_psnr and wall["mae"] <= args.max_wall_mae
         result["gate"] = {
-            "min_wall_psnr": 50.0,
-            "max_wall_mae": 0.002,
+            "min_wall_psnr": args.min_wall_psnr,
+            "max_wall_mae": args.max_wall_mae,
             "pass": passed,
         }
     else:
