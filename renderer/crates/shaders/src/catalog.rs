@@ -103,11 +103,14 @@ pub enum ShaderId {
     FrameGenPs,
     /// Custom HDR10 frame-generation PQ-space lerp (`hlsl/framegen_hdr_ps.hlsl`; no consumer yet).
     FrameGenHdrPs,
+    /// True surface-class mask (`rt_surface_class.hlsl`): one primary-coverage ray for the
+    /// reversed-Z far band that a depth epsilon cannot classify.
+    RtSurfaceClass,
 }
 
 impl ShaderId {
     /// Every authored shader, in table order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::RtSunConeShadow,
         Self::RtLighting,
         Self::RtReflections,
@@ -132,6 +135,7 @@ impl ShaderId {
         Self::BlitHdrHudPs,
         Self::FrameGenPs,
         Self::FrameGenHdrPs,
+        Self::RtSurfaceClass,
     ];
 
     /// Stable snake_case slug (`"rt_sun_cone_shadow"`).
@@ -160,6 +164,7 @@ impl ShaderId {
             Self::BlitHdrHudPs => "blit_hdr_hud_ps",
             Self::FrameGenPs => "framegen_ps",
             Self::FrameGenHdrPs => "framegen_hdr_ps",
+            Self::RtSurfaceClass => "rt_surface_class",
         }
     }
 }
@@ -531,6 +536,7 @@ const BLIT_HDR_SHARPEN_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_sharpen_ps
 const BLIT_HDR_HUD_PS_HLSL: &str = include_str!("../hlsl/blit_hdr_hud_ps.hlsl");
 const FRAMEGEN_PS_HLSL: &str = include_str!("../hlsl/framegen_ps.hlsl");
 const FRAMEGEN_HDR_PS_HLSL: &str = include_str!("../hlsl/framegen_hdr_ps.hlsl");
+const RT_SURFACE_CLASS_HLSL: &str = include_str!("../hlsl/rt_surface_class.hlsl");
 
 /// Every **authored** shader, embedded and hashed. Table order equals
 /// [`ShaderId::ALL`].
@@ -1024,6 +1030,28 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         notes: "Verbatim `kFrameGenHdrPS` (dx12_blit_shaders.h:183): decodes both PQ inputs to \
                 linear light, lerps there and re-encodes (a straight PQ-code lerp darkens \
                 mid-tones). No Rust consumer yet (C14); catalogued so W7 keeps the text.",
+    },
+    ShaderDesc {
+        id: ShaderId::RtSurfaceClass,
+        display_name: "True surface-class mask (primary-coverage ray)",
+        source_path: "renderer/crates/shaders/hlsl/rt_surface_class.hlsl",
+        source: RT_SURFACE_CLASS_HLSL,
+        entry: DXIL_LIBRARY_ENTRY,
+        target: TargetProfile::Lib6_3,
+        compile_path: CompilePath::BuildTimeDxc,
+        defines: &[],
+        flags: &["-O3", "-HV 2018"],
+        cpp_header: None,
+        cpp_sha256: None,
+        cpp_body_sha256: None,
+        generator: None,
+        wave: "W4",
+        owner: "redstone-rt::surface_class (W4.7 follow-up)",
+        notes: "Rust-owned, no C++ source of truth. Replaces the G-buffer's `depth <= 3e-4` \
+                no-surface rule (a 166.7-block reversed-Z cutoff) with a geometry test: one \
+                primary ray for the ambiguous far band. Exports RayGen/ClosestHit/Miss so the \
+                shared RTPSO/SBT builder owns it. `t0` depth, `t1` main TLAS, `t2` water TLAS, \
+                `u0` R32F class (0 none / 1 opaque / 2 water).",
     },
 ];
 
@@ -1621,6 +1649,13 @@ mod tests {
                 &["main"],
                 CompilePath::RuntimeD3DCompile,
             ),
+            (
+                ShaderId::RtSurfaceClass,
+                TargetProfile::Lib6_3,
+                EntryKind::Library,
+                &["RayGen", "ClosestHit", "Miss"],
+                CompilePath::BuildTimeDxc,
+            ),
         ];
         assert_eq!(expected.len(), ALL_SHADERS.len());
         for &(id, profile, kind, names, compile) in expected {
@@ -1944,7 +1979,7 @@ mod tests {
     fn manifest_lists_every_shader_and_is_deterministic() {
         let first = manifest();
         assert_eq!(first, manifest());
-        assert!(first.contains("authored=22"));
+        assert!(first.contains("authored=23"));
         assert!(first.contains("pending=6"));
         assert!(first.contains("rt_libraries=3"));
         for shader in ALL_SHADERS {

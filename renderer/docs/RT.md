@@ -109,7 +109,8 @@ probe under a factory GPU lease.
 | Material store | `rt::materials` | block table (`blockId, rgb, flags`), per-node 16³ grids, 2048-slot table hash, 4096-slot section hash, flat grids, flags; the oracle's `jni_bridge_p5.cpp` layouts |
 | Scene glue | `rt::scene`/`rt::accel` | `set_materials`/`set_material_grid` rebroadcast into the G-buffer view and reclassify the glass set on **either** arrival order; `material_at`/`material_albedo_at`/counts |
 | Glass classification | `rt::scene` | translucent quad → base cell → glass id set → world-space triangle stream in `GlassSet::replace_section`; `dx12RtGlassMask` non-empty |
-| G-buffer LabPBR | `rt::gbuffer`/`rt_gbuffer.hlsl` | `t5..t9` structured buffers replace the 1×1 dummies; 56-DWORD constants (52 + `PrevW`); per-pixel albedo override from the table |
+| G-buffer LabPBR | `rt::gbuffer`/`rt_gbuffer.hlsl` | `t5..t9` structured buffers replace the 1×1 dummies; `t10` is the surface-class mask; 60-DWORD constants (52 + `PrevW` + `Flags2`); per-pixel albedo override from the table |
+| Surface-class mask | `rt::surface_class`/`rt_surface_class.hlsl` | Rust-owned `lib_6_3` RTPSO (`b0`/`t0`/`t1`/`t2`/`u0`, 4 descriptors × 3 ring sets), one primary-coverage ray per ambiguous (`depth <= 3e-4`) texel against the main and water TLAS; `0 = none`, `1 = opaque`, `2 = water`; dispatched inside `dx12RtGbufferFrame` so the guide and its classifier share one camera/threshold |
 | Block lights | `rt::lights`/`rt::rtpso::RadiancePipeline` | 256-light store, camera-centred 16³ candidate grid (cap 24), per-ring-set `LightData`/`LightGrid` UPLOAD buffers, `PassParams.w` from `dx12RtxLightsCount` |
 | ABI exports | `native::{bridge,state}` + `exports/w4.rs` | `dx12RtxMaterialsSet/Count`, `dx12RtSectionMaterials`, `dx12RtMaterialSections/At`, `dx12RtxMaterialAlbedoAt`, `dx12RtxLightsConfigure/Set/Count` (199 exports kept) |
 | Probes | `rt/tests/gbuffer_gpu.rs` (2), `rt/tests/radiance_gpu.rs` (lights block), `redstone-native` ABI test | material albedo override, glass triangles/coverage, 4-light radiance lift, clean validation/DRED |
@@ -1038,9 +1039,14 @@ ABI test):
 `t5..t9` are now `StructuredBuffer` SRVs (table 16 B stride, table hash 16 B, grids 4 B, section
 hash 16 B, flags 4 B), bound from `rt::gbuffer`'s own UPLOAD buffers (empty 1-element buffers and
 zero counts when no table exists). The constant block grew from 48 to **52 DWORDs** with
-`uint materialRows, tableHashSlots, sectionHashSlots, materialPad`, and to **56 DWORDs** on
+`uint materialRows, tableHashSlots, sectionHashSlots, materialPad`, to **56 DWORDs** on
 2026-12-14 with `float4 PrevW` (the previous frame's W row for the motion guide's linear-depth
-delta); `rt::compute::ComputePipeline` takes the constant count per pipeline, so the hand denoiser
+delta), and to **60 DWORDs** on 2026-12-14 (`swarm/rt-depth`) with `float4 Flags2` (`x` = the
+surface-class mask is real, `yzw` = previous − current camera position). With the SRV and UAV
+tables that is 62 of the 64 root-signature DWORDs. `t10` is the surface-class mask (see
+`SURFACE-CLASS-2026-12-14.md`); the no-surface decision is that mask, and the old `depth <= 3e-4`
+rule is the fail-open fallback when the mask is absent. `rt::compute::ComputePipeline` takes the
+constant count per pipeline, so the hand denoiser
 stays at 48. The lookup is the oracle's
 code, with absolute world `P` from the full inverse VP: section hash → grid index → cell id → table
 hash → row → `albedo = asfloat(row.yzw)`, guarded by all three counts being non-zero.

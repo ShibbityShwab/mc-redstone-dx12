@@ -31,7 +31,7 @@ Rust 1.100.0, Windows Kits 10.0.26100.0 x64 `dxc.exe`. All compiles are CPU-only
 | Every C++ inline shader literal has a Rust catalog counterpart | **Yes** — 18 literals in 16 authored rows: 3 RR verbatim, MV code-identical, 9 extracted present/HDR/CAS/frame-gen rows (10 literals incl. the shared HDR prelude) byte-identical except the intentional fullscreen-triangle VS, 3 compute rewrites pinned as oracle references |
 | Every checked-in DXIL blob is accounted for | **Yes, unported** — 3 `EmbeddedDxil` pending rows, each with a decoded-byte pin and a replace-or-drop disposition; no generator |
 | `CompilePath::SourceOnly` still in use | **No** — zero authored/pending rows |
-| Build-time DXC profile/entry/defines/source identity match the catalog | **Yes** — 19/19 artifacts, asserted by `tests/parity.rs` |
+| Build-time DXC profile/entry/defines/source identity match the catalog | **Yes** — 20/20 artifacts, asserted by `tests/parity.rs` |
 | Drift is detectable without a GPU | **Yes** — `cargo test -p redstone-shaders` (26 unit + 12 catalog + 8 parity + 1 doctest = 47) |
 | `PENDING_SHADERS` after the follow-up | **6** (was 15): 3 authored-rewrite oracle references + 3 DXIL blobs; nothing left that W7 must extract |
 
@@ -68,7 +68,8 @@ it embeds (1,281 lines), which is *older* than the current 1,303-line source.
 | `rr_gbuffer_resolve` | `.../rr_gbuffer_resolve.hlsl` | `3a8301e601865f960403bb75b36a0288cdebc8f7e967fee3538e68b3fa86633d` | 3,732 / 83 | verbatim `kGbResolveShader`, `main`→`CSMain` |
 | `dxr_smoke` | `.../dxr_smoke.hlsl` | `ac12249aa5d171f9c40076dec466edfc9fc709cede2079045071ea21c14d4346` | 2,192 / 64 | moved out of `redstone-rt` in W4.2; no C++ `.hlsl` |
 | `sun_mask_probe` | `.../sun_mask_probe.hlsl` | `a0c77e759dd7be3c89d52b8de37519f733da90c36e59bce8e275c44958bc51e3` | 2,018 / 62 | diagnostic self-test; no C++ `.hlsl` |
-| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `864a7706abb004ecd08323eef714000c2240f800bcf7649ddeea648ecc29abe8` | 15,143 / 311 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: shared `SkyDepth` no-surface rule, `PrevW` motion-z, 56-DWORD block) |
+| `rt_gbuffer` | `.../rt_gbuffer.hlsl` | `472d3380af911e859f85e3d8a8bafd507dbd770aed86e33e5244c28c9b04595c` | 18,583 / 360 | **deliberate rewrite** of `kGbufShader` (W4.7; fixes merged-table UAV base; 2026-12-14: `t10` surface-class mask (opt-in, default off), true view-space guide depth, opt-in previous W row + camera delta for motion-z, 60-DWORD block) |
+| `rt_surface_class` | `.../rt_surface_class.hlsl` | `82af58b687dc713eab72c82288ca4d5ae0daffb18d5936405eaa76b1fa3b2d9a` | 6,909 / 156 | **Rust-owned**, no C++ source of truth: one primary-coverage ray per ambiguous (`depth <= 3e-4`) texel; `0/1/2` = none/opaque/water |
 | `rt_hand_denoise_spatial` | `.../rt_hand_denoise_spatial.hlsl` | `dda5c43e90849105a5cd02f6f7c49b0260c83037c256ff2763fe3fd9e4cba946` | 4,618 / 106 | **deliberate rewrite** of `kCbuffer+kSpatialShader` (W4.8) |
 | `rt_hand_denoise_temporal` | `.../rt_hand_denoise_temporal.hlsl` | `41ff80f34a8f1b3f5244e075f12fc24b8178af50722727b2b59b32ed6bcf1952` | 4,487 / 103 | **deliberate rewrite** of `kCbuffer+kTemporalShader` (W4.8) |
 | `mv_cs` | `.../hlsl/ffx/mv_cs.hlsl` | `f990af68f267ee9d1ffb909d094afc0883036d0ef17976331006536072f7023a` | 1,535 / 49 | **code-identical** port of `kMvShader`; comments translated, `uint2` warning comment dropped |
@@ -234,7 +235,7 @@ entirely. Fixes:
   `CompilePath::RuntimeD3DCompile` with `vs_5_1`/`ps_5_1`, entry `main`. They are deliberately
   **not** build specs: DXC has no SM 5.1 target, and re-targeting them to `ps_6_0` would change
   the compiled bytes relative to the oracle. `tests/parity.rs` proves no DXBC row ever appears in
-  the build-time artifact table (which stays at 19 artifacts over 13 sources).
+  the build-time artifact table (which stays at 20 artifacts over 14 sources).
 * **`blit.rs` now consumes the catalog**: the seven inline constants and
   `compose_pixel_shader` are gone; `pixel_shader_id(variant)` maps the six PSO variants to
   `BlitPs`/`BlitHudPs`/`BlitSharpenPs`/`BlitHdrPs`/`BlitHdrSharpenPs`/`BlitHdrHudPs` and the VS is
@@ -257,7 +258,7 @@ partial-cutover step; the present/RT/NRC sources are already inside `renderer/`.
 
 ## 5. Build-time DXC artifacts (CPU only)
 
-`redstone-shaders/build.rs` compiled 19 artifacts from 13 sources. Every `BakedArtifact` now
+`redstone-shaders/build.rs` compiled 20 artifacts from 14 sources. Every `BakedArtifact` now
 records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler version;
 `tests/parity.rs` asserts:
 
@@ -268,7 +269,7 @@ records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler
 * `defines == runtime_defines(id, sun_cone)` (shipped sun-cone `(4, 0.2670°, dynamic)`,
   `RT_LIGHT_MAX=8`, `RT_SKY_DEPTH_EPS=3e-4` for radiance, empty elsewhere);
 * `source_fnv1a64 == hash(id)`, so the compiler read the same text the catalog embeds;
-* the artifact table's `(ShaderId, entry)` set equals the catalog plan, exactly 19 rows.
+* the artifact table's `(ShaderId, entry)` set equals the catalog plan, exactly 20 rows.
 
 | Artifact | Target | Entry | Bytes | SHA-256 (artifact; DXC 1.9.2602.17) |
 |---|---|---|---|---|
@@ -277,7 +278,8 @@ records `target`, the exact `-D` set, the FNV-1a 64 source hash and the compiler
 | `rt_sun_cone_shadow_shipped` | lib_6_3 | — | 10,348 | `10eb6d5d00425a085edc6ec3b448e8d8432367adb2ac2b9c87cf3e42dbe877ef` |
 | `rt_lighting_shipped` | lib_6_3 | — | 13,144 | `8d224904b95d6c1c0be72d4533a6a3e00277ae89be999b24934dc06b792a1c91` |
 | `rt_reflections_shipped` | lib_6_3 | — | 9,412 | `f4436189ea527208eba8032df0cc93af4f7cb18974012341142d41efe87af302` |
-| `rt_gbuffer` | cs_6_0 | CSMain | 10,272 | `eb939378e0f1611852f49c1a0d47f2825348664a00dbf69ecb2d6c2dd09619e4` |
+| `rt_gbuffer` | cs_6_0 | CSMain | 11,636 | `bc8b8e65f478f4089414b154b65cef993e20cf898af92769723d806fab0653a5` |
+| `rt_surface_class` | lib_6_3 | — | 7,932 | `812887f7207d2aa4e527c099e9d774d59965991ec3da413aed7802836035fe18` |
 | `rr_prepare` | cs_6_0 | CSMain | 8,588 | `cd1a4b8bac9726f348719c5c10a0b491efe17823328bfab147880c90bade4e74` |
 | `rr_gbuffer_prepare` | cs_6_0 | CSMain | 4,780 | `c20c7fb0978da60ebd1e5383c82dea05872662d16141bef1caeda17dba542c29` |
 | `rr_gbuffer_resolve` | cs_6_0 | CSMain | 5,232 | `f0ff2391425eea8776a13798867d220363c2641dcb54061226db8b466d946203` |
@@ -302,7 +304,7 @@ DXC version, inside the test's ±10 % band.
 (all 19 SHA-256 values unchanged), so the recorded hashes are reproducible on this toolchain.
 
 **The follow-up added no artifact.** The nine new catalog rows are SM 5.1 DXBC compiled at run
-time by `D3DCompile` (§4.5), so the build-time table is still 19 artifacts over 13 sources. The
+time by `D3DCompile` (§4.5), so the build-time table is still 20 artifacts over 14 sources. The
 parity test asserts that no `RuntimeD3DCompile` row appears in `baked_artifacts()` in either the
 DXC-present or DXC-absent build, which is what makes "the blit family is not silently re-targeted
 to SM 6.0" a checked fact rather than a comment.
