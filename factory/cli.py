@@ -2400,10 +2400,16 @@ def check_abi_stub_audit(repo: Path) -> dict:
     unaccounted = [(file_name, name) for file_name, name in stubs if name not in allow]
     stale_allow = sorted(set(allow) - stub_names)
     orphans = [method for method in methods if method.java is None]
-    expected_rows = len(java_exports) + len(additions)
+    # `java_exports` is the frozen v1 snapshot (199). A v2 addition is a real product export
+    # implemented in Rust, so the total the audit/source must account for is frozen + additions.
+    total_exports = len(java_exports) + len(additions)
+    expected_rows = total_exports
 
-    if len(java_exports) != contract["abiExports"]:
-        errors.append(f"expected {contract['abiExports']} Java_* exports, found {len(java_exports)}")
+    if total_exports != contract["abiExports"]:
+        errors.append(
+            f"expected {contract['abiExports']} Java_* exports "
+            f"({len(java_exports)} frozen + {len(additions)} v2), found {total_exports}"
+        )
     if len(java) != contract["abiJavaNatives"]:
         errors.append(f"expected {contract['abiJavaNatives']} Java natives, found {len(java)}")
     if len(orphans) != contract["abiOrphans"]:
@@ -2426,7 +2432,8 @@ def check_abi_stub_audit(repo: Path) -> dict:
     if errors:
         detail = "; ".join(errors[:5])
     else:
-        detail = (f"{len(java_exports)} exports ({len(java)} Java + {len(orphans)} orphans), "
+        detail = (f"{total_exports} exports ({len(java)} Java + {len(orphans)} orphans; "
+                  f"{len(additions)} v2 addition(s)), "
                   f"{len(rows) - len(stubs)} implemented, {len(stubs)} intentional stubs, "
                   "0 unaccounted")
     return {
@@ -2435,7 +2442,8 @@ def check_abi_stub_audit(repo: Path) -> dict:
         "status": status,
         "detail": detail,
         "data": {
-            "exports": len(java_exports),
+            "exports": total_exports,
+            "frozenExports": len(java_exports),
             "javaNatives": len(java),
             "orphans": len(orphans),
             "otherExports": len(other_exports),
@@ -2604,9 +2612,11 @@ def check_abi_contract(repo: Path) -> dict:
             else " (C++ bridge comparison skipped: native/ absent after W7; "
             "snapshot + manifest contract complete)"
         )
+        total_exports = report["frozenExports"] + addition_count
         detail = (
-            f"{report['frozenExports']} exports ({report['javaNatives']} Java + "
-            f"{report['orphans']} orphans); cpp_sigs={report['cppSigs']} "
+            f"{total_exports} exports ({report['frozenExports']} frozen + "
+            f"{addition_count} v2; {report['javaNatives']} Java + {report['orphans']} orphans); "
+            f"cpp_sigs={report['cppSigs']} "
             f"exceptions={len(exceptions)} unlisted=0 stale=0; descriptors "
             f"{report['signatures']}/{report['snapshot']}; additions={addition_count} "
             f"mode={report['additionsMode']}; doc=fresh regen=safe{cpp_note}"

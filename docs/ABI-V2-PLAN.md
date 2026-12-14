@@ -5,6 +5,12 @@ file was changed by this document. The v2 additions slot stays empty (`mode=v1`)
 **Write scope:** this file. **Evidence date:** 2026-12-14, branch `redstone-render`.
 **Owner decisions required:** §8.
 
+> **Update 2026-12-14 (branch `swarm/mc-mdi`):** the first v2 addition has landed —
+> `dx12DrawIndexedBatch` (the terrain per-draw `ChunkSection` root-CBV batch). The contract is now
+> `additionsMode=v2`, **200 exports / 198 Java natives**, with the `abi=2` probe token and a v1
+> serial fallback. This is the owner-gated contract change the memo anticipated; the client smoke
+> is still pending. Details: [MDI-BATCH-2026-12-14.md](MDI-BATCH-2026-12-14.md).
+
 > **Policy conflict, stated up front.** `docs/PRODUCT.md` §8.4 (line 210) says *"no 'V2' docs"* and
 > fixes the canonical doc set at PRODUCT / ARCHITECTURE / STATUS / HARNESS / TESTING / NAMING. This
 > file is a **decision memo**, not a second contract. If the owner takes the additive path, the
@@ -487,11 +493,12 @@ Explicitly **not** recommended:
    §10.3 keeps the public name TBD, so this is a naming decision, not a porting detail.
 4. **What is the acceptable window for one atomic JAR+DLL pair bump** (S3)? Anyone mid-bench on an
    older pair breaks at `System.load`, and the factory client lane caches a jar by hash.
-5. **Keep or delete `Dx12AsyncContext`?** It is setup-only (`dx12AsyncDescriptorCreate` +
-   `dx12AsyncBundlePoolCreate`, `Dx12AsyncContext.java:95-96`, destroyed at `:220-223`) and records
-   no bundle. Deleting the Java side would remove 42 exports' worth of API from the v2 design space
-   and simplify questions 1–2. That deletion is a separate owner call (`STATUS.md:298-305`
-   deliberately made the native exports real first).
+5. **Keep or delete `Dx12AsyncContext`? — resolved 2026-12-14: deleted.** It was setup-only
+   (`dx12AsyncDescriptorCreate` + `dx12AsyncBundlePoolCreate`, destroyed at `close()`) and recorded
+   no bundle. The class, the 42-export native bundle/executor/descriptor/fence path and its tests
+   were removed; the exports stay as typed-failure ABI stubs (199 exports unchanged), which keeps
+   the v2 design space but removes the startup allocation. Evidence:
+   `docs/P33-BUNDLE-DELETE-2026-12-14.md`.
 6. **The two orphans.** Adopt `dx12DrawIndexedIndirectCount` (free: the symbol is already in both
    DLLs) or leave it; drop `dx12RtGbufferWaterMask` at cutover. §3.2 option C is the only "v2
    addition" available today that costs nothing on the native side.

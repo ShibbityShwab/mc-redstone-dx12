@@ -13,6 +13,10 @@ import net.fabricmc.api.Environment;
  * <p>注意：方法名与签名 {@code (JZ)V} 由 native 侧固定查找，必须严格一致；
  * 回调在 native 监控线程上执行，实现须自行保证线程安全，且应尽量短小
  * （内部会删除对应的 global ref，回调结束后该对象不再被引用）。
+ *
+ * <p>2026-12-14: the P33 fence manager was deleted, so
+ * {@code dx12AsyncFenceRegisterCallback} is now a typed-failure stub that never invokes this
+ * callback. The interface stays because the ABI v1 Java declaration names the type.
  */
 @Environment(EnvType.CLIENT)
 public interface Dx12FenceCallback {

@@ -110,9 +110,12 @@ can be picked up by the system-search step (the provider version then carries a
 
 > **Rust product (2026-12-14).** `redstone_ffx::loader` orders candidates by **location**
 > (environment directories for every accepted file name, then the `dx12_mc.dll` directory for
-> every name) and only tries the bare file names when `DX12_ALLOW_SYSTEM_FFX=1` is set. Install
-> QA proved the old file-name-first order let `System32` shadow a bundle that carried only the
-> canonical `amd_fidelityfx_loader_dx12.dll` name
+> every name). There is no bare-name/`PATH`/`System32`/CWD candidate and the old
+> `DX12_ALLOW_SYSTEM_FFX` opt-in is retired. Every load uses `LoadLibraryExW` with
+> `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`, and the loaded module's own
+> `GetModuleFileNameW` path must equal the requested absolute path or the load fails closed
+> (`FfxError::LoadPathMismatch`). Install QA proved the old file-name-first order let `System32`
+> shadow a bundle that carried only the canonical `amd_fidelityfx_loader_dx12.dll` name
 > ([INSTALL-QA-2026-12-14.md](INSTALL-QA-2026-12-14.md) F3,
 > [INSTALL-FIX-2026-12-14.md](INSTALL-FIX-2026-12-14.md)); the frozen C++ oracle keeps the old
 > order and is reference only.
@@ -199,7 +202,7 @@ be loaded if it exports the right symbols.
 
 The five DLLs are the only AMD SDK binaries needed at runtime. The repository has
 one AMD licence text:
-`native/third_party/fsr4/LICENSE-FidelityFX-SDK.md` (992 lines).
+`renderer/LICENSES/AMD-FIDELITYFX-SDK.md` (992 lines).
 
 ### 4.1 Structure of the text
 

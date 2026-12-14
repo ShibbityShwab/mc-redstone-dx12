@@ -84,19 +84,23 @@ use crate::error::{Hr, hr_code};
 // Present modes and buffer counts
 // ---------------------------------------------------------------------------
 
-/// The Java `GpuSurface.PresentMode` ordinals (`surfacePresentModes`, `:511-514`).
+/// The Java `GpuSurface.PresentMode` ordinals.
 ///
-/// DXGI's flip model has no mailbox equivalent; the oracle advertises
-/// `IMMEDIATE=0`, `FIFO=2`, `FIFO_RELAXED=3` and NOT `MAILBOX=1`.
+/// Minecraft 26.4's DXGI surface contract (`D3D12GpuSurface.supportedPresentModes()` and
+/// `D3D12GpuSurface.present()`) is: advertise `{IMMEDIATE, MAILBOX, FIFO}` only when the
+/// swapchain was created with `ALLOW_TEARING`, otherwise `{MAILBOX, FIFO}`; map
+/// `IMMEDIATE -> Present(0, ALLOW_TEARING)`, `MAILBOX -> Present(1, DO_NOT_WAIT)`,
+/// `FIFO -> Present(1, 0)`; never advertise `FIFO_RELAXED` (DXGI's flip model has no
+/// relaxed-vsync equivalent, and Mojang's implementation throws for it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PresentMode {
     /// Present immediately (`syncInterval = 0`; tearing when the swapchain allows it).
     Immediate,
-    /// Mailbox (no DXGI flip-model equivalent; advertised as unsupported).
+    /// Mailbox: `Present(1, DXGI_PRESENT_DO_NOT_WAIT)`, the closest flip-model equivalent.
     Mailbox,
     /// Synchronise to vblank (`Present(1, 0)`).
     Fifo,
-    /// FIFO relaxed (the oracle presents it as FIFO; see [`PresentMode::present_params`]).
+    /// FIFO relaxed: not part of the DXGI flip-model contract, never advertised.
     FifoRelaxed,
 }
 
@@ -109,8 +113,11 @@ impl PresentMode {
         Self::FifoRelaxed,
     ];
 
-    /// The modes the surface advertises (`surfacePresentModes`: `{0, 2, 3}`).
-    pub const SUPPORTED: [Self; 3] = [Self::Immediate, Self::Fifo, Self::FifoRelaxed];
+    /// The modes the surface advertises on a swapchain created with `ALLOW_TEARING`.
+    pub const SUPPORTED_WITH_TEARING: [Self; 3] = [Self::Immediate, Self::Mailbox, Self::Fifo];
+
+    /// The modes the surface advertises on a swapchain without tearing.
+    pub const SUPPORTED_WITHOUT_TEARING: [Self; 2] = [Self::Mailbox, Self::Fifo];
 
     /// The oracle's default (`int presentMode = 2`).
     pub const DEFAULT: Self = Self::Fifo;
@@ -136,33 +143,52 @@ impl PresentMode {
         }
     }
 
-    /// Whether [`Self::SUPPORTED`] contains this mode.
-    pub const fn is_supported(self) -> bool {
-        !matches!(self, Self::Mailbox)
+    /// The modes the surface advertises, matching the swapchain's tearing capability.
+    pub const fn supported(allow_tearing: bool) -> &'static [Self] {
+        if allow_tearing {
+            &Self::SUPPORTED_WITH_TEARING
+        } else {
+            &Self::SUPPORTED_WITHOUT_TEARING
+        }
     }
 
-    /// The oracle's `surfacePresentModes()` result as ordinals: `[0, 2, 3]`.
-    pub const fn supported_ordinals() -> [i32; 3] {
-        [
-            Self::Immediate.ordinal(),
-            Self::Fifo.ordinal(),
-            Self::FifoRelaxed.ordinal(),
-        ]
+    /// Whether this mode is part of the 26.4 DXGI contract for the given swapchain.
+    pub const fn is_supported(self, allow_tearing: bool) -> bool {
+        match self {
+            Self::Immediate => allow_tearing,
+            Self::Mailbox | Self::Fifo => true,
+            Self::FifoRelaxed => false,
+        }
     }
 
-    /// The parameters `presentSurfaceInternal` derives (`:1773-1784`).
+    /// The advertised ordinals for a swapchain with/without tearing: `[0, 1, 2]` / `[1, 2]`.
+    pub const fn supported_ordinals(allow_tearing: bool) -> &'static [i32] {
+        if allow_tearing { &[0, 1, 2] } else { &[1, 2] }
+    }
+
+    /// The 26.4 DXGI present table.
     ///
-    /// `IMMEDIATE` (ordinal 0) presents with `syncInterval = 0` and `ALLOW_TEARING` only when
-    /// the swapchain was created with that flag; every other mode presents `(1, 0)` — including
-    /// `FIFO_RELAXED`, despite the stale header comment that claims it is relaxed.
+    /// `IMMEDIATE` presents with `syncInterval = 0` and `ALLOW_TEARING` only when the swapchain
+    /// was created with that flag; `MAILBOX` is `Present(1, DXGI_PRESENT_DO_NOT_WAIT)`; `FIFO`
+    /// is `Present(1, 0)`. `FIFO_RELAXED` is never advertised; if a direct caller still selects
+    /// it, use FIFO's arguments rather than inventing a relaxed mode DXGI does not have.
     pub const fn present_params(self, allow_tearing: bool) -> PresentParams {
-        let immediate = matches!(self, Self::Immediate);
-        PresentParams {
-            sync_interval: if immediate { 0 } else { 1 },
-            flags: if immediate && allow_tearing {
-                PRESENT_ALLOW_TEARING
-            } else {
-                0
+        match self {
+            Self::Immediate => PresentParams {
+                sync_interval: 0,
+                flags: if allow_tearing {
+                    PRESENT_ALLOW_TEARING
+                } else {
+                    0
+                },
+            },
+            Self::Mailbox => PresentParams {
+                sync_interval: 1,
+                flags: PRESENT_DO_NOT_WAIT,
+            },
+            Self::Fifo | Self::FifoRelaxed => PresentParams {
+                sync_interval: 1,
+                flags: 0,
             },
         }
     }
@@ -186,6 +212,9 @@ impl fmt::Display for PresentMode {
 
 /// `DXGI_PRESENT_ALLOW_TEARING` (`windows` does not export it from the DXGI module).
 pub const PRESENT_ALLOW_TEARING: u32 = 0x0000_0200;
+/// `DXGI_PRESENT_DO_NOT_WAIT`: mailbox-style `Present` that fails rather than blocks when the
+/// previous frame still owns the flip queue.
+pub const PRESENT_DO_NOT_WAIT: u32 = 0x0000_0004;
 
 /// `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` as a plain `u32` for the description and the flags.
 pub const SWAP_CHAIN_FLAG_ALLOW_TEARING: u32 = 0x0000_0800;
@@ -1561,6 +1590,9 @@ fn pump_window_messages(ms: u32) {
 pub const DXGI_STATUS_OCCLUDED: Hr = 0x087A_0001;
 /// `DXGI_STATUS_MODE_CHANGED` (a success HRESULT, `0x087A0002`).
 pub const DXGI_STATUS_MODE_CHANGED: Hr = 0x087A_0002;
+/// `DXGI_ERROR_WAS_STILL_DRAWING` (`0x887A0004`): the failure `Present(1,
+/// DXGI_PRESENT_DO_NOT_WAIT)` returns when the previous frame still owns the flip queue.
+pub const DXGI_ERROR_WAS_STILL_DRAWING: Hr = 0x887A_0004;
 
 /// What a raw `Present` HRESULT means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1571,6 +1603,9 @@ pub enum PresentHr {
     Occluded,
     /// `DXGI_STATUS_MODE_CHANGED`: the display mode changed; mark it suboptimal.
     ModeChanged,
+    /// `DXGI_ERROR_WAS_STILL_DRAWING` from a `DO_NOT_WAIT` (mailbox) present: the previous
+    /// frame is still queued, so this frame was dropped. Not a surface failure.
+    StillDrawing,
     /// A failure HRESULT.
     Failed(Hr),
 }
@@ -1581,6 +1616,8 @@ pub fn classify_present(hr: Hr) -> PresentHr {
         PresentHr::Occluded
     } else if hr == DXGI_STATUS_MODE_CHANGED {
         PresentHr::ModeChanged
+    } else if hr == DXGI_ERROR_WAS_STILL_DRAWING {
+        PresentHr::StillDrawing
     } else if hr & 0x8000_0000 != 0 {
         PresentHr::Failed(hr)
     } else {
@@ -1625,21 +1662,26 @@ mod tests {
     }
 
     #[test]
-    fn present_modes_match_the_oracle_ordinals() {
-        assert_eq!(PresentMode::supported_ordinals(), [0, 2, 3]);
+    fn present_modes_match_the_26_4_dxgi_contract() {
+        assert_eq!(PresentMode::supported_ordinals(true), [0, 1, 2]);
+        assert_eq!(PresentMode::supported_ordinals(false), [1, 2]);
         assert_eq!(PresentMode::from_ordinal(0), Some(PresentMode::Immediate));
         assert_eq!(PresentMode::from_ordinal(1), Some(PresentMode::Mailbox));
         assert_eq!(PresentMode::from_ordinal(2), Some(PresentMode::Fifo));
         assert_eq!(PresentMode::from_ordinal(3), Some(PresentMode::FifoRelaxed));
         assert_eq!(PresentMode::from_ordinal(4), None);
         assert_eq!(PresentMode::from_ordinal(-1), None);
-        assert!(!PresentMode::Mailbox.is_supported());
-        assert!(PresentMode::Immediate.is_supported());
+        assert!(PresentMode::Mailbox.is_supported(false));
+        assert!(PresentMode::Mailbox.is_supported(true));
+        assert!(PresentMode::Immediate.is_supported(true));
+        assert!(!PresentMode::Immediate.is_supported(false));
+        assert!(PresentMode::Fifo.is_supported(false));
+        assert!(!PresentMode::FifoRelaxed.is_supported(true));
         assert_eq!(PresentMode::DEFAULT, PresentMode::Fifo);
     }
 
     #[test]
-    fn present_params_match_the_oracle_present_table() {
+    fn present_params_match_the_26_4_dxgi_present_table() {
         // IMMEDIATE + tearing -> Present(0, ALLOW_TEARING)
         assert_eq!(
             PresentMode::Immediate.present_params(true),
@@ -1656,7 +1698,15 @@ mod tests {
                 flags: 0
             }
         );
-        // FIFO and FIFO_RELAXED are both Present(1, 0) in the oracle.
+        // MAILBOX is Present(1, DXGI_PRESENT_DO_NOT_WAIT) (26.4's DXGI mapping).
+        assert_eq!(
+            PresentMode::Mailbox.present_params(true),
+            PresentParams {
+                sync_interval: 1,
+                flags: PRESENT_DO_NOT_WAIT
+            }
+        );
+        // FIFO and FIFO_RELAXED (never advertised) are Present(1, 0).
         assert_eq!(
             PresentMode::Fifo.present_params(true),
             PresentParams {

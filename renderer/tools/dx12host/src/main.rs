@@ -149,6 +149,16 @@ fn print_device(device: &Device) {
     println!("adapter:  {}", info.summary());
     println!("device:   {}", device.caps().summary());
     println!("caps:     {}", device.capabilities());
+    println!("caps line: {}", device.caps_line());
+    let gate = device.graphics_gate();
+    println!(
+        "gate:     {} requirement=\"{}\"",
+        gate.status_text(),
+        gate.requirement
+    );
+    for note in gate.advisory_lines() {
+        println!("note:     {note}");
+    }
     println!(
         "queue:    direct timestamp_frequency={}",
         device.timestamp_frequency()

@@ -77,9 +77,9 @@ use crate::heap::{
 };
 use crate::swapchain::{
     HdrClock, HdrConfig, HdrDecision, HdrFormatCache, MAX_FLIP_BUFFER_COUNT, MIN_FLIP_BUFFER_COUNT,
-    PRESENT_ALLOW_TEARING, PresentHr, PresentMode, PresentParams, SURFACE_BUFFER_COUNT, SwapChain,
-    SwapChainConfig, SwapChainError, SwapChainFormat, choose_format, classify_present,
-    detect_output, hr_text, resize_should_retry,
+    PresentHr, PresentMode, PresentParams, SURFACE_BUFFER_COUNT, SwapChain, SwapChainConfig,
+    SwapChainError, SwapChainFormat, choose_format, classify_present, detect_output, hr_text,
+    resize_should_retry,
 };
 
 // ---------------------------------------------------------------------------
@@ -615,6 +615,9 @@ pub fn configure_action(
 pub enum PresentStatus {
     /// `S_OK` (or another benign success code).
     Presented,
+    /// `DXGI_ERROR_WAS_STILL_DRAWING` from a mailbox (`DO_NOT_WAIT`) present: the previous
+    /// frame still owns the flip queue, so this frame was dropped. Not a surface failure.
+    Skipped,
     /// `DXGI_STATUS_OCCLUDED`; the surface is suboptimal.
     Occluded,
     /// `DXGI_STATUS_MODE_CHANGED`; the surface is suboptimal.
@@ -1559,18 +1562,24 @@ impl Surface {
 
     /// Present the acquired back buffer.
     ///
-    /// `vsync=false` uses `syncInterval = 0` and `DXGI_PRESENT_ALLOW_TEARING` only when the
-    /// swapchain was created with tearing; `vsync=true` uses `Present(1, 0)`.
+    /// `vsync=true` uses the configured [`PresentMode`](crate::PresentMode)'s 26.4 DXGI table
+    /// (`FIFO -> Present(1, 0)`, `MAILBOX -> Present(1, DO_NOT_WAIT)`); `vsync=false` is the
+    /// explicit immediate override (`Present(0, ALLOW_TEARING)` when the swapchain allowed it).
     /// [`Self::vsync`] returns the configured mode's default. A non-device-lost `Present`
     /// failure is reported through [`PresentOutcome::status`] and `suboptimal` (the oracle
-    /// logged and continued); device loss is [`SurfaceError::DeviceLost`].
+    /// logged and continued); device loss is [`SurfaceError::DeviceLost`]. A mailbox
+    /// `StillDrawing` result is reported as [`PresentStatus::Skipped`] and is not suboptimal.
     pub fn present(
         &mut self,
         device: &Device,
         vsync: bool,
     ) -> Result<PresentOutcome, SurfaceError> {
         let released_index = self.state.begin_present()?;
-        let params = present_params(vsync, self.allow_tearing());
+        let params = if vsync {
+            self.present_mode.present_params(self.allow_tearing())
+        } else {
+            PresentMode::Immediate.present_params(self.allow_tearing())
+        };
         let hr = self.swap_chain_ref()?.present(params);
         let status = match classify_present(hr) {
             PresentHr::Ok => {
@@ -1581,6 +1590,16 @@ impl Surface {
                     params.sync_interval
                 );
                 PresentStatus::Presented
+            }
+            PresentHr::StillDrawing => {
+                // Mailbox semantics: the frame was dropped because the display is still
+                // consuming the previous one. Keep the surface healthy; do not mark it
+                // suboptimal (a reconfigure would not help).
+                diag!(
+                    Level::Debug,
+                    "presentSurface: WAS_STILL_DRAWING (mailbox frame dropped)"
+                );
+                PresentStatus::Skipped
             }
             PresentHr::Occluded => {
                 self.suboptimal = true;
@@ -1954,26 +1973,6 @@ impl Drop for Surface {
     }
 }
 
-/// The `Present` parameters for a `vsync` request; the tearing flag is only passed when the
-/// swapchain was created with `ALLOW_TEARING` (a mismatch is `DXGI_ERROR_INVALID_CALL`).
-pub const fn present_params(vsync: bool, allow_tearing: bool) -> PresentParams {
-    if vsync {
-        PresentParams {
-            sync_interval: 1,
-            flags: 0,
-        }
-    } else {
-        PresentParams {
-            sync_interval: 0,
-            flags: if allow_tearing {
-                PRESENT_ALLOW_TEARING
-            } else {
-                0
-            },
-        }
-    }
-}
-
 /// Run the HDR decision through the oracle's 2 s cache and log the decision line once per miss.
 fn choose_and_log(
     hdr: &HdrConfig,
@@ -1998,8 +1997,11 @@ fn choose_and_log(
 }
 
 /// The present-mode ordinals Java should advertise (`dx12SurfacePresentModes`).
-pub const fn supported_present_modes() -> [i32; 3] {
-    PresentMode::supported_ordinals()
+///
+/// 26.4's DXGI surface advertises `IMMEDIATE` only when the swapchain was created with
+/// `ALLOW_TEARING`; `MAILBOX` and `FIFO` are always present.
+pub const fn supported_present_modes(allow_tearing: bool) -> &'static [i32] {
+    PresentMode::supported_ordinals(allow_tearing)
 }
 
 /// The format-change diagnostic helper for callers that only track formats.
@@ -2011,7 +2013,10 @@ pub fn format_change_recreates_swapchain(current: SwapChainFormat, next: SwapCha
 mod tests {
     use super::*;
     use crate::error::GpuError;
-    use crate::swapchain::{DXGI_STATUS_MODE_CHANGED, DXGI_STATUS_OCCLUDED};
+    use crate::swapchain::{
+        DXGI_ERROR_WAS_STILL_DRAWING, DXGI_STATUS_MODE_CHANGED, DXGI_STATUS_OCCLUDED,
+        PRESENT_ALLOW_TEARING, PRESENT_DO_NOT_WAIT,
+    };
 
     #[test]
     fn surface_config_defaults_match_the_shipped_surface_profile() {
@@ -2272,29 +2277,47 @@ mod tests {
     }
 
     #[test]
-    fn present_params_select_tearing_only_when_the_swapchain_allows_it() {
+    fn present_params_follow_the_26_4_dxgi_present_table() {
         assert_eq!(
-            present_params(false, true),
+            PresentMode::Immediate.present_params(true),
             PresentParams {
                 sync_interval: 0,
                 flags: PRESENT_ALLOW_TEARING
             }
         );
         assert_eq!(
-            present_params(false, false),
+            PresentMode::Immediate.present_params(false),
             PresentParams {
                 sync_interval: 0,
                 flags: 0
             }
         );
         assert_eq!(
-            present_params(true, true),
+            PresentMode::Fifo.present_params(true),
             PresentParams {
                 sync_interval: 1,
                 flags: 0
             }
         );
-        assert_eq!(supported_present_modes(), [0, 2, 3]);
+        // Mailbox is the 26.4 DO_NOT_WAIT mapping, not a silent FIFO.
+        assert_eq!(
+            PresentMode::Mailbox.present_params(true),
+            PresentParams {
+                sync_interval: 1,
+                flags: PRESENT_DO_NOT_WAIT
+            }
+        );
+        assert_eq!(supported_present_modes(true), [0, 1, 2]);
+        assert_eq!(supported_present_modes(false), [1, 2]);
+    }
+
+    #[test]
+    fn mailbox_still_drawing_is_a_skipped_frame_not_a_surface_failure() {
+        assert_eq!(
+            classify_present(DXGI_ERROR_WAS_STILL_DRAWING),
+            PresentHr::StillDrawing
+        );
+        assert_ne!(PresentStatus::Skipped, PresentStatus::Presented);
     }
 
     #[test]

@@ -146,10 +146,11 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   or signed AMD DLLs is reported as a skip with the missing dependency, never as a pass;
   `gpu.evidence` fails the run when no probe actually executed.
 - **W6 static gates (CPU-only).** `static.abi_stub_audit` imports the canonical
-  `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
+  `renderer/tools/abi/` parsers and gates 200 exports / 198 Java / 2 orphans with 0
   unaccounted stubs. `static.abi_contract` re-runs `gen_abi.py --check --json` and pins
   `cpp_sigs=197`, exactly 1 reviewed Java/C++ exception, 0 unlisted/stale, the
-  descriptor chain (197/197) and the additions mode (`additions=0 mode=v1`); the
+  descriptor chain (198/198) and the additions mode (`additions=1 mode=v2`,
+  `dx12DrawIndexedBatch`); the
   `abiContract` expectations live in `policy.json`. After W7 there is no C++ bridge
   source, so the generator reports `cpp_sigs=0` and the gate records the comparison as
   skipped (never as a smaller contract); a `cpp-reference-2026-12-13` checkout restores

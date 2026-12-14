@@ -30,8 +30,10 @@ JNI_CLASS = "com.xgdt.dx12.dx12.Dx12Native"
 # prefix matches no registered class is its own failure state (UNREGISTERED),
 # so it cannot be skipped silently.
 JAVA_FUNC = re.compile(r'pub\s+extern\s+"system"\s+fn\s+(Java_\w+)\s*\(')
+# A typed-failure stub may return a documented negative sentinel (``-1``: no slot / no region /
+# unavailable frame) instead of ``0``; anything else non-default still counts as a wired body.
 DEFAULT = re.compile(
-    r"Ok\(\s*(?:JNI_FALSE|0|0\.0|std::ptr::null_mut\(\)|false|\(\))\s*\)",
+    r"Ok\(\s*(?:JNI_FALSE|0|-[1-9]\d*|0\.0|std::ptr::null_mut\(\)|false|\(\))\s*\)",
 )
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 # A real body reaches into the renderer; a stub only returns a default.

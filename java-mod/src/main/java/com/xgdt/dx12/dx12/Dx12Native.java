@@ -15,6 +15,14 @@ import java.nio.file.StandardCopyOption;
  *
  * The DLL is extracted from the mod JAR into {@code <user.dir>/dx12mod/}
  * so the launcher's working directory always holds a copy that matches the JAR.
+ *
+ * <p>2026-12-14: the idle P33 parallel-bundle / descriptor / fence / executor product path was
+ * deleted. The {@code dx12AsyncBundle*}, {@code dx12AsyncDescriptor*}, {@code dx12AsyncFence*},
+ * {@code dx12AsyncExecutor*}, {@code dx12AsyncPrepare*}, {@code dx12AsyncCurrentFrame*} and
+ * {@code dx12ExecuteBundle} declarations remain only for ABI v1 symbol parity (199 exports); their
+ * native bodies are typed-failure stubs ({@code false}, {@code 0}, or {@code -1}). The live async
+ * submit/present worker ({@code dx12InitAsyncRenderer}, {@code dx12AsyncRender*},
+ * {@code dx12AsyncSendCommandsReady}) is a different family and is unchanged.
  */
 public final class Dx12Native {
     private static boolean loaded = false;
@@ -1357,9 +1365,71 @@ public final class Dx12Native {
     public static native boolean dx12DrawIndexedIndirect(long ctx, long commands,
         long offset, int drawCount);
 
+    /**
+     * ABI v2: record {@code count} {@code DrawIndexedInstanced} calls in one native call,
+     * optionally setting one root CBV before every record.
+     *
+     * <p>{@code cbvIndex == -1} records plain draws (the 26.4 interleaved
+     * {@code multiDrawIndexed} path); otherwise every record sets root parameter
+     * {@code cbvIndex} to {@code cbvBuffers[i] + cbvOffsets[i]} first (the terrain
+     * {@code ChunkSection} path). The caller must have pushed the non-varying descriptors and
+     * bound the PSO/vertex/index state before the call; this export changes none of them.
+     *
+     * <p>Arrays are validated in the bridge (short/negative input is a typed {@code false}, never
+     * a Rust panic). {@code cbvBuffers}/{@code cbvOffsets} may be null/empty when
+     * {@code cbvIndex == -1}.
+     */
+    public static native boolean dx12DrawIndexedBatch(long ctx, int count, int cbvIndex,
+        long[] cbvBuffers, long[] cbvOffsets, int[] indexCounts, int[] firstIndices,
+        int[] baseVertices, int instanceCount, int firstInstance);
+
     /** ExecuteIndirect (DrawInstanced) with the given command buffer. */
     public static native boolean dx12DrawIndirect(long ctx, long commands,
         long offset, int drawCount);
+
+    // -----------------------------------------------------------------------
+    // ABI negotiation
+    // -----------------------------------------------------------------------
+    private static volatile int ABI_LEVEL = 1;
+
+    /** Set once from the {@code dx12CreateDevice} probe string (never from a symbol probe). */
+    public static void setAbiLevel(int level) {
+        ABI_LEVEL = Math.max(1, level);
+    }
+
+    /**
+     * Parse the {@code abi=N} token carried by the {@code dx12CreateDevice} probe string.
+     * Returns 1 when the token is absent or malformed, which is the frozen C++ oracle's case
+     * and the safe serial path. Package-private so the negotiation is unit-tested without a
+     * device.
+     */
+    static int parseAbiLevel(String probe) {
+        if (probe == null) {
+            return 1;
+        }
+        int at = probe.indexOf("abi=");
+        if (at < 0) {
+            return 1;
+        }
+        int i = at + 4;
+        int level = 0;
+        boolean digits = false;
+        while (i < probe.length() && Character.isDigit(probe.charAt(i))) {
+            digits = true;
+            level = level * 10 + (probe.charAt(i) - '0');
+            i++;
+        }
+        return digits && level >= 1 ? level : 1;
+    }
+
+    /** True when the loaded DLL exports the additive ABI v2 batch entry. */
+    public static boolean hasAbiV2() {
+        return ABI_LEVEL >= 2;
+    }
+
+    public static int abiLevel() {
+        return ABI_LEVEL;
+    }
 
     private Dx12Native() {
     }

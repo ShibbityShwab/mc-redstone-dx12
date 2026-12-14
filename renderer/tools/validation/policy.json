@@ -28,6 +28,17 @@
       ],
       "rationale": "AMD's signed FidelityFX denoiser and radiance-cache DLLs record one ResourceBarrier batch that names two of their own internal resources twice (Desc[1]/Desc[7], Desc[2]/Desc[8]). The batch is recorded by the DLL on its own command list, the resources are created and named by the DLL, and the debug layer classifies it WARNING (perf), not an error; there is no code path of ours to fix. `descContains` scopes the allowance to the provider-owned resource names: the same message id against any resource our renderer names (dx12-tex#/dx12-buf#/a surface) is still a violation.",
       "gate": "allowed only when the warning description names one of the descContains resources"
+    },
+    "971": {
+      "name": "PIPELINE_LIBRARY_LOAD_MISS",
+      "severity": "WARNING",
+      "disposition": "probe-expected-miss",
+      "doc": "renderer/docs/PSO-CACHE.md",
+      "descContains": [
+        "ID3D12PipelineLibrary::Load"
+      ],
+      "rationale": "The opt-in PSO-library probe deliberately asks the library for a pipeline name that is not present on its first run, to measure the miss path and prove that a later run hits it. The debug layer emits warning 971 for that expected miss; no rendering call or resource state is involved.",
+      "gate": "allowed only when the description is an ID3D12PipelineLibrary::Load miss; any other 971 is a violation"
     }
   },
   "zeroClassIds": [

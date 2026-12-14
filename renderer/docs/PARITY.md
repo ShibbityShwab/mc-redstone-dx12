@@ -232,6 +232,16 @@ is `inconclusive`, not `pass`. Exact commands, mask rules, preconditions and the
 CPU test/corpus command are in
 [PARITY-REPRO.md](PARITY-REPRO.md) §3 and §5.
 
+Every report also runs a **registration precondition** on every same-side and
+cross-side pair: the harness' `camPose` is the requested pose, not proof that
+the two captures show the same camera (the 2026-12-14 `matrix-attr-nrc-cpp`
+capture is 7.62 px off its reported pose). A phase-correlation median tile
+shift over **1.0 px** makes the verdict `inconclusive` for every gate; all nine
+tile shifts are recorded, nothing is resampled, and
+`--allow-registration-shift "<reason>"` is the only explicit override. The
+method, calibration and waiver semantics are in
+[PARITY-REPRO.md](PARITY-REPRO.md) §4.1.
+
 Historical context: the older `dynamic` gate (`parity_compare --mode dynamic`)
 still exists as the informational whole-frame reading; it applies no parity
 threshold.

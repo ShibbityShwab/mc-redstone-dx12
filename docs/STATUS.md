@@ -397,9 +397,83 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
   refusing. `swarm-rdna-gate` and `swarm-ffx-trust` are implementing the product gates.
-- Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
-  found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
-  AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
+- Prior-art audit (2026-12-14, `docs/PRIOR-ART-2026-12-14.md` + `PRIOR-ART-MINECRAFT`): only four things
+  are true drop-in reuse (AMD signed FFX DLLs/headers, `windows`/`jni` crates, Mojang RenderPearl API);
+  the rest is adapt/reference/bespoke. **Illusion/DXRMC** is the closest public D3D12 Minecraft
+  renderer. 26.4 already exposes `isDXGI`/`dxgiSurface`, `RenderPassLayout` subpasses/OIT, and both
+  `multiDrawIndexed` forms — our adapter misreads/stubs all three. `swarm-mc-subpass`, `mc-mdi`,
+  `mc-surface`, and `prior-illusion` are implementing/auditing them.
+- D3D12 prior-art audit (2026-12-14, `docs/PRIOR-ART-D3D12-2026-12-14.md`): identity PSO cache is
+  already strong but has no disk persistence; resources are committed-only; the P33 bundle executor
+  starts 8 workers + 512 pairs with no Java call sites; the descriptor mirror writes every entry twice.
+  `swarm-pso-cache`, `d3d12-caps`, and `bundle-cleanup` are implementing the low-risk parts. Agility
+  version selection is host-gated by `javaw.exe`, so preview/RDNA4-only features stay out.
+- Opt-in PSO disk cache integrated (2026-12-14, `03b8b19`): `DX12_PSO_CACHE=1` (default off)
+  opens a versioned `ID3D12PipelineLibrary` keyed by the existing `PipelineKey`, with LUID/driver/
+  runtime/SM/compiler/renderer header invalidation, atomic writes and in-memory fallback. 251 GPU and
+  83 native lib tests pass; the GPU probe passes: open 56.6 ms, reopen 2.84 ms, first PSO 38.7 ms,
+  second 0.15 ms, reopen hits=2/misses=0/stores=0.
+- 26.4 native indexed batch integrated (2026-12-14, `b0475cc`): `dx12DrawIndexedBatch` is the first
+  additive ABI-v2 export (198 Java natives / 200 DLL exports; 141 implemented / 59 stubs). Java queues
+  the interleaved terrain triples, native emits one `DrawIndexedInstanced` per record with its own
+  root CBV, and a v1 C++ DLL keeps the serial fallback. Java suite passes; `draw_indexed_batch_gpu`
+  passes (two per-draw CBVs rendered red/green in one batch, 64×8). Terrain 1,188-draw measurement in
+  client is still pending.
+- MDI client A/B (2026-12-14): batch-on/off static **54.15 dB / 0.000523 MAE / 0.014% changed**,
+  **119.86 vs 119.29 fps**. Dynamic pose: **~1,100 draws/frame, ~380 draws/flush, 3 flushes/frame,
+  native 0.20 ms, fallbacks 0**, warm 119.68 vs 119.52 fps (one cold 116.39 run excluded). No missing
+  chunks; the 1.28% dynamic pixel difference is animated sky/water. The batch is enabled by default;
+  ABI v2 is in use and the v1 C++ DLL still falls back to serial.
+- 26.4 DXGI surface fix integrated (2026-12-14, `7493e04`): `preferDXGI` is separate from vsync,
+  `isDXGI()` reports the actual surface, present modes are `{IMMEDIATE,MAILBOX,FIFO}` tear-aware, and
+  `FIFO_RELAXED` is never selectable. Java 30 tests/build pass; Rust 237/85 lib tests pass; 36/36
+  bytecode checks. No client run yet.
+- D3D12 capability gate integrated (2026-12-14, `46ebbd4`): one `[dx12-caps]` line probes shader
+  model, shader cache, OPTIONS12, wave lanes, UMA and LUID; refuses only FL12_1/DXR1.0/SM6.5, with
+  `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` as the parity/offscreen escape. Live host values still need one
+  GPU probe.
+- FFX prior-art audit (2026-12-14, `docs/PRIOR-ART-FFX-2026-12-14.md`): AMD's samples use an explicit
+  path + `LOAD_LIBRARY_SEARCH_*`, not runtime signature checks; they quiesce FG callbacks before
+  destroying contexts, and create NRC contexts synchronously. `swarm-ffx-loader` and `fg-quiesce` are
+  implementing the loader/lifecycle fixes. Runtime trust enforcement stays frozen: every revision still
+  hangs Rust startup, and the audit's recommendation to merge `dfaf8d6` is not accepted until a stack
+  dump explains it.
+- FFX loader hardening integrated (2026-12-14, `0beba75`): `LoadLibraryExW` with DLL-dir/System32
+  dependency search, per-load `GetModuleFileNameW` identity check, no System32/CWD/PATH fallback and
+  no `DX12_ALLOW_SYSTEM_FFX`; upscale context now uses the SEH guard. 103 FFX tests pass; client smoke
+  still pending. `dxcompiler.dll` in `rt/src/dxr/dxc.rs` still uses a bare load (F7 remainder).
+- Frame Generation quiesce integrated (2026-12-14, `c69fff4`): callbacks are cleared first, then
+  `WaitForPresents`, destroy FG, destroy the proxy swapchain, release COM. The resize path uses the
+  FG-only scope so it does not destroy the live proxy surface. 107 FFX tests pass; the client
+  resize-after-present probe is pending. The `set_config_while_attached(false)` latch-only path is a
+  separate open issue.
+- RT/denoise prior-art audit (2026-12-14, `docs/PRIOR-ART-RT-2026-12-14.md`): the G-buffer `3e-4`
+  no-surface rule is also a **166.7-block reversed-Z cutoff**, so direct shadows are removed for far
+  surfaces; the C++ oracle uses `1e-6`. Fixes: surface-class mask + true view-Z, `Load` for 1:1
+  composite inputs, unmodulated `DIRECT_DIFFUSE`, normalized material fractions. RT-depth is integrated
+  **opt-in only** (`120689b`, both switches default off); the cloud self-parity result remains valid,
+  but far-shadow correctness is not covered by it.
+
+- RT-depth opt-in result (2026-12-14): default-off all-on static **PASS 50.38 dB / 0.001354**;
+  `DX12_RT_SURFACE_CLASS=1` alone **FAIL 43.04 dB / 0.004360**. The class switch is therefore not
+  enabled by default; the previous-depth switch is also off. The first feature commit was reverted
+  from the shipped path, then re-integrated behind the opt-in gates. A clean client A/B is still
+  required before either switch can ship on.
+- RT-composite (Load/`DIRECT_DIFFUSE`/material-id) is held on `swarm/rt-composite` (1c86153), not in
+  main. The all-on gate was noisy with transient vertical capture artifacts on both C++ and Rust;
+  no default-on claim is made.
+- NRC binary-analysis doc removed (2026-12-14): it was disassembly of the signed AMD radiance-cache
+  DLL, against the AMD no-RE clause. Replaced by `docs/NRC-CONTRACT.md`, which cites the public SDK
+  radiance-cache guide and MIT sample shader.
+- Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): **F1/F2 are fixed** on
+  main `ce5a86b`. The three RT HLSL sources now live in `renderer/crates/shaders/hlsl/`; a build with
+  `native/shaders/` temporarily renamed still succeeds. Deploy and install-QA read
+  `renderer/LICENSES/AMD-FIDELITYFX-SDK.md`; a deploy installed the 65,770-byte licence from that path.
+  The frozen `native/shaders/` copies remain as oracle provenance until the cutover. **F7 is also
+  fixed** (`fd3d786`): `dxcompiler.dll` has no bare system-search step, every candidate is absolute,
+  and the loaded module path is checked; the real ignored DXC probe found Windows Kits
+  `dxcompiler.dll` 1.9 and compiled a DXIL container. F3-F6 release hardening and owner/legal/signing
+  decisions remain.
 - FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
   `configureSurface`) while C++ passed. The offline single-pass version (`a8ae434`) and the hash-only
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
@@ -409,6 +483,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   validation errors/corruption 0, only documented warnings (`820`:28, `1008`:61), DRED armed 51/51.
   The earlier 27/51 triage fixed probe teardown, NRC buffer state, the 65-DWORD root-signature probe,
   and two RGBA16F ordinals.
+- GPU tier after recovery (2026-12-14, `RUN-20261214-165032-0d3013`): **51/51 probes pass**, after
+  documenting validation warning 971 as the PSO-library probe's expected load miss. MDI and PSO GPU
+  probes pass; factory static/selftest pass.
 - Install QA (2026-12-14, 78 checks): **78/78 pass**. Transactional deploy, file-named `mods/`
   refusal, locked-DLL rollback, payload-equivalence dist check, and location-first FFX loading
   (`DX12_ALLOW_SYSTEM_FFX=1` restores the old fallback) are all verified on scratch instances.
@@ -436,6 +513,27 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   but is empty; an unsnapshotted addition still fails with `snapshot missing Java declaration`, and a
   second C++/Java exception remains an owner contract decision (now visible in `factory/policy.json`
   `abiContract`). No Java, Rust or native source changed.
+- P33 bundle/executor deletion (2026-12-14, branch `swarm/bundle-cleanup`): the idle
+  bundle/descriptor/fence/executor product path was removed. Java `Dx12AsyncContext` (the only
+  caller of `dx12AsyncDescriptorCreate`/`dx12AsyncBundlePoolCreate`) is deleted, so `Dx12Device`
+  no longer starts 8 worker threads or allocates 8x64 = 512 bundle allocator/list pairs at
+  startup. The four `redstone-gpu` modules, their offscreen tests and `native/async_parallel.rs`
+  are deleted; the 42 ABI exports remain as typed-failure stubs (`false`/`0`/`-1`). ABI stays
+  **197 declarations / 199 exports / 2 orphans**; status is now **140 implemented / 59 intentional
+  stubs / 0 unaccounted** (`gen_abi.py --check`, `--verify-dll` 199/199, `--verify-javap`
+  197/197). The live async submit/present worker (`async_render.rs`, `dx12AsyncRender*`) is
+  unchanged: retiring it still needs a same-DLL A/B. Evidence:
+  [P33-BUNDLE-DELETE-2026-12-14.md](P33-BUNDLE-DELETE-2026-12-14.md).
+- 26.4 subpass/OIT and RT composite integrated (2026-12-14): multi-subpass layouts are emulated
+  end/begin with per-subpass attachments; `RenderPassLayouts.OIT` is explicitly refused (input
+  attachments cannot be bound), so classic translucency is used instead of rendering OIT into
+  subpass-0. Composite visibility/denoised/reflection inputs use exact-texel `Load`; DIRECT_DIFFUSE
+  is albedo-free; material type is normalized. Java 35 tests pass; Rust shader/catalog/ffx tests pass.
+  Multi-draw and the opt-in PSO cache are rebasing onto this tree.
+- Combined smoke (2026-12-14, `RUN-20261214-152742-be37cd`): the client launched and stayed up, but
+  `smoke.check` compared the Rust DLL against the old C++ `baseline-matrix.jsonl`: fps -59.5%, no
+  Rust mask readback, missing HUD line. This is a baseline mismatch, not a startup crash; no Rust
+  baseline has been certified yet.
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
@@ -469,6 +567,14 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   10 equivalence tests, ABI v1 unchanged. 26.4 bytecode proves each terrain draw has a **distinct root
   CBV**, so a v1 replay removes **zero JNI calls** and is a net loss. A whole-batch ABI v2 entry has a
   measured 12–13% ceiling; not merged. Next: one `DX12_DRAW_BATCH=1` client diagnostic before authorizing v2.
+- MDI/terrain indexed batch (2026-12-14, branch `swarm/mc-mdi`): first ABI v2 addition
+  (`dx12DrawIndexedBatch`, probe token `abi=2`, 200 exports / 198 Java natives). The 26.4 interleaved
+  `multiDrawIndexed` is now one native batch (packed/validated `firstIndex,indexCount,baseVertex`), and
+  the 1188-draw terrain `DrawSeparate` stream queues its per-draw `ChunkSection` root CBV + arguments and
+  replays them in one native call at flush. `maxDrawIndirectDrawCount` stays **0** (26.3 chunk-loss path
+  still disabled); `multiDrawDirectSeparate` stays false. Java/ABI/Rust CPU tests + an ignored offscreen
+  per-draw-CBV pixel test pass/compile; **no client or GPU run on this branch** — the client smoke and
+  `P3 mdi` payload/attribution are open. Details: [MDI-BATCH-2026-12-14.md](MDI-BATCH-2026-12-14.md).
 - Per-draw optimization (2026-12-14): cached push plans/SRV tables/cached heap handles cut the GPU-layer
   microbenchmark **374 → 127 ns/draw** (LOD shape) and **886 → 166–214 ns/draw** (terrain), validation clean.
   In-client, however, `drawIndexed` only moved **2.53 → 2.22 ms** vs C++ **1.24**, frame **16.2 vs 13.39 ms**,

@@ -93,6 +93,24 @@ class PlanTests(unittest.TestCase):
             self.assertIn(chunk, plan.contents["w2.rs"])
             self.assertEqual(plan.changed_files, [])
 
+    def test_leading_comments_and_attributes_are_preserved(self) -> None:
+        method = make_method()
+        chunk = (
+            "// Binds packed SRV/UAV views and records one Dispatch.\n"
+            "#[allow(clippy::too_many_arguments)]\n"
+            + implemented_chunk(method)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            native_src = write_exports(
+                Path(tmp), {"w2.rs": "//! test\n\nuse super::*;\n\n" + chunk + "\n"}
+            )
+            plan = gen_abi.plan_export_files(
+                [method], native_src, {method.name: "implemented"}
+            )
+            self.assertEqual(plan.preserved_implemented, 1)
+            self.assertIn(chunk, plan.contents["w2.rs"])
+            self.assertEqual(plan.changed_files, [])
+
     def test_refreshes_a_canonical_stub(self) -> None:
         method = make_method(status="stub", ret="void", params=())
         stub = gen_abi.render_stub(method)
@@ -296,6 +314,26 @@ class AuditTests(unittest.TestCase):
             )
             rows = stub_audit.audit(exports)
             self.assertEqual(rows, [("w2.rs", "dx12Test", "STUB")])
+
+    def test_negative_default_is_a_typed_failure_stub(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exports = Path(tmp)
+            (exports / "w6.rs").write_text(
+                export_fn(
+                    gen_abi.SYMBOL_PREFIX + "dx12TypedFailure",
+                    "    env.with_env(|_env| -> JniResult<jint> { Ok(-1) })",
+                )
+                + export_fn(
+                    gen_abi.SYMBOL_PREFIX + "dx12UnexpectedValue",
+                    "    env.with_env(|_env| -> JniResult<jint> { Ok(1) })",
+                ),
+                encoding="utf-8",
+            )
+            rows = stub_audit.audit(exports)
+            self.assertEqual(
+                sorted((name, state) for _, name, state in rows),
+                [("dx12TypedFailure", "STUB"), ("dx12UnexpectedValue", "impl")],
+            )
 
     def test_allowlist_parser(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -536,9 +574,11 @@ class AdditionTests(unittest.TestCase):
         manifest = json.loads(
             (TOOL_DIR / "abi_manifest.json").read_text(encoding="utf-8")
         )
-        manifest["additions"] = [
+        # Append to the repository's declared v2 additions: replacing the list would drop
+        # `dx12DrawIndexedBatch` from the contract and fail earlier with a different error.
+        manifest["additions"].append(
             {"name": "dx12V2Probe", "reason": "unsnapshotted test addition"}
-        ]
+        )
         manifest["methods"].append({
             "name": "dx12V2Probe",
             "semantics": "test addition",
@@ -584,37 +624,38 @@ class RepositoryGateTests(unittest.TestCase):
     def test_contract_status_and_doc_gate(self) -> None:
         proc = self._run("--check")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("implemented=182", proc.stdout)
-        self.assertIn("stubs=17", proc.stdout)
+        self.assertIn("implemented=141", proc.stdout)
+        self.assertIn("stubs=59", proc.stdout)
         self.assertIn("cpp_sigs=197", proc.stdout)
         self.assertIn("cpp_sig_exceptions=1", proc.stdout)
-        self.assertIn("additions=0", proc.stdout)
-        self.assertIn("mode=v1", proc.stdout)
+        self.assertIn("additions=1", proc.stdout)
+        self.assertIn("names=dx12DrawIndexedBatch", proc.stdout)
+        self.assertIn("mode=v2", proc.stdout)
         self.assertIn("doc=fresh", proc.stdout)
 
     def test_contract_json_report(self) -> None:
         proc = self._run("--check", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual(report["javaNatives"], 197)
+        self.assertEqual(report["javaNatives"], 198)
         self.assertEqual(report["frozenExports"], 199)
         self.assertEqual(report["orphans"], 2)
-        self.assertEqual(report["signatures"], 197)
-        self.assertEqual(report["snapshot"], 197)
+        self.assertEqual(report["signatures"], 198)
+        self.assertEqual(report["snapshot"], 198)
         self.assertEqual(report["cppSigs"], 197)
         self.assertEqual(report["cppSigExceptions"], ["dx12AsyncSendCommandsReady"])
         self.assertEqual(report["cppSigUnlisted"], 0)
         self.assertEqual(report["cppSigStale"], 0)
-        self.assertEqual(report["additions"], [])
-        self.assertEqual(report["additionsMode"], "v1")
+        self.assertEqual(report["additions"], ["dx12DrawIndexedBatch"])
+        self.assertEqual(report["additionsMode"], "v2")
         self.assertEqual(report["doc"], "fresh")
         self.assertEqual(report["regen"], "safe")
 
     def test_regeneration_is_safe(self) -> None:
         proc = self._run("--check-regen")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("preserve_implemented=182", proc.stdout)
-        self.assertIn("refresh_stubs=17", proc.stdout)
+        self.assertIn("preserve_implemented=141", proc.stdout)
+        self.assertIn("refresh_stubs=59", proc.stdout)
 
     def test_check_catches_manifest_status_drift(self) -> None:
         manifest = json.loads(
@@ -686,7 +727,7 @@ class RepositoryGateTests(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertEqual(
             (data["exports"], data["implemented"], data["stubs"], data["unaccounted"]),
-            (199, 182, 17, []),
+            (200, 141, 59, []),
         )
         self.assertEqual(data["unregistered"], [])
         self.assertEqual(data["classes"], [gen_abi.JNI_CLASS])

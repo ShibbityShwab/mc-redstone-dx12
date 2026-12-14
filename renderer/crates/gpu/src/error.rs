@@ -73,6 +73,21 @@ pub enum GpuError {
         class: AdapterClass,
     },
 
+    /// The device's graphics capabilities miss a requirement the shipped renderer cannot work
+    /// without (`renderer/docs/DEVICE.md` §3.2).
+    ///
+    /// Only the hard [`crate::caps::PRODUCT_GRAPHICS_REQUIREMENT`] can produce this; optional,
+    /// Agility-only and preview capabilities are notes, never refusals. The text repeats the
+    /// product requirement so a refusal crossing JNI still matches the Java `AdapterGate`.
+    #[error("unsupported graphics capabilities: {failures}; {requirement}")]
+    UnsupportedGraphicsCaps {
+        /// Semicolon-separated `cap=actual<required` list, for example
+        /// `"dxr=0.0<1.0;sm=6.0<6.5"`.
+        failures: String,
+        /// Verbatim [`crate::caps::PRODUCT_GRAPHICS_REQUIREMENT`].
+        requirement: &'static str,
+    },
+
     /// `D3D12CreateDevice` failed at every feature level this foundation requests.
     #[error("D3D12CreateDevice failed at feature levels {levels} (last HRESULT 0x{last_hr:08X})")]
     DeviceCreation {
@@ -159,6 +174,7 @@ impl GpuError {
             Self::NoAdapters
             | Self::AdapterIndex { .. }
             | Self::UnsupportedAdapter { .. }
+            | Self::UnsupportedGraphicsCaps { .. }
             | Self::DeviceMissing
             | Self::CommandSignatureMissing
             | Self::FenceTimeout { .. } => None,
@@ -168,6 +184,11 @@ impl GpuError {
     /// Whether this error is the product gate's unsupported-GPU refusal.
     pub fn is_unsupported_adapter(&self) -> bool {
         matches!(self, Self::UnsupportedAdapter { .. })
+    }
+
+    /// Whether this error is the graphics capability gate's refusal.
+    pub fn is_unsupported_graphics_caps(&self) -> bool {
+        matches!(self, Self::UnsupportedGraphicsCaps { .. })
     }
 
     /// Whether this error represents a removed/hung/reset device.
@@ -267,5 +288,24 @@ mod tests {
         assert!(text.contains("vendor=0x10DE"), "{text}");
         assert!(text.contains("class=non-amd"), "{text}");
         assert!(text.contains("DX12_ALLOW_UNSUPPORTED_ADAPTER=1"), "{text}");
+    }
+
+    #[test]
+    fn the_graphics_capability_refusal_is_typed_and_names_the_requirement() {
+        let error = GpuError::UnsupportedGraphicsCaps {
+            failures: "dxr=0.0<1.0;sm=6.0<6.5".to_owned(),
+            requirement: crate::caps::PRODUCT_GRAPHICS_REQUIREMENT,
+        };
+        assert!(error.is_unsupported_graphics_caps());
+        assert!(!error.is_unsupported_adapter());
+        assert!(!error.is_device_lost());
+        assert_eq!(error.hr(), None);
+        let text = error.to_string();
+        assert!(text.contains("dxr=0.0<1.0;sm=6.0<6.5"), "{text}");
+        // The Java AdapterGate matches this substring to keep the product message.
+        assert!(
+            text.contains("AMD RDNA4 + AMD FidelityFX SDK 2.4 required"),
+            "{text}"
+        );
     }
 }

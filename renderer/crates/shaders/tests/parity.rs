@@ -553,10 +553,11 @@ fn inline_cpp_literals_are_accounted_for() {
     let gbuf_literal = cpp_raw_literal("native/src/rt_gbuffer.cpp", "kGbufShader");
     assert_eq!(
         source_sha256(ShaderId::RtGbuffer),
-        // 2026-12-14 (swarm/rr-cloud): the no-surface classification is the shared
-        // SkyDepth::FAR_EPSILON (3e-4) instead of 1e-6, the motion guide writes the FFX
-        // linear-depth delta from the new PrevW constant, and the block is 56 DWORDs.
-        "864a7706abb004ecd08323eef714000c2240f800bcf7649ddeea648ecc29abe8"
+        // 2026-12-14 (swarm/rt-depth, opt-in default off): the G-buffer carries the `t10`
+        // surface-class mask (opt-in `DX12_RT_SURFACE_CLASS=1`; the 3e-4 depth rule is the
+        // default and fail-open fallback), true view-space depth, and an opt-in previous-frame
+        // depth (`DX12_RT_PREV_DEPTH=1`: previous W row + CPU camera delta); 60-DWORD block.
+        "472d3380af911e859f85e3d8a8bafd507dbd770aed86e33e5244c28c9b04595c"
     );
     assert_ne!(
         normalize_newlines(source(ShaderId::RtGbuffer)),
@@ -924,7 +925,7 @@ fn pending_categories_and_source_only_are_pinned() {
             .iter()
             .all(|shader| shader.compile_path != CompilePath::SourceOnly)
     );
-    assert_eq!(ALL_SHADERS.len(), 22);
+    assert_eq!(ALL_SHADERS.len(), 23);
     assert_eq!(
         PENDING_SHADERS.len(),
         6,

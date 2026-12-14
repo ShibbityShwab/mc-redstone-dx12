@@ -415,7 +415,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPipe
 }
 
 // Creates a hidden Win32 window and returns its HWND.
-// note: 0 Java call sites; kept for device probes
+// note: INTENTIONAL STUB: probe-only hidden HWND; 0 Java call sites
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateHiddenWindow(
     mut env: EnvUnowned<'_>,
@@ -536,6 +536,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyCommandEnco
 }
 
 // Destroys a hidden window.
+// note: INTENTIONAL STUB: probe-only hidden HWND; 0 Java call sites
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DestroyHiddenWindow(
     mut env: EnvUnowned<'_>,
@@ -647,6 +648,40 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed(
             instanceCount,
             firstIndex,
             baseVertex,
+            firstInstance,
+        )
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+// Records a batch of DrawIndexedInstanced calls, optionally setting one root CBV before each (ABI v2).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexedBatch(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    count: jint,
+    cbvIndex: jint,
+    cbvBuffers: jlongArray,
+    cbvOffsets: jlongArray,
+    indexCounts: jintArray,
+    firstIndices: jintArray,
+    baseVertices: jintArray,
+    instanceCount: jint,
+    firstInstance: jint,
+) -> jboolean {
+    env.with_env(|env| -> JniResult<jboolean> {
+        crate::bridge::draw_indexed_batch(
+            env,
+            ctx,
+            count,
+            cbvIndex,
+            cbvBuffers,
+            cbvOffsets,
+            indexCounts,
+            firstIndices,
+            baseVertices,
+            instanceCount,
             firstInstance,
         )
     })

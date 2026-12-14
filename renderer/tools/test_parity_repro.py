@@ -78,7 +78,33 @@ def _base_image(width: int = 160, height: int = 90) -> np.ndarray:
     return np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0).astype(np.float32)
 
 
-def _write_png(path: Path, seed: int, noise: float, wall_delta: float) -> None:
+SCENE_TEXTURE_AMPLITUDE = 0.05
+
+
+def _scene_texture(width: int = 160, height: int = 90) -> np.ndarray:
+    """A shared, deterministic luminance texture for the synthetic captures.
+
+    The A/A pipeline now runs a phase-correlation registration precondition, and
+    phase correlation needs structure: a flat colour ramp (the original synthetic
+    frame) has no reliable peak, so the check would report a false displacement on
+    a test artifact that no real capture resembles. Real captures are textured.
+    This adds the same field to every synthetic frame (and equally to all three
+    channels, so no classifier colour rule changes) before the per-capture noise,
+    which is exactly the shared-scene / independent-noise split of a real A/A
+    pair.
+    """
+    rng = np.random.default_rng(20261214)
+    field = rng.normal(0.0, SCENE_TEXTURE_AMPLITUDE, (height, width)).astype(np.float32)
+    return field[..., None]
+
+
+def _write_png(
+    path: Path,
+    seed: int,
+    noise: float,
+    wall_delta: float,
+    shift: tuple[int, int] = (0, 0),
+) -> None:
     rng = np.random.default_rng(seed)
     img = _base_image()
     h, w = img.shape[:2]
@@ -86,9 +112,12 @@ def _write_png(path: Path, seed: int, noise: float, wall_delta: float) -> None:
         x0 = int(w * 0.47)
         y1 = int(h * 0.70)
         img[:y1, x0:, :] = img[:y1, x0:, :] + np.float32(wall_delta)
+    img = img + _scene_texture(w, h)
     if noise:
         img = img + rng.normal(0.0, noise, img.shape).astype(np.float32)
     img = np.clip(img, 0.0, 1.0)
+    if shift != (0, 0):
+        img = np.roll(np.roll(img, int(shift[1]), 0), int(shift[0]), 1)
     Image.fromarray((img * 255.0 + 0.5).astype(np.uint8), "RGB").save(path)
 
 
@@ -145,6 +174,7 @@ def _write_dynamic_png(
     kept_delta: float = 0.0,
     flip: bool = False,
     blank: bool = False,
+    shift: tuple[int, int] = (0, 0),
 ) -> None:
     """Write a synthetic dynamic-pose capture.
 
@@ -179,9 +209,12 @@ def _write_dynamic_png(
         )
     if flip:
         img = img[::-1, :, :]
+    img = img + _scene_texture(w, h)
     if noise:
         img = img + rng.normal(0.0, noise, img.shape).astype(np.float32)
     img = np.clip(img, 0.0, 1.0)
+    if shift != (0, 0):
+        img = np.roll(np.roll(img, int(shift[1]), 0), int(shift[0]), 1)
     Image.fromarray((img * 255.0 + 0.5).astype(np.uint8), "RGB").save(path)
 
 
@@ -261,6 +294,17 @@ def _write_options(path: Path, max_fps: int = 120) -> None:
     )
 
 
+def fourier_shift(image: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    """Circular sub-pixel translation via a Fourier phase ramp (test helper)."""
+    height, width = image.shape[:2]
+    fx = np.fft.fftfreq(width)[None, :]
+    fy = np.fft.fftfreq(height)[:, None]
+    ramp = np.exp(-2j * np.pi * (fx * dx + fy * dy))
+    spectrum = np.fft.fft2(image)
+    shifted = np.fft.ifft2(spectrum * (ramp[..., None] if image.ndim == 3 else ramp))
+    return np.real(shifted).astype(np.float32)
+
+
 def write_side(
     tmp: Path,
     side: str,
@@ -279,6 +323,7 @@ def write_side(
     kept_delta: float = 0.0,
     flip: bool = False,
     blank: bool = False,
+    shift: tuple[int, int] = (0, 0),
 ) -> Path:
     bench = tmp / "bench"
     bench.mkdir(parents=True, exist_ok=True)
@@ -331,10 +376,12 @@ def write_side(
                     kept_delta=kept_delta if rust_only else 0.0,
                     flip=flip and rust_only,
                     blank=blank,
+                    shift=shift,
                 )
             else:
                 _write_png(png, seed=seed, noise=noise,
-                           wall_delta=wall_delta if side == "rust" else 0.0)
+                           wall_delta=wall_delta if side == "rust" else 0.0,
+                           shift=shift)
             rows.append(
                 _row(
                     side=side,
@@ -429,6 +476,165 @@ class ParityReproTests(unittest.TestCase):
         )
         self.assertEqual(parity_repro.GATES["dynamic-masked"]["min_aa_psnr"], 47.0)
         self.assertTrue(parity_repro.GATES["dynamic-masked"]["masked"])
+
+    def test_registration_threshold_pinned(self) -> None:
+        """The registration threshold is a documented constant, not a tunable."""
+        self.assertEqual(parity_repro.REGISTRATION_METHOD, "phase-correlation-median-tile/1")
+        self.assertEqual(parity_repro.REGISTRATION_TILE_GRID, 3)
+        self.assertEqual(parity_repro.REGISTRATION_MAX_MEDIAN_TILE_PX, 1.0)
+
+    def test_registration_detects_shift_and_records_tiles(self) -> None:
+        """Unit: the estimator measures a known sub-pixel shift and records 9 tiles."""
+        rng = np.random.default_rng(11)
+        frame = rng.random((90, 160)).astype(np.float32)
+        same = parity_repro.registration(frame, frame.copy())
+        self.assertTrue(same["registered"])
+        self.assertLess(same["median_shift_px"], 0.1)
+        self.assertEqual(len(same["tiles"]), 9)
+        self.assertEqual(same["tile_grid"], [3, 3])
+        self.assertEqual(same["threshold_px"], parity_repro.REGISTRATION_MAX_MEDIAN_TILE_PX)
+        for tile in same["tiles"]:
+            self.assertEqual(set(tile), {"row", "col", "dx", "dy", "magnitude"})
+
+        # A 3 px, -2 px displacement must be detected as an unregistered pair
+        # (the reported shift is the vector that would move the second frame
+        # back onto the first, so only the magnitude is fixed).
+        expected = (3.0**2 + 2.0**2) ** 0.5
+        moved = parity_repro.registration(
+            frame, np.roll(np.roll(frame, -2, 0), 3, 1)
+        )
+        self.assertFalse(moved["registered"])
+        self.assertAlmostEqual(moved["median_shift_px"], expected, delta=0.25)
+        self.assertGreaterEqual(moved["max_shift_px"], moved["median_shift_px"])
+        self.assertIsNotNone(moved["max_tile"])
+
+        # The estimator resolves a genuine sub-pixel displacement and the 1.0 px
+        # gate boundary is where it is documented to be: 0.4 px passes, 2 px
+        # does not. (The parabolic peak is a magnitude estimate, not a
+        # calibrated sub-pixel displacement meter; only the gate constant is
+        # pinned here.)
+        small = parity_repro.registration(frame, fourier_shift(frame, 0.4, 0.3))
+        self.assertTrue(small["registered"])
+        self.assertGreater(small["median_shift_px"], 0.1)
+        self.assertLess(small["median_shift_px"], 1.0)
+        over = parity_repro.registration(frame, np.roll(frame, 2, 1))
+        self.assertFalse(over["registered"])
+        self.assertGreater(over["median_shift_px"], 1.0)
+
+        # The gate fails closed on a frame too small to tile.
+        tiny = parity_repro.registration(np.zeros((6, 6), np.float32), np.zeros((6, 6), np.float32))
+        self.assertFalse(tiny["applicable"])
+        self.assertFalse(tiny["registered"])
+
+    def test_registration_matrix_records_every_pair(self) -> None:
+        """Report: every same-side and cross-side pair is registered and recorded."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cpp = write_side(tmp, "cpp")
+            rust = write_side(tmp, "rust", wall_delta=0.0018)
+            rc, report = run_report(tmp, cpp, rust)
+            self.assertEqual(rc, 0, report["reasons"])
+            reg = report["registration"]
+            self.assertTrue(reg["ok"])
+            self.assertTrue(reg["accepted"])
+            self.assertEqual(reg["threshold_px"], 1.0)
+            self.assertEqual(reg["tile_grid"], [3, 3])
+            self.assertEqual(
+                reg["counts"],
+                {"same_side_cpp": 3, "same_side_rust": 3, "cross_side": 9},
+            )
+            self.assertEqual(len(reg["pairs"]), 15)
+            self.assertEqual(reg["misregistered_count"], 0)
+            self.assertFalse(reg["waiver"]["allowed"])
+            for pair in reg["pairs"]:
+                self.assertEqual(len(pair["tiles"]), 9)
+                self.assertLess(pair["median_shift_px"], 0.5)
+                for tile in pair["tiles"]:
+                    magnitude = (tile["dx"] ** 2 + tile["dy"] ** 2) ** 0.5
+                    self.assertAlmostEqual(tile["magnitude"], magnitude, delta=1e-3)
+            check = next(
+                c for c in report["preconditions"]["checks"] if c["name"] == "registration"
+            )
+            self.assertTrue(check["ok"])
+            self.assertIn("15 pairs registered", check["detail"])
+            md = (tmp / "out" / "parity-repro-report.md").read_text(encoding="utf-8")
+            self.assertIn("Registration (phase-correlation median tile shift)", md)
+            self.assertIn("15 pairs registered", md)
+
+    def test_dynamic_masked_misregistration_is_inconclusive(self) -> None:
+        """A shifted masked pair can never pass or fail the dynamic-masked gate."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cpp = write_side(tmp, "cpp", dynamic=True)
+            rust = write_side(tmp, "rust", dynamic=True, shift=(5, 2))
+            rc, report = run_report(tmp, cpp, rust, gate="dynamic-masked")
+            self.assertEqual(rc, 3, report["reasons"])
+            self.assertEqual(report["verdict"], "inconclusive")
+            reg = report["registration"]
+            self.assertFalse(reg["ok"])
+            self.assertGreater(reg["misregistered_count"], 0)
+            same = [p for p in reg["pairs"] if p["kind"] == "same-side"]
+            cross = [p for p in reg["pairs"] if p["kind"] == "cross-side"]
+            self.assertTrue(all(p["registered"] for p in same))
+            self.assertTrue(all(not p["registered"] for p in cross))
+            expected = (5.0**2 + 2.0**2) ** 0.5
+            for pair in cross:
+                self.assertAlmostEqual(pair["median_shift_px"], expected, delta=0.6)
+            check = next(
+                c for c in report["preconditions"]["checks"] if c["name"] == "registration"
+            )
+            self.assertFalse(check["ok"])
+            self.assertIn("registration", " ".join(report["reasons"]))
+            md = (tmp / "out" / "parity-repro-report.md").read_text(encoding="utf-8")
+            self.assertIn("Misregistered pair tile shifts", md)
+
+    def test_registration_waiver_needs_reason_and_is_recorded(self) -> None:
+        """--allow-registration-shift is explicit, reason-bearing and never silent."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cpp = write_side(tmp, "cpp")
+            rust = write_side(tmp, "rust", shift=(5, 2))
+            rc, report = run_report(tmp, cpp, rust)
+            self.assertEqual(rc, 3, report["reasons"])
+            self.assertEqual(report["verdict"], "inconclusive")
+            self.assertFalse(report["registration"]["ok"])
+            self.assertFalse(report["registration"]["waiver"]["allowed"])
+
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                rc_empty = parity_repro.main(
+                    [
+                        "report", "--cpp", str(cpp), "--rust", str(rust),
+                        "--gate", "static",
+                        "--allow-registration-shift", "   ",
+                        "--out-dir", str(tmp / "waiver-reject"),
+                    ]
+                )
+            self.assertEqual(rc_empty, 4)
+            self.assertIn("non-empty reason", err.getvalue())
+
+            reason = (
+                "synthetic camera offset: the rust capture is deliberately shifted "
+                "5,2 px for this test"
+            )
+            rc2, report2 = run_report(
+                tmp, cpp, rust, extra=["--allow-registration-shift", reason]
+            )
+            self.assertIn(report2["verdict"], ("pass", "fail"), report2["reasons"])
+            reg = report2["registration"]
+            self.assertTrue(reg["ok"])
+            self.assertTrue(reg["accepted"])
+            self.assertTrue(reg["waiver"]["used"])
+            self.assertEqual(reg["waiver"]["reason"], reason)
+            check = next(
+                c for c in report2["preconditions"]["checks"] if c["name"] == "registration"
+            )
+            self.assertTrue(check["ok"])
+            self.assertIn("WAIVED", check["detail"])
+            self.assertIn(reason, check["detail"])
+            md = (tmp / "out" / "parity-repro-report.md").read_text(encoding="utf-8")
+            self.assertIn("Waived", md)
+            self.assertIn(reason, md)
 
     def test_pass_across_launches(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -857,6 +1063,43 @@ class CorpusEvidenceTests(unittest.TestCase):
         # Whole-frame stays ~36.4 dB: the mask is doing the scoping, not the gate.
         whole = sorted(m["whole"]["psnr"] for m in cross)
         self.assertAlmostEqual(whole[4], 36.44, delta=0.10)
+
+    def test_real_corpus_registration(self) -> None:
+        """The six committed captures are registered; the known-bad one is caught."""
+        corpus = Path(os.environ["PARITY_CAPTURE_CORPUS"])
+        stems = [
+            "aa-cpp-1", "aa-cpp-2", "aa-cpp-3",
+            "aa-rust-1", "aa-rust-2", "aa-rust-3",
+        ]
+        images = []
+        for stem in stems:
+            path = corpus / f"matrix-{stem}-parity-view-09000.png"
+            self.assertTrue(path.is_file(), f"missing corpus capture {path}")
+            images.append(parity_compare.load(path))
+        worst = 0.0
+        for i in range(len(images)):
+            for j in range(i + 1, len(images)):
+                result = parity_repro.registration(images[i], images[j])
+                self.assertTrue(
+                    result["registered"],
+                    f"{stems[i]} x {stems[j]}: median {result['median_shift_px']:.3f} px",
+                )
+                self.assertEqual(len(result["tiles"]), 9)
+                worst = max(worst, result["median_shift_px"])
+        # Published calibration for this corpus: every pair <= 0.06 px median.
+        self.assertLess(worst, 0.10, f"worst A/A median {worst:.3f} px")
+
+        # The 2026-12-14 evidence defect: matrix-attr-nrc-cpp reports the
+        # canonical camPose but is displaced ~7.62 px. The precondition must
+        # catch it when the capture is present next to the corpus.
+        bad = corpus / "matrix-attr-nrc-cpp-parity-view-09000.png"
+        if bad.is_file():
+            defect = parity_repro.registration(
+                parity_compare.load(corpus / "matrix-aa-cpp-1-parity-view-09000.png"),
+                parity_compare.load(bad),
+            )
+            self.assertFalse(defect["registered"])
+            self.assertGreater(defect["median_shift_px"], 3.0)
 
 
 if __name__ == "__main__":

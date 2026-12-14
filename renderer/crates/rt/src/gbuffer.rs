@@ -1,31 +1,41 @@
-//! W4.7 G-buffer: the canonical guide set, its named descriptor slots and the 48-DWORD
+//! W4.7 G-buffer: the canonical guide set, its named descriptor slots and the 60-DWORD
 //! constants block, plus the `cs_6_0` compute dispatch that writes the guides.
 //!
-//! The pass is a behavioural port of `native/src/rt_gbuffer.cpp` with two deliberate contract
+//! The pass is a behavioural port of `native/src/rt_gbuffer.cpp` with three deliberate contract
 //! changes:
 //!
-//! * **Named slots, no base-offset arithmetic.** 10 SRVs live in their own table at `t0..t9`; the
+//! * **Named slots, no base-offset arithmetic.** 11 SRVs live in their own table at `t0..t10`; the
 //!   6 UAVs live in a second table at `u0..u5`. The C++ oracle merged them on one table with the
 //!   UAV range based at descriptor offset 5 (`kUavBase = kSrvCount`, `rt_gbuffer.cpp:90-92`), the
 //!   exact "write a guide into t0" hazard class this layout removes.
-//! * **A 56-DWORD constant block that the HLSL declares word for word.** `InvVP` (16), `CurVP`
+//! * **A 60-DWORD constant block that the HLSL declares word for word.** `InvVP` (16), `CurVP`
 //!   (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4), the LabPBR header (4) and `PrevW`
-//!   (4, the previous frame's W row for the motion guide's linear-depth delta).
+//!   (4, the previous frame's W row for the motion guide's linear-depth delta), `Flags2` (4, the
+//!   surface-class-mask flag). Total root-constant cost with the two tables is 62 of the 64
+//!   DWORDs D3D12 allows.
+//! * **A true surface class instead of a depth epsilon (OPT-IN, default off).** With
+//!   `DX12_RT_SURFACE_CLASS=1` the no-surface decision is the classifier's `t10` (see
+//!   [`crate::surface_class`]), not `depth <= 3e-4`. The old rule is a 166.7-block reversed-Z
+//!   cutoff that removed direct shadows for far terrain (`docs/PRIOR-ART-RT-2026-12-14.md`
+//!   §5.2/§9.1). Default off: the all-on static wall parity gate regressed with the 2026-12-14
+//!   guide changes, so both switches are held behind [`GuideDepthPolicy`] env vars until a client
+//!   A/B passes. The provenance line reports which source ran (`class=OFF(depth-rule)`,
+//!   `class=MISSING(depth-fallback)` or `class=REAL(primary-coverage)`).
 //!
 //! Outputs (one 3-slot frame ring, `RGBA16F`/`R32F`, left in `NON_PIXEL_SHADER_RESOURCE`):
 //! normals `(octa RG | roughness | material)`, diffuse/specular albedo (sqrt-encoded),
 //! `linearDepth` `0 = sky`, motion `(prevUV-curUV, prevZ-curZ)`, hit count.
 //!
-//! **No-surface classification.** A texel is "no surface" exactly when the raw reversed-Z depth
-//! satisfies the shared [`SkyDepth::is_sky`] rule (`<= 3e-4`): sky, the 26.4 far-plane sky band and
-//! cloud/transparent texels share that band (the parity pose's clouds are ~319 blocks out,
-//! reversed-Z 1.57e-4) — the same rule the NRC sky guard already applies. Those texels get the
-//! `linearDepth = 0` sentinel and neutral guides, so the Ray
-//! Regeneration denoiser passes them through (`linearDepthBounds`) and the RR resolve's own
-//! `linZ == 0` guard leaves their visibility at 1. Before this, only an *exactly* zero depth was
-//! sky, so cloud pixels ran AMD's surface contract with a depth-derived normal and an albedo
-//! estimated from the alpha-blended cloud colour, which is ill-posed and produced a streaked
-//! visibility field over the cloud footprint.
+//! **No-surface classification.** A texel is "no surface" when the surface-class mask says so
+//! (`t10 == 0`: sky, cloud, or geometry the RT scene does not hold). The classifier traces one
+//! primary-coverage ray for the reversed-Z far band, so far terrain the scene holds is a
+//! surface again and keeps its real linear depth. Those texels get the `linearDepth = 0` sentinel
+//! and neutral guides, so the Ray Regeneration denoiser passes them through
+//! (`linearDepthBounds`) and the RR resolve's own `linZ == 0` guard leaves their visibility at 1.
+//! With the switch off (the default) the pass uses the shared [`SkyDepth`] depth rule — exactly
+//! the shipped behaviour — and the provenance line reports `class=OFF(depth-rule)`. If the
+//! switch is on but the classifier has no output this frame, it reports
+//! `class=MISSING(depth-fallback)`.
 //!
 //! The depth handle is the one the mask dispatch received; the motion handle is the shared FSR4
 //! capture's MV texture (the same one `native/src/rt_gbuffer.cpp` consumes), supplied by the JNI
@@ -50,30 +60,142 @@ use crate::dxr::DxrError;
 use crate::materials::MaterialView;
 use crate::stats::{self, R32F_ORDINAL, RGBA16F_ORDINAL};
 
-/// SRVs in the guide table (`t0..t9`).
-pub const SRV_COUNT: u32 = 10;
+/// SRVs in the guide table (`t0..t10`).
+pub const SRV_COUNT: u32 = 11;
 
 /// UAVs in the guide table (`u0..u5`).
 pub const UAV_COUNT: u32 = 6;
 
-/// Root-constant DWORDs: the camera/size/flags block (48) + the LabPBR header (4) + `PrevW` (4).
-pub const CONSTANT_DWORDS: usize = 56;
-
-/// The reversed-Z epsilon that separates a "no surface" texel (sky, the 26.4 far-plane sky band,
-/// cloud/transparent pixels) from real geometry.
+/// Root-constant DWORDs: the camera/size/flags block (48) + the LabPBR header (4) + `PrevW` (4)
+/// + `Flags2` (4).
 ///
-/// This is the shared [`SkyDepth::FAR_EPSILON`] rule the NRC sky guard (`IsSkyDepth`) uses, and the
-/// value the guide HLSL (`GBUF_SKY_EPS`) declares. The two must stay equal: the guide writes the
-/// `linearDepth = 0` sentinel for exactly these texels so the Ray Regeneration denoiser's
-/// `linearDepthBounds` passthrough and the resolve's `linZ == 0` guard leave clouds untouched.
-pub const NO_SURFACE_DEPTH_EPSILON: f32 = SkyDepth::FAR_EPSILON;
+/// The compute root signature also carries the SRV/UAV tables (1 DWORD each), so the D3D12
+/// 64-DWORD root-signature cost is 62.
+pub const CONSTANT_DWORDS: usize = 60;
 
-/// `true` when a raw reversed-Z depth is "no surface" (sky/cloud/far) by the shared [`SkyDepth`]
-/// oracle. This is the CPU mirror of the HLSL `isSky` test; the two are pinned together by
-/// `the_hlsl_uses_the_shared_no_surface_epsilon`.
+/// The depth fallback used ONLY when this frame has no surface-class mask.
+///
+/// This is the shared [`SkyDepth::FAR_EPSILON`] rule. It is deliberately kept identical to the
+/// old behaviour so a frame without the classifier is a fail-open, not a regression; it is no
+/// longer the classification when the mask is present.
+pub const DEPTH_FALLBACK_EPSILON: f32 = SkyDepth::FAR_EPSILON;
+
+/// `true` when a raw reversed-Z depth is "no surface" by the depth **fallback** rule.
+///
+/// This is the CPU mirror of the HLSL's `isSky` branch when `Flags2.x == 0`; the two are pinned
+/// together by `the_hlsl_declares_the_named_tables_and_all_six_outputs` and
+/// `the_depth_rule_is_a_fallback_not_the_classification`.
 #[must_use]
-pub fn is_no_surface_depth(reversed_z: f32) -> bool {
+pub fn is_no_surface_depth_fallback(reversed_z: f32) -> bool {
     SkyDepth::is_sky(reversed_z)
+}
+
+/// Which of the two 2026-12-14 guide-depth changes are enabled for a session.
+///
+/// Both are **opt-in and default off**. The all-on static wall parity gate (C++ oracle vs Rust,
+/// wall ROI PSNR >= 50 dB / MAE <= 0.002) passed at 50.07 dB / 0.001532 without the changes and
+/// failed at 47.93 / 47.39 dB / 0.002132 with both enabled
+/// (`factory/evidence/parity/parity-20261214-163201-06ba`, `-163446-39d1`). The gated wall ROI is
+/// near geometry, whose surface class is identical in both builds (the classifier's near-band
+/// early-out), and the extra error is spread over flat wall pixels while the guide readback's
+/// `motion meanZ` moved from `-8.96` / `-18.73` (legacy) to `0.000` — the regression is the
+/// previous-depth / motion-z change, not the class mask. Until a client A/B has run each switch
+/// in isolation, the default keeps the shipped (oracle-parity) behaviour.
+///
+/// * `surface_class` — set `DX12_RT_SURFACE_CLASS=1` to dispatch `rt_surface_class.hlsl` and let
+///   the G-buffer consume its `t10` class mask (far surfaces keep their real linear depth).
+/// * `prev_depth` — set `DX12_RT_PREV_DEPTH=1` to use the previous frame's **W row**
+///   (floats `3/7/11/15`) plus the camera displacement for the guide's previous linear depth.
+///   Off selects the legacy translation column (`prevViewProj[12..15]`) and a zero delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuideDepthPolicy {
+    /// Dispatch the surface-class mask and let the G-buffer consume it.
+    pub surface_class: bool,
+    /// Use the previous W row + camera delta for the guide's previous linear depth.
+    pub prev_depth: bool,
+}
+
+impl GuideDepthPolicy {
+    /// Environment switch for the surface-class mask (`1`/`on`/`true`/`yes`).
+    pub const SURFACE_CLASS_ENV: &'static str = "DX12_RT_SURFACE_CLASS";
+    /// Environment switch for the previous-depth (W row + camera delta) contract.
+    pub const PREV_DEPTH_ENV: &'static str = "DX12_RT_PREV_DEPTH";
+
+    /// Parse one switch: `1` / `on` / `true` / `yes` (ASCII, case-insensitive, trimmed) is on;
+    /// unset or anything else is off.
+    #[must_use]
+    pub fn flag(value: Option<&str>) -> bool {
+        value.is_some_and(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        })
+    }
+
+    /// Build from explicit switch values (tests and [`Self::from_env`]).
+    #[must_use]
+    pub fn from_values(surface_class: Option<&str>, prev_depth: Option<&str>) -> Self {
+        Self {
+            surface_class: Self::flag(surface_class),
+            prev_depth: Self::flag(prev_depth),
+        }
+    }
+
+    /// Read the two switches from the process environment. Unset / anything else = off.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let class = std::env::var(Self::SURFACE_CLASS_ENV).ok();
+        let prev = std::env::var(Self::PREV_DEPTH_ENV).ok();
+        Self::from_values(class.as_deref(), prev.as_deref())
+    }
+
+    /// Compact provenance label (used by the evidence line).
+    #[must_use]
+    pub fn label(self) -> String {
+        format!(
+            "surface-class={} prev-depth={}",
+            if self.surface_class { "OPT-IN" } else { "off" },
+            if self.prev_depth { "OPT-IN" } else { "off" }
+        )
+    }
+}
+
+/// The guide's surface decision, mirroring the HLSL.
+///
+/// `surface_class` is `None` when the frame has no classifier output (the depth fallback runs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideSurface {
+    /// Sky/cloud/no RT coverage: neutral guides, `linearDepth = 0`.
+    None,
+    /// Opaque surface: real guides.
+    Opaque,
+    /// Water surface: real guides with the water material class.
+    Water,
+}
+
+impl GuideSurface {
+    /// The HLSL's decision, in Rust.
+    ///
+    /// `class_value` is the raw `t10` sample (pass `None` when the mask is absent). `water_mask`
+    /// is the frontend mask's water-surface depth (`0` = no water at this pixel).
+    #[must_use]
+    pub fn classify(reversed_z: f32, class_value: Option<f32>, water_mask: f32) -> Self {
+        let class = class_value.map(crate::surface_class::SurfaceClass::from_value);
+        let no_surface = match class {
+            Some(class) => !class.is_surface(),
+            None => is_no_surface_depth_fallback(reversed_z),
+        };
+        if no_surface {
+            return Self::None;
+        }
+        let mask_water = water_mask > 0.0 && water_mask >= reversed_z;
+        if mask_water || class == Some(crate::surface_class::SurfaceClass::Water) {
+            Self::Water
+        } else {
+            Self::Opaque
+        }
+    }
 }
 
 /// Frame-ring slots (one complete guide set per in-flight frame).
@@ -110,6 +232,9 @@ pub enum GbufSrv {
     Material3 = 8,
     /// LabPBR flags/hash slot.
     Material4 = 9,
+    /// Surface-class mask (`R32F`: 0 none / 1 opaque / 2 water, from
+    /// [`crate::surface_class`]).
+    SurfaceClass = 10,
 }
 
 /// Named UAV slots (u register = index).
@@ -196,11 +321,14 @@ pub struct GbufferInputs<'a> {
     pub colour: Option<&'a Texture>,
     /// `R32F` water mask (`0 = no water at this pixel`).
     pub water_mask: Option<&'a Texture>,
+    /// `R32F` surface-class mask (`0 = none`, `1 = opaque`, `2 = water`). `None` falls back to
+    /// the shared depth rule and the provenance line reports `class=MISSING`.
+    pub surface_class: Option<&'a Texture>,
 }
 
 impl GbufferInputs<'_> {
     /// Names of the guides that are real this frame, for the provenance line.
-    pub fn provenance(&self) -> (&'static str, &'static str, &'static str) {
+    pub fn provenance(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         (
             if self.depth.is_some() {
                 "REAL"
@@ -216,6 +344,11 @@ impl GbufferInputs<'_> {
                 "REAL"
             } else {
                 "absent"
+            },
+            if self.surface_class.is_some() {
+                "REAL"
+            } else {
+                "MISSING"
             },
         )
     }
@@ -351,12 +484,13 @@ impl Default for GbufferConfig {
     }
 }
 
-/// The 56-DWORD constants block, in the shader's register order.
+/// The 60-DWORD constants block, in the shader's register order.
 #[derive(Debug, Clone, Copy)]
 pub struct GbufConstants {
-    /// 56 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
+    /// 60 words: `InvVP` (16), `CurVP` (16), `CameraPos` (4), `Sun` (4), `Size` (4), `Flags` (4),
     /// the LabPBR header `materialRows`/`tableHashSlots`/`sectionHashSlots`/`materialPad` (4) and
-    /// `PrevW` (4, the previous frame's W row for the motion guide's linear-depth delta).
+    /// `PrevW` (4, the previous frame's W row for the motion guide's linear-depth delta),
+    /// `Flags2` (4, `x = 1` when the surface-class mask is real).
     pub words: [u32; CONSTANT_DWORDS],
 }
 
@@ -385,9 +519,14 @@ impl GbufConstants {
 
     /// `InvVP` at words 0..15, `CurVP` at 16..31 and `PrevW` at 52..55.
     ///
-    /// `PrevW` is the W row of the previous frame's world->clip matrix: the same layout the C++
-    /// oracle copies (`memcpy(pc.prevW, cam.prevViewProj + 12, sizeof(float) * 4)`), so the guide
-    /// can write the FFX `motionVectors.z` contract (`PreviousLinearDepth - CurrentLinearDepth`).
+    /// `PrevW` is the **W row** of the previous frame's world->clip matrix. The Java camera block
+    /// stores JOML matrices column-major, so the W row (row 3) is floats `3`, `7`, `11`, `15` —
+    /// *not* `12..15`, which is the translation column. The C++ oracle's
+    /// `memcpy(pc.prevW, cam.prevViewProj + 12, ...)` reads the translation column, whose dot with
+    /// a camera-relative point is `near * Pz` (the `near · view-z` measurement in
+    /// `docs/RR-CLOUD-DENOISE-2026-12-14.md`), not the previous view depth. This port takes the
+    /// W row so the guide writes the FFX `motionVectors.z` contract
+    /// (`PreviousLinearDepth - CurrentLinearDepth`) in true view-space blocks.
     pub fn set_matrices(
         &mut self,
         inv_view_proj: &[f32; 16],
@@ -400,8 +539,10 @@ impl GbufConstants {
         for (index, value) in view_proj.iter().enumerate() {
             self.words[16 + index] = value.to_bits();
         }
-        for (index, value) in prev_view_proj[12..16].iter().enumerate() {
-            self.words[52 + index] = value.to_bits();
+        // The W row of a JOML column-major matrix is row 3: floats 3, 7, 11, 15. Floats 12..15
+        // are the translation column (`near` and the camera offset), not the W row.
+        for (index, element) in [3usize, 7, 11, 15].iter().enumerate() {
+            self.words[52 + index] = prev_view_proj[*element].to_bits();
         }
     }
 
@@ -455,6 +596,39 @@ impl GbufConstants {
         self.words[50] = section_hash_slots;
         self.words[51] = 0;
     }
+
+    /// `Flags2.x = 1` when this frame's surface-class mask (`t10`) is real.
+    ///
+    /// Every word is IEEE-754 binary32 (the HLSL declares `float4 Flags2`).
+    pub fn set_surface_class(&mut self, class_real: bool) {
+        self.words[56] = (u8::from(class_real) as f32).to_bits();
+    }
+
+    /// `Flags2.yzw = previous camera position - current camera position` (world blocks).
+    ///
+    /// The Java camera block's `prevViewProj` is `projection * viewRotation` — **translation
+    /// free**, so its W row alone describes the previous frame's view axes, not the previous
+    /// camera position. The previous view depth of a world point therefore needs the camera
+    /// displacement: `P_prev = P_cur - (previous - current)`. The delta is cached on the CPU
+    /// (`GbufferRuntime::last_camera_position`), so no extra DWORDs are needed.
+    pub fn set_prev_camera_delta(&mut self, delta: [f32; 3]) {
+        for (index, value) in delta.iter().enumerate() {
+            self.words[57 + index] = value.to_bits();
+        }
+    }
+
+    /// Legacy previous-depth contract (`GuideDepthPolicy::prev_depth == false`): overwrite
+    /// `PrevW` (words 52..55) with floats `12..15` of `prevViewProj` — the translation column.
+    ///
+    /// This reproduces the pre-2026-12-14 guide (`dot(PrevW, (P,1)) = near * Pz`) exactly, which
+    /// is what the C++ oracle's `gPrevW` reads. Pair it with a zero camera delta
+    /// ([`Self::set_prev_camera_delta([0.0; 3])`]) so the shader's
+    /// `dot(PrevW, float4(P - Flags2.yzw, 1.0))` reduces to the legacy expression.
+    pub fn set_prev_w_legacy(&mut self, prev_view_proj: &[f32; 16]) {
+        for (index, element) in [12usize, 13, 14, 15].iter().enumerate() {
+            self.words[52 + index] = prev_view_proj[*element].to_bits();
+        }
+    }
 }
 
 /// The guide set's row layout, for the output descriptors.
@@ -479,6 +653,7 @@ pub const LAYOUT: GuideLayout = GuideLayout {
         GbufSrv::Material2,
         GbufSrv::Material3,
         GbufSrv::Material4,
+        GbufSrv::SurfaceClass,
     ],
     uav: [
         GbufUav::Normals,
@@ -861,6 +1036,8 @@ fn write_words(buffer: &mut Buffer, words: &[u32]) -> Result<(), DxrError> {
 #[derive(Debug, Default)]
 pub struct GbufferRuntime {
     config: GbufferConfig,
+    /// The opt-in guide-depth switches; both default off (see [`GuideDepthPolicy`]).
+    depth_policy: GuideDepthPolicy,
     pipeline: Option<ComputePipeline>,
     dummies: Option<Dummies>,
     slots: Vec<GuideSlot>,
@@ -875,6 +1052,13 @@ pub struct GbufferRuntime {
     last_depth_real: bool,
     last_motion_real: bool,
     last_water_real: bool,
+    last_class_real: bool,
+    /// Previous frame's camera position, for the motion guide's z delta.
+    ///
+    /// The Java camera block's `prevViewProj` is translation-free, so the previous view depth
+    /// needs the camera displacement (`prev - cur`); this is the only non-local state the
+    /// previous W row cannot supply. Cleared on enable so a stale history cannot leak.
+    last_camera_position: Option<[f32; 3]>,
     readback_done: bool,
     /// LabPBR structured buffers for `t5..t9`, created on the first dispatch.
     material_gpu: Option<MaterialBuffers>,
@@ -895,6 +1079,18 @@ impl GbufferRuntime {
         }
     }
 
+    /// The opt-in guide-depth switches in effect (both off by default).
+    pub const fn depth_policy(&self) -> GuideDepthPolicy {
+        self.depth_policy
+    }
+
+    /// Replace the opt-in guide-depth switches. The session calls this once at creation with
+    /// [`GuideDepthPolicy::from_env`]; tests call it directly. `new()` always starts off/off so
+    /// a developer environment variable can never change a unit test.
+    pub fn set_depth_policy(&mut self, policy: GuideDepthPolicy) {
+        self.depth_policy = policy;
+    }
+
     /// `dx12RtGbufferConfigure`: the driver-managed enable latch.
     pub fn set_enabled(&mut self, enabled: bool) -> bool {
         if self.config.enabled == enabled {
@@ -906,6 +1102,7 @@ impl GbufferRuntime {
             // ring may still hold the previous consumer's frames.
             self.frames_since_enable = 0;
             self.readback_done = false;
+            self.last_camera_position = None;
             self.status = "gbuffer: enabled (waiting for the first dispatch)".to_owned();
         } else {
             self.status = "gbuffer: disabled (no consumer)".to_owned();
@@ -984,12 +1181,24 @@ impl GbufferRuntime {
                 "absent"
             },
         );
+        let class = if self.last_class_real {
+            "REAL(primary-coverage)"
+        } else if self.depth_policy.surface_class {
+            "MISSING(depth-fallback)"
+        } else {
+            "OFF(depth-rule)"
+        };
+        let prev_depth = if self.depth_policy.prev_depth {
+            "view-wrow"
+        } else {
+            "legacy(prevW+12)"
+        };
         format!(
             "guides normal=DERIVED(depth,silhouette-guarded,SHARED) \
              albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) \
              roughness=TABLE(default {:.2}{}) material=TABLE(0=opaque{}) \
-             labpbr={} depth={depth} motion={motion} \
-             no-surface=sky+cloud+far(reversed-Z<={:.1e}) signal=direct-diffuse",
+             labpbr={} depth={depth} motion={motion} class={class} prev-depth={prev_depth} \
+             no-surface=sky+cloud+water{fallback} signal=direct-diffuse",
             self.config.default_roughness,
             if self.last_water_real {
                 format!("/water {:.2}", self.config.water_roughness)
@@ -1005,7 +1214,11 @@ impl GbufferRuntime {
             } else {
                 "MISSING (no material table)".to_owned()
             },
-            NO_SURFACE_DEPTH_EPSILON,
+            fallback = if self.last_class_real {
+                String::new()
+            } else {
+                format!("(depth rule {:.1e})", DEPTH_FALLBACK_EPSILON)
+            },
         )
     }
 
@@ -1373,6 +1586,16 @@ impl GbufferRuntime {
                 let view = SrvViewDescription::for_texture(texture.description(), 0, 1)?;
                 writer.write_texture_srv(pipeline.srv_slot(set, index as u32), texture, &view)?;
             }
+            // t10 is the surface-class mask, named like every other guide input (never an
+            // arithmetic base offset). Always bound so the table is fully initialised; the
+            // shader reads it only when `Flags2.x` says this frame has one.
+            let class = inputs.surface_class.unwrap_or(&dummies.r32_zero);
+            let class_view = SrvViewDescription::for_texture(class.description(), 0, 1)?;
+            writer.write_texture_srv(
+                pipeline.srv_slot(set, GbufSrv::SurfaceClass as u32),
+                class,
+                &class_view,
+            )?;
             // t5..t9 are the oracle's LabPBR structured buffers, one SRV each.
             let buffers: [(&Buffer, u32, u32); 5] = [
                 (&material_buffers.table, 16, material_rows.max(1)),
@@ -1421,6 +1644,7 @@ impl GbufferRuntime {
             inputs.visibility,
             inputs.colour,
             inputs.water_mask,
+            inputs.surface_class,
         ]
         .into_iter()
         .flatten()
@@ -1450,6 +1674,29 @@ impl GbufferRuntime {
         );
         constants.set_sources(inputs.water_mask.is_some(), inputs.visibility.is_some());
         constants.set_materials(material_rows, table_hash_slots, section_hash_slots);
+        constants.set_surface_class(inputs.surface_class.is_some());
+        // Guide-depth policy (both switches opt-in, default off — see `GuideDepthPolicy`):
+        // * prev_depth on: `PrevW` = previous W row {3,7,11,15}, `Flags2.yzw` = prev - cur
+        //   camera position -> the shader's `dot(PrevW, (P - Flags2.yzw, 1))` is view-space depth.
+        // * prev_depth off: `PrevW` = the legacy translation column (floats 12..15) and a zero
+        //   delta -> the same shader expression reduces to the shipped `dot(prev[12..15], (P,1))`.
+        if !self.depth_policy.prev_depth {
+            constants.set_prev_w_legacy(&camera.prev_view_proj);
+        }
+        // The previous view-projection is rotation-only, so the previous view depth needs the
+        // camera displacement. No previous frame = a zero delta (the first frame has no history).
+        let camera_delta = if self.depth_policy.prev_depth {
+            self.last_camera_position.map_or([0.0; 3], |previous| {
+                [
+                    previous[0] - camera.position[0],
+                    previous[1] - camera.position[1],
+                    previous[2] - camera.position[2],
+                ]
+            })
+        } else {
+            [0.0; 3]
+        };
+        constants.set_prev_camera_delta(camera_delta);
         compute::dispatch(context, pipeline, set, &constants.words, width, height)?;
 
         // Leave every output where the guide contract says consumers find it. The transition is a
@@ -1468,6 +1715,8 @@ impl GbufferRuntime {
         self.last_depth_real = inputs.depth.is_some();
         self.last_motion_real = inputs.motion.is_some();
         self.last_water_real = inputs.water_mask.is_some();
+        self.last_class_real = inputs.surface_class.is_some();
+        self.last_camera_position = Some(camera.position);
         // Report LabPBR as REAL only when the shader's full lookup can run (table + hashes).
         let labpbr_usable = material_rows > 0 && table_hash_slots > 0 && section_hash_slots > 0;
         self.last_material_rows = if labpbr_usable { material_rows } else { 0 };
@@ -1475,10 +1724,10 @@ impl GbufferRuntime {
         self.status = "gbuffer: ready".to_owned();
         counter!("rt.gbuffer.frames").inc();
         if self.frames == 1 {
-            let (depth, motion, water) = inputs.provenance();
+            let (depth, motion, water, class) = inputs.provenance();
             evidence(format!(
                 "gbuffer: first frame built {width}x{height} colour={} visibility={} water={} \
-                 depth={depth} motion={motion} | {}",
+                 class={class} depth={depth} motion={motion} policy=[{}] | {}",
                 if inputs.colour.is_some() {
                     "REAL"
                 } else {
@@ -1490,11 +1739,12 @@ impl GbufferRuntime {
                     "MISSING"
                 },
                 water,
+                self.depth_policy.label(),
                 self.provenance_line(),
             ));
         } else if self.frames % 600 == 0 {
             evidence(format!(
-                "gbuffer ok #{}: {width}x{height} slot={} depth={} motion={} water={}",
+                "gbuffer ok #{}: {width}x{height} slot={} depth={} motion={} water={} class={} policy=[{}]",
                 self.frames,
                 set,
                 if self.last_depth_real {
@@ -1512,6 +1762,14 @@ impl GbufferRuntime {
                 } else {
                     "absent"
                 },
+                if self.last_class_real {
+                    "REAL"
+                } else if self.depth_policy.surface_class {
+                    "MISSING"
+                } else {
+                    "OFF"
+                },
+                self.depth_policy.label(),
             ));
         }
         Ok(set)
@@ -1648,16 +1906,20 @@ mod tests {
         }
         // The UAV table starts at its own offset 0, so a UAV can never alias an SRV slot.
         assert_ne!(GbufUav::Normals as u32, GbufSrv::Depth as u32 + SRV_COUNT);
-        assert_eq!(SRV_COUNT + UAV_COUNT, 16, "two tables of 10 + 6");
+        assert_eq!(SRV_COUNT + UAV_COUNT, 17, "two tables of 11 + 6");
+        assert_eq!(GbufSrv::SurfaceClass as u32, 10);
         assert_eq!(RING_SLOTS, 3);
     }
 
     #[test]
-    fn the_constants_block_is_56_dwords() {
+    fn the_constants_block_is_60_dwords_and_fits_the_root_signature_budget() {
         let constants = GbufConstants::zeroed();
         assert_eq!(constants.words.len(), CONSTANT_DWORDS);
-        assert_eq!(CONSTANT_DWORDS * 4, 224, "56 DWORDs = 224 B");
-        assert_eq!(std::mem::size_of::<GbufConstants>(), 56 * 4);
+        assert_eq!(CONSTANT_DWORDS * 4, 240, "60 DWORDs = 240 B");
+        assert_eq!(std::mem::size_of::<GbufConstants>(), 60 * 4);
+        // D3D12 root-signature cost: 1 DWORD per 32-bit constant + 1 per descriptor table.
+        // 60 constants + the SRV table + the UAV table = 62 of the 64 allowed (`AGENTS.md` §6).
+        assert!(CONSTANT_DWORDS as u32 + 2 <= 64);
     }
 
     #[test]
@@ -1677,6 +1939,8 @@ mod tests {
         constants.set_frame(7, true);
         constants.set_sources(true, false);
         constants.set_materials(12, 2048, 4096);
+        constants.set_surface_class(true);
+        constants.set_prev_camera_delta([0.5, -2.0, 4.0]);
         assert_eq!(f32::from_bits(constants.words[0]), 1.0);
         assert_eq!(f32::from_bits(constants.words[16]), 1.0);
         assert_eq!(f32::from_bits(constants.words[32]), 1.0);
@@ -1698,35 +1962,65 @@ mod tests {
         assert_eq!(constants.words[49], 2048, "table hash slots");
         assert_eq!(constants.words[50], 4096, "section hash slots");
         assert_eq!(constants.words[51], 0, "material pad");
-        // PrevW = floats 12..15 of prevViewProj (the oracle's `cam.prevViewProj + 12`).
-        for index in 0..4 {
+        // PrevW = the W row (floats 3/7/11/15), NOT the translation column (12..15).
+        for (slot, index) in [3usize, 7, 11, 15].iter().enumerate() {
             assert_eq!(
-                f32::from_bits(constants.words[52 + index]),
-                12.0 + index as f32,
-                "PrevW"
+                f32::from_bits(constants.words[52 + slot]),
+                *index as f32,
+                "PrevW[{slot}] must be prevViewProj[{index}]"
             );
         }
+        assert_eq!(f32::from_bits(constants.words[56]), 1.0, "class real");
+        assert_eq!(f32::from_bits(constants.words[57]), 0.5, "prev camera dx");
+        assert_eq!(f32::from_bits(constants.words[58]), -2.0, "prev camera dy");
+        assert_eq!(f32::from_bits(constants.words[59]), 4.0, "prev camera dz");
     }
 
     #[test]
-    fn the_no_surface_classification_is_the_shared_sky_depth_rule() {
-        // Exact-GF sky clear, the measured 26.4 far-plane band, and cloud/far texels: no surface.
-        assert!(is_no_surface_depth(0.0));
-        assert!(is_no_surface_depth(SkyDepth::MEASURED_FAR_SKY));
-        assert!(is_no_surface_depth(1.569e-4), "cloud band");
-        assert!(
-            is_no_surface_depth(SkyDepth::FAR_EPSILON),
-            "boundary is inclusive"
+    fn the_depth_rule_is_a_fallback_not_the_classification() {
+        // The fallback (no classifier this frame) keeps the old shared `SkyDepth` rule.
+        assert!(is_no_surface_depth_fallback(0.0));
+        assert!(is_no_surface_depth_fallback(SkyDepth::MEASURED_FAR_SKY));
+        assert!(is_no_surface_depth_fallback(1.569e-4), "cloud band");
+        assert!(is_no_surface_depth_fallback(SkyDepth::FAR_EPSILON));
+        assert!(!is_no_surface_depth_fallback(2.5e-3));
+        assert!(!is_no_surface_depth_fallback(0.5));
+        // Fail-open to the exact old rule: only a non-negative depth at/below the epsilon is
+        // no-surface, so an impossible depth stays a surface (as shipped).
+        assert!(!is_no_surface_depth_fallback(-1.0));
+        assert!(!is_no_surface_depth_fallback(f32::NAN));
+        assert!(!is_no_surface_depth_fallback(f32::INFINITY));
+        assert_eq!(DEPTH_FALLBACK_EPSILON, 3.0e-4);
+
+        // With the classifier the same far-band depth is a SURFACE when the ray hit geometry:
+        // that is the whole correction (far terrain keeps its direct sun shadow).
+        assert_eq!(
+            GuideSurface::classify(SkyDepth::MEASURED_FAR_SKY, Some(1.0), 0.0),
+            GuideSurface::Opaque
         );
-        // Real geometry: 2.5e-3 reversed-Z is ~20 blocks (beyond ~167 blocks is inside the band by
-        // design, the NRC rule's documented acceptance).
-        assert!(!is_no_surface_depth(2.5e-3));
-        assert!(!is_no_surface_depth(0.5));
-        // `is_sky` rejects what cannot be a reversed-Z surface depth.
-        assert!(!is_no_surface_depth(-1.0));
-        assert!(!is_no_surface_depth(f32::NAN));
-        assert!(!is_no_surface_depth(f32::INFINITY));
-        assert_eq!(NO_SURFACE_DEPTH_EPSILON, 3.0e-4);
+        // A miss is sky/cloud: neutral.
+        assert_eq!(
+            GuideSurface::classify(SkyDepth::MEASURED_FAR_SKY, Some(0.0), 0.0),
+            GuideSurface::None
+        );
+        // Water class, and the existing frontend water mask, both select the water path.
+        assert_eq!(
+            GuideSurface::classify(1.0e-6, Some(2.0), 0.0),
+            GuideSurface::Water
+        );
+        assert_eq!(
+            GuideSurface::classify(2.5e-3, Some(1.0), 2.6e-3),
+            GuideSurface::Water
+        );
+        // No mask: the fallback decides, exactly like the ship before this change.
+        assert_eq!(
+            GuideSurface::classify(1.569e-4, None, 0.0),
+            GuideSurface::None
+        );
+        assert_eq!(
+            GuideSurface::classify(2.5e-3, None, 0.0),
+            GuideSurface::Opaque
+        );
     }
 
     #[test]
@@ -1743,6 +2037,7 @@ mod tests {
             "MaterialGrids : register(t7)",
             "MaterialSectionHash : register(t8)",
             "MaterialFlags : register(t9)",
+            "SurfaceClassTex : register(t10)",
             "NormalsOut : register(u0)",
             "DiffuseOut : register(u1)",
             "SpecularOut : register(u2)",
@@ -1754,14 +2049,17 @@ mod tests {
         ] {
             assert!(source.contains(needle), "missing {needle}");
         }
-        // The no-surface rule is the shared `SkyDepth::FAR_EPSILON` (3e-4), not 1e-6: sky, the
-        // 26.4 far-plane band and cloud/transparent texels all get the 0 sentinel.
-        assert!(source.contains("GBUF_SKY_EPS 3e-4"));
-        assert!(source.contains("(depth >= 0.0) && (depth <= GBUF_SKY_EPS)"));
+        // The class mask decides; the depth rule is the documented fallback only.
+        assert!(source.contains("SurfaceClassTex.Load(int3(px, 0))"));
+        assert!(source.contains("classReal = Flags2.x > 0.5"));
+        assert!(source.contains("GBUF_DEPTH_FALLBACK_EPS 3e-4"));
+        assert!(!source.contains("GBUF_SKY_EPS"));
         assert!(source.contains("LinearDepthOut[id.xy] = 0.0"));
         // The motion guide's B channel is the FFX contract (Previous - Current linear depth).
         assert!(source.contains("float4 PrevW;"));
-        assert!(source.contains("dot(PrevW, float4(P, 1.0))"));
+        // ... expressed in the previous camera's frame (prevViewProj is translation-free).
+        assert!(source.contains("const float3 prevRelative = P - Flags2.yzw;"));
+        assert!(source.contains("dot(PrevW, float4(prevRelative, 1.0))"));
         assert!(source.contains("prevLinearDepth - linearDepth"));
         // The LabPBR lookup is guarded exactly like the oracle's `gMaterialRows == 0` path.
         assert!(
@@ -1785,6 +2083,7 @@ mod tests {
             "uint sectionHashSlots;",
             "uint materialPad;",
             "float4 PrevW;",
+            "float4 Flags2;",
         ];
         let mut offset = 0;
         for declaration in order {
@@ -1797,8 +2096,8 @@ mod tests {
             );
             offset = position;
         }
-        // 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 = 56 DWORDs; the Rust setters use exactly these offsets.
-        assert_eq!(16 + 16 + 4 * 4 + 4 + 4, CONSTANT_DWORDS);
+        // 16 + 16 + 4*7 = 60 DWORDs; the Rust setters use exactly these offsets.
+        assert_eq!(16 + 16 + 4 * 7, CONSTANT_DWORDS);
     }
 
     #[test]
@@ -1872,6 +2171,232 @@ mod tests {
         let mut nan = floats;
         nan[20] = f32::NAN;
         assert!(CameraBlock::parse(&nan).is_err(), "non-finite matrix");
+    }
+
+    /// The projection Minecraft 26.4's `Projection.getMatrix` builds: JOML
+    /// `setPerspective(fov, aspect, zFar, zNear, zZeroToOne = true)` — the zNear/zFar arguments
+    /// swapped, which is the reversed-Z convention (`native/` and `Dx12LodRenderer` both document
+    /// the `near/z` mapping). The far plane is infinite, so the depth is exactly `near/z`.
+    fn mc_projection(aspect: f32) -> [f32; 16] {
+        let fov_y = 70.0f32.to_radians();
+        let tan_half = (fov_y * 0.5).tan();
+        let near = 0.05f32;
+        let mut m = [0.0f32; 16];
+        // JOML column-major: array index = column * 4 + row.
+        m[0] = 1.0 / (tan_half * aspect);
+        m[5] = 1.0 / tan_half;
+        // zFar = infinity branch of `setPerspective(zZeroToOne = true)`:
+        // m22 = 0 - 1e-6, m32 = zNear (the finite far plane would subtract `near/far`).
+        m[10] = -1e-6;
+        m[11] = -1.0; // W row z coefficient: clip.w = -z_view
+        m[14] = near; // z translation (clip.z constant term)
+        m[15] = 0.0;
+        m
+    }
+
+    fn dot4(row: [f32; 4], point: [f32; 4]) -> f32 {
+        row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3] * point[3]
+    }
+
+    #[test]
+    fn the_guide_depth_is_the_view_axis_distance() {
+        // The audit's `near · view-z` measurement came from the C++ oracle's `gPrevW`:
+        // `memcpy(..., prevViewProj + 12, ...)` copies the TRANSLATION column, and its dot with
+        // the camera-relative point is `near * Pz`, not the view depth. The Rust guide must use
+        // the W row (floats 3/7/11/15); this test proves the arithmetic from the Java layout.
+        let projection = mc_projection(16.0 / 9.0);
+        let translation_column = [
+            projection[12],
+            projection[13],
+            projection[14],
+            projection[15],
+        ];
+        let w_row = [projection[3], projection[7], projection[11], projection[15]];
+        assert_eq!(
+            w_row,
+            [0.0, 0.0, -1.0, 0.0],
+            "the W row of the MC projection"
+        );
+        assert_eq!(
+            translation_column,
+            [0.0, 0.0, 0.05, 0.0],
+            "floats 12..15 are the near-plane translation, not the W row"
+        );
+
+        // The camera looks down -Z: a point `d` blocks in front is camera-relative (0, 0, -d).
+        for d in [0.5f32, 4.0, 200.0, 319.0] {
+            let point = [0.0, 0.0, -d, 1.0];
+            // `clip.w` (the HLSL `mul(CurVP, ...)w`) is the W-row dot: the view-axis distance.
+            assert!(
+                (dot4(w_row, point) - d).abs() < 1e-3,
+                "clip.w must be the view depth at {d} blocks"
+            );
+            // The translation column is *not* the depth: at 319 blocks it is -15.95, the
+            // `near · Pz` quantity the old guide stored.
+            assert!(
+                (dot4(translation_column, point) + 0.05 * d).abs() < 1e-3,
+                "floats 12..15 give near * Pz"
+            );
+            // The reversed-Z depth is `near/z`, so the old `depth <= 3e-4` rule cut at 166.7
+            // blocks — the reason far terrain lost its shadow.
+            let reversed_z = 0.05 / d;
+            assert!((reversed_z - 0.05 / d).abs() < 1e-9);
+        }
+
+        // Previous-frame depth. Java's `prevViewProj` is `projection * viewRotation` — it has no
+        // translation — so the previous view depth of a world point needs the camera displacement:
+        // `P_prev = P_cur - (prev - cur)`, which the shader carries in `Flags2.yzw`.
+        let camera_delta = [0.33f32, 0.06, 1.82]; // prev - cur (a 1.82-block step along +z)
+        let previous_relative = [0.0f32, 0.0, -319.0]; // P_prev: 319 blocks in front
+        let current_relative = [
+            previous_relative[0] + camera_delta[0],
+            previous_relative[1] + camera_delta[1],
+            previous_relative[2] + camera_delta[2],
+        ];
+        let prev_w_row = [projection[3], projection[7], projection[11], projection[15]];
+        let previous_distance = dot4(
+            prev_w_row,
+            [
+                previous_relative[0],
+                previous_relative[1],
+                previous_relative[2],
+                1.0,
+            ],
+        );
+        assert!((previous_distance - 319.0).abs() < 1e-2);
+        // The shader's form: dot(PrevW, (P_cur - delta, 1)).
+        let shader_form = dot4(
+            prev_w_row,
+            [
+                current_relative[0] - camera_delta[0],
+                current_relative[1] - camera_delta[1],
+                current_relative[2] - camera_delta[2],
+                1.0,
+            ],
+        );
+        assert!((shader_form - previous_distance).abs() < 1e-4);
+        // Without the delta the result is wrong by exactly the camera step along the view axis.
+        let wrong = dot4(
+            prev_w_row,
+            [
+                current_relative[0],
+                current_relative[1],
+                current_relative[2],
+                1.0,
+            ],
+        );
+        assert!((wrong - previous_distance + camera_delta[2]).abs() < 1e-4);
+
+        // The constant block stores the W row at words 52..55, not floats 12..15.
+        let mut constants = GbufConstants::zeroed();
+        constants.set_matrices(&projection, &projection, &projection);
+        for (slot, index) in [3usize, 7, 11, 15].iter().enumerate() {
+            assert_eq!(
+                f32::from_bits(constants.words[52 + slot]),
+                projection[*index]
+            );
+        }
+        assert_ne!(
+            f32::from_bits(constants.words[54]),
+            projection[14],
+            "the stored PrevW must not be the translation column"
+        );
+    }
+
+    #[test]
+    fn the_guide_depth_policy_is_opt_in_by_default() {
+        let policy = GuideDepthPolicy::default();
+        assert!(!policy.surface_class, "surface-class is opt-in");
+        assert!(!policy.prev_depth, "previous-depth fix is opt-in");
+        assert_eq!(GuideDepthPolicy::from_values(None, None), policy);
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+            Some("2"),
+        ] {
+            assert_eq!(GuideDepthPolicy::from_values(off, off), policy);
+        }
+        for on in ["1", "on", "ON", " true ", "Yes"] {
+            assert_eq!(
+                GuideDepthPolicy::from_values(Some(on), None),
+                GuideDepthPolicy {
+                    surface_class: true,
+                    prev_depth: false
+                }
+            );
+            assert_eq!(
+                GuideDepthPolicy::from_values(None, Some(on)),
+                GuideDepthPolicy {
+                    surface_class: false,
+                    prev_depth: true
+                }
+            );
+        }
+        assert_eq!(
+            GuideDepthPolicy::from_values(Some("1"), Some("1")),
+            GuideDepthPolicy {
+                surface_class: true,
+                prev_depth: true
+            }
+        );
+        assert_eq!(
+            GuideDepthPolicy::default().label(),
+            "surface-class=off prev-depth=off"
+        );
+        // `new()` always starts off/off; the session applies `from_env()` once at creation, so a
+        // developer environment variable cannot change a unit test.
+        assert_eq!(
+            GbufferRuntime::new().depth_policy(),
+            GuideDepthPolicy::default()
+        );
+        assert_eq!(GuideDepthPolicy::SURFACE_CLASS_ENV, "DX12_RT_SURFACE_CLASS");
+        assert_eq!(GuideDepthPolicy::PREV_DEPTH_ENV, "DX12_RT_PREV_DEPTH");
+    }
+
+    #[test]
+    fn the_legacy_prev_w_contract_reduces_to_the_old_motion_z() {
+        // Default-off path: `set_matrices` then `set_prev_w_legacy` = floats 12..15, delta 0.
+        let projection = mc_projection(16.0 / 9.0);
+        let mut constants = GbufConstants::zeroed();
+        constants.set_matrices(&projection, &projection, &projection);
+        constants.set_prev_w_legacy(&projection);
+        constants.set_prev_camera_delta([0.0; 3]);
+        for (slot, element) in [12usize, 13, 14, 15].iter().enumerate() {
+            assert_eq!(
+                f32::from_bits(constants.words[52 + slot]),
+                projection[*element],
+                "legacy PrevW[{slot}] must be prevViewProj[{element}]"
+            );
+        }
+        let word = |i: usize| f32::from_bits(constants.words[i]);
+        let legacy_w = [word(52), word(53), word(54), word(55)];
+        let point = [0.0f32, 0.0, -10.0, 1.0]; // 10 blocks in front
+        let legacy_prev = dot4(legacy_w, point);
+        // 0.05 * Pz = -0.5, while `clip.w` (the current depth) is 10: the shipped motion.z is
+        // 0.05*Pz - distance = -10.5, the huge negative z-delta RR rejected history with.
+        assert!(
+            (legacy_prev + 0.5).abs() < 1e-5,
+            "legacy prev = {legacy_prev}"
+        );
+        let current = dot4([0.0, 0.0, -1.0, 0.0], point);
+        assert!((current - 10.0).abs() < 1e-4);
+        assert!((legacy_prev - current + 10.5).abs() < 1e-4);
+
+        // Opt-in path: W row + camera delta (zero for a static camera) = the true previous depth.
+        let mut enabled = GbufConstants::zeroed();
+        enabled.set_matrices(&projection, &projection, &projection);
+        enabled.set_prev_camera_delta([0.0; 3]);
+        let enabled_w = [
+            f32::from_bits(enabled.words[52]),
+            f32::from_bits(enabled.words[53]),
+            f32::from_bits(enabled.words[54]),
+            f32::from_bits(enabled.words[55]),
+        ];
+        assert!((dot4(enabled_w, point) - 10.0).abs() < 1e-4);
     }
 
     #[test]

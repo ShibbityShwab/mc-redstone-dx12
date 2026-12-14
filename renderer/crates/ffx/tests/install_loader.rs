@@ -17,8 +17,9 @@
 //!   must return `DllNotFound` naming the file and the environment variables it consulted.
 //! * `DX12_QA_MODE=strict` - run from a directory with no FidelityFX DLLs and with the environment
 //!   directories pointed at an empty directory; the loader DLL must **not** resolve
-//!   `C:\Windows\System32\amd_fidelityfx_dx12.dll` (install QA finding F3), and
-//!   `DX12_ALLOW_SYSTEM_FFX=1` must restore the legacy bare-name fallback.
+//!   `C:\Windows\System32\amd_fidelityfx_dx12.dll` (install QA finding F3). There is no
+//!   system-search-path candidate any more, so the retired `DX12_ALLOW_SYSTEM_FFX=1` must not
+//!   restore one.
 //!
 //! The default test (no `--ignored`) needs no signed DLLs and checks the typed-error mechanism
 //! with a test-only DLL name so it is deterministic on every machine.
@@ -52,7 +53,9 @@ fn set_dll_environment(dir: &Path) {
     }
 }
 
-fn set_system_fallback(allowed: bool) {
+/// Set the retired opt-in. The hardened loader no longer reads it; this exists so the strict QA
+/// mode can prove that the old switch cannot resurrect a bare-name/CWD/System32 candidate.
+fn set_legacy_system_fallback(allowed: bool) {
     // SAFETY: see `clear_dll_environment`.
     unsafe {
         if allowed {
@@ -176,12 +179,13 @@ fn a_missing_provider_is_a_typed_dll_not_found() {
     }
 }
 
-/// Install QA finding F3: the loader must not resolve a driver/System32 copy of
+/// Install QA finding F3 plus the hardened loader (P0.2): the loader must not resolve a
+/// driver/System32 copy of
 /// `amd_fidelityfx_dx12.dll` when the install layout is elsewhere. Before the fix, the second
 /// loader file name was only ever tried on the system path *after* the first file name had been
 /// tried everywhere, so `C:\Windows\System32\amd_fidelityfx_dx12.dll` won over
 /// `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll`; the loader then loaded a provider from
-/// the driver instead of the pinned SDK 2.4.0 bundle. The fallback is now opt-in.
+/// the driver instead of the pinned SDK 2.4.0 bundle. The bare-name step is gone entirely.
 #[test]
 #[ignore = "QA: run through scripts/qa-install.ps1 (needs an empty dir; no GPU, no client)"]
 fn the_product_does_not_fall_back_to_a_system_copy() {
@@ -199,7 +203,7 @@ fn the_product_does_not_fall_back_to_a_system_copy() {
     );
     clear_dll_environment();
     set_dll_environment(&empty);
-    set_system_fallback(false);
+    set_legacy_system_fallback(false);
 
     let strict = Module::load(&LOADER_DLL).map(|module| module.path.clone());
     match strict {
@@ -211,10 +215,6 @@ fn the_product_does_not_fall_back_to_a_system_copy() {
                 "expected typed DllNotFound, got {error:?}: {text}"
             );
             assert!(
-                text.contains("skipped: DX12_ALLOW_SYSTEM_FFX=1"),
-                "the typed error must say the system path was skipped; got: {text}"
-            );
-            assert!(
                 !text.contains("C:\\Windows\\System32"),
                 "the product must not name a System32 candidate: {text}"
             );
@@ -222,31 +222,34 @@ fn the_product_does_not_fall_back_to_a_system_copy() {
         }
     }
 
-    set_system_fallback(true);
+    // The retired opt-in must be inert: a bare name can never become a candidate again.
+    set_legacy_system_fallback(true);
     let opted_in = Module::load(&LOADER_DLL).map(|module| module.path.clone());
     match opted_in {
-        // A driver copy exists on this machine: it may only ever be the bare (system) name.
-        Ok(path) => {
-            assert!(
-                !Path::new(&path).is_absolute(),
-                "the opt-in fallback must be the bare file name, got '{path}'"
-            );
-            println!("[install-qa] opt-in system fallback loaded '{path}'");
-        }
+        Ok(path) => panic!(
+            "DX12_ALLOW_SYSTEM_FFX is retired, but a system copy loaded: '{path}' (no bare-name, \
+             CWD, PATH or System32 candidate may exist)"
+        ),
         Err(error) => {
             let text = error.to_string();
             assert!(
-                !text.contains("skipped: DX12_ALLOW_SYSTEM_FFX=1"),
-                "with the opt-in set the system path must be searched; got: {text}"
+                matches!(error, FfxError::DllNotFound { .. }),
+                "expected typed DllNotFound, got {error:?}: {text}"
             );
             assert!(
                 text.contains("amd_fidelityfx_dx12.dll ["),
-                "the opt-in run must list the bare loader name as searched; got: {text}"
+                "the error must still name the absolute candidates: {text}"
             );
-            println!("[install-qa] opt-in system fallback found no driver copy: {text}");
+            assert!(
+                !text.contains("C:\\Windows\\System32"),
+                "the retired opt-in must not name a System32 candidate: {text}"
+            );
+            println!(
+                "[install-qa] no system-path fallback even with DX12_ALLOW_SYSTEM_FFX=1: {text}"
+            );
         }
     }
-    set_system_fallback(false);
+    set_legacy_system_fallback(false);
 }
 
 /// Deterministic typed-error check with no dependency on the machine's driver or bundle. This is

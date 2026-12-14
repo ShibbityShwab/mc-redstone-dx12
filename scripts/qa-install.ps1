@@ -222,7 +222,7 @@ function Test-Bundle([string]$Dir, $Facts) {
         Check ($prefix + 'AMD notice canonical') ((Normalize-Text (Get-Text $noticePath)) -eq $Facts.Notice) ''
     }
     $licencePath = Join-Path $Dir 'LICENSE-FidelityFX-SDK.md'
-    $repoLicence = Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'
+    $repoLicence = Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'
     Check ($prefix + 'AMD licence') ((Get-Sha $licencePath) -eq (Get-Sha $repoLicence)) $licencePath
     $sumsPath = Join-Path $Dir 'SHA256SUMS.txt'
     Check ($prefix + 'SHA256SUMS') (Test-Path -LiteralPath $sumsPath) $sumsPath
@@ -255,7 +255,7 @@ function Get-FfxProblems([string]$Dx12mod, $Facts, [string]$ExpectedDllSha) {
     $sumsPath = Join-Path $Dx12mod 'SHA256SUMS.txt'
     if (-not (Test-Path -LiteralPath $noticePath -PathType Leaf)) { $problems.Add('missing AMD-FIDELITYFX-NOTICE.txt') }
     elseif ((Normalize-Text (Get-Text $noticePath)) -ne $Facts.Notice) { $problems.Add('AMD notice does not match the canonical block') }
-    if ((Get-Sha $licencePath) -ne (Get-Sha (Join-Path $repo 'native\third_party\fsr4\LICENSE-FidelityFX-SDK.md'))) {
+    if ((Get-Sha $licencePath) -ne (Get-Sha (Join-Path $repo 'renderer\LICENSES\AMD-FIDELITYFX-SDK.md'))) {
         $problems.Add('LICENSE-FidelityFX-SDK.md does not match the repository licence')
     }
     $total = [int64]0
@@ -844,8 +844,8 @@ if (-not $SkipLoaderTests) {
             ('exit=' + $r.exit)
         # Raw SDK-name bundle: the loader DLL is canonically amd_fidelityfx_loader_dx12.dll.
         # Finding F3: with file-name-first ordering, C:\Windows\System32\amd_fidelityfx_dx12.dll
-        # won over the bundle's canonical name. Candidates are location-first now, and the bare
-        # system path is opt-in, so the bundle must resolve.
+        # won over the bundle's canonical name. Candidates are location-first now and there is no
+        # bare-name/system-path candidate at all, so the bundle must resolve.
         $r = Invoke-Child -Label 'loader-sdk-name-bundle' -FilePath $exe `
             -Arguments @('--ignored', '--nocapture', '--test-threads=1', 'bundled_redstone_dlls_load_from_the_install_directory') `
             -LogPath (Join-Path $scratch 'loader-sdk-name-bundle.txt') `
@@ -861,9 +861,10 @@ if (-not $SkipLoaderTests) {
         }
         $emptyDir = Join-Path $scratch 'empty-dll-dir'
         New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
-        # F3 (strict): run the loader from a directory with no FidelityFX DLLs and point the
-        # environment directories at an empty one. On this machine System32 has
-        # amd_fidelityfx_dx12.dll, so the old order would have loaded the driver copy.
+        # F3 + hardened load (strict): run the loader from a directory with no FidelityFX DLLs and
+        # point the environment directories at an empty one. On this machine System32 has
+        # amd_fidelityfx_dx12.dll, so the old order would have loaded the driver copy; the retired
+        # DX12_ALLOW_SYSTEM_FFX switch must not resurrect it either.
         $strictDir = Join-Path $scratch 'strict-dir'
         New-Item -ItemType Directory -Force -Path $strictDir | Out-Null
         $strictExe = Join-Path $strictDir 'install-loader-strict.exe'
@@ -876,7 +877,8 @@ if (-not $SkipLoaderTests) {
         Check 'loader ignores a System32 driver copy by default' `
             (($r.exit -eq 0) -and ($r.text -match 'strict DllNotFound') -and -not ($r.text -match 'C:\\Windows\\System32')) `
             ('exit=' + $r.exit)
-        Check 'the typed error names the DX12_ALLOW_SYSTEM_FFX opt-in' ($r.text -match 'skipped: DX12_ALLOW_SYSTEM_FFX=1') ''
+        Check 'the retired DX12_ALLOW_SYSTEM_FFX opt-in cannot restore a system-path fallback' `
+            ($r.text -match 'no system-path fallback even with DX12_ALLOW_SYSTEM_FFX=1') ''
         $r = Invoke-Child -Label 'loader-missing-provider' -FilePath $exe `
             -Arguments @('--ignored', '--nocapture', '--test-threads=1', 'a_missing_provider_is_a_typed_dll_not_found') `
             -LogPath (Join-Path $scratch 'loader-missing-provider.txt') `

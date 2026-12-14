@@ -11,13 +11,12 @@
 
 use jni::Env;
 use jni::errors::Result as JniResult;
-use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray, JObject, JString};
+use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JIntArray, JLongArray, JString};
 use jni::strings::JNIString;
 use jni::sys::{
     JNI_FALSE, JNI_TRUE, jarray, jboolean, jbyte, jbyteArray, jdouble, jfloat, jfloatArray, jint,
     jintArray, jlong, jlongArray, jobject, jstring,
 };
-use jni::{JValue, jni_sig, jni_str};
 
 use redstone_rt::scene::{RtKey, SectionUpload};
 
@@ -1016,242 +1015,6 @@ pub(crate) fn copy_texture_to_texture(
 
 // -- render passes and draws -------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// P33 parallel bundle path (W6): array/callback marshalling
-// ---------------------------------------------------------------------------
-
-fn log_async_reject(what: &str, message: impl std::fmt::Display) {
-    redstone_diag::log(
-        redstone_diag::Level::Error,
-        format!(
-            "[dx12-native] {what} failed: {message} (returns false; the caller falls back to \
-                 serial recording)"
-        ),
-    );
-}
-
-/// Read one `long[]` argument or return `None` after logging.
-fn async_longs(env: &Env<'_>, raw: jlongArray, what: &str) -> Option<Vec<i64>> {
-    match read_longs(env, raw, what) {
-        Ok(values) => Some(values),
-        Err(message) => {
-            log_async_reject(what, message);
-            None
-        }
-    }
-}
-
-/// Read one `int[]` argument or return `None` after logging.
-fn async_ints(env: &Env<'_>, raw: jintArray, what: &str) -> Option<Vec<i32>> {
-    match read_ints(env, raw, what) {
-        Ok(values) => Some(values),
-        Err(message) => {
-            log_async_reject(what, message);
-            None
-        }
-    }
-}
-
-/// `dx12AsyncBundleRecordPartition` / `dx12AsyncBundleRecordPartitionShared`.
-///
-/// The ABI passes 14 parallel arrays; the bridge reads them into owned vectors once and hands the
-/// recorder a typed view. A short array is the export's `false` (the caller re-records the batch
-/// serially), never a Rust panic.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn async_bundle_record_partition(
-    env: &mut Env<'_>,
-    alloc: jlong,
-    pool: jlong,
-    worker: jint,
-    base_slot: jint,
-    bc: jint,
-    start_draw: jint,
-    count: jint,
-    binding_type: jintArray,
-    binding_buffer: jlongArray,
-    binding_offset: jlongArray,
-    binding_length: jlongArray,
-    binding_view: jlongArray,
-    index_buffer: jlongArray,
-    index_type: jintArray,
-    index_count: jintArray,
-    first_index: jintArray,
-    base_vertex: jintArray,
-    vertex_slot: jintArray,
-    vertex_buffer: jlongArray,
-    vertex_offset: jlongArray,
-    vertex_stride: jintArray,
-    shared: bool,
-) -> JniResult<jboolean> {
-    let what = if shared {
-        "dx12AsyncBundleRecordPartitionShared"
-    } else {
-        "dx12AsyncBundleRecordPartition"
-    };
-    let Some(binding_type) = async_ints(env, binding_type, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(binding_buffer) = async_longs(env, binding_buffer, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(binding_offset) = async_longs(env, binding_offset, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(binding_length) = async_longs(env, binding_length, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(binding_view) = async_longs(env, binding_view, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(index_buffer) = async_longs(env, index_buffer, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(index_type) = async_ints(env, index_type, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(index_count) = async_ints(env, index_count, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(first_index) = async_ints(env, first_index, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(base_vertex) = async_ints(env, base_vertex, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(vertex_slot) = async_ints(env, vertex_slot, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(vertex_buffer) = async_longs(env, vertex_buffer, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(vertex_offset) = async_longs(env, vertex_offset, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let Some(vertex_stride) = async_ints(env, vertex_stride, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let arrays = crate::async_parallel::RecordPartition {
-        base_slot,
-        bindings_per_draw: bc,
-        start_draw,
-        count,
-        binding_type: &binding_type,
-        binding_buffer: &binding_buffer,
-        binding_offset: &binding_offset,
-        binding_length: &binding_length,
-        binding_view: &binding_view,
-        index_buffer: &index_buffer,
-        index_type: &index_type,
-        index_count: &index_count,
-        first_index: &first_index,
-        base_vertex: &base_vertex,
-        vertex_slot: &vertex_slot,
-        vertex_buffer: &vertex_buffer,
-        vertex_offset: &vertex_offset,
-        vertex_stride: &vertex_stride,
-        shared,
-    };
-    Ok(
-        if crate::async_parallel::bundle_record_partition(alloc as u64, pool as u64, worker, arrays)
-        {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        },
-    )
-}
-
-/// `dx12AsyncPrepareCBVBuffers` / `dx12AsyncPrepareIndexBuffers` / `dx12AsyncPrepareTextureViews`.
-pub(crate) fn async_prepare_handles(
-    env: &mut Env<'_>,
-    ctx: jlong,
-    handles: jlongArray,
-    what: &'static str,
-    route: PrepareRoute,
-) -> JniResult<jboolean> {
-    let Some(handles) = async_longs(env, handles, what) else {
-        return Ok(JNI_FALSE);
-    };
-    let ok = match route {
-        PrepareRoute::Cbv => crate::async_parallel::prepare_buffers(ctx as u64, &handles, false),
-        PrepareRoute::Index => crate::async_parallel::prepare_buffers(ctx as u64, &handles, true),
-        PrepareRoute::TextureViews => {
-            crate::async_parallel::prepare_texture_views(ctx as u64, &handles)
-        }
-    };
-    Ok(if ok { JNI_TRUE } else { JNI_FALSE })
-}
-
-/// Which prepare export is being served.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PrepareRoute {
-    /// `dx12AsyncPrepareCBVBuffers` (also covers vertex buffers).
-    Cbv,
-    /// `dx12AsyncPrepareIndexBuffers`.
-    Index,
-    /// `dx12AsyncPrepareTextureViews`.
-    TextureViews,
-}
-
-/// `dx12AsyncFenceRegisterCallback`: wrap the Java `Dx12FenceCallback` in a global reference and
-/// hand the fence manager a closure that attaches to the JVM on the monitor thread.
-pub(crate) fn async_fence_register_callback(
-    env: &mut Env<'_>,
-    manager: jlong,
-    value: jlong,
-    callback: jobject,
-    timeout_ms: jlong,
-) -> JniResult<jboolean> {
-    const WHAT: &str = "dx12AsyncFenceRegisterCallback";
-    if callback.is_null() {
-        log_async_reject(WHAT, "callback is null");
-        return Ok(JNI_FALSE);
-    }
-    let vm = match env.get_java_vm() {
-        Ok(vm) => vm,
-        Err(error) => {
-            log_async_reject(WHAT, format!("GetJavaVM: {error}"));
-            return Ok(JNI_FALSE);
-        }
-    };
-    // SAFETY: `callback` is this export's `jobject` argument, a live local reference for the call;
-    // `new_global_ref` makes it usable from the monitor thread.
-    let global = match env.new_global_ref(unsafe { JObject::from_raw(env, callback) }) {
-        Ok(global) => global,
-        Err(error) => {
-            log_async_reject(WHAT, format!("NewGlobalRef: {error}"));
-            return Ok(JNI_FALSE);
-        }
-    };
-    let callback: redstone_gpu::FenceCallback = Box::new(move |fence_value, success| {
-        let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-            env.call_method(
-                &global,
-                jni_str!("onFenceComplete"),
-                jni_sig!("(JZ)V"),
-                &[JValue::Long(fence_value as i64), JValue::Bool(success)],
-            )?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            redstone_diag::log(
-                redstone_diag::Level::Warn,
-                format!(
-                    "[dx12-native] {WHAT}: onFenceComplete({fence_value}, {success}) failed: \
-                     {error}"
-                ),
-            );
-        }
-    });
-    let accepted = crate::async_parallel::fence_register_callback(
-        manager as u64,
-        value as u64,
-        timeout_ms,
-        callback,
-    );
-    Ok(if accepted { JNI_TRUE } else { JNI_FALSE })
-}
-
 /// Read a `jlongArray` into owned values; a `null` array reads as empty.
 ///
 /// The ABI's optional parallel arrays (`clearColors`, `colorMips`, …) may be absent — Java passes
@@ -1957,6 +1720,85 @@ pub(crate) fn draw_indexed(
         instance_count,
         first_index,
         base_vertex,
+        first_instance,
+    ) {
+        Ok(()) => Ok(JNI_TRUE),
+        Err(error) => {
+            report(error);
+            Ok(JNI_FALSE)
+        }
+    }
+}
+
+/// `dx12DrawIndexedBatch`: one native call for N `DrawIndexedInstanced` records, optionally
+/// setting one root CBV before each (the terrain `ChunkSection`). Every array is length-checked
+/// here and again in the state layer; a short/negative input is a typed `false` plus a logged
+/// reason, never a panic. The Java side falls back to the serial pair on `false`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_indexed_batch(
+    env: &mut Env<'_>,
+    ctx: jlong,
+    count: jint,
+    cbv_index: jint,
+    cbv_buffers: jlongArray,
+    cbv_offsets: jlongArray,
+    index_counts: jintArray,
+    first_indices: jintArray,
+    base_vertices: jintArray,
+    instance_count: jint,
+    first_instance: jint,
+) -> JniResult<jboolean> {
+    const WHAT: &str = "dx12DrawIndexedBatch";
+    let index_counts = match read_ints(env, index_counts, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let first_indices = match read_ints(env, first_indices, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let base_vertices = match read_ints(env, base_vertices, WHAT) {
+        Ok(values) => values,
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(JNI_FALSE);
+        }
+    };
+    let (cbv_buffers, cbv_offsets) = if cbv_index >= 0 {
+        let buffers = match read_longs(env, cbv_buffers, WHAT) {
+            Ok(values) => values,
+            Err(message) => {
+                report(BridgeError::Argument { message });
+                return Ok(JNI_FALSE);
+            }
+        };
+        let offsets = match read_longs(env, cbv_offsets, WHAT) {
+            Ok(values) => values,
+            Err(message) => {
+                report(BridgeError::Argument { message });
+                return Ok(JNI_FALSE);
+            }
+        };
+        (buffers, offsets)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    match state::draw_indexed_batch(
+        state::as_handle(ctx),
+        count,
+        cbv_index,
+        &cbv_buffers,
+        &cbv_offsets,
+        &index_counts,
+        &first_indices,
+        &base_vertices,
+        instance_count,
         first_instance,
     ) {
         Ok(()) => Ok(JNI_TRUE),

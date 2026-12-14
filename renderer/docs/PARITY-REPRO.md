@@ -2,13 +2,18 @@
 
 Status: tooling implemented 2026-12-14; the `dynamic-masked` gate was added the
 same day and is CPU-calibrated on the six committed stable-settle captures
-(section 5). **No fresh in-world A/A run has happened from this worktree** (no
-client/GPU/lease). The CPU paths and thresholds are tested; the capture
-commands are ready to run and are documented below exactly.
+(section 5). A **registration precondition** (section 4.1) now phase-correlates
+every same-side and cross-side pair before any metric can be attributed to a
+renderer; a misregistered pair makes the verdict `inconclusive`. **No fresh
+in-world A/A run has happened from this worktree** (no client/GPU/lease). The
+CPU paths and thresholds are tested; the capture commands are ready to run and
+are documented below exactly.
 
 Companion docs: [PARITY.md](PARITY.md) (the gate procedure and published
 evidence), [PARITY-BENCH-ANALYSIS-2026-12-14.md](../../docs/PARITY-BENCH-ANALYSIS-2026-12-14.md)
-(the audit that showed why a single capture is not a gate).
+(the audit that showed why a single capture is not a gate),
+[GATE-REGISTRATION-2026-12-14.md](../../docs/GATE-REGISTRATION-2026-12-14.md)
+(the registration-precondition change and its measured evidence).
 
 ---
 
@@ -50,7 +55,7 @@ sample of every capture** for masks; each row's last value is kept in the JSON
 
 | File | Role |
 |---|---|
-| `renderer/tools/parity_repro.py` | `capture` (run one side, write a manifest) and `report` (JSON + Markdown + verdict), including the `dynamic-masked` gate |
+| `renderer/tools/parity_repro.py` | `capture` (run one side, write a manifest) and `report` (JSON + Markdown + verdict), including the `dynamic-masked` gate and the registration precondition |
 | `renderer/tools/parity_compare.py` | the metric code (`metrics`, ROIs) and the dynamic-pose region partition (`classify_regions`, cloud+4px halo / foliage / HUD exclusion, per-region + masked SSE/PSNR); `--regions` prints the same table ad hoc |
 | `renderer/tools/test_parity_repro.py` | CPU-only tests; no Minecraft, no GPU, no lease. One corpus test is skipped unless `PARITY_CAPTURE_CORPUS` points at the machine-local 2026-12-14 captures |
 | `bench/scenarios/parity-aa-static.json` | quick in-session A/A: wall pose × 3 scenarios in one launch |
@@ -106,6 +111,21 @@ $py = "<python with numpy+Pillow>"
 Outputs: `bench\parity-repro-report.json` and `bench\parity-repro-report.md`
 (override with `--json-out` / `--md-out`). Exit code is the verdict:
 `0` pass, `1` fail, `3` inconclusive, `4` unusable input.
+
+`report` also checks registration on every pair. If a pair's median tile shift
+exceeds **1.0 px** the verdict is `inconclusive` (never pass/fail) and the JSON
+`registration` block records all nine tile shifts. The only override is an
+explicit, reason-bearing flag:
+
+```powershell
+--allow-registration-shift "known camera defect in the 2026-12-14 attr-nrc capture"
+```
+
+The reason is required (empty/whitespace exits `4`), is recorded in the JSON,
+the Markdown and the precondition detail, and does not hide the shifted pairs.
+It also does not bypass any other precondition: a misregistered capture can
+still collapse the A/A floor, in which case the verdict stays `inconclusive`
+for that reason. Section 4.1 has the method and calibration.
 
 For a quick in-session A/A (one launch, three scenarios) swap the scenario and
 launches:
@@ -232,10 +252,61 @@ Noise rules, enforced in addition to the table:
   per-gate value in the table is the requirement. The report prints the floor
   next to every gated number.
 
+### 4.1 Registration precondition (every gate)
+
+`camPose`/`yaw`/`pitch` in the harness JSONL are the **requested** pose, not
+proof that two captures show the same camera. On 2026-12-14 the committed C++
+`matrix-attr-nrc-cpp` capture reported the canonical pose while its image was
+displaced by 7.62 px, which made the RR-on cross numbers that used it camera
+measurements rather than renderer measurements
+(`docs/FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md`). The A/A pipeline therefore
+refuses to attribute a metric to a renderer until the pair is registered.
+
+**Method.** Every same-side and cross-side pair is phase-correlated on a 3×3
+tile grid: per-tile luma, tile-mean removed, Hann window, whitened cross-power,
+parabolic sub-pixel peak (`phase-correlation-median-tile/1`). This is the
+estimator of `tools/foliage_water_probe.py` and `tools/rr_cloud_probe.py`,
+ported into `parity_repro.py`; the probe files are unchanged. The **median** of
+the nine tile displacements is gated; the worst tile is recorded but not gated
+because a textureless sky/cloud tile can produce an aliased false peak.
+
+**Threshold.** A pair is **misregistered** when its median tile displacement
+exceeds **1.0 px**. Calibration:
+
+| set | median tile | worst tile |
+|---|---:|---:|
+| committed 3+3 A/A family (15 pairs) | ≤ 0.06 px | ≤ 0.26 px |
+| fresh 2026-12-14 masked 3+3 (15 pairs, replay) | ≤ 0.030 px | ≤ 1.41 px (one cloud tile) |
+| `matrix-attr-nrc-cpp` vs the same pose | 7.62 px (published); 7.78–7.95 px vs the fresh masked captures | 13.34 px |
+
+1.0 px is >16× the A/A median, >3× the A/A worst tile and 7.6× below the
+observed defect, so it flags a camera difference without flagging capture
+noise. Do not raise it without a fresh A/A corpus and a docs update; a
+threshold above the defect would let a camera difference through as data.
+
+**Behaviour.** The check runs for **every gate** (`static`, `core-frozen`,
+`full-sdr`, `full-hdr`, `dynamic`, `dynamic-masked`) before the metric
+preconditions. A misregistered pair makes the verdict `inconclusive`, never
+`pass`/`fail`. Nothing is resampled: the images are refused, not corrected. The
+report JSON's `registration` block records `method`, `threshold_px`,
+`tile_grid`, and per pair `median_shift_px`, `max_shift_px`, `max_tile`, the nine
+tile `{row, col, dx, dy, magnitude}` entries and `registered`; the Markdown adds
+a pair table plus the full tile shifts for every misregistered pair.
+
+**Waiver.** `--allow-registration-shift "<reason>"` is the only override. The
+reason must be non-empty (otherwise exit `4`; ≤500 characters) and is recorded
+in `registration.waiver.reason`, the precondition detail and the Markdown. The
+shifted pairs stay listed as waived, and every other precondition still applies.
+For example, waiving the known-bad `matrix-attr-nrc-cpp` pair only clears the
+registration check; the masked A/A floor collapses to 24.10 dB and the verdict
+stays `inconclusive`. That is deliberate: the waiver accepts the measurement
+problem explicitly, it does not make the run certifiable.
+
 ### Verdict rules
 
-1. **Preconditions must hold** (captures, scene content, state/config, scenario,
-   PNG hashes, mask presence, launch constancy). Otherwise `inconclusive`.
+1. **Preconditions must hold** (captures, registration, scene content,
+   state/config, scenario, PNG hashes, mask presence, launch constancy).
+   Otherwise `inconclusive`.
 2. The A/A floor for every PSNR-gated ROI must meet the gate's minimum.
    Otherwise `inconclusive` — a noisy session fails loudly instead of passing
    quietly.
@@ -491,13 +562,37 @@ post-hoc analysis.
 & $py renderer\tools\test_parity_repro.py -v
 ```
 
-24 CPU-only tests build synthetic rows + PNGs + options.txt + a `dll-diag.log`
+30 CPU-only tests build synthetic rows + PNGs + options.txt + a `dll-diag.log`
 and cover: pass, one-launch/three-scenario mode, scene-content mismatch, state
 mismatch, noisy A/A floor, a real regression, unknown HDR state (strict and
 `--allow-unknown-state`), fewer-than-three captures, a missing PNG, the dynamic
 informational gate both ways, and `--help`. They also assert that the radiance
 statistic is the 3-sample mean (0.11) and not the last sample (0.12), and that
 the mask mean is over all samples (0.3667) and not the last (0.1).
+
+The synthetic captures now carry a shared deterministic luminance texture
+(identical in every frame, added before the per-capture noise). A flat colour
+ramp has no registration signal, so without it the new precondition would
+report a false displacement on a test artifact that no real capture resembles;
+the texture is the shared-scene / independent-noise split of a real A/A pair
+and is added equally to all three channels, so no classifier colour rule
+changes.
+
+The registration additions cover:
+
+* the estimator on a known **sub-pixel** Fourier shift (3.0, −2.0 px) plus an
+  identical pair; the nine tile records, median/worst, and the fail-closed
+  too-small-frame case;
+* a report with all 15 pairs (3 + 3 same-side, 9 cross-side) recorded and
+  registered, and the Markdown registration section;
+* a shifted Rust side under `--gate dynamic-masked` that is `inconclusive`
+  (exit 3), with the same-side Rust pairs still registered and every cross pair
+  over the threshold, and the full tile shifts printed;
+* the waiver: empty/whitespace `--allow-registration-shift` exits 4, a real
+  reason turns the registration check into `WAIVED` with the reason recorded in
+  JSON and Markdown, and the verdict is no longer blocked by registration;
+* the pinned thresholds: `REGISTRATION_MAX_MEDIAN_TILE_PX == 1.0`,
+  `REGISTRATION_TILE_GRID == 3`, and every gate threshold unchanged.
 
 The masked-gate additions cover:
 
@@ -513,9 +608,17 @@ The masked-gate additions cover:
 * `parity_compare.py --regions` (JSON + `--mask-out`), and the legacy path when
   `--regions` is absent.
 
-One additional test (`CorpusEvidenceTests`) is skipped unless
-`PARITY_CAPTURE_CORPUS` points at the machine-local 2026-12-14 captures; it
-re-derives the published masked numbers from the six real PNGs (section 5.5).
+Two tests (`CorpusEvidenceTests`) are skipped unless `PARITY_CAPTURE_CORPUS`
+points at the machine-local 2026-12-14 captures: one re-derives the published
+masked numbers from the six real PNGs (section 5.5), the other asserts that all
+15 pairs of those PNGs are registered (worst median 0.046 px) and that the
+`matrix-attr-nrc-cpp` capture in the same directory is detected as
+misregistered (>3 px). Run them with:
+
+```powershell
+$env:PARITY_CAPTURE_CORPUS = "<repo>\bench"
+& $py renderer\tools\test_parity_repro.py CorpusEvidenceTests -v
+```
 
 ---
 
@@ -525,6 +628,14 @@ re-derives the published masked numbers from the six real PNGs (section 5.5).
   the W6 proposals, not re-derived from a fresh three-capture session. The
   `dynamic-masked` thresholds are calibrated on the six stable-settle captures
   of 2026-12-14, but no fresh 3+3 session has re-measured them.
+* The registration precondition is exercised on CPU only in this worktree. A
+  replay of the 2026-12-14 fresh masked 3+3 (captured before the precondition
+  existed) through the new report measures **registration PASS** (0/15 pairs
+  over the threshold, worst median **0.0299 px**) and keeps the published
+  **masked FAIL** at **35.53 dB**, so that corpus is not a camera artifact. A
+  constructed manifest that uses the real `matrix-attr-nrc-cpp` capture is
+  refused: **5/15 pairs**, **7.78–7.95 px** median, verdict `inconclusive`
+  (exit 3). A post-change in-world capture is still required for provenance.
 * The masked gate exists because the cloud/foliage deltas are real and open.
   Its pass is a regression bound on the kept region, not a parity certification.
   Closing the masked gap needs the cloud coverage-fidelity and cutout-leaf

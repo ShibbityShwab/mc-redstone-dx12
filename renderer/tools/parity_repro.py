@@ -28,6 +28,11 @@ everything needed to decide whether two runs are comparable:
   * the same metrics for every content-valid C++ x Rust pair;
   * the scene-content precondition (triangles within 2%, TLAS built when RT is
     requested) and the state/config preconditions;
+  * the registration precondition: phase-correlation median tile shift for
+    every same-side and cross-side pair (the harness' requested pose cannot
+    prove two captures show the same camera). A pair over 1.0 px makes the
+    verdict ``inconclusive``; every tile shift is recorded, and
+    ``--allow-registration-shift "<reason>"`` is the only explicit override;
   * the 3-sample mean of radiance and mask statistics (never the last JSON
     sample);
   * for ``--gate dynamic-masked``: the dynamic-pose region partition of
@@ -177,6 +182,32 @@ MASK_IOU_MIN = {"cloud": 0.85, "foliage": 0.85, "water": 0.90, "keep": 0.95}
 MASK_AREA_RATIO_RANGE = {"cloud": (0.80, 1.25), "foliage": (0.80, 1.25)}
 # [cloud cpp/rust 0.946, foliage 1.015]
 MASK_SHARED_KEEP_IOU_MIN = 0.97  # [cpp 0.995, rust 0.993]
+
+# Registration precondition (every same-side and cross-side pair). The harness'
+# camPose/yaw/pitch JSONL fields are the *requested* pose, so they cannot prove
+# two captures show the same camera: on 2026-12-14 the committed C++ capture
+# `matrix-attr-nrc-cpp` reported the canonical pose while its image was
+# displaced by 7.62 px (docs/FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md). A
+# phase-correlation check is therefore run on every pair before any metric is
+# attributed to a renderer.
+#
+# Method and calibration are the ones already validated in
+# `tools/foliage_water_probe.py` and `tools/rr_cloud_probe.py`:
+#   * 3x3 tile grid, Hann-windowed whitened cross-power, parabolic sub-pixel
+#     peak, per-tile luma;
+#   * the MEDIAN of the nine tile |shift| values is gated. The worst tile is
+#     recorded but never gated: a textureless sky/cloud tile can produce an
+#     aliased false peak (the committed A/A family measures <=0.06 px median
+#     and <=0.26 px worst tile on the same frames).
+#   * 1.0 px threshold: >16x the measured A/A median, >3x the A/A worst tile,
+#     and 7.6x below the observed 7.62 px camera defect. Do not relax it
+#     without a new A/A corpus; a threshold above the defect would let a
+#     camera difference through as data.
+REGISTRATION_METHOD = "phase-correlation-median-tile/1"
+REGISTRATION_TILE_GRID = 3
+REGISTRATION_MAX_MEDIAN_TILE_PX = 1.0
+REGISTRATION_MIN_TILE_PX = 4
+REGISTRATION_WAIVER_MAX_CHARS = 500
 
 DEFAULT_OVERRIDES = (
     "amd_fg=0;hdr=0;render_scale=100;hud_native=0;"
@@ -935,6 +966,297 @@ def _load_image(path: Path) -> np.ndarray:
         return np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
 
 
+def _phase_shift(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """Sub-pixel (x, y) displacement that moves frame ``b`` onto frame ``a``.
+
+    Hann-windowed whitened cross-power with a parabolic sub-pixel peak, ported
+    from ``tools/foliage_water_probe.py`` / ``tools/rr_cloud_probe.py`` (the
+    probe files stay read-only evidence tools; this copy keeps the gate's
+    dependency surface to renderer/tools). The input tiles are 2-D luma.
+    """
+    a = a - a.mean()
+    b = b - b.mean()
+    window = np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1]))
+    cross = np.fft.fft2(a * window) * np.conj(np.fft.fft2(b * window))
+    normalised = cross / np.maximum(np.abs(cross), 1e-14)
+    correlation = np.fft.ifft2(normalised).real
+    py, px = np.unravel_index(np.argmax(correlation), correlation.shape)
+    height, width = correlation.shape
+
+    def sub(less: float, peak: float, more: float) -> float:
+        denominator = less - 2.0 * peak + more
+        return 0.0 if abs(denominator) < 1e-12 else 0.5 * (less - more) / denominator
+
+    dx = sub(
+        correlation[py, (px + 1) % width],
+        correlation[py, px],
+        correlation[py, (px - 1) % width],
+    )
+    dy = sub(
+        correlation[(py + 1) % height, px],
+        correlation[py, px],
+        correlation[(py - 1) % height, px],
+    )
+    shift_x, shift_y = px + dx, py + dy
+    if shift_x > width // 2:
+        shift_x -= width
+    if shift_y > height // 2:
+        shift_y -= height
+    return float(shift_x), float(shift_y)
+
+
+def registration(
+    a: np.ndarray,
+    b: np.ndarray,
+    grid: int = REGISTRATION_TILE_GRID,
+) -> dict:
+    """Registration diagnostic for one pair: per-tile shifts + median/worst.
+
+    A camera difference is not a uniform translation (the near field barely
+    moves), so the median across a 3x3 grid is the robust signal and the worst
+    tile is diagnostic only. ``registered`` is the gate: median <= threshold.
+    """
+    if a.shape != b.shape:
+        raise ToolError(f"registration: frame size mismatch {a.shape} vs {b.shape}")
+    if a.ndim == 3:
+        a = a.mean(2)
+    if b.ndim == 3:
+        b = b.mean(2)
+    height, width = a.shape[:2]
+    result = {
+        "applicable": False,
+        "method": REGISTRATION_METHOD,
+        "frame": [int(width), int(height)],
+        "tile_grid": [int(grid), int(grid)],
+        "threshold_px": REGISTRATION_MAX_MEDIAN_TILE_PX,
+        "tiles": [],
+        "median_shift_px": None,
+        "max_shift_px": None,
+        "max_tile": None,
+        "registered": False,
+    }
+    if width // grid < REGISTRATION_MIN_TILE_PX or height // grid < REGISTRATION_MIN_TILE_PX:
+        result["reason"] = (
+            "frame %dx%d is too small for a %dx%d registration tile grid "
+            "(need >=%d px per tile)"
+            % (width, height, grid, grid, REGISTRATION_MIN_TILE_PX)
+        )
+        return result
+
+    tiles: list[dict] = []
+    magnitudes: list[float] = []
+    for row in range(grid):
+        for col in range(grid):
+            y0, y1 = row * height // grid, (row + 1) * height // grid
+            x0, x1 = col * width // grid, (col + 1) * width // grid
+            dx, dy = _phase_shift(a[y0:y1, x0:x1], b[y0:y1, x0:x1])
+            magnitude = math.hypot(dx, dy)
+            magnitudes.append(magnitude)
+            tiles.append(
+                {
+                    "row": row,
+                    "col": col,
+                    "dx": round(dx, 4),
+                    "dy": round(dy, 4),
+                    "magnitude": round(magnitude, 4),
+                }
+            )
+
+    worst = int(np.argmax(magnitudes))
+    median_shift = float(np.median(magnitudes))
+    result.update(
+        {
+            "applicable": True,
+            "tiles": tiles,
+            "median_shift_px": round(median_shift, 4),
+            "max_shift_px": round(float(magnitudes[worst]), 4),
+            "max_tile": {
+                "row": tiles[worst]["row"],
+                "col": tiles[worst]["col"],
+                "dx": tiles[worst]["dx"],
+                "dy": tiles[worst]["dy"],
+            },
+            "registered": median_shift <= REGISTRATION_MAX_MEDIAN_TILE_PX,
+        }
+    )
+    return result
+
+
+def _registration_pair(
+    kind: str,
+    label: str,
+    a_cap: dict,
+    b_cap: dict,
+    a_img: np.ndarray,
+    b_img: np.ndarray,
+) -> dict:
+    entry = {
+        "pair": label,
+        "kind": kind,
+        "a": a_cap.get("order"),
+        "a_id": a_cap.get("id"),
+        "a_launch": a_cap.get("launch_index"),
+        "b": b_cap.get("order"),
+        "b_id": b_cap.get("id"),
+        "b_launch": b_cap.get("launch_index"),
+    }
+    entry.update(registration(a_img, b_img))
+    return entry
+
+
+def _registration_block(
+    cpp_caps: list[dict],
+    rust_caps: list[dict],
+    cpp_imgs: list[np.ndarray],
+    rust_imgs: list[np.ndarray],
+    waiver_reason: str = "",
+) -> dict:
+    """Registration for every same-side and cross-side pair (the A/A pipeline).
+
+    The gate never resamples an image: a pair over the threshold makes the run
+    inconclusive instead of silently correcting the camera. The only escape is
+    ``--allow-registration-shift`` with a recorded reason, which marks the
+    shifted pairs WAIVED (the numbers are still stored and printed).
+    """
+    pairs: list[dict] = []
+    for side_name, caps, imgs in (
+        ("cpp", cpp_caps, cpp_imgs),
+        ("rust", rust_caps, rust_imgs),
+    ):
+        for i in range(len(imgs)):
+            for j in range(i + 1, len(imgs)):
+                pairs.append(
+                    _registration_pair(
+                        "same-side",
+                        f"{side_name}[{i}] x {side_name}[{j}]",
+                        caps[i],
+                        caps[j],
+                        imgs[i],
+                        imgs[j],
+                    )
+                )
+    for i, c_cap in enumerate(cpp_caps):
+        for j, r_cap in enumerate(rust_caps):
+            pairs.append(
+                _registration_pair(
+                    "cross-side",
+                    f"cpp[{i}] x rust[{j}]",
+                    c_cap,
+                    r_cap,
+                    cpp_imgs[i],
+                    rust_imgs[j],
+                )
+            )
+
+    unapplicable = [p for p in pairs if not p["applicable"]]
+    misregistered = [p for p in pairs if p["applicable"] and not p["registered"]]
+    medians = [p["median_shift_px"] for p in pairs if p["applicable"]]
+    worst = (
+        max(
+            (p for p in pairs if p["applicable"]),
+            key=lambda p: p["median_shift_px"],
+        )
+        if medians
+        else None
+    )
+    measured_ok = not misregistered and not unapplicable
+    waiver_used = bool(waiver_reason) and bool(misregistered)
+    accepted = not unapplicable and (not misregistered or waiver_used)
+    return {
+        "method": REGISTRATION_METHOD,
+        "threshold_px": REGISTRATION_MAX_MEDIAN_TILE_PX,
+        "tile_grid": [REGISTRATION_TILE_GRID, REGISTRATION_TILE_GRID],
+        "rule": (
+            "a pair is misregistered when the median of its %d tile |shift| "
+            "values exceeds %s px; the worst tile is recorded, not gated"
+            % (REGISTRATION_TILE_GRID**2, REGISTRATION_MAX_MEDIAN_TILE_PX)
+        ),
+        "pairs": pairs,
+        "counts": {
+            "same_side_cpp": len(cpp_imgs) * (len(cpp_imgs) - 1) // 2,
+            "same_side_rust": len(rust_imgs) * (len(rust_imgs) - 1) // 2,
+            "cross_side": len(cpp_imgs) * len(rust_imgs),
+        },
+        "misregistered": [
+            {
+                "pair": p["pair"],
+                "kind": p["kind"],
+                "median_shift_px": p["median_shift_px"],
+                "max_shift_px": p["max_shift_px"],
+            }
+            for p in misregistered
+        ],
+        "misregistered_count": len(misregistered),
+        "median_of_medians_px": round(float(np.median(medians)), 4) if medians else None,
+        "worst_median_px": round(float(worst["median_shift_px"]), 4) if worst else None,
+        "worst_pair": worst["pair"] if worst else None,
+        "measured_ok": measured_ok,
+        "ok": accepted,
+        "accepted": accepted,
+        "waiver": {
+            "allowed": bool(waiver_reason),
+            "used": waiver_used,
+            "reason": waiver_reason or None,
+        },
+    }
+
+
+def _registration_check(block: dict) -> dict:
+    pairs = block["pairs"]
+    if block["measured_ok"]:
+        detail = (
+            "all %d pairs registered (median tile |shift| <= %s px; worst median %s px on %s)"
+            % (
+                len(pairs),
+                _fmt(block["threshold_px"], 2),
+                _fmt(block["worst_median_px"], 4),
+                block["worst_pair"],
+            )
+        )
+        return {"name": "registration", "ok": True, "detail": detail}
+    unapplicable = [p for p in pairs if not p["applicable"]]
+    if unapplicable:
+        detail = (
+            "cannot register %d/%d pairs: %s"
+            % (len(unapplicable), len(pairs), unapplicable[0].get("reason"))
+        )
+        return {"name": "registration", "ok": False, "detail": detail}
+    if block["waiver"]["used"]:
+        detail = (
+            "WAIVED by --allow-registration-shift: %s. Misregistered pair(s): %s"
+            % (
+                block["waiver"]["reason"],
+                ", ".join(
+                    "%s median %s px" % (m["pair"], _fmt(m["median_shift_px"], 3))
+                    for m in block["misregistered"]
+                ),
+            )
+        )
+        return {"name": "registration", "ok": True, "detail": detail}
+    detail = (
+        "%d/%d pairs misregistered (median tile |shift| > %s px): %s. "
+        "The harness camPose field is the requested pose, not a registration "
+        "proof. Re-capture the named pair at the same pose; pass "
+        "--allow-registration-shift \"<reason>\" only to accept the shifted "
+        "pairs explicitly."
+        % (
+            block["misregistered_count"],
+            len(pairs),
+            _fmt(block["threshold_px"], 2),
+            "; ".join(
+                "%s median %s px (worst %s px)"
+                % (
+                    m["pair"],
+                    _fmt(m["median_shift_px"], 3),
+                    _fmt(m["max_shift_px"], 3),
+                )
+                for m in block["misregistered"]
+            ),
+        )
+    )
+    return {"name": "registration", "ok": False, "detail": detail}
+
+
 def _roi_names(partition: dict | None) -> list[str]:
     names = list(ROIS)
     if partition is not None:
@@ -1609,6 +1931,18 @@ def cmd_report(args: argparse.Namespace) -> int:
     margin_db = float(args.margin_db)
     max_tris_delta = float(args.max_tris_delta)
     allow_unknown = bool(args.allow_unknown_state)
+    waiver_reason = " ".join(str(args.allow_registration_shift or "").split())
+    if args.allow_registration_shift and not waiver_reason:
+        raise ToolError(
+            "--allow-registration-shift needs a non-empty reason, e.g. "
+            '--allow-registration-shift "capture r2 was taken with a known camera offset"'
+        )
+    if len(waiver_reason) > REGISTRATION_WAIVER_MAX_CHARS:
+        raise ToolError(
+            "--allow-registration-shift reason is %d characters; the limit is %d. "
+            "Record the long explanation in the report file and keep the CLI reason short."
+            % (len(waiver_reason), REGISTRATION_WAIVER_MAX_CHARS)
+        )
 
     cpp = _load_manifest(Path(args.cpp), "cpp")
     rust = _load_manifest(Path(args.rust), "rust")
@@ -1639,7 +1973,13 @@ def cmd_report(args: argparse.Namespace) -> int:
                 "an A/A side must use one window size"
             )
 
+    # Registration precondition: computed on the raw captures, before any metric,
+    # and never corrected (a pair is refused, not resampled).
+    registration_block = _registration_block(
+        cpp["captures"], rust["captures"], cpp_imgs, rust_imgs, waiver_reason
+    )
     checks: list[dict] = []
+    checks.append(_registration_check(registration_block))
     _scene_checks(cpp, rust, checks, allow_missing_mask=bool(args.allow_missing_mask))
     _png_hash_checks(cpp, rust, checks)
     checks.extend(_state_checks(cpp, rust, allow_unknown))
@@ -1847,6 +2187,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             "floor": aa_floor,
             "min_aa_psnr": gate["min_aa_psnr"],
         },
+        "registration": registration_block,
         "cross": cross,
         "mask": mask_block,
         "informational": informational,
@@ -1916,6 +2257,11 @@ def _md_psnr_range(stat: dict | None) -> str:
     return f"{stat['median']:.2f} ({stat['min']:.2f}-{stat['max']:.2f})"
 
 
+def _md_escape(text) -> str:
+    """Keep a free-form CLI reason from breaking a Markdown table/list."""
+    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
 def _roi_label(name: str) -> str:
     if name in ROI_LABEL:
         return ROI_LABEL[name]
@@ -1962,6 +2308,18 @@ def _render_markdown(report: dict) -> str:
         f"({scene_pre['valid_pairs']}/{scene_pre['total_pairs']} content-valid pairs; "
         f"triangles within {scene_pre['triangles_limit'] * 100:.1f}%)"
     )
+    registration = report.get("registration") or {}
+    if registration:
+        registration_ok = bool(registration.get("ok"))
+        waived = bool((registration.get("waiver") or {}).get("used"))
+        state = "WAIVED" if waived else ("PASS" if registration_ok else "FAIL")
+        add(
+            f"- Registration: **{state}** "
+            f"({registration.get('misregistered_count', 0)} misregistered of "
+            f"{len(registration.get('pairs') or [])} pairs; median tile threshold "
+            f"{_fmt(registration.get('threshold_px'), 2)} px; worst median "
+            f"{_fmt(registration.get('worst_median_px'), 4)} px)"
+        )
     if report.get("mask"):
         add(f"- Mask content/agreement: **{'PASS' if report['mask']['ok'] else 'FAIL'}** "
             f"({report['mask']['method']}, {report['mask']['template_captures']} template captures)")
@@ -1971,7 +2329,10 @@ def _render_markdown(report: dict) -> str:
     add("| check | ok | detail |")
     add("|---|---|---|")
     for c in pre:
-        add(f"| `{c['name']}` | {'PASS' if c['ok'] else '**FAIL**'} | {c['detail']} |")
+        add(
+            f"| `{c['name']}` | {'PASS' if c['ok'] else '**FAIL**'} | "
+            f"{_md_escape(c['detail'])} |"
+        )
     add("")
     warnings = report.get("warnings") or {}
     if warnings.get("cpp") or warnings.get("rust"):
@@ -2016,6 +2377,75 @@ def _render_markdown(report: dict) -> str:
         add(f"Excluded: **{_fmt(mask['shared']['excluded_pct'], 2)}%** of the frame; "
             f"kept: **{_fmt(mask['shared']['kept_pct'], 2)}%**.")
         add("")
+    registration = report.get("registration")
+    if registration:
+        add("## Registration (phase-correlation median tile shift)")
+        add("")
+        add(
+            "The harness records the *requested* pose (`camPose`/`yaw`/`pitch`), not proof "
+            "that two captures show the same camera. On 2026-12-14 the committed C++ "
+            "`matrix-attr-nrc-cpp` capture reported the canonical pose while its image was "
+            "displaced by 7.62 px, so every same-side and cross-side pair is now "
+            "phase-correlated on a %dx%d tile grid (`%s`: Hann-windowed whitened cross-power, "
+            "parabolic sub-pixel peak). A pair is **misregistered** when the **median of its "
+            "%d tile displacements exceeds %s px**; the worst tile is recorded but not gated, "
+            "because a textureless sky/cloud tile can produce an aliased false peak (the "
+            "committed A/A family measures <=0.06 px median, <=0.26 px worst tile). This is "
+            "the method and 1.0 px calibration of `tools/foliage_water_probe.py` and "
+            "`tools/rr_cloud_probe.py`. A misregistered pair makes the verdict "
+            "`inconclusive` for every gate; nothing is resampled or corrected."
+            % (
+                registration["tile_grid"][0],
+                registration["tile_grid"][1],
+                registration["method"],
+                registration["tile_grid"][0] * registration["tile_grid"][1],
+                _fmt(registration["threshold_px"], 2),
+            )
+        )
+        add("")
+        add("| pair | kind | median px | max tile px | worst tile (dx, dy) / grid pos | result |")
+        add("|---|---|---|---|---|---|")
+        for pair in registration["pairs"]:
+            worst_tile = pair.get("max_tile") or {}
+            result = "registered" if pair["registered"] else "**misregistered**"
+            if not pair["registered"] and registration["waiver"]["used"]:
+                result += " (waived)"
+            if not pair["applicable"]:
+                result = "**not applicable**"
+            add(
+                f"| `{pair['pair']}` | {pair['kind']} | "
+                f"{_fmt(pair['median_shift_px'], 4)} | {_fmt(pair['max_shift_px'], 4)} | "
+                f"({_fmt(worst_tile.get('dx'), 2)}, {_fmt(worst_tile.get('dy'), 2)}) "
+                f"at ({worst_tile.get('row')},{worst_tile.get('col')}) | {result} |"
+            )
+        add("")
+        if registration["misregistered_count"]:
+            add("Misregistered pair tile shifts (dx, dy in px, row-major):")
+            add("")
+            for pair in registration["pairs"]:
+                if pair["registered"] or not pair["applicable"]:
+                    continue
+                cells = ", ".join(
+                    "[%d,%d](%s,%s)" % (
+                        tile["row"], tile["col"],
+                        _fmt(tile["dx"], 2), _fmt(tile["dy"], 2),
+                    )
+                    for tile in pair["tiles"]
+                )
+                add(f"- `{pair['pair']}`: {cells}")
+            add("")
+            if registration["waiver"]["used"]:
+                add(
+                    "**Waived** by `--allow-registration-shift`: %s"
+                    % _md_escape(registration["waiver"]["reason"])
+                )
+            else:
+                add(
+                    "These pairs are camera differences, not renderer differences. Re-capture "
+                    "the named side at the same pose; `--allow-registration-shift \"<reason>\"` "
+                    "is the only explicit override and its reason is recorded here."
+                )
+            add("")
     add("## State / scene / build")
     add("")
     add("| field | cpp | rust |")
@@ -2328,6 +2758,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="do not fail the state precondition when maxFps/vsync/HDR are unrecorded")
     rep.add_argument("--allow-missing-mask", action="store_true",
                      help="accept absent mask readback for the image-derived dynamic-masked gate")
+    rep.add_argument("--allow-registration-shift", default="", metavar="REASON",
+                     help="accept pairs whose median tile phase-correlation shift exceeds "
+                          "1.0 px; REASON is required and is recorded in the report, the "
+                          "shifted pairs stay listed and their tile shifts stay recorded. "
+                          "Omit it and a misregistered pair makes the verdict inconclusive")
     rep.add_argument("--out-dir", default="", help="dir for the default report file names")
     rep.add_argument("--json-out", default="", help="explicit JSON report path")
     rep.add_argument("--md-out", default="", help="explicit Markdown report path")

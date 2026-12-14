@@ -860,27 +860,6 @@ pub(crate) enum BridgeError {
         #[source]
         source: PipelineError,
     },
-    /// The P33 partitioned descriptor allocator rejected the request.
-    #[error("{kind}: {source}")]
-    Partition {
-        kind: &'static str,
-        #[source]
-        source: redstone_gpu::PartitionError,
-    },
-    /// The P33 bundle recorder pool rejected the request.
-    #[error("{kind}: {source}")]
-    Bundle {
-        kind: &'static str,
-        #[source]
-        source: redstone_gpu::BundleError,
-    },
-    /// The P33 main command-list executor rejected the request.
-    #[error("{kind}: {source}")]
-    Executor {
-        kind: &'static str,
-        #[source]
-        source: redstone_gpu::ExecutorError,
-    },
     /// The device was lost; `report` is the `[dx12-device] DEVICE LOST …` line.
     #[error("device lost: {report}")]
     DeviceLost { report: String },
@@ -1504,6 +1483,16 @@ pub(crate) struct Session {
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
     pub(crate) gbuffer: redstone_rt::gbuffer::GbufferRuntime,
+    /// The true surface-class mask (`rt_surface_class.hlsl`) the G-buffer can consume at `t10`.
+    ///
+    /// A Rust-owned primary-coverage pass: one ray for the reversed-Z far band decides whether a
+    /// far texel is terrain (real depth, real shadow) or sky/cloud (neutral). **Opt-in, default
+    /// off** (`DX12_RT_SURFACE_CLASS=1`; the previous-depth fix is the separate
+    /// `DX12_RT_PREV_DEPTH=1`): enabled it regressed the all-on static wall parity gate, so the
+    /// default keeps the G-buffer's `depth <= 3e-4` rule and never dispatches this pass. When
+    /// enabled but the pass skips (no TLAS) or fails, the G-buffer falls back to that depth rule
+    /// and reports `class=MISSING`; with the switch off it reports `class=OFF(depth-rule)`.
+    pub(crate) rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime,
     /// The W4.8 hand denoiser (`dx12RtHandDenoiseConfigure/Dispatch/Status`).
     pub(crate) hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime,
     /// The depth texture the last mask dispatch received (the W4.7 ABI passes no depth handle).
@@ -1572,13 +1561,21 @@ impl Session {
             draw_heap.slots()
         ));
         counter!("native.session.created").inc();
+        // W2 PSO persistence: an OS-runtime pipeline library keyed by PipelineKey; an
+        // unsupported/disabled/unwritable cache degrades to the in-memory identity cache.
+        let pipeline_cache = PipelineCache::with_persistent_library(&device);
+        // 2026-12-14 guide-depth fixes are opt-in (default off; see `GuideDepthPolicy`): the
+        // surface-class mask regressed the all-on static wall parity gate, so both switches are
+        // read once here from DX12_RT_SURFACE_CLASS / DX12_RT_PREV_DEPTH.
+        let mut gbuffer = redstone_rt::gbuffer::GbufferRuntime::new();
+        gbuffer.set_depth_policy(redstone_rt::gbuffer::GuideDepthPolicy::from_env());
         Ok(Self {
             device,
             srv_heap,
             sampler_heap,
             draw_heap,
             roots: RootSignatureCache::new(),
-            pipeline_cache: PipelineCache::new(),
+            pipeline_cache,
             sync: CommandSync::new(),
             blit: BlitPipelines::default(),
             hud: HudOverlayState::default(),
@@ -1592,7 +1589,8 @@ impl Session {
             rt_radiance_retired: Vec::new(),
             rt_reflections: None,
             rt_lighting_mode: false,
-            gbuffer: redstone_rt::gbuffer::GbufferRuntime::new(),
+            gbuffer,
+            rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
             hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
             rt_depth: None,
             lights: redstone_rt::lights::LightStore::new(),
@@ -1901,8 +1899,6 @@ pub(crate) struct Bridge {
     queries: HandleTable<QueryPool>,
     /// Graphics pipelines created by `dx12CreateGraphicsPipeline`.
     pub(crate) pipelines: HandleTable<PipelineEntry>,
-    /// P33 parallel-bundle/descriptor/fence/executor registries.
-    pub(crate) parallel: crate::async_parallel::ParallelState,
     /// Compute pipelines created by `dx12CreateComputePipeline` (the P69 LOD/shader-pack path).
     compute_pipelines: HandleTable<ComputePipelineEntry>,
     /// One-shot evidence that the compute dispatch export reached a real `Dispatch`.
@@ -1911,6 +1907,9 @@ pub(crate) struct Bridge {
     compute_dispatch_last_error: Option<String>,
     /// HWND-bound surfaces (`dx12CreateSurface` … `dx12DestroySurface`).
     surfaces: HandleTable<Surface>,
+    /// Most recently created surface, so `dx12SurfacePresentModes` can answer with the tearing
+    /// capability of the swapchain Java just created (the JNI call has no surface argument).
+    last_surface: Option<u64>,
     /// The oracle's `gActiveSurface`: set by a successful `configure`, cleared by `destroy`.
     ///
     /// It is what `dx12GetActiveSurfaceHandle` returns and where a submit records its
@@ -2042,7 +2041,6 @@ impl Bridge {
         self.pipelines = HandleTable::default();
         self.compute_pipelines = HandleTable::default();
         self.active_surface = None;
-        self.parallel = Default::default();
         self.objects = HandleTable::default();
         self.encoders = HandleTable::default();
         // Last: `Device::drop` ends the validation session (inventory + `[val-session] end`).
@@ -2066,7 +2064,7 @@ impl Bridge {
             if reused { "reused" } else { "created" }
         ));
         Ok(format!(
-            "{adapter} (D3D_FEATURE_LEVEL_{feature_level}); {self_test}"
+            "{adapter} (D3D_FEATURE_LEVEL_{feature_level}); {self_test}; abi=2"
         ))
     }
 
@@ -3857,6 +3855,7 @@ impl Bridge {
             gbuffer,
             rt,
             capture,
+            rt_surface_class,
             ..
         } = session;
         let captured = capture.captured_any(capture.frame_id());
@@ -3869,12 +3868,41 @@ impl Bridge {
             .map(|view| view.mv)
             .filter(|mv| mv.width() == width && mv.height() == height);
         let encoder = encoders.get_mut(ctx)?;
+        // The surface-class mask is opt-in (`DX12_RT_SURFACE_CLASS=1`, default off): when off no
+        // classifier pipeline is built or dispatched and the G-buffer uses the shipped depth rule
+        // (`class=OFF(depth-rule)`). When on it must be recorded before the guide dispatch
+        // consumes it, on the same list; any skip/failure is fail-open (`class=MISSING`).
+        let surface_class = if gbuffer.depth_policy().surface_class {
+            match depth {
+                Some(depth) => match rt_surface_class.dispatch(
+                    device,
+                    &mut encoder.context,
+                    rt,
+                    depth,
+                    &block,
+                    width,
+                    height,
+                ) {
+                    Ok(class) => class,
+                    Err(error) => {
+                        redstone_rt::surface_class::log_skip(&format!(
+                            "dispatch failed ({error}); the G-buffer uses the depth fallback"
+                        ));
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
         let inputs = redstone_rt::gbuffer::GbufferInputs {
             depth,
             motion,
             visibility,
             colour,
             water_mask,
+            surface_class,
         };
         let materials = rt.material_view();
         match gbuffer.frame(
@@ -6454,6 +6482,160 @@ impl Bridge {
         Ok(())
     }
 
+    /// `dx12DrawIndexedBatch`: replay `count` indexed draws in one native call, optionally
+    /// setting one root CBV before each record.
+    ///
+    /// The caller pushed the non-varying descriptors and bound the pipeline/vertex/index state
+    /// first; this method only sets the varying root CBV (the terrain {@code ChunkSection}) and
+    /// records the draws. It never changes the PSO, descriptor tables or vertex/index buffers,
+    /// so the serial path's state is preserved exactly.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_indexed_batch(
+        &mut self,
+        handle: u64,
+        count: i32,
+        cbv_index: i32,
+        cbv_buffers: &[i64],
+        cbv_offsets: &[i64],
+        index_counts: &[i32],
+        first_indices: &[i32],
+        base_vertices: &[i32],
+        instance_count: i32,
+        first_instance: i32,
+    ) -> Result<(), BridgeError> {
+        let count = usize::try_from(count).map_err(|_| BridgeError::Argument {
+            message: format!("drawIndexedBatch count {count} is negative"),
+        })?;
+        let instance_count = non_negative_u32("instanceCount", instance_count)?;
+        let first_instance = non_negative_u32("firstInstance", first_instance)?;
+        if count == 0 {
+            return Ok(());
+        }
+        if index_counts.len() < count || first_indices.len() < count || base_vertices.len() < count
+        {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "drawIndexedBatch arrays are short: count={count} idxCount={} firstIdx={} \
+                     baseVert={}",
+                    index_counts.len(),
+                    first_indices.len(),
+                    base_vertices.len()
+                ),
+            });
+        }
+        let cbv = match cbv_index {
+            -1 => None,
+            index if index >= 0 => {
+                Some(u32::try_from(index).map_err(|_| BridgeError::Argument {
+                    message: format!("drawIndexedBatch cbvIndex {index} overflows u32"),
+                })?)
+            }
+            other => {
+                return Err(BridgeError::Argument {
+                    message: format!("drawIndexedBatch cbvIndex {other} is below -1"),
+                });
+            }
+        };
+        if cbv.is_some() && (cbv_buffers.len() < count || cbv_offsets.len() < count) {
+            return Err(BridgeError::Argument {
+                message: format!(
+                    "drawIndexedBatch short CBV arrays: count={count} buffers={} offsets={}",
+                    cbv_buffers.len(),
+                    cbv_offsets.len()
+                ),
+            });
+        }
+        let Bridge {
+            encoders, objects, ..
+        } = self;
+        // Resolve the per-draw CBV addresses and validate the draw arguments before borrowing
+        // the mutable encoder. A short or negative entry is a typed rejection, never a panic.
+        let mut addresses = Vec::with_capacity(count);
+        let mut counts = Vec::with_capacity(count);
+        let mut firsts = Vec::with_capacity(count);
+        let mut bases = Vec::with_capacity(count);
+        for index in 0..count {
+            if cbv.is_some() {
+                let offset =
+                    u64::try_from(cbv_offsets[index]).map_err(|_| BridgeError::Argument {
+                        message: format!(
+                            "drawIndexedBatch cbvOffsets[{index}]={} is negative",
+                            cbv_offsets[index]
+                        ),
+                    })?;
+                let buffer = buffer_object(
+                    objects,
+                    cbv_buffers[index] as u64,
+                    "dx12DrawIndexedBatch CBV",
+                )?;
+                let address = buffer.gpu_virtual_address().checked_add(offset).ok_or_else(|| {
+                    BridgeError::Argument {
+                        message: format!(
+                            "drawIndexedBatch cbvBuffers[{index}] + cbvOffsets[{index}] overflows u64"
+                        ),
+                    }
+                })?;
+                addresses.push(address);
+            }
+            let index_count =
+                u32::try_from(index_counts[index]).map_err(|_| BridgeError::Argument {
+                    message: format!(
+                        "drawIndexedBatch indexCounts[{index}]={} is negative",
+                        index_counts[index]
+                    ),
+                })?;
+            let first_index =
+                u32::try_from(first_indices[index]).map_err(|_| BridgeError::Argument {
+                    message: format!(
+                        "drawIndexedBatch firstIndices[{index}]={} is negative",
+                        first_indices[index]
+                    ),
+                })?;
+            counts.push(index_count);
+            firsts.push(first_index);
+            bases.push(base_vertices[index]);
+        }
+        let encoder = require_encoder_mut(encoders, objects, handle)?;
+        // A root CBV must be readable as VERTEX_AND_CONSTANT_BUFFER. The serial path does this
+        // per push; the batch has one buffer, usually the same ring with different offsets, so
+        // the tracker collapses the repeats to a no-op.
+        if cbv.is_some() {
+            for handle in cbv_buffers.iter().take(count) {
+                let buffer = buffer_object(objects, *handle as u64, "dx12DrawIndexedBatch CBV")?;
+                encoder
+                    .context
+                    .transition_buffer(buffer, ResourceUse::VertexOrConstant)
+                    .map_err(|source| BridgeError::Command {
+                        kind: "drawIndexedBatch",
+                        source,
+                    })?;
+            }
+        }
+        encoder
+            .context
+            .draw_indexed_batch(
+                cbv,
+                &addresses,
+                &counts,
+                &firsts,
+                &bases,
+                instance_count,
+                first_instance,
+            )
+            .map_err(|source| BridgeError::Command {
+                kind: "drawIndexedBatch",
+                source,
+            })?;
+        diag!(
+            Level::Debug,
+            "[dx12-native] drawIndexedBatch ok ctx=0x{handle:016X} draws={count} \
+             cbvIndex={cbv_index} instances={instance_count} firstInstance={first_instance}"
+        );
+        counter!("native.draw_indexed_batch").inc();
+        first_draw_evidence(handle, "drawIndexedBatch", count as u64);
+        Ok(())
+    }
+
     // -- indirect draws ----------------------------------------------------
 
     /// `dx12DrawIndexedIndirect`: `ExecuteIndirect(DRAW_INDEXED)` on the open render pass.
@@ -6697,7 +6879,10 @@ impl Bridge {
             ..SurfaceConfig::new(hwnd, width, height)
         };
         let Bridge {
-            session, surfaces, ..
+            session,
+            surfaces,
+            last_surface,
+            ..
         } = self;
         let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
         let surface =
@@ -6710,12 +6895,27 @@ impl Bridge {
         let hdr = u8::from(surface.is_hdr());
         let buffers = surface.buffer_count();
         let handle = surfaces.insert(surface);
+        *last_surface = Some(handle);
         evidence(format!(
             "[dx12-native] createSurface ok handle=0x{handle:016X} hwnd=0x{raw_hwnd:016X} \
              initial={width}x{height} tier={tier} fmt={format} hdr={hdr} buffers={buffers}"
         ));
         counter!("native.surface.created").inc();
         Ok(handle)
+    }
+
+    /// `dx12SurfacePresentModes`: the 26.4 DXGI contract for the newest surface.
+    ///
+    /// Java calls this immediately after `dx12CreateSurface`, before it can pass a handle, so
+    /// the answer comes from [`Self::last_surface`]. `IMMEDIATE` is only advertised when that
+    /// swapchain was created with `ALLOW_TEARING`; `MAILBOX`/`FIFO` are always present.
+    fn surface_present_modes(&self) -> &'static [i32] {
+        let allow_tearing = self
+            .last_surface
+            .and_then(|handle| self.surfaces.get(handle).ok())
+            .or_else(|| self.surfaces.values().last())
+            .is_some_and(|surface| surface.allow_tearing());
+        PresentMode::supported_ordinals(allow_tearing)
     }
 
     /// `dx12ConfigureSurface`: apply a `WM_SIZE`/initial configuration.
@@ -6753,8 +6953,10 @@ impl Bridge {
         let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
 
         // An FFX-created FI swapchain has no resize path: detach it (under device idle) before the
-        // surface reconfigure, and destroy the FG contexts it belongs to. A following attach below
-        // recreates the pair for the new size; if that fails the surface-owned swapchain remains.
+        // surface reconfigure, and quiesce the FG pair it belongs to (disable generation, clear the
+        // callbacks, WaitForPresents, destroy FG then swapchain context, release the COM swapchain
+        // — `FramegenRuntime::quiesce`, the SDK shutdown order). A following attach below recreates
+        // the pair for the new size; if that fails the surface-owned swapchain remains.
         // A same-size configure is the oracle's `Unchanged` no-op; detaching and recreating the FG
         // pair there would pay the driver-shader compile again for no reason. Only a real
         // size/format change needs the detach.
@@ -6908,7 +7110,7 @@ impl Bridge {
             "[dx12-native] presentSurface ok handle=0x{handle:016X} status={status:?} \
              sync={sync_interval} flags={flags}"
         );
-        if !matches!(status, PresentStatus::Presented) {
+        if !matches!(status, PresentStatus::Presented | PresentStatus::Skipped) {
             evidence(format!(
                 "[dx12-native] presentSurface handle=0x{handle:016X} status={status:?} -> suboptimal"
             ));
@@ -7290,6 +7492,9 @@ impl Bridge {
     fn destroy_surface(&mut self, handle: u64) -> Result<(), BridgeError> {
         let was_fg = self.fg_surface == Some(handle);
         let mut surface = self.surfaces.take(handle)?;
+        if self.last_surface == Some(handle) {
+            self.last_surface = None;
+        }
         let result = match self.session.as_ref() {
             Some(session) => surface
                 .teardown(&session.device, Some(DEFAULT_WAIT_TIMEOUT))
@@ -7321,6 +7526,8 @@ impl Bridge {
         if was_fg {
             // `teardown` already drained; destroy the FG contexts before the surface drops the last
             // FI swapchain reference (the oracle's `amdFgShutdown` is device-idle first).
+            // `shutdown` is `quiesce`: configure-disable -> clear callbacks -> WaitForPresents ->
+            // destroy FG -> destroy swapchain -> release COM.
             evidence("[dx12-fg] live teardown: waiting device idle before destroying the FG pair");
             surface.release_external_swapchain();
             if let Some(session) = self.session.as_ref() {
@@ -7896,12 +8103,14 @@ fn first_push_evidence(handle: u64, bindings: usize, requests: &[PushBindingRequ
 fn first_draw_evidence(handle: u64, what: &'static str, count: u64) {
     static FIRST_DRAW: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED: AtomicBool = AtomicBool::new(false);
+    static FIRST_DRAW_INDEXED_BATCH: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDIRECT: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED_INDIRECT: AtomicBool = AtomicBool::new(false);
     static FIRST_DRAW_INDEXED_INDIRECT_COUNT: AtomicBool = AtomicBool::new(false);
     let first = match what {
         "draw" => !FIRST_DRAW.swap(true, Ordering::Relaxed),
         "drawIndexed" => !FIRST_DRAW_INDEXED.swap(true, Ordering::Relaxed),
+        "drawIndexedBatch" => !FIRST_DRAW_INDEXED_BATCH.swap(true, Ordering::Relaxed),
         "drawIndirect" => !FIRST_DRAW_INDIRECT.swap(true, Ordering::Relaxed),
         "drawIndexedIndirect" => !FIRST_DRAW_INDEXED_INDIRECT.swap(true, Ordering::Relaxed),
         "drawIndexedIndirectCount" => {
@@ -9589,6 +9798,36 @@ pub(crate) fn draw_indexed(
     })
 }
 
+/// `dx12DrawIndexedBatch` (ABI v2): replay the per-draw root CBV + draw arguments in one call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_indexed_batch(
+    handle: u64,
+    count: i32,
+    cbv_index: i32,
+    cbv_buffers: &[i64],
+    cbv_offsets: &[i64],
+    index_counts: &[i32],
+    first_indices: &[i32],
+    base_vertices: &[i32],
+    instance_count: i32,
+    first_instance: i32,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| {
+        bridge.draw_indexed_batch(
+            handle,
+            count,
+            cbv_index,
+            cbv_buffers,
+            cbv_offsets,
+            index_counts,
+            first_indices,
+            base_vertices,
+            instance_count,
+            first_instance,
+        )
+    })
+}
+
 /// `dx12DrawIndexedIndirect`.
 pub(crate) fn draw_indexed_indirect(
     handle: u64,
@@ -9802,9 +10041,13 @@ pub(crate) fn create_surface(hwnd: u64) -> Result<u64, BridgeError> {
     with_bridge(|bridge| bridge.create_surface(hwnd))
 }
 
-/// `dx12SurfacePresentModes`: the oracle's `{IMMEDIATE, FIFO, FIFO_RELAXED}` ordinals.
-pub(crate) const fn surface_present_modes() -> [i32; 3] {
-    PresentMode::supported_ordinals()
+/// `dx12SurfacePresentModes`: the 26.4 DXGI contract for the newest surface.
+///
+/// With tearing the list is `{IMMEDIATE, MAILBOX, FIFO}` (`{0, 1, 2}`); without tearing it is
+/// `{MAILBOX, FIFO}` (`{1, 2}`). There is no `FIFO_RELAXED` in DXGI's flip model.
+pub(crate) fn surface_present_modes() -> Vec<i32> {
+    with_bridge(|bridge| Ok(bridge.surface_present_modes().to_vec()))
+        .unwrap_or_else(|_| vec![PresentMode::Mailbox.ordinal(), PresentMode::Fifo.ordinal()])
 }
 
 /// `dx12ConfigureSurface`: `Ok` is Java's `true` (every oracle success path, including the
@@ -10416,16 +10659,23 @@ mod tests {
     }
 
     #[test]
-    fn surface_present_modes_are_the_oracle_ordinals() {
-        // Java ordinals {IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}; DXGI flip has no
-        // mailbox equivalent, so the advertised list is {0, 2, 3}.
-        assert_eq!(surface_present_modes(), [0, 2, 3]);
-        for ordinal in surface_present_modes() {
+    fn surface_present_modes_follow_the_26_4_dxgi_contract() {
+        // Java ordinals {IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}. 26.4's DXGI surface
+        // advertises IMMEDIATE only with tearing; MAILBOX/FIFO always; never FIFO_RELAXED.
+        assert_eq!(PresentMode::supported_ordinals(true), [0, 1, 2]);
+        assert_eq!(PresentMode::supported_ordinals(false), [1, 2]);
+        for ordinal in PresentMode::supported_ordinals(true)
+            .iter()
+            .chain(PresentMode::supported_ordinals(false))
+        {
             assert!(
-                PresentMode::from_ordinal(ordinal).is_some(),
+                PresentMode::from_ordinal(*ordinal).is_some(),
                 "ordinal {ordinal} must parse"
             );
         }
+        assert!(
+            !PresentMode::supported_ordinals(true).contains(&PresentMode::FifoRelaxed.ordinal())
+        );
         assert!(PresentMode::from_ordinal(4).is_none());
     }
 
@@ -11099,7 +11349,8 @@ mod tests {
         begin_command_list(encoder, None).expect("begin");
         // The four colour targets are the Java driver's RGBA16F UAVs (`GpuFormat` 43).
         let radiance = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("radiance target");
-        let reference = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference target");
+        let reference =
+            create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference target");
         let reflection =
             create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reflection target");
         let colour = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("scene colour");
@@ -13658,179 +13909,6 @@ mod tests {
             "radiance stats have no coverage: {radiance}"
         );
         destroy_command_encoder(encoder);
-    }
-
-    /// The P33 parallel subsystem through the ABI helpers: the Java `Dx12AsyncContext` init gate
-    /// (non-zero descriptor allocator + bundle pool), the descriptor/fence/executor lifecycles, a
-    /// bundle round trip and the typed stale-handle paths.
-    ///
-    /// Java's `Dx12AsyncContext` constructor is the live caller: it logs
-    /// `P33 async init failed (descriptor=0x0 bundle=0x0)` and falls back to serial recording when
-    /// either handle is zero. This test fails on exactly that condition.
-    #[test]
-    #[ignore = "GPU lease required: P33 descriptor/fence/executor/bundle init and lifecycle"]
-    fn the_p33_parallel_subsystem_initializes_and_replays_a_bundle() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        use crate::async_parallel;
-
-        let _probe = ProbeSession::create();
-        // The two handles the Java P33 constructor requires to be non-zero.
-        let descriptor = async_parallel::descriptor_create(8);
-        assert_ne!(descriptor, 0, "P33 descriptor allocator must be non-zero");
-        let pool = async_parallel::pool_create(8);
-        assert_ne!(pool, 0, "P33 bundle pool must be non-zero");
-        evidence(format!(
-            "[dx12-async] P33 init ok: descriptor=0x{descriptor:016X} pool=0x{pool:016X}"
-        ));
-
-        // Descriptor partition: region base, bump allocation, reset, GPU handle, CBV writer.
-        let base = async_parallel::descriptor_region_base(descriptor, 0, 0);
-        assert!(base >= 0, "region base");
-        assert_eq!(
-            async_parallel::descriptor_allocate(descriptor, 0, 0, 4),
-            base
-        );
-        assert_eq!(
-            async_parallel::descriptor_allocate(descriptor, 0, 0, 2),
-            base + 4
-        );
-        assert_ne!(
-            async_parallel::descriptor_gpu_handle(descriptor, base),
-            0,
-            "GPU handle"
-        );
-        async_parallel::descriptor_reset_frame(descriptor, 0);
-        assert_eq!(
-            async_parallel::descriptor_allocate(descriptor, 0, 0, 1),
-            base,
-            "resetFrame reuses the first slot"
-        );
-        let cbv = create_buffer(BufferUsage::UPLOAD.raw() as i32, 256).expect("cbv buffer");
-        assert!(
-            async_parallel::descriptor_write_cbv(descriptor, base, cbv, 0, 256),
-            "256-byte aligned CBV"
-        );
-        assert!(
-            !async_parallel::descriptor_write_cbv(descriptor, base, cbv, 100, 32),
-            "a misaligned CBV must be rejected"
-        );
-
-        // Bundle round trip + parent replay (an empty bundle: no PSO/draw needed).
-        let encoder = create_command_encoder().expect("encoder");
-        begin_command_list(encoder, None).expect("begin parent list");
-        let frame_slot = async_parallel::current_frame_slot(encoder);
-        let frame_value = async_parallel::current_frame_value(encoder);
-        assert!((0..4).contains(&frame_slot), "frame slot");
-        assert!(frame_value >= 0, "frame value");
-        assert!(async_parallel::bundle_begin(
-            pool,
-            0,
-            frame_slot,
-            frame_value
-        ));
-        let bundle = async_parallel::bundle_end(pool, 0);
-        assert_ne!(bundle, 0, "recorded bundle handle");
-        assert!(
-            async_parallel::execute_bundle(encoder, bundle),
-            "empty bundle replay on the parent list"
-        );
-        // Prepare helpers run on the open list: a vertex buffer, a texture view.
-        assert!(async_parallel::prepare_buffers(
-            encoder,
-            &[cbv as i64],
-            false
-        ));
-        assert!(async_parallel::prepare_buffers(
-            encoder,
-            &[cbv as i64],
-            true
-        ));
-        let texture = create_texture(4 | 8, 6, 64, 64, 1, 1).expect("texture");
-        let view = create_texture_view(texture, 0, 1).expect("view");
-        assert!(async_parallel::prepare_texture_views(
-            encoder,
-            &[view as i64]
-        ));
-        let value = submit(encoder).expect("submit");
-        assert!(
-            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
-            "the bundle replay submission completed"
-        );
-
-        // Fence manager: signal/wait/is-complete and the Java callback contract.
-        let fence = async_parallel::fence_create();
-        assert_ne!(fence, 0, "fence manager");
-        assert!(async_parallel::fence_signal(fence, 3));
-        assert!(
-            async_parallel::fence_wait(fence, 3, 5_000),
-            "the signalled value completes"
-        );
-        assert!(async_parallel::fence_is_complete(fence, 3));
-        assert!(
-            !async_parallel::fence_wait(fence, u64::MAX, 5),
-            "a non-signalled value times out"
-        );
-        let fired = Arc::new(AtomicBool::new(false));
-        let fired_callback = Arc::clone(&fired);
-        assert!(async_parallel::fence_register_callback(
-            fence,
-            3,
-            0,
-            Box::new(move |value, success| {
-                assert_eq!(value, 3);
-                assert!(success);
-                fired_callback.store(true, Ordering::SeqCst);
-            })
-        ));
-        assert!(
-            fired.load(Ordering::SeqCst),
-            "an already-complete value invokes the callback immediately"
-        );
-
-        // Executor: non-blocking begin, a transition, an empty bundle, submit + fence + wait.
-        let executor = async_parallel::executor_create();
-        assert_ne!(executor, 0, "executor");
-        assert!(async_parallel::executor_try_begin(executor));
-        assert!(async_parallel::executor_is_frame_in_progress(executor));
-        assert!(async_parallel::executor_add_transition(
-            executor, texture, 0, 4
-        ));
-        assert!(async_parallel::executor_add_bundle(executor, bundle));
-        let executor_value = async_parallel::executor_end_frame(executor);
-        assert_ne!(executor_value, 0, "executor submit fence");
-        assert_eq!(
-            async_parallel::executor_last_fence(executor),
-            executor_value
-        );
-        assert!(
-            async_parallel::executor_wait_frame(executor, executor_value as i64, 5_000),
-            "the executor fence completes"
-        );
-        assert!(!async_parallel::executor_is_frame_in_progress(executor));
-
-        // Typed stale-handle/no-op paths.
-        async_parallel::descriptor_destroy(descriptor);
-        assert_eq!(
-            async_parallel::descriptor_gpu_handle(descriptor, 0),
-            0,
-            "a destroyed allocator handle is stale"
-        );
-        async_parallel::pool_destroy(pool);
-        assert!(
-            !async_parallel::bundle_begin(pool, 0, 0, 0),
-            "a destroyed pool is stale"
-        );
-        async_parallel::fence_destroy(fence);
-        assert!(!async_parallel::fence_signal(fence, 9));
-        async_parallel::executor_destroy(executor);
-        assert!(!async_parallel::executor_try_begin(executor));
-
-        destroy_resource(cbv);
-        destroy_resource(texture);
-        destroy_command_encoder(encoder);
-        assert_probe_device_clean("P33 parallel bundle");
     }
 
     /// CPU-only profile of the Rust-only overhead around one LOD draw's two JNI calls.

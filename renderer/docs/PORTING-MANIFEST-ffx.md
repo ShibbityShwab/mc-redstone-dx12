@@ -47,6 +47,7 @@ lib** — every call is a `GetProcAddress` pointer, exactly as the C++ does (`fs
 | Context | `amdFgEnsureContext:1812-1897`: display size, maxRender, backbuffer format, `gHdrActive`/max nits (`1836-1841`), version chain (`1843-1853`); first create may compile driver shaders (~0.08-4.6 s) — prewarm, never in frame 1 | creation is idempotent per size; recreate destroys old context first |
 | Flags | `buildCreateFlags:1774-1808`: `DEPTH_INVERTED` always, `HDR` for 10-bit, `ASYNC_WORKLOAD_SUPPORT` **on** by default, no `MOTION_VECTORS_JITTER_CANCELLATION`, no `DISPLAY_RESOLUTION_MOTION_VECTORS` (`amd_fg.cpp:10-25`) | MVs are render-res pixel-space and already jitter-free; scale 1 |
 | Per frame | `amdFgPrepare:2048-2417`: frameID strict +1 (`2056-2062`), frame time clamp 0.5-250 ms (`2064-2071`), inputs from capture (`2100-2120`), interp gate (`2128+`), `ffxConfigureDescFrameGeneration` (`2164-2213`: callbacks, `interpolationRect`), `PrepareV2` (`2308-2335`), `rebindOwnDrawState` (`2343`), depth/MV state restore (`2346-2349`), counters (`2351-2363`) | `reset` is a single per-frame decision shared by configure and dispatch (`2321-2322`) |
+| Lifecycle | `frame-interpolation-api.md:373-409` "Shutdown" (disable `ffxConfigure` **waits** for proxy interpolation/UI composition, then `ffxDestroyContext`), `:411-423` thread safety; sample `fsrapirendermodule.cpp:1433-1448` (disable before destroy) and `:1549-1569` (flush before recreate); oracle `destroyContextsLocked`/`amdFgShutdown:1749-1772,1940-1966` | one `FramegenRuntime::quiesce()`: configure-disable (callbacks/HUDLess cleared) → clear callback atomics → `WaitForPresents` → destroy FG → destroy swapchain context → release COM. Called by `shutdown`, `create_swapchain`, and the FG-only `ensure_context` recreate; CPU order tests + in-client resize-after-present probe [FFX.md](FFX.md) §6.10/§8.9 |
 | HUD | three routes (`amd_fg.cpp:763-810`, default **callback**): `presentCallback:1043-1240` copies `currentBackBuffer`→`outputSwapChainBuffer` then draws premultiplied HUD; shadow ring from `amdFgHudShadowCopy:2005-2040`; route arms only after first successful compose (`1226-1235`); `ui` route registers on the *swapchain* context (`822-856`) | never call back into the swapchain/FG context inside the callback — `GetBuffer()` there hangs on generated frames (S4, `1097-1105`) |
 | Config push | `amdFgSetConfig`/`amdFgSetInterpGatePx` (`amd_fg.h:36-45`), env `DX12_AMD_FG`, `DX12_FG_INTERP_GATE_PX`, `DX12_FG_HUD`, `DX12_FG_FLAGS`, `DX12_FG_ASYNC`, jitter-sign/mode | gate px default 0 = off |
 | Shipped defaults | `Dx12Config.amdFg=0` (`Dx12Config.java:385`), `fgInterpGatePx=0` (`391`); shipped profile `amd_fg=1`, `hud_native=1`; HUD route env default `callback` | shipped HUD composition is *after* interpolation, not in the blit |
@@ -155,12 +156,19 @@ files + 14 lang entries. After removal the build must not mention NGX, `nvidia`,
 - Search order to preserve: `DX12_FSR4_DLL_DIR` / `DX12_NRC_DLL_DIR` → directory of `dx12_mc.dll` →
   bare name on the system path (`fsr4_upscale.cpp:267-286`). Load by absolute path so a PATH copy cannot win.
   **Update 2026-12-14:** the product orders candidates by *location* (every environment directory for
-  every accepted file name, then the `dx12_mc.dll` directory for every name) and the bare-name
-  system-path step is opt-in (`DX12_ALLOW_SYSTEM_FFX=1`). Install QA finding F3 proved the C++
+  every accepted file name, then the `dx12_mc.dll` directory for every name) and has **no**
+  bare-name/`PATH`/`System32`/CWD candidate at all (the old `DX12_ALLOW_SYSTEM_FFX` opt-in was
+  retired). Install QA finding F3 proved the C++
   file-name-first loop resolved `C:\Windows\System32\amd_fidelityfx_dx12.dll` before
   `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll`
   ([INSTALL-QA-2026-12-14.md](../../docs/INSTALL-QA-2026-12-14.md)). The C++ oracle keeps the old
   order; the deviation is documented in [FFX.md](FFX.md) §3.
+- Hardened load (P0.2): every candidate is an absolute path and is loaded with
+  `LoadLibraryExW(path, None, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`;
+  after the load `GetModuleFileNameW(handle)` must equal the requested path (case/separator
+  normalised), otherwise `FfxError::LoadPathMismatch` fails the load closed. Flags are per-load;
+  never call `SetDefaultDllDirectories` from inside the JVM. This is path identity only — no
+  runtime Authenticode/hash/version gate (the deploy/release scripts own that).
 - Never `FreeLibrary` on shutdown: the AMD backend keeps threads and unloading can crash
   (`fsr4_upscale.cpp:1276-1277`). Rust: `HMODULE` deliberately leaked in a `static`.
 - DX12-only modules: `denoiser_dx12` and `radiancecache_dx12` have no Vulkan equivalent (PRODUCT §2), so
@@ -267,3 +275,4 @@ still **not** refused: FSR4 probes on context creation and the present path stay
 | 10 | Owner-gated defaults drift (all-on vs clean profile) | effects independently switchable; defaults recorded here and re-validated at W6, not hardcoded |
 | 11 | SDK 2.5/2.6 desc changes break ABI silently | pinned headers, `ffxQuery` provider version logged, `NO_SUPPORT_NEW_DESCTYPE` surfaced |
 | 12 | HDR/PQ interplay differs between FG swapchain and HUD premul-alpha path | R10G10B10A2 + PQ parity test with HDR on; SDR gate first |
+| 13 | FG/swapchain contexts destroyed with presents in flight: validation `#921 OBJECT_DELETED_WHILE_STILL_IN_USE`, or an infinite wait in the `Dx12CommandPool` destructor | `quiesce()` disable configure + clear callbacks + `WaitForPresents` before every destroy, release COM last; CPU order tests; in-client resize-after-present probe [FFX.md](FFX.md) §8.9 |

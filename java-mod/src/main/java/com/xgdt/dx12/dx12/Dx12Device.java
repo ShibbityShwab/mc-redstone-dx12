@@ -152,6 +152,14 @@ public class Dx12Device implements GpuDeviceBackend {
         this.defaultShaderSource = defaultShaderSource;
         String probe = Dx12Native.dx12CreateDevice();
         LOGGER.info("[dx12] Device probe + resource self-test: {}", probe);
+        // ABI negotiation: the Rust DLL appends "abi=2" to the probe string. The frozen C++
+        // oracle does not, so the same jar keeps the v1 serial path on parity runs. Never infer
+        // this from a symbol resolution (that throws at the first draw, mid-frame).
+        int abiLevel = Dx12Native.parseAbiLevel(probe);
+        Dx12Native.setAbiLevel(abiLevel);
+        LOGGER.info("[dx12] ABI level {} (indexed batch {}, direct-MDI flag {})",
+            abiLevel, abiLevel >= 2 ? "available" : "serial fallback",
+            abiLevel >= 2 ? "true" : "false");
         LOGGER.info("[dx12] Capabilities: {}", Dx12Native.dx12GetCapabilities());
         // P67：DXR 冒烟测试——验证 BLAS/TLAS/RTPSO/DispatchRays/readback 全链路。
         LOGGER.info("[dx12] {}", Dx12Native.dx12RunDxrSmokeTest());
@@ -163,9 +171,6 @@ public class Dx12Device implements GpuDeviceBackend {
         // P33：启动独立渲染线程（异步流水线：渲染线程负责 acquire/present/fence-wait，
         // 主线程负责命令录制）。在 createCommandEncoder 之前初始化，确保渲染线程已就绪。
         Dx12Native.dx12InitAsyncRenderer(1);
-        // P33：初始化 CPU/GPU 并行录制上下文（分区描述符堆 + bundle 池 + worker 池）。
-        // 失败会自动退回单线程录制，不影响功能。
-        Dx12AsyncContext.init();
         initialized = true;
     }
 
@@ -245,12 +250,17 @@ public class Dx12Device implements GpuDeviceBackend {
 
     @Override
     public GpuSurfaceBackend createSurface(long windowHandle, BooleanSupplier windowValid,
-        boolean vsync) {
+        boolean preferDXGI) {
         long hwnd = win32Hwnd(windowHandle);
         if (hwnd == 0) {
             throw new IllegalStateException("could not resolve a Win32 HWND for window " + windowHandle);
         }
-        return new Dx12GpuSurface(hwnd);
+        // 26.4: the third argument is Minecraft's
+        // `options.preferDXGIPresent().get() && deviceInfo.features().dxgiSurface()`, not vsync.
+        // A native D3D12 backend's only surface kind is a DXGI flip-model swapchain, so both
+        // values resolve to the same implementation; the surface records the requested value
+        // and reports the actual kind from isDXGI(). vsync travels in Configuration.presentMode().
+        return new Dx12GpuSurface(hwnd, preferDXGI);
     }
 
     /**
@@ -580,10 +590,7 @@ public class Dx12Device implements GpuDeviceBackend {
             compiler.close();
             this.glslCompiler = null;
         }
-        // P33：先停 worker 池并销毁 bundle/描述符 native 资源，再销毁渲染线程。
-        Dx12AsyncContext.shutdown();
-        appendJavaLog("device.close: after asyncContext.shutdown");
-        // P33：销毁独立渲染线程。
+        // P33：先销毁独立渲染线程（bundle/描述符/executor 子系统已于 2026-12-14 删除）。
         Dx12Native.dx12DestroyAsyncRenderer();
         appendJavaLog("device.close: done");
         watchdog.interrupt();
@@ -986,13 +993,23 @@ public class Dx12Device implements GpuDeviceBackend {
             "DX12",       // backendName
             timestampPeriod,
             // 26.4 replaced maxColorAttachments with maxTexelBufferElements (last component) and
-            // expects maxDrawIndirectDrawCount in position 6. maxDrawIndirectDrawCount stays 0 so
-            // vanilla uses its per-draw/interleaved terrain strategy (the 26.3 chunk fix);
+            // expects maxDrawIndirectDrawCount in position 6. It stays 0 deliberately: the
+            // GPU-culling DrawIndirect terrain path produced the 26.3 missing-chunk signature and
+            // was reverted (docs/STATUS.md, 3e46922). The 1188-draw DrawSeparate path is batched
+            // natively instead (dx12DrawIndexedBatch), which preserves the per-chunk root CBV.
             // maxTexelBufferElements = 2^27 (D3D12 tier-1 limit) gives the 64 MiB staging buffer
             // SectionRenderDispatcher derives from it (0 here meant "staging buffer of size 0").
             new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 0, 134217728),
-            // 26.4 added a leading `dxgiSurface` component: DXGI-backed D3D12 swapchain => true.
-            new DeviceFeatures(true, true, true, false, false, true, true, true, true),
+            // 26.4 added a leading `dxgiSurface` component. This is the device capability that
+            // gates Minecraft's createSurface preference (it passes
+            // preferDXGIPresent && features().dxgiSurface()); it is true because every surface
+            // this backend creates is an IDXGISwapChain3. It is not a copy of the user's
+            // preferDXGIPresent option (whose default is false).
+            // multiDrawDirectInterleaved is true because Dx12RenderPassBackend now implements the
+            // 26.4 interleaved overload as a single native batch (ABI v2); the separate form stays
+            // false (D3D12 has no separate first-index-array binding).
+            new DeviceFeatures(Dx12SurfaceContract.DXGI_SURFACE_FEATURE,
+                true, true, true, false, true, true, true, true),
             Set.of(),
             new HintsAndWorkarounds(false, false, true, false),
             DeviceType.DISCRETE  // heuristic; refine via DXGI adapter info

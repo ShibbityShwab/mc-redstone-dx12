@@ -747,7 +747,11 @@ def parse_rust_exports(text: str) -> tuple[str, dict[str, RustExport]]:
         while pos > 0:
             prev = text.rfind("\n", 0, pos - 1) + 1
             line = text[prev:pos]
-            if line.strip().startswith("//"):
+            # A chunk owns its leading `//` comment block *and* any outer attribute lines
+            # (`#[allow(...)]`, `#[cfg(...)]`) directly above `#[unsafe(no_mangle)]`; otherwise a
+            # stub refresh of the previous function would silently drop them.
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("#["):
                 start = prev
                 pos = prev
             else:
@@ -1272,12 +1276,20 @@ def render_doc(
     mode = "v2" if additions else "v1"
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
-    # "Stale" means the Java class declares a native that the frozen DLL does not
-    # export. It must be computed from the export snapshot, not from `m.cpp`: after
-    # W7 there are no parsed C++ bridge sources, so `m.cpp is None` would mark every
-    # Java declaration stale.
+    # "Stale" means the Java class declares an ABI-v1 native that the frozen DLL does not
+    # export. It is computed from the export snapshot, not from `m.cpp`: after W7 there
+    # are no parsed C++ bridge sources, so `m.cpp is None` would mark every Java
+    # declaration stale. A v2 addition is expected to be absent from the frozen snapshot
+    # and is not stale either.
+    addition_names = {entry["name"] for entry in additions}
     export_names = {symbol[len(SYMBOL_PREFIX) :] for symbol in java_exports}
-    stale = [m for m in methods if m.java is not None and m.name not in export_names]
+    stale = [
+        m
+        for m in methods
+        if m.java is not None
+        and m.name not in export_names
+        and m.name not in addition_names
+    ]
     implemented = [m for m in methods if statuses[m.name] == "implemented"]
     stubs = [m for m in methods if statuses[m.name] == "stub"]
     uncalled = [m for m in methods if callers.get(m.name, 0) == 0]

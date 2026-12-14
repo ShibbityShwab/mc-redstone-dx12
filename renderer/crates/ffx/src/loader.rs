@@ -5,24 +5,33 @@
 //! 1. every environment directory (`DX12_FSR4_DLL_DIR`, `DX12_NRC_DLL_DIR`,
 //!    `DX12_FG_DLL_DIR`) for *all* accepted file names;
 //! 2. the directory containing `dx12_mc.dll` (the installed `dx12mod/`) for all file names;
-//! 3. the bare file name on the system search path, **only** when `DX12_ALLOW_SYSTEM_FFX=1`.
 //!
-//! Ordering by location is what keeps `C:\Windows\System32\amd_fidelityfx_dx12.dll` - installed by
-//! the AMD driver, a different version from the pinned SDK 2.4.0 bundle - from shadowing the
-//! canonical `amd_fidelityfx_loader_dx12.dll` in an explicit/env/installed directory. The release
-//! ships and verifies the five signed DLLs, so the bare-name fallback is disabled by default: a
-//! silent driver copy is a version skew, not a fallback (install QA finding F3). A developer
-//! machine that deliberately relies on the driver copy can set `DX12_ALLOW_SYSTEM_FFX=1`.
+//! There is **no** current-working-directory, `PATH` or `System32` candidate, and no opt-in that
+//! adds one: the release installs the five signed DLLs, so a driver copy found on the system path
+//! is a version skew, not a fallback (install QA finding F3). Only absolute directory overrides
+//! are candidates; a relative override would be resolved against the process working directory
+//! (the JVM's instance directory), which is exactly the planting vector this loader refuses.
 //!
-//! Every candidate that has a directory is loaded by **absolute path** so a same-named DLL on
-//! `PATH` cannot win. The loader also pre-loads the provider module from the same directory
-//! before the loader DLL is asked for a context; the FFX loader resolves providers from
-//! already-loaded modules first, which pins the provider to the signed binary we verified.
+//! Every candidate is an **absolute path** and every load goes through [`load_library`]:
+//! `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`, so the
+//! module's own imports resolve from that module's directory and `System32` instead of the process
+//! search order. The flags are scoped to the call: `SetDefaultDllDirectories`/`SetDllDirectory` are
+//! deliberately never called, because this code runs inside the JVM and changing host DLL policy
+//! would affect every other mod. After a successful load the loader reads the module's own path
+//! back with `GetModuleFileNameW` and requires it to be the requested absolute path
+//! ([`confirm_loaded_path`]); a mismatch is [`FfxError::LoadPathMismatch`] and the load is refused
+//! (fail closed, no fall-through to another location). This is a **path-identity** check only: it
+//! is not a signature, hash or version trust gate. Bundle hashing/Authenticode stay in the deploy
+//! and release scripts (`docs/DLL-BUNDLE-NOTICES.md`).
+//!
+//! The loader also pre-loads the provider module from the same directory before the loader DLL is
+//! asked for a context; the FFX loader resolves providers from already-loaded modules first, which
+//! pins the provider to the signed binary this search order selected.
 //!
 //! HMODULEs are deliberately leaked (never `FreeLibrary`): the AMD backends keep worker threads
 //! and unloading them during shutdown has crashed the host (`fsr4_upscale.cpp:1276-1277`).
 
-#![allow(unsafe_code)] // LoadLibraryW / GetProcAddress are process-wide Win32 calls.
+#![allow(unsafe_code)] // LoadLibraryExW / GetModuleFileNameW / GetProcAddress are Win32 calls.
 
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
@@ -34,7 +43,8 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::System::Environment::GetEnvironmentVariableW;
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
+    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -127,57 +137,32 @@ pub const REDSTONE_DLLS: [&DllSpec; 5] = [
 pub enum CandidateKind {
     Env(&'static str),
     ModuleDir,
-    SystemPath,
 }
 
-/// Opt-in for the legacy bare-file-name fallback (`LoadLibraryW("amd_fidelityfx_dx12.dll")`).
-///
-/// Without it the product never loads a provider out of `System32`/`PATH`: the release installs
-/// and hash-verifies the five signed DLLs, so the only accepted locations are the environment
-/// directories and the directory of `dx12_mc.dll`.
-pub const ALLOW_SYSTEM_FFX_ENV: &str = "DX12_ALLOW_SYSTEM_FFX";
-
-/// `true` when the process explicitly opted in to the system-search-path fallback.
-///
-/// Accepts `1`, `true`, `yes` and `on` (case-insensitive); anything else keeps the fallback off.
-pub fn allow_system_path() -> bool {
-    parse_opt_in(environment_value(ALLOW_SYSTEM_FFX_ENV).as_deref())
-}
-
-/// Pure parser behind [`allow_system_path`], so the accepted spellings are unit-testable without
-/// mutating the process environment.
-fn parse_opt_in(value: Option<&str>) -> bool {
-    let Some(value) = value else { return false };
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
-
-/// One `LoadLibraryW` attempt.
+/// One `LoadLibraryExW` attempt. Every candidate is an absolute path under a product directory
+/// (an environment override or the `dx12_mc.dll` directory); a bare file name is never a candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub file_name: &'static str,
     pub path: String,
     pub kind: CandidateKind,
-    pub absolute: bool,
 }
 
 /// Build the search list for `spec` without touching the filesystem.
 ///
 /// Candidates are ordered by **location** first (environment directories, then the module
-/// directory, then - opt-in only - the bare system-path names), and by file name second. The
-/// previous file-name-first order let the bare `amd_fidelityfx_dx12.dll` on `System32` win over
-/// `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll` (install QA finding F3).
+/// directory) and by file name second. The previous file-name-first order let the bare
+/// `amd_fidelityfx_dx12.dll` on `System32` win over
+/// `$DX12_FSR4_DLL_DIR\amd_fidelityfx_loader_dx12.dll` (install QA finding F3); the system-path
+/// step does not exist any more, so every returned path is absolute.
 ///
 /// `env` is injected so the ordering is unit-testable; production passes
-/// [`environment_value`]. `allow_system_path` is [`allow_system_path`] in production and an
-/// explicit argument in tests. Duplicate paths are removed.
+/// [`environment_value`]. A non-absolute override is skipped rather than resolved against the CWD.
+/// Duplicate paths are removed.
 pub fn candidates(
     spec: &DllSpec,
     env: &dyn Fn(&str) -> Option<String>,
     module_dir: Option<&Path>,
-    allow_system_path: bool,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -193,7 +178,10 @@ pub fn candidates(
     for var in spec.env_vars {
         let Some(dir) = env(var) else { continue };
         let dir = dir.trim_end_matches(['\\', '/']);
-        if dir.is_empty() {
+        // A relative override would be resolved against the process working directory - the
+        // instance directory a planted same-named DLL can win from. Only absolute directories are
+        // candidates; the invariant is enforced by `load_candidates` as well.
+        if dir.is_empty() || !Path::new(dir).is_absolute() {
             continue;
         }
         for file_name in spec.file_names {
@@ -201,7 +189,6 @@ pub fn candidates(
                 file_name,
                 path: format!("{dir}\\{file_name}"),
                 kind: CandidateKind::Env(var),
-                absolute: true,
             });
         }
     }
@@ -212,39 +199,10 @@ pub fn candidates(
                 file_name,
                 path: dir.join(file_name).to_string_lossy().into_owned(),
                 kind: CandidateKind::ModuleDir,
-                absolute: true,
-            });
-        }
-    }
-
-    if allow_system_path {
-        for file_name in spec.file_names {
-            push(Candidate {
-                file_name,
-                path: (*file_name).to_owned(),
-                kind: CandidateKind::SystemPath,
-                absolute: false,
             });
         }
     }
     out
-}
-
-/// One-line explanation appended to the typed error when the system-path fallback is off, so the
-/// log line names both the missing file and the switch that would restore the old behaviour.
-fn system_path_note(allow_system_path: bool) -> String {
-    if allow_system_path {
-        String::new()
-    } else {
-        format!("system search path (skipped: {ALLOW_SYSTEM_FFX_ENV}=1 allows a driver copy)")
-    }
-}
-
-/// Check whether one candidate list contains a bare (system-search-path) file name.
-#[cfg(test)]
-fn has_system_path_candidate(list: &[Candidate]) -> bool {
-    list.iter()
-        .any(|candidate| candidate.kind == CandidateKind::SystemPath)
 }
 
 /// A loaded module. The HMODULE is never freed (see module docs).
@@ -259,23 +217,46 @@ impl Module {
     /// Resolve and load one DLL through the fixed search order.
     pub fn load(spec: &'static DllSpec) -> Result<Self, FfxError> {
         let module_dir = module_directory();
-        let allow_system = allow_system_path();
-        let candidates = candidates(
-            spec,
-            &environment_value,
-            module_dir.as_deref(),
-            allow_system,
-        );
+        let candidates = candidates(spec, &environment_value, module_dir.as_deref());
+        Self::load_candidates(spec, &candidates)
+    }
+
+    /// Try each absolute candidate in order, confirming the loaded module's own path.
+    ///
+    /// A candidate that cannot be loaded advances to the next one (the final error names every
+    /// candidate and is [`FfxError::DllNotFound`]). A candidate that **does** load but whose
+    /// `GetModuleFileNameW` is not the requested absolute path is fatal: the process image does
+    /// not match the install layout the search order describes, so trying another location would
+    /// silently accept a module this loader never selected. It is a load-path check, not a
+    /// signature/hash/version check.
+    fn load_candidates(spec: &'static DllSpec, candidates: &[Candidate]) -> Result<Self, FfxError> {
         let mut searched = Vec::new();
-        for candidate in &candidates {
+        for candidate in candidates {
+            debug_assert!(
+                Path::new(&candidate.path).is_absolute(),
+                "every loader candidate must be an absolute path: {}",
+                candidate.path
+            );
             match load_library(&candidate.path) {
                 Ok(handle) => {
+                    let loaded = match confirm_loaded_path(spec, handle, Path::new(&candidate.path))
+                    {
+                        Ok(loaded) => loaded,
+                        Err(error) => {
+                            evidence(format!("[dx12-fsr] load rejected: {error}"));
+                            return Err(error);
+                        }
+                    };
                     let via = match candidate.kind {
-                        CandidateKind::SystemPath => "from the system search path".to_owned(),
                         CandidateKind::Env(var) => format!("via {var}"),
                         CandidateKind::ModuleDir => "beside dx12_mc.dll".to_owned(),
                     };
                     evidence(format!("[dx12-fsr] loaded {} ({via})", candidate.path));
+                    evidence(format!(
+                        "[dx12-fsr] load path verified: '{}' == requested absolute path \
+                         (LoadLibraryExW: DLL dir + System32 dependency search)",
+                        loaded.display()
+                    ));
                     return Ok(Self {
                         spec_key: spec.key,
                         file_name: candidate.file_name,
@@ -285,10 +266,6 @@ impl Module {
                 }
                 Err(error) => searched.push(format!("{} [{error}]", candidate.path)),
             }
-        }
-        let note = system_path_note(allow_system);
-        if !note.is_empty() {
-            searched.push(note);
         }
         Err(FfxError::DllNotFound {
             dll: spec.file_names[0],
@@ -438,10 +415,14 @@ impl FfxLibrary {
 
         let provider = match Module::load(provider_spec) {
             Ok(module) => Some(module),
+            // A provider that loaded from somewhere other than the candidate the search order
+            // selected is a path-identity failure, not "not installed": propagating it keeps the
+            // feature unavailable instead of letting `ffxCreateContext` map an unknown copy.
+            Err(error @ FfxError::LoadPathMismatch { .. }) => return Err(error),
             Err(error) => {
                 evidence(format!(
                     "[dx12-ffx] {} module not preloaded: {error}; ffxCreateContext will search \
-                     the loader's own directory",
+                     the app/loader directories and may select a provider this loader did not",
                     provider_spec.key
                 ));
                 None
@@ -718,15 +699,10 @@ impl FfxLibrary {
         descs.upscale.header.next = version;
         descs.version.header.next = backend;
 
-        let mut raw: FfxContext = ptr::null_mut();
-        let code =
-            unsafe { (self.create_context)(&mut raw, &mut descs.upscale.header, ptr::null()) };
-        if code != FFX_API_RETURN_OK || raw.is_null() {
-            return Err(FfxError::ContextCreate {
-                code,
-                text: api::return_code_text(code),
-            });
-        }
+        // SAFETY: `descs` is heap-allocated, fully initialised and owned by the returned context;
+        // the guarded create catches a provider fault instead of losing the client, exactly like
+        // the FG/RR/NRC paths (`guarded.rs` module contract).
+        let raw = unsafe { guarded::create_guarded(self, &mut descs.upscale.header) }?;
         let provider = self.provider_version(raw).ok();
         Ok(UpscaleContext {
             raw,
@@ -1108,14 +1084,124 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// `LoadLibraryExW` with dependency resolution pinned to this DLL's directory and `System32`.
+///
+/// The flags apply to this one load (and the module's transitive imports), not to the process:
+/// `SetDefaultDllDirectories` would change the host JVM's DLL policy for every other mod, so the
+/// loader never calls it. `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` requires the fully-qualified path
+/// that every [`Candidate`] carries; a bare name would be searched in `System32` only.
 fn load_library(path: &str) -> Result<HMODULE, u32> {
     let name = wide(path);
     // SAFETY: `name` is a null-terminated UTF-16 buffer that outlives the call.
-    match unsafe { LoadLibraryW(PCWSTR::from_raw(name.as_ptr())) } {
+    match unsafe {
+        LoadLibraryExW(
+            PCWSTR::from_raw(name.as_ptr()),
+            None,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    } {
         Ok(handle) => Ok(handle),
         // SAFETY: GetLastError has no preconditions; it reads the calling thread's last error.
         Err(_) => Err(unsafe { windows::Win32::Foundation::GetLastError().0 }),
     }
+}
+
+/// `GetModuleFileNameW` for a live `HMODULE`, growing the buffer until the path fits.
+///
+/// Returns `None` when the path cannot be read (an invalid handle, or a path longer than the
+/// 32,767 UTF-16 unit Windows maximum). A truncated read is retried with a larger buffer rather
+/// than accepted, so the returned path is never a prefix.
+fn loaded_module_path(module: HMODULE) -> Option<PathBuf> {
+    let mut capacity = MAX_PATH as usize;
+    loop {
+        let mut buffer = vec![0u16; capacity];
+        // SAFETY: `module` is a live HMODULE supplied by the loader; `buffer` is writable for its
+        // full length.
+        let len = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buffer.len() {
+            buffer.truncate(len);
+            return Some(PathBuf::from(String::from_utf16_lossy(&buffer)));
+        }
+        // Truncated: Windows returns the buffer size (and sets ERROR_INSUFFICIENT_BUFFER on
+        // current versions). Grow up to the documented maximum.
+        if capacity >= 0x8000 {
+            return None;
+        }
+        capacity *= 2;
+    }
+}
+
+/// Lexical normalisation for the loader's path-identity check.
+///
+/// Windows paths are case-insensitive and accept `/` as a separator, and the loader sees two
+/// spellings: the candidate it asked for and the module's recorded path. This makes them
+/// comparable without touching the filesystem; the host-dependent part (8.3 aliases, symlinked
+/// directories) is only used as a fallback in [`paths_equal`].
+fn normalize_path_text(path: &Path) -> String {
+    let mut text = path.to_string_lossy().replace('/', "\\");
+    // Keep a drive root ("C:\") or a bare separator intact; strip a trailing separator from a
+    // file path so "…\name.dll\" compares equal to "…\name.dll".
+    while text.len() > 3 && text.ends_with('\\') {
+        text.pop();
+    }
+    text.make_ascii_lowercase();
+    text
+}
+
+/// Compare the loaded module path with the requested absolute path.
+///
+/// The primary contract is lexical and deterministic (case-insensitive, `/` == `\`, trailing
+/// separators ignored). Only if that fails are both paths canonicalised once, which accepts the
+/// same file reached through an 8.3 alias or a symlinked directory but still rejects a different
+/// file; a canonicalisation failure keeps the refusal.
+fn paths_equal(loaded: &Path, requested: &Path) -> bool {
+    if normalize_path_text(loaded) == normalize_path_text(requested) {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(loaded),
+        std::fs::canonicalize(requested),
+    ) {
+        (Ok(loaded), Ok(requested)) => {
+            normalize_path_text(&loaded) == normalize_path_text(&requested)
+        }
+        _ => false,
+    }
+}
+
+/// Fail-closed path-identity check for one successfully loaded module.
+///
+/// The HMODULE leak is deliberate (see the module docs); when this returns `Err` the caller
+/// returns immediately, so the rejected module is never used for an FFX call and is never freed.
+fn confirm_loaded_path(
+    spec: &'static DllSpec,
+    handle: HMODULE,
+    requested: &Path,
+) -> Result<PathBuf, FfxError> {
+    let Some(loaded) = loaded_module_path(handle) else {
+        return Err(FfxError::LoadPathMismatch {
+            dll: spec.file_names[0],
+            reason: format!(
+                "the loaded module path could not be read; refusing an unverified load of '{}'",
+                requested.display()
+            ),
+        });
+    };
+    if paths_equal(&loaded, requested) {
+        return Ok(loaded);
+    }
+    Err(FfxError::LoadPathMismatch {
+        dll: spec.file_names[0],
+        reason: format!(
+            "the loaded module '{}' is not the requested absolute path '{}'; refusing a module \
+             outside the product directory",
+            loaded.display(),
+            requested.display()
+        ),
+    })
 }
 
 fn resolve_export(module: HMODULE, name: &'static str) -> windows::Win32::Foundation::FARPROC {
@@ -1165,14 +1251,7 @@ fn module_directory() -> Option<PathBuf> {
         )
     }
     .ok()?;
-    let mut buffer = vec![0u16; MAX_PATH as usize];
-    // SAFETY: `module` is live; the buffer is valid for its length.
-    let len = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
-    if len == 0 || len >= buffer.len() {
-        return None;
-    }
-    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
-    path.parent().map(Path::to_path_buf)
+    loaded_module_path(module).and_then(|path| path.parent().map(Path::to_path_buf))
 }
 
 fn copy_c_string(value: *const c_char) -> String {
@@ -1199,10 +1278,10 @@ mod tests {
     }
 
     #[test]
-    fn the_search_order_is_env_then_module_dir_and_no_system_path_by_default() {
+    fn the_search_order_is_env_then_module_dir_and_never_a_bare_name() {
         let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\sdk\\bin\\")]);
         let module_dir = Path::new("C:\\game\\dx12mod");
-        let list = candidates(&UPSCALER_DLL, &env, Some(module_dir), false);
+        let list = candidates(&UPSCALER_DLL, &env, Some(module_dir));
         assert_eq!(
             list,
             vec![
@@ -1210,106 +1289,85 @@ mod tests {
                     file_name: "amd_fidelityfx_upscaler_dx12.dll",
                     path: "C:\\sdk\\bin\\amd_fidelityfx_upscaler_dx12.dll".to_owned(),
                     kind: CandidateKind::Env("DX12_FSR4_DLL_DIR"),
-                    absolute: true,
                 },
                 Candidate {
                     file_name: "amd_fidelityfx_upscaler_dx12.dll",
                     path: "C:\\game\\dx12mod\\amd_fidelityfx_upscaler_dx12.dll".to_owned(),
                     kind: CandidateKind::ModuleDir,
-                    absolute: true,
                 },
             ],
             "the product never falls back to a bare System32/PATH name"
         );
-        assert!(!has_system_path_candidate(&list));
+        for candidate in &list {
+            assert!(
+                Path::new(&candidate.path).is_absolute(),
+                "every candidate is absolute: {}",
+                candidate.path
+            );
+        }
+        assert_eq!(
+            candidates(&UPSCALER_DLL, &env_map(&[]), None),
+            Vec::<Candidate>::new(),
+            "with no env override and no module directory there is nothing to try; a bare name is \
+             never a candidate"
+        );
     }
 
     #[test]
-    fn the_system_path_fallback_is_explicit_opt_in() {
-        for value in [None, Some(""), Some("0"), Some("false"), Some("nope")] {
-            assert!(
-                !parse_opt_in(value),
-                "DX12_ALLOW_SYSTEM_FFX={value:?} must keep the fallback off"
-            );
-        }
-        for value in [
-            Some("1"),
-            Some("true"),
-            Some("TRUE"),
-            Some(" yes "),
-            Some("On"),
-        ] {
-            assert!(
-                parse_opt_in(value),
-                "DX12_ALLOW_SYSTEM_FFX={value:?} must enable the fallback"
-            );
-        }
-
-        let env = env_map(&[]);
-        let list = candidates(&UPSCALER_DLL, &env, None, true);
-        assert_eq!(
-            list,
-            vec![Candidate {
-                file_name: "amd_fidelityfx_upscaler_dx12.dll",
-                path: "amd_fidelityfx_upscaler_dx12.dll".to_owned(),
-                kind: CandidateKind::SystemPath,
-                absolute: false,
-            }]
+    fn a_relative_environment_directory_is_not_a_candidate() {
+        // A relative override would be resolved against the process CWD (the instance directory a
+        // planted same-named DLL could win from), so it is ignored instead.
+        let env = env_map(&[
+            ("DX12_NRC_DLL_DIR", "relative\\bin"),
+            ("DX12_FSR4_DLL_DIR", "C:\\sdk\\bin"),
+        ]);
+        let list = candidates(
+            &RADIANCECACHE_DLL,
+            &env,
+            Some(Path::new("C:\\game\\dx12mod")),
         );
+        assert_eq!(list.len(), 2, "only the absolute override + module dir");
+        assert_eq!(list[0].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
+        assert_eq!(list[1].kind, CandidateKind::ModuleDir);
+        assert!(list.iter().all(|c| Path::new(&c.path).is_absolute()));
     }
 
     #[test]
     fn a_duplicate_env_and_module_directory_is_loaded_once() {
         let env = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\game\\dx12mod")]);
-        let list = candidates(
-            &UPSCALER_DLL,
-            &env,
-            Some(Path::new("C:\\game\\dx12mod")),
-            false,
-        );
+        let list = candidates(&UPSCALER_DLL, &env, Some(Path::new("C:\\game\\dx12mod")));
         assert_eq!(list.len(), 1, "module dir == env dir must not appear twice");
         assert_eq!(list[0].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
     }
 
     #[test]
-    fn an_env_sdk_name_beats_the_bare_system32_loader_name() {
+    fn the_env_sdk_name_is_tried_without_any_system32_fallback() {
         // Install QA finding F3: a bundle that carries only the canonical SDK name
-        // (`amd_fidelityfx_loader_dx12.dll`) must win over C:\Windows\System32\amd_fidelityfx_dx12.dll.
-        // The old file-name-first loop tried the bare first name on the system path before the
-        // explicit directory's second name.
+        // (`amd_fidelityfx_loader_dx12.dll`) must be found. The old file-name-first loop tried the
+        // bare first name on the system path before the explicit directory's second name, and the
+        // old opt-in could still resurrect C:\Windows\System32\amd_fidelityfx_dx12.dll; neither
+        // exists now.
         let bundle = env_map(&[("DX12_FSR4_DLL_DIR", "C:\\bundle\\signedbin")]);
-        let list = candidates(&LOADER_DLL, &bundle, None, true);
+        let list = candidates(&LOADER_DLL, &bundle, None);
         let names: Vec<_> = list.iter().map(|candidate| candidate.file_name).collect();
         assert_eq!(
             names,
-            vec![
-                "amd_fidelityfx_dx12.dll",
-                "amd_fidelityfx_loader_dx12.dll",
-                "amd_fidelityfx_dx12.dll",
-                "amd_fidelityfx_loader_dx12.dll",
-            ],
-            "env directory first for both names, then the opt-in bare names"
+            ["amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll"],
+            "the env directory is tried for both accepted names and nothing else"
         );
         assert_eq!(
             list[1].path,
             "C:\\bundle\\signedbin\\amd_fidelityfx_loader_dx12.dll"
         );
         assert_eq!(list[1].kind, CandidateKind::Env("DX12_FSR4_DLL_DIR"));
-        assert_eq!(list[2].kind, CandidateKind::SystemPath);
-        assert_eq!(list[2].path, "amd_fidelityfx_dx12.dll");
-
-        // Without the opt-in, the explicit SDK name is the only loader candidate.
-        let strict = candidates(&LOADER_DLL, &bundle, None, false);
-        assert_eq!(strict.len(), 2);
-        assert_eq!(strict[1].file_name, "amd_fidelityfx_loader_dx12.dll");
-        assert!(strict.iter().all(|c| c.absolute));
+        assert!(list.iter().all(|c| Path::new(&c.path).is_absolute()));
     }
 
     #[test]
     fn the_loader_tries_both_sdk_file_names_in_every_location() {
         let env = env_map(&[]);
         let module_dir = Path::new("C:\\game\\dx12mod");
-        let list = candidates(&LOADER_DLL, &env, Some(module_dir), false);
+        let list = candidates(&LOADER_DLL, &env, Some(module_dir));
         let names: Vec<_> = list.iter().map(|candidate| candidate.file_name).collect();
         assert_eq!(
             names,
@@ -1328,7 +1386,7 @@ mod tests {
             ("DX12_FG_DLL_DIR", "C:\\fg\\"),
             ("DX12_FSR4_DLL_DIR", "C:\\fsr4"),
         ]);
-        let list = candidates(&FRAMEGEN_DLL, &env, None, false);
+        let list = candidates(&FRAMEGEN_DLL, &env, None);
         assert_eq!(
             list,
             vec![
@@ -1336,13 +1394,11 @@ mod tests {
                     file_name: "amd_fidelityfx_framegeneration_dx12.dll",
                     path: "C:\\fg\\amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
                     kind: CandidateKind::Env("DX12_FG_DLL_DIR"),
-                    absolute: true,
                 },
                 Candidate {
                     file_name: "amd_fidelityfx_framegeneration_dx12.dll",
                     path: "C:\\fsr4\\amd_fidelityfx_framegeneration_dx12.dll".to_owned(),
                     kind: CandidateKind::Env("DX12_FSR4_DLL_DIR"),
-                    absolute: true,
                 },
             ]
         );
@@ -1393,6 +1449,202 @@ mod tests {
         assert_eq!(versions_text(&[]), "");
     }
 
+    /// A real, harmless system DLL used only as a **loadable fixture**. The loader tests below
+    /// prove the path read-back and refusal mechanics; no AMD/FFX provider is needed or used.
+    fn loadable_fixture() -> PathBuf {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
+        let dll = PathBuf::from(root).join("System32").join("version.dll");
+        assert!(
+            dll.is_file(),
+            "loader test fixture missing: {}",
+            dll.display()
+        );
+        dll
+    }
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("redstone-ffx-loader-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the loader test directory");
+        dir
+    }
+
+    static PATH_FIXTURE: DllSpec = DllSpec {
+        key: "path-fixture",
+        env_vars: &[],
+        file_names: &["version.dll"],
+        required_exports: &[],
+    };
+
+    #[test]
+    fn path_comparison_is_case_and_separator_insensitive_and_rejects_siblings() {
+        let requested = Path::new("C:\\game\\dx12mod\\amd_fidelityfx_upscaler_dx12.dll");
+        assert!(paths_equal(
+            Path::new("c:/GAME/dx12mod/AMD_FIDELITYFX_UPSCALER_DX12.DLL"),
+            requested
+        ));
+        assert!(paths_equal(
+            Path::new("C:\\game\\dx12mod\\amd_fidelityfx_upscaler_dx12.dll\\"),
+            requested
+        ));
+        assert!(!paths_equal(
+            Path::new("C:\\game\\dx12mod2\\amd_fidelityfx_upscaler_dx12.dll"),
+            requested
+        ));
+        assert!(!paths_equal(
+            Path::new("C:\\game\\dx12mod\\amd_fidelityfx_dx12.dll"),
+            requested
+        ));
+        assert!(!paths_equal(
+            Path::new("C:\\Windows\\System32\\amd_fidelityfx_upscaler_dx12.dll"),
+            requested
+        ));
+        assert!(
+            !paths_equal(Path::new("amd_fidelityfx_upscaler_dx12.dll"), requested),
+            "a bare name can never equal a verified absolute path"
+        );
+    }
+
+    #[test]
+    fn a_loaded_module_path_is_read_back_and_compared_with_the_verified_path() {
+        let fixture = loadable_fixture();
+        let handle = load_library(&fixture.to_string_lossy())
+            .expect("the fixture DLL must load through the hardened loader");
+        let loaded = loaded_module_path(handle).expect("GetModuleFileNameW on a live HMODULE");
+        assert!(
+            paths_equal(&loaded, &fixture),
+            "loaded '{}' must be the requested '{}'",
+            loaded.display(),
+            fixture.display()
+        );
+        confirm_loaded_path(&PATH_FIXTURE, handle, &fixture)
+            .expect("the loaded module is the verified absolute path");
+
+        // Same loaded module, different verified path: a mismatched module must be refused.
+        let planted = unique_dir("path-verify").join("amd_fidelityfx_upscaler_dx12.dll");
+        let error = confirm_loaded_path(&PATH_FIXTURE, handle, &planted)
+            .expect_err("a module loaded from another directory must be refused");
+        match error {
+            FfxError::LoadPathMismatch { dll, reason } => {
+                assert_eq!(dll, PATH_FIXTURE.file_names[0]);
+                assert!(
+                    reason.contains(&fixture.to_string_lossy().into_owned()),
+                    "the refusal must name the loaded path: {reason}"
+                );
+                assert!(
+                    reason.contains(&planted.to_string_lossy().into_owned()),
+                    "the refusal must name the requested path: {reason}"
+                );
+            }
+            other => panic!("expected FfxError::LoadPathMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_provider_planted_beside_the_product_directory_is_never_loaded() {
+        let root = unique_dir("planted-provider");
+        let product = root.join("dx12mod");
+        let planted = root.join("minecraft-instance-cwd");
+        std::fs::create_dir_all(&product).expect("create product dir");
+        std::fs::create_dir_all(&planted).expect("create planted dir");
+
+        // Both files are the *same loadable DLL* under the provider's file name: the planted copy
+        // is a viable plant, not a corrupt file, so a bare-name/CWD fallback would map it happily.
+        let fixture = loadable_fixture();
+        let provider_name = UPSCALER_DLL.file_names[0];
+        let real = product.join(provider_name);
+        std::fs::copy(&fixture, &real).expect("stage the product copy");
+        let poison = planted.join(provider_name);
+        std::fs::copy(&fixture, &poison).expect("stage the planted copy");
+
+        // The production search list when DX12_FSR4_DLL_DIR points at the product directory: the
+        // env candidate, then the same directory again (deduplicated). The planted directory is
+        // never in the list - there is no CWD/PATH/System32 candidate to plant into.
+        let product_text = product.to_string_lossy().into_owned();
+        let planted_text = planted.to_string_lossy().into_owned();
+        let poison_text = poison.to_string_lossy().into_owned();
+        let env_pairs = [("DX12_FSR4_DLL_DIR", product_text.as_str())];
+        let env = env_map(&env_pairs);
+        let list = candidates(&UPSCALER_DLL, &env, Some(&product));
+        assert_eq!(list.len(), 1, "env dir == module dir is loaded once");
+        assert_eq!(list[0].path, real.to_string_lossy());
+        assert!(
+            list.iter()
+                .all(|c| Path::new(&c.path).starts_with(&product)),
+            "every candidate is confined to the product directory: {list:?}"
+        );
+        assert!(
+            !list
+                .iter()
+                .any(|c| c.path.eq_ignore_ascii_case(&poison_text)),
+            "the planted path is never a candidate: {list:?}"
+        );
+
+        let module = Module::load_candidates(&UPSCALER_DLL, &list)
+            .expect("the product copy must load through the hardened loader");
+        assert_eq!(module.path, real.to_string_lossy(), "the product copy won");
+        let loaded = loaded_module_path(module.handle).expect("read the loaded module path");
+        assert!(
+            paths_equal(&loaded, &real),
+            "the module mapped is the product file: '{}'",
+            loaded.display()
+        );
+        assert!(
+            !paths_equal(&loaded, &poison),
+            "the planted copy must not be the loaded module"
+        );
+
+        // The plant is loadable, and the path gate refuses it as the verified file.
+        let planted_handle = load_library(&poison.to_string_lossy())
+            .expect("the planted fixture must itself be a loadable DLL");
+        let planted_loaded =
+            loaded_module_path(planted_handle).expect("read the planted module path");
+        assert!(paths_equal(&planted_loaded, &poison));
+        let refusal = confirm_loaded_path(&UPSCALER_DLL, planted_handle, &real)
+            .expect_err("a planted module must never be accepted as the verified file");
+        assert!(
+            matches!(refusal, FfxError::LoadPathMismatch { .. }),
+            "{refusal:?}"
+        );
+
+        // No fallback: a missing product file is a typed DllNotFound that names only the absolute
+        // candidate. (The mapped product copy is locked, so this uses a fresh file name.)
+        static MISSING: DllSpec = DllSpec {
+            key: "loader-qa-missing-provider",
+            env_vars: &["DX12_FSR4_DLL_DIR"],
+            file_names: &["redstone_ffx_absent_provider.dll"],
+            required_exports: &[],
+        };
+        let env_pairs = [("DX12_FSR4_DLL_DIR", product_text.as_str())];
+        let missing_env = env_map(&env_pairs);
+        let missing_list = candidates(&MISSING, &missing_env, Some(&product));
+        let error = match Module::load_candidates(&MISSING, &missing_list) {
+            Ok(module) => panic!(
+                "an absent product file must not fall back to the planted copy (loaded '{}')",
+                module.path
+            ),
+            Err(error) => error,
+        };
+        match error {
+            FfxError::DllNotFound { searched, .. } => {
+                assert!(
+                    searched.contains(&product_text),
+                    "the searched list names the absolute candidate: {searched}"
+                );
+                assert!(
+                    !searched.contains(&planted_text) && !searched.contains(&poison_text),
+                    "the searched list never names the planted directory: {searched}"
+                );
+            }
+            other => panic!("expected FfxError::DllNotFound, got {other:?}"),
+        }
+
+        // Both mapped fixture copies stay locked until the test process exits; best effort only.
+        let _ = std::fs::remove_file(&poison);
+        let _ = std::fs::remove_file(&real);
+    }
+
     #[test]
     fn the_error_text_names_the_missing_dll_candidates_and_the_required_export() {
         let missing = FfxError::DllNotFound {
@@ -1430,6 +1682,19 @@ mod tests {
 
         let crash = FfxError::DispatchCrashed;
         assert!(crash.to_string().contains("native exception (SEH)"));
+
+        let mismatch = FfxError::LoadPathMismatch {
+            dll: "amd_fidelityfx_dx12.dll",
+            reason: "the loaded module 'C:\\cwd\\amd_fidelityfx_dx12.dll' is not the requested \
+                     absolute path 'C:\\game\\dx12mod\\amd_fidelityfx_dx12.dll'"
+                .to_owned(),
+        };
+        let text = mismatch.to_string();
+        assert!(
+            text.starts_with("amd_fidelityfx_dx12.dll load refused:"),
+            "{text}"
+        );
+        assert!(text.contains("C:\\cwd\\amd_fidelityfx_dx12.dll"), "{text}");
     }
 
     #[test]
@@ -1439,7 +1704,7 @@ mod tests {
         let _ = std::fs::remove_file(&missing);
         assert!(
             load_library(&missing.to_string_lossy()).is_err(),
-            "LoadLibraryW on a missing path must return Err"
+            "LoadLibraryExW on a missing absolute path must return Err"
         );
     }
 }

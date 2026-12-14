@@ -17,7 +17,7 @@ handoff is a documented contract (§8.1), not code in this layer.
 
 | # | Rust item | Oracle | Invariant the type enforces | Acceptance test(s) |
 |---|---|---|---|---|
-| 1 | `PresentMode`, `PresentParams`, `supported_present_modes` | `surfacePresentModes` `:511-514`; `presentSurfaceInternal` `:1769-1824` | Java ordinals `{IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}`; advertised `{0,2,3}`; IMMEDIATE → `Present(0, ALLOW_TEARING iff created with it)`; every other mode (including FIFO_RELAXED) → `Present(1, 0)` | `present_modes_match_the_oracle_ordinals`, `present_params_match_the_oracle_present_table`, `present_params_select_tearing_only_when_the_swapchain_allows_it` |
+| 1 | `PresentMode`, `PresentParams`, `supported_present_modes` | `surfacePresentModes` `:511-514`; `presentSurfaceInternal` `:1769-1824`; **26.4 contract override**: Mojang `D3D12GpuSurface` (see `docs/SURFACE-DXGI-26.4-2026-12-14.md`) | Java ordinals `{IMMEDIATE=0, MAILBOX=1, FIFO=2, FIFO_RELAXED=3}`; advertised `{0,1,2}` with `ALLOW_TEARING` and `{1,2}` without; `IMMEDIATE -> Present(0, ALLOW_TEARING iff created with it)`, `MAILBOX -> Present(1, DXGI_PRESENT_DO_NOT_WAIT)`, `FIFO -> Present(1,0)`, `FIFO_RELAXED` never advertised | `present_modes_match_the_26_4_dxgi_contract`, `present_params_match_the_26_4_dxgi_present_table`, `mailbox_still_drawing_is_a_skipped_frame_not_a_surface_failure` |
 | 2 | `SwapChainTier`, `SWAP_CHAIN_TIERS` | tier table `:185-188` | order `FLIP_DISCARD+TEARING` → `FLIP_DISCARD` → `FLIP_SEQUENTIAL`; tearing is only present on tier 0 | `tier_table_matches_the_oracle_order_and_flags`, `swapchain_desc_matches_the_oracle_creation_rules` |
 | 3 | `SwapChainFormat` | `kHdrSwapChainFormat`/colour-space constants `dx12_hdr.h:43-48` | R8G8B8A8_UNORM = 28 + colour space 0, or R10G10B10A2_UNORM = 24 + colour space 12; both 4 B/texel | `swapchain_formats_pin_the_oracle_dxgi_and_color_space_values` |
 | 4 | `HdrConfig`, `HdrMode`, `choose_format`, `HdrFormatCache` | `hdrSetConfig` `:179-205`, `pickOutput` `:97-171`, `hdrChooseSwapChainFormat` `:222-285` | off/auto/force table; `hdr=0` never probes; auto + SDR output stays SDR; force uses HDR10 even on an SDR output; 2 s per-HWND cache; paper white clamped `80..=2000`; env overrides mimic `wcstol` | `hdr_config_resolves_the_oracle_environment_overrides`, `hdr_decision_*`, `hdr_format_cache_has_the_oracle_ttl_and_window_identity`, `paper_white_clamps_like_the_oracle` |
@@ -33,6 +33,14 @@ handoff is a documented contract (§8.1), not code in this layer.
 `cargo test -p redstone-gpu` → **159 passed, 3 ignored**. The 35 new CPU tests are the
 `swapchain::tests::*` (19) and `surface::tests::*` (16) names above; the ignored tests are the two
 pre-existing device/resource probes plus `surface_creation_present_and_resize_require_a_lease`.
+
+> **26.4 contract update (2026-12-14, `swarm/mc-surface`).** The advertised list and present table
+> were corrected against the 26.4 client jar. The C++ oracle's `{0,2,3}` list was a pre-contract
+> reading: Mojang's DXGI surface advertises `IMMEDIATE` only with tearing, includes `MAILBOX`, and
+> rejects `FIFO_RELAXED`. The Rust product now implements that contract end-to-end
+> (`MAILBOX -> Present(1, DO_NOT_WAIT)` with `DXGI_ERROR_WAS_STILL_DRAWING` classified as
+> `PresentStatus::Skipped`). The frozen C++ oracle still reports `{0,2,3}`; the Java adapter
+> filters it to the contract at the boundary. See `docs/SURFACE-DXGI-26.4-2026-12-14.md`.
 
 ## 1. Module map
 
@@ -72,7 +80,7 @@ JNI mapping (the exports stay in `redstone-native`; this layer owns the behaviou
 | `dx12ConfigureSurface(handle, w, h, mode)` | `Surface::configure(&Device, w, h, PresentMode)` |
 | `dx12AcquireSurface(handle)` | `Surface::acquire(&Device, timeout)` (drop the guard) |
 | `dx12PresentSurface(handle)` | `Surface::present(&Device, surface.vsync())` |
-| `dx12SurfacePresentModes()` | `supported_present_modes()` → `[0, 2, 3]` |
+| `dx12SurfacePresentModes()` | `supported_present_modes(allow_tearing)` → `[0,1,2]` / `[1,2]` (newest surface) |
 | `dx12IsSurfaceSuboptimal(handle)` | `Surface::is_suboptimal()` |
 | `dx12GetBackBufferHandle(handle)` | `Surface::back_buffer_handle()` |
 | `dx12DumpSurfaceToPpm(handle, path)` | `Surface::capture_presented_index` + the native `surface_raw` copy and `surface_dump::write_ppm` (§5.2, `JNI-BRIDGE.md` §17) |
@@ -238,19 +246,22 @@ any state except Closed ──teardown──▶ Closed
   Normal 3/4-deep flip-model operation never waits; the log line is
   `acquireSurface: wait fence idx=<n> needed=<v> cv=<v>`.
 
-`present(vsync)`:
+`present(vsync)` (the 26.4 DXGI table lives in `PresentMode::present_params`):
 
-| `vsync` | `sync_interval` | `flags` |
-|---|---|---|
-| `true` | 1 | 0 |
-| `false`, tearing swapchain | 0 | `DXGI_PRESENT_ALLOW_TEARING` |
-| `false`, no tearing | 0 | 0 |
+| `vsync` | configured mode | `sync_interval` | `flags` |
+|---|---|---|---|
+| `true` | `FIFO` | 1 | 0 |
+| `true` | `MAILBOX` | 1 | `DXGI_PRESENT_DO_NOT_WAIT` |
+| `true` | `FIFO_RELAXED` | 1 | 0 (never advertised; not part of the DXGI contract) |
+| `false` | any (explicit immediate override) | 0 | `DXGI_PRESENT_ALLOW_TEARING` iff the swapchain has it, else 0 |
 
 `Surface::vsync()` is `present_mode != IMMEDIATE`; W5 passes `false` for interpolated frames.
 `Present` returns a raw HRESULT because `DXGI_STATUS_OCCLUDED`/`MODE_CHANGED` are **success**
 codes: `Presented` clears `suboptimal`; `Occluded`/`ModeChanged` set it and log; a non-device-lost
 failure sets it and reports `PresentStatus::Failed(hr)` (the oracle logged and continued);
-device loss is `SurfaceError::DeviceLost` with the DRED report.
+`DXGI_ERROR_WAS_STILL_DRAWING` from `DO_NOT_WAIT` is `PresentStatus::Skipped` (mailbox dropped the
+frame; not a failure, not suboptimal); device loss is `SurfaceError::DeviceLost` with the DRED
+report.
 
 ### 5.1 Per-back-buffer fences
 
@@ -633,7 +644,7 @@ The hidden window may make `Present` return `DXGI_STATUS_OCCLUDED`; the probe ac
 | 2 | one process-wide `rtvHeap` (2048) allocated by `allocRtvHandle` | each `Surface` owns a dedicated 2048-slot RTV heap | the surface that recreates the back buffers owns their descriptors; one surface per process, so memory is identical |
 | 3 | raw `fprintf(stderr)` creation diagnostics + the old debug P6 back-buffer dump | creation diagnostics not ported (`dbgLog`/`diagLogLine` cover them); the **presented-frame** P6 dump *is* ported as `dx12DumpSurfaceToPpm` (§5.2) | stderr never reaches the game log; the old dump was scaffolding, but the present capture is a C++/Rust parity input (W5) |
 | 4 | `hdrChooseSwapChainFormat` caches the requested format, not the accepted one | same | on a display that rejects PQ, `hdr=force` recreates once per cache expiry; the oracle does exactly this. A future fix should cache the accepted format or disable the retry; recorded here as an open item |
-| 5 | `presentMode` stored at configure and consulted at present | `present(vsync)` takes the decision explicitly; `Surface::vsync()` derives it from the stored mode | the task API is `present(vsync)`, and W5 needs `false` for interpolated frames |
+| 5 | `presentMode` stored at configure and consulted at present | `present(vsync)` keeps the explicit override API; when `vsync=true` it uses the stored mode's 26.4 table (`FIFO`, `MAILBOX`, or the unadvertised `FIFO_RELAXED`), and `vsync=false` is the immediate override | W5 needs `false` for interpolated frames, and the 26.4 `MAILBOX` mapping cannot be expressed by a boolean alone |
 | 6 | `getHdrStatus`/`hdrStatusText` live in `dx12_hdr.cpp` | not implemented; the decision note is logged and `HdrDecision::output` carries the probe data | W2 JNI integration; pure `HdrConfig`/`HdrOutput` are ready for it |
 | 7 | `acquireSurfaceForFrameGen` skips `waitForPendingPresents` | `acquire` has no pending-present wait at all (there is no async presenter in W2) | W6 owns the async frame plumbing; the fence wait is only-on-reuse |
 | 8 | `destroySurfaceNoWaitIdle` | `teardown` always waits idle | the no-wait variant is only safe after the async thread has already stopped (W6) |
@@ -644,6 +655,9 @@ The hidden window may make `Present` return `DXGI_STATUS_OCCLUDED`; the probe ac
 | 13 | first `configure` after creation always reached `ResizeBuffers` (the oracle created at client size but still resized once) | skips the redundant `ResizeBuffers` when the creation size already matches, but still fetches the back buffers | same observable state, one fewer skip/fail cycle at startup |
 | 14 | sync path did not signal a present fence; only the async presenter did (`signalQueueFence`) | `present` signals a surface-owned fence on the same queue after every Present and records it; `Drop` does the same before releasing | the ERROR 921 run proved the sync path's `deviceWaitIdle` was a no-op before the first submit, so a Present could still be in flight when the back buffers were released |
 | 15 | present fence values came from the global queue fence | a surface-owned `Fence` (created on the device queue) | `Drop` has no `Device` reference; a dedicated fence keeps present/drain values waitable there and cannot collide with command-layer fence values |
+| 16 | `surfacePresentModes` advertised `{IMMEDIATE, FIFO, FIFO_RELAXED}` | the 26.4 DXGI contract: `{IMMEDIATE, MAILBOX, FIFO}` with tearing, `{MAILBOX, FIFO}` without | the C++ list predates the 26.4 `GpuSurface` contract; Mojang's `D3D12GpuSurface` never advertises `FIFO_RELAXED` and maps `MAILBOX` to `Present(1, DO_NOT_WAIT)`. The Java adapter also filters the frozen C++ list at the boundary |
+| 17 | `Present` failure of any kind set `suboptimal` | `DXGI_ERROR_WAS_STILL_DRAWING` from `DO_NOT_WAIT` is `PresentStatus::Skipped`, not `suboptimal` | a mailbox drop means the display is still consuming the previous frame; a reconfigure cannot help, and marking the surface invalid would tear it down every frame |
+| 18 | `dx12SurfacePresentModes()` had no surface argument | answers for `Bridge::last_surface` (the surface Java just created) | the 26.4 JNI signature is fixed; the adapter needs the created swapchain's tearing capability to advertise `IMMEDIATE` truthfully |
 
 Open evidence:
 

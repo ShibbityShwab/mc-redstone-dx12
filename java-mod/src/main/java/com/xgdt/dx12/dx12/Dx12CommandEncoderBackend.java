@@ -84,6 +84,20 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     private static final java.util.concurrent.atomic.AtomicInteger sSubRectPassLogs =
         new java.util.concurrent.atomic.AtomicInteger();
 
+    /**
+     * Render-pass plan counters. 26.4 has exactly one multi-subpass layout in the client jar
+     * ({@code RenderPassLayouts.OIT}, five subpasses); it is refused because its shaders need
+     * input attachments this backend cannot bind (see {@link #refusalReason}). The counters make
+     * the emulation and the refusal observable without a capture.
+     */
+    static long gMultiSubpassPasses = 0L;
+    static long gSubpassTransitions = 0L;
+    static long gRefusedRenderPasses = 0L;
+    private static final java.util.concurrent.atomic.AtomicBoolean sMultiSubpassLogged =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean sRefusalLogged =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     /** P38 诊断：submit()（共享 encoder = 每帧）后读回 16×16 lightmap，验证内容与朝向。 */
     private static final int MAX_LIGHTMAP_DUMPS = 5;
     private static final int LIGHTMAP_DUMP_INTERVAL = 120;
@@ -196,81 +210,16 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
 
     @Override
     public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
-        // 26.4: RenderPassDescriptor no longer exposes colourAttachments()/depthAttachment().
-        // The flat attachment list is indexed by the active subpass's attachment indices, and the
-        // colour/depth split lives in the layout.
-        List<RenderPassDescriptor.Attachment> attachments = descriptor.attachments();
-        RenderPassLayout layout = descriptor.layout();
-        RenderPassLayout.Subpass subpass = layout == null ? null : layout.subpass(0);
-        List<RenderPassDescriptor.@Nullable Attachment> colorAttachments = new ArrayList<>();
-        if (subpass != null) {
-            var indices = subpass.colorAttachments();
-            for (int i = 0; i < indices.size(); ++i) {
-                int index = indices.getByte(i);
-                colorAttachments.add(index >= 0 && index < attachments.size()
-                    ? attachments.get(index) : null);
-            }
-        }
-        int colorCount = colorAttachments.size();
-        long[] colorTextures = new long[colorCount];
-        int[] colorMips = new int[colorCount];
-        byte[] colorClearFlags = new byte[colorCount];
-        float[] clearColors = new float[colorCount * 4];
-        for (int i = 0; i < colorCount; ++i) {
-            RenderPassDescriptor.Attachment attachment = colorAttachments.get(i);
-            if (attachment == null) {
-                colorTextures[i] = 0L;  // withUnusedColorAttachment
-                continue;
-            }
-            GpuTextureView view = attachment.textureView();
-            colorTextures[i] = ((Dx12GpuTexture) view.texture()).handle();
-            // P3b：把 view 的 base mip 传给 native RTV（TextureAtlas 对 mipViews[level]
-            // 逐级上传；此前 RTV 恒绑 mip0 → 图集 mip1+ 从未写入，远处大 LOD 采样
-            // 到未初始化内容）。
-            if (view instanceof Dx12GpuTextureView dx12View) {
-                colorMips[i] = dx12View.baseMip();
-            }
-            if (attachment.clearValue() != null && attachment.clearValue().color() != null) {
-                Vector4fc color = attachment.clearValue().color();
-                colorClearFlags[i] = 1;
-                clearColors[i * 4] = color.x();
-                clearColors[i * 4 + 1] = color.y();
-                clearColors[i * 4 + 2] = color.z();
-                clearColors[i * 4 + 3] = color.w();
-            }
-        }
-
-        long depthTexture = 0L;
-        int depthMip = 0;
-        byte depthClearFlag = 0;
-        double depthClearValue = 0.0;
-        RenderPassDescriptor.Attachment depthAttachment = null;
-        if (subpass != null) {
-            int depthIndex = subpass.depthStencilAttachment();
-            if (depthIndex >= 0 && depthIndex < attachments.size()) {
-                depthAttachment = attachments.get(depthIndex);
-            }
-        }
-        if (depthAttachment != null) {
-            GpuTextureView depthView = depthAttachment.textureView();
-            depthTexture = ((Dx12GpuTexture) depthView.texture()).handle();
-            if (depthView instanceof Dx12GpuTextureView dx12View) {
-                depthMip = dx12View.baseMip();
-            }
-            if (depthAttachment.clearValue() != null) {
-                depthClearFlag = 1;
-                depthClearValue = depthAttachment.clearValue().depth();
-            }
-        }
-
-        RenderPass.RenderArea area = descriptor.renderArea();
-        int x = 0, y = 0, w = 0, h = 0;
-        if (area != null) {
-            x = area.x();
-            y = area.y();
-            w = area.width();
-            h = area.height();
-        }
+        // 26.4 puts the attachment list on the descriptor and the colour/depth/input split on the
+        // layout's Subpass. The plan owns that mapping (and the clear-on-first-use policy) so the
+        // emulation and its refusals can be unit-tested without a device.
+        Dx12RenderPassPlan plan = Dx12RenderPassPlan.create(descriptor);
+        String refusal = refusalReason(plan);
+        RenderPass.RenderArea area = plan.renderArea();
+        int x = area == null ? 0 : area.x();
+        int y = area == null ? 0 : area.y();
+        int w = area == null ? plan.width() : area.width();
+        int h = area == null ? plan.height() : area.height();
 
         // 26.4 reference semantics for a render pass (GlCommandEncoder and the Vulkan backend both
         // do exactly this):
@@ -286,55 +235,67 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         // is translated to the slot in atlas pixels, so with the area used as the viewport the item
         // was rendered at slotSize/textureSize scale (64/512 = 1/8 at guiScale 4) and then stretched
         // by the hotbar blit -> item icons "super super small, you can barely see them".
-        GpuTextureView fullView = null;
-        for (int i = 0; i < colorCount; ++i) {
-            RenderPassDescriptor.Attachment attachment = colorAttachments.get(i);
-            if (attachment != null && attachment.textureView() != null) {
-                fullView = attachment.textureView();
-                break;
-            }
-        }
-        if (fullView == null && depthAttachment != null) {
-            fullView = depthAttachment.textureView();
-        }
-        int fullWidth = fullView != null ? fullView.getWidth(0) : 0;
-        int fullHeight = fullView != null ? fullView.getHeight(0) : 0;
-        if (fullWidth <= 0 || fullHeight <= 0) {
-            // No usable attachment size (vanilla asserts this cannot happen): fall back to the area.
-            fullWidth = w;
-            fullHeight = h;
-        }
-        if (area == null && (w <= 0 || h <= 0)) {
-            w = fullWidth;
-            h = fullHeight;
-        }
+        int fullWidth = plan.width();
+        int fullHeight = plan.height();
 
         // P33：确保命令列表已打开
         this.ensureListOpen();
-        Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,
-            colorClearFlags, clearColors, depthTexture, depthMip,
-            depthClearFlag, depthClearValue, 0, 0, fullWidth, fullHeight);
-        boolean subRectPass = x != 0 || y != 0 || w != fullWidth || h != fullHeight;
-        if (subRectPass) {
-            // dx12BeginRenderPass left the scissor at the full attachment; restore the render area as
-            // the clip rectangle (raw GL-style bounds, exactly what it used to record for this pass,
-            // so the flipY atlas pipeline keeps landing on the same rows).
-            boolean scissorOk = Dx12Native.dx12SetScissor(this.ctx, x, y, w, h);
-            if (!scissorOk) {
-                System.err.println("[dx12-java] render-area scissor (" + x + "," + y + " "
-                    + w + "x" + h + ") was rejected; this pass stays clipped to "
-                    + fullWidth + "x" + fullHeight);
-                System.err.flush();
+        if (refusal == null) {
+            this.beginSubpassNative(plan);
+            boolean subRectPass = x != 0 || y != 0 || w != fullWidth || h != fullHeight;
+            if (subRectPass) {
+                // dx12BeginRenderPass left the scissor at the render area; re-apply it explicitly so
+                // a rejected rect is visible. Raw GL-style bounds are preserved for the flipY atlas
+                // pipeline, exactly as before this change.
+                boolean scissorOk = Dx12Native.dx12SetScissor(this.ctx, x, y, w, h);
+                if (!scissorOk) {
+                    System.err.println("[dx12-java] render-area scissor (" + x + "," + y + " "
+                        + w + "x" + h + ") was rejected; this pass stays clipped to "
+                        + fullWidth + "x" + fullHeight);
+                    System.err.flush();
+                }
+                if (sSubRectPassLogs.getAndIncrement() < 4) {
+                    System.err.println("[dx12-java] sub-rectangle render pass: attachment="
+                        + fullWidth + "x" + fullHeight + " area=" + x + "," + y + " " + w + "x" + h
+                        + " -> viewport=0,0 " + fullWidth + "x" + fullHeight
+                        + " scissor=" + (scissorOk ? "area" : "REJECTED"));
+                    System.err.flush();
+                }
             }
-            if (sSubRectPassLogs.getAndIncrement() < 4) {
-                System.err.println("[dx12-java] sub-rectangle render pass: attachment="
-                    + fullWidth + "x" + fullHeight + " area=" + x + "," + y + " " + w + "x" + h
-                    + " -> viewport=0,0 " + fullWidth + "x" + fullHeight
-                    + " scissor=" + (scissorOk ? "area" : "REJECTED"));
+            if (plan.isMultiSubpass()) {
+                ++gMultiSubpassPasses;
+                if (sMultiSubpassLogged.compareAndSet(false, true)) {
+                    System.err.println("[dx12-java] multi-subpass render pass '"
+                        + plan.layout().name() + "': " + plan.subpassCount() + " subpasses, "
+                        + plan.attachments().size() + " attachments (dontLoad="
+                        + plan.dontLoadCount() + " dontStore=" + plan.dontStoreCount()
+                        + "); emulated as one native pass per subpass (D3D12 has no subpasses). "
+                        + "Clears are applied once at each attachment's first colour/depth use; "
+                        + "load/store hints are preserved across the end/begin barrier pair.");
+                    System.err.flush();
+                }
+            }
+        } else {
+            // Refuse explicitly instead of recording draws into the current (wrong) attachment set.
+            // This is the path OIT would take if DX12_ALLOW_OIT=1 bypasses the
+            // GameRenderer.useImprovedTransparency() gate.
+            ++gRefusedRenderPasses;
+            if (sRefusalLogged.compareAndSet(false, true)) {
+                System.err.println("[dx12-java] REFUSED render pass '" + plan.layout().name()
+                    + "' (" + plan.subpassCount() + " subpasses, " + plan.attachments().size()
+                    + " attachments): " + refusal + ". No draw is recorded and the native pass "
+                    + "stays closed; rendering into subpass-0 attachments would be wrong. "
+                    + "Improved transparency / OIT is disabled on this backend by "
+                    + "Dx12OitSupport (see GameRendererOitMixin); DX12_ALLOW_OIT=1 only keeps the "
+                    + "vanilla OIT pass for diagnosis.");
                 System.err.flush();
             }
         }
-        boolean hasDepth = depthTexture != 0L;
+
+        RenderPassDescriptor.Attachment firstColor = firstColorAttachment(plan, 0);
+        boolean hasDepth = plan.hasDepthAt(0);
+        long colorTargetHandle = firstColor == null ? 0L
+            : textureHandle(firstColor.textureView().texture());
         // P28/P31：识别「离屏图集合成 pass」（GuiItemAtlas / PictureInPicture），其特征是
         // color[0] 的 usage == 13 = COPY_DST|TEXTURE_BINDING|RENDER_ATTACHMENT（GpuTexture 位常量
         // 1|4|8）且带 depth attachment（color depth usage==9，lightmap 则无 depth）。
@@ -346,18 +307,15 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         // 「离屏图集 pass」，对 item_cutout/entity_cutout 注入 Y 翻转并翻转 scissor，使 GUI 图标
         // 镜像/错位、按钮底图裁剪区错乱（实测日志中 854x480 主 pass 命中 4920 次）。
         boolean flipY = false;
-        if (hasDepth && colorCount > 0) {
-            RenderPassDescriptor.Attachment first = colorAttachments.get(0);
-            if (first != null && first.textureView() != null) {
-                int usage = ((Dx12GpuTexture) first.textureView().texture()).usage();
-                if (usage == 13) {
-                    flipY = true;
-                    // 每个离屏 pass 都会命中（实测单次启动 6 万+ 次），必须走 verbose 门控。
-                    if (Dx12Native.LOG_VERBOSE) {
-                        System.err.println("[dx12-java] [P28] flipY=true for offscreen GUI atlas/PIP pass ("
-                            + fullWidth + "x" + fullHeight + ")");
-                        System.err.flush();
-                    }
+        if (hasDepth && firstColor != null && firstColor.textureView() != null) {
+            int usage = ((Dx12GpuTexture) firstColor.textureView().texture()).usage();
+            if (usage == 13) {
+                flipY = true;
+                // 每个离屏 pass 都会命中（实测单次启动 6 万+ 次），必须走 verbose 门控。
+                if (Dx12Native.LOG_VERBOSE) {
+                    System.err.println("[dx12-java] [P28] flipY=true for offscreen GUI atlas/PIP pass ("
+                        + fullWidth + "x" + fullHeight + ")");
+                    System.err.flush();
                 }
             }
         }
@@ -380,15 +338,136 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             System.err.println("[dx12-java] " + sb);
             System.err.flush();
         }
-        Dx12RenderPassBackend pass = new Dx12RenderPassBackend(this.device, this.ctx,
-            area, fullWidth, fullHeight, hasDepth, colorCount > 0 ? colorTextures[0] : 0L, flipY);
+        Dx12RenderPassBackend pass = new Dx12RenderPassBackend(this.device, this.ctx, this, plan,
+            area, fullWidth, fullHeight, hasDepth, colorTargetHandle, flipY, refusal != null);
         this.currentRenderPass = pass;
         return pass;
+    }
+
+    /**
+     * Why this layout cannot be executed by the current backend, or {@code null} when it can.
+     *
+     * <p>Input attachments are the hard limit. 26.4's OIT shaders declare
+     * {@code layout(input_attachment_index=N) uniform subpassInput} and read it with
+     * {@code subpassLoad}. SPIRV-Cross <em>does</em> emit an HLSL {@code Texture2D} for that load
+     * (a local translation probe shows {@code DepthBoundsSampler : register(t1)}, for example),
+     * but the input attachment never appears in the {@code Dx12BindGroupEntry} table
+     * ({@code entries=[]} for the blit shader; only {@code Projection} for the cull shader), so the
+     * native pipeline reflection sees an SRV register it cannot declare and applies its SKIP-POLICY
+     * ({@code renderer/crates/native/src/state.rs: create_graphics_pipeline}). Even if the PSO were
+     * built, there is no runtime path that binds a raw {@code GpuTextureView} for
+     * {@code setUniform(String, view)}. Emulating the subpass structure without that binding would
+     * render the stage outputs into the wrong attachments, so the pass is refused as a whole.
+     */
+    static @Nullable String refusalReason(Dx12RenderPassPlan plan) {
+        if (!plan.allSubpassesRenderable()) {
+            return "a subpass binds no colour or depth attachment";
+        }
+        if (plan.hasInputAttachments()) {
+            return "it uses input attachments (GLSL subpassInput), which this backend cannot bind";
+        }
+        if (plan.hasFeedbackLoop()) {
+            return "a subpass reads an attachment it also binds as colour/depth";
+        }
+        if (plan.hasUnusedColorSlot()) {
+            return "it has an unused colour slot and dx12BeginRenderPass compacts zero handles "
+                + "(the RTV would no longer match the pipeline's target slots)";
+        }
+        return null;
+    }
+
+    private static RenderPassDescriptor.@Nullable Attachment firstColorAttachment(
+        Dx12RenderPassPlan plan, int subpassIndex) {
+        for (int index : plan.colorAttachments(subpassIndex)) {
+            if (index >= 0) {
+                return plan.attachment(index);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Record the native begin for the plan's active subpass.
+     *
+     * <p>Called once by {@link #createRenderPass} for subpass 0 and by
+     * {@link Dx12RenderPassBackend#nextSubpass()} after it ends the previous native pass. The
+     * attachment arrays are built from the flat attachment list through the subpass indices, so a
+     * layout whose subpasses use different targets (OIT: 2, 3, 4/5, 6, 0) lands on the right RTVs.
+     */
+    void beginSubpassNative(Dx12RenderPassPlan plan) {
+        RenderPassLayout.Subpass subpass = plan.subpass();
+        int subpassIndex = plan.currentSubpassIndex();
+        var colorIndices = subpass.colorAttachments();
+        int colorCount = colorIndices.size();
+        long[] colorTextures = new long[colorCount];
+        int[] colorMips = new int[colorCount];
+        byte[] colorClearFlags = new byte[colorCount];
+        float[] clearColors = new float[colorCount * 4];
+        int clearCount = 0;
+        for (int i = 0; i < colorCount; ++i) {
+            int index = colorIndices.getByte(i);
+            if (index < 0) {
+                continue;
+            }
+            RenderPassDescriptor.Attachment attachment = plan.attachment(index);
+            GpuTextureView view = attachment.textureView();
+            colorTextures[i] = ((Dx12GpuTexture) view.texture()).handle();
+            // P3b：把 view 的 base mip 传给 native RTV（TextureAtlas 对 mipViews[level]
+            // 逐级上传；此前 RTV 恒绑 mip0 → 图集 mip1+ 从未写入）。
+            if (view instanceof Dx12GpuTextureView dx12View) {
+                colorMips[i] = dx12View.baseMip();
+            }
+            var clear = attachment.clearValue();
+            if (clear != null && clear.color() != null
+                && plan.shouldClear(subpassIndex, index)) {
+                Vector4fc color = clear.color();
+                colorClearFlags[i] = 1;
+                clearColors[i * 4] = color.x();
+                clearColors[i * 4 + 1] = color.y();
+                clearColors[i * 4 + 2] = color.z();
+                clearColors[i * 4 + 3] = color.w();
+                ++clearCount;
+            }
+        }
+
+        long depthTexture = 0L;
+        int depthMip = 0;
+        byte depthClearFlag = 0;
+        double depthClearValue = 0.0;
+        int depthIndex = subpass.depthStencilAttachment();
+        if (depthIndex >= 0) {
+            RenderPassDescriptor.Attachment depthAttachment = plan.attachment(depthIndex);
+            GpuTextureView depthView = depthAttachment.textureView();
+            depthTexture = ((Dx12GpuTexture) depthView.texture()).handle();
+            if (depthView instanceof Dx12GpuTextureView dx12View) {
+                depthMip = dx12View.baseMip();
+            }
+            var clear = depthAttachment.clearValue();
+            if (clear != null && plan.shouldClear(subpassIndex, depthIndex)) {
+                depthClearFlag = 1;
+                depthClearValue = clear.depth();
+                ++clearCount;
+            }
+        }
+
+        Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,
+            colorClearFlags, clearColors, depthTexture, depthMip,
+            depthClearFlag, depthClearValue, 0, 0, plan.width(), plan.height());
+        if (Dx12Native.LOG_VERBOSE || (plan.isMultiSubpass() && gSubpassTransitions < 8)) {
+            System.err.println("[dx12-java] subpass-begin " + plan.describeSubpass()
+                + " clears=" + clearCount + " viewport=0,0 " + plan.width() + "x" + plan.height());
+            System.err.flush();
+        }
     }
 
     @Override
     public void submitRenderPass() {
         Dx12RenderPassBackend pass = this.currentRenderPass;
+        if (pass != null) {
+            // The indexed batch records its native draws at flush time; it must run before the
+            // pass closes, otherwise queued terrain draws would be silently dropped.
+            pass.flushIndexedBatch();
+        }
         Dx12Native.dx12EndRenderPass(this.ctx);
         this.currentRenderPass = null;
         // P27 诊断：animate_sprite_blit / interpolate 图集合成 pass 结束 → 记录待 dump 的 pass。
@@ -659,6 +738,11 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
 
     @Override
     public void submit() {
+        if (this.currentRenderPass != null) {
+            // Safety net: a pass that was never explicitly submitted must still replay its
+            // queued indexed draws before the list closes, never drop them.
+            this.currentRenderPass.flushIndexedBatch();
+        }
         // P33 async：独立渲染线程流水线
         //
         // 流程：
@@ -829,6 +913,16 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                         + " pushJni=" + profMs(Dx12RenderPassBackend.gProfPushJniNs * inv) + "ms"
                         + " drawJni=" + profMs(Dx12RenderPassBackend.gProfDrawJniNs * inv) + "ms");
                 }
+                // ABI v2 indexed batch: the terrain 1188-draw path's JNI reduction. flush/frame is
+                // the number of native batch calls; draws/flush its payload (should be ~the group
+                // size, not 1). fallbacks>0 means the serial pair ran instead.
+                long batchFlushes = Dx12RenderPassBackend.gProfBatchFlushes;
+                System.err.println("[dx12-java] P3 mdi: flush/frame=" + (batchFlushes * inv)
+                    + " draws/frame=" + (Dx12RenderPassBackend.gProfBatchDraws * inv)
+                    + " draws/flush=" + (batchFlushes == 0 ? 0
+                        : Dx12RenderPassBackend.gProfBatchDraws / batchFlushes)
+                    + " native=" + profMs(Dx12RenderPassBackend.gProfBatchNativeNs * inv) + "ms"
+                    + " fallbacks=" + (Dx12RenderPassBackend.gProfBatchFallbacks * inv));
                 // P3b：并行批量路径四段拆分（主线程串行 vs worker 并行）。
                 System.err.println("[dx12-java] P3 batch: build=" + profMs(Dx12RenderPassBackend.gProfBuildNs * inv)
                     + "ms prepare=" + profMs(Dx12RenderPassBackend.gProfPrepareNs * inv)
@@ -861,6 +955,10 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                 Dx12RenderPassBackend.gProfPushJavaNs = 0;
                 Dx12RenderPassBackend.gProfPushJniNs = 0;
                 Dx12RenderPassBackend.gProfDrawJniNs = 0;
+                Dx12RenderPassBackend.gProfBatchFlushes = 0;
+                Dx12RenderPassBackend.gProfBatchDraws = 0;
+                Dx12RenderPassBackend.gProfBatchFallbacks = 0;
+                Dx12RenderPassBackend.gProfBatchNativeNs = 0;
                 Dx12RenderPassBackend.gProfBuildNs = 0;
                 Dx12RenderPassBackend.gProfPrepareNs = 0;
                 Dx12RenderPassBackend.gProfWorkersNs = 0;
@@ -903,6 +1001,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         // EndCommandList/Destroy 才是安全的。
         settlePendingSubmit();
         if (this.currentRenderPass != null) {
+            this.currentRenderPass.flushIndexedBatch();
             Dx12Native.dx12EndRenderPass(this.ctx);
             this.currentRenderPass = null;
         }

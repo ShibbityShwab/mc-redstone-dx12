@@ -11,8 +11,8 @@
   },
   "w6": {
     "description": "W6 parity/native-quality CPU gates, checked by static.* in the unit tier. Updating a contract (ABI count or evidence freshness) is an owner-gated change to this policy, not a silent gate edit.",
-    "abiExports": 199,
-    "abiJavaNatives": 197,
+    "abiExports": 200,
+    "abiJavaNatives": 198,
     "abiOrphans": 2,
     "evidenceMaxAgeDays": 30,
     "validationPolicy": "renderer/tools/validation/policy.json",
@@ -23,14 +23,16 @@
   "abiContract": {
     "description": "ABI v1 contract checked by static.abi_contract from the live gen_abi.py --check report. Values are owner-gated: a rename, a second declaration class that gen_abi generates, a v2 addition, or a second C++/Java signature exception is a contract decision, not a silent gate edit.",
     "exports": 199,
-    "javaNatives": 197,
+    "javaNatives": 198,
     "orphans": 2,
     "cppSigs": 197,
     "cppSigExceptions": [
       "dx12AsyncSendCommandsReady"
     ],
-    "additionsMode": "v1",
-    "additions": []
+    "additionsMode": "v2",
+    "additions": [
+      "dx12DrawIndexedBatch"
+    ]
   },
   "tiers": {
     "unit": {
@@ -179,7 +181,7 @@
       "runner": "scripts/gpu-probes.ps1",
       "sets": {
         "shader": "representative subset (21 probes) run by the shader tier",
-        "gpu": "all 51 offscreen probes run by the gpu tier"
+        "gpu": "all 49 offscreen probes run by the gpu tier"
       },
       "classification": "cargo 'test result: ok. 1 passed; 0 failed' + audit_log.py policy on the per-probe dll-diag-validation.log (0 errors/corruption, only documented warning 820) + '[dx12-dred] DRED enabled' in dll-diag.log",
       "requires": "GPU lease; D3D12 debug layer; dxc/dxcompiler for RT probes; signed AMD DLLs for FFX probes (missing dependencies are reported as skipped, never as a renderer pass)",

@@ -62,6 +62,16 @@ pub enum FfxError {
         searched: String,
         env_hint: String,
     },
+    /// A candidate loaded, but the module's own `GetModuleFileNameW` path is not the absolute path
+    /// the loader asked for. The load is refused (fail closed) instead of falling through to
+    /// another search location.
+    ///
+    /// This is a **load-path identity** check, not a signature/hash/version trust gate: it proves
+    /// the module mapped is the file this loader selected, nothing about who built it. Bundle
+    /// hashing and Authenticode remain deployment/release checks (`docs/DLL-BUNDLE-NOTICES.md`);
+    /// no runtime trust verdict is added by this variant.
+    #[error("{dll} load refused: {reason}")]
+    LoadPathMismatch { dll: &'static str, reason: String },
     /// The loader DLL loaded but lacks an entry point this port needs.
     #[error("{dll} is missing required export {export}")]
     MissingExport {

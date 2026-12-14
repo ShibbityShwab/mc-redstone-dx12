@@ -46,11 +46,17 @@ DirectXmod keeps its own GLSL → SPIR-V → HLSL → DXBC chain, so:
 
 ### Record / interface drift
 * `GpuBackend.createDevice(GpuDebugOptions)` → `(String name, int dataVersion, GpuDebugOptions)`.
-* `GpuDevice.createSurface(long, BooleanSupplier)` → `(long, BooleanSupplier, boolean)`.
+* `GpuDevice.createSurface(long, BooleanSupplier)` → `(long, BooleanSupplier, boolean preferDXGI)`.
+  The boolean is `options.preferDXGIPresent().get() && DeviceFeatures.dxgiSurface()`, **not**
+  vsync; vsync is selected separately from `Configuration.presentMode()`. Because this backend's
+  only present path is DXGI, both values create the same surface and `isDXGI()` reports `true`.
 * `GpuDeviceBackend.compilePipeline(CreateInfo)` returns `BackendRenderPipeline.Pending` (not
   `CompiledRenderPipeline.Pending`); `FrontendGpuDevice` constructor takes `(backend, debugOptions)`.
-* `GpuSurfaceBackend` gained `isDXGI()`.
-* `DeviceFeatures` gained a leading `dxgiSurface` component (now 9 booleans).
+* `GpuSurfaceBackend` (and `GpuSurface`) gained `isDXGI()`. On Windows the game uses it to skip
+  borderless-fullscreen padding for a DXGI surface.
+* `DeviceFeatures` gained a leading `dxgiSurface` capability (now 9 booleans). It gates whether
+  `Minecraft` may pass `preferDXGIPresent` through; it is true for this backend and is not a copy
+  of the option (whose default is false).
 * `DeviceLimits`: `maxColorAttachments` replaced by `maxTexelBufferElements` (last component) and
   `maxDrawIndirectDrawCount` moved to position 6. **The unchanged 26.3 argument list put 0 into
   `maxTexelBufferElements`, which made `SectionRenderDispatcher` build a 0-byte staging buffer
