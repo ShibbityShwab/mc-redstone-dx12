@@ -406,6 +406,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   root CBV, and a v1 C++ DLL keeps the serial fallback. Java suite passes; `draw_indexed_batch_gpu`
   passes (two per-draw CBVs rendered red/green in one batch, 64×8). Terrain 1,188-draw measurement in
   client is still pending.
+- MDI client A/B (2026-12-14): batch-on/off static **54.15 dB / 0.000523 MAE / 0.014% changed**,
+  **119.86 vs 119.29 fps**. Dynamic pose: **~1,100 draws/frame, ~380 draws/flush, 3 flushes/frame,
+  native 0.20 ms, fallbacks 0**, warm 119.68 vs 119.52 fps (one cold 116.39 run excluded). No missing
+  chunks; the 1.28% dynamic pixel difference is animated sky/water. The batch is enabled by default;
+  ABI v2 is in use and the v1 C++ DLL still falls back to serial.
 - 26.4 DXGI surface fix integrated (2026-12-14, `7493e04`): `preferDXGI` is separate from vsync,
   `isDXGI()` reports the actual surface, present modes are `{IMMEDIATE,MAILBOX,FIFO}` tear-aware, and
   `FIFO_RELAXED` is never selectable. Java 30 tests/build pass; Rust 237/85 lib tests pass; 36/36
