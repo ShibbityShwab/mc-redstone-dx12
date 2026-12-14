@@ -275,6 +275,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   parity is fixed. All-on frozen captures remain unstable (37.06 dB; NRC-off 15.58) because
   `tick freeze` prevents NRC/RR history from reaching steady state — the static all-on wall gate is still
   the authoritative full-stack result.
+- W6 warm dynamic all-on (2026-12-14, no freeze): whole **37.50 dB**, wall **46.87 dB**, sky 33.27 dB.
+  RR radiance matches closely: raw means **0.3455 vs 0.3474**, ratio 0.959 vs 0.963, coverage 22.3 vs
+  23.1%. NRC-off warm drops to 22.37 dB, so the remaining dynamic delta is in NRC/composite state, not the
+  core material or RR path. NRC dynamic parity is the next targeted item.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
@@ -346,7 +350,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; all-on wall gates pass; core material mip gap fixed (frozen 49.1 dB); dynamic all-on needs a warm method; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static all-on + core material gates pass; warm dynamic all-on 37.5 dB with RR stats matching; NRC dynamic state is the remaining visual item; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -379,8 +383,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: add a warm (non-frozen) dynamic all-on parity method, owner decision on LOD Java/JNI
-  batching (or accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
+- **W6/W7 next**: fix NRC dynamic/composite state parity, owner decision on LOD Java/JNI batching (or
+  accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).

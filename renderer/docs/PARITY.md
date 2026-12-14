@@ -113,3 +113,17 @@ The all-on frozen capture is **not** a valid steady-state signal: `tick freeze`
 also freezes NRC/RR history, and the two renderers capture different training
 states (whole 37.06 dB, NRC-off 15.58 dB). Use the warm static all-on gate for
 the full stack until a non-frozen, steady-state dynamic method exists.
+
+## Warm dynamic all-on
+
+Normal animation, full stack, no `tick freeze`:
+
+```text
+whole 37.50 dB   wall 46.87 dB   sky/water 33.27 dB
+RR radiance raw mean 0.3455 vs 0.3474; ratio 0.959 vs 0.963; coverage 22.3/23.1%
+NRC off: whole 22.37 dB (worse)
+```
+
+The RR radiance statistics agree within 0.5%. The remaining dynamic image delta
+tracks NRC/composite state, not the core material or RR path; NRC dynamic
+parity is the next target.
