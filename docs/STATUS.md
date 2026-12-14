@@ -677,11 +677,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | Decision | State / options | Impact |
 |---|---|---|
 | Final public name (D1/Q3) | **Redstone Renderer** (owner decision 2026-12-14); `redstonerender` id/package retained | public identity, not code |
-| v1 scope / W7 gate basis (Q4) | owner selected **1440p, ≥60 fps all-on**; 1440p is not yet measured, so the gate is not yet evidenced | cutover gate |
+| v1 scope / W7 gate basis (Q4) | owner selected **1440p, ≥60 fps all-on**; measured **118.49 fps at 2560×1440** all-on (2026-12-14) | cutover gate PASS |
 | AMD DLL distribution (D8/Q2) | bundle the five signed FSR 2.4 DLLs with notices; owner accepted private unsigned distribution and waived separate legal review | legal + install friction |
 | Dynamic all-on residual (Q5) | **accepted as documented residual** (owner 2026-12-14); clouds 56.7% / foliage 21.5% of squared error; masked gate FAIL is disclosed, not parity | known limitation |
-| Code signing | open: unsigned DLL/jar/tags; no signing step or certificate decision | public release |
-| LOD (G5) / mask (G8) / Rust baseline | `lod_enabled=0` ships (62.9 vs C++ 91.1 fps); Rust mask columns are empty; the committed baseline is still C++ | post-v1 perf and post-cutover evidence |
+| Code signing / legal | owner accepted private unsigned artifacts and bundled AMD DLLs (2026-12-14); no separate legal review | waived for private build |
+| LOD (G5) / mask (G8) / Rust baseline | `lod_enabled=0` ships (62.9 vs C++ 91.1 fps); Rust mask columns are empty; Rust all-on 720p baseline committed at `bdf53d7` | post-v1 perf and remaining evidence |
 
 ## 6. Where to look next
 

@@ -4,6 +4,12 @@ Branch `swarm/w7-final` (the old `swarm/w7-refresh` worktree) merges **current m
 `redstone-render` @ `b6f00dc` into the Rust-only cutover candidate. This is the merge candidate an
 owner can accept; it is **not merged into main**, and it carries **no new client or GPU evidence**.
 
+> **Post-acceptance update (2026-12-14):** the owner accepted the documented residual and private
+> unsigned distribution, and the candidate **was merged** as `142b1a7` (public name **Redstone
+> Renderer**, `509a88f`). Post-merge evidence supersedes the pre-merge caveats: GPU tier 51/51
+> (`RUN-20261214-172208-7a11c4`), 1440p all-on **118.49 fps** at 2560×1440, full workspace tests and
+> Java build pass. Remaining technical items are tracked in [STATUS.md](STATUS.md).
+
 | | |
 |---|---|
 | Candidate tree commit | `9fa4e1f` = `git merge --no-ff b6f00dc` into `80390b7` (parents `80390b7`, `b6f00dc`) |
