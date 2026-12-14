@@ -327,6 +327,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   whole **36.47 dB**, wall 47.15. Scene content was matched (855–865 sections, 1.48–1.51M tris; stable
   settle, zero windowDelta). The dynamic cross-renderer gap is real but below the A/A floor; the old
   corpus figures (C++47.56/Rust30.88) used fixed warmups and are superseded.
+- Dynamic gap decomposition (2026-12-14, `docs/DYNAMIC-GAP-ANALYSIS-2026-12-14.md`): region share of
+  squared error is **clouds 56.7%**, foliage 21.5%, sky 11.7%, water/ice 5.7%, **wall 1.2%**. Pure wall
+  regions match at 52.70 dB (1.5× A/A); cloud/water/foliage flat interiors are 16–30× the A/A ratio and
+  the Rust cloud layer has 2.85× the Laplacian² energy with 3.5× per-frame noise. The gap is the
+  non-opaque material pass, not wall/sky/AA; gate the cloud-excluded subset, not this pose.
 - RDNA4/product audit (2026-12-14, `docs/RDNA4-AUDIT-2026-12-14.md`): the tree is **AMD-targeted but not
   AMD-enforcing**. Rust only warns on non-AMD adapters; the default deploy can still package the frozen
   C++ DLL with NGX/XeSS; there is no runtime FFX DLL trust/version pin; fallback degrades instead of
@@ -334,6 +339,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
   found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
   AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
+- FFX trust gate blocked (2026-12-14): the signed-DLL trust/version implementation hung the Rust client
+  at startup (after `configureSurface`) while C++ passed; reverting `4e785fe` restored the Rust smoke.
+  The branch is being revised to use offline Authenticode/CRL flags (`WTD_CACHE_ONLY_URL_RETRIEVAL`,
+  `WTD_REVOCATION_CHECK_NONE`) and no loader-lock/network work; it will be re-cherry-picked only after a
+  Rust smoke passes.
   **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
   `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
   decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is
@@ -424,7 +434,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; stable-settle A/A C++48.2/Rust46.7, cross 36.47 (real dynamic gap); RDNA4 not enforced; W7 has shader/deploy blockers; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass; dynamic gap is clouds/foliage (56.7/21.5% of SSE), wall at A/A; RDNA4 enforced; FFX trust pending offline fix; W7 blockers; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
@@ -457,8 +467,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: enforce RDNA4/AMD-only and FFX DLL trust (in flight), integrate NRC/JNI/Java-cleanup
-  branches, fix W7 shader/deploy blockers (security F1/F2), then final gates. Read
+- **W6/W7 next**: land the offline-safe FFX trust verification, gate the cloud-excluded dynamic subset,
+  complete owner/legal/signing decisions and W7 merge review, then final cutover. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
