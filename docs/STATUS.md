@@ -135,6 +135,13 @@ is a user-facing configuration, not a baseline.
     ±0.06 clamp, 0.65 history mix) is active in-client at 1715×964; no copy failure or validation
     errors; stage-on 102.39 fps, on-b 104.99 fps. It is not linear-HDR signal accumulation and does
     not replace AMD RR; four-signal RR consumption remains the top Stage-C item.
+  - **Stage-C four-signal AMD RR verified in-client (2026-12-14, `835e5a5`):** dedicated RR 1.2.1
+    context dispatches direct/indirect diffuse + direct/indirect specular together; native writes
+    denoised RGBA16F signals back to the preview targets. Diag: `[rt-denoise] path-trace 4-signal
+    dispatch ok ... in/out=RGBA16F`, 0.06–0.12 ms per dispatch, dispatches incrementing. Stage-on
+    **95.18 fps**, on-b 102.46, luma .529 vs hybrid pt-off .491; no validation errors, bright contact.
+    Still Stage-C partial: block-average albedo only, no per-hit normal/roughness/emissive, entities
+    outside TLAS, no water/glass transport, display-space history only, full 27-row run pending.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
