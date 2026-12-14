@@ -273,8 +273,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - After the RDNA4 gate rebuild, a repeat `allon-static` run gave wall **50.80 dB** / MAE 0.001272,
   **PASS** (`factory/evidence/parity/parity-20261214-131446-28f6/`). The preceding 49.98 dB had a moved
   C++ capture; it is within A/A wobble, not a renderer regression.
-- Factory instance consistency (2026-12-14): rebuilt Rust DLL `bcb9e4d0…` matches `renderer/out`;
-  repackaged jar `26497224…` contains that DLL and AMD notices. The base jar still embeds a stale
+- Factory instance consistency (2026-12-14): current Rust DLL `79a1897b…` matches `renderer/out`;
+  the factory was repackaged with that DLL and AMD notices. The base jar still embeds a stale
   `f6c1b51e…` DLL and is deliberately not shippable; use `-ourDLL.jar`/release dist.
 - W6 frozen dynamic isolation (2026-12-14, `tick freeze`, RT/FSR4 off): wall **50.17 dB** but whole
   **25.61 dB**, sky/water ROI **24.14 dB**. Visual inspection: nearby opaque wall matches; distant
@@ -339,11 +339,10 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - Security/cutover audit (2026-12-14, `docs/SECURITY-AUDIT-2026-12-14.md`): no malicious dependency
   found, but **F1** Rust still embeds three shader files from `native/`, and **F2** deploy still reads the
   AMD licence from `native/`; both would break the W7 deletion. The dry-run branch is being updated.
-- FFX trust gate blocked (2026-12-14): the signed-DLL trust/version implementation hung the Rust client
-  at startup (after `configureSurface`) while C++ passed; reverting `4e785fe` restored the Rust smoke.
-  The branch is being revised to use offline Authenticode/CRL flags (`WTD_CACHE_ONLY_URL_RETRIEVAL`,
-  `WTD_REVOCATION_CHECK_NONE`) and no loader-lock/network work; it will be re-cherry-picked only after a
-  Rust smoke passes.
+- FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
+  `configureSurface`) while C++ passed. The offline single-pass/5 s-bounded version (`a8ae434`) also hung;
+  `DX12_FFX_TRUST=off` passed on the same DLL. Reverted again (`4b8c7d0`); branch-only until the
+  Authenticode phase is removed or proven non-blocking. A hash/version-only gate is the next candidate.
   **F4** is resolved for the notice bundle: the Rust Cargo notices are generated into
   `renderer/THIRD-PARTY-NOTICES.md` and `NOTICE` section 6, and the `MIT OR Apache-2.0` workspace
   decision is recorded in `docs/LICENSING-2026-12-14.md` (the one-line `renderer/Cargo.toml` edit is
