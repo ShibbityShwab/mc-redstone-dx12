@@ -256,9 +256,9 @@ class FactoryCliTest(unittest.TestCase):
         write(self.repo / "renderer/tools/abi/abi_manifest.json", json.dumps({
             "methods": [
                 {"name": "dx12Alpha", "semantics": "fixture", "crate": "redstone-gpu",
-                 "wave": "W6"},
+                 "wave": "W6", "status": "stub"},
                 {"name": "dx12Orphan", "semantics": "fixture orphan",
-                 "crate": "redstone-abi", "wave": "W6"},
+                 "crate": "redstone-abi", "wave": "W6", "status": "stub"},
             ],
             "orphans": ["dx12Orphan"],
         }))
