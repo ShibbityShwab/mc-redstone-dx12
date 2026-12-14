@@ -167,6 +167,12 @@ is a user-facing configuration, not a baseline.
     translucent coverage: hits=2324, opaqueDiffuse=48, translucent=1824, specular=1660, indirect=82,
     validation clean; DXIL 36952 B. **Partial:** single primary interface only, no exit interface,
     caustics or secondary translucent hits; not yet full transport.
+  - **Stage-C7 exit-interface transport (2026-12-14, `378b849`):** two-interface slab path with
+    refracted exit and bounded single-bounce TIR fallback; GPU probe clean (DXIL 37728 B, hits 2324,
+    opaqueDiffuse 48, translucent 1824). First client run missed the 60 fps gate (stage-on 58.06,
+    on-b 92.98, pt-off 55.49); same-build retry passed with stage-on **86.28 fps**, on-b 87.57,
+    pt-off 116.38 and mechanical COMPLETE. Glass exit-refraction patterns are visible; still no
+    caustics/multi-bounce inside transport. Record: `bench/showroom/runs/ultimate-stage-c7-exit-retry/`.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
