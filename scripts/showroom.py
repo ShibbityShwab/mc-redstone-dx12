@@ -1817,7 +1817,8 @@ def cmd_run(args) -> int:
     write_json(run_dir / "plan.json", plan)
     launch_state = {
         "runId": run_id, "createdAt": now_iso(), "repo": str(ROOT),
-        "gitCommit": git_commit(), "args": vars(args).copy(),
+        "gitCommit": git_commit(),
+        "args": {k: v for k, v in vars(args).items() if not callable(v)},
         "suite": m.get("suite"), "maturity": m.get("maturity"),
         "preflight": {"unavailable": unavail, "allowUnavailable": bool(args.allow_unavailable),
                       "liveKeys": manifest_live_keys(m),
