@@ -64,6 +64,20 @@ framegeneration hashes are instance observations with identical hashes in both
 instances. Before publishing a release, verify all five against the official
 FidelityFX SDK 2.4.0 archive (`Kits/FidelityFX/signedbin/`). See §6.
 
+### 2.1 Optional runtime pin (Rust renderer, off by default)
+
+`renderer/crates/ffx/src/trust.rs` embeds the section 8 manifest at build time.
+With `DX12_FFX_TRUST=enforce` (or `warn`) the hardened loader checks every
+existing candidate's exact size, streamed SHA-256 and four-part PE
+`VS_FIXEDFILEINFO` version before loading it, using pure file I/O and a
+pure-Rust PE parser: no OS version-resource API, no loader lock, no
+Authenticode or network call. `enforce` refuses a mismatch with
+`FfxError::Trust` and does not fall through; `warn` logs and loads it.
+Unset or invalid values mean `off`: the hardened path-only loader remains the
+default because this runtime pin has no client startup proof yet.
+Authenticode and the AMD signer remain release-QA checks (section 7). See
+`docs/FFX-TRUST-PORT-2026-12-14.md`.
+
 ## 3. AMD notice text (canonical)
 
 This is the notice that must accompany the bundled binaries. The deploy script

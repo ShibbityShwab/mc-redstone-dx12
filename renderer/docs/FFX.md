@@ -157,9 +157,17 @@ After the load the loader reads the module's own path with `GetModuleFileNameW` 
 equal the requested absolute path (case-insensitive, `/` == `\`, trailing separators ignored; a
 canonicalisation fallback accepts the same file via an 8.3 alias or symlinked directory). A
 mismatch is `FfxError::LoadPathMismatch` and the load is refused — there is no fall-through to
-another location and no `System32` fallback. This is a **path-identity** check, not a
-signature/hash/version trust gate: bundle hashing and Authenticode remain deploy/release QA
-(`docs/DLL-BUNDLE-NOTICES.md`). A missing provider fails as the typed `DllNotFound` whose
+another location and no `System32` fallback. This is a **path-identity** check, and no runtime
+hash/version gate runs by default. An **optional** runtime pin is enabled with
+`DX12_FFX_TRUST=enforce` (or `warn`): before `LoadLibraryExW`, an existing candidate is checked
+against the canonical manifest embedded from `docs/DLL-BUNDLE-NOTICES.md` section 8 for exact
+size, streamed SHA-256 and the four-part PE `VS_FIXEDFILEINFO` version, using pure file I/O and
+a pure-Rust PE parser (`trust.rs`) - no OS version-resource API, no loader lock, no
+Authenticode/network. `enforce` refuses a mismatching existing candidate with `FfxError::Trust`
+and no fall-through; `warn` logs the mismatch and loads the candidate. The pin is **off by
+default** until a client startup proof exists; bundle hashing and Authenticode remain
+deploy/release QA (`docs/DLL-BUNDLE-NOTICES.md`). A missing provider fails as the typed
+`DllNotFound` whose
 `searched` list names every absolute candidate. The loader DLL and the upscaler are the only modules
 loaded by the normal path; `probe_redstone_dlls()` is the explicit "all five" gate used by the
 probe/offline harness, because preloading 37 MB of providers for a disabled feature would repeat
