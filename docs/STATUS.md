@@ -456,8 +456,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   main `ce5a86b`. The three RT HLSL sources now live in `renderer/crates/shaders/hlsl/`; a build with
   `native/shaders/` temporarily renamed still succeeds. Deploy and install-QA read
   `renderer/LICENSES/AMD-FIDELITYFX-SDK.md`; a deploy installed the 65,770-byte licence from that path.
-  The frozen `native/shaders/` copies remain as oracle provenance until the cutover. F3-F7 release
-  hardening and owner/legal/signing decisions remain.
+  The frozen `native/shaders/` copies remain as oracle provenance until the cutover. **F7 is also
+  fixed** (`fd3d786`): `dxcompiler.dll` has no bare system-search step, every candidate is absolute,
+  and the loaded module path is checked; the real ignored DXC probe found Windows Kits
+  `dxcompiler.dll` 1.9 and compiled a DXIL container. F3-F6 release hardening and owner/legal/signing
+  decisions remain.
 - FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
   `configureSurface`) while C++ passed. The offline single-pass version (`a8ae434`) and the hash-only
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
