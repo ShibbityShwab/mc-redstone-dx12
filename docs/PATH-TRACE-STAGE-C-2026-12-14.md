@@ -304,3 +304,27 @@ exit reflection (single TIR bounce only), no spectral dispersion, no per-pixel t
 exit distance comes from the actual WaterScene exit hit when present, otherwise the clamped
 fallback), and no client capture of this exit-interface change yet. Manifest maturity is
 `stage-c7-exit-interface-preview`.
+
+## 12. Follow-up slice: two internal TIR reflections before exit fallback
+
+After the lead captured Stage-C7 exit-interface refraction (GPU probe clean; first client run
+missed target at stage-on 58.06 / on-b 92.98 / pt-off 55.49, same-build retry mechanical COMPLETE
+at stage-on 86.28, on-b 87.57, rr-off 123.25, nrc-off 112.05, pt-off 116.38, rt-off 198.2;
+exit refraction patterns visible in glass), the exit loop now allows up to **two internal TIR
+reflections** on `WaterScene` before falling back to tracing the opaque scene along the current
+inside direction:
+
+- `exitDistance` accumulates every inside leg; a successful exit refracts outward and breaks;
+- each TIR stays inside with `reflect(exitDirection, Ne)` and retries the next exit face;
+- if no exit hit is found, the previous max-thickness absorption fallback applies (`exitDistance =
+  maxThickness` only when no inside distance was accumulated).
+
+This is still bounded single-medium transport: no caustics, no dispersion, no per-pixel thickness
+map, no secondary translucent transport after an exit reflection beyond the two internal TIR
+attempts, and no client capture of this latest loop yet. `cargo test -p redstone-rt --lib
+path_trace` remains **12 passed**, DXC compiled the HLSL, clippy clean. Manifest maturity is
+`stage-c8-multibounce-tir-preview`.
+
+**Still not implemented at this point:** entities/particles/held items in the TLAS; linear-HDR
+per-signal temporal accumulation; NRC retraining; final linear-HDR/ACES tone map; full 27-row
+ultimate capture. These are larger than this shader-only slice and remain open.
