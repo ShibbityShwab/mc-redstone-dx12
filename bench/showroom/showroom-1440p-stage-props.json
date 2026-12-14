@@ -1,0 +1,239 @@
+{
+  "schema": "redstone-showroom/1",
+  "suite": "ultimate",
+  "maturity": "stage-props-pose-preview",
+  "title": "Redstone Renderer 1440p path-traced populated-proxy pose (stage-props; on vs pt-off; opt-in)",
+  "description": "Dedicated populated entity/particle validation pose cloned from the verified hero stage; it does not change the 27-row ultimate suite. Two armor stands, two dropped item entities and two particle clouds are summoned near the camera so PathTraceEntityCapture uploads non-empty t6 AABB proxies. Capture allon states for on vs pt-off, then rerun the same manifest with environment DX12_PT_PROXIES=0 for the proxy-off control. A rejection of any setup command is a warning in the bench log; entity proxy census is logged in latest.log as [rt-path-trace] entity proxies: entities=... particles=... boxes=.... This pose validates proxy alignment/occlusion; it is not a full skinned-model/TLAS entity test and does not include first-person held items.",
+  "world": "FrozenAB2",
+  "primaryPose": "stage-props",
+  "target": {
+    "width": 2560,
+    "height": 1440,
+    "renderScale": 67,
+    "maxFps": 240,
+    "minMedianRenderedFps": 60
+  },
+  "defaults": {
+    "warmup": 900,
+    "samples": 5,
+    "freezeTicks": true
+  },
+  "profile_pins": {
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_shadow_strength": 55,
+    "rt_nrc": 1,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "rt_lighting": 0,
+    "rtx_sky": 0,
+    "rtx_reflections": 0
+  },
+  "requires": {
+    "live_keys": [
+      "rt_path_trace"
+    ],
+    "optional_env": [
+      "DX12_RT_COMPOSITE=1"
+    ],
+    "note": "rt_path_trace=1 is wired: Dx12Config + Dx12BenchEntrypoint accept it, Dx12RtShadowDriver writes the 224-byte PathTraceConstants and dispatches Dx12Native.dx12RtDispatchPathTrace into four RGBA16F signals, then applies the Stage-B hybrid-guided preview composite (hybrid scene colour preserved as texture/entity/water carrier; path-traced diffuse/indirect/local-light/specular energy drives exposure gain, bounded GI tint, ambient fill and specular highlights). rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so legacy probe passes do not double-run. required_diag names the exact native evidence tag. Full RR signal consumption and per-hit material/entity/water completeness remain Stage-C gaps."
+  },
+  "required_diag": [
+    {
+      "id": "path_trace",
+      "label": "DXR path-tracer dispatch / init line",
+      "pattern": "\\[rt-path-trace\\] dispatch ok:",
+      "launches": [
+        "allon"
+      ],
+      "note": "Exact tag emitted by redstone_rt::path_trace::dispatch on the first successful native PathTracePipeline dispatch. A missing match is a hard gap (required_feature_not_observed)."
+    },
+    {
+      "id": "path_trace_rr",
+      "label": "AMD RR four-signal denoiser dispatch line",
+      "pattern": "\\[rt-denoise\\] path-trace 4-signal dispatch ok:",
+      "launches": [
+        "allon"
+      ],
+      "note": "Emitted once per 600 successful four-signal RR dispatches. A missing match means the preview consumed raw path signals; hard gap (required_feature_not_observed)."
+    }
+  ],
+  "poses": {
+    "stage-props": {
+      "pose": [
+        2800.5,
+        100.0,
+        2800.5,
+        45.0,
+        0.0
+      ],
+      "time": 12000,
+      "role": "Dedicated populated-proxy validation pose (does not replace any of the 27 stage/courtyard/waterline rows). Rebuilds the same hero stage and then summons two armor stands, two dropped item entities and two particle clouds near the camera. Rows are identical to the ultimate launch: on vs pt-off are the visual A/B; a separate proxy-off control run uses DX12_PT_PROXIES=0. Ticks remain frozen; entities/particles are expected to render/settle at spawn. If any summon/particle command is rejected the bench warning and diag log will show it.",
+      "rois": {},
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "forceload add 2784 2784 2816 2816",
+        "fill 2790 99 2790 2810 99 2810 minecraft:stone_bricks",
+        "fill 2790 100 2790 2810 108 2810 minecraft:air",
+        "fill 2797 99 2800 2803 99 2808 minecraft:polished_andesite",
+        "fill 2792 99 2790 2796 99 2790 minecraft:packed_ice",
+        "fill 2791 100 2802 2797 100 2808 minecraft:stone_bricks",
+        "fill 2792 100 2803 2796 100 2807 minecraft:water",
+        "fill 2792 100 2802 2796 100 2802 minecraft:sea_lantern",
+        "fill 2791 100 2809 2799 103 2809 minecraft:red_wool",
+        "fill 2791 100 2791 2799 103 2799 minecraft:blue_wool",
+        "fill 2800 100 2807 2800 102 2807 minecraft:glowstone",
+        "fill 2798 100 2802 2798 102 2802 minecraft:quartz_block",
+        "fill 2804 100 2804 2808 104 2808 minecraft:glass",
+        "fill 2805 100 2805 2807 103 2807 minecraft:air",
+        "fill 2806 100 2806 2806 100 2806 minecraft:sea_lantern",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..128]",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382",
+        "summon minecraft:armor_stand 2799.5 100.0 2802.0 {NoGravity:1b,ShowArms:1b,Invulnerable:1b,Tags:[\"rt_stage_props\"]}",
+        "summon minecraft:armor_stand 2801.2 100.0 2803.5 {NoGravity:1b,ShowArms:1b,Invulnerable:1b,Tags:[\"rt_stage_props\"]}",
+        "summon minecraft:item 2799.0 100.5 2801.2 {Item:{id:\"minecraft:gold_ingot\",count:1},NoGravity:1b,Age:-32768,PickupDelay:32767,Tags:[\"rt_stage_props\"]}",
+        "summon minecraft:item 2800.3 100.5 2802.7 {Item:{id:\"minecraft:diamond\",count:1},NoGravity:1b,Age:-32768,PickupDelay:32767,Tags:[\"rt_stage_props\"]}",
+        "particle minecraft:flame 2799.5 101.5 2802.0 0.3 0.3 0.3 0.0 24",
+        "particle minecraft:glow 2801.2 101.4 2803.5 0.3 0.3 0.3 0.0 24"
+      ]
+    }
+  },
+  "states": {
+    "on": {
+      "label": "ultimate all-on (path traced)",
+      "profile": {},
+      "note": "Reference row. rt_path_trace=1 + rt_shadows=1 + RR + hand denoise + NRC + rtx_lights=1 inside the all-on launch (amd_fg=1, hdr=1, render_scale=67, FSR4 Quality)."
+    },
+    "on-b": {
+      "label": "ultimate all-on A/A repeat",
+      "profile": {},
+      "repeat_of": "on",
+      "note": "Identical config to 'on'. Difference to on is the in-session A/A floor (temporal noise, RR accumulation, frame selection)."
+    },
+    "rr-off": {
+      "label": "RR off",
+      "profile": {
+        "rt_denoise": 0
+      },
+      "note": "Ray Regeneration off; path trace, RT shadows, hand denoiser, NRC stay on. Live-tunable; recreates the FFX denoiser context."
+    },
+    "nrc-off": {
+      "label": "NRC off",
+      "profile": {
+        "rt_nrc": 0
+      },
+      "note": "Radiance Caching off; path trace + RR stay on. Live-tunable."
+    },
+    "pt-off": {
+      "label": "path trace off (hybrid fallback)",
+      "profile": {
+        "rt_path_trace": 0
+      },
+      "note": "Path tracer off; the rest of the ultimate pins (RT sun shadows, RR, hand denoise, NRC, rtx_lights) stay on. This is the hybrid fallback inside the ultimate launch and the primary evidence that the path-traced contribution is real and visible."
+    },
+    "rt-off": {
+      "label": "RT stack off",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0,
+        "rt_path_trace": 0,
+        "rtx_lights": 0
+      },
+      "note": "Path trace, RT shadows, RR, hand denoise, NRC and the block-light collector off inside the ultimate all-on launch (FG, HDR and FSR4 geometry stay as launched)."
+    },
+    "fg-off": {
+      "label": "FG off",
+      "profile": {},
+      "note": "Only the fg-off launch (amd_fg=0) is valid. amd_fg is startup-latched and cannot be toggled by a scenario row."
+    },
+    "hdr-off": {
+      "label": "HDR off (SDR)",
+      "profile": {},
+      "note": "Only the hdr-off launch (hdr=0) is valid. HDR is fixed at surface creation; the PNG is a PQ->SDR decode, so judge HDR10 on the display."
+    },
+    "all-off": {
+      "label": "all-off control",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0,
+        "rt_path_trace": 0,
+        "rtx_lights": 0
+      },
+      "note": "Only the all-off launch (amd_fg=0;hdr=0;render_scale=100) is valid. No path trace, RT shadows, RR, hand, NRC or block lights; no FG; SDR; FSR4 Native AA 1:1 (FSR4 itself has no off key in the harness)."
+    }
+  },
+  "canonicalStateOrder": [
+    "on",
+    "rr-off",
+    "nrc-off",
+    "pt-off",
+    "fg-off",
+    "hdr-off",
+    "all-off"
+  ],
+  "pairs": [
+    "rr-off",
+    "nrc-off",
+    "pt-off",
+    "fg-off",
+    "hdr-off",
+    "all-off"
+  ],
+  "launches": [
+    {
+      "name": "allon",
+      "overrides": "amd_fg=1;hdr=1",
+      "states": [
+        "on",
+        "on-b",
+        "rr-off",
+        "nrc-off",
+        "pt-off",
+        "rt-off"
+      ],
+      "comment": "Ultimate all-on launch: FG on, HDR auto, render_scale 67 (FSR4 Quality). In-session rows toggle path trace / RR / NRC / RT / hand denoise."
+    },
+    {
+      "name": "fg-off",
+      "overrides": "amd_fg=0;hdr=1",
+      "states": [
+        "fg-off"
+      ],
+      "comment": "FG-off launch: startup config changed at launch, everything else ultimate all-on."
+    },
+    {
+      "name": "hdr-off",
+      "overrides": "amd_fg=1;hdr=0",
+      "states": [
+        "hdr-off"
+      ],
+      "comment": "HDR10-off (SDR) launch: startup config changed at launch, everything else ultimate all-on."
+    },
+    {
+      "name": "all-off",
+      "overrides": "amd_fg=0;hdr=0;render_scale=100",
+      "states": [
+        "all-off"
+      ],
+      "comment": "All-off control launch: no path trace/RT/RR/hand/NRC/lights, no FG, no HDR, FSR4 Native AA 1:1."
+    }
+  ]
+}

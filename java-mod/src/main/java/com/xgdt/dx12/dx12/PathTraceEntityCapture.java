@@ -32,6 +32,8 @@ final class PathTraceEntityCapture {
     private static final double ENTITY_RADIUS_Y = 32.0;
 
     private static final float[] SCRATCH = new float[MAX_BOXES * FLOATS_PER_BOX];
+    private static final boolean PROXIES_OFF = "0".equals(System.getenv("DX12_PT_PROXIES"));
+    private static boolean offLogged;
     private static int lastCount;
     private static int tick;
     private static boolean particlesDisabled;
@@ -45,6 +47,18 @@ final class PathTraceEntityCapture {
 
     /** Called on the client render thread from Dx12RtShadowDriver only while path trace is on. */
     static void update(float cameraX, float cameraY, float cameraZ) {
+        if (PROXIES_OFF) {
+            if (!offLogged) {
+                offLogged = true;
+                System.err.println("[rt-path-trace] entity proxies disabled by "
+                    + "DX12_PT_PROXIES=0 (proxy-off control)");
+                System.err.flush();
+            }
+            if (lastCount != 0) {
+                upload(0);
+            }
+            return;
+        }
         // Proxy transforms are refreshed every second rendered frame; static/camera-relative path
         // signals remain denoised. Keep the native upload tiny (32 boxes max).
         if ((tick++ & 1) != 0) {
