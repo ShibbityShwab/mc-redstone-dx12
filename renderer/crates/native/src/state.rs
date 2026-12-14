@@ -6774,8 +6774,10 @@ impl Bridge {
         let surface = require_surface_mut(surfaces, objects, encoders, handle)?;
 
         // An FFX-created FI swapchain has no resize path: detach it (under device idle) before the
-        // surface reconfigure, and destroy the FG contexts it belongs to. A following attach below
-        // recreates the pair for the new size; if that fails the surface-owned swapchain remains.
+        // surface reconfigure, and quiesce the FG pair it belongs to (disable generation, clear the
+        // callbacks, WaitForPresents, destroy FG then swapchain context, release the COM swapchain
+        // — `FramegenRuntime::quiesce`, the SDK shutdown order). A following attach below recreates
+        // the pair for the new size; if that fails the surface-owned swapchain remains.
         // A same-size configure is the oracle's `Unchanged` no-op; detaching and recreating the FG
         // pair there would pay the driver-shader compile again for no reason. Only a real
         // size/format change needs the detach.
@@ -7345,6 +7347,8 @@ impl Bridge {
         if was_fg {
             // `teardown` already drained; destroy the FG contexts before the surface drops the last
             // FI swapchain reference (the oracle's `amdFgShutdown` is device-idle first).
+            // `shutdown` is `quiesce`: configure-disable -> clear callbacks -> WaitForPresents ->
+            // destroy FG -> destroy swapchain -> release COM.
             evidence("[dx12-fg] live teardown: waiting device idle before destroying the FG pair");
             surface.release_external_swapchain();
             if let Some(session) = self.session.as_ref() {

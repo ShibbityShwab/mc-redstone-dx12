@@ -466,8 +466,9 @@ a queried version never claims activity.
 the `ForHwnd` desc with the `FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION` (4.0.0) chained behind it,
 exactly like `amdFgCreateSwapchainForHwnd:1643-1657`. FFX writes an `IDXGISwapChain4*` with one
 transferred reference; the runtime owns it and releases it only **after** the swapchain context is
-destroyed. The real `GetDesc1` buffer count/format is re-read and logged; recreating destroys the
-old FG context first, then the swapchain context, then the swapchain.
+destroyed. The real `GetDesc1` buffer count/format is re-read and logged. Recreating goes through
+`FramegenRuntime::quiesce()` — configure-disable → clear callbacks → `WaitForPresents` → destroy FG
+context → destroy swapchain context → release COM — never a cold destroy (see §6.10).
 
 The create call is SEH-guarded (`guarded::create_guarded`): the provider has a crash record on
 create failure, and a guarded create turns that into `FfxError::ContextCreateCrashed` plus a
@@ -481,12 +482,15 @@ destroy (SDK contract).
 backend DX12. The call site passes a **DXGI** format (28/24); the FFX `FfxApiSurfaceFormat`
 (10/17) is derived internally with `surface_format_from_dxgi`, so the wrong-unit mistake cannot be
 made at a call site (the first probe shipped `28` as if it were the FFX enum; the provider accepted
-it, but the descriptor was wrong). Reuse while the display/format match and `maxRender` covers the request; recreate
-otherwise (the caller must be at a GPU-idle point — the oracle's `deviceWaitIdle` before recreate,
-`:1824-1829`). `ERROR_PARAMETER` latches the runtime off until a config/size change (manifest §13
-R5). The first create compiles driver shaders: measured **4.6 s cold / 0.31 s warm** on the RX
-9070 XT, which is why the production call site must be surface configure, never frame 1. The
-provider version is queried on the created context and logged.
+it, but the descriptor was wrong). Reuse while the display/format match and `maxRender` covers the
+request; recreate otherwise (the caller must be at a GPU-idle point — the oracle's `deviceWaitIdle`
+before recreate, `:1824-1829`). The recreate first runs the FG-only quiesce (disable configure,
+clear FG callback pointers, `WaitForPresents`) and destroys the old context; the proxy swapchain is
+not touched because an FI swapchain has no `ResizeBuffers` (a display-size change goes through
+`create_swapchain`, which quiesces the whole pair). `ERROR_PARAMETER` latches the runtime off until
+a config/size change (manifest §13 R5). The first create compiles driver shaders: measured **4.6 s
+cold / 0.31 s warm** on the RX 9070 XT, which is why the production call site must be surface
+configure, never frame 1. The provider version is queried on the created context and logged.
 
 ### 6.5 Per-frame `Configure` + `PrepareV2`
 
@@ -588,17 +592,20 @@ count. `gpu::SwapChain::adopt_external` marks it `tier="AMD-FG-EXTERNAL"` and re
 `ResizeBuffers`.
 
 A live resize (`configure` with a different size) detaches in this order: device idle → surface
-drops its FI reference → `FramegenRuntime::shutdown` drains (`WaitForPresents`) and destroys the FG
-then swapchain contexts → surface recreates its own swapchain → `configure` resizes it → a new FI
-pair is created and adopted at the new size. A **same-size** configure is the oracle's `Unchanged`
-path and keeps the live pair (no needless context recreation).
+drops its FI reference → `FramegenRuntime::shutdown`/`quiesce` disables generation, clears the
+callbacks, drains (`WaitForPresents`), destroys the FG then swapchain contexts and releases the COM
+swapchain → surface recreates its own swapchain → `configure` resizes it → a new FI pair is created
+and adopted at the new size. A **same-size** configure is the oracle's `Unchanged` path and keeps
+the live pair (no needless context recreation).
 
 Teardown has one measured hazard with `ASYNC_WORKLOAD_SUPPORT` on: FFX runs prepare/interpolation
 on its own compute queue, and destroying the contexts while that queue is in flight final-releases
 `FFX_MLFI_PASS_*` PSOs still referenced by GPU work (validation ERROR 921) and then faults inside
-`ffxDestroyContext`. `shutdown` therefore dispatches
-`ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12` on the swapchain context before
-destroying the pair; the probe is validation-clean with that drain.
+`ffxDestroyContext`. The SDK's Shutdown section adds the second half: the disable `ffxConfigure`
+internally waits for the proxy swapchain's interpolation/UI-composition work, and a race on the
+proxy swapchain can show up as an infinite wait in the `Dx12CommandPool` destructor. §6.10 is the
+enforced order; `quiesce` is called by `shutdown`, `create_swapchain` and the FG-only
+`ensure_context` recreate, and the probe is validation-clean with that drain.
 
 Disabling `amd_fg` while a live surface presents only flips the latch
 (`set_config_while_attached`): the next `prepare` configures `frameGenerationEnabled=false`, and
@@ -676,6 +683,41 @@ with `b1` bound from a dedicated 16-byte upload block, so the GUI stays crisp in
 self-test asserts PQ codes (`pq(green)·0.5 + pq(blue)·0.5`). The SDR `psoHud` path is byte-identical
 to W5.3c. Evidence: §9.2 (probe split: FFX HDR10 FI/context/PrepareV2/presents + native PQ HUD
 compose).
+
+### 6.10 Teardown order (`quiesce`)
+
+`FramegenRuntime::quiesce()` is the only path that destroys a live FG pair. It executes
+`QuiesceStep` in this exact order, which is CPU-tested (`framegen::tests::the_quiesce_plan_*`,
+`the_quiesce_order_*`, `the_fg_only_quiesce_*`) and recorded in `last_quiesce_steps()`:
+
+| # | Step | Evidence / contract |
+|---|---|---|
+| 1 | `ffxConfigure(FG ctx)`: `frameGenerationEnabled=false`, `presentCallback=null`, `frameGenerationCallback=null`, `HUDLessColor={}`, current proxy swapchain, last accepted `frameID` | SDK "Shutdown" (`frame-interpolation-api.md:373-409`); the call waits for proxy interpolation/UI-composition GPU work; sample `fsrapirendermodule.cpp:1433-1440` |
+| 2 | Clear the callback atomics (full pair, or only the FG pointers for an `ensure_context` recreate) | No late provider callback can dispatch into a context that is about to be destroyed; the clear must never be after the destroy |
+| 3 | `ffxDispatch(WaitForPresents)` on the swapchain context | The explicit DX12 flush; missing it is `EXECUTION ERROR #921 OBJECT_DELETED_WHILE_STILL_IN_USE` inside `ffxDestroyContext` |
+| 4 | `ffxDestroyContext(FG)` | Sample `:1448`; docs `:404` |
+| 5 | `ffxDestroyContext(swapchain)` | `destroyContextsLocked` (`amd_fg.cpp:1749-1764`); the swapchain doc's "then call `ffxDestroyContext` on the proxy swap chain context" |
+| 6 | Drop the owned `IDXGISwapChain4` reference (release COM) | FFX transferred one reference; it must outlive the swapchain context |
+
+`quiesce()` (pair) is called from `shutdown` (`dx12DestroySurface`, failed attach, `amd_fg=0`), from
+`create_swapchain` before a new FI swapchain is created, and from the configure-surface detach via
+`shutdown`. `ensure_context` on a size/format recreate runs the FG-only scope (steps 1-4; the live
+proxy swapchain and its callback pointers stay attached). The caller still owns the GPU-idle
+requirement for its **own** queue; steps 1-3 cover FFX's internal queues/thread. The in-client
+resize-after-present probe and its expected counters are §8.9.
+
+**Concurrency:** `quiesce` is called on the runtime's single owner thread (the render thread); it is
+the native-side equivalent of the sample's `FGContextScopeLock` (`frame-interpolation-api.md` "Thread
+safety"). The frame-generation callback runs on FFX's present thread but only touches the
+`CallbackContext` atomics (never the bridge mutex or the swapchain), and the disable configure +
+callback clear + `WaitForPresents` is the handshake that proves it is not running before
+`ffxDestroyContext`; the crate deliberately has no process-wide FFX lock.
+
+**`ui` route:** the swapchain `uiResource` registration is not implemented in this milestone
+(`hud::HudRoute::Ui` is refused and degrades to the blit). When it lands, `quiesce` must also send
+`ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 { uiResource: {}, flags: 0 }` on the
+swapchain context before step 4 — the oracle does that at `amdFgShutdown:1955-1964`, and AMD's
+shutdown guidance says to disable "frame generation **and UI composition**" before destroying.
 
 ## 7. SEH shim
 
@@ -1365,6 +1407,72 @@ Remaining non-zero ids in a valid run are W2-wide, not present-path:
   `ClearHint` (the hint is derived from `(flags, format)` and is zero; the game clears the world
   target with its sky colour). It is a WARNING, present in SDR runs too (226 in the 14:50 SDR
   baseline). Fix: pass the Java clear value into `CreateCommittedResource` (Java/gpu scope).
+
+### 8.9 FG resize-after-present in-client probe (documented; **not run in this task**)
+
+This is the one FG path the GPU probes do not cover, and the reason the `quiesce()` change exists:
+the old code destroyed the FG/swapchain contexts with no flush on a resize
+(`PRIOR-ART-FFX-2026-12-14.md` F3/P0.3). The hidden-window `framegen_gpu` probe exercises
+`shutdown` after presents (now through `quiesce`) but never recreates the pair; the native live
+probe calls `drain_presents()` before its resize, so the "resize with presents still in flight"
+state is not exercised by either. **This task ran no client and no GPU probe; this section is the
+procedure and the expected evidence.** It is deliberately not an ignored test: the surface/COM
+ownership the in-client path exercises only exists after `dx12ConfigureSurface` adoption.
+
+**Procedure (client lane, one agent owns the instance):**
+
+1. Deploy the build with the shipped `amd_fg=1` profile (or `DX12_AMD_FG=1`), plus the usual
+   validation environment: `DX12_DEBUG_LAYER=1`, `DX12_DRED=1`, `DX12_LOG_VERBOSE=1`.
+2. Enter the world and let at least **120 rendered frames** present (about 60 s at 2x) without
+   pausing, so FFX's present thread has a real backlog.
+3. Resize the window with a drag (or F11 fullscreen) so the client issues a different-size
+   `dx12ConfigureSurface`; **do not** call `drain_presents`/`WaitForPresents` first.
+4. Wait ~5 s (≥60 rendered frames at the new size), resize back, wait ~5 s, then quit normally.
+
+**Expected `dll-diag.log` lines, once per resize (the new quiesce evidence).** The surface drops
+its adopted reference first (`surface dropped its adopted FI swapchain reference`); the COM object
+stays alive through the destroy because the runtime holds its own reference, and the runtime
+releases that reference last. Then:
+
+```text
+[dx12-fg] quiesce begin: scope=pair fgContext=1 fiSwapchain=1 frameID=<N> order=[configure-disable,clear-callbacks,wait-presents,destroy-fg,destroy-swapchain,release-com]
+[dx12-fg] quiesce: configure frameGenerationEnabled=false callbacks=null HUDLessColor=empty swapchain=0x… frameID=<N> -> OK (waits for proxy presents)
+[dx12-fg] quiesce: callback state cleared before any destroy (no frame-generation callback can dispatch past this point)
+[dx12-fg] WaitForPresents dispatch ok (safe teardown point)
+[dx12-fg] DestroyContext(FG) done
+[dx12-fg] DestroyContext(swapchain) done
+[dx12-fg] quiesce: FI swapchain COM reference released (release-com)
+[dx12-fg] quiesce done: scope=pair clean=1 executed=[configure-disable,clear-callbacks,wait-presents,destroy-fg,destroy-swapchain,release-com]
+[dx12-fg] live surface detached for reconfigure: surface-owned swapchain restored
+[dx12-fg] FI swapchain created in … ms: ctx=0x… buffers=4 fmt=…
+[dx12-fg] LIVE FG surface attached: <new>×<new> fmt=… buffers=4 hwnd=0x…
+```
+
+`clean=1` is required. If the disable configure fails (`clean=0`), the following
+`WaitForPresents` step is still the flush; capture the configure error text and the validation
+stack, because the ordering is then the only protection.
+
+**Expected counters** (the counters are cumulative for the runtime; compare per-epoch deltas around
+each resize, and drain once inside the epoch before the snapshot):
+
+| Counter | Expected | Why |
+|---|---|---|
+| `prepareFail` | `0` (no delta across either resize) | a failure means the recreate handed the new context bad inputs |
+| `generated` | `> 0` in every post-resize epoch; target `delta(generated) == delta(rendered)` | interpolation is live after the recreate, not just the real-frame path |
+| `presented` | `delta(presented) == delta(rendered) + delta(generated)` | the FI swapchain presents both classes internally |
+| `hudCbPresents == hudCbCopies == hudCbDraws` | equal to the epoch's `presented` after a drain | the 4-slot HUD callback is re-armed on the new attach epoch; no mid-teardown callback |
+| `hudShadowCopies` | `delta == delta(rendered)` | one copy per rendered frame |
+| `hudFailures` | `0`; `hudMismatch == 0.00%` | a failure permanently falls back to the blit |
+| validation | `error_lines=0` in the session; **no `921` / `OBJECT_DELETED_WHILE_STILL_IN_USE`**, no `Dx12CommandPool` destructor hang | the two documented failure modes the flush prevents |
+| DRED | `removed_reason=0x00000000` | no device loss/TDR |
+| `client-watch` | no 45 s stall, frame/log progress across both resizes | distinguishes a hang from an error |
+| `[dx12-fg] stats` | `uplift` 1.90-2.10x, `prepareFail=0`, `interpolation=on` | steady state after both resizes |
+
+**What would settle it:** one factory-client run of the procedure, with the `quiesce begin/done`
+pair present exactly twice (`clean=1`), validation `error_lines=0` and the counter deltas above. If
+`#921` appears, record whether the preceding quiesce line says `clean=0` (disable configure failed)
+or `clean=1` (the flush ran but the surface still held a reference) — that separates the FFX order
+from the surface/COM ownership as the cause.
 
 ## 9. Implemented vs deferred, and the exact W2 gaps
 

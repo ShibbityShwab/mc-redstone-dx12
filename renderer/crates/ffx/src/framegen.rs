@@ -680,6 +680,16 @@ impl CallbackContext {
         self.swapchain_context.store(0, Ordering::Release);
     }
 
+    /// Clear only the FG context/dispatch pointers, keeping the live swapchain pointers.
+    ///
+    /// Used by the FG-only quiesce before an `ensure_context` recreate: the swapchain context and
+    /// its interpolation-texture query stay live, and `set_fg_context` after the recreate restores
+    /// readiness. The full [`Self::clear`] is used when the swapchain is going away too.
+    fn clear_fg(&self) {
+        self.dispatch.store(0, Ordering::Release);
+        self.fg_context.store(0, Ordering::Release);
+    }
+
     fn is_ready(&self) -> bool {
         self.dispatch.load(Ordering::Acquire) != 0
             && self.fg_context.load(Ordering::Acquire) != 0
@@ -832,6 +842,100 @@ fn fail_callback(ctx: &CallbackContext, code: u32, reason: &str) -> u32 {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Teardown order (quiesce)
+// ---------------------------------------------------------------------------------------------
+
+/// One step of the documented AMD Frame Generation teardown order.
+///
+/// The order mirrors `frame-interpolation-api.md` "Shutdown" and the FSR sample's
+/// `UpdateFSRContext(false)` (`fsrapirendermodule.cpp:1422-1456`): disable frame generation with
+/// `ffxConfigure` (that call internally waits for the proxy swapchain's interpolation and UI
+/// composition work), flush the proxy swapchain with `WaitForPresents`, clear the callback state,
+/// then destroy the FG context, destroy the swapchain context and release the COM swapchain. A
+/// missing flush is the documented `EXECUTION ERROR #921: OBJECT_DELETED_WHILE_STILL_IN_USE` in
+/// the `ffxDestroyContext` callstack; the callback clear must happen **before** the contexts are
+/// destroyed, never after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuiesceStep {
+    /// `ffxConfigure(FG ctx)`: `frameGenerationEnabled=false`, both callbacks unregistered,
+    /// `HUDLessColor` empty, the current proxy swapchain and the last accepted `frameID`.
+    DisableFrameGeneration,
+    /// Zero the callback atomics so a late provider callback cannot dispatch into a context that
+    /// is about to be destroyed.
+    ClearCallbacks,
+    /// `ffxDispatch(WaitForPresents)` on the swapchain context: the explicit flush that makes the
+    /// following destroys a safe teardown point with async workloads enabled.
+    WaitForPresents,
+    /// `ffxDestroyContext(FG)`.
+    DestroyFrameGenerationContext,
+    /// `ffxDestroyContext(swapchain)`.
+    DestroySwapChainContext,
+    /// Drop the owned `IDXGISwapChain4` reference FFX transferred to us.
+    ReleaseSwapChain,
+}
+
+impl QuiesceStep {
+    /// Stable lower-case name for evidence lines and probe assertions.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DisableFrameGeneration => "configure-disable",
+            Self::ClearCallbacks => "clear-callbacks",
+            Self::WaitForPresents => "wait-presents",
+            Self::DestroyFrameGenerationContext => "destroy-fg",
+            Self::DestroySwapChainContext => "destroy-swapchain",
+            Self::ReleaseSwapChain => "release-com",
+        }
+    }
+}
+
+/// How much of the Frame Generation pair a quiesce tears down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuiesceScope {
+    /// Both contexts and the COM swapchain (shutdown, swapchain recreate).
+    Pair,
+    /// Only the FG context (an `ensure_context` size/format recreate). The proxy swapchain and its
+    /// callback pointers stay live because the surface still presents through them.
+    FrameGenerationOnly,
+}
+
+impl QuiesceScope {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Pair => "pair",
+            Self::FrameGenerationOnly => "fg-only",
+        }
+    }
+}
+
+/// The exact ordered steps a quiesce executes for the objects that currently exist.
+///
+/// Pure and CPU-testable so the order contract is asserted without a provider or a GPU. The
+/// runtime executes this list verbatim (see [`FramegenRuntime::quiesce_scoped`]), so a test of the
+/// plan is a test of the teardown order.
+fn quiesce_plan(
+    has_fg_context: bool,
+    has_swapchain: bool,
+    scope: QuiesceScope,
+) -> Vec<QuiesceStep> {
+    let mut plan = Vec::with_capacity(6);
+    if has_fg_context {
+        plan.push(QuiesceStep::DisableFrameGeneration);
+        plan.push(QuiesceStep::ClearCallbacks);
+    }
+    if has_swapchain {
+        plan.push(QuiesceStep::WaitForPresents);
+    }
+    if has_fg_context {
+        plan.push(QuiesceStep::DestroyFrameGenerationContext);
+    }
+    if has_swapchain && scope == QuiesceScope::Pair {
+        plan.push(QuiesceStep::DestroySwapChainContext);
+        plan.push(QuiesceStep::ReleaseSwapChain);
+    }
+    plan
+}
+
+// ---------------------------------------------------------------------------------------------
 // Runtime
 // ---------------------------------------------------------------------------------------------
 
@@ -910,6 +1014,9 @@ pub struct FramegenRuntime {
     last_status_log: Option<String>,
     last_prepare: Option<Instant>,
     last_legacy_params: Option<(i32, f32)>,
+    /// The steps the last [`Self::quiesce`] executed, in order (empty when it had nothing to tear
+    /// down). CPU tests and probes assert the AMD shutdown order from this.
+    quiesce_log: Vec<QuiesceStep>,
 }
 
 impl Default for FramegenRuntime {
@@ -962,6 +1069,7 @@ impl FramegenRuntime {
             last_status_log: None,
             last_prepare: None,
             last_legacy_params: None,
+            quiesce_log: Vec::new(),
         }
     }
 
@@ -1233,10 +1341,11 @@ impl FramegenRuntime {
         }
         self.ensure_library(device)?;
         // A swapchain recreate must not leave the old pair alive behind the new one: the FG context
-        // holds a reference to the swapchain it was configured for (the oracle's shutdown order is
-        // FG context, swapchain context, swapchain).
-        self.destroy_context();
-        self.destroy_swapchain();
+        // holds a reference to the swapchain it was configured for. Quiesce the pair in the AMD
+        // shutdown order (disable configure -> clear callbacks -> WaitForPresents -> destroy FG ->
+        // destroy swapchain -> release COM) instead of destroying it cold (PRIOR-ART-FFX P0.3;
+        // `frame-interpolation-api.md` "Shutdown").
+        self.quiesce();
         let library = self.library.as_ref().ok_or(FfxError::NotLoaded)?;
 
         let mut desc1 = request.desc1();
@@ -1451,10 +1560,13 @@ impl FramegenRuntime {
     /// converted through `ffxApiGetSurfaceFormatDX12` (`amdFgEnsureContextForSurface:1734-1741`).
     /// Taking DXGI here makes the wrong-unit mistake unrepresentable at the call site.
     ///
-    /// Returns `Ok(true)` when a context was created. A size/format change destroys and recreates
-    /// the context: the caller must have waited for the GPU to idle (the oracle's
+    /// Returns `Ok(true)` when a context was created. A size/format change quiesces (disable
+    /// configure, clear callbacks, `WaitForPresents`) and destroys the old FG context before the
+    /// recreate; the caller must still have waited for the GPU to idle (the oracle's
     /// `deviceWaitIdle` before recreate, `:1824-1829`), which is why this returns instead of
-    /// waiting itself.
+    /// waiting itself. The proxy swapchain is **not** destroyed here: an FI swapchain has no
+    /// `ResizeBuffers`, so a display-size change goes through `create_swapchain`, which quiesces
+    /// the whole pair.
     pub fn ensure_context(
         &mut self,
         device: &ID3D12Device,
@@ -1510,7 +1622,7 @@ impl FramegenRuntime {
             }
             evidence(format!(
                 "[dx12-fg] context recreate required: display {}x{} -> {}x{} (old maxRender \
-                 {}x{} fmt={} -> fmt={}); destroying the old context",
+                 {}x{} fmt={} -> fmt={}); quiescing the old FG context",
                 context.display.0,
                 context.display.1,
                 display.0,
@@ -1520,7 +1632,11 @@ impl FramegenRuntime {
                 context.back_buffer_format,
                 back_buffer_format
             ));
-            self.destroy_context();
+            // A size/format change recreates only the FG context here; the proxy swapchain has no
+            // ResizeBuffers and is recreated by `create_swapchain` when its size changes (that path
+            // quiesces the whole pair). This scoped quiesce still disables generation, clears the FG
+            // callback pointers and drains outstanding presents before the destroy.
+            self.quiesce_fg_context();
         }
         if let Some(reason) = self.disabled.clone() {
             return Err(FfxError::Disabled { reason });
@@ -1980,38 +2096,217 @@ impl FramegenRuntime {
         )
     }
 
-    /// Destroy the contexts; the runtime DLL stays loaded (never `FreeLibrary`).
+    /// Quiesce and destroy the Frame Generation pair; the runtime DLL stays loaded (never
+    /// `FreeLibrary`).
     ///
-    /// The oracle's order is FG context, then swapchain context, then the owned swapchain
-    /// (`amd_fg.cpp:1749-1772`). A live caller must be at a GPU-idle point (the oracle's
-    /// `deviceWaitIdle` in `amdFgShutdown:1941-1943`); this crate owns no device and cannot wait.
+    /// This is the single teardown path for shutdown, a swapchain recreate and any caller that
+    /// must release the pair. It executes [`QuiesceStep`] in the documented AMD order:
+    ///
+    /// 1. `ffxConfigure(FG ctx)`: `frameGenerationEnabled=false`, **both** callbacks unregistered,
+    ///    `HUDLessColor` empty, the current proxy swapchain and the last accepted `frameID`. The SDK
+    ///    documents that this call waits for the proxy swapchain's interpolation and UI-composition
+    ///    work to complete (`frame-interpolation-api.md` "Shutdown";
+    ///    `fsrapirendermodule.cpp:1433-1440` disables before `:1448` destroys).
+    /// 2. Clear the callback atomics: after this point no provider callback can dispatch into a
+    ///    context that is about to be destroyed. **Never after the destroy** — that leaves a window
+    ///    in which a late present callback touches freed provider state.
+    /// 3. `ffxDispatch(WaitForPresents)` on the swapchain context: the explicit DX12 flush.
+    /// 4. `ffxDestroyContext(FG)`.
+    /// 5. `ffxDestroyContext(swapchain)`.
+    /// 6. Drop the owned `IDXGISwapChain4` reference (release COM) after the context created it.
+    ///
+    /// A missing flush is the documented `EXECUTION ERROR #921:
+    /// OBJECT_DELETED_WHILE_STILL_IN_USE` inside `ffxDestroyContext`; a race on the proxy swapchain
+    /// is the documented infinite wait in the `Dx12CommandPool` destructor. A live caller must
+    /// still be at a GPU-idle point for its **own** queue (the oracle's `deviceWaitIdle` in
+    /// `amdFgShutdown:1941-1943`); FFX's internal queues are what steps 1-3 drain.
+    ///
+    /// Returns `true` when the two fallible steps (the disable configure and the explicit
+    /// `WaitForPresents`) succeeded. `ffxDestroyContext`'s own status is logged by the loader and
+    /// does not change the flag. An idle runtime returns `true` with an empty
+    /// [`Self::last_quiesce_steps`].
+    pub fn quiesce(&mut self) -> bool {
+        self.quiesce_scoped(QuiesceScope::Pair)
+    }
+
+    /// The steps the last [`Self::quiesce`] executed, in order (empty when nothing was live).
+    ///
+    /// The probe asserts the AMD teardown order from this instead of parsing log text.
+    pub fn last_quiesce_steps(&self) -> &[QuiesceStep] {
+        &self.quiesce_log
+    }
+
+    /// Destroy both contexts and the owned swapchain. Kept as the public teardown entry point the
+    /// call sites already use; it is [`Self::quiesce`] with the full documented order.
     pub fn shutdown(&mut self) {
-        // With async workloads enabled FFX runs prepare/interpolation on its own compute queue;
-        // destroying the contexts while that queue is in flight final-releases `FFX_MLFI_PASS_*`
-        // state objects still referenced by GPU work (validation ERROR 921, then an access
-        // violation inside ffxDestroyContext). The swapchain's WaitForPresents dispatch is the
-        // supported drain point before shutdown.
-        self.drain_presents();
-        self.destroy_context();
-        self.destroy_swapchain();
-        self.callback.clear();
+        self.quiesce();
+    }
+
+    /// Quiesce and destroy only the FG context, leaving the live FrameInterpolation swapchain
+    /// context, its interpolation-texture query and the COM swapchain attached.
+    ///
+    /// `ensure_context` uses this before a size/format recreate: the caller still presents through
+    /// the same proxy swapchain, so destroying it here would free the object under the surface. The
+    /// full [`Self::quiesce`] is used whenever a new proxy swapchain is created.
+    fn quiesce_fg_context(&mut self) -> bool {
+        self.quiesce_scoped(QuiesceScope::FrameGenerationOnly)
+    }
+
+    /// Execute [`quiesce_plan`] verbatim and record what ran.
+    fn quiesce_scoped(&mut self, scope: QuiesceScope) -> bool {
+        let plan = quiesce_plan(self.context.is_some(), self.swapchain.is_some(), scope);
+        self.quiesce_log.clear();
+        let mut clean = true;
+        if !plan.is_empty() {
+            let order = plan
+                .iter()
+                .map(|step| step.name())
+                .collect::<Vec<_>>()
+                .join(",");
+            evidence(format!(
+                "[dx12-fg] quiesce begin: scope={} fgContext={} fiSwapchain={} frameID={} \
+                 order=[{order}]",
+                scope.name(),
+                u8::from(self.context.is_some()),
+                u8::from(self.swapchain.is_some()),
+                self.last_configured_id
+            ));
+            for step in plan {
+                self.quiesce_log.push(step);
+                match step {
+                    QuiesceStep::DisableFrameGeneration => {
+                        clean &= self.disable_frame_generation();
+                    }
+                    QuiesceStep::ClearCallbacks => {
+                        if scope == QuiesceScope::Pair {
+                            self.callback.clear();
+                        } else {
+                            self.callback.clear_fg();
+                        }
+                        evidence(
+                            "[dx12-fg] quiesce: callback state cleared before any destroy \
+                             (no frame-generation callback can dispatch past this point)",
+                        );
+                    }
+                    QuiesceStep::WaitForPresents => {
+                        clean &= self.drain_presents();
+                    }
+                    QuiesceStep::DestroyFrameGenerationContext => self.destroy_context(),
+                    QuiesceStep::DestroySwapChainContext => self.destroy_swapchain_context(),
+                    QuiesceStep::ReleaseSwapChain => self.release_swapchain(),
+                }
+            }
+        }
+        self.reset_after_teardown(scope);
+        if !self.quiesce_log.is_empty() {
+            let executed = self
+                .quiesce_log
+                .iter()
+                .map(|step| step.name())
+                .collect::<Vec<_>>()
+                .join(",");
+            evidence(format!(
+                "[dx12-fg] quiesce done: scope={} clean={} executed=[{executed}]",
+                scope.name(),
+                u8::from(clean)
+            ));
+        }
+        clean
+    }
+
+    /// Step 1 of [`Self::quiesce`]: the documented pre-destroy disable.
+    ///
+    /// `ffxConfigure` with `frameGenerationEnabled=false` and both callbacks unregistered. AMD
+    /// documents that this call internally waits for the proxy swapchain's interpolation and UI
+    /// composition GPU work; the explicit `WaitForPresents` step is the second, independent flush.
+    fn disable_frame_generation(&self) -> bool {
+        let Some(context) = self.context.as_ref() else {
+            return true;
+        };
+        let Some(library) = self.library.as_ref() else {
+            evidence(
+                "[dx12-fg] quiesce: no FFX library loaded; cannot issue the disable configure \
+                 (the explicit WaitForPresents below is the remaining flush)",
+            );
+            return false;
+        };
+        let swapchain = self.swapchain.as_ref().map_or(ptr::null_mut(), |state| {
+            Interface::as_raw(state.swapchain.raw())
+        });
+        let display = context.display;
+        let configure = ConfigureDescFrameGeneration {
+            header: FfxApiHeader {
+                r#type: FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION,
+                next: ptr::null_mut(),
+            },
+            swapchain,
+            present_callback: None,
+            present_callback_user_context: ptr::null_mut(),
+            frame_generation_callback: None,
+            frame_generation_callback_user_context: ptr::null_mut(),
+            frame_generation_enabled: 0,
+            allow_async_workloads: u8::from(
+                context.flags & FFX_FRAMEGENERATION_ENABLE_ASYNC_WORKLOAD_SUPPORT != 0,
+            ),
+            hud_less_color: FfxApiResource::default(),
+            flags: 0,
+            only_present_generated: 0,
+            generation_rect: FfxApiRect2D {
+                left: 0,
+                top: 0,
+                width: display.0 as i32,
+                height: display.1 as i32,
+            },
+            // The last frameID the provider accepted for this context; the disable is not a frame.
+            frame_id: self.last_configured_id,
+        };
+        match library.configure(context.context, &configure.header) {
+            Ok(()) => {
+                evidence(format!(
+                    "[dx12-fg] quiesce: configure frameGenerationEnabled=false callbacks=null \
+                     HUDLessColor=empty swapchain={} frameID={} -> OK (waits for proxy presents)",
+                    if swapchain.is_null() {
+                        "none".to_owned()
+                    } else {
+                        format!("{swapchain:p}")
+                    },
+                    self.last_configured_id
+                ));
+                true
+            }
+            Err(error) => {
+                evidence(format!(
+                    "[dx12-fg] quiesce: disable configure FAILED: {error}; the explicit \
+                     WaitForPresents below is the remaining flush"
+                ));
+                false
+            }
+        }
+    }
+
+    /// Reset the per-context lifecycle fields after a teardown. The library stays loaded and the
+    /// config latch stays Java-owned.
+    fn reset_after_teardown(&mut self, scope: QuiesceScope) {
         self.provider = None;
         self.frame_id = 0;
         self.last_configured_id = 0;
         self.last_prepare = None;
         self.needs_reset = true;
         self.interpolation_enabled = false;
+        self.callback_missing_logged = false;
+        self.last_status_log = None;
+        if scope == QuiesceScope::Pair {
+            // The FI swapchain (and the colour space applied to it) is gone; a recreate re-applies
+            // it. `hdr_rejected` is a session latch and deliberately survives.
+            self.color_space = None;
+        }
     }
 
     /// `ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12` on the swapchain context.
     ///
-    /// Blocks until the FI swapchain's outstanding work is complete. A provider error is logged
-    /// and does not prevent the destroy attempt (the caller is already at a shutdown point).
-    /// Dispatch the swapchain's `WaitForPresents` and return whether it completed.
-    ///
     /// Blocks until the FI swapchain's outstanding presents (and the present callbacks they
-    /// trigger) are done. `shutdown` calls it before destroying the contexts; probes call it to
-    /// reach a quiescent counter snapshot. A provider error is logged and reported as `false`.
+    /// trigger) are done. [`Self::quiesce`] calls it before destroying the contexts; probes call it
+    /// to reach a quiescent counter snapshot. A provider error is logged and reported as `false`.
     pub fn drain_presents(&self) -> bool {
         let Some(state) = self.swapchain.as_ref() else {
             return false;
@@ -2061,18 +2356,42 @@ impl FramegenRuntime {
         evidence("[dx12-fg] DestroyContext(FG) done");
     }
 
-    fn destroy_swapchain(&mut self) {
-        let Some(state) = self.swapchain.take() else {
+    /// Destroy the swapchain context but keep the owned `IDXGISwapChain4` reference alive for
+    /// [`Self::release_swapchain`] (release COM is the last step).
+    fn destroy_swapchain_context(&mut self) {
+        let Some(state) = self.swapchain.as_mut() else {
             return;
         };
+        if state.context.is_null() {
+            return;
+        }
         evidence("[dx12-fg] DestroyContext(swapchain) begin");
+        let mut handle = state.context;
         if let Some(library) = &self.library {
-            let mut handle = state.context;
             library.destroy_context(&mut handle);
+        }
+        state.context = handle;
+        evidence("[dx12-fg] DestroyContext(swapchain) done");
+    }
+
+    /// Release the COM swapchain reference FFX transferred to us. The context is destroyed first
+    /// (defensively checked here as well).
+    fn release_swapchain(&mut self) {
+        let Some(mut state) = self.swapchain.take() else {
+            return;
+        };
+        if !state.context.is_null() {
+            evidence(
+                "[dx12-fg] quiesce: swapchain context was still live at release; destroying it \
+                 before dropping the COM reference",
+            );
+            if let Some(library) = &self.library {
+                library.destroy_context(&mut state.context);
+            }
         }
         // The owned IDXGISwapChain4 reference is dropped *after* the context that created it.
         drop(state.swapchain);
-        evidence("[dx12-fg] DestroyContext(swapchain) done; FI swapchain released");
+        evidence("[dx12-fg] quiesce: FI swapchain COM reference released (release-com)");
     }
 
     fn log_versions_once(&mut self, device: &ID3D12Device) {
@@ -2617,5 +2936,288 @@ mod tests {
         }
         assert_eq!(ring.copies(), u64::from(SHADOW_SLOTS * 2 + 1));
         assert_eq!(SHADOW_SLOTS, 4, "matches the oracle's kHudShadowCount");
+    }
+
+    /// A synthetic `ContextState`; the raw context is null and no library is loaded, so the
+    /// executor runs every step the plan contains without calling into a provider. This is enough
+    /// to prove the *sequence* (which step runs in which order) on the CPU; the real FFX calls are
+    /// the GPU probes' job.
+    fn synthetic_fg_context() -> ContextState {
+        ContextState {
+            context: ptr::null_mut(),
+            display: (1280, 720),
+            max_render: (1280, 720),
+            back_buffer_format: FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM,
+            dxgi_format: DEFAULT_BACK_BUFFER_FORMAT,
+            flags: 0,
+            _descs: Box::new(FgContextDescs {
+                create: CreateContextDescFrameGeneration {
+                    header: FfxApiHeader {
+                        r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION,
+                        next: ptr::null_mut(),
+                    },
+                    flags: 0,
+                    display_size: FfxApiDimensions2D {
+                        width: 1280,
+                        height: 720,
+                    },
+                    max_render_size: FfxApiDimensions2D {
+                        width: 1280,
+                        height: 720,
+                    },
+                    back_buffer_format: FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM,
+                },
+                version: CreateContextDescFrameGenerationVersion {
+                    header: FfxApiHeader {
+                        r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION,
+                        next: ptr::null_mut(),
+                    },
+                    version: FFX_FRAMEGENERATION_VERSION,
+                },
+                backend: CreateBackendDx12Desc {
+                    header: FfxApiHeader {
+                        r#type: FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12,
+                        next: ptr::null_mut(),
+                    },
+                    device: ptr::null_mut(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn the_quiesce_plan_is_the_documented_amd_shutdown_order() {
+        use QuiesceStep::{
+            ClearCallbacks, DestroyFrameGenerationContext, DestroySwapChainContext,
+            DisableFrameGeneration, ReleaseSwapChain, WaitForPresents,
+        };
+        assert_eq!(
+            quiesce_plan(true, true, QuiesceScope::Pair),
+            vec![
+                DisableFrameGeneration,
+                ClearCallbacks,
+                WaitForPresents,
+                DestroyFrameGenerationContext,
+                DestroySwapChainContext,
+                ReleaseSwapChain,
+            ],
+            "configure-disable -> clear callbacks -> WaitForPresents -> destroy FG -> destroy \
+             swapchain -> release COM"
+        );
+        assert_eq!(
+            quiesce_plan(true, true, QuiesceScope::FrameGenerationOnly),
+            vec![
+                DisableFrameGeneration,
+                ClearCallbacks,
+                WaitForPresents,
+                DestroyFrameGenerationContext,
+            ],
+            "an ensure_context recreate keeps the live swapchain context and COM object"
+        );
+        assert_eq!(
+            quiesce_plan(false, true, QuiesceScope::Pair),
+            vec![WaitForPresents, DestroySwapChainContext, ReleaseSwapChain],
+            "a swapchain-only state still drains and releases"
+        );
+        assert_eq!(
+            quiesce_plan(true, false, QuiesceScope::Pair),
+            vec![
+                DisableFrameGeneration,
+                ClearCallbacks,
+                DestroyFrameGenerationContext
+            ],
+            "a context without a swapchain still disables/clears/destroys"
+        );
+        assert!(quiesce_plan(false, false, QuiesceScope::Pair).is_empty());
+        assert!(quiesce_plan(false, false, QuiesceScope::FrameGenerationOnly).is_empty());
+    }
+
+    #[test]
+    fn the_quiesce_step_names_are_stable_for_evidence_and_probe_assertions() {
+        assert_eq!(
+            [
+                QuiesceStep::DisableFrameGeneration.name(),
+                QuiesceStep::ClearCallbacks.name(),
+                QuiesceStep::WaitForPresents.name(),
+                QuiesceStep::DestroyFrameGenerationContext.name(),
+                QuiesceStep::DestroySwapChainContext.name(),
+                QuiesceStep::ReleaseSwapChain.name(),
+            ],
+            [
+                "configure-disable",
+                "clear-callbacks",
+                "wait-presents",
+                "destroy-fg",
+                "destroy-swapchain",
+                "release-com",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_quiesce_order_clears_callbacks_before_destroy_and_releases_com_last() {
+        for scope in [QuiesceScope::Pair, QuiesceScope::FrameGenerationOnly] {
+            for (fg, swapchain) in [(true, true), (true, false), (false, true)] {
+                let plan = quiesce_plan(fg, swapchain, scope);
+                let position = |step: QuiesceStep| plan.iter().position(|item| *item == step);
+                if let Some(clear) = position(QuiesceStep::ClearCallbacks) {
+                    for destroy in [
+                        QuiesceStep::DestroyFrameGenerationContext,
+                        QuiesceStep::DestroySwapChainContext,
+                    ] {
+                        if let Some(destroy) = position(destroy) {
+                            assert!(
+                                clear < destroy,
+                                "{scope:?} ({fg},{swapchain}) clears callbacks after a destroy: \
+                                 {plan:?}"
+                            );
+                        }
+                    }
+                }
+                if let Some(wait) = position(QuiesceStep::WaitForPresents) {
+                    for destroy in [
+                        QuiesceStep::DestroyFrameGenerationContext,
+                        QuiesceStep::DestroySwapChainContext,
+                    ] {
+                        if let Some(destroy) = position(destroy) {
+                            assert!(
+                                wait < destroy,
+                                "{scope:?} ({fg},{swapchain}) destroys before the flush: {plan:?}"
+                            );
+                        }
+                    }
+                }
+                if let Some(release) = position(QuiesceStep::ReleaseSwapChain) {
+                    assert_eq!(
+                        release,
+                        plan.len() - 1,
+                        "release-com must be the final step: {plan:?}"
+                    );
+                    if let Some(destroy) = position(QuiesceStep::DestroySwapChainContext) {
+                        assert!(destroy < release, "context destroy precedes COM release");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quiesce_without_a_live_pair_is_a_clean_no_op_and_keeps_the_latch() {
+        let mut runtime = FramegenRuntime::new();
+        runtime.set_config(true);
+        assert!(runtime.quiesce());
+        assert!(
+            runtime.last_quiesce_steps().is_empty(),
+            "nothing was live, so no step ran"
+        );
+        assert!(!runtime.has_context());
+        assert!(!runtime.has_swapchain());
+        assert!(!runtime.is_active());
+        assert!(
+            runtime.effective_enabled(),
+            "quiesce must not change Java's config latch"
+        );
+        // Idempotent: a second teardown at an already-quiescent point is another clean no-op.
+        assert!(runtime.quiesce());
+        assert!(runtime.last_quiesce_steps().is_empty());
+        runtime.set_config(false);
+        assert!(!runtime.effective_enabled());
+        assert!(runtime.last_quiesce_steps().is_empty());
+    }
+
+    #[test]
+    fn the_fg_only_quiesce_executes_the_plan_and_never_clears_after_destroy() {
+        let mut runtime = FramegenRuntime::new();
+        runtime.set_config(true);
+        runtime.context = Some(synthetic_fg_context());
+        assert!(runtime.has_context());
+        let clean = runtime.quiesce_fg_context();
+        assert!(
+            !clean,
+            "the synthetic context has no library, so the disable cannot be confirmed"
+        );
+        assert_eq!(
+            runtime.last_quiesce_steps(),
+            [
+                QuiesceStep::DisableFrameGeneration,
+                QuiesceStep::ClearCallbacks,
+                QuiesceStep::DestroyFrameGenerationContext,
+            ],
+            "the executor runs exactly the plan it was given"
+        );
+        assert!(!runtime.has_context(), "the FG context was destroyed");
+        let steps = runtime.last_quiesce_steps();
+        let clear = steps
+            .iter()
+            .position(|step| *step == QuiesceStep::ClearCallbacks)
+            .expect("the plan clears callbacks");
+        let destroy = steps
+            .iter()
+            .position(|step| *step == QuiesceStep::DestroyFrameGenerationContext)
+            .expect("the plan destroys the FG context");
+        assert!(
+            clear < destroy,
+            "the callback clear must never follow the destroy: {steps:?}"
+        );
+    }
+
+    #[test]
+    fn turning_the_latch_off_quiesces_a_live_fg_context_through_the_shutdown_path() {
+        let mut runtime = FramegenRuntime::new();
+        runtime.set_config(true);
+        runtime.context = Some(synthetic_fg_context());
+        runtime.set_config(false);
+        assert!(!runtime.effective_enabled());
+        assert!(!runtime.has_context());
+        assert_eq!(
+            runtime.last_quiesce_steps(),
+            [
+                QuiesceStep::DisableFrameGeneration,
+                QuiesceStep::ClearCallbacks,
+                QuiesceStep::DestroyFrameGenerationContext,
+            ],
+            "amd_fg=0 goes through the same quiesce path as shutdown"
+        );
+    }
+
+    #[test]
+    fn the_fg_only_callback_clear_keeps_the_live_swapchain_pointers() {
+        unsafe extern "system" fn dummy_query(
+            _context: *mut api::FfxContext,
+            _desc: *mut FfxApiHeader,
+        ) -> u32 {
+            api::FFX_API_RETURN_OK
+        }
+        unsafe extern "system" fn dummy_dispatch(
+            _context: *mut api::FfxContext,
+            _desc: *const FfxApiHeader,
+        ) -> u32 {
+            api::FFX_API_RETURN_OK
+        }
+        let context = CallbackContext::default();
+        let fake = std::ptr::NonNull::<c_void>::dangling().as_ptr();
+        context.set_swapchain(dummy_query, fake, 28);
+        context.set_fg_context(dummy_dispatch, fake);
+        assert!(context.is_ready());
+        context.clear_fg();
+        assert!(
+            !context.is_ready(),
+            "the FG pointers are gone until the recreate re-attaches"
+        );
+        assert_ne!(
+            context.query.load(Ordering::Acquire),
+            0,
+            "the live swapchain query must survive an FG-only quiesce"
+        );
+        assert_ne!(context.swapchain_context.load(Ordering::Acquire), 0);
+        context.set_fg_context(dummy_dispatch, fake);
+        assert!(
+            context.is_ready(),
+            "set_fg_context after the recreate restores readiness"
+        );
+        context.clear();
+        assert!(!context.is_ready(), "the pair clear detaches every pointer");
+        assert_eq!(context.query.load(Ordering::Acquire), 0);
+        assert_eq!(context.swapchain_context.load(Ordering::Acquire), 0);
     }
 }
