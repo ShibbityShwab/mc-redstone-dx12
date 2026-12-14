@@ -146,9 +146,10 @@ Consequences for the rubric, stated up front:
 * **Mesh shaders and VRS are capability-probed only on the RX 9070 XT** (the D3D12 caps doc records
   `fl=12_2 sm=6.8 dxr=1.1 mesh=1 vrs=1`; the renderer has no mesh/VRS pipeline). They are N/A, not
   wins. DXR is used and must show mechanism lines.
-* **`rt_path_trace` is reserved, not wired.** The agreeing sibling note says it is documented only in
-  the offscreen prototype (not in Java/native config), and `bench.ps1 -Overrides "rt_path_trace=1"`
-  is rejected. It must not be advertised as a working switch until Stage-A wiring + tests exist.
+* **`rt_path_trace=1` is wired as an opt-in Stage-A/Stage-B prototype switch.** Java config/bench
+  parsing, native dispatch and the default-off path hold; the current preview is hybrid-guided
+  Stage-B and still partial (no four-signal AMD RR consumption, no full per-hit material/entity
+  ray geometry). Do not advertise it as full Remix-class path tracing.
 
 ---
 
@@ -410,12 +411,13 @@ Notes:
 * `bench.ps1` leaves `options.txt maxFps` at 240 (it does not restore maxFps); restore it yourself
   if the owner plays afterwards. It restores the shipped profile and `inactivityFpsLimit`.
 
-### 6.2 Ultimate path-traced target (Stage-A partial; `rt_path_trace=1` wired, runnable)
+### 6.2 Ultimate path-traced target (Stage-B hybrid-guided preview; `rt_path_trace=1` wired, runnable)
 
 ```powershell
-# Stage-A partial preview: rt_path_trace=1 is accepted, dispatches the DXR prototype and applies
-# the partial preview composite. Full RR consumption/materials/entities remain Stage-B/C work.
-# The report's maturity is stage-a-partial; COMPLETE is a mechanical capture gate, not a
+# Stage-B hybrid-guided preview: rt_path_trace=1 dispatches the DXR prototype; the preview
+# preserves the hybrid texture/entity/water carrier and modulates it with path-traced diffuse,
+# indirect/local-light and specular signals. Full RR consumption/materials/entities remain
+# Stage-C work. Maturity is stage-b-guided-preview; COMPLETE is a mechanical capture gate, not a
 # full-Remix-parity claim.
 $env:DX12_RT_COMPOSITE = "1"        # optional: res-rt-options opt-in, only after it is merged
 python scripts\showroom.py run `
@@ -440,7 +442,7 @@ What must be true before the ultimate suite can report COMPLETE:
 The suite is now runnable without `--allow-unavailable`. An older DLL/checkout that does not accept
 the key still refuses preflight; do not interpret an `--allow-unavailable` probe as an ultimate
 capture. Mechanical COMPLETE does not close the Stage-B/C gaps documented in
-`docs/PATH-TRACE-STAGE-A-2026-12-14.md`.
+`docs/PATH-TRACE-STAGE-B-2026-12-14.md` (and the Stage-A wiring record).
 
 ### 6.3 Manual one-launch commands (equivalent, for a targeted re-run)
 
@@ -588,16 +590,18 @@ recorded in [`bench/showroom/references.json`](../bench/showroom/references.json
   rt_shadow_strength rt_nrc rt_lighting rtx_lights rtx_sky rtx_reflections`) and `bench.ps1`
   `-Overrides` (`amd_fg hdr render_scale ...`). It is runnable with the command in 6.1 once a built
   DLL/jar and the factory instance are available.
-* **Ultimate suite - Stage-A partial, now runnable**: `rt_path_trace` is accepted by
+* **Ultimate suite - Stage-B hybrid-guided preview, now runnable**: `rt_path_trace` is accepted by
   `Dx12BenchEntrypoint.java`/`Dx12Config`, and the default-off path is wired through
   `Dx12RtShadowDriver` -> `Dx12Native.dx12RtDispatchPathTrace` -> `redstone_rt::path_trace` into the
-  four RGBA16F signals on the existing main/water TLASes. An approximate tone-mapped preview
-  composite makes the path-traced contribution visible (and gives `pt-off` vs `on` a real image
-  delta). **Full AMD RR consumption of the four signals, per-hit LabPBR textures/materials,
-  entities/particles, water refraction and final BRDF are not done yet.** Mechanical COMPLETE
+  four RGBA16F signals on the existing main/water TLASes. A Stage-B hybrid-guided preview
+  keeps the hybrid world-colour carrier (textures, entities, water, sky) and uses the four
+  path-traced signals for exposure-calibrated diffuse gain, bounded coloured-GI tint, ambient
+  fill and specular highlights, fixing the grey/dark Stage-A replacement. **Full AMD RR
+  consumption of the four signals, per-hit LabPBR textures/materials baked into ray hits,
+  entities/particles in the TLAS, water refraction and final BRDF are not done yet.** Mechanical COMPLETE
   requires the exact `[rt-path-trace] dispatch ok:` diag line and all-on median rendered fps >= 60
   at 2560x1440; it certifies capture/completeness of those gates, not full Remix-class visual
-  completeness. See `docs/PATH-TRACE-STAGE-A-2026-12-14.md`.
+  completeness. See `docs/PATH-TRACE-STAGE-B-2026-12-14.md` (and the Stage-A wiring record).
 * **Hybrid is what the shipped profile actually is**: RT sun-cone shadows, hand/RR denoise, NRC
   sun/ambient cache, FSR4 upscale, FG, HDR10 auto. RT lighting, block lights, physical sky and RT
   reflections are experimental/default-off; `rtx_reflections` is a probe-phase pass without a
@@ -627,9 +631,9 @@ recorded in [`bench/showroom/references.json`](../bench/showroom/references.json
 
 ## 10. Open items for the lead
 
-1. Run the now-runnable ultimate Stage-A suite (1440p, `rt_path_trace=1`) and inspect mechanical
+1. Run the now-runnable ultimate Stage-B guided-preview suite (1440p, `rt_path_trace=1`) and inspect mechanical
    gaps plus `pt-off` vs `on` deltas. Do not describe its COMPLETE as full path-traced Remix parity:
-   the four signals are not yet RR-consumed and materials/entities/water are Stage-B/C work.
+   the four signals are not yet RR-consumed and materials/entities/water are Stage-C work.
 2. Run the hybrid suite final captures at 1440p all-on on the RX 9070 XT with Windows HDR on (check
    diag fmt=24 hdr=1); review `contact.png`, `contact-*.png`, `blind-courtyard.png`, the report gaps
    and the user review block. The lead/owner is the reviewer; agent visual judgment is advisory.

@@ -9,19 +9,22 @@ import java.nio.ByteOrder;
 import java.util.List;
 
 /**
- * Stage-A opt-in DXR path-tracing prototype driver ({@code rt_path_trace=1}).
+ * Opt-in DXR path-tracing prototype driver ({@code rt_path_trace=1}).
  *
  * <p>This class owns the four linear RGBA16F path-trace signals, the 224-byte
  * {@code PathTraceConstants} ring and the partial preview composite. It is only invoked by
  * {@link Dx12RtShadowDriver} while {@code rt_path_trace=1}; the shipped default never allocates
  * these targets or calls the ABI-v2 {@code dx12RtDispatchPathTrace} export.
  *
- * <p><b>Readiness: partial Stage A.</b> The pass runs on the real main/water TLASes and its
- * four signals are written, but the composite below is an explicitly approximate preview:
- * it tone-maps direct+indirect diffuse+specular and replaces covered pixels. It does not yet
- * consume the four signals through AMD RR, nor does it have real per-hit textures/materials,
- * entities or water refraction. The existing hybrid composite still runs first; on path-trace
- * failure or {@code rt_path_trace=0} that image is left untouched.
+ * <p><b>Readiness: Stage-B hybrid-guided preview (still partial).</b> The pass runs on the real
+ * main/water TLASes and writes four linear signals. After the Stage-A capture showed that
+ * replacing textured world pixels with neutral-proxy path radiance produced dark, grey
+ * silhouettes, the Stage-B composite now keeps the existing hybrid world-colour copy as the
+ * texture/geometry/entity carrier and uses the path-traced diffuse, indirect/local-light and
+ * specular energy to drive an exposure-calibrated gain, coloured GI tint, ambient fill and
+ * specular highlights. It does NOT yet consume the four signals through AMD RR and does not bake
+ * textures/materials into secondary ray hits; full entity/water/material ray geometry is still
+ * Stage-C work. On path-trace failure or {@code rt_path_trace=0} the hybrid image is untouched.
  */
 final class Dx12PathTracePass {
     private static final int USAGE_UAV = 32;
@@ -36,21 +39,62 @@ final class Dx12PathTracePass {
         Texture2D<float4> DirectSpecular : register(t3);
         Texture2D<float4> IndirectSpecular : register(t4);
 
+        static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+        float Luma(float3 c) { return dot(c, LUMA); }
+        float3 NonNeg(float3 c) { return max(c, 0.0); }
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
-            float4 scene = SceneColor.Load(int3(p, 0));
+            float4 sceneRaw = SceneColor.Load(int3(p, 0));
+            float3 scene = saturate(sceneRaw.rgb);
             float4 dd = DirectDiffuse.Load(int3(p, 0));
             float4 id = IndirectDiffuse.Load(int3(p, 0));
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float4 is = IndirectSpecular.Load(int3(p, 0));
             float coverage = saturate(dd.a);
-            float3 radiance = max(dd.rgb + id.rgb + ds.rgb + is.rgb, 0.0);
-            float3 mapped = radiance / (1.0 + radiance);
-            mapped = pow(saturate(mapped), 1.0 / 2.2);
-            // Partial Stage-A preview: replace covered pixels with the tone-mapped path-traced
-            // signal; uncovered (sky) pixels keep the existing raw scene colour.
-            return float4(lerp(scene.rgb, mapped, coverage * 0.92), scene.a);
+
+            // Stage-B guided preview: the hybrid world colour carries raster textures, entities,
+            // water colour and sky. Path-traced signals supply calibrated lighting/reflection
+            // evidence instead of replacing those pixels with neutral-proxy path radiance.
+            float3 diffuse = NonNeg(dd.rgb + id.rgb);
+            float3 specular = NonNeg(ds.rgb + is.rgb);
+            float diffuseLum = Luma(diffuse);
+            float specLum = Luma(specular);
+            float indirectLum = Luma(NonNeg(id.rgb));
+
+            // Exposure anchor: a lit neutral proxy (albedo .8, sun strength 4) gives diffuse
+            // radiance near 0.5-0.9. This maps that range to a modest above-1 display gain, while
+            // a near-zero diffuse signal (for example water, whose albedo is 0) leaves the hybrid
+            // base unchanged instead of darkening it.
+            const float EXPOSURE = 0.95;
+            float diffuseGain = clamp(0.66 + EXPOSURE * diffuseLum, 0.78, 1.55);
+            float diffuseConfidence = smoothstep(0.004, 0.06, diffuseLum);
+            diffuseGain = lerp(1.0, diffuseGain, diffuseConfidence);
+
+            // Use the path-traced diffuse colour for coloured-GI tint (red/blue wall bleed)
+            // without discarding the hybrid texture detail. Keep the tint bounded so a biased
+            // single sample cannot recolour the frame.
+            float3 tint = clamp(diffuse / max(diffuseLum, 0.01), 0.55, 1.55);
+            tint = lerp(float3(1.0, 1.0, 1.0), tint, 0.30);
+
+            float3 outColor = scene * diffuseGain * tint;
+
+            // Low-level sky fill from the indirect-diffuse signal lifts path-traced shadow pits
+            // without flattening direct light variation. Local-light energy is already part of
+            // dd/id at the primary and bounce vertices (rtx_lights=1 feeds the existing grid).
+            outColor += float3(0.55, 0.68, 0.90) * (0.035 + 0.08 * saturate(indirectLum));
+
+            // Specular: use the path-traced reflection colour/luminance as highlight evidence,
+            // tonemapped separately so water/glossy reflections remain visible over the hybrid
+            // base rather than replacing it with black.
+            float specTone = specLum / (1.0 + specLum);
+            float3 specColor = specular / max(specLum, 0.01);
+            outColor += clamp(specColor, 0.0, 2.0) * (specTone * 0.32);
+
+            // Soft shoulder above 0.8, then convert to the display-encoded target.
+            outColor = outColor / (1.0 + 0.12 * max(outColor - 0.80, 0.0));
+            return float4(lerp(scene, saturate(outColor), coverage), sceneRaw.a);
         }
         """;
 
@@ -119,7 +163,7 @@ final class Dx12PathTracePass {
                 GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
             views[i] = new Dx12GpuTextureView(targets[i], 0, 1);
         }
-        System.err.println("[rt-path-trace] Stage-A partial preview targets created " + w + "x" + h
+        System.err.println("[rt-path-trace] Stage-B guided preview targets created " + w + "x" + h
             + " signals=4 (direct/indirect diffuse + direct/indirect specular, RGBA16F)");
         System.err.flush();
     }
@@ -255,9 +299,9 @@ final class Dx12PathTracePass {
         dispatches++;
         if (!firstOkLogged) {
             firstOkLogged = true;
-            System.err.println("[rt-path-trace] Stage-A partial preview first dispatch ok: "
+            System.err.println("[rt-path-trace] Stage-B guided preview first dispatch ok: "
                 + f.width + "x" + f.height + " signals=4 lights=" + Math.max(0, f.lightCount)
-                + " (preview composite only; RR signal consumption is not wired yet)");
+                + " (hybrid-guided preview; RR signal consumption is not wired yet)");
             System.err.flush();
         }
         long pipeline = compositePipeline(f.colorFormatOrdinal);

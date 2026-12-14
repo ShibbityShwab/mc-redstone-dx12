@@ -1227,15 +1227,15 @@ public final class Dx12RtShadowDriver {
                 pf.sunZ = this.uniformSunZ;
                 // Absolute radiance units for the preview; the shipped hybrid composite has its
                 // own unrelated scale. Recalibrate only with an image A/B.
-                pf.sunStrength = 3.0f;
+                pf.sunStrength = 4.0f;
                 pf.sunR = 1.0f;
-                pf.sunG = 0.95f;
-                pf.sunB = 0.88f;
+                pf.sunG = 0.96f;
+                pf.sunB = 0.92f;
                 pf.cosCone = (float) Math.cos(Math.toRadians(0.6));
-                pf.skyR = 0.35f;
-                pf.skyG = 0.45f;
-                pf.skyB = 0.60f;
-                pf.skyStrength = 0.35f;
+                pf.skyR = 0.45f;
+                pf.skyG = 0.55f;
+                pf.skyB = 0.72f;
+                pf.skyStrength = 0.60f;
                 int lightCount = 0;
                 try {
                     lightCount = Dx12Native.dx12RtxLightsCount();

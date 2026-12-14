@@ -1,9 +1,9 @@
 {
   "schema": "redstone-showroom/1",
   "suite": "ultimate",
-  "maturity": "stage-a-partial",
-  "title": "Redstone Renderer 1440p Ultimate path-traced showroom (Stage-A partial; rt_path_trace=1 wired)",
-  "description": "PRIMARY TARGET suite, now mechanically RUNNABLE in Stage-A partial mode: `rt_path_trace=1` is a real Java/native opt-in key, dispatches the DXR path-tracing prototype on the main+water TLASes into four RGBA16F signals, and applies an explicitly partial tone-mapped preview composite at 2560x1440 with NRC/FSR4/FG/HDR all-on. It does NOT yet consume the four signals through AMD RR, nor does it have full per-hit LabPBR textures, entities/particles, water refraction or final material BRDF - read docs/PATH-TRACE-STAGE-A-2026-12-14.md. Mechanical COMPLETE requires the exact `[rt-path-trace] dispatch ok:` diag line and all-on median rendered fps >= 60 at 1440p; COMPLETE is not a visual-superiority claim and does not erase the Stage-A gaps. The shipped hybrid fallback lives in showroom-1440p.json. See docs/SHOWROOM-AMD-REDSTONE.md.",
+  "maturity": "stage-b-guided-preview",
+  "title": "Redstone Renderer 1440p Ultimate path-traced showroom (Stage-B hybrid-guided preview; rt_path_trace=1 wired)",
+  "description": "PRIMARY TARGET suite, mechanically RUNNABLE as a Stage-B hybrid-guided preview: `rt_path_trace=1` dispatches the DXR path-tracing prototype on the main+water TLASes into four RGBA16F signals. After the Stage-A capture showed grey/dark neutral-proxy silhouettes, the preview composite now keeps the hybrid world-colour copy as the texture/entity/water carrier and uses the path-traced diffuse/indirect/local-light/specular signals for exposure-calibrated gain, bounded coloured-GI tint, ambient fill and specular highlights. It does NOT yet consume the four signals through AMD RR, nor does it have full per-hit LabPBR materials, entities/particles or water refraction - read docs/PATH-TRACE-STAGE-B-2026-12-14.md. Mechanical COMPLETE requires the exact `[rt-path-trace] dispatch ok:` diag line and all-on median rendered fps >= 60 at 1440p; COMPLETE is not a visual-superiority claim and does not erase the Stage-B gaps. The shipped hybrid fallback lives in showroom-1440p.json. See docs/SHOWROOM-AMD-REDSTONE.md.",
   "world": "FrozenAB2",
   "primaryPose": "stage",
   "target": {
@@ -36,7 +36,7 @@
   "requires": {
     "live_keys": ["rt_path_trace"],
     "optional_env": ["DX12_RT_COMPOSITE=1"],
-    "note": "rt_path_trace=1 is wired in Stage-A: Dx12Config + Dx12BenchEntrypoint accept it, Dx12RtShadowDriver writes the 224-byte PathTraceConstants and dispatches Dx12Native.dx12RtDispatchPathTrace into four RGBA16F signals, then applies the partial preview composite. rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so legacy probe passes do not double-run. required_diag now names the exact native evidence tag. Full RR signal consumption and material/entity completeness remain Stage-B/C gaps."
+    "note": "rt_path_trace=1 is wired: Dx12Config + Dx12BenchEntrypoint accept it, Dx12RtShadowDriver writes the 224-byte PathTraceConstants and dispatches Dx12Native.dx12RtDispatchPathTrace into four RGBA16F signals, then applies the Stage-B hybrid-guided preview composite (hybrid scene colour preserved as texture/entity/water carrier; path-traced diffuse/indirect/local-light/specular energy drives exposure gain, bounded GI tint, ambient fill and specular highlights). rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so legacy probe passes do not double-run. required_diag names the exact native evidence tag. Full RR signal consumption and per-hit material/entity/water completeness remain Stage-C gaps."
   },
   "required_diag": [
     {
