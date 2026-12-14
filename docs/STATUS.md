@@ -339,6 +339,12 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   **1.24 ms**, submit 0.02 ms; Rust frame **14.99 ms**, drawIndexed **2.53 ms**, submit 0.27 ms; both run
   **1188 draws/frame** with batch path 0. The gap is the native per-draw `pushDescriptors`/`drawIndexed`
   path, not async or bundles. Target: cut drawIndexed from 2.53 to ~1.3 ms.
+- Multidraw candidate rejected (2026-12-14): setting `maxDrawIndirectDrawCount=65535` cut terrain
+  `drawIndexedCalls/frame` from **1188 to 8**, recorded native indirect (`drawCount=280`) and raised the
+  smoke to **100.1 fps** — but the capture shows a **missing terrain chunk** (26.3 chunk-loss signature).
+  The speed number is invalid. Reverted in `3e46922`; evidence
+  [multidraw-chunkloss-2026-12-14.png](evidence/multidraw-chunkloss-2026-12-14.png). Do not enable without a
+  correctness fix; Java/JNI batching remains open.
 - Per-draw optimization (2026-12-14): cached push plans/SRV tables/cached heap handles cut the GPU-layer
   microbenchmark **374 → 127 ns/draw** (LOD shape) and **886 → 166–214 ns/draw** (terrain), validation clean.
   In-client, however, `drawIndexed` only moved **2.53 → 2.22 ms** vs C++ **1.24**, frame **16.2 vs 13.39 ms**,
