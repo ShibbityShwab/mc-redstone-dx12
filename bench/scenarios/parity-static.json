@@ -1,0 +1,14 @@
+{
+  "_comment": "Static renderer parity: face the nearby wall so no animated sky/water is in frame.",
+  "pose": [20.17, 68.62, -381.82, 90.0],
+  "profile": {},
+  "scenarios": [
+    {
+      "id": "parity-wall-09000",
+      "time": 9000,
+      "samples": 3,
+      "warmup": 600,
+      "capture": true
+    }
+  ]
+}

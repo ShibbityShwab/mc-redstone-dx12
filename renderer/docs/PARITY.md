@@ -1,0 +1,69 @@
+# C++/Rust parity gate
+
+The frozen C++ DLL is the oracle. Parity is measured on the **same pose/time**
+with both captures taken through the real present-surface dump (top-down,
+window resolution). Do not compare the old screenshot fallback.
+
+## Scenarios
+
+- `bench/scenarios/parity-static.json` — wall-facing pose, no animated sky/water
+  in frame. This is the **strict renderer gate**.
+- `bench/scenarios/parity-dynamic.json` — normal view with animated clouds,
+  water and trees. This is **informational**; temporal animation alone moves
+  whole-frame PSNR by several dB.
+
+Both scenarios run with the Redstone effects off so the comparison isolates the
+core renderer:
+
+```text
+-Overrides "amd_fg=0;hdr=0;render_scale=100;hud_native=0;
+            rt_shadows=0;rt_denoise=0;rt_hand_denoise=0;rt_nrc=0"
+```
+
+## Run
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+  -Mode matrix -Scenarios bench\scenarios\parity-static.json -Tag cpp-parity-static `
+  -PidScoped -InstanceId DX12-26.4-factory -NoBuild `
+  -DllPath native\out\dx12_mc.dll `
+  -Overrides "amd_fg=0;hdr=0;render_scale=100;hud_native=0;rt_shadows=0;rt_denoise=0;rt_hand_denoise=0;rt_nrc=0"
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+  -Mode matrix -Scenarios bench\scenarios\parity-static.json -Tag rust-parity-static `
+  -PidScoped -InstanceId DX12-26.4-factory -NoBuild `
+  -DllPath renderer\out\dx12_mc.dll `
+  -Overrides "amd_fg=0;hdr=0;render_scale=100;hud_native=0;rt_shadows=0;rt_denoise=0;rt_hand_denoise=0;rt_nrc=0"
+
+python renderer\tools\parity_compare.py `
+  --cpp bench\matrix-cpp-parity-static-parity-wall-09000.png `
+  --rust bench\matrix-rust-parity-static-parity-wall-09000.png --mode static
+```
+
+`parity_compare.py` uses the bundled Python's Pillow/numpy. Static gate:
+wall ROI PSNR >= 50 dB and wall MAE <= 0.002. Dynamic mode exits 0 and reports
+whole/wall/sky metrics.
+
+## Current evidence (2026-12-14)
+
+Static wall:
+
+```text
+whole  PSNR 53.45 dB MAE 0.00044 >0.05 0.08%
+wall   PSNR 58.75 dB MAE 0.00031 >0.05 0.00%
+sky    PSNR 50.23 dB MAE 0.00058 >0.05 0.25%
+gate={"min_wall_psnr":50.0,"max_wall_mae":0.002,"pass":true}
+```
+
+Dynamic view:
+
+```text
+whole  PSNR 26.60 dB MAE 0.01533 >0.05 11.14%
+wall   PSNR 46.46 dB MAE 0.00188 >0.05 0.13%
+sky    PSNR 24.77 dB MAE 0.02379 >0.05 20.73%
+```
+
+RT-off and FSR4-off runs still show a 24–25 dB whole-frame delta, so the
+dynamic gap is dominated by animated clouds/water timing, not shading, FSR4,
+NRC or capture. Static renderer parity is the meaningful gate until a
+temporally aligned dynamic capture exists.
