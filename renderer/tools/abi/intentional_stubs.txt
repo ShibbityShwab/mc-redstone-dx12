@@ -54,3 +54,8 @@ dx12SetNgxConfig # W6: dead parallel-bundle / AMD-only / orphan; no product call
 dx12SetXessConfig # W6: dead parallel-bundle / AMD-only / orphan; no product caller
 dx12XessIsActive # W6: dead parallel-bundle / AMD-only / orphan; no product caller
 dx12XessIsAvailable # W6: dead parallel-bundle / AMD-only / orphan; no product caller
+dx12CreateHiddenWindow # probe-only hidden HWND; 0 Java call sites
+dx12DestroyHiddenWindow # probe-only hidden HWND; 0 Java call sites
+dx12DumpTextureToFile # diagnostic texture dump; DEBUG/verbose only
+dx12ReadbackTexturePixels # diagnostic 3x3 readback; LOG_VERBOSE only
+dx12RtHandDenoiseMeasure # diagnostic A/B measurement string; no product path

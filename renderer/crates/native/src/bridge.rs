@@ -86,6 +86,11 @@ pub(crate) fn hdr_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::hdr_status_text())?.into_raw())
 }
 
+/// `dx12EnumerateAdapters`: adapter-list JSON, non-null even before device creation.
+pub(crate) fn enumerate_adapters(env: &mut Env<'_>) -> JniResult<jstring> {
+    Ok(env.new_string(state::adapters_json())?.into_raw())
+}
+
 /// `dx12RtDenoiseStatus`: Ray Regeneration's one-line status, non-null in every state.
 pub(crate) fn rt_denoise_status(env: &mut Env<'_>) -> JniResult<jstring> {
     Ok(env.new_string(state::rt_denoise_status())?.into_raw())

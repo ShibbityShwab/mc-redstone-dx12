@@ -673,7 +673,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12EnumerateAdapters(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    env.with_env(|_env| -> JniResult<jstring> { Ok(std::ptr::null_mut()) })
+    env.with_env(|env| -> JniResult<jstring> { crate::bridge::enumerate_adapters(env) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

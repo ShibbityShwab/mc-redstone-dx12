@@ -7279,6 +7279,23 @@ impl Bridge {
             .unwrap_or(0)
     }
 
+    /// The oracle's adapter-list JSON (bound adapter; the settings UI parser only needs
+    /// `name`/`luid`/`vid`/`did`/`vram_gb`).
+    fn adapters_json(&self) -> String {
+        let Some(session) = self.session.as_ref() else {
+            return "[]".to_owned();
+        };
+        let info = session.device.adapter_info();
+        let name = info.name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(
+            "[{{\"name\":\"{name}\",\"luid\":\"{}\",\"vid\":\"0x{:04X}\",\"did\":\"0x{:04X}\",\"vram_gb\":{}}}]",
+            info.luid.text(),
+            info.vendor_id,
+            info.device_id,
+            info.dedicated_video_memory / (1024 * 1024 * 1024)
+        )
+    }
+
     /// `dx12ReadbackSurfacePixels`: a serializing 3x3 RGBA sample of the current back buffer.
     ///
     /// Mirrors the oracle's diagnostic (`dx12_surface.cpp:1886-2029`): wait idle, copy the whole
@@ -9703,6 +9720,11 @@ pub(crate) fn queue_raw_handle() -> u64 {
 
 pub(crate) fn active_color_texture_handle() -> u64 {
     with_bridge(|bridge| Ok(bridge.active_color_texture_handle())).unwrap_or(0)
+}
+
+/// `dx12EnumerateAdapters`: adapter-list JSON, never null.
+pub(crate) fn adapters_json() -> String {
+    with_bridge(|bridge| Ok(bridge.adapters_json())).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// `dx12ReadbackSurfacePixels`: `int[36]` of 3x3 RGBA samples.
