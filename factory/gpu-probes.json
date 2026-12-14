@@ -241,18 +241,6 @@
       "timeoutSec": 120
     },
     {
-      "id": "gpu-parallel-bundle",
-      "package": "redstone-gpu",
-      "target": "test:parallel_bundle_gpu",
-      "test": "parallel_descriptor_fence_executor_and_bundle_are_validation_clean",
-      "file": "renderer/crates/gpu/tests/parallel_bundle_gpu.rs",
-      "sets": [
-        "gpu"
-      ],
-      "requires": [],
-      "timeoutSec": 180
-    },
-    {
       "id": "gpu-self-test-token",
       "package": "redstone-gpu",
       "target": "test:self_test_command_layer_gpu",
@@ -546,19 +534,6 @@
         "fsr4"
       ],
       "timeoutSec": 240
-    },
-    {
-      "id": "native-p33-parallel",
-      "package": "redstone-native",
-      "target": "lib",
-      "test": "state::tests::the_p33_parallel_subsystem_initializes_and_replays_a_bundle",
-      "file": "renderer/crates/native/src/state.rs",
-      "sets": [
-        "shader",
-        "gpu"
-      ],
-      "requires": [],
-      "timeoutSec": 180
     },
     {
       "id": "rt-dxr-smoke",

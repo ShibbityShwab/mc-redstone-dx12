@@ -259,7 +259,7 @@ not a second build system.
   `gfx` runs the safe scene benchmark (`bench/scenes/*.json` via `scripts/gfx-suite.py`), gating
   `gfx.safety`/`gfx.masks` plus device-removal/DRED; scenes must be self-contained or the tier fails.
   `shader` runs offscreen `dx12host` GPU self-tests + the PIX capture sensor + the shader-set Rust
-  `#[ignore]` probes; `gpu` runs the complete 51-probe Rust suite offscreen (no client, lease held by the
+`#[ignore]` probes; `gpu` runs the complete 49-probe Rust suite offscreen (no client, lease held by the
   factory; per-probe validation/DRED evidence from `factory/gpu-probes.json`). `integration` is the
   client-lane acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing

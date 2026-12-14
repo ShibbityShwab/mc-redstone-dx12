@@ -13,9 +13,9 @@ regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerat
 - Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **199** `Java_*` names; `gen_abi.py --check` gates the source-side contract.
 - Orphan exports (native symbol, no Java declaration): **2**.
 - ABI contract mode: **v1** — **0** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
-- **Implementation status (audited from the Rust source): 182 implemented, 17 intentional stubs, 0 unaccounted.**
+- **Implementation status (audited from the Rust source): 140 implemented, 59 intentional stubs, 0 unaccounted.**
 - Java descriptor snapshot: **197** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
-- Exports with no Java call site outside `Dx12Native.java`: **57** (42 implemented, 15 intentional stubs).
+- Exports with no Java call site outside `Dx12Native.java`: **64** (7 implemented, 57 intentional stubs).
 
 The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI
 return/parameter categories. A generated stub returns a safe default so the Java adapter still
@@ -90,7 +90,7 @@ python renderer/tools/abi/gen_abi.py --verify-javap renderer/tools/abi/data/java
 ```
 
 At generation time: **197** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
-**182 implemented / 17 intentional stubs / 0 unaccounted**, and
+**140 implemented / 59 intentional stubs / 0 unaccounted**, and
 **0** descriptor differences. The old W0
 scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a
 freshly built DLL) for current evidence. No build script invokes this generator: regeneration is
@@ -104,7 +104,7 @@ entries, the descriptor chain and `additions=0 mode=v1`.
 
 | Target crate | exports | implemented | intentional stubs |
 |---|---|---|---|
-| `redstone-gpu` | 114 | 112 | 2 |
+| `redstone-gpu` | 114 | 70 | 44 |
 | `redstone-passes` | 6 | 6 | 0 |
 | `redstone-rt` | 39 | 38 | 1 |
 | `redstone-ffx` | 23 | 23 | 0 |
@@ -119,7 +119,7 @@ entries, the descriptor chain and `additions=0 mode=v1`.
 | W3 | 10 | 8 | 2 |
 | W4 | 39 | 38 | 1 |
 | W5 | 23 | 23 | 0 |
-| W6 | 55 | 43 | 12 |
+| W6 | 55 | 1 | 54 |
 
 Waves follow `docs/PRODUCT.md` §7: W1 pure leaves, W2 device/heaps/command layer,
 W3 raster/HUD/blit passes, W4 DXR/RT, W5 FFX, W6 integration/parity. The wave is the generated
@@ -152,11 +152,52 @@ does not reproduce them:
 
 ### Intentional stubs
 
-**17** exports are deliberate ABI v1 stubs. Each has a reason in
+**59** exports are deliberate ABI v1 stubs. Each has a reason in
 `renderer/tools/abi/intentional_stubs.txt`; `--check` fails if this table and the allowlist drift.
 
 | Export | Reason | Target crate | Wave | Java callers |
 |---|---|---|---|---|
+| `dx12AsyncBundleBegin` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleDraw` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleDrawIndexed` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleDrawIndexedIndirect` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleEnd` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundlePoolCreate` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundlePoolDestroy` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleRecordPartition` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleRecordPartitionShared` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleSetDescriptorTable` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleSetIndexBuffer` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleSetPipelineState` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncBundleSetVertexBuffer` | P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncCurrentFrameSlot` | bundle frame counter deleted 2026-12-14; typed-failure stub (-1); 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncCurrentFrameValue` | bundle frame counter deleted 2026-12-14; typed-failure stub (-1); 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorAllocate` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorCreate` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorDestroy` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorGpuHandle` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorRegionBase` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorResetFrame` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorWriteCBV` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncDescriptorWriteSRV` | P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorAddBundle` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorAddTransition` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorCreate` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorDestroy` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorEndFrame` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorIsFrameInProgress` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorLastFenceValue` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorTryBeginFrame` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncExecutorWaitFrame` | P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceCreate` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceDestroy` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceIsComplete` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceRegisterCallback` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceSignal` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncFenceWait` | P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncPrepareCBVBuffers` | bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncPrepareIndexBuffers` | bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
+| `dx12AsyncPrepareTextureViews` | bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
 | `dx12CreateHiddenWindow` | probe-only hidden HWND; 0 Java call sites | `redstone-gpu` | W2 | 0 |
 | `dx12DestroyHiddenWindow` | probe-only hidden HWND; 0 Java call sites | `redstone-gpu` | W2 | 0 |
 | `dx12DlssIsFgActive` | AMD-only product: NGX/DLSS frame generation removed; no product path | `redstone-native` | W6 | 0 |
@@ -164,6 +205,7 @@ does not reproduce them:
 | `dx12DlssIsSrActive` | AMD-only product: NGX/DLSS super resolution removed; no product path | `redstone-native` | W6 | 0 |
 | `dx12DlssIsSrAvailable` | AMD-only product: NGX/DLSS super resolution removed; Java status UI still queries it | `redstone-native` | W6 | 0 |
 | `dx12DumpTextureToFile` | diagnostic texture dump; DEBUG/verbose only | `redstone-diag` | W3 | 3 |
+| `dx12ExecuteBundle` | bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites | `redstone-gpu` | W6 | 0 |
 | `dx12GetNgxStatus` | AMD-only product: NGX/DLSS removed; returns null status text | `redstone-native` | W6 | 0 |
 | `dx12GetXessStatus` | AMD-only product: XeSS removed; returns null status text | `redstone-native` | W6 | 0 |
 | `dx12ReadbackTexturePixels` | diagnostic 3x3 readback; LOG_VERBOSE only | `redstone-diag` | W3 | 1 |
@@ -177,48 +219,55 @@ does not reproduce them:
 
 ### Declared but never called (adapter reachability, not status)
 
-**57 of 199** exports have zero `Dx12Native.<method>` call sites outside
+**64 of 199** exports have zero `Dx12Native.<method>` call sites outside
 the declaration class. That is an adapter/product-path fact, not a stub classification:
-42 of these are implemented in Rust and 15 are
+7 of these are implemented in Rust and 57 are
 intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at this commit.
 
 | Export | Status | Java call sites | Target crate | Wave | Note |
 |---|---|---|---|---|---|
 | `dx12AmdFgReset` | implemented | 0 | `redstone-ffx` | W5 | also called from dx12DlssReset on the C++ side |
-| `dx12AsyncBundleBegin` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleDraw` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleDrawIndexed` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleDrawIndexedIndirect` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleEnd` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleRecordPartition` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleRecordPartitionShared` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleSetDescriptorTable` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleSetIndexBuffer` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleSetPipelineState` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncBundleSetVertexBuffer` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncDescriptorAllocate` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncDescriptorGpuHandle` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncDescriptorRegionBase` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncDescriptorWriteCBV` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncDescriptorWriteSRV` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorAddBundle` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorAddTransition` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorCreate` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorDestroy` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorEndFrame` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorIsFrameInProgress` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorLastFenceValue` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorTryBeginFrame` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncExecutorWaitFrame` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncFenceCreate` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncFenceDestroy` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncFenceIsComplete` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncFenceRegisterCallback` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10); the only JNI global-ref callback path |
-| `dx12AsyncFenceSignal` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncFenceWait` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncPrepareCBVBuffers` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncPrepareIndexBuffers` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
-| `dx12AsyncPrepareTextureViews` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
+| `dx12AsyncBundleBegin` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleDraw` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleDrawIndexed` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleDrawIndexedIndirect` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleEnd` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundlePoolCreate` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundlePoolDestroy` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleRecordPartition` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleRecordPartitionShared` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleSetDescriptorTable` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleSetIndexBuffer` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleSetPipelineState` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncBundleSetVertexBuffer` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 bundle recorder pool deleted; typed-failure stub |
+| `dx12AsyncCurrentFrameSlot` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle frame counter deleted; typed-failure stub (-1) |
+| `dx12AsyncCurrentFrameValue` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle frame counter deleted; typed-failure stub (-1) |
+| `dx12AsyncDescriptorAllocate` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorCreate` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorDestroy` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorGpuHandle` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorRegionBase` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorResetFrame` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorWriteCBV` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncDescriptorWriteSRV` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 descriptor partition deleted; typed-failure stub |
+| `dx12AsyncExecutorAddBundle` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorAddTransition` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorCreate` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorDestroy` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorEndFrame` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorIsFrameInProgress` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorLastFenceValue` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorTryBeginFrame` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncExecutorWaitFrame` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 executor deleted; typed-failure stub |
+| `dx12AsyncFenceCreate` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncFenceDestroy` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncFenceIsComplete` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncFenceRegisterCallback` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncFenceSignal` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncFenceWait` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: idle P33 fence manager deleted; typed-failure stub |
+| `dx12AsyncPrepareCBVBuffers` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle replay path deleted; typed-failure stub |
+| `dx12AsyncPrepareIndexBuffers` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle replay path deleted; typed-failure stub |
+| `dx12AsyncPrepareTextureViews` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle replay path deleted; typed-failure stub |
 | `dx12AsyncRenderIsRecordingReady` | implemented | 0 | `redstone-gpu` | W2 | — |
 | `dx12BeginCommandListWithWait` | implemented | 0 | `redstone-gpu` | W2 | — |
 | `dx12CreateHiddenWindow` | stub (intentional) | 0 | `redstone-gpu` | W2 | INTENTIONAL STUB: probe-only hidden HWND; 0 Java call sites |
@@ -228,7 +277,7 @@ intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at
 | `dx12DlssIsSrActive` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS super resolution removed; returns false |
 | `dx12DlssIsSrAvailable` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS super resolution removed; Java status UI still queries it |
 | `dx12DrawIndexedIndirectCount` | implemented | 0 | `redstone-abi` | W6 | ORPHAN: no Java declaration or caller; implemented in Rust (`bridge::draw_indexed_indirect_count`) and records the real ExecuteIndirect call |
-| `dx12ExecuteBundle` | implemented | 0 | `redstone-gpu` | W6 | implemented in Rust (`async_parallel`); 0 Java call sites (audit 2.10) |
+| `dx12ExecuteBundle` | stub (intentional) | 0 | `redstone-gpu` | W6 | removed 2026-12-14: bundle replay path deleted; typed-failure stub |
 | `dx12GetActiveColorTexture` | implemented | 0 | `redstone-gpu` | W2 | 0 Java call sites |
 | `dx12GetFsr4Status` | implemented | 0 | `redstone-ffx` | W5 | 0 Java call sites |
 | `dx12GetNgxStatus` | stub (intentional) | 0 | `redstone-native` | W6 | INTENTIONAL STUB: AMD-only product; NGX/DLSS removed; returns null status text |
@@ -311,47 +360,47 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 1 | `dx12AcquireSurface` | implemented | `public static native boolean dx12AcquireSurface(long surface)` | `(J)Z` | Acquires the next swapchain back buffer for the surface (waits on the buffer's fence). | `redstone-gpu` | W2 | 2 |
 | 2 | `dx12AmdFgIsActive` | implemented | `public static native boolean dx12AmdFgIsActive()` | `()Z` | True when the AMD FG swapchain is attached, the context exists and this frame has inputs. | `redstone-ffx` | W5 | 1 |
 | 3 | `dx12AmdFgReset` | implemented | `public static native void dx12AmdFgReset()` | `()V` | Asks AMD Frame Generation to reset its temporal history on the next frame. | `redstone-ffx` | W5 | 0 |
-| 4 | `dx12AsyncBundleBegin` | implemented | `public static native boolean dx12AsyncBundleBegin(long pool, int worker, int frameSlot, long frameValue)` | `(JIIJ)Z` | Starts a worker bundle recording slot (D3D12 bundle allocator + list). | `redstone-gpu` | W6 | 0 |
-| 5 | `dx12AsyncBundleDraw` | implemented | `public static native boolean dx12AsyncBundleDraw(long pool, int worker, int vertexCount, int instanceCount, int firstVertex, int firstInstance)` | `(JIIIII)Z` | Records DrawInstanced into a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 6 | `dx12AsyncBundleDrawIndexed` | implemented | `public static native boolean dx12AsyncBundleDrawIndexed(long pool, int worker, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance)` | `(JIIIIII)Z` | Records DrawIndexedInstanced into a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 7 | `dx12AsyncBundleDrawIndexedIndirect` | implemented | `public static native boolean dx12AsyncBundleDrawIndexedIndirect(long pool, int worker, long commands, long offset, int drawCount)` | `(JIJJI)Z` | Records ExecuteIndirect(DrawIndexedInstanced) into a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 8 | `dx12AsyncBundleEnd` | implemented | `public static native long dx12AsyncBundleEnd(long pool, int worker)` | `(JI)J` | Closes the worker bundle and returns the ID3D12GraphicsCommandList* handle. | `redstone-gpu` | W6 | 0 |
-| 9 | `dx12AsyncBundlePoolCreate` | implemented | `public static native long dx12AsyncBundlePoolCreate(int workerCount)` | `(I)J` | Creates a bundle recorder pool (one allocator + command list per worker). | `redstone-gpu` | W6 | 1 |
-| 10 | `dx12AsyncBundlePoolDestroy` | implemented | `public static native void dx12AsyncBundlePoolDestroy(long pool)` | `(J)V` | Destroys a bundle recorder pool. | `redstone-gpu` | W6 | 1 |
-| 11 | `dx12AsyncBundleRecordPartition` | implemented | `public static native boolean dx12AsyncBundleRecordPartition(long alloc, long pool, int worker, int baseSlot, int bc, int startDraw, int count, int[] bType, long[] bBuf, long[] bOff, long[] bLen, long[] bView, long[] idxBuf, int[] idxType, int[] idxCount, int[] firstIdx, int[] baseVert, int[] vbSlot, long[] vbBuf, long[] vbOff, int[] vbStride)` | `(JJIIIII[I[J[J[J[J[J[I[I[I[I[I[J[J[I)Z` | Batches per-draw descriptor writes, root table, index/vertex buffers and DrawIndexedInstanced(1) into one JNI call. | `redstone-gpu` | W6 | 0 |
-| 12 | `dx12AsyncBundleRecordPartitionShared` | implemented | `public static native boolean dx12AsyncBundleRecordPartitionShared(long alloc, long pool, int worker, int baseSlot, int bc, int startDraw, int count, int[] bType, long[] bBuf, long[] bOff, long[] bLen, long[] bView, long[] idxBuf, int[] idxType, int[] idxCount, int[] firstIdx, int[] baseVert, int[] vbSlot, long[] vbBuf, long[] vbOff, int[] vbStride)` | `(JJIIIII[I[J[J[J[J[J[I[I[I[I[I[J[J[I)Z` | Same batch as RecordPartition but writes each shared descriptor block once per draw batch. | `redstone-gpu` | W6 | 0 |
-| 13 | `dx12AsyncBundleSetDescriptorTable` | implemented | `public static native boolean dx12AsyncBundleSetDescriptorTable(long pool, int worker, int slot, long gpuHandle)` | `(JIIJ)Z` | Sets a root descriptor table by GPU handle inside a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 14 | `dx12AsyncBundleSetIndexBuffer` | implemented | `public static native boolean dx12AsyncBundleSetIndexBuffer(long pool, int worker, long buffer, int indexType)` | `(JIJI)Z` | Sets the index buffer view inside a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 15 | `dx12AsyncBundleSetPipelineState` | implemented | `public static native boolean dx12AsyncBundleSetPipelineState(long pool, int worker, long pipeline, boolean hasDepth)` | `(JIJZ)Z` | Binds a PSO and its root signature inside a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 16 | `dx12AsyncBundleSetVertexBuffer` | implemented | `public static native boolean dx12AsyncBundleSetVertexBuffer(long pool, int worker, int slot, long buffer, long offset, int stride)` | `(JIIJJI)Z` | Sets a vertex buffer view inside a worker bundle. | `redstone-gpu` | W6 | 0 |
-| 17 | `dx12AsyncCurrentFrameSlot` | implemented | `public static native int dx12AsyncCurrentFrameSlot(long ctx)` | `(J)I` | Current draw-heap frame slot (fenceValue % 4) used to partition descriptors. | `redstone-gpu` | W6 | 1 |
-| 18 | `dx12AsyncCurrentFrameValue` | implemented | `public static native long dx12AsyncCurrentFrameValue(long ctx)` | `(J)J` | Current context fence value used as the bundle allocator frame counter. | `redstone-gpu` | W6 | 1 |
-| 19 | `dx12AsyncDescriptorAllocate` | implemented | `public static native int dx12AsyncDescriptorAllocate(long alloc, int frameSlot, int worker, int count)` | `(JIII)I` | Allocates count contiguous descriptor slots in a (frameSlot, worker) region; -1 when exhausted. | `redstone-gpu` | W6 | 0 |
-| 20 | `dx12AsyncDescriptorCreate` | implemented | `public static native long dx12AsyncDescriptorCreate(int workerCount)` | `(I)J` | Partitions the draw heap into disjoint per-(frameSlot, worker) regions for concurrent descriptor writes. | `redstone-gpu` | W6 | 1 |
-| 21 | `dx12AsyncDescriptorDestroy` | implemented | `public static native void dx12AsyncDescriptorDestroy(long alloc)` | `(J)V` | Destroys the partitioned allocator and restores the synchronous ring reserve. | `redstone-gpu` | W6 | 1 |
-| 22 | `dx12AsyncDescriptorGpuHandle` | implemented | `public static native long dx12AsyncDescriptorGpuHandle(long alloc, int slot)` | `(JI)J` | GPU descriptor handle for an absolute draw-heap slot. | `redstone-gpu` | W6 | 0 |
-| 23 | `dx12AsyncDescriptorRegionBase` | implemented | `public static native int dx12AsyncDescriptorRegionBase(long alloc, int frameSlot, int worker)` | `(JII)I` | Base slot of a (frameSlot, worker) descriptor region; -1 out of range. | `redstone-gpu` | W6 | 0 |
-| 24 | `dx12AsyncDescriptorResetFrame` | implemented | `public static native void dx12AsyncDescriptorResetFrame(long alloc, int frameSlot)` | `(JI)V` | Resets the per-worker allocation cursors of one frame slot. | `redstone-gpu` | W6 | 1 |
-| 25 | `dx12AsyncDescriptorWriteCBV` | implemented | `public static native boolean dx12AsyncDescriptorWriteCBV(long alloc, int slot, long buffer, long offset, long size)` | `(JIJJJ)Z` | Writes a constant-buffer view into a partitioned descriptor slot. | `redstone-gpu` | W6 | 0 |
-| 26 | `dx12AsyncDescriptorWriteSRV` | implemented | `public static native boolean dx12AsyncDescriptorWriteSRV(long alloc, int slot, long view)` | `(JIJ)Z` | Copies an existing texture-view descriptor into a partitioned slot. | `redstone-gpu` | W6 | 0 |
-| 27 | `dx12AsyncExecutorAddBundle` | implemented | `public static native boolean dx12AsyncExecutorAddBundle(long exec, long bundle)` | `(JJ)Z` | Queues a recorded bundle for ordered replay on the main command list. | `redstone-gpu` | W6 | 0 |
-| 28 | `dx12AsyncExecutorAddTransition` | implemented | `public static native boolean dx12AsyncExecutorAddTransition(long exec, long object, int stateBefore, int stateAfter)` | `(JJII)Z` | Adds a resource transition to the main command list. | `redstone-gpu` | W6 | 0 |
-| 29 | `dx12AsyncExecutorCreate` | implemented | `public static native long dx12AsyncExecutorCreate()` | `()J` | Creates the main command-list executor (kFramesInFlight allocators/lists + fence). | `redstone-gpu` | W6 | 0 |
-| 30 | `dx12AsyncExecutorDestroy` | implemented | `public static native void dx12AsyncExecutorDestroy(long exec)` | `(J)V` | Destroys the main command-list executor. | `redstone-gpu` | W6 | 0 |
-| 31 | `dx12AsyncExecutorEndFrame` | implemented | `public static native long dx12AsyncExecutorEndFrame(long exec)` | `(J)J` | Closes and submits the executor frame; returns the submit fence value. | `redstone-gpu` | W6 | 0 |
-| 32 | `dx12AsyncExecutorIsFrameInProgress` | implemented | `public static native boolean dx12AsyncExecutorIsFrameInProgress(long exec)` | `(J)Z` | True while the executor has an open frame. | `redstone-gpu` | W6 | 0 |
-| 33 | `dx12AsyncExecutorLastFenceValue` | implemented | `public static native long dx12AsyncExecutorLastFenceValue(long exec)` | `(J)J` | Fence value of the executor's last submit. | `redstone-gpu` | W6 | 0 |
-| 34 | `dx12AsyncExecutorTryBeginFrame` | implemented | `public static native boolean dx12AsyncExecutorTryBeginFrame(long exec)` | `(J)Z` | Non-blocking begin of an executor frame; false when the previous frame is unfinished. | `redstone-gpu` | W6 | 0 |
-| 35 | `dx12AsyncExecutorWaitFrame` | implemented | `public static native boolean dx12AsyncExecutorWaitFrame(long exec, long fenceValue, long timeoutMs)` | `(JJJ)Z` | Blocks until the executor fence reaches a value (timeoutMs 0 = infinite). | `redstone-gpu` | W6 | 0 |
-| 36 | `dx12AsyncFenceCreate` | implemented | `public static native long dx12AsyncFenceCreate()` | `()J` | Creates a fence manager (ID3D12Fence + monitor thread). | `redstone-gpu` | W6 | 0 |
-| 37 | `dx12AsyncFenceDestroy` | implemented | `public static native void dx12AsyncFenceDestroy(long mgr)` | `(J)V` | Destroys a fence manager. | `redstone-gpu` | W6 | 0 |
-| 38 | `dx12AsyncFenceIsComplete` | implemented | `public static native boolean dx12AsyncFenceIsComplete(long mgr, long value)` | `(JJ)Z` | True when the manager fence has reached the value. | `redstone-gpu` | W6 | 0 |
-| 39 | `dx12AsyncFenceRegisterCallback` | implemented | `public static native boolean dx12AsyncFenceRegisterCallback(long mgr, long value, Dx12FenceCallback callback, long timeoutMs)` | `(JJLcom/xgdt/dx12/dx12/Dx12FenceCallback;J)Z` | Registers a Java Dx12FenceCallback invoked off-thread when the fence value completes. | `redstone-gpu` | W6 | 0 |
-| 40 | `dx12AsyncFenceSignal` | implemented | `public static native boolean dx12AsyncFenceSignal(long mgr, long value)` | `(JJ)Z` | Signals the manager fence with a value. | `redstone-gpu` | W6 | 0 |
-| 41 | `dx12AsyncFenceWait` | implemented | `public static native boolean dx12AsyncFenceWait(long mgr, long value, long timeoutMs)` | `(JJJ)Z` | Blocks until the manager fence reaches a value. | `redstone-gpu` | W6 | 0 |
-| 42 | `dx12AsyncPrepareCBVBuffers` | implemented | `public static native boolean dx12AsyncPrepareCBVBuffers(long ctx, long[] buffers)` | `(J[J)Z` | Transitions a batch of buffers to VERTEX_AND_CONSTANT_BUFFER on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
-| 43 | `dx12AsyncPrepareIndexBuffers` | implemented | `public static native boolean dx12AsyncPrepareIndexBuffers(long ctx, long[] buffers)` | `(J[J)Z` | Transitions a batch of buffers to INDEX_BUFFER on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
-| 44 | `dx12AsyncPrepareTextureViews` | implemented | `public static native boolean dx12AsyncPrepareTextureViews(long ctx, long[] views)` | `(J[J)Z` | Transitions a batch of texture views to SHADER_RESOURCE on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
+| 4 | `dx12AsyncBundleBegin` | stub (intentional) | `public static native boolean dx12AsyncBundleBegin(long pool, int worker, int frameSlot, long frameValue)` | `(JIIJ)Z` | Starts a worker bundle recording slot (D3D12 bundle allocator + list). | `redstone-gpu` | W6 | 0 |
+| 5 | `dx12AsyncBundleDraw` | stub (intentional) | `public static native boolean dx12AsyncBundleDraw(long pool, int worker, int vertexCount, int instanceCount, int firstVertex, int firstInstance)` | `(JIIIII)Z` | Records DrawInstanced into a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 6 | `dx12AsyncBundleDrawIndexed` | stub (intentional) | `public static native boolean dx12AsyncBundleDrawIndexed(long pool, int worker, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance)` | `(JIIIIII)Z` | Records DrawIndexedInstanced into a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 7 | `dx12AsyncBundleDrawIndexedIndirect` | stub (intentional) | `public static native boolean dx12AsyncBundleDrawIndexedIndirect(long pool, int worker, long commands, long offset, int drawCount)` | `(JIJJI)Z` | Records ExecuteIndirect(DrawIndexedInstanced) into a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 8 | `dx12AsyncBundleEnd` | stub (intentional) | `public static native long dx12AsyncBundleEnd(long pool, int worker)` | `(JI)J` | Closes the worker bundle and returns the ID3D12GraphicsCommandList* handle. | `redstone-gpu` | W6 | 0 |
+| 9 | `dx12AsyncBundlePoolCreate` | stub (intentional) | `public static native long dx12AsyncBundlePoolCreate(int workerCount)` | `(I)J` | Creates a bundle recorder pool (one allocator + command list per worker). | `redstone-gpu` | W6 | 0 |
+| 10 | `dx12AsyncBundlePoolDestroy` | stub (intentional) | `public static native void dx12AsyncBundlePoolDestroy(long pool)` | `(J)V` | Destroys a bundle recorder pool. | `redstone-gpu` | W6 | 0 |
+| 11 | `dx12AsyncBundleRecordPartition` | stub (intentional) | `public static native boolean dx12AsyncBundleRecordPartition(long alloc, long pool, int worker, int baseSlot, int bc, int startDraw, int count, int[] bType, long[] bBuf, long[] bOff, long[] bLen, long[] bView, long[] idxBuf, int[] idxType, int[] idxCount, int[] firstIdx, int[] baseVert, int[] vbSlot, long[] vbBuf, long[] vbOff, int[] vbStride)` | `(JJIIIII[I[J[J[J[J[J[I[I[I[I[I[J[J[I)Z` | Batches per-draw descriptor writes, root table, index/vertex buffers and DrawIndexedInstanced(1) into one JNI call. | `redstone-gpu` | W6 | 0 |
+| 12 | `dx12AsyncBundleRecordPartitionShared` | stub (intentional) | `public static native boolean dx12AsyncBundleRecordPartitionShared(long alloc, long pool, int worker, int baseSlot, int bc, int startDraw, int count, int[] bType, long[] bBuf, long[] bOff, long[] bLen, long[] bView, long[] idxBuf, int[] idxType, int[] idxCount, int[] firstIdx, int[] baseVert, int[] vbSlot, long[] vbBuf, long[] vbOff, int[] vbStride)` | `(JJIIIII[I[J[J[J[J[J[I[I[I[I[I[J[J[I)Z` | Same batch as RecordPartition but writes each shared descriptor block once per draw batch. | `redstone-gpu` | W6 | 0 |
+| 13 | `dx12AsyncBundleSetDescriptorTable` | stub (intentional) | `public static native boolean dx12AsyncBundleSetDescriptorTable(long pool, int worker, int slot, long gpuHandle)` | `(JIIJ)Z` | Sets a root descriptor table by GPU handle inside a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 14 | `dx12AsyncBundleSetIndexBuffer` | stub (intentional) | `public static native boolean dx12AsyncBundleSetIndexBuffer(long pool, int worker, long buffer, int indexType)` | `(JIJI)Z` | Sets the index buffer view inside a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 15 | `dx12AsyncBundleSetPipelineState` | stub (intentional) | `public static native boolean dx12AsyncBundleSetPipelineState(long pool, int worker, long pipeline, boolean hasDepth)` | `(JIJZ)Z` | Binds a PSO and its root signature inside a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 16 | `dx12AsyncBundleSetVertexBuffer` | stub (intentional) | `public static native boolean dx12AsyncBundleSetVertexBuffer(long pool, int worker, int slot, long buffer, long offset, int stride)` | `(JIIJJI)Z` | Sets a vertex buffer view inside a worker bundle. | `redstone-gpu` | W6 | 0 |
+| 17 | `dx12AsyncCurrentFrameSlot` | stub (intentional) | `public static native int dx12AsyncCurrentFrameSlot(long ctx)` | `(J)I` | Current draw-heap frame slot (fenceValue % 4) used to partition descriptors. | `redstone-gpu` | W6 | 0 |
+| 18 | `dx12AsyncCurrentFrameValue` | stub (intentional) | `public static native long dx12AsyncCurrentFrameValue(long ctx)` | `(J)J` | Current context fence value used as the bundle allocator frame counter. | `redstone-gpu` | W6 | 0 |
+| 19 | `dx12AsyncDescriptorAllocate` | stub (intentional) | `public static native int dx12AsyncDescriptorAllocate(long alloc, int frameSlot, int worker, int count)` | `(JIII)I` | Allocates count contiguous descriptor slots in a (frameSlot, worker) region; -1 when exhausted. | `redstone-gpu` | W6 | 0 |
+| 20 | `dx12AsyncDescriptorCreate` | stub (intentional) | `public static native long dx12AsyncDescriptorCreate(int workerCount)` | `(I)J` | Partitions the draw heap into disjoint per-(frameSlot, worker) regions for concurrent descriptor writes. | `redstone-gpu` | W6 | 0 |
+| 21 | `dx12AsyncDescriptorDestroy` | stub (intentional) | `public static native void dx12AsyncDescriptorDestroy(long alloc)` | `(J)V` | Destroys the partitioned allocator and restores the synchronous ring reserve. | `redstone-gpu` | W6 | 0 |
+| 22 | `dx12AsyncDescriptorGpuHandle` | stub (intentional) | `public static native long dx12AsyncDescriptorGpuHandle(long alloc, int slot)` | `(JI)J` | GPU descriptor handle for an absolute draw-heap slot. | `redstone-gpu` | W6 | 0 |
+| 23 | `dx12AsyncDescriptorRegionBase` | stub (intentional) | `public static native int dx12AsyncDescriptorRegionBase(long alloc, int frameSlot, int worker)` | `(JII)I` | Base slot of a (frameSlot, worker) descriptor region; -1 out of range. | `redstone-gpu` | W6 | 0 |
+| 24 | `dx12AsyncDescriptorResetFrame` | stub (intentional) | `public static native void dx12AsyncDescriptorResetFrame(long alloc, int frameSlot)` | `(JI)V` | Resets the per-worker allocation cursors of one frame slot. | `redstone-gpu` | W6 | 0 |
+| 25 | `dx12AsyncDescriptorWriteCBV` | stub (intentional) | `public static native boolean dx12AsyncDescriptorWriteCBV(long alloc, int slot, long buffer, long offset, long size)` | `(JIJJJ)Z` | Writes a constant-buffer view into a partitioned descriptor slot. | `redstone-gpu` | W6 | 0 |
+| 26 | `dx12AsyncDescriptorWriteSRV` | stub (intentional) | `public static native boolean dx12AsyncDescriptorWriteSRV(long alloc, int slot, long view)` | `(JIJ)Z` | Copies an existing texture-view descriptor into a partitioned slot. | `redstone-gpu` | W6 | 0 |
+| 27 | `dx12AsyncExecutorAddBundle` | stub (intentional) | `public static native boolean dx12AsyncExecutorAddBundle(long exec, long bundle)` | `(JJ)Z` | Queues a recorded bundle for ordered replay on the main command list. | `redstone-gpu` | W6 | 0 |
+| 28 | `dx12AsyncExecutorAddTransition` | stub (intentional) | `public static native boolean dx12AsyncExecutorAddTransition(long exec, long object, int stateBefore, int stateAfter)` | `(JJII)Z` | Adds a resource transition to the main command list. | `redstone-gpu` | W6 | 0 |
+| 29 | `dx12AsyncExecutorCreate` | stub (intentional) | `public static native long dx12AsyncExecutorCreate()` | `()J` | Creates the main command-list executor (kFramesInFlight allocators/lists + fence). | `redstone-gpu` | W6 | 0 |
+| 30 | `dx12AsyncExecutorDestroy` | stub (intentional) | `public static native void dx12AsyncExecutorDestroy(long exec)` | `(J)V` | Destroys the main command-list executor. | `redstone-gpu` | W6 | 0 |
+| 31 | `dx12AsyncExecutorEndFrame` | stub (intentional) | `public static native long dx12AsyncExecutorEndFrame(long exec)` | `(J)J` | Closes and submits the executor frame; returns the submit fence value. | `redstone-gpu` | W6 | 0 |
+| 32 | `dx12AsyncExecutorIsFrameInProgress` | stub (intentional) | `public static native boolean dx12AsyncExecutorIsFrameInProgress(long exec)` | `(J)Z` | True while the executor has an open frame. | `redstone-gpu` | W6 | 0 |
+| 33 | `dx12AsyncExecutorLastFenceValue` | stub (intentional) | `public static native long dx12AsyncExecutorLastFenceValue(long exec)` | `(J)J` | Fence value of the executor's last submit. | `redstone-gpu` | W6 | 0 |
+| 34 | `dx12AsyncExecutorTryBeginFrame` | stub (intentional) | `public static native boolean dx12AsyncExecutorTryBeginFrame(long exec)` | `(J)Z` | Non-blocking begin of an executor frame; false when the previous frame is unfinished. | `redstone-gpu` | W6 | 0 |
+| 35 | `dx12AsyncExecutorWaitFrame` | stub (intentional) | `public static native boolean dx12AsyncExecutorWaitFrame(long exec, long fenceValue, long timeoutMs)` | `(JJJ)Z` | Blocks until the executor fence reaches a value (timeoutMs 0 = infinite). | `redstone-gpu` | W6 | 0 |
+| 36 | `dx12AsyncFenceCreate` | stub (intentional) | `public static native long dx12AsyncFenceCreate()` | `()J` | Creates a fence manager (ID3D12Fence + monitor thread). | `redstone-gpu` | W6 | 0 |
+| 37 | `dx12AsyncFenceDestroy` | stub (intentional) | `public static native void dx12AsyncFenceDestroy(long mgr)` | `(J)V` | Destroys a fence manager. | `redstone-gpu` | W6 | 0 |
+| 38 | `dx12AsyncFenceIsComplete` | stub (intentional) | `public static native boolean dx12AsyncFenceIsComplete(long mgr, long value)` | `(JJ)Z` | True when the manager fence has reached the value. | `redstone-gpu` | W6 | 0 |
+| 39 | `dx12AsyncFenceRegisterCallback` | stub (intentional) | `public static native boolean dx12AsyncFenceRegisterCallback(long mgr, long value, Dx12FenceCallback callback, long timeoutMs)` | `(JJLcom/xgdt/dx12/dx12/Dx12FenceCallback;J)Z` | Registers a Java Dx12FenceCallback invoked off-thread when the fence value completes. | `redstone-gpu` | W6 | 0 |
+| 40 | `dx12AsyncFenceSignal` | stub (intentional) | `public static native boolean dx12AsyncFenceSignal(long mgr, long value)` | `(JJ)Z` | Signals the manager fence with a value. | `redstone-gpu` | W6 | 0 |
+| 41 | `dx12AsyncFenceWait` | stub (intentional) | `public static native boolean dx12AsyncFenceWait(long mgr, long value, long timeoutMs)` | `(JJJ)Z` | Blocks until the manager fence reaches a value. | `redstone-gpu` | W6 | 0 |
+| 42 | `dx12AsyncPrepareCBVBuffers` | stub (intentional) | `public static native boolean dx12AsyncPrepareCBVBuffers(long ctx, long[] buffers)` | `(J[J)Z` | Transitions a batch of buffers to VERTEX_AND_CONSTANT_BUFFER on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
+| 43 | `dx12AsyncPrepareIndexBuffers` | stub (intentional) | `public static native boolean dx12AsyncPrepareIndexBuffers(long ctx, long[] buffers)` | `(J[J)Z` | Transitions a batch of buffers to INDEX_BUFFER on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
+| 44 | `dx12AsyncPrepareTextureViews` | stub (intentional) | `public static native boolean dx12AsyncPrepareTextureViews(long ctx, long[] views)` | `(J[J)Z` | Transitions a batch of texture views to SHADER_RESOURCE on the main list before bundle replay. | `redstone-gpu` | W6 | 0 |
 | 45 | `dx12AsyncRenderBeginFrame` | implemented | `public static native boolean dx12AsyncRenderBeginFrame(long ctx)` | `(J)Z` | Asks the async render thread to acquire the surface and start a frame; false when the previous frame is unfinished. | `redstone-gpu` | W2 | 1 |
 | 46 | `dx12AsyncRenderIsRecordingReady` | implemented | `public static native boolean dx12AsyncRenderIsRecordingReady(long ctx)` | `(J)Z` | True once the async render thread reached the recording-ready barrier. | `redstone-gpu` | W2 | 0 |
 | 47 | `dx12AsyncRenderWaitComplete` | implemented | `public static native boolean dx12AsyncRenderWaitComplete(long ctx, long timeoutMs)` | `(JJ)Z` | Blocks until the async render frame is submitted and presented (or times out). | `redstone-gpu` | W2 | 1 |
@@ -408,7 +457,7 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 98 | `dx12EndCommandList` | implemented | `public static native void dx12EndCommandList(long ctx)` | `(J)V` | Closes the open command list. | `redstone-gpu` | W2 | 1 |
 | 99 | `dx12EndRenderPass` | implemented | `public static native void dx12EndRenderPass(long ctx)` | `(J)V` | Ends the current render pass. | `redstone-gpu` | W2 | 10 |
 | 100 | `dx12EnumerateAdapters` | implemented | `public static native String dx12EnumerateAdapters()` | `()Ljava/lang/String;` | Returns a JSON array describing the DXGI adapters. | `redstone-gpu` | W2 | 1 |
-| 101 | `dx12ExecuteBundle` | implemented | `public static native boolean dx12ExecuteBundle(long ctx, long bundle)` | `(JJ)Z` | Replays a recorded bundle on the main command list and invalidates the PSO cache. | `redstone-gpu` | W6 | 0 |
+| 101 | `dx12ExecuteBundle` | stub (intentional) | `public static native boolean dx12ExecuteBundle(long ctx, long bundle)` | `(JJ)Z` | Replays a recorded bundle on the main command list and invalidates the PSO cache. | `redstone-gpu` | W6 | 0 |
 | 102 | `dx12Fsr4IsActive` | implemented | `public static native boolean dx12Fsr4IsActive()` | `()Z` | True when the FSR4 context exists and its config is enabled. | `redstone-ffx` | W5 | 1 |
 | 103 | `dx12Fsr4IsAvailable` | implemented | `public static native boolean dx12Fsr4IsAvailable()` | `()Z` | True when the AMD FSR4 DLL is loaded and the device can create a context. | `redstone-ffx` | W5 | 1 |
 | 104 | `dx12Fsr4Present` | implemented | `public static native boolean dx12Fsr4Present(long ctx, long surface, long colorTex, long depthTex, long mvTex, int renderW, int renderH)` | `(JJJJJII)Z` | Upscales the render-resolution colour into the acquired back buffer before present; false leaves normal present in charge. | `redstone-ffx` | W5 | 1 |

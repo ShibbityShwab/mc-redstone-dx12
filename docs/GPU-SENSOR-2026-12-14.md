@@ -11,6 +11,11 @@ tier is CPU-only "until a Rust GPU-lease sensor runner exists". The runner now e
 `factory/gpu-probes.json` is the authoritative probe inventory and `scripts/gpu-probes.ps1`
 is the cargo wrapper the factory drives.
 
+> **Later change (2026-12-14, `swarm/bundle-cleanup`):** the two P33 probes
+> `gpu-parallel-bundle` and `native-p33-parallel` were removed with the idle bundle subsystem
+> (`docs/P33-BUNDLE-DELETE-2026-12-14.md`), so the current inventory is **49** probes. The
+> 51-probe results below remain the record of this run.
+
 ## 1. Command
 
 ```powershell

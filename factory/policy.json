@@ -201,7 +201,7 @@
       "runner": "scripts/gpu-probes.ps1",
       "sets": {
         "shader": "representative subset (21 probes) run by the shader tier",
-        "gpu": "all 51 offscreen probes run by the gpu tier"
+        "gpu": "all 49 offscreen probes run by the gpu tier"
       },
       "classification": "cargo 'test result: ok. 1 passed; 0 failed' + audit_log.py policy on the per-probe dll-diag-validation.log (0 errors/corruption, only documented warning 820) + '[dx12-dred] DRED enabled' in dll-diag.log",
       "requires": "GPU lease; D3D12 debug layer; dxc/dxcompiler for RT probes; signed AMD DLLs for FFX probes (missing dependencies are reported as skipped, never as a renderer pass)",

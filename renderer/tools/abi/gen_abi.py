@@ -743,7 +743,11 @@ def parse_rust_exports(text: str) -> tuple[str, dict[str, RustExport]]:
         while pos > 0:
             prev = text.rfind("\n", 0, pos - 1) + 1
             line = text[prev:pos]
-            if line.strip().startswith("//"):
+            # A chunk owns its leading `//` comment block *and* any outer attribute lines
+            # (`#[allow(...)]`, `#[cfg(...)]`) directly above `#[unsafe(no_mangle)]`; otherwise a
+            # stub refresh of the previous function would silently drop them.
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("#["):
                 start = prev
                 pos = prev
             else:

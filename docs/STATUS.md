@@ -466,6 +466,17 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   but is empty; an unsnapshotted addition still fails with `snapshot missing Java declaration`, and a
   second C++/Java exception remains an owner contract decision (now visible in `factory/policy.json`
   `abiContract`). No Java, Rust or native source changed.
+- P33 bundle/executor deletion (2026-12-14, branch `swarm/bundle-cleanup`): the idle
+  bundle/descriptor/fence/executor product path was removed. Java `Dx12AsyncContext` (the only
+  caller of `dx12AsyncDescriptorCreate`/`dx12AsyncBundlePoolCreate`) is deleted, so `Dx12Device`
+  no longer starts 8 worker threads or allocates 8x64 = 512 bundle allocator/list pairs at
+  startup. The four `redstone-gpu` modules, their offscreen tests and `native/async_parallel.rs`
+  are deleted; the 42 ABI exports remain as typed-failure stubs (`false`/`0`/`-1`). ABI stays
+  **197 declarations / 199 exports / 2 orphans**; status is now **140 implemented / 59 intentional
+  stubs / 0 unaccounted** (`gen_abi.py --check`, `--verify-dll` 199/199, `--verify-javap`
+  197/197). The live async submit/present worker (`async_render.rs`, `dx12AsyncRender*`) is
+  unchanged: retiring it still needs a same-DLL A/B. Evidence:
+  [P33-BUNDLE-DELETE-2026-12-14.md](P33-BUNDLE-DELETE-2026-12-14.md).
 - W2 adapter enumeration (2026-12-14): `dx12EnumerateAdapters` now returns the bound adapter JSON
   (`name/luid/vid/did/vram_gb`) instead of null; the settings parser has a real entry.
 - W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),

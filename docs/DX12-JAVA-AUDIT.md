@@ -409,6 +409,13 @@ javadoc at `:1195-1199` says 26.3 moved the batch replay into `FrontendRenderPas
 the mod gone, plus a fixed startup cost and 8 threads. If DirectXmod's future shader-pack path
 wants bundles, it can reintroduce them behind a real call site.
 
+**Landed 2026-12-14 (`swarm/bundle-cleanup`).** `Dx12AsyncContext.java` is deleted, the
+`Dx12Device` init/shutdown calls are gone, the 42 JNI exports are typed-failure stubs, and the
+native bundle/executor/descriptor/fence modules + tests are deleted. The batch path in
+`Dx12RenderPassBackend` had already been replaced by the serial shim. The export surface stays at
+197 declarations / 199 exports (now 140 implemented / 59 intentional stubs). Evidence:
+`P33-BUNDLE-DELETE-2026-12-14.md`.
+
 ---
 
 ### 2.11 MEDIUM — `allocateGpuMapped` can wrap onto a slot the GPU is still reading, and has no size guard
@@ -838,8 +845,8 @@ verified arithmetically), and the composite ordering (before hand + GUI) is corr
 
 | Item | Location | Size |
 |---|---|---|
-| Parallel bundle recording (`tryParallelDrawMultipleIndexed` + helpers) | `Dx12RenderPassBackend.java:688-1254` | ~430 lines, zero call sites |
-| `Dx12AsyncContext` | whole file | 226 lines |
+| Parallel bundle recording (`tryParallelDrawMultipleIndexed` + helpers) | `Dx12RenderPassBackend.java:688-1254` | ~430 lines, zero call sites — **removed 2026-12-14** |
+| `Dx12AsyncContext` | whole file | 226 lines — **deleted 2026-12-14** |
 | 24 `public static long gProf*` globals + the 60-line report/reset block | `Dx12RenderPassBackend.java:540-573`, `Dx12CommandEncoderBackend.java:680-748` | ~110 lines |
 | Staging pool graveyard | `Dx12TransientMemory.java:79-106`, `:263-286`, `:425-445` | ~60 lines |
 | P38 lightmap / P27 atlas dump / P6 readback diagnostics | `Dx12Device.java:70-94,180-190`, `Dx12CommandEncoderBackend.java:60-78,317-328,626-666`, `Dx12GpuSurface.java:144-193` | ~150 lines, all `LOG_VERBOSE` or dead |

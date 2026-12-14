@@ -1297,8 +1297,6 @@ pub struct CommandStats {
     pub descriptor_pushes: u64,
     /// Descriptors written into the ring.
     pub descriptors_written: u64,
-    /// `ExecuteBundle` replays.
-    pub bundles_executed: u64,
     /// `setPipeline` fast-path hits.
     pub pipeline_fast_paths: u64,
     /// Draw-state invalidations (`rebindOwnDrawState` and its guard).
@@ -1313,7 +1311,7 @@ impl CommandStats {
         format!(
             "lists={}/{} submits={} empty={} barriers={} uav_barriers={} copies={} bytes={} \
              repacks={} clears={} passes={} draws={} indirect={} dispatches={} pushes={} \
-             descriptors={} fastpaths={} rebinds={} bundles={} deletes={}",
+             descriptors={} fastpaths={} rebinds={} deletes={}",
             self.lists_begun,
             self.lists_ended,
             self.submits,
@@ -1332,7 +1330,6 @@ impl CommandStats {
             self.descriptors_written,
             self.pipeline_fast_paths,
             self.rebinds,
-            self.bundles_executed,
             self.deletes_flushed
         )
     }
@@ -3568,29 +3565,6 @@ impl CommandContext {
         self.draw.invalidate();
         self.stats.rebinds += 1;
         counter!("gpu.cmd.rebind").inc();
-    }
-
-    /// Replay a recorded bundle on the open list.
-    ///
-    /// The P33 path records the same draw-dense segment in parallel bundles and replays them here
-    /// in pass order. A bundle does not inherit the parent's descriptor heaps, so its recorder
-    /// bound the same draw heap the session's list binds at `begin` (the caller's contract).
-    ///
-    /// The parent list's bound PSO/root signature after `ExecuteBundle` are whatever the bundle
-    /// left behind, so this invalidates the draw-state fast path exactly like
-    /// [`Self::rebind_own_draw_state`] (the oracle's `cachedPso = nullptr` after
-    /// `dx12ExecuteBundle`, `native/src/jni_bridge_p33.cpp:870-874`).
-    pub fn execute_bundle(
-        &mut self,
-        bundle: &ID3D12GraphicsCommandList,
-    ) -> Result<(), CommandError> {
-        let list = self.require_list("executeBundle")?;
-        // SAFETY: the parent list is open and the bundle was closed by its recorder.
-        unsafe { list.ExecuteBundle(bundle) };
-        self.draw.invalidate();
-        self.stats.bundles_executed += 1;
-        counter!("gpu.cmd.bundles").inc();
-        Ok(())
     }
 
     /// Draw indexed geometry inside the open render pass.

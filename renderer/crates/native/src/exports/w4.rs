@@ -323,7 +323,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseDispa
 }
 
 // Offscreen hand-denoiser measurement with the real shaders and the real AMD denoiser.
-// note: 0 Java call sites; offline acceptance probe
+// note: INTENTIONAL STUB: diagnostic A/B measurement string; no product path
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtHandDenoiseMeasure(
     mut env: EnvUnowned<'_>,

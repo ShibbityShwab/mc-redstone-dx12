@@ -50,17 +50,13 @@
 #![allow(dead_code)]
 
 pub mod adapter;
-pub mod bundle;
 pub mod caps;
 pub mod cmd;
 pub mod contracts;
 pub mod descriptor;
-pub mod descriptor_partition;
 pub mod device;
 pub mod error;
-pub mod executor;
 pub mod fence;
-pub mod fence_manager;
 pub mod footprint;
 pub mod heap;
 pub mod pipeline;
@@ -71,11 +67,6 @@ pub mod swapchain;
 pub use adapter::{
     ALLOW_UNSUPPORTED_ENV, AdapterClass, AdapterEntry, AdapterInfo, AdapterList, AdapterLuid,
     AdapterSelection, PRODUCT_REQUIREMENT, product_gate,
-};
-pub use bundle::{
-    BUNDLE_BATCHES_PER_FRAME, BUNDLE_FRAME_SLOTS, BUNDLE_SLOTS_PER_WORKER, BundleError, BundlePool,
-    BundleRecorder, BundleStats,
-    DRAW_INDEXED_ARGUMENT_STRIDE as BUNDLE_DRAW_INDEXED_ARGUMENT_STRIDE,
 };
 pub use caps::{
     CAPS_TAG, DeviceCaps, GraphicsAdvisory, GraphicsFailure, GraphicsGate, Options12,
@@ -104,10 +95,6 @@ pub use descriptor::{
     FrameViewPlan, FrameViewStats, Sampler, SamplerHeap, TextureView, ViewKind,
     heap_slot_to_table_slot, resource_layer_probe,
 };
-pub use descriptor_partition::{
-    ASYNC_FRAME_SLOTS, MAX_ASYNC_WORKERS, PartitionError, PartitionedDescriptorAllocator,
-    RegionLayout,
-};
 /// Alias matching the porting manifest's module name (`redstone-gpu::format`).
 pub use device::formats as format;
 pub use device::{
@@ -115,11 +102,7 @@ pub use device::{
     FormatSupport, Queue, device_smoke_test, formats, resolve_validation_plan,
 };
 pub use error::GpuError;
-pub use executor::{AsyncExecutor, EXECUTOR_FRAMES_IN_FLIGHT, ExecutorError, ExecutorStats};
 pub use fence::{DEFAULT_WAIT_TIMEOUT, Fence, FenceValues};
-pub use fence_manager::{
-    AsyncFenceManager, CallbackOutcome, FenceCallback, FenceManagerStats, callback_outcome,
-};
 pub use heap::{
     DescriptorHeap, DescriptorHeapType, FrameSlotSpace, HeapBudget, HeapError, HeapSlot,
     PushAllocation, PushRing, PushRingConfig, PushTableLayout, PushWrite, SlotAllocator,

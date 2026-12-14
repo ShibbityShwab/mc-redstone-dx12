@@ -235,10 +235,11 @@ invocation; device/heaps/descriptors/`pushDescriptors`; blit/HUD/HDR pipeline + 
   no Java declaration/caller, ABI parity only). `dx12RtGbufferWaterMask` stays an **intentional stub** (superseded
   by `dx12RtGbufferFrame`'s `waterMask` argument). Neither is on the adapter path.
 - P33 parallel-bundle subsystem: `Dx12AsyncContext.java` (8 workers, enabled by default), `jni_bridge_p33`
-  bundle/executor exports, `dx12_async_{bundle,executor,descriptor,fence}.cpp`. **Ported 2026-12-14** as
-  `renderer/crates/native/src/async_parallel.rs` (42 exports implemented). The Java tree still has no LOD bundle
-  consumer and the async path measured 62.6 fps vs 66.1 sync, so it is infrastructure, not a product-path win
-  (`docs/STATUS.md`). The earlier "dead machinery — decide before W2" note is retired.
+  bundle/executor exports, `dx12_async_{bundle,executor,descriptor,fence}.cpp`. **Ported 2026-12-14, then
+  deleted the same day** as an idle product path: the only Java caller (`Dx12AsyncContext`) recorded no
+  bundle and started an 8-thread pool + 512 bundle allocator/list pairs. The 42 exports stay as
+  typed-failure stubs (`docs/P33-BUNDLE-DELETE-2026-12-14.md`). The five live async-render exports
+  (`async_render.rs`) are a different subsystem and remain.
 - Past-bug probes: `DX12_DIAG_GREEN/WHITE/GRAY`, `dx12_diag_*.flag`, `uv2viz`, `lightmapviz`, `dumpshader`
   (`Dx12ShaderCompiler.java:29-105`); `gbuffer`/`KEY_LEGACY_GBUFFER` (`Dx12Config.java:67-71`).
 - `Dx12BenchEntrypoint.DEFAULT_OUT` hardcoded author path (`:73-74`).

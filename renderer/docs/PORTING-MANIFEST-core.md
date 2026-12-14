@@ -139,7 +139,9 @@ module is accepted only when its row's acceptance test is green.
 
 ## 6. Open questions / spikes (blockers are marked ★)
 
-1. ★ **Is the P33 async render thread worth porting?** It is ~470 lines of four-event state machine whose
+1. ★ **Is the P33 async render thread worth porting?** (The P33 *bundle/executor* half is resolved:
+   deleted 2026-12-14, `docs/P33-BUNDLE-DELETE-2026-12-14.md`; this question is about the live
+   `async_render.rs` submitter.) It is ~470 lines of four-event state machine whose
    documented failure modes (`gAsyncOwnsPresent` double present, the async-timeout latch open in
    `docs/DX12-JAVA-AUDIT.md` §2.9) cost more debug time than the measured win. Plan: W2 ships synchronous
    submit; A/B against the oracle on `bench/scenarios/` with `-Determinism`; port C15 only on a
@@ -202,8 +204,8 @@ Crate-level edges (compiler-enforced, no cycles): `diag` ← none; `gpu::{format
 | Item | Cite | Why | Replacement |
 |---|---|---|---|
 | `SegmentedDescriptorAllocator` | `C:dx12_descriptor_allocator.{h,cpp}` (126/145) | **zero call sites** outside its own TUs (verified across all `.h/.cpp`) | `gpu::descriptor_ring` |
-| `AsyncFenceManager` | `C:dx12_async_fence.cpp` (251) | **superseded 2026-12-14** — ported as `async_parallel::fence_*` (implemented, not a product path); the 26.4 Java fast path has no consumer | `async_parallel::fence_*` (kept for ABI/parallel infrastructure); `gpu::fence::wait` remains the synchronous path |
-| `MainCommandExecutor`, `BundleRecorder`, `PartitionedDescriptorAllocator` | `C:dx12_async_{executor,bundle,descriptor}.{h,cpp}` | **superseded 2026-12-14** — ported as `async_parallel` (implemented); the Java fast path that originally drove them is still dead on 26.4 (`J:Dx12RenderPassBackend.java` 1026–1031; `AGENTS.md` §7 item 6) and the async path measured slower | `async_parallel` infrastructure is kept for ABI parity; product draws stay serial |
+| `AsyncFenceManager` | `C:dx12_async_fence.cpp` (251) | **deleted 2026-12-14** — ported, then removed as an idle product path; the 42 exports are typed-failure stubs | ABI stubs only (`docs/P33-BUNDLE-DELETE-2026-12-14.md`); `gpu::fence::wait` remains the synchronous path |
+| `MainCommandExecutor`, `BundleRecorder`, `PartitionedDescriptorAllocator` | `C:dx12_async_{executor,bundle,descriptor}.{h,cpp}` | **deleted 2026-12-14** — ported, then removed: the Java fast path that originally drove them was dead on 26.4 and the async path measured slower on different DLLs | ABI stubs only; product draws stay serial |
 | Bespoke frame interpolation `fg*` | `C:dx12_device.cpp` 6618–7008 | superseded by FFX Frame Generation (`amd_fg`, `fgWrapped`) | `dx12SetFrameGenParams` is an implemented compatibility shim over AMD FG legacy knobs (§6.7) |
 | DXR chess-box demo | `C:dx12_raytracing.cpp` 566–1145 | no Java caller; standalone-only (`dxrDemoStandalone` 1296) | delete; R1 smoke test is the capability proof |
 | Debug readback/BMP/ASCII dumpers | `C:dx12_device.cpp` 5776–6131 | dev-loop-only; writes `dx12_dump_*.bmp` into the CWD | `diag/readback` texel decode only |

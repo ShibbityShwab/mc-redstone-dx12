@@ -15,6 +15,14 @@ import java.nio.file.StandardCopyOption;
  *
  * The DLL is extracted from the mod JAR into {@code <user.dir>/dx12mod/}
  * so the launcher's working directory always holds a copy that matches the JAR.
+ *
+ * <p>2026-12-14: the idle P33 parallel-bundle / descriptor / fence / executor product path was
+ * deleted. The {@code dx12AsyncBundle*}, {@code dx12AsyncDescriptor*}, {@code dx12AsyncFence*},
+ * {@code dx12AsyncExecutor*}, {@code dx12AsyncPrepare*}, {@code dx12AsyncCurrentFrame*} and
+ * {@code dx12ExecuteBundle} declarations remain only for ABI v1 symbol parity (199 exports); their
+ * native bodies are typed-failure stubs ({@code false}, {@code 0}, or {@code -1}). The live async
+ * submit/present worker ({@code dx12InitAsyncRenderer}, {@code dx12AsyncRender*},
+ * {@code dx12AsyncSendCommandsReady}) is a different family and is unchanged.
  */
 public final class Dx12Native {
     private static boolean loaded = false;

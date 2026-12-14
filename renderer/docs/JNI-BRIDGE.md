@@ -373,11 +373,8 @@ cannot resurrect it while it is queued. Buffers are unmapped before deferral.
 * **Async submit/present worker — wired in W5.s (§19)**: `dx12InitAsyncRenderer`,
   `dx12DestroyAsyncRenderer`, the five `dx12AsyncRender*`/`dx12AsyncSendCommandsReady` handshake and
   `dx12ClearAsyncRenderCtx` drive a real worker thread (`async_render.rs`). The **parallel-bundle /
-  executor / descriptor / fence** `dx12Async*` family is implemented in W6 (§20): the production
-  `Dx12AsyncContext` constructor now receives a non-zero descriptor allocator and bundle pool, so
-  its "P33 async init failed" fallback no longer triggers. The bundle recording/executor exports
-  have no live Java caller in this tree because 26.4 removed the per-draw vertex/index arrays from
-  `RenderPass.Draw`; the native subsystem is exercised by the W6 offscreen tests (§20.4).
+  executor / descriptor / fence** `dx12Async*` family was ported in W6 and **deleted on
+  2026-12-14** as an idle product path; its 42 exports are typed-failure stubs (§20).
 * **RT beyond W4.10**: `dx12RtGlassMask` is wired and now non-empty when the scene has glass-classified
   translucency (the material store classifies it on either upload order, `RT.md` §18).
   `dx12RtGbufferConfigure/Frame/Status`, `dx12RtHandDenoiseConfigure/Dispatch/Status` and the
@@ -1027,9 +1024,8 @@ are delivered. What remains on the visible-frame path, in priority order:
 3. **HDR push — closed (W5.8)**: `dx12SetHdrConfig`/`dx12GetHdrStatus` (§7.1 gap 3).
 4. **The async submit/present worker — delivered (W5.s)**: `dx12InitAsyncRenderer` starts a real
    worker and the five handshake exports drive the Java `submit()` flow (§19). The parallel-bundle
-   family is implemented in W6 (§20): `Dx12AsyncContext` initializes on non-zero handles; its
-   recorder/executor exports have no live Java caller only because 26.4 removed the per-draw
-   vertex/index arrays. Timestamp query pools are delivered (§4.7/§6.5); only
+   family was ported in W6 and deleted as an idle path on 2026-12-14 (§20); its exports are
+   typed-failure stubs. Timestamp query pools are delivered (§4.7/§6.5); only
    `dx12GetTimestampNow` remains a documented `0` tombstone.
 
 ### 6.4 Render-pass / draw harness — delivered (W3.4)
@@ -2506,146 +2502,57 @@ python renderer/tools/abi/stub_audit.py
 exports=199 implemented=182 stubs=17
 ```
 
-The 17 remaining stubs are the intentional list (`intentional_stubs.txt`): NGX/XeSS providers,
-the texture-readback diagnostics, the two hidden-window probes and the orphan water-mask export.
-The W6 parallel-bundle family is implemented (§20.1); the current count is §20.5.
+That block is the W5.s record. After the 2026-12-14 P33 removal the live counts are
+**199 exports / 140 implemented / 59 intentional stubs** (`intentional_stubs.txt`: the original 17
+NGX/XeSS, diagnostic, hidden-window and water-mask stubs plus the 42 removed bundle family). The
+current state is §20.3.
 
-## 20. W6 P33 parallel-bundle / descriptor / fence / executor subsystem
+## 20. W6 P33 parallel-bundle / descriptor / fence / executor subsystem (removed 2026-12-14)
 
-This is the native half of the frozen oracle's P33 path
-(`native/src/dx12_async_{descriptor,fence,bundle,executor}.{h,cpp}` and
-`native/src/jni_bridge_p33.cpp`). The 42 exports that were the audit's unaccounted stubs are now
-implemented; two of them (`dx12AsyncDescriptorCreate`, `dx12AsyncBundlePoolCreate`) are on the
-live `Dx12Device` constructor path through `Dx12AsyncContext`.
+The native half of the frozen oracle's P33 path (`native/src/dx12_async_{descriptor,fence,bundle,executor}.{h,cpp}`
+and `native/src/jni_bridge_p33.cpp`) was ported in W6 and then **deleted on 2026-12-14** as an idle
+product path: the only Java caller (`Dx12AsyncContext`) created the descriptor allocator and the
+bundle pool at startup, recorded no bundle, and had no caller for its own accessors. The full
+deletion list, evidence and ABI proof are in `docs/P33-BUNDLE-DELETE-2026-12-14.md`.
 
-### 20.1 Implementation map
+### 20.1 What remains
 
-| Export family | JNI layer | Typed object (`redstone-gpu`) |
-|---|---|---|
-| `dx12AsyncDescriptor{Create,Destroy,RegionBase,Allocate,ResetFrame,GpuHandle,WriteCBV,WriteSRV}` | `async_parallel.rs` `p33_descriptor_*` | `descriptor_partition::PartitionedDescriptorAllocator` |
-| `dx12AsyncFence{Create,Destroy,Signal,Wait,IsComplete,RegisterCallback}` | `async_parallel.rs` + `bridge::async_fence_register_callback` | `fence_manager::AsyncFenceManager` |
-| `dx12AsyncBundlePool{Create,Destroy}`, `dx12AsyncBundle{Begin,End,SetPipelineState,SetDescriptorTable,SetVertexBuffer,SetIndexBuffer,Draw,DrawIndexed,DrawIndexedIndirect}`, `dx12AsyncBundleRecordPartition{,Shared}` | `async_parallel.rs` `p33_bundle_*` + `bridge::async_bundle_record_partition` | `bundle::BundlePool` / `bundle::BundleRecorder` |
-| `dx12AsyncExecutor{Create,Destroy,TryBeginFrame,AddBundle,AddTransition,EndFrame,LastFenceValue,IsFrameInProgress,WaitFrame}` | `async_parallel.rs` `p33_executor_*` | `executor::AsyncExecutor` |
-| `dx12ExecuteBundle`, `dx12AsyncPrepare{CBV,Index,TextureViews}`, `dx12AsyncCurrentFrame{Slot,Value}` | `async_parallel.rs` + `CommandContext::{execute_bundle,transition_buffer,transition_texture}` | `cmd::CommandContext` |
+* The **42 ABI exports** keep their names and descriptors and are typed-failure stubs in
+  `native/src/exports/w6.rs`: `false` (booleans), `0` (handles / fence values), `-1`
+  (`dx12AsyncCurrentFrame{Slot,Value}`, `dx12AsyncDescriptor{Allocate,RegionBase}`) and a no-op
+  (destructors / `DescriptorResetFrame`). No handle table, device access or allocation remains.
+* `abi_manifest.json` marks all 42 `status: stub`; `intentional_stubs.txt` carries the reason;
+  `ABI.md` is regenerated. The ABI status is **140 implemented / 59 intentional stubs / 0
+  unaccounted** with 199 exports.
+* The **live async submit/present worker** is §19 (`async_render.rs`); it is untouched and still
+  wired from `Dx12CommandEncoderBackend`.
+* `CommandContext::execute_bundle`, `Bridge.parallel`, the `BridgeError::{Partition,Bundle,Executor}`
+  variants and the P33 GPU tests are gone; the `gpu-parallel-bundle` / `native-p33-parallel`
+  factory probes are removed (GPU probe set 51 -> 49).
 
-Ownership: `Bridge.parallel: ParallelState` holds four generation-checked `HandleTable`s
-(descriptors, pools, fences, executors) plus one for recorded bundles. Every export resolves a
-stale/unknown handle to the ABI's `false`/`0`/`-1` with one `[dx12-native] …` line — never a raw
-pointer dereference.
+### 20.2 Removed contract record (for the frozen-A/B lane)
 
-### 20.2 Contracts the subsystem enforces
+Kept here because the C++ oracle still has the subsystem and an A/B rebuild may re-enter this
+code. The typed objects were: `PartitionedDescriptorAllocator` (4 frame slots x N workers, atomic
+bump, `-1` on exhaustion), `AsyncFenceManager` (own `ID3D12Fence` + monitor thread, callbacks off
+the lock), `BundlePool`/`BundleRecorder` (64 allocator/list pairs per worker, 17th batch typed
+`QuotaExhausted`), `AsyncExecutor` (4 x allocator/list + own fence, barriers before bundles).
+Recorded bundles were returned as generation-checked handles, not raw COM pointers. The old
+`dx12AsyncBundleRecordPartition` marshalled 18 parallel arrays.
 
-* **Descriptor partition.** `PartitionedDescriptorAllocator::new(draw_heap, workers)` splits
-  each draw-heap section exactly like the oracle:
-  `base = frameSlot * frameSlots + syncReserve + worker * slotsPerRegion`, with the shipped
-  numbers `frameSlots=4`, `syncReserve=131072`, `slotsPerRegion=3072` for 8 workers
-  (`heapSlots=622592`). Regions are disjoint; allocation is an atomic bump with a typed
-  `Exhausted` instead of wrapping. `write_cbv` requires a 256-byte aligned range and a fully
-  in-bounds buffer span; `write_srv` stages from the view's **CPU mirror**
-  (`TextureView::copy_source`), so `CopyDescriptorsSimple` can never read a shader-visible heap
-  (ERROR 654).
-* **Bundle heap identity.** A D3D12 bundle does not inherit the parent's descriptor heaps. The
-  recorder binds the session draw heap once at `begin`, and the parent list binds the *same* heap
-  (Bridge encoders already `set_draw_heap(session.draw_heap)`); a mismatch is debug-layer
-  ERROR 693 (`Bundle descriptor heaps must match direct command list descriptor heaps`) and was
-  the first defect this test caught.
-* **Allocator rotation.** Per worker: `4` frame slots × `16` batches = `64` allocator/list
-  pairs. The 17th batch in one frame is a typed `QuotaExhausted` (the caller falls back to serial
-  recording for that segment). The frame slot is `fenceValue % 4`, the same section the draw heap
-  and the parent list use.
-* **Executor ordering.** `end_frame` encodes every queued barrier **before** the bundles (bundles
-  may not contain barriers), replays bundles in insertion order (overlap/blend is
-  order-dependent), closes, executes and signals the executor's own fence. `try_begin_frame` is
-  non-blocking: a slot whose previous submission has not completed returns `false`; it never
-  waits on the GPU. `wait_frame`/`dx12AsyncExecutorWaitFrame` is the only blocking call.
-* **Parent replay cache.** `dx12ExecuteBundle` invalidates the parent's `setPipeline` fast path
-  (`cachedPso = nullptr` in the oracle) because the bundle's bindings survive into the parent
-  list.
-* **`dx12AsyncCurrentFrame{Slot,Value}`.** Both read the encoder's **last submitted queue-fence
-  value** (`CommandContext::last_submit`), which is the oracle's `ctx->fenceValue`; the slot is
-  `value % draw-heap sections`. A never-submitted encoder reports slot 0 / value 0.
-* **JNI callback contract.** `dx12AsyncFenceRegisterCallback` stores a `Global<JObject>` and hands
-  the fence manager a closure that calls `onFenceComplete(JZ)V` through
-  `JavaVM::attach_current_thread`; the callback runs on the `dx12-async-fence` monitor thread.
-  The manager never invokes it while holding its pending-callback lock, and the bridge mutex is
-  released before the manager call, so a callback can safely call another native export.
-  `timeoutMs == 0` means "no timeout" (the ABI's convention); an already-complete value fires
-  the callback immediately on the registering thread.
-* **No nested lock waits.** Blocking operations (`dx12AsyncFenceWait`,
-  `dx12AsyncFenceRegisterCallback`'s immediate path, `dx12AsyncExecutorWaitFrame`) clone the
-  `Arc` under the bridge lock and drop it before entering the object. Bundle recording takes only
-  the target worker's `Mutex<BundleRecorder>` (bridge → worker order, never the reverse).
+The old verification (2026-12-14, GPU lease) is preserved in the git history of this section; its
+two tests were `crates/gpu/tests/parallel_bundle_gpu.rs` and
+`state::tests::the_p33_parallel_subsystem_initializes_and_replays_a_bundle`, both deleted with the
+path. No same-DLL A/B was performed for the async submitter, so §19 stays.
 
-**Deviation from the frozen ABI:** `dx12AsyncBundleEnd` returns an opaque generation-checked
-handle, not the raw `ID3D12GraphicsCommandList*`. `dx12ExecuteBundle`/`dx12AsyncExecutorAddBundle`
-accept that handle and resolve it to a live COM list. Java never dereferences the value (it only
-passes it back), so the contract is unchanged for every caller; a stale bundle now fails typed
-instead of executing a freed list. This is what makes the export safe to keep across frames.
-
-### 20.3 Java-facing behaviour
-
-`Dx12AsyncContext` (constructed from `Dx12Device`) calls
-`dx12AsyncDescriptorCreate(workers)` and `dx12AsyncBundlePoolCreate(workers)` with the default
-8 workers. Both now return non-zero (evidence below), so the constructor logs
-`[dx12] P33 async ready: 8 workers` instead of the previous
-`[dx12] P33 async init failed (descriptor=0x0 bundle=0x0); falling back to serial recording`.
-`frameSlot`/`frameValue`/`resetFrame` work; `close()` destroys the pool then the allocator.
-
-**Remaining Java gap (reported, not stubbed):** the bundle recording/executor exports have no
-live Java caller in the 26.4 tree. `Dx12RenderPassBackend.drawMultipleIndexed` is now a
-compatibility shim because 26.4 removed `RenderPass.Draw`'s per-draw vertex/index buffers (the
-`Dx12AsyncContext` javadoc still describes the 26.3 path). Therefore the native subsystem is
-complete and validation-clean, but the LOD fps delta (62.6 vs C++ 91.1) cannot close from the
-native side alone: the Java LOD/shader-pack recorder must be re-expressed against the 26.4
-`RenderPass.Draw` contract and call the `dx12AsyncBundle*`/`dx12ExecuteBundle` exports. That is a
-Java change outside this task's write scope.
-
-### 20.4 Verification (no Minecraft, GPU lease)
-
-```powershell
-python factory/cli.py lease acquire --kind gpu --owner w6-bundle --ttl 900 --json
-$env:DX12_WORKSPACE = (Get-Location).Path
-$env:DX12_DEBUG_LAYER = "1"
-cd renderer
-cargo test -p redstone-gpu --lib
-cargo test -p redstone-gpu --test parallel_bundle_gpu -- --ignored --nocapture
-cargo test -p redstone-native --lib state::tests::the_p33_parallel_subsystem_initializes_and_replays_a_bundle -- --ignored --nocapture
-python tools/abi/stub_audit.py --json
-python tools/abi/gen_abi.py --check
-python factory/cli.py lease release --kind gpu --id <leaseId>
-```
-
-Measured on 2026-12-14 (RX 9070 XT, `DX12_DEBUG_LAYER=1`):
+### 20.3 Build / ABI state (after removal)
 
 ```text
-[dx12-async] descriptor allocator ready: handle=0x0000000100000001 workers=8 frameSlots=4
-             syncReserve=131072 slotsPerRegion=3072 heapSlots=622592
-[dx12-async] bundle recorder pool ready: handle=0x0000000100000001 workers=8 slotsPerWorker=64
-[dx12-async] P33 init ok: descriptor=0x0000000100000001 pool=0x0000000100000001
-[dx12-async] fence manager ready: handle=0x0000000100000001 fence=own queue=direct monitor=thread
-[dx12-async] executor ready: handle=0x0000000100000001 framesInFlight=4 (allocator+list ring, own fence)
-[dx12-async] fence manager destroyed: callbacks=1 pending=0 completed=1 timedOut=0 avgWait=0us
-
-PASS: descriptor partition (4x2, 12288 slots/region), bundle replay rendered 512 red pixels of
-      64x8, executor frames=2 bundles=1 barriers=2, fence value 7 completed;
-      validation=on clean=yes (corruption=0 error=0 warning=0 info=0 message=0 unknown=0)
-```
-
-`cargo test --workspace` is green (the pre-existing `surface_dump` atomic-write test needs a
-writable `TMP`/`TEMP`; it passes with `renderer/.tmp`), `cargo clippy --workspace --all-targets -- -D
-warnings` is clean, `cargo fmt --all -- --check` is clean and `cargo build --workspace --release
---locked` succeeds.
-
-### 20.5 Build / ABI state (W6)
-
-```text
-dumpbin /exports renderer/target/release/redstone_native.dll | Java_* -> 199
-python renderer/tools/abi/gen_abi.py --check
-  OK java=197 exports=199 manifest=199 orphans=2 cpp_sources=13
 python renderer/tools/abi/stub_audit.py --json
-  exports=199 implemented=182 stubs=17 intentional=17 unaccounted=[]
+  exports=199 implemented=140 stubs=59 intentional=59 unaccounted=[]
+python renderer/tools/abi/gen_abi.py --check
+  OK java=197 exports=199 manifest=199 orphans=2 implemented=140 stubs=59 unaccounted=0
+     signatures=197 cpp_sigs=197 cpp_sig_exceptions=1 additions=0 mode=v1 doc=fresh regen=safe
+python renderer/tools/abi/gen_abi.py --verify-dll renderer/out/dx12_mc.dll
+  expected=199 actual=199 missing=0 extra=0 additions=0
 ```
-
-The 42 previously unaccounted W6 exports are implemented. `abi_manifest.json`/`ABI.md` still carry
-their pre-W6 "dead" notes (not in this task's write scope); `gen_abi.py --check` passes because the
-export surface and signatures did not change.

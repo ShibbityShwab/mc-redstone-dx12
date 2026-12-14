@@ -21,3 +21,45 @@ dx12SetNgxConfig # AMD-only product: no NGX/DLSS path
 dx12SetXessConfig # AMD-only product: no XeSS path
 dx12XessIsActive # AMD-only product: XeSS removed; no product path
 dx12XessIsAvailable # AMD-only product: XeSS removed; no product path
+dx12AsyncDescriptorCreate # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorDestroy # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorRegionBase # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorAllocate # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorResetFrame # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorGpuHandle # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorWriteCBV # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncDescriptorWriteSRV # P33 descriptor partition deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundlePoolCreate # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundlePoolDestroy # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleBegin # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleEnd # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleSetPipelineState # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleSetDescriptorTable # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleSetVertexBuffer # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleSetIndexBuffer # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleDrawIndexed # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleDraw # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleDrawIndexedIndirect # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleRecordPartition # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncBundleRecordPartitionShared # P33 bundle recorder pool deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceCreate # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceDestroy # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceSignal # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceWait # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceIsComplete # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncFenceRegisterCallback # P33 fence manager deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorCreate # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorDestroy # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorTryBeginFrame # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorAddBundle # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorAddTransition # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorEndFrame # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorLastFenceValue # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorIsFrameInProgress # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncExecutorWaitFrame # P33 executor deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12ExecuteBundle # bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncPrepareCBVBuffers # bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncPrepareIndexBuffers # bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncPrepareTextureViews # bundle replay path deleted 2026-12-14; typed-failure stub; 0 Java call sites
+dx12AsyncCurrentFrameSlot # bundle frame counter deleted 2026-12-14; typed-failure stub (-1); 0 Java call sites
+dx12AsyncCurrentFrameValue # bundle frame counter deleted 2026-12-14; typed-failure stub (-1); 0 Java call sites

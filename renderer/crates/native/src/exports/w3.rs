@@ -94,6 +94,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpSurfaceToPpm(
 }
 
 // Dumps a texture to dx12_dump_<tag>.bmp and logs an ASCII thumbnail.
+// note: INTENTIONAL STUB: diagnostic texture dump; DEBUG/verbose only
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12DumpTextureToFile(
     mut env: EnvUnowned<'_>,
@@ -119,6 +120,7 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackSurfacePix
 }
 
 // Waits idle and reads a 3x3 RGBA sample from a texture (int[36]).
+// note: INTENTIONAL STUB: diagnostic 3x3 readback; LOG_VERBOSE only
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReadbackTexturePixels(
     mut env: EnvUnowned<'_>,

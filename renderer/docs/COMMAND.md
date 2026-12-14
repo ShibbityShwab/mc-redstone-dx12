@@ -163,55 +163,23 @@ presented=240 submitFailures=1 presentFailures=0 …`, `debug_layer=1 error_line
 `removed_reason=0x00000000`. The JNI wiring and the full evidence are in
 `JNI-BRIDGE.md` §19.
 
-## 3.2 Parallel bundle recording and the main executor (W6 / P33)
+## 3.2 Parallel bundle recording and the main executor (removed 2026-12-14)
 
-`cmd` is also the parent-list half of the parallel-bundle subsystem. The typed objects live in
-`redstone-gpu::{descriptor_partition, fence_manager, bundle, executor}`; the JNI surface is
-`native/src/async_parallel.rs` and the contracts are `JNI-BRIDGE.md` §20.
+The P33 descriptor-partition / fence-manager / bundle-recorder / executor subsystem was **deleted**
+as an idle product path. Java's `Dx12AsyncContext` was the only caller (at `Dx12Device` startup)
+and it recorded no bundle; it created an 8-thread pool, a partitioned descriptor allocator and a
+bundle pool of 8 × 64 = 512 allocator/list pairs at startup. The modules
+`redstone-gpu::{bundle, executor, descriptor_partition, fence_manager}`,
+`crates/gpu/tests/parallel_bundle_gpu.rs`, `native/src/async_parallel.rs` and
+`Dx12AsyncContext.java` are gone, as is `CommandContext::execute_bundle`.
 
-| Piece | Type | Contract |
-|---|---|---|
-| descriptor partition | `descriptor_partition::PartitionedDescriptorAllocator` | draw heap split into 4 frame slots × N workers; `base = slot*frameSlots + syncReserve + worker*slotsPerRegion`; atomic bump, typed exhaustion, CPU-mirror SRV copies |
-| fence manager | `fence_manager::AsyncFenceManager` | own `ID3D12Fence` + `SetEventOnCompletion` monitor thread; registration/timeout/cancel outcomes; callbacks invoked outside the lock |
-| bundle recorder | `bundle::BundlePool` / `BundleRecorder` | per-worker `D3D12_COMMAND_LIST_TYPE_BUNDLE` allocators: 4 frame slots × 16 batches; **the 17th batch in one frame is a typed rejection**, not a reset of an in-flight allocator |
-| executor | `executor::AsyncExecutor` | 4 × (`DIRECT` allocator, list) + own fence; non-blocking `try_begin_frame`; barriers then bundles in order; `end_frame` executes and signals |
-| parent replay | `CommandContext::execute_bundle` | `ExecuteBundle` on the open list, then `DrawState::invalidate` (the bundle's PSO/root signature survive into the parent) |
+The 42 ABI symbols remain as typed-failure stubs (`false` / `0` / `-1`), so the ABI is unchanged
+at 197 Java declarations / 199 exports. The authority for the removal, the exact deletion list and
+the verification record is `docs/P33-BUNDLE-DELETE-2026-12-14.md`; the per-export status is in
+`ABI.md`, and `JNI-BRIDGE.md` §20 keeps the removed contracts for reference.
 
-Rules that are tests, not comments:
-
-* **The parent list binds the bundle's heap.** A bundle does not inherit descriptor heaps; the
-  recorder binds `DrawHeap::raw()` at `begin` and the session encoder already holds the same
-  `Arc<DrawHeap>`. A mismatch is debug-layer ERROR 693 (caught by
-  `crates/gpu/tests/parallel_bundle_gpu.rs`).
-* **Buffers are prepared on the parent.** Bundles cannot contain `ResourceBarrier`; the caller
-  transitions the CBV/vertex buffers and index buffers (and samples)
-  through `CommandContext::{transition_buffer,transition_texture}` before replay — the
-  `dx12AsyncPrepare*` exports do exactly that for Java.
-* **Bundles replay in insertion order**, after every queued barrier, and `end_frame` never waits
-  for the GPU. `try_begin_frame` refuses a slot whose previous fence has not completed.
-* **One lock per worker.** `BundlePool` keeps `Mutex<BundleRecorder>` per worker, so the bridge
-  mutex is the only cross-worker serializer; no path takes the bridge lock while holding a
-  recorder (or vice versa).
-
-Verification (GPU lease, no Minecraft):
-
-```powershell
-$env:DX12_WORKSPACE = (Resolve-Path ..).Path
-$env:DX12_DEBUG_LAYER = "1"
-cd renderer
-cargo test -p redstone-gpu --test parallel_bundle_gpu -- --ignored --nocapture
-cargo test -p redstone-native --lib state::tests::the_p33_parallel_subsystem_initializes_and_replays_a_bundle -- --ignored --nocapture
-```
-
-The first test records a known fullscreen red triangle into a bundle, replays it on a parent
-render pass and asserts every one of the 512 read-back pixels is red (a missed `ExecuteBundle`
-leaves the black clear). It also exercises the descriptor partition/CBV/SRV writers, the executor
-ring (two frames, one bundle, two barriers) and the fence manager (signal 7 → wait → immediate
-callback), and asserts the validation window is clean (`corruption=0 error=0 warning=0`) and DRED
-has no breadcrumb/page fault. The second drives the same pieces through the JNI helpers and pins
-the Java `Dx12AsyncContext` init gate (non-zero descriptor allocator and bundle pool), the typed
-stale-handle paths, and the `dx12AsyncPrepare*`/`dx12ExecuteBundle` exports on a real encoder.
-Evidence: `JNI-BRIDGE.md` §20.4.
+The live async submit/present worker is a **different** subsystem (`async_render.rs`, §3.1) and is
+unchanged: it still has Java call sites, and retiring it requires a same-DLL A/B.
 
 ## 4. Deferred deletes (`#921`)
 
