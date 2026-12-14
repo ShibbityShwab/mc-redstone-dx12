@@ -167,6 +167,43 @@ to accept; the measured 2026-12-14 host line ends `gate=ok notes=none`.
 `Device::graphics_gate()` exposes the typed verdict and `Device::caps_line()` returns the exact
 line that was logged.
 
+### 3.3 Opt-in side-by-side Agility runtime (`DX12_AGILITY_SDK=1`)
+
+Default **off**. The renderer creates its device through the **D3D12 Independent Devices API**
+(`crates/gpu/src/agility.rs` -> `D3D12GetInterface(CLSID_D3D12SDKConfiguration)` ->
+`ID3D12SDKConfiguration1::CreateDeviceFactory` -> `ID3D12DeviceFactory::CreateDevice`) only when
+all three env vars are set/valid:
+
+| Env | Meaning |
+|---|---|
+| `DX12_AGILITY_SDK=1` (also `true`/`on`/`yes`) | opt in; unset or `0` keeps the OS inbox runtime |
+| `DX12_AGILITY_SDK_VERSION` | must equal the side-by-side `D3D12Core.dll`'s `D3D12SDKVersion` (`619` for 1.619.6, `621` for 1.621.0, ...) |
+| `DX12_AGILITY_SDK_PATH` | directory containing `D3D12Core.dll` (and `d3d12SDKLayers.dll` when `DX12_DEBUG_LAYER=1`) |
+
+Wiring (`Device::create` in `device.rs`):
+
+* The factory is resolved before validation configuration; adapter selection and the RDNA4
+  product gate are unchanged.
+* With Agility active, `DX12_DEBUG_LAYER`/`DX12_DRED` use the factory-scoped
+  `GetConfigurationInterface(CLSID_D3D12Debug / CLSID_D3D12DeviceRemovedExtendedData)`; the
+  global `D3D12GetDebugInterface` is not used for an independent device.
+* Device creation tries `ID3D12DeviceFactory::CreateDevice(adapter, FL 12_2 then 12_1)`; any
+  failure (bad/missing SDK path, factory failure, device failure with or without the debug
+  layer) logs one `[dx12-device]` line and falls back to `D3D12CreateDevice` (the historical
+  path).
+* Evidence: `[dx12-device] Agility SDK runtime active: version=N path="..."` and
+  `[dx12-device] ID3D12DeviceFactory::CreateDevice ok FL=12_2`; the caps line carries
+  `runtime=agility(N)` (or `runtime=os` on the inbox runtime). `agility=off` keeps its meaning
+  ("the shipped profile does not enable Agility-only features") and is not a runtime flag.
+* Measured 2026-12-14 with `dx12host --probe-device` (GPU lease, no client): OS inbox
+  `sm=6.8 dxr=1.1 workGraphs=1.0 runtime=os`; Agility 1.619.6 and 1.621.0 both create a device,
+  `sm=6.9 dxr=1.1 workGraphs=1.0 runtime=agility(619|621) gate=ok smoke OK`; an invalid SDK path
+  falls back to `runtime=os`. `DX12_DEBUG_LAYER=1` with Agility 1.619.6 reports
+  `debug_layer=true dred=true info_queue=true` and succeeds. **DXR tier stays 1.1 and the
+  maximum shader model is 6.9 on the current AMD driver (32.0.32029.2010)**, so DXR 1.2
+  (OMM/SER) is not exposed and SM 6.10 is not reported. Full-client validation of the opt-in
+  runtime with FFX/swapchain is still open.
+
 ## 4. Debug layer and validation sink
 
 | Env | Effect |

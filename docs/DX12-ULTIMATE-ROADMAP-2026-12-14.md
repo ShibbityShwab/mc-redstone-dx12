@@ -588,3 +588,107 @@ Repository (this worktree unless noted):
 8. **`D3D12_FEATURE_D3D12_OPTIONS22` / increased dispatch grid, SM 6.10 LinAlg, 1.620 shader
    cache sessions** — evaluate only after Agility 1.621 loads; no current evidence they matter
    for this renderer.
+
+---
+
+## Addendum (same day, after the lead's probes) — measured Agility 1.619.6 / 1.621.0 and opt-in renderer wiring
+
+The lead's first probe on current main and the follow-up runs recorded here answer the three
+open questions from §10.1–10.3. All GPU runs below were `dx12host` one-shot probes under a
+factory **GPU lease** (`owner=dx12-ultimate`), no Minecraft client, no GPU work submitted.
+The Agility payloads were downloaded from the official NuGet flat container
+(`Microsoft.Direct3D.D3D12` **1.619.6** and **1.621.0**) into the git-ignored
+`.tmp/agility/` and extracted; they are **not committed**.
+
+### A.1 Measured runtime matrix (RX 9070 XT, driver 32.0.32029.2010)
+
+| Runtime (D3D12Core) | D3D12SDKVersion | Highest SM | DXR tier | workGraphs | execIndirect | enhancedBarriers | Device created |
+|---|---:|---|---|---|---|---|---|
+| OS inbox, no Agility | n/a | **6.8** | **1.1** | **1.0** | 1.1 | **yes(runtime)** | yes |
+| Agility 1.615.1 (existing OptiScaler copy, 3,351,064 B) | 615 | 6.8 | 1.1 | 1.0 | 1.1 | yes(runtime) | yes |
+| Agility **1.619.6** (`D3D12Core.dll` 5,035,320 B, file version 1.619.6.0.20260914.1) | 619 | **6.9** | **1.1** | 1.0 | 1.1 | yes(runtime) | yes |
+| Agility **1.621.0** (`D3D12Core.dll` 4,949,312 B, file version 1.621.0.0.20261130.2) | 621 | **6.9** | **1.1** | 1.0 | 1.1 | yes(runtime) | yes |
+
+SHA-256 of the downloaded packages / runtime DLLs:
+
+* 1.619.6 nupkg `08F0489281401AA430FC37322D6C3FC98A8025175AACD714C10D562F4963F1E9`;
+  `D3D12Core.dll` `37FA14281A58CC834076971873006FEB8A8D25CDDC908D1A345BDA1B149FFC7D`.
+* 1.621.0 nupkg `560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141`;
+  `D3D12Core.dll` `156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF`.
+* Package licence: `LICENSE.txt` has a `DISTRIBUTABLE CODE` section; bundling with the mod
+  still needs the owner/legal check against the distributables list. The packages also carry
+  `d3d12SDKLayers.dll`, the debug layer paired with that runtime.
+
+`dx12host --probe-agility` evidence (`.tmp/probe-ws/dll-diag.log` and the stdout captured
+above):
+
+```text
+[dx12-agility-probe] sdk=619 ... getInterface=ok sdkConfiguration1=yes createDeviceFactory=ok
+createDevice=ok adapter="AMD Radeon RX 9070 XT" sm=6.9 dxr=1.1 options12=yes
+enhancedBarriers=yes(runtime) relaxedFormatCasting=yes workGraphs=1.0 execIndirect=1.1 queue=none gpuWork=0
+[dx12-agility-probe] sdk=621 ... sm=6.9 dxr=1.1 ... workGraphs=1.0 execIndirect=1.1 ...
+```
+
+**What this settles:**
+
+* The Independent Devices API works on this host **without evidence of Developer Mode**
+  (lead's 615 run; my 615/619.6/621.0 runs all succeeded as a normal process). No exe exports,
+  no launcher shim.
+* **SM 6.9 is unlocked** by Agility 1.619.6/1.621.0. **DXR tier stays 1.1** and **SM 6.10 is
+  not reported** on driver 32.0.32029.2010, so on this driver the unlock is the SM 6.9
+  language/compiler surface — **not DXR 1.2, OMM or SER**. This matches the vendor table
+  (§3.5) and removes DXR 1.2 from any near-term plan.
+* **Work Graphs 1.0 and ExecuteIndirect 1.1 are already available on the OS inbox runtime**
+  (`workGraphs=1.0`, `execIndirect=1.1` with no Agility loaded). No Agility is needed for them.
+* **Enhanced barriers can be used without Agility**: the inbox runtime reports
+  `options12=yes`, `enhancedBarriers=yes(runtime)` with `agility=off preview=off`. There is no
+  separate enable switch beyond using the enhanced-barrier API; the migration of
+  `ResourceStateTracker` to `ID3D12GraphicsCommandList7::Barrier` is what remains (P1.2).
+
+### A.2 Opt-in side-by-side Agility device factory in the renderer (default off, fallback kept)
+
+Implemented in `renderer/crates/gpu/src/{agility,device,caps}.rs` and documented in
+`renderer/docs/DEVICE.md` §3.3:
+
+* `DX12_AGILITY_SDK=1` (`true/on/yes` accepted) opts in; unset/0 = today's OS path. It also
+  needs `DX12_AGILITY_SDK_VERSION` and `DX12_AGILITY_SDK_PATH` (directory with the matching
+  `D3D12Core.dll`).
+* `Device::create` resolves the `ID3D12DeviceFactory` via
+  `D3D12GetInterface(CLSID_D3D12SDKConfiguration)` → `ID3D12SDKConfiguration1::CreateDeviceFactory`
+  before configuring validation/DRED. Factory-scoped `ID3D12Debug` and
+  `ID3D12DeviceRemovedExtendedDataSettings` are obtained with
+  `ID3D12DeviceFactory::GetConfigurationInterface`; the global `D3D12GetDebugInterface` is not
+  used for an independent device.
+* Device creation uses `ID3D12DeviceFactory::CreateDevice(adapter, FL 12_2 then 12_1)`.
+  Any failure (config, factory, device with/without debug layer) logs a `[dx12-device]` line
+  and **falls back to `D3D12CreateDevice`** — the historical path is untouched.
+* Evidence: new `[dx12-device] Agility SDK runtime active: version=N path="..."` and
+  `[dx12-device] ID3D12DeviceFactory::CreateDevice ok FL=12_2` lines; the `[dx12-caps]` line
+  gains `runtime=os` or `runtime=agility(N)`. `agility=off` keeps its product-feature meaning.
+* `agility.rs` also exposes the shared `create_device_factory`; `--probe-agility` uses it.
+
+GPU-validated wiring results (same lease session, `dx12host --probe-device`, which runs
+`Device::create` + queue + fence + command signatures and submits **no** GPU work):
+
+| Run | Caps line (abridged) | Result |
+|---|---|---|
+| no opt-in | `sm=6.8 … workGraphs=1.0 … runtime=os gate=ok` | smoke OK |
+| `DX12_AGILITY_SDK=1`, 619.6 | `sm=6.9 dxr=1.1 … workGraphs=1.0 … runtime=agility(619) gate=ok` | `Agility SDK runtime active: version=619`, `ID3D12DeviceFactory::CreateDevice ok FL=12_2`, smoke OK |
+| `DX12_AGILITY_SDK=1`, 621.0 | `sm=6.9 dxr=1.1 … workGraphs=1.0 … runtime=agility(621) gate=ok` | `Agility SDK runtime active: version=621`, smoke OK |
+| `DX12_AGILITY_SDK=1`, bad SDK path | `sm=6.8 … runtime=os gate=ok` | one fallback line, `D3D12CreateDevice ok`, smoke OK |
+| `DX12_AGILITY_SDK=1` 619.6 + `DX12_DEBUG_LAYER=1` | `sm=6.9 … runtime=agility(619)` | factory debug layer + DRED enabled (`debug_layer=true dred=true info_queue=true`), smoke OK |
+
+CPU verification after the wiring: `cargo check --workspace --all-targets` clean;
+`cargo test -p redstone-gpu --lib` **259 passed / 0 failed / 6 ignored**; `cargo test -p dx12host`
+**2 passed**; clippy `-D warnings` clean; fmt clean. New tests cover opt-in flag parsing,
+`runtime=os|agility(N)` rendering, and the earlier probe config validation.
+
+**Still open / not exercised:** full Minecraft client with the Agility runtime active (FFX
+FSR/RR/NRC/FG, external swapchain, present callbacks, PSO cache blobs, JNI env propagation);
+`DX12_DEBUG_GPU_VALIDATION=1` under Agility; DRED-only; debug layer with 1.621.0; fallback
+when `CreateDevice` itself fails after a successful factory (code path exists, not provoked);
+and a pre-existing D3D12 singleton in `javaw.exe` (`DXGI_ERROR_ALREADY_EXISTS` per spec).
+Recommended client flags for the lead's first run:
+`DX12_AGILITY_SDK=1 DX12_AGILITY_SDK_VERSION=621 DX12_AGILITY_SDK_PATH=<...\pkg-1.621.0\build\native\bin\x64>`
+(use 619.6 first if wanting the already debug-layer-proven payload), with automatic fallback
+to `runtime=os` if anything fails.

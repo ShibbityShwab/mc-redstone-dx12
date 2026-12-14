@@ -36,7 +36,8 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_2,
 };
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_AUTO_BREADCRUMB_NODE, D3D12_AUTO_BREADCRUMB_OP, D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT,
+    CLSID_D3D12Debug, CLSID_D3D12DeviceRemovedExtendedData, D3D12_AUTO_BREADCRUMB_NODE,
+    D3D12_AUTO_BREADCRUMB_OP, D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT,
     D3D12_AUTO_BREADCRUMB_OP_BEGINSUBMISSION,
     D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE,
     D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW, D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW,
@@ -61,13 +62,13 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, D3D12_MESSAGE, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
     D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12CreateDevice,
     D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12CommandSignature, ID3D12Debug, ID3D12Debug1,
-    ID3D12Debug3, ID3D12Device, ID3D12Device1, ID3D12Device5, ID3D12DeviceRemovedExtendedData,
-    ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence, ID3D12InfoQueue, ID3D12InfoQueue1,
-    ID3D12RootSignature,
+    ID3D12Debug3, ID3D12Device, ID3D12Device1, ID3D12Device5, ID3D12DeviceFactory,
+    ID3D12DeviceRemovedExtendedData, ID3D12DeviceRemovedExtendedDataSettings, ID3D12Fence,
+    ID3D12InfoQueue, ID3D12InfoQueue1, ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
-use windows::core::{Interface, PCSTR, PCWSTR};
+use windows::core::{IUnknown, Interface, PCSTR, PCWSTR};
 
 use redstone_diag::{Level, counter, diag, dred, evidence, validation};
 
@@ -443,6 +444,14 @@ fn query_timestamp_frequency(queue: &ID3D12CommandQueue) -> u64 {
     }
 }
 
+/// The side-by-side Agility runtime selected for one [`Device::create`] call through the D3D12
+/// Independent Devices API. Only constructed when `DX12_AGILITY_SDK=1`; dropped after device
+/// creation (the independent device keeps its `D3D12Core.dll` loaded).
+struct AgilityRuntime {
+    factory: ID3D12DeviceFactory,
+    config: crate::agility::AgilityProbeConfig,
+}
+
 /// The process's D3D12 device plus its direct queue, fence and diagnostics state.
 ///
 /// W2 currently owns exactly one of these per process; `redstone-native` will hold it in the
@@ -504,30 +513,112 @@ impl Device {
             );
         }
 
+        // Optional side-by-side Agility runtime via the D3D12 Independent Devices API.
+        // Default OFF (`DX12_AGILITY_SDK` unset/0). Every failure below falls back to the OS
+        // runtime and keeps the historical D3D12CreateDevice path.
+        let mut agility_runtime: Option<AgilityRuntime> = None;
+        if crate::agility::requested_from_env() {
+            match crate::agility::AgilityProbeConfig::from_env().and_then(|config| {
+                crate::agility::create_device_factory(&config)
+                    .map(|factory| AgilityRuntime { factory, config })
+            }) {
+                Ok(runtime) => {
+                    evidence(format!(
+                        "[dx12-device] Agility SDK runtime requested: version={} path={:?} \
+                         (ID3D12DeviceFactory ready)",
+                        runtime.config.sdk_version, runtime.config.sdk_path
+                    ));
+                    counter!("gpu.agility.factory.ok").inc();
+                    agility_runtime = Some(runtime);
+                }
+                Err(error) => {
+                    evidence(format!(
+                        "[dx12-device] Agility SDK requested via DX12_AGILITY_SDK=1 but \
+                         unavailable ({error}); falling back to the OS inbox runtime"
+                    ));
+                    counter!("gpu.agility.factory.fail").inc();
+                }
+            }
+        }
+        let mut using_agility = agility_runtime.is_some();
+        let creation_label = |agility: bool| {
+            if agility {
+                "ID3D12DeviceFactory::CreateDevice"
+            } else {
+                "D3D12CreateDevice"
+            }
+        };
+
         let (mut layer_enabled, mut gpu_validation_enabled) = if plan.debug_layer {
-            enable_debug_layer(plan.gpu_validation)
+            match agility_runtime.as_ref() {
+                Some(runtime) => {
+                    enable_debug_layer_with_factory(&runtime.factory, plan.gpu_validation)
+                }
+                None => enable_debug_layer(plan.gpu_validation),
+            }
         } else {
             (false, false)
         };
-        let dred_armed = if plan.dred { arm_dred() } else { false };
+        let mut dred_armed = if plan.dred {
+            match agility_runtime.as_ref() {
+                Some(runtime) => arm_dred_with_factory(&runtime.factory),
+                None => arm_dred(),
+            }
+        } else {
+            false
+        };
 
+        let active_factory = agility_runtime.as_ref().map(|runtime| &runtime.factory);
         let (mut created, mut created_level, mut last_hr) =
-            create_device(entry.adapter(), &FEATURE_LEVELS);
+            create_device(active_factory, entry.adapter(), &FEATURE_LEVELS);
         if created.is_none() && layer_enabled {
             evidence(format!(
-                "[dx12-val] D3D12CreateDevice failed with debug layer ({}); retrying WITHOUT \
+                "[dx12-val] {} failed with debug layer ({}); retrying WITHOUT \
                  the layer (validation disabled for this session)",
+                creation_label(using_agility),
                 dred::hr_text(last_hr)
             ));
-            (created, created_level, last_hr) = create_device(entry.adapter(), &FEATURE_LEVELS);
+            (created, created_level, last_hr) =
+                create_device(active_factory, entry.adapter(), &FEATURE_LEVELS);
             layer_enabled = false;
             gpu_validation_enabled = false;
         }
+        if created.is_none() && using_agility {
+            evidence(format!(
+                "[dx12-device] Agility runtime device creation failed (last HRESULT \
+                 0x{last_hr:08X}); falling back to the OS inbox runtime"
+            ));
+            counter!("gpu.agility.device.fail").inc();
+            using_agility = false;
+            agility_runtime = None;
+            // The previous debug-layer/DRED settings were scoped to the Agility factory;
+            // configure the OS runtime's global state instead before the legacy retry.
+            (layer_enabled, gpu_validation_enabled) = if plan.debug_layer {
+                enable_debug_layer(plan.gpu_validation)
+            } else {
+                (false, false)
+            };
+            dred_armed = if plan.dred { arm_dred() } else { false };
+            (created, created_level, last_hr) =
+                create_device(None, entry.adapter(), &FEATURE_LEVELS);
+            if created.is_none() && layer_enabled {
+                evidence(format!(
+                    "[dx12-val] D3D12CreateDevice failed with debug layer ({}); retrying WITHOUT \
+                     the layer (validation disabled for this session)",
+                    dred::hr_text(last_hr)
+                ));
+                (created, created_level, last_hr) =
+                    create_device(None, entry.adapter(), &FEATURE_LEVELS);
+                layer_enabled = false;
+                gpu_validation_enabled = false;
+            }
+        }
         let Some(device) = created.take() else {
             evidence(format!(
-                "[dx12-device] ERROR D3D12CreateDevice failed at feature levels {} \
-                 (last HRESULT 0x{last_hr:08X})",
-                FEATURE_LEVELS_TEXT
+                "[dx12-device] ERROR device creation failed at feature levels {} \
+                 (last HRESULT 0x{last_hr:08X}, runtime={})",
+                FEATURE_LEVELS_TEXT,
+                if using_agility { "agility" } else { "os" }
             ));
             return Err(creation_failure(GpuError::DeviceCreation {
                 levels: FEATURE_LEVELS_TEXT,
@@ -537,15 +628,35 @@ impl Device {
         let Some(feature_level) = created_level.take() else {
             return Err(creation_failure(GpuError::DeviceMissing));
         };
-        evidence(format!(
-            "[dx12-device] D3D12CreateDevice ok FL={}",
-            feature_level_text(feature_level)
-        ));
+        if using_agility {
+            if let Some(runtime) = agility_runtime.as_ref() {
+                evidence(format!(
+                    "[dx12-device] Agility SDK runtime active: version={} path={:?} \
+                     (side-by-side D3D12Core via ID3D12DeviceFactory::CreateDevice)",
+                    runtime.config.sdk_version, runtime.config.sdk_path
+                ));
+                counter!("gpu.agility.device.ok").inc();
+            }
+            evidence(format!(
+                "[dx12-device] ID3D12DeviceFactory::CreateDevice ok FL={}",
+                feature_level_text(feature_level)
+            ));
+        } else {
+            evidence(format!(
+                "[dx12-device] D3D12CreateDevice ok FL={}",
+                feature_level_text(feature_level)
+            ));
+        }
 
         // SAFETY: the device is live; GetAdapterLuid writes a POD LUID and takes no pointers.
         let luid = unsafe { device.GetAdapterLuid() };
         let (adapter, adapter_info) = resolve_bound_adapter(&adapters, luid, entry);
-        let caps = DeviceCaps::query(&device, feature_level);
+        let mut caps = DeviceCaps::query(&device, feature_level);
+        if using_agility {
+            caps.agility_runtime = agility_runtime
+                .as_ref()
+                .map(|runtime| runtime.config.sdk_version);
+        }
         let device5 = if caps.device5 {
             device.cast::<ID3D12Device5>().ok()
         } else {
@@ -1070,16 +1181,129 @@ fn arm_dred() -> bool {
     true
 }
 
+/// Factory-scoped debug layer for the side-by-side Agility runtime
+/// (`ID3D12DeviceFactory::GetConfigurationInterface(CLSID_D3D12Debug)`), the Independent Devices
+/// equivalent of [`enable_debug_layer`]. Needs the SDK's `d3d12SDKLayers.dll` beside
+/// `D3D12Core.dll`; if it is absent the layer is reported absent and validation stays off.
+fn enable_debug_layer_with_factory(
+    factory: &ID3D12DeviceFactory,
+    gpu_validation: bool,
+) -> (bool, bool) {
+    // SAFETY: the factory is live and `GetConfigurationInterface` returns an owned interface.
+    let debug: ID3D12Debug = match unsafe {
+        factory.GetConfigurationInterface::<ID3D12Debug>(&CLSID_D3D12Debug)
+    } {
+        Ok(debug) => debug,
+        Err(error) => {
+            let hr = hr_code(&error);
+            evidence(format!(
+                "[dx12-val] DX12_DEBUG_LAYER=1 but ID3D12DeviceFactory::GetConfigurationInterface\
+                 (CLSID_D3D12Debug) failed ({}); debug layer absent; continuing WITHOUT validation",
+                dred::hr_text(hr)
+            ));
+            return (false, false);
+        }
+    };
+    // SAFETY: the debug interface is owned and live; EnableDebugLayer has no arguments.
+    unsafe { debug.EnableDebugLayer() };
+    let mut gpu_enabled = false;
+    if gpu_validation {
+        if let Ok(debug3) = debug.cast::<ID3D12Debug3>() {
+            // SAFETY: debug3 is a live ID3D12Debug3 from the factory; both setters only flip
+            // runtime flags scoped to the factory.
+            unsafe {
+                debug3.SetEnableSynchronizedCommandQueueValidation(true);
+                debug3.SetEnableGPUBasedValidation(true);
+            }
+            gpu_enabled = true;
+        } else if let Ok(debug1) = debug.cast::<ID3D12Debug1>() {
+            // SAFETY: debug1 is a live ID3D12Debug1; SetEnableGPUBasedValidation only flips
+            // a runtime flag scoped to the factory.
+            unsafe { debug1.SetEnableGPUBasedValidation(true) };
+            gpu_enabled = true;
+        } else {
+            evidence(
+                "[dx12-val] DX12_DEBUG_GPU_VALIDATION=1 but ID3D12Debug3/ID3D12Debug1 \
+                 unavailable on the Agility factory; GPU validation NOT enabled",
+            );
+        }
+    }
+    evidence(format!(
+        "[dx12-val] D3D12 debug layer ENABLED via ID3D12DeviceFactory (DX12_DEBUG_LAYER=1, \
+         gpu_validation={}) -> messages go to {}",
+        if gpu_enabled { 1 } else { 0 },
+        validation_log_path_text()
+    ));
+    (true, gpu_enabled)
+}
+
+/// Factory-scoped DRED arming for the side-by-side Agility runtime
+/// (`ID3D12DeviceFactory::GetConfigurationInterface(CLSID_D3D12DeviceRemovedExtendedData)`).
+fn arm_dred_with_factory(factory: &ID3D12DeviceFactory) -> bool {
+    // SAFETY: the factory is live and GetConfigurationInterface returns an owned interface.
+    let settings: ID3D12DeviceRemovedExtendedDataSettings = match unsafe {
+        factory.GetConfigurationInterface::<ID3D12DeviceRemovedExtendedDataSettings>(
+            &CLSID_D3D12DeviceRemovedExtendedData,
+        )
+    } {
+        Ok(settings) => settings,
+        Err(error) => {
+            let hr = hr_code(&error);
+            evidence(format!(
+                "[dx12-dred] ID3D12DeviceFactory::GetConfigurationInterface\
+                 (CLSID_D3D12DeviceRemovedExtendedData) failed ({}); DRED unavailable",
+                dred::hr_text(hr)
+            ));
+            return false;
+        }
+    };
+    // SAFETY: settings is live; these calls only set policy the factory applies to its next
+    // CreateDevice (which happens after this function).
+    unsafe {
+        settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    }
+    evidence(
+        "[dx12-dred] DRED enabled for this device via ID3D12DeviceFactory::GetConfigurationInterface \
+         (DX12_DEBUG_LAYER=1 or DX12_DRED=1)",
+    );
+    true
+}
+
 fn create_device(
+    factory: Option<&ID3D12DeviceFactory>,
     adapter: &IDXGIAdapter1,
     levels: &[D3D_FEATURE_LEVEL],
 ) -> (Option<ID3D12Device>, Option<D3D_FEATURE_LEVEL>, Hr) {
     let mut last_hr = 0;
+    let adapter_unknown: Option<IUnknown> = if factory.is_some() {
+        match adapter.cast::<IUnknown>() {
+            Ok(unknown) => Some(unknown),
+            Err(error) => {
+                let hr = hr_code(&error);
+                diag!(
+                    Level::Debug,
+                    "[dx12-device] adapter -> IUnknown cast failed: HRESULT 0x{hr:08X}"
+                );
+                return (None, None, hr);
+            }
+        }
+    } else {
+        None
+    };
     for &level in levels {
         let mut device: Option<ID3D12Device> = None;
-        // SAFETY: adapter is live; `device` is a valid writable Option<ID3D12Device>. The
-        // adapter reference satisfies Param<IUnknown> through the generated COM hierarchy.
-        match unsafe { D3D12CreateDevice(adapter, level, &mut device) } {
+        let result = match (factory, adapter_unknown.as_ref()) {
+            // SAFETY: `adapter_unknown` is the live adapter and `device` is a valid writable
+            // Option<ID3D12Device>. Independent Devices expects the adapter as an IUnknown.
+            (Some(factory), Some(unknown)) => unsafe {
+                factory.CreateDevice(unknown, level, &mut device)
+            },
+            // SAFETY: adapter is live; `device` is a valid writable Option<ID3D12Device>. The
+            // adapter reference satisfies Param<IUnknown> through the generated COM hierarchy.
+            _ => unsafe { D3D12CreateDevice(adapter, level, &mut device) },
+        };
+        match result {
             Ok(()) => {
                 if let Some(device) = device {
                     return (Some(device), Some(level), 0);
@@ -1089,7 +1313,12 @@ fn create_device(
                 last_hr = hr_code(&error);
                 diag!(
                     Level::Debug,
-                    "[dx12-device] D3D12CreateDevice FL {} failed: HRESULT 0x{last_hr:08X}",
+                    "[dx12-device] {} FL {} failed: HRESULT 0x{last_hr:08X}",
+                    if factory.is_some() {
+                        "ID3D12DeviceFactory::CreateDevice"
+                    } else {
+                        "D3D12CreateDevice"
+                    },
                     feature_level_text(level)
                 );
             }

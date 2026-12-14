@@ -570,6 +570,10 @@ pub struct DeviceCaps {
     pub wave_lanes: Option<WaveLanes>,
     /// `D3D12_FEATURE_ARCHITECTURE1` (`None` when the query fails).
     pub architecture: Option<ArchitectureInfo>,
+    /// `Some(sdk_version)` when the device was created through the opt-in Agility Independent
+    /// Devices factory (`DX12_AGILITY_SDK=1`); `None` means the OS inbox runtime. Evidence only;
+    /// it does not change any capability or gate decision.
+    pub agility_runtime: Option<u32>,
 }
 
 impl DeviceCaps {
@@ -598,6 +602,7 @@ impl DeviceCaps {
             options21: None,
             wave_lanes: None,
             architecture: None,
+            agility_runtime: None,
         }
     }
 
@@ -671,6 +676,7 @@ impl DeviceCaps {
             options21: query_options21(device),
             wave_lanes: query_wave_lanes(device),
             architecture: query_architecture(device),
+            agility_runtime: None,
         }
     }
 
@@ -696,6 +702,16 @@ impl DeviceCaps {
             "0.9"
         } else {
             "none"
+        }
+    }
+
+    /// `runtime=os` / `runtime=agility(621)` evidence token. `agility=` keeps its documented
+    /// meaning ("the product uses Agility-only shader/runtime features"); `runtime=` states
+    /// which D3D12Core actually created the device.
+    pub fn runtime_text(&self) -> String {
+        match self.agility_runtime {
+            Some(version) => format!("agility({version})"),
+            None => "os".to_owned(),
         }
     }
 
@@ -782,7 +798,7 @@ impl DeviceCaps {
         };
         format!(
             "{CAPS_TAG} fl={} sm={} dxr={} mesh={} vrs={} samplerFeedback={} {shader_cache} \
-             {options12} {wave} {architecture} {options21} agility={} preview={} gate={} notes={} \
+             {options12} {wave} {architecture} {options21} agility={} preview={} runtime={} gate={} notes={} \
              adapter=\"{}\" luid={}",
             feature_level_text(self.feature_level),
             self.shader_model,
@@ -792,6 +808,7 @@ impl DeviceCaps {
             self.sampler_feedback_text(),
             on_off(RDNA4_ASSUMPTIONS.uses_agility_only_features),
             on_off(RDNA4_ASSUMPTIONS.uses_preview_features),
+            self.runtime_text(),
             gate.status_text(),
             gate.notes_text(),
             adapter.name,
@@ -1467,7 +1484,7 @@ mod tests {
              cachePlan=library options12=yes enhancedBarriers=no(no-agility) \
              relaxedFormatCasting=no waveOps=yes wave=32..64 totalLanes=128 uma=no \
              cacheCoherentUma=no tileBased=no isolatedMmu=yes workGraphs=1.0 execIndirect=1.1 \
-             agility=off preview=off gate=ok \
+             agility=off preview=off runtime=os gate=ok \
              notes=no-agility adapter=\"AMD Radeon RX 9070 XT\" luid=0000456600000000"
         );
         assert_eq!(line.matches(CAPS_TAG).count(), 1);
@@ -1515,6 +1532,17 @@ mod tests {
         let gate = assess_graphics(&caps);
         assert!(gate.accepted);
         assert_eq!(gate.notes_text(), "no-agility");
+    }
+
+    #[test]
+    fn runtime_text_names_the_actual_d3d12core() {
+        let mut caps = rdna4_caps();
+        assert_eq!(caps.runtime_text(), "os");
+        caps.agility_runtime = Some(621);
+        assert_eq!(caps.runtime_text(), "agility(621)");
+        let line = caps.caps_line(&adapter("AMD Radeon RX 9070 XT"));
+        assert!(line.contains("runtime=agility(621)"), "{line}");
+        assert!(line.contains("agility=off"), "{line}");
     }
 
     #[test]

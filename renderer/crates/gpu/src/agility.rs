@@ -48,6 +48,70 @@ use crate::caps::{Options12, Options21};
 pub const AGILITY_VERSION_ENV: &str = "DX12_AGILITY_SDK_VERSION";
 /// Environment variable naming the directory that contains `D3D12Core.dll`.
 pub const AGILITY_PATH_ENV: &str = "DX12_AGILITY_SDK_PATH";
+/// Product opt-in switch: `DX12_AGILITY_SDK=1` asks [`crate::device::Device::create`] to
+/// create its device through the Independent Devices factory. Unset/0 keeps the OS runtime.
+pub const AGILITY_ENABLE_ENV: &str = "DX12_AGILITY_SDK";
+
+/// Parse the opt-in switch value (`1`, `true`, `on`, `yes` → `true`; anything else → `false`).
+pub fn parse_enable_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+/// True when the product should try the side-by-side Agility runtime. Default: **off**.
+pub fn requested_from_env() -> bool {
+    std::env::var(AGILITY_ENABLE_ENV).is_ok_and(|value| parse_enable_flag(&value))
+}
+
+/// Resolve the SDK inputs from the environment and create the Independent Devices factory:
+/// `D3D12GetInterface(CLSID_D3D12SDKConfiguration)` → `ID3D12SDKConfiguration1` →
+/// `CreateDeviceFactory(sdk_version, sdk_path)` → `ID3D12DeviceFactory`.
+///
+/// This performs no device creation. Both the opt-in renderer path
+/// ([`crate::device::Device::create`]) and [`probe_independent_device`] call it, so the probe
+/// exercises the same factory setup the product would use.
+pub fn create_device_factory(config: &AgilityProbeConfig) -> Result<ID3D12DeviceFactory, String> {
+    let _directory = config.validate()?;
+    let path_bytes = config
+        .sdk_path
+        .as_bytes()
+        .iter()
+        .copied()
+        .chain(std::iter::once(0))
+        .collect::<Vec<u8>>();
+
+    // 1. D3D12GetInterface(CLSID_D3D12SDKConfiguration, IID_ID3D12SDKConfiguration1).
+    let mut sdk_configuration: Option<ID3D12SDKConfiguration1> = None;
+    // SAFETY: `CLSID_D3D12SDKConfiguration` is a valid GUID and `sdk_configuration` is a live
+    // out-pointer to `Option<ID3D12SDKConfiguration1>` for the duration of the call.
+    if let Err(error) =
+        unsafe { D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut sdk_configuration) }
+    {
+        return Err(format!(
+            "D3D12GetInterface(CLSID_D3D12SDKConfiguration) failed: {error}"
+        ));
+    }
+    let sdk_configuration = sdk_configuration.ok_or_else(|| {
+        "D3D12GetInterface succeeded but returned no ID3D12SDKConfiguration1".to_owned()
+    })?;
+
+    // 2. CreateDeviceFactory(sdk_version, sdk_path) -> ID3D12DeviceFactory.
+    // SAFETY: the path is a NUL-terminated byte string that lives for the whole call; the
+    // version is the caller's validated D3D12SDKVersion. The vtable belongs to the interface
+    // returned by step 1.
+    unsafe {
+        sdk_configuration
+            .CreateDeviceFactory(config.sdk_version, PCSTR::from_raw(path_bytes.as_ptr()))
+    }
+    .map_err(|error| {
+        format!(
+            "ID3D12SDKConfiguration1::CreateDeviceFactory(version={}, path={:?}) failed: {error}",
+            config.sdk_version, config.sdk_path
+        )
+    })
+}
 
 /// Validated probe inputs: `sdk_version` + the directory with the side-by-side `D3D12Core.dll`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,43 +206,8 @@ pub struct AgilityProbeReport {
 /// process until exit; that is fine for a one-shot probe).
 pub fn probe_independent_device(config: &AgilityProbeConfig) -> Result<AgilityProbeReport, String> {
     let directory = config.validate()?;
-    let path_bytes = config
-        .sdk_path
-        .as_bytes()
-        .iter()
-        .copied()
-        .chain(std::iter::once(0))
-        .collect::<Vec<u8>>();
-
-    // 1. D3D12GetInterface(CLSID_D3D12SDKConfiguration, IID_ID3D12SDKConfiguration1).
-    let mut sdk_configuration: Option<ID3D12SDKConfiguration1> = None;
-    // SAFETY: `CLSID_D3D12SDKConfiguration` is a valid GUID and `sdk_configuration` is a live
-    // out-pointer to `Option<ID3D12SDKConfiguration1>` for the duration of the call.
-    if let Err(error) =
-        unsafe { D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut sdk_configuration) }
-    {
-        return Err(format!(
-            "D3D12GetInterface(CLSID_D3D12SDKConfiguration) failed: {error}"
-        ));
-    }
-    let sdk_configuration = sdk_configuration.ok_or_else(|| {
-        "D3D12GetInterface succeeded but returned no ID3D12SDKConfiguration1".to_owned()
-    })?;
-
-    // 2. CreateDeviceFactory(sdk_version, sdk_path) -> ID3D12DeviceFactory.
-    // SAFETY: the path is a NUL-terminated byte string that lives for the whole call; the
-    // version is the caller's validated D3D12SDKVersion. The vtable belongs to the interface
-    // returned by step 1.
-    let factory: ID3D12DeviceFactory = unsafe {
-        sdk_configuration
-            .CreateDeviceFactory(config.sdk_version, PCSTR::from_raw(path_bytes.as_ptr()))
-    }
-    .map_err(|error| {
-        format!(
-            "ID3D12SDKConfiguration1::CreateDeviceFactory(version={}, path={:?}) failed: {error}",
-            config.sdk_version, config.sdk_path
-        )
-    })?;
+    // Steps 1–2 (the factory setup) are shared with the opt-in renderer path.
+    let factory = create_device_factory(config)?;
 
     // 3. Pick the same adapter policy the product uses (`AdapterSelection::Auto`) and create a
     //    device on the side-by-side runtime.
@@ -379,5 +408,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let config = AgilityProbeConfig::parse("621", &dir.to_string_lossy()).expect("config");
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn enable_flag_is_opt_in_only() {
+        for value in ["1", "true", "ON", " yes "] {
+            assert!(parse_enable_flag(value), "{value:?} should enable");
+        }
+        for value in ["", "0", "false", "off", "no", "enable"] {
+            assert!(!parse_enable_flag(value), "{value:?} should not enable");
+        }
     }
 }
