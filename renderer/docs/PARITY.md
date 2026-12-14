@@ -136,3 +136,23 @@ scene counts then converge (C++ 855 sections / 1,481,478 tris; Rust 844 /
 are 0.3654 vs 0.3439 (Rust ~6% lower), so the remaining delta is RTGI/shadow
 radiance, not streaming content. Frozen all-on captures are not a steady-state
 signal (1517 vs 861 sections under tick freeze).
+
+## Bench artifact audit (2026-12-14)
+
+Full corpus: `docs/PARITY-BENCH-ANALYSIS-2026-12-14.md`. All published pixel
+numbers reproduce, but the supporting metrics do not support the stronger claims:
+
+- A/A floors (same renderer, pose, config, binary): C++ **47.56 dB**, Rust
+  **30.88 dB** on `parity-dynamic`; Rust wall pose **57.45 dB**.
+- RT scene content varies at fixed warmup: C++ 845–978 sections / +26% tris,
+  Rust 823–864. Only the 2,400-frame pair is content-matched (+0.4% tris), and
+  that is one sample.
+- 42/77 fps rows sit at the 120 cap; the 79.1 baseline used a 120-frame warmup
+  inside NRC/RR warmup. Do not use those rows as throughput.
+- The all-on wall gate passes by **0.30 dB** (50.30 vs 50.0) while A/A wobble is
+  ±1.5 dB; it can flap and cannot detect small regressions.
+
+Consequences: the dynamic full-stack 37.0–37.5 dB comparison is **informational,
+not a gate**, until an A/A reproducibility run exists. The RT radiance means are
+0.3654 vs 0.3439, but image means agree to 0.41% — the residual is spatial, not a
+global gain. Do not tune NRC/RTGI against a single capture.

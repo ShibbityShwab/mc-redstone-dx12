@@ -295,6 +295,13 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   RT radiance raw means are **0.3654 vs 0.3439** (Rust ~6% lower; coverage 24.6 vs 23.4). Frozen all-on
   counts (1517 vs 861) are not a steady-state signal. The remaining delta is RTGI/shadow intensity, not
   missing chunks, NRC reset, or the material mip fix.
+- Bench artifact audit (2026-12-14, `docs/PARITY-BENCH-ANALYSIS-2026-12-14.md`): every published pixel
+  number reproduces exactly, but the supporting metrics are weaker than reported. Measured A/A floors:
+  C++ **47.56 dB**, Rust **30.88 dB** on the dynamic pose (Rust wall 57.45 dB). RT scene content varies
+  run-to-run (C++ 845–978 sections, +26% tris; Rust 823–864), so the 978-vs-859 pair compares C++'s max
+  to a Rust mid-band. All 42/77 fps rows are at the 120 cap; the 79.1 baseline used a 120-frame warmup
+  inside NRC/RR warmup. The all-on wall gate passes by only **0.30 dB** against ±1.5 dB A/A wobble.
+  **Dynamic full-stack parity is not a valid gate until reproducibility is measured; RTGI tuning paused.**
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): **closed again — 199 exports,
   182 implemented, 17 intentional stubs, 0 unaccounted**. The 42 descriptor/bundle/executor/fence exports
   are now real native code: P33 init returns non-zero descriptor/pool, BUNDLE replay renders the expected
@@ -366,7 +373,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static all-on + core material gates pass; dynamic all-on RTGI radiance ~6% low (scene counts matched); LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted; static/core gates pass but are inside A/A noise; measured A/A floors (C++47.56/Rust30.88 dynamic) block a dynamic gate; fps rows capped; LOD perf residual | [parity-allon-2026-12-14.png](evidence/parity-allon-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -399,8 +406,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **W6/W7 next**: align dynamic RTGI/shadow radiance (~6%), owner decision on LOD Java/JNI batching
-  (or accept 62-vs-91 residual), 820 cleanup, then W7 cutover. Read
+- **W6/W7 next**: run 3× C++/Rust A/A captures and scene-content checks (bench audit M1/M2) before any
+  more RTGI tuning, then fix gate thresholds; LOD batching and 820 are in flight; W7 remains blocked.
+  Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
