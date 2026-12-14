@@ -1,0 +1,175 @@
+{
+  "schema": "redstone-showroom-rubric/1",
+  "title": "Candid 'better than RTX Remix' rubric - Ultimate path-traced target + hybrid fallback",
+  "default_verdict": "NO CLAIM. This showroom produces evidence, never a superiority verdict. Only the user may make a preference call, and only within a named scope after reviewing the captures.",
+  "scope_statement": "Two suites exist. (1) ULTIMATE TARGET (bench/showroom/showroom-1440p-ultimate.json): the best latest AMD path-traced DX12 Ultimate experience - full path-traced GI + specular/reflections + RR/NRC/FSR4/FG/HDR all-on at 2560x1440, targeting >=60 rendered fps on RX 9070 XT. It requires the proposed opt-in key `rt_path_trace=1` (plus RT shadows, RR, NRC, FSR4 Quality, FG, HDR10 auto). As of 2026-12-14 the path tracer is an offscreen DXR prototype and `rt_path_trace` is not wired into the Java/native config: the ultimate suite is therefore UNAVAILABLE/INCOMPLETE and makes no claim until that lands and is captured. (2) HYBRID FALLBACK (showroom-1440p.json): the shipped all-on profile - rasterized Minecraft + RT sun shadows + FSR Ray Regeneration + hand denoise + NRC sun/ambient radiance cache + FSR4 upscale + FSR FG + HDR10 auto; RT lighting/block lights/physical sky/RT reflections are experimental, default off. Official RTX Remix for Minecraft (Java 1.21.1 beta) is a full path tracer with LabPBR/`_sss` materials, bounced GI, reflections and DLSS. Hybrid Redstone is expected to trail Remix on path-tracing fidelity; the ultimate suite is the only suite that may be argued against Remix on GI/specular/reflections, and only after a complete capture and user review.",
+  "dx12_ultimate_features": [
+    {
+      "feature": "DXR 1.1 ray tracing",
+      "status": "USED in hybrid and required in ultimate",
+      "how_to_verify": "Diag rt-shadow dispatch + RR/NRC/path-trace lines; device caps log `dxr=1.1` from the D3D12 caps gate; ultimate: required_diag path_trace line plus pt-off vs on image delta. Do not infer DXR from the adapter name.",
+      "claim_rule": "May be claimed only when the mechanism line is in the captured diag and the ablation delta is above the A/A repeat floor."
+    },
+    {
+      "feature": "Mesh shaders (D3D12 mesh shader tier)",
+      "status": "CAPABILITY PROBED ONLY - NOT USED by the renderer today (renderer/crates/gpu/src/caps.rs reports meshShaderTier; no mesh pipeline exists)",
+      "how_to_verify": "caps log `mesh=1` says the RX 9070 XT supports it; usage would require a mesh-shader PSO / DispatchMesh evidence line or PIX/RGP capture.",
+      "claim_rule": "Not a win, not a feature of the all-on profile. Score N/A. Revisit only if an implementation lands with mechanism evidence."
+    },
+    {
+      "feature": "Variable Rate Shading (VRS)",
+      "status": "CAPABILITY PROBED ONLY - NOT USED by the renderer today (caps.rs reports vrsTier; no shading-rate image/PSO exists)",
+      "how_to_verify": "caps log `vrs=1` is capability only; usage requires a shading-rate image/SetPipelineState1 or equivalent evidence.",
+      "claim_rule": "Not a win, not a feature of the all-on profile. Score N/A. Revisit only if implemented and evidenced."
+    },
+    {
+      "feature": "HDR10 (PQ/P2020, paper-white 203 nits)",
+      "status": "Shipped all-on (hdr=1 auto); requires an HDR-enabled display/Windows HDR",
+      "how_to_verify": "Diag fmt=24 hdr=1 + `[dx12-hdr] FI swapchain ... PQ/P2020` + present-mode hdr=1. PNGs are PQ->SDR decodes; banding/highlights/paper-white must be judged on the real HDR display.",
+      "claim_rule": "Only claim HDR if the diag shows fmt=24 hdr=1 and the user confirms the live HDR look. A PNG comparison is not an HDR quality test."
+    },
+    {
+      "feature": "Temporal stability / RR denoising / NRC GI",
+      "status": "RR + NRC shipped in hybrid; ultimate requires them with the path tracer",
+      "how_to_verify": "on vs on-b A/A repeat with ticks frozen (full + ROI MAE/RMS); rr-off and nrc-off ablations vs the A/A floor; human check for grain, smear, ghosting, shimmer.",
+      "claim_rule": "A feature whose only visible effect is noise, smear, ringing, lifted blacks or veil is a defect, not a win."
+    },
+    {
+      "feature": "GI / specular / reflections (path-traced)",
+      "status": "TARGET (ultimate only). Hybrid has sun/ambient NRC only; experimental rtx_reflections is a probe-phase pass with no finished composite. Ultimate requires rt_path_trace=1 for full path-traced indirect diffuse + specular + water/glass reflections.",
+      "how_to_verify": "Stage view (coloured wool GI bleed, polished/ice specular, water pool, glass pavilion, emissive glowstone/sea-lantern local lights), waterline view; pt-off vs on delta above A/A floor; required path-trace mechanism line; human check of contact colours, specular highlights, reflections and light falloff.",
+      "claim_rule": "Cannot be claimed for the hybrid suite. For ultimate, only after the suite is COMPLETE and the user confirms GI + specular/reflections are visibly present and clean."
+    },
+    {
+      "feature": "Water / glass / emissive materials",
+      "status": "Hybrid: vanilla translucent water + opaque glass + block glow, no LabPBR material graph. Ultimate target: path-traced water/glass transmission/reflection and emissive/local lights via the stage scene.",
+      "how_to_verify": "Stage: pool reflections, glass pavilion transmission/reflection, glowstone/sea-lantern emissive light, coloured wool bleed. Waterline: open-water surface. Human review at full resolution.",
+      "claim_rule": "Do not credit glass or water reflections that are not visible. Report missing/incomplete glass or reflection behaviour as a gap in the user review."
+    }
+  ],
+  "gates": [
+    {
+      "id": "G0",
+      "name": "Mechanically complete + target checks",
+      "rule": "Every expected row exists with capture.ok=true and a 2560x1440 PNG; effectiveConfig matches the expected state (ultimate includes rt_path_trace=1); no fatal diag marker; settle/health sane. Ultimate additionally requires the required_diag path-trace line and median all-on rendered fps >= 60 at 1440p with MaxFps not binding. Automatic: mechanical_ok in run.json. If rt_path_trace is not accepted by the running build, the suite is UNAVAILABLE and any probe report is INCOMPLETE."
+    },
+    {
+      "id": "G1",
+      "name": "Mechanism evidence",
+      "rule": "All-on launch diag shows FSR4 blit, rt-shadow dispatch, RR provider dispatch, NRC metric, FG stats and HDR10/PQ surface; ultimate also shows the path-trace dispatcher. Off launches show the corresponding feature absent. DX12 Ultimate table: DXR evidenced; mesh shaders/VRS N/A unless actually used and evidenced."
+    },
+    {
+      "id": "G2",
+      "name": "User review completed",
+      "rule": "The user has opened the labeled contact sheets and the blind A/B sheet for the primary pose, scored the axes below and signed the review block in report.md. Agent-run visual judgment is advisory only. HDR must be checked live on the HDR display; motion/responsiveness checked by playing."
+    },
+    {
+      "id": "G3",
+      "name": "Scope honesty",
+      "rule": "Every 'better' statement names suite (ultimate vs hybrid), build, GPU/driver, resolution, render_scale, animation state, comparison target and axis. Hybrid may never be presented as path tracing. Mesh shaders/VRS are not claimed as used. External Remix comparisons are look/capability references, not pixel-comparable."
+    }
+  ],
+  "axes": [
+    {
+      "id": "scene_composition",
+      "weight": 10,
+      "name": "Scene composition coverage",
+      "question": "Do the poses cover lit and shaded surfaces, sky/clouds, foliage, water, glass, emissive/local lights, coloured GI bleed and specular surfaces without occlusion or accidental camera drift?",
+      "evidence": "Ultimate stage (water pool + sea-lantern rim, glass pavilion + interior sea lantern, glowstone column, quartz pillar, red/blue wool walls, polished andesite walkway, packed-ice accent, natural sky/terrain) + courtyard continuity + waterline. Hybrid also has the noon sky-up pose. Check camPose/yaw/pitch, health, and that every stage command took effect (log).",
+      "pass_look": "All compositions show their intended content at 2560x1440; no black bands, missing terrain, floating/absent props, HUD occlusion or wrong time of day. Stage is a documented NEW pose: its first capture is the validation.",
+      "remix_reference": "Remix Showcase World is purpose-built by BlockWorks with the RTX Remix Materials pack; our FrozenAB2 compositions are test scenes, not equivalent authored showcases. Composition parity is not a like-for-like comparison."
+    },
+    {
+      "id": "feature_visibility",
+      "weight": 15,
+      "name": "DX12 Ultimate + Redstone feature visibility",
+      "question": "Does each required feature actually run, and is its contribution visible in the right frame with the right sign: DXR shadows/PT, GI/specular, water/glass/emissive, RR, NRC, FSR4, FG, HDR10?",
+      "evidence": "dll-diag mechanism table (incl. path trace, rt-lighting, rt-reflection, rt-water, rtx_sky counts); on-vs-ablated image deltas (rr-off, nrc-off, pt-off, rt-off, native-aa in hybrid, fg-off, hdr-off, all-off); render_scale diag src/out; FG diag uplift; HDR fmt=24 hdr=1; wall-ROI/full MAE vs the on/on-b A/A floor; DX12 Ultimate feature table (DXR used; mesh shaders/VRS probed only = N/A).",
+      "pass_look": "Every claimed feature has a mechanism line; ultimate shows a path-trace line and `rt_path_trace=1`; ablations change the intended ROI/full frame above the A/A floor; no feature's only visible effect is a defect (black lift, smear, ringing, ghosting).",
+      "remix_reference": "Remix is a full path tracer with DLSS/NGX on NVIDIA; its full GI/reflections/DLSS are not feature parity for our hybrid. Mesh shaders/VRS are not used by either side's claim here without evidence."
+    },
+    {
+      "id": "rt_fidelity_scope",
+      "weight": 15,
+      "name": "Ray-traced fidelity vs Remix's path tracer",
+      "question": "Are sun shadows clean (contact, no acne/peter-panning/light leak), and how close does the frame come to full path-traced GI, local-light colour bleed, specular reflections, water/glass transmission and PBR materials?",
+      "evidence": "Ultimate: stage/waterline/courtyard contact sheets + pt-off vs on + user review against Remix reference stills. Hybrid: sun shadows only; expected to lack bounced GI/reflections/material richness vs Remix.",
+      "pass_look": "Ultimate only: clean RT sun shadows AND visible, stable GI/specular/reflections/water/glass/emissive response comparable in kind (not identical scenes) to Remix path tracing; reviewer honestly records remaining gaps vs LabPBR/Remix. Hybrid: clean RT sun shadows and stable RR; reviewer explicitly notes it is hybrid and lacks path-traced GI/reflections.",
+      "remix_reference": "Full path tracing of every block/mob/item, LabPBR+`_sss` materials, multi-bounce GI, reflections, volumetric effects. Expected Remix lead over hybrid; ultimate is the only suite allowed to contest this axis."
+    },
+    {
+      "id": "temporal_stability",
+      "weight": 15,
+      "name": "Temporal stability / noise / ghosting",
+      "question": "With ticks frozen, do repeated captures differ only by an acceptable noise floor? Is there residual grain, denoiser smear, ghosting, shimmer or foliage/water sparkle in stills, and what happens in motion?",
+      "evidence": "on vs on-b diff in each ROI/full frame (primary: wall); rr-off/nrc-off/pt-off deltas vs the A/A floor; user plays 2-3 minutes and inspects motion.",
+      "pass_look": "A/A wall/full MAE is small; no ghost/smear persists on wall, foliage, water, glass or emissive edges; ultimate path-traced output is not saved by unacceptable denoiser artifacts; RR-on is not worse than RR-off in the A/A proxy.",
+      "remix_reference": "Community AMD Remix run (26.3 fork + patch) reported residual grain/smear not converging in 5-10 s plus scanlines; official NVIDIA Remix is expected cleaner. Do not assume our stack is cleaner without the A/A numbers."
+    },
+    {
+      "id": "sharpness",
+      "weight": 10,
+      "name": "Sharpness / upscaling quality",
+      "question": "At render_scale 67 + FSR4 Quality, are block edges, leaf cards, glass/water edges, text/HUD and thin geometry crisp without ringing or shimmer? How does it compare with FSR4 Native AA 1:1?",
+      "evidence": "full-frame + wall/foliage grad_mean and hf_rms for on vs native-aa (hybrid); human review at 100% and crops; HUD legibility; path-trace noise vs detail in ultimate.",
+      "pass_look": "FSR4 Quality retains usable geometry definition without objectionable ringing; HUD is native-sharp; native-aa delta is reported, not hidden; path-trace denoising does not blur textures into mush.",
+      "remix_reference": "Remix uses DLSS (and OptiScaler/FSR in the community AMD route). Not a controlled comparison."
+    },
+    {
+      "id": "color_tonemap_hdr",
+      "weight": 10,
+      "name": "Color / tonemapping / HDR10",
+      "question": "Are blacks and highlights controlled, colors stable between ablations, GI colour bleed plausible rather than garish, and does HDR10 actually engage with paper-white 203 without clipping or washed-out SDR fallback?",
+      "evidence": "luma percentiles, clipped fractions, channel/saturation means, on vs nrc-off/on vs hdr-off deltas; HDR diag fmt=24 hdr=1 + PQ/P2020; HDR10 on-display user check; stage coloured wool bleed review.",
+      "pass_look": "No unexplained black lift or sky darkening from NRC; no clipped highlights; GI colour bleed is visible but not over-saturated; HDR10 present mode confirmed on an HDR-enabled display and reviewed live; PNGs are PQ-decoded to SDR only for comparison.",
+      "remix_reference": "Remix exposes its own tonemapping/exposure; HDR on the AMD community route is not verified here. Our HDR10 path is an integration advantage only if PQ output looks right on the user's display."
+    },
+    {
+      "id": "water_cloud_foliage",
+      "weight": 10,
+      "name": "Water / glass / emissive / cloud / foliage",
+      "question": "Are water, glass, emissive lights, vanilla/path-traced clouds and foliage free of sparkle, crawling edges or denoiser damage, with expected behaviour represented honestly?",
+      "evidence": "Stage (pool, glass pavilion, glowstone/sea lantern, wool, ice, walkway), waterline, courtyard sky_clouds/foliage/water ROIs; on vs rr-off/nrc-off/pt-off/rt-off deltas; human review.",
+      "pass_look": "Ultimate: pool/glass reflections + emissive local lighting + coloured bleed are visibly present and clean; water/foliage read cleanly. Hybrid: water/foliage clean but no credit for RT reflections or physical sky/clouds (default off); documented residuals (cloud/foliage dynamic behavior) checked. Glass/emissive not present in hybrid poses = N/A, not a win.",
+      "remix_reference": "Remix path-traces water reflections/refractions, glass, emissive light and subsurface foliage; Bedrock RTX adds volumetric fog/caustics. Expected Remix lead for hybrid; ultimate must be judged on stage/waterline evidence."
+    },
+    {
+      "id": "performance",
+      "weight": 10,
+      "name": "Performance / responsiveness (1440p >= 60 target)",
+      "question": "What does the 1440p all-on profile actually deliver on the RX 9070 XT when NOT fps-capped, and what does each ablation cost? For ultimate: is the path-traced all-on median rendered fps >= 60 at 2560x1440?",
+      "evidence": "row fps = rendered fps from the harness's 75-frame window (MaxFps 240, must not bind); diag FG uplift (presented != row fps); wall-clock times; no 1% low/latency telemetry unless PresentMon is run separately; user plays to judge responsiveness.",
+      "pass_look": "Not near the 240 cap; ultimate all-on median rendered fps >= 60 at 2560x1440 (automatic target check); hybrid reported as fallback; deltas interpreted with run-to-run spread (a single run is not a throughput gate). Remember FG doubles presented frames, which the row does not carry.",
+      "remix_reference": "Community AMD Remix author reports ~59 fps at 4K DLSS Performance on RX 9070 XT (different res/mode/tuned pipeline). Official Remix requires an RTX GPU. Not a controlled performance A/B; 1440p numbers must be measured by our suite."
+    },
+    {
+      "id": "user_preference",
+      "weight": 5,
+      "name": "User preference (scoped)",
+      "question": "Given the evidence, would you choose Redstone Renderer all-on (ultimate path-traced if COMPLETE, otherwise the hybrid fallback) for your actual use (Minecraft Java 26.4 Fabric, Realms, AMD RX 9070 XT) over the available Remix alternative?",
+      "evidence": "User review block in report.md; blind A/B preference on primary pose; scope stated.",
+      "pass_look": "User answers the scoped question explicitly; no answer means NO CLAIM.",
+      "remix_reference": "Preference is not a visual-quality measurement on its own; record why."
+    }
+  ],
+  "verdict_rules": [
+    "No claim by default. Automatic reports never emit a superiority verdict.",
+    "If the ultimate suite is UNAVAILABLE or INCOMPLETE (rt_path_trace not accepted/observed, any mechanical gap, median rendered fps < 60, or user review missing), no path-traced or overall visual-superiority claim may be made. Only the hybrid fallback may be reported, explicitly labelled hybrid.",
+    "A scoped claim ('better for AMD Java 26.4 / Realms / performance') may be recorded only after G0-G3 and an explicit user yes on the scoped preference question, naming the suite that produced the evidence.",
+    "A general 'better looking than RTX Remix' claim is only allowed on a COMPLETE ultimate (path-traced) suite, after blind user review against the named Remix reference, and must be phrased with its scope (build, GPU/driver, 2560x1440, render_scale 67, scene, Remix version). It is never allowed on hybrid captures; Remix is a full path tracer while the hybrid all-on profile is not.",
+    "Mesh shaders and VRS are capability-probed only and are not used by the renderer today. They must not be counted as wins or claimed as used without mechanism evidence.",
+    "The ultimate suite's required key is rt_path_trace=1; until the bench entrypoint accepts it (and the run logs path-trace evidence), the suite stays UNAVAILABLE/INCOMPLETE even if hybrid captures exist.",
+    "Any claim must name: suite, build (DLL/jar sha), GPU+driver, 2560x1440, render_scale 67, freezeTicks state, the comparison target and the axis list above."
+  ],
+  "user_review_steps": [
+    "1. Open report.md and confirm the suite line and 'Mechanical gates' say COMPLETE with 0 gaps. If the suite is ultimate and it is UNAVAILABLE/INCOMPLETE, stop: no path-traced claim is allowed; review hybrid only as a labelled fallback.",
+    "2. View contact.png for the labeled feature matrix and each contact-<pose>.png at full resolution. For ultimate, verify the stage actually contains water pool, glass pavilion, glowstone/lanterns, coloured wool, quartz and ice; inspect log for rejected commands.",
+    "3. View blind-<primaryPose>.png BEFORE reading the blind key; choose A or B per pair, or 'tie'; note artifacts.",
+    "4. Re-open the blind key in report.md (or run.json blind_ab) and record wins/ties.",
+    "5. Review the DX12 Ultimate feature table: DXR must be evidenced; mesh shaders/VRS are N/A unless a mechanism line/PIX proves use; do not reward capability probes.",
+    "6. On the actual HDR display with Windows HDR on, run one all-on row and check HDR10 status (fmt=24 hdr=1) plus paper-white 203. Judge banding, highlights, colour; the PNG cannot carry HDR.",
+    "7. Play for 2-3 minutes in-world (not only stills): look for temporal shimmer, ghosting, path-trace/RR noise, FG pacing and input responsiveness; check GI colour bleed, specular, water reflections, glass and emissive lights in view.",
+    "8. Score each axis 1-5 for the suite (ultimate if COMPLETE, else hybrid) and for the external reference separately; write the comparison and scope in the User review block.",
+    "9. Only then may a scoped 'better' claim be written. Default is NO CLAIM. Never use hybrid captures to claim path-traced superiority."
+  ]
+}

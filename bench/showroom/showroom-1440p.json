@@ -1,0 +1,184 @@
+{
+  "schema": "redstone-showroom/1",
+  "suite": "hybrid",
+  "maturity": "shipped-fallback",
+  "title": "Redstone Renderer 1440p hybrid fallback showroom (shipped all-on)",
+  "description": "FALLBACK / ABLATION suite: reproducible visual + objective comparison matrix for the shipped all-on hybrid AMD Redstone profile at 2560x1440 (RT sun shadows + hand/RR denoise + NRC + FSR4 Quality + FG + HDR10 auto). Poses are committed FrozenAB2 poses from bench/scenarios/*.json; no new world edits or poses are invented. Latched axes (amd_fg, hdr, render_scale) live in launches[].overrides because the harness can only set them before the surface is created. The primary target suite is showroom-1440p-ultimate.json (requires rt_path_trace=1); this hybrid suite is the fallback and the Redstone toggle ablation. See docs/SHOWROOM-AMD-REDSTONE.md.",
+  "world": "FrozenAB2",
+  "primaryPose": "courtyard",
+  "target": {
+    "width": 2560,
+    "height": 1440,
+    "renderScale": 67,
+    "maxFps": 240
+  },
+  "defaults": {
+    "warmup": 600,
+    "samples": 5,
+    "freezeTicks": true
+  },
+  "profile_pins": {
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_shadow_strength": 55,
+    "rt_nrc": 1,
+    "rt_lighting": 0,
+    "rtx_lights": 0,
+    "rtx_sky": 0,
+    "rtx_reflections": 0
+  },
+  "poses": {
+    "courtyard": {
+      "pose": [20.17, 68.62, -381.82, 45.0],
+      "time": 9000,
+      "role": "Primary composition. Shipped baseline pose: sunlit dirt/stone wall on the right, treeline/foliage on the left, water surface lower-left, clouds/sky upper-left. The only pose with committed normalized ROI boxes below.",
+      "rois": {
+        "sky_clouds": {
+          "box": [0.01, 0.01, 0.42, 0.34],
+          "what": "sky + cloud shapes, top-left"
+        },
+        "foliage": {
+          "box": [0.00, 0.36, 0.42, 0.60],
+          "what": "treeline / leaf cards, left-middle"
+        },
+        "water": {
+          "box": [0.00, 0.60, 0.23, 0.87],
+          "what": "water surface, lower-left, above the hotbar"
+        },
+        "wall": {
+          "box": [0.50, 0.12, 0.97, 0.68],
+          "what": "dirt/stone wall, right; main lit/shaded surface and the best temporal-noise proxy"
+        }
+      }
+    },
+    "sky": {
+      "pose": [20.17, 68.62, -381.82, 45.0, -35.0],
+      "time": 6000,
+      "role": "Same position, pitch -35 (look up): noon sky and clouds. Pose/time come from bench/scenarios/sky.json (noon-up rows). No normalized ROI boxes are committed yet: use full-frame metrics and human review.",
+      "rois": {}
+    },
+    "waterline": {
+      "pose": [-25.5, 64.0, -400.5, 200.0, -15.0],
+      "time": 9000,
+      "role": "Open-water surface pose from bench/scenarios/water-pose.json: water top at y=62, nearest bank within 12 blocks, -15 degree pitch so the frame has water surface + terrain. No normalized ROI boxes are committed yet: use full-frame metrics and human review.",
+      "rois": {}
+    }
+  },
+  "states": {
+    "on": {
+      "label": "all-on (shipped)",
+      "profile": {},
+      "note": "Reference row. All shipped Redstone features per launch allon: RT shadows + hand/RR denoise + NRC + FSR4 Quality (render_scale 67) + FG + HDR10 auto."
+    },
+    "on-b": {
+      "label": "all-on A/A repeat",
+      "profile": {},
+      "repeat_of": "on",
+      "note": "Identical config to 'on'. The difference between on and on-b is the in-session A/A floor (temporal noise / frame selection), not a feature effect."
+    },
+    "rr-off": {
+      "label": "RR off",
+      "profile": {
+        "rt_denoise": 0
+      },
+      "note": "Ray Regeneration off; RT shadows and the hand denoiser stay on. Live-tunable; recreates the FFX denoiser context, hence the 600-frame warm-up."
+    },
+    "nrc-off": {
+      "label": "NRC off",
+      "profile": {
+        "rt_nrc": 0
+      },
+      "note": "Radiance Caching off; RT shadows + RR + hand denoise stay on. Live-tunable."
+    },
+    "rt-off": {
+      "label": "RT stack off",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0
+      },
+      "note": "RT shadows, RR, hand denoise and NRC all off inside the all-on launch (FG, HDR and FSR4 geometry stay as launched). Isolates the RT stack from the latched presentation features."
+    },
+    "fg-off": {
+      "label": "FG off",
+      "profile": {},
+      "note": "Only the fg-off launch (amd_fg=0) is valid for this state. amd_fg is startup-latched: setting it in a scenario row does NOT change the swapchain and must not be used as an ablation."
+    },
+    "hdr-off": {
+      "label": "HDR off (SDR)",
+      "profile": {},
+      "note": "Only the hdr-off launch (hdr=0) is valid for this state. HDR is a swapchain format/colour-space choice fixed at surface creation. The present dump decodes PQ back to SDR, so PNGs are SDR-comparable; HDR quality itself must be judged on the HDR display."
+    },
+    "native-aa": {
+      "label": "FSR4 Native AA (scale 100)",
+      "profile": {},
+      "note": "Only the native-aa launch (render_scale=100) is valid. FSR4 is still in the blit path at 1:1 (Native AA); the harness has no 'FSR off' key. This isolates spatial upscaling (67 -> 100) from RT/FG/HDR."
+    },
+    "all-off": {
+      "label": "all-off control",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0
+      },
+      "note": "Only the all-off launch (amd_fg=0;hdr=0;render_scale=100) is valid. RT stack, FG and HDR are off; FSR4 runs as Native AA 1:1, which is the closest user-switchable all-off control (FSR4 itself cannot be disabled through config)."
+    }
+  },
+  "canonicalStateOrder": [
+    "on",
+    "rr-off",
+    "nrc-off",
+    "rt-off",
+    "fg-off",
+    "hdr-off",
+    "native-aa",
+    "all-off"
+  ],
+  "pairs": [
+    "rr-off",
+    "nrc-off",
+    "rt-off",
+    "fg-off",
+    "hdr-off",
+    "native-aa",
+    "all-off"
+  ],
+  "launches": [
+    {
+      "name": "allon",
+      "overrides": "amd_fg=1;hdr=1",
+      "states": ["on", "on-b", "rr-off", "nrc-off", "rt-off"],
+      "comment": "Shipped all-on launch: FG on, HDR auto, render_scale 67. In-session rows toggle only RT/RR/NRC/hand-denoise."
+    },
+    {
+      "name": "fg-off",
+      "overrides": "amd_fg=0;hdr=1",
+      "states": ["fg-off"],
+      "comment": "FG-off launch: startup config changed at launch, everything else all-on."
+    },
+    {
+      "name": "hdr-off",
+      "overrides": "amd_fg=1;hdr=0",
+      "states": ["hdr-off"],
+      "comment": "HDR10-off (SDR) launch: startup config changed at launch, everything else all-on."
+    },
+    {
+      "name": "native-aa",
+      "overrides": "amd_fg=1;hdr=1;render_scale=100",
+      "states": ["native-aa"],
+      "comment": "FSR4 Native AA (1:1) launch: all-on except render_scale=100."
+    },
+    {
+      "name": "all-off",
+      "overrides": "amd_fg=0;hdr=0;render_scale=100",
+      "states": ["all-off"],
+      "comment": "All-off control launch: no RT shadows/RR/hand/NRC, no FG, no HDR, FSR4 Native AA 1:1."
+    }
+  ]
+}

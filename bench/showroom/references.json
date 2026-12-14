@@ -1,0 +1,147 @@
+{
+  "schema": "redstone-showroom-references/1",
+  "verified": "2026-12-14",
+  "summary": "Verified external look-reference landscape. None of these are a controlled head-to-head against Redstone Renderer: the engines, Minecraft versions, worlds, texture packs, hardware and APIs differ. Use them as capability/look references only; do not copy third-party media into the repository without a licence check.",
+  "entries": [
+    {
+      "id": "nvidia-remix-minecraft-news",
+      "title": "Experience Minecraft With Path Tracing and DLSS - RTX Remix 1.6 Available Now For GeForce and RTX Spark",
+      "url": "https://www.nvidia.com/en-my/geforce/news/remix-1-6-dlss-5-comfyui-2-0-minecraft-rtx-beta/",
+      "kind": "vendor announcement",
+      "status": "exists, official NVIDIA GeForce news page",
+      "verified_via": "fetched (title + indexed excerpts; the full page body is truncated by NVIDIA's site chrome)",
+      "what_it_is": "Announces RTX Remix 1.6 and the beta of 'RTX Remix for Minecraft', a Java Edition 1.21.1 path-traced experience rendered through NVIDIA RTX Remix with DLSS. Lists the sample RTX Remix Showcase World from BlockWorks and the RTX Remix Materials PBR resource pack from NVIDIA Lightspeed Studios, downloadable from CurseForge.",
+      "requirements": "Minecraft Java Edition 1.21.1; GeForce RTX 30 series or newer with NVIDIA driver 616.92 WHQL or newer (RTX Spark listed separately).",
+      "use_in_showroom": "Primary official reference for what the Java Remix look is and for the names of the two public reference packs.",
+      "caveats": "Not Minecraft 26.4, not a Fabric mod for our client version, and not supported on AMD. It is not runnable in this showroom's FrozenAB2 capture path."
+    },
+    {
+      "id": "nvidia-remix-minecraft-github",
+      "title": "NVIDIAGameWorks/rtx-remix-minecraft - Path-traced Minecraft Java 1.21.1 through NVIDIA RTX Remix: a Fabric mod (beta)",
+      "url": "https://github.com/NVIDIAGameWorks/rtx-remix-minecraft",
+      "kind": "official open-source mod (Apache-2.0)",
+      "status": "exists, public GitHub repository; README fetched 2026-12-14",
+      "verified_via": "raw README fetched in full",
+      "what_it_is": "NVIDIA-maintained beta. 'Every block, mob, and item is lit by a path tracer' with reflections, bounced light and emissive surfaces. Ships Fabric, Forge and NeoForge adapters for Java 1.21.1 and two native runtimes. Includes an RTX Remix Materials pack (LabPBR normal/specular maps plus the mod's own `_sss` subsurface maps) and a BlockWorks Showcase World ('NVIDIA RTX Demo').",
+      "requirements": "Windows 10/11 x64 or ARM64, Minecraft Java Edition 1.21.1 with a Microsoft account, GeForce RTX 30-series or newer with NVIDIA driver 616.92+, about 3 GB installed, 16 GB RAM recommended. Mod is Apache-2.0; bundled RTX Remix runtime has its own NVIDIA licence.",
+      "use_in_showroom": "Defines the fidelity ceiling for the 'better than RTX Remix' rubric: full path tracing vs our hybrid RT. Also documents the LabPBR + `_sss` material format we do not load in the shipped showroom profile.",
+      "caveats": "Targets 1.21.1, not 26.4. It is not a texture pack; the packs are separate assets listed below."
+    },
+    {
+      "id": "github-release-v0.1.1",
+      "title": "RTX Remix for Minecraft 0.1.1 release (published 2026-11-06)",
+      "url": "https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1",
+      "kind": "official release + asset inventory",
+      "status": "exists; GitHub Releases API fetched 2026-12-14",
+      "verified_via": "api.github.com release metadata (asset names, sizes, sha256 digests, release notes)",
+      "what_it_is": "Maintenance beta release; turns on DLSS Frame Generation by default on supported GPUs, fixes startup/crash issues, and bundles one installer plus separate assets. First release v0.1.1 assets include RTX-Remix-Materials-0.61.0.zip (19,942,316 B, sha256 c9c854382da604cc14148022765f7232d427651c10a82ce8e2049c499fb13255), RTX-Remix-Showcase-World-v0.11.2.zip (216,325,990 B, sha256 cbd99b7af390ee4530f3933319249250c481a36b426cc0e982b4cad6302cf399), and the installer bundle (1,267,022,684 B, sha256 0e2a0acea2fbcd693e72e456f5c6040642563642f16adbf05263be4a57506992). v0.1.0 was first published 2026-10-23.",
+      "requirements": "Same as the official mod; assets are for Java 1.21.1.",
+      "use_in_showroom": "Provenance for the actual public reference pack versions (Materials 0.61.0, Showcase World v0.11.2) so a report never cites a name without a version/digest.",
+      "caveats": "Asset downloads are large and are not part of this repo."
+    },
+    {
+      "id": "curseforge-showcase-world",
+      "title": "RTX Remix Showcase World (CurseForge world page)",
+      "url": "https://www.curseforge.com/minecraft/worlds/rtx-remix-showcase-world",
+      "kind": "public reference world for Java Remix",
+      "status": "exists per search index; direct fetch returned HTTP 403 (CurseForge Cloudflare interstitial), so only indexed metadata was read",
+      "verified_via": "search result metadata + GitHub release asset (v0.11.2)",
+      "what_it_is": "Showcase world for RTX Remix for Minecraft, built by BlockWorks and tuned for path tracing. Requires the RTX Remix mod; distributed as NVIDIA RTX Demo singleplayer world by the installer.",
+      "requirements": "RTX Remix for Minecraft (Java 1.21.1), RTX GPU.",
+      "use_in_showroom": "Reference for what a Remix-tuned composition looks like (authored for path tracing, not our FrozenAB2 benchmark save). Not loadable in 26.4 and not a comparable fixed-camera scene.",
+      "caveats": "Same world name is reused by the community 26.3 fork/art pack; version pin matters. Do not compare our FrozenAB2 stills pixel-wise against this world."
+    },
+    {
+      "id": "curseforge-materials",
+      "title": "RTX Remix Materials (CurseForge resource pack page)",
+      "url": "https://www.curseforge.com/minecraft/texture-packs/rtx-remix-materials",
+      "kind": "public PBR reference resource pack",
+      "status": "exists per search index; direct fetch returned HTTP 403 (CurseForge Cloudflare interstitial)",
+      "verified_via": "search result metadata + GitHub release asset RTX-Remix-Materials-0.61.0.zip + upstream README",
+      "what_it_is": "64x LabPBR textures with normal, specular and subsurface maps made by NVIDIA for path tracing with RTX Remix; Java Edition 1.21.1; recommended way to play the Remix mod.",
+      "requirements": "RTX Remix for Minecraft, Java 1.21.1. LabPBR normal/specular plus the mod's `_sss` extension.",
+      "use_in_showroom": "Reference for material/PBR expectations (normal maps, roughness/metal, emission, subsurface leaves). We do NOT apply it to FrozenAB2: our shipped profile has no LabPBR material graph and this is a 1.21.1 asset pack.",
+      "caveats": "Any future attempt to load it must first prove 26.4 pack compatibility and respect its licence; do not vendor it."
+    },
+    {
+      "id": "microsoft-learn-bedrock-pbr",
+      "title": "Overview of Physically Based Rendering (Minecraft Bedrock creator docs)",
+      "url": "https://learn.microsoft.com/en-us/minecraft/creator/documents/rtxpbrintro?view=minecraft-bedrock-stable",
+      "kind": "Bedrock (not Java) PBR authoring documentation",
+      "status": "exists, fetched 2026-12-14",
+      "what_it_is": "Bedrock resource packs use texture-set JSON and metalness/emissive/roughness (MER) maps; a pack's manifest needs `capabilities: [\"pbr\", \"raytraced\"]` to unlock Vibrant Visuals / ray-traced rendering. In ray-traced modes PBR textures are supported for blocks only (Vibrant Visuals also allows mobs/items/particles).",
+      "requirements": "Windows Bedrock Edition ray tracing or Vibrant Visuals; MER texture sets.",
+      "use_in_showroom": "Shows that Bedrock RTX packs are a different format and engine from Java RTX Remix LabPBR packs. Do not mix the two in references.",
+      "caveats": "Not compatible with Java 26.4 + Redstone Renderer."
+    },
+    {
+      "id": "minecraft-wiki-ray-tracing",
+      "title": "Ray Tracing - Minecraft Wiki",
+      "url": "https://minecraft.wiki/w/Ray_Tracing",
+      "kind": "community wiki overview of Bedrock RTX",
+      "status": "exists, fetched 2026-12-14",
+      "what_it_is": "Ray tracing / RTX is a Windows Bedrock Edition graphics mode unlocked by a resource pack with `raytraced` capability. Official NVIDIA-collaboration Marketplace maps include Of Temples and Totems RTX, Color, Light and Shadow RTX, Aquatic Adventure RTX, Crystal Palace RTX, and more. Notes DLSS 2.0 upscaling, 8-24 chunk RT render distance, volumetric fog, water refraction/caustics/reflections. Hardware requirement includes NVIDIA RTX 20 series and AMD Radeon RX 6000 series. Since Vibrant Visuals (1.21.90) no further ray tracing changes are planned but it stays compatible.",
+      "requirements": "Windows Bedrock Edition with a RT-capable GPU.",
+      "use_in_showroom": "Reference for the separate Bedrock 'Minecraft RTX' product and for the kind of effects (volumetric fog, caustics, reflections) a full RT engine exposes. Not runnable through this Java mod.",
+      "caveats": "Bedrock RTX is not RTX Remix and not Java Edition."
+    },
+    {
+      "id": "nvidia-minecraft-rtx-beta-2020",
+      "title": "The Minecraft with RTX Beta Is Out Now! (NVIDIA, 2020-04-16)",
+      "url": "https://www.nvidia.com/en-us/geforce/news/minecraft-with-rtx-beta-out-now-download-play/",
+      "kind": "vendor announcement (Bedrock lineage)",
+      "status": "exists, fetched 2026-12-14 (article body after the site chrome was truncated; opening paragraphs read)",
+      "what_it_is": "The 2020 Windows 10 / Bedrock 'Minecraft with RTX' beta: fully path-traced rendering, physically based materials, DLSS 2.0, six creator worlds in the in-game Marketplace, plus NVIDIA HD Decorative/HD Foundational and third-party Muddle RTX/RazzleCore RTX resource packs.",
+      "requirements": "Windows 10 Bedrock Edition, GeForce RTX 20 series at launch.",
+      "use_in_showroom": "Historical evidence that 'Minecraft RTX' is the Bedrock path-traced product, distinct from the 2026 Java RTX Remix beta.",
+      "caveats": "Old launch post; not current requirements for the Java Remix mod."
+    },
+    {
+      "id": "amd-gpuopen-fsr-redstone",
+      "title": "AMD FSR 'Redstone' for developers and the neural rendering future / FSR SDK 2.2 announcement",
+      "url": "https://gpuopen.com/learn/amd-fsr-redstone-developers-neural-rendering/",
+      "alternate_url": "https://gpuopen.com/learn/amd-fsr-sdk-2-2-now-available/",
+      "kind": "AMD developer documentation",
+      "status": "exists; fetched pages returned site navigation + truncated body, feature list confirmed in indexed excerpts",
+      "what_it_is": "AMD's FSR 'Redstone' SDK contains four neural rendering features optimised for RDNA 4: AMD FSR Upscaling, FSR Frame Generation, FSR Ray Regeneration and FSR Radiance Caching. The ML-powered features require RDNA 4 hardware. Ray Regeneration is a denoiser; Radiance Caching learns light propagation to replace many secondary ray bounces.",
+      "requirements": "AMD RDNA 4 GPU for ML features.",
+      "use_in_showroom": "Defines what 'all-on Redstone' actually means for the feature-visibility criteria: upscale + FG + denoiser (RR) + radiance cache (NRC). It does not include a path tracer, PBR material pipeline or RT reflections.",
+      "caveats": "Vendor material; not a benchmark of our implementation."
+    },
+    {
+      "id": "community-fork-26-3",
+      "title": "kazumasa200/rtx-remix-minecraft-26-3 - RTX Remix for Minecraft 26.3 (community fork)",
+      "url": "https://github.com/kazumasa200/rtx-remix-minecraft-26-3",
+      "kind": "unofficial community fork (still NVIDIA RTX Remix runtime)",
+      "status": "exists, public GitHub repo; README fetched 2026-12-14",
+      "verified_via": "raw README fetched in full",
+      "what_it_is": "Unofficial port of the Java Remix mod to Minecraft Java 26.3. Adds physically based sky, volumetric clouds, lens effects, rain, optional Distant Horizons 3.3.4 support. README says it was developed and checked on one Windows machine with an RTX 5090 and still requires a GeForce RTX 30 series or newer with NVIDIA driver 616.92+.",
+      "requirements": "GeForce RTX 30 series+, NVIDIA driver 616.92+, Java 26.3, Fabric. NVIDIA does not maintain or support it.",
+      "use_in_showroom": "Closest public 26.3 path-traced comparison target, but still not an AMD-supported reference. Useful only as a look reference and as context for an optional future same-version comparison.",
+      "caveats": "Not shipped here; no NVIDIA GPU in our target machine."
+    },
+    {
+      "id": "community-amd-patch",
+      "title": "TheAutomatic/rtx-remix-minecraft-amd-patch - AMD Radeon compatibility patch",
+      "url": "https://github.com/TheAutomatic/rtx-remix-minecraft-amd-patch",
+      "kind": "unofficial source-available AMD compatibility bridge (PolyForm Noncommercial 1.0.0)",
+      "status": "exists, public GitHub repo; README fetched 2026-12-14",
+      "verified_via": "raw README fetched in full",
+      "what_it_is": "Bridge/OptiScaler/OpenRR wrapper that lets the Java RTX Remix mod boot on AMD Radeon (tested by its author on RX 9070 XT). Author's headline result: ~59 fps at 4K DLSS Performance (1920x1080 -> 3840x2160) with Ray Reconstruction + Wave32 sparse tracing at the RTX Demo start point, after tuning.",
+      "requirements": "Official RTX Remix for Minecraft install, OptiScaler, OpenRR-ASI, OpenRR data folder; PolyForm Noncommercial licence; unsupported by NVIDIA.",
+      "use_in_showroom": "Shows an AMD Remix route exists and gives a loose performance anchor at a different resolution/mode/settings. It is NOT a controlled baseline for our 1440p FrozenAB2 test and its numbers cannot be compared directly.",
+      "caveats": "Our own local experiment with a 26.3 fork + patch v0.1.1-amd.4 (docs/remix-amd-26.3-report.md) booted and traced at 2560x1440 but left residual grain/smear and horizontal scanlines; it is not a clean reference capture. Do not quote the author's 4K number as a 1440p result."
+    },
+    {
+      "id": "local-remix-amd-experiment",
+      "title": "Local record: RTX Remix for Minecraft 26.3 fork + AMD patch on RDNA4",
+      "url": "docs/remix-amd-26.3-report.md",
+      "kind": "internal experiment record (not external)",
+      "status": "in this repository (history document)",
+      "what_it_is": "The project's own 2026-12-14 experiment: rtx-remix-minecraft-26-3 fork v0.3.0 + AMD patch v0.1.1-amd.4 + OptiScaler + OpenRR booted on RX 9070 XT, path-traced at 2560x1440 with rotrBLOCKS 128x LabPBR, but grain/smear did not converge in 5-10 s and a horizontal scanline artifact remained in the tracer output.",
+      "requirements": "Not supported; third-party fork/patch; requires its own opt-in install.",
+      "use_in_showroom": "Honest AMD-side reference caveat: a community path-traced Remix run on this GPU is currently not an artifact-free gold image. Any comparison against it must note that.",
+      "caveats": "Single-machine experiment; not a substitute for a clean NVIDIA reference capture."
+    }
+  ]
+}

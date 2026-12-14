@@ -1,0 +1,228 @@
+{
+  "schema": "redstone-showroom/1",
+  "suite": "ultimate",
+  "maturity": "target",
+  "title": "Redstone Renderer 1440p Ultimate path-traced showroom (target; requires rt_path_trace=1)",
+  "description": "PRIMARY TARGET suite: full path-traced GI/reflections + RR/NRC/FSR4/FG/HDR all-on at 2560x1440, targeting >=60 rendered fps on RX 9070 XT and an honest comparison with RTX Remix. The ultimate opt-in key is `rt_path_trace=1` (proposed by the lead, pending the res-pathtrace implementation). Before the running build accepts that key this suite is UNAVAILABLE: scripts/showroom.py run refuses to launch it unless --allow-unavailable is passed, and an allowed probe run is reported INCOMPLETE with explicit config/required-mechanism gaps. The shipped hybrid fallback lives in showroom-1440p.json. See docs/SHOWROOM-AMD-REDSTONE.md.",
+  "world": "FrozenAB2",
+  "primaryPose": "stage",
+  "target": {
+    "width": 2560,
+    "height": 1440,
+    "renderScale": 67,
+    "maxFps": 240,
+    "minMedianRenderedFps": 60
+  },
+  "defaults": {
+    "warmup": 900,
+    "samples": 5,
+    "freezeTicks": true
+  },
+  "profile_pins": {
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_shadow_strength": 55,
+    "rt_nrc": 1,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "rt_lighting": 0,
+    "rtx_sky": 0,
+    "rtx_reflections": 0
+  },
+  "requires": {
+    "live_keys": ["rt_path_trace"],
+    "optional_env": ["DX12_RT_COMPOSITE=1"],
+    "note": "rt_path_trace is the proposed ultimate opt-in key; if the bench entrypoint does not accept it the suite is UNAVAILABLE. rtx_lights=1 feeds the camera-centred block-light grid the path tracer samples; rt_lighting / rtx_sky / rtx_reflections stay off so the path tracer owns GI, sky and reflections instead of the legacy probe passes or double work. Update profile_pins (and required_diag) once res-pathtrace confirms the final key set and diag tag."
+  },
+  "required_diag": [
+    {
+      "id": "path_trace",
+      "label": "DXR path-tracer dispatch / init line",
+      "pattern": "(?i)path[ _-]?trac",
+      "launches": ["allon"],
+      "note": "Broad tag-agnostic match pending the res-pathtrace diag tag; tighten once confirmed. A missing match is a hard gap (required_feature_not_observed)."
+    }
+  ],
+  "poses": {
+    "stage": {
+      "pose": [2800.5, 100.0, 2800.5, 45.0, 0.0],
+      "time": 12000,
+      "role": "NEW hero showroom stage (documented new pose, first capture validates it). A 21x21 stone-brick platform at y=99 far from every benchmark pose, built idempotently by the commands below: sunset sky; reflecting water pool with sea-lantern rim; glass pavilion with an interior sea lantern; glowstone light pillar; quartz pillar (strong specular/shadows); red and blue wool walls (coloured GI bleed); polished andesite walkway + packed-ice accent (glossy specular); natural terrain/sky beyond the platform. Far from FrozenAB2 baseline and the gfx arena; forceload uses block coordinates 2784..2816 (chunks 174..176 to cover the platform). No ROI boxes are committed until the first capture: use full-frame metrics + human review. If any block id or command is rejected on the 26.4 world the row still captures the platform and the command error is visible in the log - fix the manifest, do not hide it.",
+      "rois": {},
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule keepInventory true",
+        "gamerule doImmediateRespawn true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "forceload add 2784 2784 2816 2816",
+        "fill 2790 99 2790 2810 99 2810 minecraft:stone_bricks",
+        "fill 2790 100 2790 2810 108 2810 minecraft:air",
+        "fill 2797 99 2800 2803 99 2808 minecraft:polished_andesite",
+        "fill 2792 99 2790 2796 99 2790 minecraft:packed_ice",
+        "fill 2791 100 2802 2797 100 2808 minecraft:stone_bricks",
+        "fill 2792 100 2803 2796 100 2807 minecraft:water",
+        "fill 2792 100 2802 2796 100 2802 minecraft:sea_lantern",
+        "fill 2791 100 2809 2799 103 2809 minecraft:red_wool",
+        "fill 2791 100 2791 2799 103 2799 minecraft:blue_wool",
+        "fill 2800 100 2807 2800 102 2807 minecraft:glowstone",
+        "fill 2798 100 2802 2798 102 2802 minecraft:quartz_block",
+        "fill 2804 100 2804 2808 104 2808 minecraft:glass",
+        "fill 2805 100 2805 2807 103 2807 minecraft:air",
+        "fill 2806 100 2806 2806 100 2806 minecraft:sea_lantern",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "effect give @s minecraft:regeneration 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..128]",
+        "setworldspawn 20 70 -382",
+        "spawnpoint @s 20 70 -382"
+      ]
+    },
+    "courtyard": {
+      "pose": [20.17, 68.62, -381.82, 45.0],
+      "time": 9000,
+      "role": "Continuity / regression composition at the shipped baseline pose: dirt/stone wall right, treeline and water left, clouds/sky upper-left. Same committed normalized ROI boxes as the hybrid suite.",
+      "rois": {
+        "sky_clouds": {
+          "box": [0.01, 0.01, 0.42, 0.34],
+          "what": "sky + cloud shapes, top-left"
+        },
+        "foliage": {
+          "box": [0.00, 0.36, 0.42, 0.60],
+          "what": "treeline / leaf cards, left-middle"
+        },
+        "water": {
+          "box": [0.00, 0.60, 0.23, 0.87],
+          "what": "water surface, lower-left, above the hotbar"
+        },
+        "wall": {
+          "box": [0.50, 0.12, 0.97, 0.68],
+          "what": "dirt/stone wall, right; main lit/shaded surface and temporal-noise proxy"
+        }
+      }
+    },
+    "waterline": {
+      "pose": [-25.5, 64.0, -400.5, 200.0, -15.0],
+      "time": 9000,
+      "role": "Open-water surface pose from bench/scenarios/water-pose.json: water top at y=62, nearest bank within 12 blocks, -15 degree pitch. Target for water reflection/specular visibility in the path-traced renderer. No normalized ROI boxes yet: full-frame metrics + human review.",
+      "rois": {}
+    }
+  },
+  "states": {
+    "on": {
+      "label": "ultimate all-on (path traced)",
+      "profile": {},
+      "note": "Reference row. rt_path_trace=1 + rt_shadows=1 + RR + hand denoise + NRC + rtx_lights=1 inside the all-on launch (amd_fg=1, hdr=1, render_scale=67, FSR4 Quality)."
+    },
+    "on-b": {
+      "label": "ultimate all-on A/A repeat",
+      "profile": {},
+      "repeat_of": "on",
+      "note": "Identical config to 'on'. Difference to on is the in-session A/A floor (temporal noise, RR accumulation, frame selection)."
+    },
+    "rr-off": {
+      "label": "RR off",
+      "profile": {
+        "rt_denoise": 0
+      },
+      "note": "Ray Regeneration off; path trace, RT shadows, hand denoiser, NRC stay on. Live-tunable; recreates the FFX denoiser context."
+    },
+    "nrc-off": {
+      "label": "NRC off",
+      "profile": {
+        "rt_nrc": 0
+      },
+      "note": "Radiance Caching off; path trace + RR stay on. Live-tunable."
+    },
+    "pt-off": {
+      "label": "path trace off (hybrid fallback)",
+      "profile": {
+        "rt_path_trace": 0
+      },
+      "note": "Path tracer off; the rest of the ultimate pins (RT sun shadows, RR, hand denoise, NRC, rtx_lights) stay on. This is the hybrid fallback inside the ultimate launch and the primary evidence that the path-traced contribution is real and visible."
+    },
+    "rt-off": {
+      "label": "RT stack off",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0,
+        "rt_path_trace": 0,
+        "rtx_lights": 0
+      },
+      "note": "Path trace, RT shadows, RR, hand denoise, NRC and the block-light collector off inside the ultimate all-on launch (FG, HDR and FSR4 geometry stay as launched)."
+    },
+    "fg-off": {
+      "label": "FG off",
+      "profile": {},
+      "note": "Only the fg-off launch (amd_fg=0) is valid. amd_fg is startup-latched and cannot be toggled by a scenario row."
+    },
+    "hdr-off": {
+      "label": "HDR off (SDR)",
+      "profile": {},
+      "note": "Only the hdr-off launch (hdr=0) is valid. HDR is fixed at surface creation; the PNG is a PQ->SDR decode, so judge HDR10 on the display."
+    },
+    "all-off": {
+      "label": "all-off control",
+      "profile": {
+        "rt_shadows": 0,
+        "rt_denoise": 0,
+        "rt_hand_denoise": 0,
+        "rt_nrc": 0,
+        "rt_path_trace": 0,
+        "rtx_lights": 0
+      },
+      "note": "Only the all-off launch (amd_fg=0;hdr=0;render_scale=100) is valid. No path trace, RT shadows, RR, hand, NRC or block lights; no FG; SDR; FSR4 Native AA 1:1 (FSR4 itself has no off key in the harness)."
+    }
+  },
+  "canonicalStateOrder": [
+    "on",
+    "rr-off",
+    "nrc-off",
+    "pt-off",
+    "fg-off",
+    "hdr-off",
+    "all-off"
+  ],
+  "pairs": [
+    "rr-off",
+    "nrc-off",
+    "pt-off",
+    "fg-off",
+    "hdr-off",
+    "all-off"
+  ],
+  "launches": [
+    {
+      "name": "allon",
+      "overrides": "amd_fg=1;hdr=1",
+      "states": ["on", "on-b", "rr-off", "nrc-off", "pt-off", "rt-off"],
+      "comment": "Ultimate all-on launch: FG on, HDR auto, render_scale 67 (FSR4 Quality). In-session rows toggle path trace / RR / NRC / RT / hand denoise."
+    },
+    {
+      "name": "fg-off",
+      "overrides": "amd_fg=0;hdr=1",
+      "states": ["fg-off"],
+      "comment": "FG-off launch: startup config changed at launch, everything else ultimate all-on."
+    },
+    {
+      "name": "hdr-off",
+      "overrides": "amd_fg=1;hdr=0",
+      "states": ["hdr-off"],
+      "comment": "HDR10-off (SDR) launch: startup config changed at launch, everything else ultimate all-on."
+    },
+    {
+      "name": "all-off",
+      "overrides": "amd_fg=0;hdr=0;render_scale=100",
+      "states": ["all-off"],
+      "comment": "All-off control launch: no path trace/RT/RR/hand/NRC/lights, no FG, no HDR, FSR4 Native AA 1:1."
+    }
+  ]
+}
