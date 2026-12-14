@@ -242,12 +242,15 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   The earlier 857x482/flipped capture was the pre-present fallback, now fixed; this is the first valid
   visual parity measurement and a real remaining gap, not a capture artifact.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
-  **127 implemented and 72 bare default-return stubs** after the device/queue/active-colour handle fixes.
+  **128 implemented and 71 bare default-return stubs** after the handle and indirect-draw fixes.
   Some are intentional (W6 dead parallel-bundle,
-  NGX/DLSS/XeSS, orphans), but product-reachable stubs remain: async render/window/device-handle family,
-  LOD/shader-pack compute pipeline + dispatch, `dx12DrawIndexedIndirect`/`dx12DrawIndirect`, and texture
-  readback/dump. The capture stub is fixed. This list is now the enforcement backlog; ABI presence alone
-  is no longer treated as completion.
+  NGX/DLSS/XeSS, orphans), but product-reachable stubs remain: async render/window family,
+  LOD/shader-pack compute pipeline + dispatch, and texture readback/dump. The capture and indirect-draw
+  stubs are fixed. This list is now the enforcement backlog; ABI presence alone is no longer completion.
+- W2 indirect draws (2026-12-14, leased GPU): command signatures (indexed stride 20, draw stride 16),
+  tracked `INDIRECT_ARGUMENT` transitions, real `dx12DrawIndexedIndirect`/`dx12DrawIndirect`/
+  `...Count` exports. GPU test rendered the expected 512 pixels for all three paths, typed false paths
+  pass, validation 0/0. LOD still falls back to CPU until compute pipelines land.
 - W5 RR live offscreen (2026-12-13, leased GPU): the three `rr_*` shaders are byte-identical ports with
   DXIL artifacts; the synthetic prepare→denoiser→resolve chain gives raw 0.7665 → resolved 0.7645
   (**0.997**), sky=1.0, nonFinite=0, validation 0/0.
