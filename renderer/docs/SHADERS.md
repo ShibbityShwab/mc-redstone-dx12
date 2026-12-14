@@ -2,7 +2,8 @@
 
 Status: **W1 deliverable, extended by W4.2, the W5.4 NRC resync, the W5.6 RR shader
 extraction, the W6 shader-parity audit, its same-day follow-up extraction and the W7
-cutover** (2026-12-14, `swarm/w7-merge`, refreshed as `swarm/w7-refresh`). This document is the
+cutover** (2026-12-14, `swarm/w7-merge`, refreshed as `swarm/w7-refresh`, final candidate
+`swarm/w7-final`). This document is the
 contract for
 `renderer/crates/shaders`; the C++ tree at tag `cpp-reference-2026-12-13` is the
 behavioural oracle and is read-only — W7 deleted it from the working tree, so its files

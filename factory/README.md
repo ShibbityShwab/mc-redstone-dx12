@@ -78,7 +78,7 @@ For agents and tools, always pass `--json` (one object on stdout). Exit codes:
 | Tier | What runs | Client/GPU |
 |---|---|---|
 | `unit` | Rust CPU suite (`cargo test --workspace`), authored-shader sources, scenario schema, required scripts, factory ledger, factory instance + kill-scope + sensor contracts, GPU-probe manifest contract, spec-registry pins, W6 ABI/stub audit + descriptor-chain contract, validation-log policy, parity evidence freshness, LOD floor + feature status, context budget | no |
-| `shader` | static contracts + the Rust shader-catalog suite + authored-HLSL source contracts **plus the 21-probe shader-set Rust `#[ignore]` GPU probes** from `factory/gpu-probes.json`. The C++ `dx12host`/PIX/sun-cone sensors were deleted with `native/` at W7 | GPU lease |
+| `shader` | static contracts + the Rust shader-catalog suite + authored-HLSL source contracts **plus the 20-probe shader-set Rust `#[ignore]` GPU probes** from `factory/gpu-probes.json`. The C++ `dx12host`/PIX/sun-cone sensors were deleted with `native/` at W7 | GPU lease |
 | `gpu` | complete offscreen Rust `#[ignore]` GPU-probe suite: build once, one cargo-test process per probe with `DX12_DEBUG_LAYER=1`, `DX12_DRED=1` and a per-probe `DX12_WORKSPACE`; validation sink audited with the W6 policy, DRED armed/no-breadcrumbs required | GPU lease, no client |
 | `smoke` | `scripts/check.ps1 -Fast` on the factory instance: build, deploy, one scenario, numeric gate, save guard | client lease |
 | `gfx` | safe graphics benchmark: static scene contract, build/deploy, `scripts/gfx-suite.py` safe scenes (masks/PNG/health/pose), then `gfx.safety` + `gfx.masks` + device-removal/DRED gates | client lease |
@@ -137,7 +137,7 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   `#[ignore]`d `cargo test` probes under `renderer/crates` are classified in the committed
   manifest; `static.gpu_probes` fails on any unclassified ignored test. The runner builds
   the test binaries once, then executes one probe per cargo-test process (the D3D12
-  bridge/session is process-global). `shader` runs the 21-probe representative set; `gpu`
+  bridge/session is process-global). `shader` runs the 20-probe representative set; `gpu`
   runs all 51. Classification is the cargo `1 passed; 0 failed` line plus the probe's
   `dll-diag-validation.log` audited by `renderer/tools/validation/audit_log.py` (0
   errors/corruption, a complete session, and only the policy's documented warning classes —
@@ -164,7 +164,7 @@ the verifier must re-run the acceptance tier from a clean state before the case 
 - **W7 gap closed:** the C++ `dx12host` offscreen self-tests and the PIX capture sensor were
   deleted with `native/`. Their replacement is the manifest-driven Rust `#[ignore]` GPU-probe
   lane (`factory/gpu-probes.json` + `scripts/gpu-probes.ps1`), gated by `static.gpu_probes` and
-  executed by the `shader` (21-probe set) and `gpu` (all 51) tiers; see
+  executed by the `shader` (20-probe set) and `gpu` (all 51) tiers; see
   `docs/W7-MERGE-CANDIDATE-2026-12-14.md` §3.
 - Captures/logs are run artifacts; attach them to the case with `case attach` (copied under
   the ignored `factory/evidence/<case>/` so the case JSON records size + sha256).

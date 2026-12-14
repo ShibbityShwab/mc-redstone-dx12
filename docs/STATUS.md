@@ -3,20 +3,21 @@
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
 
-Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `e25f2bf`; the W7 candidate is
-`swarm/w7-refresh` (`cf1c0e7` + its records commit) and is **not merged** to main.
+Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `b6f00dc`; the W7 candidate is
+`swarm/w7-final` (tree `9fa4e1f`; the records commit containing this file is on top) and is **not
+merged** to main.
 
 ## 1. Current truth
 
 | Item | Value | Evidence |
 |---|---|---|
-| Branch / head | `redstone-render` @ `e25f2bf` (main); W7 candidate `swarm/w7-refresh` @ `cf1c0e7` + records commit | `git log` |
+| Branch / head | `redstone-render` @ `b6f00dc` (main); W7 candidate `swarm/w7-final` @ `9fa4e1f` + records commit | `git log` |
 | Frozen C++ oracle | tag `cpp-reference-2026-12-13` = `8e07de9`, the HDR-default commit | `git rev-parse` |
 | Oracle role | tag-only: `native/` is deleted on the W7 merge candidate; `java-mod/` is reference for the adapter. No new C++ features | [PORTING-MANIFEST](../renderer/docs/PORTING-MANIFEST.md) |
-| W7 cutover | **prepared, not merged**: refreshed merge candidate on `swarm/w7-refresh` (2026-12-14) merges current main into the candidate, deletes `native/` and makes build/deploy Rust-only; CPU gates re-run, no client/GPU evidence | [W7-MERGE-CANDIDATE](W7-MERGE-CANDIDATE-2026-12-14.md) |
+| W7 cutover | **prepared, not merged**: final refreshed candidate on `swarm/w7-final` (2026-12-14) merges current main `b6f00dc` into the cutover, deletes `native/` and makes build/deploy Rust-only; build/tests/ABI/static/factory/packaging re-run, no client/GPU evidence | [W7-FINAL-CANDIDATE](W7-FINAL-CANDIDATE-2026-12-14.md) |
 | Shipped profile | all AMD Redstone features on + HDR10 auto (below) | [AGENTS.md](../AGENTS.md) §4 |
 | Last verified baseline | 9/9 rows, run tag `hdr-default`, 2026-12-13T04:44Z | [baseline-matrix.jsonl](../bench/baseline-matrix.jsonl) |
-| Open default decision | all-on shipped profile vs the owner-observed clean profile (below) | [PRODUCT.md](PRODUCT.md) §4, §10 |
+| Shipped-preset decision | all-on is the 2026-12-14 owner decision (D2/D3/D7) and is implemented in `Dx12Config.java`; the PRODUCT §4.2 artifact waiver is still unwritten | [OWNER-DECISIONS.md](OWNER-DECISIONS.md), [W7-ACCEPTANCE-PACKET](W7-ACCEPTANCE-PACKET-2026-12-14.md) |
 
 **Shipped defaults** (owner decisions 2026-12-09 all-on, 2026-12-13 HDR10 auto; do not change without the
 owner):
@@ -45,13 +46,14 @@ quoted** from the 2026-12-09 series
 pre-async-FG, measured at the 120 fps cap. The HDR report quotes 78.2 (70.9-85.1) for a same-build run;
 the committed file is authoritative ([HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10).
 
-**Open conflict (do not resolve by picking a side).** AGENTS §4 ships all-on. The 2026-12-10 owner A/B
+**Shipped-preset history (kept, not re-litigated).** AGENTS §4 ships all-on. The 2026-12-10 owner A/B
 chose a playable clean profile: `render_scale=100`, `amd_fg=1`, `rt_denoise=0`, `rt_nrc=0`, because NRC
 showed a translucent camera-parallaxed veil/glare and RR showed pop-in
 ([ARTIFACTS-2026-12-10.md](archive/ARTIFACTS-2026-12-10.md)). CASE-0002 (NRC veil) and CASE-0004 (RR+FG
-cost) have since been factory-accepted with measured evidence, but the default-preset choice has not been
-re-adjudicated by the owner, and PRODUCT §4.2 requires the shipped preset to have no known artifacts. The
-benchmark baseline is all-on; the clean profile is a user-facing configuration, not a baseline.
+cost) were later factory-accepted with measured evidence, and the owner then decided all-on for v1
+(D2/D3/D7, 2026-12-14); that decision supersedes the earlier "open conflict". What remains is the written
+PRODUCT §4.2 artifact waiver, not the preset choice. The benchmark baseline is all-on; the clean profile
+is a user-facing configuration, not a baseline.
 
 ## 2. Rust rewrite progress
 
@@ -61,26 +63,32 @@ benchmark baseline is all-on; the clean profile is a user-facing configuration, 
 | W1 | complete | pure leaves: diagnostics sink, shader catalog, footprint math, contract types |
 | W2 | complete | device, resources, swapchain, command/pipeline core; GPU probes + command smoke validation-clean |
 | W3 / W4 / W5 | W4 in-game RT / W5 presentation | RT/FSR4/FG+HUD/RR and HDR10 FG live; NRC A–D live; **validation errors 0** (527/538/654), only 820 perf warnings; NRC tuning/parity next |
-| W6 / W7 | W6 parity in progress; W7 prepared as a merge candidate | integration/parity/fix; cutover and C++ deletion on `swarm/w7-refresh` |
+| W6 / W7 | W6 parity in progress; W7 final merge candidate | integration/parity/fix; cutover and C++ deletion on `swarm/w7-final` |
 
 - **W7 shader blocker — code closed, execution open (2026-12-14).** The factory `shader`
   tier is no longer CPU-only in code: `factory/gpu-probes.json` classifies all 51 Rust
   `#[ignore]` probes (7 documented non-GPU exclusions) and `scripts/gpu-probes.ps1` runs
   them one cargo-test process at a time under the GPU lease, with per-probe validation and
-  DRED evidence. `shader` runs the 21-probe subset; the `gpu` tier runs all 51. This was
+  DRED evidence. `shader` runs the 20-probe subset; the `gpu` tier runs all 51. This was
   CPU-verified only (build, `--list` 51/51, classifier unit tests, 19/19 static); no GPU
   probe or client ran. See [GPU-SENSOR-2026-12-14.md](GPU-SENSOR-2026-12-14.md).
-- **W7 candidate refreshed onto current main (2026-12-14).** `swarm/w7-refresh` merges
-  `d6bc3f6` into the cutover candidate (`fda1adb`) and then main's later parity-probe commits
-  through `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional
-  install + install QA, the FFX SEH waiver and the owner packet are in; 8 conflicts resolved
-  keeping current main's behaviour and the Rust-only cutover. CPU evidence
-  only: build 3,134,464 B sha `69738494…`; `cargo test --workspace` 617 passed / 0 failed; ABI
-  197 Java / 199 exports, `--verify-dll` 199/199, 0 unaccounted; factory static 19 checks
-  fail=0 (1 pre-existing context warn), 31 unit tests OK, unit run `RUN-20261214-144914-ae54f8`
-  verdict pass (22 steps); packaging `-NoLaunch` staged/committed/verified 11 files (jar
-  2,564,224 B). No client or GPU run. Remaining blockers:
-  [W7-MERGE-CANDIDATE](W7-MERGE-CANDIDATE-2026-12-14.md) §6.
+- **W7 final candidate refreshed onto main `b6f00dc` (2026-12-14).** `swarm/w7-final` merges
+  current main (43 commits since `e25f2bf`) into the Rust-only cutover: ABI v2
+  (`dx12DrawIndexedBatch`, 200 effective exports / 198 Java / 141 implemented / 59 intentional
+  stubs), the opt-in PSO cache, the P33 bundle deletion, the 26.4 subpass/surface fixes, the FFX
+  loader/FG quiesce, the RT surface-class/previous-depth opt-ins (default off), F1/F2
+  renderer-owned shaders/licence and F7 DXC hardening. **8** conflicts resolved; build
+  **3,051,520 B** sha `8fbce7b7…`; `cargo test --workspace` **650 passed / 0 failed / 61
+  ignored**; ABI `--check` 198 Java / 199 frozen exports + 1 v2 addition / 200 manifest, 141
+  implemented / 59 stubs, 0 unaccounted; `--verify-dll` **200/200**; factory static **19 checks
+  fail=0** (1 pre-existing context warn), 31 unit tests OK, unit run `RUN-20261214-171509-7fb96c`
+  verdict **pass** (22 checks); packaging `-NoLaunch` staged/committed/verified **11 files**
+  (jar 2,562,570 B sha `7dc49f9a…`). No client or GPU run. Remaining blockers:
+  [W7-FINAL-CANDIDATE](W7-FINAL-CANDIDATE-2026-12-14.md) §6.
+- **Previous refresh (history, superseded).** `swarm/w7-refresh` merged `d6bc3f6` and then
+  `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional install +
+  install QA, the FFX SEH waiver and the owner packet; CPU evidence was build 3,134,464 B,
+  617 tests, ABI 197/199 (199/199 DLL), 19 static checks, unit run `RUN-20261214-144914-ae54f8`.
 
 Rewrite commits: `308c632` licence/provenance/NOTICE/metadata; `9d35d1c` one canonical bench + dated
 reports archived + docs aligned; `1a470f8` W0 ABI v1 stubs, porting manifests, hazard contracts, 26.4
@@ -103,9 +111,12 @@ FI swapchain adoption + per-frame PrepareV2; `eef21e5` present-callback HUD afte
 
 Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factory lease, otherwise CPU suites):
 
-- ABI: **197 Java natives / 199 `Java_*` exports**, 2 orphan exports, 50 declared-but-uncalled, 9
-  oracle-only non-JNI entry points; the Rust DLL matches **199/199** (`missing=0 extra=0`) and a temp-JVM
-  smoke resolves **197/197** natives; `gen_abi.py --check` is the gate ([ABI.md](../renderer/docs/ABI.md)).
+- ABI: **198 Java natives / 200 effective `Java_*` exports** (199 frozen + the v2
+  `dx12DrawIndexedBatch`), 2 orphan exports, **141 implemented / 59 intentional stubs / 0
+  unaccounted**; the Rust DLL matches **200/200** (`missing=0 extra=0 additions=1`); the descriptor
+  chain is 198/198 from the Java snapshot and the frozen export snapshot; the C++/Java descriptor
+  comparison is skipped on this tree (`cpp_sigs=0`) and restores from a tag checkout;
+  `gen_abi.py --check` is the gate ([ABI.md](../renderer/docs/ABI.md)).
 - GPU: leased probe on the RX 9070 XT created the device at **FL 12_2 / DXR 1.1 / mesh 1 / VRS 2 /
   sampler feedback 1.0**; the resource probe passed with **0 validation errors/warnings**, and the
   swapchain probe passed `ResizeBuffers ok (retry=0)` with a clean validation session. Two real W2 bugs
@@ -593,9 +604,9 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 - Contracts: six historical incidents encoded as types/tests - FFX stride vs `Height`, SBT 64-byte starts,
   reversed-Z sky 3e-4, descriptor range offsets, 64-DWORD root constants, viewport-vs-scissor
   ([CONTRACTS.md](../renderer/docs/CONTRACTS.md)).
-- Tests: **~430** Rust tests (diag 36, gpu 208 + lease-gated ignored, native 48, rt 103, shaders 24+9,
-  dx12host/abi small), `cargo fmt`
-  clean, `clippy -D warnings` clean per documented crate runs, `cargo check --workspace` clean.
+- Tests: **650 passed / 0 failed / 61 ignored** across 39 targets (`cargo test --workspace`,
+  2026-12-14); 52 Java tests across 8 suites in the packaging `gradlew build`; GPU probes remain
+  `#[ignore]`d. `cargo fmt`/`clippy -D warnings` were not re-run for the W7 refresh.
 - DIAG: append-only file sink, levels, counters, validation sink, device-lost/DRED line formats
   ([DIAG.md](../renderer/docs/DIAG.md)).
 - FOOTPRINT: 74-format table and upload/readback plans; the C++ D32 mis-sizes are rejected
@@ -628,14 +639,16 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | **closed 2026-12-14**: UI controls were removed earlier; the deprecated config fields/keys and the dead DLSS/XeSS capture paths are now gone, old keys are ignored and dropped on save (`CfgCompatTest` PASS); the ABI-frozen `dx12Dlss*`/NGX/XeSS native declarations remain by design | `Dx12Config.java`, `DlssFrameCapture.java`, `bench/cfgtest/CfgCompatTest.java` |
 | Baseline determinism | same-session `t-09000` repeat delta raw 0.024 (HDR) / 0.033 (SDR) exceeds the harness 2e-3 gate; pre-existing, baseline recorded under the caveat | [HDR10-2026-12-13.md](HDR10-2026-12-13.md) §10 |
+| W7 cutover candidate | **prepared, not merged**: `swarm/w7-final` tree `9fa4e1f` merges main `b6f00dc`; build/tests/ABI/static/factory/packaging green; no client/GPU evidence at this commit; owner/legal/signing/release items open | [W7-FINAL-CANDIDATE](W7-FINAL-CANDIDATE-2026-12-14.md) §6 |
 
 ## 4. Factory state
 
 - Cases: **14 total = 13 done + 1 cancelled** (CASE-0008 DEVICE_HUNG was cancelled as a harness defect:
   the only reproduction was an unsafe scenario, and safe campaigns plus an unsafe retry were clean). No
   open/working/review cases; owner queue entries are done but owner-visible (CASE-0002, CASE-0004).
-- Latest runs: unit `RUN-20261213-135500-50ebef` **pass 15/15** (previous unit `RUN-20261213-130945-dc04df`
-  pass; opt, shader, smoke and core runs also pass).
+- Latest runs: unit `RUN-20261214-171509-7fb96c` on the W7 candidate **pass 22 checks** (21 pass,
+  1 context-budget warn); previous unit `RUN-20261213-135500-50ebef` pass 15/15 on main. The last GPU
+  tier is `RUN-20261214-165032-0d3013` **51/51 probes** on main (not at this candidate).
 - Benchmark lane: one harness, `scripts/bench.ps1` (spec [HARNESS.md](HARNESS.md)); a fixed-seed factory
   world is installed from a hash-verified template before every client run and the user save is untouched;
   the committed baseline is the per-row median of three core matrices.
@@ -649,18 +662,24 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 | Decision | State / options | Impact |
 |---|---|---|
-| Final public name | working name "Redstone Render" adopted; a neutral alternative remains possible before release | public identity, not code |
-| v1 scope | default: Rust parity with the current feature set and stability first; new RTX-look features after parity | cutover gate |
-| AMD DLL distribution | bundle the signed FSR 2.4 DLLs with notices, or keep requiring the SDK download | install friction vs licence/notices |
-| Shipped all-on vs clean default | all-on (current) vs `render_scale=100` + FG, RR/NRC off (owner-observed clean) | ships an artifact or loses features; PRODUCT §4.2 |
+| Final public name (D1/Q3) | working name "Redstone Render" for a closed v1; neutral-name trigger date not set | public identity, not code |
+| v1 scope / W7 gate basis (Q4) | all-on is decided (D2/D3/D7); open: is W7 gated on the 720p baseline or on `PRODUCT.md` §4 item 4's >=60 fps at 1440p all-on (unmeasured on both builds)? | cutover gate |
+| AMD DLL distribution (D8/Q2) | bundle the five signed FSR 2.4 DLLs with notices; AMD/legal confirmation still open | legal + install friction |
+| Dynamic all-on residual (Q5) | **not waived**: clouds 56.7% / foliage 21.5% of the squared error; masked gate still FAIL | blocks cutover until waived or fixed |
+| Code signing | open: unsigned DLL/jar/tags; no signing step or certificate decision | public release |
+| LOD (G5) / mask (G8) / Rust baseline | `lod_enabled=0` ships (62.9 vs C++ 91.1 fps); Rust mask columns are empty; the committed baseline is still C++ | post-v1 perf and post-cutover evidence |
 
 ## 6. Where to look next
 
-- **W6/W7 next**: attribute the water forward-pass delta and the RR composite field with the E4/E5
-  checks pre-registered in `FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md` §7 (a registered C++ RR-on
-  capture is the prerequisite), run the masked dynamic gate on a fresh
-  one-deploy 3+3 session, resolve the frozen FFX-trust decision, complete owner/legal/signing decisions
-  and W7 merge review, then final cutover. Read
+- **W7 next**: accept or reject `swarm/w7-final` (tree `9fa4e1f`) on the evidence in
+  [W7-FINAL-CANDIDATE](W7-FINAL-CANDIDATE-2026-12-14.md); then close the owner items in its §6
+  (name/trigger, Q4, Q5, G5/G6/G8, SEH waiver, ABI-v2 ratification), the legal/signing items
+  (AMD DLL confirmation, F3/F4/F6 reconciliation, code signing), and the release/evidence items
+  (rollback kit, Rust baseline, release base, in-client install QA, release dist, client/GPU pass).
+  The parity work — attribute the water forward-pass delta and the RR composite field with the E4/E5
+  checks in `FOLIAGE-WATER-ATTRIBUTION-2026-12-14.md` §7 (a registered C++ RR-on capture is the
+  prerequisite), then run the masked dynamic gate on a fresh one-deploy 3+3 session — continues under
+  W6 and is the prerequisite for Q5. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
@@ -671,4 +690,4 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   export diff. Product framing and the full plan: [PRODUCT.md](PRODUCT.md) §7, §9.
 
 Evidence rule: measured numbers name their artifact; quoted numbers name the dated report. Do not edit
-`native/` or `java-mod/` without an explicit task.
+`java-mod/` or the tagged C++ tree without an explicit task.

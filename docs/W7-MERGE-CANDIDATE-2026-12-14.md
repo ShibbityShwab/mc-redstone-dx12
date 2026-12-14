@@ -1,5 +1,11 @@
 # W7 cutover - merge candidate (2026-12-14, refreshed)
 
+> **Superseded as the candidate pointer (2026-12-14).** This record covers the `cf1c0e7` refresh of
+> main `e25f2bf`. Main later advanced to `b6f00dc`; the current candidate is `swarm/w7-final`
+> (tree `9fa4e1f`), recorded in
+> [W7-FINAL-CANDIDATE-2026-12-14.md](W7-FINAL-CANDIDATE-2026-12-14.md). The history below is kept
+> unchanged; its measured figures apply to `cf1c0e7`, not to the final candidate.
+
 Branch `swarm/w7-refresh`, the successor of `swarm/w7-merge`. Current main
 (`redstone-render` @ `d6bc3f6`) is merged into the Rust-only cutover candidate **without merging
 into main**. This is the integration candidate a human/owner can merge; it is not a completion

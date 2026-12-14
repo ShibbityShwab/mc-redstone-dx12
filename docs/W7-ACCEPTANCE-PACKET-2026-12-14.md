@@ -26,6 +26,17 @@ conflicts). The refreshed CPU evidence is in
 remain those measured on `44dbb8b` unless that record updates them, and the four open classes are
 unchanged.
 
+**Final refresh (2026-12-14, final candidate).** Main then advanced to `b6f00dc`; the candidate is
+now `swarm/w7-final` (tree `9fa4e1f`), which merges those 43 commits with 8 conflicts resolved. Its
+CPU evidence is in
+[W7-FINAL-CANDIDATE-2026-12-14.md](W7-FINAL-CANDIDATE-2026-12-14.md): ABI is now **v2** (198 Java
+natives / 200 effective exports / 200 manifest / 141 implemented / 59 intentional stubs), the build
+is 3,051,520 B sha `8fbce7b7…`, `cargo test --workspace` is 650 passed / 0 failed / 61 ignored, the
+factory CPU lane is green, and the `-NoLaunch` install staged/committed/verified 11 files (jar
+2,562,570 B). The decision rows in §4–§5 below are unchanged and still the owner's; the exact
+remaining owner/legal/signing/release items are in W7-FINAL §6, which supersedes the §3 table both
+for the final candidate hash and for the F1/F2/F7 status (those three are now closed on main).
+
 **What this packet is not.** Not a completion record, not a parity claim, not legal advice, and not a
 decision. It replaces no source; where it and a cited source disagree, **the source wins**.
 
