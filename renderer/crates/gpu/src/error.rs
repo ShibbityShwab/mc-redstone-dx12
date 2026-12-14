@@ -9,6 +9,8 @@ use thiserror::Error;
 
 use redstone_diag::dred;
 
+use crate::adapter::{ALLOW_UNSUPPORTED_ENV, AdapterClass, PRODUCT_REQUIREMENT};
+
 /// An HRESULT code as an unsigned 32-bit value.
 pub type Hr = u32;
 
@@ -46,6 +48,29 @@ pub enum GpuError {
         index: u32,
         /// Number of adapters that were enumerated.
         count: u32,
+    },
+
+    /// The selected adapter is not an AMD RDNA4 board: the product refuses it (PRODUCT §0.3,
+    /// porting-manifest tier R0 "refuse, do not degrade").
+    ///
+    /// The message is the user-facing unsupported-GPU reason. It carries
+    /// [`PRODUCT_REQUIREMENT`], which the Java `AdapterGate` matches to turn the JNI
+    /// `IllegalStateException` into the product refusal, and [`ALLOW_UNSUPPORTED_ENV`], the
+    /// documented oracle/testing override.
+    #[error(
+        "unsupported GPU: adapter \"{name}\" (vendor=0x{vendor_id:04X}, class={}) is not an AMD \
+         RDNA4 board; {PRODUCT_REQUIREMENT}; non-RDNA4 GPUs are unsupported on this product line \
+         (set {ALLOW_UNSUPPORTED_ENV}=1 only for the frozen oracle/parity lane or an offscreen \
+         probe)",
+        class.label()
+    )]
+    UnsupportedAdapter {
+        /// `DXGI_ADAPTER_DESC1::Description` of the selected adapter.
+        name: String,
+        /// `DXGI_ADAPTER_DESC1::VendorId`.
+        vendor_id: u32,
+        /// The product-gate classification that caused the refusal.
+        class: AdapterClass,
     },
 
     /// `D3D12CreateDevice` failed at every feature level this foundation requests.
@@ -133,10 +158,16 @@ impl GpuError {
             Self::ThreadSpawn { .. } => None,
             Self::NoAdapters
             | Self::AdapterIndex { .. }
+            | Self::UnsupportedAdapter { .. }
             | Self::DeviceMissing
             | Self::CommandSignatureMissing
             | Self::FenceTimeout { .. } => None,
         }
+    }
+
+    /// Whether this error is the product gate's unsupported-GPU refusal.
+    pub fn is_unsupported_adapter(&self) -> bool {
+        matches!(self, Self::UnsupportedAdapter { .. })
     }
 
     /// Whether this error represents a removed/hung/reset device.
@@ -213,5 +244,28 @@ mod tests {
         assert_eq!(error.hr(), Some(DXGI_ERROR_DEVICE_HUNG));
         assert!(error.to_string().contains("mapBuffer"));
         assert!(error.to_string().contains("DEVICE LOST"));
+    }
+
+    #[test]
+    fn the_unsupported_gpu_refusal_is_typed_clear_and_java_matchable() {
+        let error = GpuError::UnsupportedAdapter {
+            name: "NVIDIA GeForce RTX 4090".to_owned(),
+            vendor_id: 0x10DE,
+            class: AdapterClass::NonAmd,
+        };
+        assert!(error.is_unsupported_adapter());
+        assert!(!error.is_device_lost());
+        assert_eq!(error.hr(), None);
+        let text = error.to_string();
+        // The Java AdapterGate matches this exact product requirement to distinguish a product
+        // refusal from an ordinary device failure.
+        assert!(
+            text.contains("AMD RDNA4 + AMD FidelityFX SDK 2.4 required"),
+            "{text}"
+        );
+        assert!(text.contains("NVIDIA GeForce RTX 4090"), "{text}");
+        assert!(text.contains("vendor=0x10DE"), "{text}");
+        assert!(text.contains("class=non-amd"), "{text}");
+        assert!(text.contains("DX12_ALLOW_UNSUPPORTED_ADAPTER=1"), "{text}");
     }
 }

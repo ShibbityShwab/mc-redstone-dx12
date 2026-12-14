@@ -34,9 +34,14 @@ are deliberately raw COM interfaces so the next modules do not re-wrap types.
 
 1. `CreateDXGIFactory1` + `EnumAdapters1` ([`AdapterList::enumerate`]), then selection
    ([`AdapterSelection::Auto`] = policy below, or `Index(n)`).
-2. Log the selected adapter and, when the vendor is not `0x1002`, log a WARNING and increment
-   `gpu.adapter.non_amd`. **This layer does not hard-fail on a non-AMD device**: the product
-   gate belongs to the layer that owns the shipped renderer profile.
+2. **Run the RDNA4 product gate** ([`AdapterInfo::classify`] → [`product_gate`], PRODUCT §0.3,
+   porting-manifest tier R0). It logs one `[dx12-gate] adapter class=… supported=…` evidence
+   line for every session. A non-RDNA4 adapter is *refused* with the typed
+   [`GpuError::UnsupportedAdapter`] (message carries `AMD RDNA4 + AMD FidelityFX SDK 2.4
+   required`) and `gpu.adapter.refused`; nothing touches the adapter's debug layer, DRED or
+   `D3D12CreateDevice`. The documented oracle/parity override
+   `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` (`ALLOW_UNSUPPORTED_ENV`) logs `[dx12-gate] OVERRIDE …`
+   and increments `gpu.adapter.override` instead.
 3. Resolve `DX12_DEBUG_LAYER`, `DX12_DEBUG_GPU_VALIDATION` and `DX12_DRED` into a
    [`ValidationPlan`]. GPU validation is ignored without the debug layer, exactly like the
    oracle.
@@ -64,7 +69,9 @@ path.
 
 ## 3. Adapter policy
 
-The target is an AMD RDNA4 GPU. DXGI exposes no architecture id, so selection is scored:
+The product target is an AMD RDNA4 GPU **and only RDNA4** (`docs/PRODUCT.md` §0.3): the device
+layer refuses anything else. Selection stays permissive so diagnostics can inspect other
+hardware; it is scored:
 
 1. hardware adapters before software adapters (`DXGI_ADAPTER_DESC1::Flags & 2`),
 2. vendor `0x1002` (AMD) before other vendors,
@@ -74,6 +81,28 @@ The target is an AMD RDNA4 GPU. DXGI exposes no architecture id, so selection is
 The policy is pure CPU (`preferred_adapter_index`, `select_index`) and unit-tested without
 DXGI. `AdapterInfo` reports name, vendor/device id, dedicated/shared memory, LUID in the
 oracle's `%08X%08X` form, the RDNA4/software flags, and a one-line summary.
+
+### 3.1 Product gate (RDNA4 only)
+
+`AdapterInfo::classify` maps the DXGI descriptor onto `AdapterClass`:
+`Rdna4` (vendor `0x1002` **and** an RDNA4 board name), `AmdNonRdna4` (AMD, other/future
+architecture or APU), `NonAmd` (any other vendor), or `Software`
+(`DXGI_ADAPTER_FLAG_SOFTWARE`, checked before the vendor because WARP can borrow a vendor id).
+Only `Rdna4` is supported; `product_gate` returns `GpuError::UnsupportedAdapter` for every other
+class, and `Device::create` enforces it before step 3 above.
+
+DXGI exposes no architecture id, so the RDNA4 half is an advisory name match (`RX 9…`, `RDNA4`,
+`RDNA 4`, `R9700`). The consequence is deliberate: an AMD board whose name does not match is
+refused (fail closed), and the override exists for that case. The Java adapter mirrors the same
+table (`java-mod/.../dx12/AdapterGate.java`) and the same requirement string; both sides are
+unit-tested against the same name list.
+
+The refusal is one line (`[dx12-gate] REFUSED …`) plus the typed error the JNI bridge turns into
+an `IllegalStateException`. Java recognises it by the `AMD RDNA4 + AMD FidelityFX SDK 2.4
+required` substring and re-throws the product message instead of the generic "self-test failed"
+wrapper, so Minecraft's own "No supported graphics backend was found" dialog names the missing
+hardware. `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` is the only supported way to run the frozen C++
+oracle/parity lane or an offscreen probe on other hardware; the shipped product never sets it.
 
 `--list-adapters` deliberately does **not** create a device per adapter. The oracle's C12
 filtered the list with `D3D12CreateDevice(... 12_0)`, but device creation is the GPU-lease

@@ -73,7 +73,9 @@ use windows::core::{Interface, PCSTR, PCWSTR};
 
 use redstone_diag::{Level, counter, diag, dred, evidence, validation};
 
-use crate::adapter::{AdapterEntry, AdapterInfo, AdapterList, AdapterSelection};
+use crate::adapter::{
+    ALLOW_UNSUPPORTED_ENV, AdapterEntry, AdapterInfo, AdapterList, AdapterSelection, product_gate,
+};
 use crate::error::{GpuError, Hr, hr_code};
 use crate::fence::Fence;
 
@@ -185,6 +187,13 @@ pub struct DeviceConfig {
     pub gpu_validation: bool,
     /// Arm DRED without the debug layer (`DX12_DRED=1`).
     pub dred: bool,
+    /// Allow device creation on a non-RDNA4 adapter (`DX12_ALLOW_UNSUPPORTED_ADAPTER=1`).
+    ///
+    /// This is the documented oracle/parity/offscreen-probe override, **not** a supported
+    /// product configuration: the shipped product refuses anything that is not AMD RDNA4
+    /// (PRODUCT §0.3, porting-manifest tier R0). With this set, the refusal is replaced by an
+    /// `[dx12-gate] OVERRIDE` evidence line and the `gpu.adapter.override` counter.
+    pub allow_unsupported_adapter: bool,
 }
 
 impl Default for DeviceConfig {
@@ -201,16 +210,19 @@ impl DeviceConfig {
             debug_layer,
             gpu_validation,
             dred,
+            allow_unsupported_adapter: false,
         }
     }
 
     /// Read the oracle's environment switches.
     pub fn from_env() -> Self {
-        Self::from_flags(
+        let mut config = Self::from_flags(
             validation::debug_layer_requested(),
             validation::gpu_validation_requested(),
             env_flag(DRED_ENV),
-        )
+        );
+        config.allow_unsupported_adapter = env_flag(ALLOW_UNSUPPORTED_ENV);
+        config
     }
 }
 
@@ -632,8 +644,13 @@ pub struct Device {
 impl Device {
     /// Create the D3D12 device, direct queue, queue fence and diagnostics state.
     ///
-    /// Creates a device but submits **no** GPU work. On a non-AMD adapter it logs a warning
-    /// and continues: the product gate belongs above this layer.
+    /// Creates a device but submits **no** GPU work.
+    ///
+    /// The RDNA4 product gate runs first: a non-RDNA4 adapter is refused with the typed
+    /// [`GpuError::UnsupportedAdapter`] (PRODUCT §0.3, porting-manifest tier R0 "refuse, do not
+    /// degrade"), before the debug layer, DRED or `D3D12CreateDevice` touch the adapter. The
+    /// documented [`ALLOW_UNSUPPORTED_ENV`] override replaces the refusal with an evidence line
+    /// for the frozen-oracle/parity lane.
     pub fn create(config: DeviceConfig) -> Result<Self, GpuError> {
         let adapters = AdapterList::enumerate().map_err(creation_failure)?;
         let entry = adapters.select(config.adapter).map_err(creation_failure)?;
@@ -643,14 +660,7 @@ impl Device {
             "[dx12-device] adapter selected: {}",
             selected.summary()
         ));
-        if !selected.is_amd() {
-            evidence(format!(
-                "[dx12-device] WARNING adapter vendor=0x{:04X} is not AMD 0x1002; the product \
-                 gate belongs higher, so the device foundation continues",
-                selected.vendor_id
-            ));
-            counter!("gpu.adapter.non_amd").inc();
-        }
+        enforce_product_gate(&selected, config.allow_unsupported_adapter)?;
 
         let plan = resolve_validation_plan(config.debug_layer, config.gpu_validation, config.dred);
         if plan.gpu_validation_ignored {
@@ -1032,6 +1042,45 @@ pub fn device_smoke_test() -> Result<Device, GpuError> {
 fn creation_failure(error: GpuError) -> GpuError {
     counter!("gpu.device.create.fail").inc();
     error
+}
+
+/// Enforce the RDNA4-only product gate (PRODUCT §0.3, porting-manifest tier R0).
+///
+/// Always logs the classification, so every session's evidence states what the gate saw even
+/// when it accepts. A refusal logs one `[dx12-gate] REFUSED …` line before returning the typed
+/// error; the override (frozen-oracle/parity lane only) logs `[dx12-gate] OVERRIDE …` instead.
+fn enforce_product_gate(selected: &AdapterInfo, allow_unsupported: bool) -> Result<(), GpuError> {
+    let class = selected.classify();
+    evidence(format!(
+        "[dx12-gate] adapter class={} supported={} vendor=0x{:04X} name=\"{}\"",
+        class.label(),
+        yes_no(class.is_supported()),
+        selected.vendor_id,
+        selected.name
+    ));
+    match product_gate(selected) {
+        Ok(_) => {
+            counter!("gpu.adapter.rdna4").inc();
+            Ok(())
+        }
+        Err(error) if allow_unsupported => {
+            evidence(format!(
+                "[dx12-gate] OVERRIDE {ALLOW_UNSUPPORTED_ENV}=1: {error}"
+            ));
+            counter!("gpu.adapter.override").inc();
+            Ok(())
+        }
+        Err(error) => {
+            evidence(format!("[dx12-gate] REFUSED {error}"));
+            counter!("gpu.adapter.refused").inc();
+            Err(creation_failure(error))
+        }
+    }
+}
+
+/// `yes`/`no` for the evidence line (the adapter module keeps its helper private).
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
 }
 
 fn abort_validation() {

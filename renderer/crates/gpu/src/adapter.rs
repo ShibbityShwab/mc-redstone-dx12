@@ -9,9 +9,9 @@
 //!
 //! # Adapter policy
 //!
-//! The product target is an AMD RDNA4 GPU, but this layer must not hard-fail on another
-//! vendor: the product gate belongs higher (the renderer can still create a device for
-//! diagnostics and shader probes). Selection is therefore:
+//! The product target is **AMD RDNA4 only** (`docs/PRODUCT.md` §0.3). Non-RDNA4 GPUs are
+//! unsupported and the product refuses them (porting-manifest tier R0: "refuse, do not degrade").
+//! This module owns both halves of that decision:
 //!
 //! 1. skip software adapters when a hardware adapter exists,
 //! 2. prefer vendor `0x1002` (AMD),
@@ -19,8 +19,15 @@
 //!    `R9700`); DXGI exposes no architecture id, so this is an advisory name heuristic,
 //! 4. break ties by dedicated VRAM and then by the lowest adapter index.
 //!
-//! `Device::create` logs the vendor either way and increments `gpu.adapter.non_amd` when the
-//! selected adapter is not AMD.
+//! Selection stays permissive so diagnostics (`dx12host --list-adapters`, shader probes) can
+//! still enumerate and inspect other hardware; the **product gate** is separate:
+//! [`AdapterInfo::classify`] maps one adapter onto [`AdapterClass`], and [`product_gate`]
+//! returns the typed [`GpuError::UnsupportedAdapter`] refusal for anything that is not RDNA4.
+//! [`crate::device::Device::create`] enforces the gate before it creates a device.
+//!
+//! The one escape hatch is [`ALLOW_UNSUPPORTED_ENV`] (`DX12_ALLOW_UNSUPPORTED_ADAPTER=1`),
+//! documented for the frozen-C++ oracle/parity lanes and shader probes only. It relaxes the
+//! device-layer gate; it does not make the product support another GPU.
 
 #![allow(unsafe_code)] // DXGI COM calls; every `unsafe` block below has a safety comment.
 
@@ -40,6 +47,55 @@ const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 
 /// PCI vendor id for AMD.
 pub const AMD_VENDOR_ID: u32 = 0x1002;
+
+/// The environment variable that relaxes the product gate.
+///
+/// It exists for oracle/parity work and offscreen probes on non-RDNA4 hosts; the shipped
+/// product never sets it. `1` (or any value starting with `1`) allows device creation on an
+/// unsupported adapter and increments `gpu.adapter.override`.
+pub const ALLOW_UNSUPPORTED_ENV: &str = "DX12_ALLOW_UNSUPPORTED_ADAPTER";
+
+/// The product requirement, shared verbatim with the Java adapter and its tests.
+///
+/// Java (`AdapterGate.REQUIREMENT_TEXT`) recognizes a native refusal by this substring, so it
+/// must not be reworded without changing both sides.
+pub const PRODUCT_REQUIREMENT: &str = "AMD RDNA4 + AMD FidelityFX SDK 2.4 required";
+
+/// What the product gate decides about one DXGI adapter.
+///
+/// Only [`AdapterClass::Rdna4`] is supported. The class is derived from the DXGI descriptor,
+/// which has no architecture id: `Rdna4` requires the AMD vendor id **and** a shipping RDNA4
+/// board name, so a future AMD architecture is classified `AmdNonRdna4` (refused) rather than
+/// silently accepted. `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` is the documented override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterClass {
+    /// AMD vendor id and a name that identifies a shipping RDNA4 board.
+    Rdna4,
+    /// AMD vendor id but the name is not a known RDNA4 board (RDNA1/2/3, APUs, future parts).
+    AmdNonRdna4,
+    /// A hardware adapter from another vendor (NVIDIA, Intel, Microsoft, virtual GPUs, …).
+    NonAmd,
+    /// A DXGI software adapter (`DXGI_ADAPTER_FLAG_SOFTWARE`), for example the Basic Render
+    /// Driver.
+    Software,
+}
+
+impl AdapterClass {
+    /// Whether the shipped product supports this adapter.
+    pub fn is_supported(self) -> bool {
+        matches!(self, Self::Rdna4)
+    }
+
+    /// Stable lowercase label for the evidence line and the typed error.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rdna4 => "rdna4",
+            Self::AmdNonRdna4 => "amd-non-rdna4",
+            Self::NonAmd => "non-amd",
+            Self::Software => "software",
+        }
+    }
+}
 
 /// A stable, copyable view of a `LUID` that can be formatted and rebuilt without a COM call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,6 +185,24 @@ impl AdapterInfo {
         self.flags & DXGI_ADAPTER_FLAG_SOFTWARE != 0
     }
 
+    /// Classify the adapter for the RDNA4-only product gate (pure, unit-tested).
+    ///
+    /// Software adapters are classified first: WARP/Basic Render may borrow any vendor id.
+    /// A hardware adapter is only `Rdna4` when both the vendor id and the name agree.
+    pub fn classify(&self) -> AdapterClass {
+        if self.is_software() {
+            return AdapterClass::Software;
+        }
+        if !self.is_amd() {
+            return AdapterClass::NonAmd;
+        }
+        if self.looks_like_rdna4() {
+            AdapterClass::Rdna4
+        } else {
+            AdapterClass::AmdNonRdna4
+        }
+    }
+
     /// Dedicated VRAM in MiB, the unit this crate reports.
     pub fn vram_mib(&self) -> u64 {
         self.dedicated_video_memory / (1024 * 1024)
@@ -179,6 +253,25 @@ impl AdapterInfo {
 
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
+}
+
+/// The product gate: accept RDNA4, refuse everything else with a typed error.
+///
+/// Pure CPU so the refusal is unit-tested without a GPU. The error text carries
+/// [`PRODUCT_REQUIREMENT`] and [`ALLOW_UNSUPPORTED_ENV`], so a refusal always tells the user (and
+/// the Java adapter, which matches [`PRODUCT_REQUIREMENT`]) what is required and how to run the
+/// oracle on unsupported hardware.
+pub fn product_gate(adapter: &AdapterInfo) -> Result<AdapterClass, GpuError> {
+    let class = adapter.classify();
+    if class.is_supported() {
+        Ok(class)
+    } else {
+        Err(GpuError::UnsupportedAdapter {
+            name: adapter.name.clone(),
+            vendor_id: adapter.vendor_id,
+            class,
+        })
+    }
 }
 
 fn preference_score(adapter: &AdapterInfo) -> i32 {
@@ -504,5 +597,108 @@ mod tests {
         assert!(summary.contains("vram=16384MiB"));
         assert!(summary.contains("rdna4=yes"));
         assert!(summary.contains("vendor=AMD"));
+    }
+
+    // -- product gate (RDNA4 only) ------------------------------------------------------
+
+    #[test]
+    fn shipping_rdna4_boards_classify_as_supported() {
+        // The names listed here are duplicated in the Java AdapterGate test on purpose: the two
+        // lanes must agree on what "RDNA4-looking" means.
+        for name in [
+            "AMD Radeon RX 9070 XT",
+            "AMD Radeon RX 9070",
+            "AMD Radeon RX 9060 XT",
+            "AMD Radeon AI PRO R9700",
+            "AMD Radeon(TM) RDNA4 Graphics",
+        ] {
+            let info = adapter(0, name, AMD_VENDOR_ID, 16);
+            assert_eq!(info.classify(), AdapterClass::Rdna4, "{name}");
+            assert!(info.classify().is_supported(), "{name}");
+            assert_eq!(product_gate(&info).unwrap(), AdapterClass::Rdna4, "{name}");
+        }
+    }
+
+    #[test]
+    fn amd_boards_without_an_rdna4_name_are_refused() {
+        for name in [
+            "AMD Radeon RX 7900 XTX",
+            "AMD Radeon RX 6800 XT",
+            "AMD Radeon(TM) Graphics",
+            "AMD Radeon Pro W7900",
+        ] {
+            let info = adapter(0, name, AMD_VENDOR_ID, 16);
+            assert_eq!(info.classify(), AdapterClass::AmdNonRdna4, "{name}");
+            let error = product_gate(&info).expect_err("non-RDNA4 AMD must be refused");
+            assert!(error.is_unsupported_adapter(), "{name}: {error}");
+            assert!(
+                error.to_string().contains(PRODUCT_REQUIREMENT),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_vendors_are_refused_even_when_they_are_the_largest_adapter() {
+        for (name, vendor) in [
+            ("NVIDIA GeForce RTX 4090", 0x10DE),
+            ("Intel(R) Arc(TM) B580 Graphics", 0x8086),
+            ("Microsoft Direct3D 12 Virtual Adapter", 0x1414),
+        ] {
+            let info = adapter(0, name, vendor, 24);
+            assert_eq!(info.classify(), AdapterClass::NonAmd, "{name}");
+            let error = product_gate(&info).expect_err("non-AMD must be refused");
+            assert!(error.is_unsupported_adapter(), "{name}: {error}");
+            assert!(
+                error.to_string().contains(PRODUCT_REQUIREMENT),
+                "{name}: {error}"
+            );
+            // The refusal names the adapter and its vendor id, so the log is actionable.
+            assert!(error.to_string().contains(name), "{name}: {error}");
+            assert!(
+                error.to_string().contains(&format!("0x{vendor:04X}")),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_software_adapter_is_refused_even_when_its_vendor_is_amd() {
+        let mut software = adapter(0, "AMD Radeon RX 9070 XT (WARP)", AMD_VENDOR_ID, 16);
+        software.flags = DXGI_ADAPTER_FLAG_SOFTWARE;
+        assert_eq!(software.classify(), AdapterClass::Software);
+        assert!(product_gate(&software).is_err());
+    }
+
+    #[test]
+    fn the_refusal_documents_the_oracle_override() {
+        let info = adapter(1, "NVIDIA GeForce RTX 4090", 0x10DE, 24);
+        let error = product_gate(&info).expect_err("must refuse");
+        let text = error.to_string();
+        assert!(text.contains(ALLOW_UNSUPPORTED_ENV), "{text}");
+        assert!(text.contains("oracle"), "{text}");
+        assert_eq!(ALLOW_UNSUPPORTED_ENV, "DX12_ALLOW_UNSUPPORTED_ADAPTER");
+        assert_eq!(
+            PRODUCT_REQUIREMENT,
+            "AMD RDNA4 + AMD FidelityFX SDK 2.4 required"
+        );
+    }
+
+    #[test]
+    fn selection_still_prefers_amd_and_rdna4_but_the_gate_is_separate() {
+        // Selection is advisory (diagnostics need to bind any adapter); the gate is the
+        // product decision. A three-adapter hybrid laptop must select the AMD board and then
+        // pass the gate, while the NVIDIA board alone would be selected and then refused.
+        let hybrid = [
+            adapter(0, "Intel(R) UHD Graphics", 0x8086, 1),
+            adapter(1, "NVIDIA GeForce RTX 4070 Laptop GPU", 0x10DE, 8),
+            adapter(2, "AMD Radeon RX 9070 XT", AMD_VENDOR_ID, 16),
+        ];
+        let selected = &hybrid[preferred_adapter_index(&hybrid).expect("non-empty")];
+        assert!(product_gate(selected).is_ok());
+
+        let nvidia_only = [adapter(0, "NVIDIA GeForce RTX 4070 Laptop GPU", 0x10DE, 8)];
+        let selected = &nvidia_only[preferred_adapter_index(&nvidia_only).expect("non-empty")];
+        assert!(product_gate(selected).is_err());
     }
 }

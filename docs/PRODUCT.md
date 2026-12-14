@@ -53,8 +53,12 @@ That is the differentiator.
 
 ## 3. Target user and supported systems
 
-* Windows 11 x64, AMD **RDNA 4** (RX 9000) for the full feature set; RDNA 2/3 degrade gracefully
-  (FSR 4 upscaling extends to RX 6000 in SDK 2.4; RR/NRC are RDNA4-only).
+* Windows 11 x64 with an AMD **RDNA 4** GPU (Radeon RX 9000 series or Radeon AI PRO R9700) and
+  the AMD FidelityFX SDK 2.4 runtime. **RDNA4 only** (§0.3): every other GPU — RDNA 1/2/3,
+  NVIDIA, Intel, WARP — is refused with an explicit unsupported-GPU message before the renderer
+  starts; there is no OpenGL/Vulkan fallback renderer (porting-manifest tier R0). The single
+  override, `DX12_ALLOW_UNSUPPORTED_ADAPTER=1`, exists for the frozen-oracle/parity lane and
+  offscreen probes; it is not a supported configuration.
 * Minecraft Java **26.4**, Fabric Loader 0.20.1, Fabric API 0.169.2+26.4, JDK 25.
 * Realms with friends is a first-class use case; singleplayer and normal Fabric modpacks work.
   Client-only: no server component, no Realms/server behaviour change.

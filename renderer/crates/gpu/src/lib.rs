@@ -61,7 +61,10 @@ pub mod resource;
 pub mod surface;
 pub mod swapchain;
 
-pub use adapter::{AdapterEntry, AdapterInfo, AdapterList, AdapterLuid, AdapterSelection};
+pub use adapter::{
+    ALLOW_UNSUPPORTED_ENV, AdapterClass, AdapterEntry, AdapterInfo, AdapterList, AdapterLuid,
+    AdapterSelection, PRODUCT_REQUIREMENT, product_gate,
+};
 pub use bundle::{
     BUNDLE_BATCHES_PER_FRAME, BUNDLE_FRAME_SLOTS, BUNDLE_SLOTS_PER_WORKER, BundleError, BundlePool,
     BundleRecorder, BundleStats,

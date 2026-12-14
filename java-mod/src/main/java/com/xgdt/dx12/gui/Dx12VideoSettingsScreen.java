@@ -6,6 +6,7 @@ import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.serialization.Codec;
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.AdapterGate;
 import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.shaderpack.ShaderPack;
@@ -710,30 +711,35 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     }
 
     private String supportHeadline() {
-        boolean chinese = this.isChinese();
+        // The product is RDNA4-only (PRODUCT §0.3), so the support page leads with the hardware
+        // requirement and the refusal policy. The old "Congratulations! Your GPU fully supports
+        // all DirectX 12 features!" claim was true of any FL 12_2 GPU and false for this product
+        // (docs/RDNA4-AUDIT-2026-12-14.md §1.3/§4). Copy lives in ProductSupportText so it is
+        // unit-tested without Minecraft.
         Capabilities caps = this.capabilities();
-        if (!caps.available) {
-            if ("DX12".equals(caps.backend)) {
-                return chinese ? "无法读取 DirectX 12 能力信息。"
-                    : "Unable to read DirectX 12 capability information.";
-            }
-            return chinese
-                ? "当前未运行在 DirectX 12 后端（" + caps.backend + "），无法读取 DX12 特性。"
-                : "DirectX 12 backend is not active (" + caps.backend
-                    + "); DX12 features are unavailable.";
-        }
-        if (caps.fullySupportsUltimate()) {
-            return chinese ? "恭喜你！你的显卡完全支持 DX12 的所有特性！"
-                : "Congratulations! Your GPU fully supports all DirectX 12 features!";
-        }
-        return chinese
-            ? "你的显卡支持到 DirectX " + caps.versionLabel() + "，部分 DX12 Ultimate 特性不可用。"
-            : "Your GPU supports up to DirectX " + caps.versionLabel()
-                + "; some DX12 Ultimate features are unavailable.";
+        return ProductSupportText.headline(this.isChinese(), this.supportSituation(), caps.backend);
+    }
+
+    /** Classification of the active adapter (advisory name heuristic; see {@link AdapterGate}). */
+    private AdapterGate.AdapterClass adapterClass() {
+        return AdapterGate.classify(this.capabilities().adapter);
+    }
+
+    /** Which product-support statement the support page should show. */
+    private ProductSupportText.Situation supportSituation() {
+        Capabilities caps = this.capabilities();
+        return ProductSupportText.situation("DX12".equals(caps.backend), caps.available,
+            adapterClass(), AdapterGate.allowUnsupportedAdapter());
     }
 
     private List<String> supportHeadlineLines() {
         return this.wrapText(this.supportHeadline(), Math.max(80, this.contentW - 20));
+    }
+
+    /** The always-visible hardware requirement line under the support headline. */
+    private List<String> supportRequirementLines() {
+        return this.wrapText(ProductSupportText.requirementLine(this.isChinese()),
+            Math.max(80, this.contentW - 20));
     }
 
     /** 标题 + 结论 + 显卡名占用的高度。 */
@@ -744,6 +750,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         if (caps.available && !caps.adapter.isEmpty()) {
             height += this.font.lineHeight + 4;
         }
+        height += this.supportRequirementLines().size() * (this.font.lineHeight + 1) + 2;
         return height + 6;
     }
 
@@ -767,7 +774,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         entries.add(SupportEntry.feature("DirectX 12.2 Ultimate (FL 12_2)", "",
             caps.featureLevel() >= 122));
 
-        entries.add(SupportEntry.header("DX12 Ultimate"));
+        // "DX12 Ultimate" was a support claim this product cannot make (PRODUCT §0.3 is RDNA4
+        // only); these rows are detected capabilities, listed for diagnostics.
+        entries.add(SupportEntry.header(ProductSupportText.capabilitiesHeader(chinese)));
         entries.add(SupportEntry.feature("DirectX Raytracing (DXR) 1.0", "",
             caps.raytracingTier >= 10));
         entries.add(SupportEntry.feature("DirectX Raytracing (DXR) 1.1", "",
@@ -799,8 +808,11 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         graphics.centeredText(this.font, this.category.label(chinese),
             centerX, this.contentY + 4, TEXT);
 
-        int color = !caps.available ? 0xFFE05C5C
-            : caps.fullySupportsUltimate() ? 0xFF7ED957 : 0xFFFFD37A;
+        int color = switch (this.supportSituation()) {
+            case SUPPORTED -> 0xFF7ED957;
+            case OVERRIDE_ACTIVE -> 0xFFFFD37A;
+            default -> 0xFFE05C5C;
+        };
         int y = this.contentY + 18;
         for (String line : this.supportHeadlineLines()) {
             graphics.centeredText(this.font, Component.literal(line), centerX, y, color);
@@ -810,6 +822,11 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             graphics.centeredText(this.font,
                 Component.literal((chinese ? "显卡：" : "GPU: ") + caps.adapter),
                 centerX, y + 3, TEXT_DIM);
+            y += this.font.lineHeight + 4;
+        }
+        for (String line : this.supportRequirementLines()) {
+            graphics.centeredText(this.font, Component.literal(line), centerX, y, TEXT_DIM);
+            y += this.font.lineHeight + 1;
         }
 
         int listTop = this.supportListTop();
@@ -1454,20 +1471,6 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             return this.featureLevelMajor * 10 + this.featureLevelMinor;
         }
 
-        private String versionLabel() {
-            return this.featureLevelMajor + "." + this.featureLevelMinor;
-        }
-
-        /** DX12 Ultimate 要素（DXR / Mesh Shader / VRS / Sampler Feedback）+ Device5 全部具备。 */
-        private boolean fullySupportsUltimate() {
-            return this.available
-                && this.featureLevel() >= 122
-                && this.raytracingTier >= 11
-                && this.meshShaderTier > 0
-                && this.vrsTier > 0
-                && this.samplerFeedbackTier > 0
-                && this.device5;
-        }
     }
 
     /** 去掉原版控件文本里的 "选项名: " 前缀。 */

@@ -442,6 +442,9 @@ fn the_command_context_clear_path_is_warning_free_and_pixel_identical() {
         debug_layer: true,
         gpu_validation: false,
         dred: false,
+        // This probe deliberately binds the Basic Render Driver (a software adapter), which the
+        // RDNA4 product gate refuses. That is the documented oracle/probe override.
+        allow_unsupported_adapter: true,
     }) {
         Ok(device) => device,
         Err(error) => {

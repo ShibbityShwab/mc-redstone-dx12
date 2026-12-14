@@ -109,6 +109,16 @@ public class Dx12Backend implements GpuBackend {
             // 26.3 no longer passes the vanilla ShaderSource into createDevice; Dx12Device picks
             // it up from the first compilePipeline() call the frontend device receives.
             Dx12Device device = new Dx12Device((ShaderSource) null);
+            // Product gate (PRODUCT §0.3, porting-manifest tier R0): refuse a GPU that is not AMD
+            // RDNA4. The Rust device layer enforces the same rule with the authoritative DXGI
+            // vendor id; this check also covers the frozen C++ lane and lands one clear message in
+            // latest.log before the self-tests.
+            try {
+                enforceJavaProductGate(device);
+            } catch (BackendCreationException refusal) {
+                device.close();
+                throw refusal;
+            }
             // 26.4: FrontendCommandEncoder/Surface need the frontend device, so build it first and
             // return this exact instance to the game.
             com.mojang.renderpearl.frontend.FrontendGpuDevice frontend =
@@ -154,11 +164,77 @@ public class Dx12Backend implements GpuBackend {
             // Dx12Device.compilePipeline(CreateInfo). The vanilla frontend implementation is
             // therefore enough — no subclass is needed.
             return frontend;
+        } catch (BackendCreationException refusal) {
+            // Already the product message; do not wrap it in "DX12 self-test failed".
+            throw refusal;
         } catch (Throwable t) {
+            if (AdapterGate.isUnsupportedGpuFailure(t)) {
+                throw refusedByNativeGate(t);
+            }
             LOGGER.error("[dx12] D3D12 self-test failed", t);
             throw new BackendCreationException(
                 "DX12 self-test failed: " + t, BackendCreationException.Reason.OTHER);
         }
+    }
+
+    /**
+     * The Java half of the RDNA4-only product gate.
+     *
+     * <p>Runs once, immediately after the native device exists and before any self-test or
+     * resource creation. {@link AdapterGate#classify(String)} maps the active adapter name onto
+     * the product classes; anything that is not RDNA4 is refused with a message that states the
+     * requirement, the missing hardware and that there is no OpenGL/Vulkan fallback. The
+     * documented oracle/parity override ({@code DX12_ALLOW_UNSUPPORTED_ADAPTER=1}) downgrades
+     * the refusal to one {@code [dx12-gate] OVERRIDE} warning.
+     *
+     * @param device the freshly created device
+     * @throws BackendCreationException when the adapter is unsupported and no override is active
+     */
+    private static void enforceJavaProductGate(Dx12Device device) throws BackendCreationException {
+        String adapterName = device.getDeviceInfo().name();
+        if (adapterName == null || adapterName.isBlank() || adapterName.startsWith("ERROR:")
+            || "<unknown adapter>".equals(adapterName)) {
+            // The frozen C++ lane returns "ERROR: …" from dx12CreateDevice instead of throwing;
+            // that is a real device failure, already logged, and the self-tests will fail next.
+            // Classifying the error text would mislabel it as an unsupported GPU.
+            LOGGER.warn("[dx12-gate] adapter name \"{}\" cannot be classified; deferring to the "
+                + "device self-tests", adapterName);
+            return;
+        }
+        AdapterGate.AdapterClass adapterClass = AdapterGate.classify(adapterName);
+        boolean override = AdapterGate.allowUnsupportedAdapter();
+        LOGGER.info("[dx12-gate] adapter \"{}\" class={} supported={} override={}",
+            adapterName, adapterClass, adapterClass.supported(), override);
+        if (!AdapterGate.requiresRefusal(adapterClass)) {
+            return;
+        }
+        String refusal = AdapterGate.refusalMessage(adapterName, adapterClass);
+        if (override) {
+            LOGGER.warn("[dx12-gate] OVERRIDE {}: {} - continuing for the oracle/parity lane only",
+                AdapterGate.ALLOW_UNSUPPORTED_ENV, refusal);
+            return;
+        }
+        LOGGER.error("[dx12-gate] REFUSED {}", refusal);
+        throw new BackendCreationException(refusal, BackendCreationException.Reason.OTHER);
+    }
+
+    /**
+     * Turn the native device gate's refusal into the product message.
+     *
+     * <p>The Rust gate returns {@code GpuError::UnsupportedAdapter}, which crosses JNI as an
+     * {@link IllegalStateException} whose text carries {@link AdapterGate#REQUIREMENT_TEXT}. The
+     * native text names the adapter and its vendor id, so it is appended as detail instead of
+     * being discarded by the generic "self-test failed" wrapper.
+     */
+    private static BackendCreationException refusedByNativeGate(Throwable failure) {
+        String detail = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+        LOGGER.error("[dx12-gate] REFUSED by the native adapter gate: {}", detail);
+        String message = "Unsupported GPU: the D3D12 adapter gate refused this machine. Redstone "
+            + "Render runs only on AMD RDNA4; the product requirement is \""
+            + AdapterGate.REQUIREMENT_TEXT + "\" (AMD Radeon RX 9000 series or Radeon AI PRO R9700). "
+            + "This product line does not fall back to the OpenGL or Vulkan renderer. Native detail: "
+            + detail;
+        return new BackendCreationException(message, BackendCreationException.Reason.OTHER);
     }
 
     /**

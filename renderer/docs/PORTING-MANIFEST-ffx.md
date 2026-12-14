@@ -232,6 +232,18 @@ capture motion pulse). `ffx-sys` and `redstone-gpu` guards precede all four.
 Every tier transition logs once (throttled), never per frame, and never retries a context that returned
 `ERROR_PARAMETER` without a config/size change.
 
+**R0 implementation status (2026-12-14).** The adapter half exists and is enforced:
+`redstone_gpu::adapter::{classify, product_gate}` + `Device::create`
+(`renderer/crates/gpu/src/{adapter,device,error}.rs`) refuse every non-RDNA4 class with the typed
+`GpuError::UnsupportedAdapter`, and the Java adapter (`AdapterGate`, `ProductBackends`,
+`dx12/Dx12Backend.java`, `mixin/PreferredGraphicsApiMixin.java`) refuses the same classes and
+offers vanilla's startup loop only the DX12 backend, so a refusal stops the client with
+Minecraft's own error dialog instead of falling back to GL/Vulkan. Override:
+`DX12_ALLOW_UNSUPPORTED_ADAPTER=1` (oracle/parity lane only). The "no FSR SDK DLLs" half of R0 is
+still **not** refused: FSR4 probes on context creation and the present path stays direct
+(R4 behaviour). The C++ oracle stays as frozen — it has no gate. See
+`docs/RDNA4-GATE-2026-12-14.md`.
+
 ## 14. Top risks
 
 | # | Risk | Mitigation |

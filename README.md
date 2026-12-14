@@ -93,7 +93,7 @@ zero-size staging buffer otherwise), and 33 mixin retargets. See `docs/PORTING-N
 | Minecraft | 26.4 (Fabric loader 0.20.1, Fabric API 0.169.2+26.4) |
 | JDK | 25 (Temurin 25.0.5.1) |
 | Native toolchain | MSVC 2022 BuildTools, CMake ≥ 3.2x, Ninja, DXC (x64) |
-| GPU | AMD RDNA4 tested (RX 9070 XT). DXR 1.1 required for shadows; RDNA4 for the ML features |
+| GPU | **AMD RDNA4 only** (Radeon RX 9000 series or Radeon AI PRO R9700). Other GPUs (RDNA 1/2/3, NVIDIA, Intel, WARP) are refused with an explicit unsupported-GPU error: there is no OpenGL/Vulkan fallback renderer. `DX12_ALLOW_UNSUPPORTED_ADAPTER=1` bypasses the gate for the frozen oracle/parity lane only |
 | Driver | Adrenalin 26.11.2 (RT + FSR 4 + FG) |
 | OS | Windows 11 |
 
