@@ -1,10 +1,14 @@
 import hashlib
 import importlib.util
 import json
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "cli.py"
@@ -33,6 +37,15 @@ def run_factory(repo: Path, *args: str, timeout: int = 60):
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def write_png(path: Path, width: int = 1280, height: int = 720) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    signature = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunk = (struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr
+             + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF))
+    path.write_bytes(signature + chunk)
 
 
 class FactoryCliTest(unittest.TestCase):
@@ -155,6 +168,12 @@ class FactoryCliTest(unittest.TestCase):
             "repo": {"prismInstances": str(instances), "instance": "TestUser",
                      "factoryInstance": "TestFactory", "userSave": "New World",
                      "harnessSave": "FrozenAB2"},
+            "w6": {"abiExports": 2, "abiJavaNatives": 1, "abiOrphans": 1},
+            "evals": {"gateChecks": [
+                "static.abi_stub_audit", "static.validation_log_policy",
+                "static.parity_evidence", "static.lod_floor",
+                "static.feature_status",
+            ]},
         }))
         embeds = {
             "rt_sun_cone_shadow.hlsl": "rt_sun_cone_hlsl.h",
@@ -212,12 +231,148 @@ class FactoryCliTest(unittest.TestCase):
         write(self.repo / "docs" / "SPECS.md", "# fixture specs guide\n")
         write(self.repo / "scripts" / "specs.py", "# fixture specs tool\n")
 
+        # W6 parity/native-quality fixtures. Copy the canonical tools so the
+        # gates exercise the real parsers, then give them a tiny valid contract.
+        real = CLI.parents[1]
+        for source, target in (
+            ("renderer/tools/abi/gen_abi.py", "renderer/tools/abi/gen_abi.py"),
+            ("renderer/tools/abi/stub_audit.py", "renderer/tools/abi/stub_audit.py"),
+            ("renderer/tools/validation/audit_log.py",
+             "renderer/tools/validation/audit_log.py"),
+            ("renderer/tools/parity_compare.py", "renderer/tools/parity_compare.py"),
+        ):
+            (self.repo / target).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(real / source, self.repo / target)
+        write(self.repo / "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java",
+              "package com.xgdt.dx12.dx12;\n"
+              "public final class Dx12Native {\n"
+              "  public static native int dx12Alpha();\n"
+              "}\n")
+        write(self.repo / "renderer/tools/abi/data/cpp-exports.txt",
+              "   1  0  00001000 "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha\n"
+              "   2  0  00001010 "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan\n")
+        write(self.repo / "renderer/tools/abi/abi_manifest.json", json.dumps({
+            "methods": [
+                {"name": "dx12Alpha", "semantics": "fixture", "crate": "redstone-gpu",
+                 "wave": "W6"},
+                {"name": "dx12Orphan", "semantics": "fixture orphan",
+                 "crate": "redstone-abi", "wave": "W6"},
+            ],
+            "orphans": ["dx12Orphan"],
+        }))
+        write(self.repo / "renderer/tools/abi/intentional_stubs.txt",
+              "dx12Alpha # fixture intentional stub\n")
+        write(self.repo / "renderer/crates/native/src/exports/w6.rs",
+              "pub extern \"system\" fn "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Alpha(env: (), class: ()) -> jint {\n"
+              "    env.with_env(|_env| -> JniResult<jint> { Ok(0) })\n"
+              "}\n"
+              "pub extern \"system\" fn "
+              "Java_com_xgdt_dx12_dx12_Dx12Native_dx12Orphan(env: (), class: ()) -> jboolean {\n"
+              "    crate::bridge::orphan()\n"
+              "}\n")
+
+        write(self.repo / "docs/STATUS.md",
+              "# fixture status\n"
+              "RT/FSR4/FG+HUD/RR/HDR live; validation errors 0; ABI 0 unaccounted.\n"
+              "LOD performance target is **not met**; documented residual.\n")
+        write(self.repo / "renderer/tools/validation/policy.json", json.dumps({
+            "schema": "factory/validation-policy/1",
+            "failOnError": True,
+            "failOnCorruption": True,
+            "maxEvidenceAgeDays": 30,
+            "ignoreIds": ["0"],
+            "allowedWarnings": {"820": {
+                "disposition": "documented-w2-debt", "doc": "docs/STATUS.md"}},
+            "zeroClassIds": ["527", "538", "654"],
+        }))
+        validation_log = (
+            "=== dx12 validation log opened (append) pid=1 gpu_validation=0 ===\n"
+            "[t=1ms] [val-session] begin pid=1 layer=1 gpu_validation=0 info=0\n"
+            "[t=2ms] [val] first sev=WARNING id=820 count=1 desc=fixture\n"
+            "[t=3ms] [val-totals] final total=2 unique=1 corruption=0 error=0 "
+            "warning=2 info=0 overflow_unique=0\n"
+            "[t=4ms] [val] sev=WARNING id=820 count=2 desc=fixture\n"
+            "[t=5ms] [val-session] end pid=1 total=2 unique=1\n"
+        )
+        write(self.repo / "dll-diag-validation-fixture.log", validation_log)
+        now = datetime.now(timezone.utc).isoformat()
+        write(self.repo / "renderer/tools/validation/evidence.json", json.dumps({
+            "schema": "factory/validation-evidence/1",
+            "recordedAt": now,
+            "sourceLog": "dll-diag-validation-fixture.log",
+            "sourceLogBytes": len(validation_log.encode("utf-8")),
+            "sourceLogSha256": hashlib.sha256(
+                validation_log.encode("utf-8")).hexdigest(),
+            "sourceLogMtime": now,
+            "sessionCount": 1,
+            "sessions": [{"session": 1, "pid": 1, "complete": True, "error": 0,
+                          "corruption": 0, "warnings": {"820": 2}, "ignored": {}}],
+            "errors": 0, "corruption": 0, "warnings": {"820": 2},
+            "classification": "pass", "violations": [],
+        }))
+
+        today = date.today().isoformat()
+        for scenario in ("parity-static", "parity-dynamic", "parity-dynamic-frozen",
+                         "parity-dynamic-long"):
+            write(self.repo / f"bench/scenarios/{scenario}.json", json.dumps({
+                "scenarios": [{"id": scenario, "time": 9000}]}))
+        write(self.repo / "renderer/docs/PARITY.md",
+              "# fixture parity\n"
+              "Static gate: wall PSNR >= 50 dB and wall MAE <= 0.002.\n"
+              "HDR/FG uses `--min-wall-psnr 49`.\n"
+              "Scenario: `bench/scenarios/parity-static.json`.\n")
+        write_png(self.repo / "docs/evidence/parity-static.png")
+        write_png(self.repo / "docs/evidence/parity-allon.png")
+        write_png(self.repo / "docs/evidence/parity-hdrfg.png")
+        write(self.repo / "renderer/tools/parity/evidence.json", json.dumps({
+            "schema": "factory/parity-evidence/1",
+            "maxAgeDays": 30,
+            "staticGate": {"minWallPsnr": 50.0, "maxWallMae": 0.002},
+            "records": [
+                {"id": "static-wall", "gated": True, "recordedAt": today,
+                 "minWallPsnr": 50.0, "maxWallMae": 0.002, "wallPsnr": 58.75,
+                 "wallMae": 0.00031, "wholePctGt005": 0.08, "pass": True,
+                 "evidence": ["docs/evidence/parity-static.png"]},
+                {"id": "allon-wall", "gated": True, "recordedAt": today,
+                 "minWallPsnr": 50.0, "maxWallMae": None, "wallPsnr": 50.30,
+                 "wallMae": None, "wholePctGt005": 0.0, "pass": True,
+                 "evidence": ["docs/evidence/parity-allon.png"]},
+                {"id": "allon-hdrfg", "gated": True, "recordedAt": today,
+                 "minWallPsnr": 49.0, "maxWallMae": 0.002, "wallPsnr": 49.59,
+                 "wallMae": 0.0017, "wholePctGt005": 0.0, "pass": True,
+                 "evidence": ["docs/evidence/parity-hdrfg.png"]},
+            ],
+        }))
+        write(self.repo / "renderer/tools/status/features.json", json.dumps({
+            "schema": "factory/feature-status/1",
+            "recordedAt": today,
+            "maxAgeDays": 30,
+            "allowedStatuses": ["live", "opt-in", "experimental", "residual",
+                                "disabled"],
+            "docClaims": ["RT/FSR4/FG+HUD/RR/HDR live", "validation errors 0",
+                          "ABI 0 unaccounted",
+                          "LOD performance target is **not met**"],
+            "shippedProfile": ["fsr4_upscale"],
+            "features": [
+                {"id": "fsr4_upscale", "label": "FSR 4", "status": "live",
+                 "config": "render_scale", "evidence": "docs/STATUS.md"},
+                {"id": "lod", "label": "LOD", "status": "live",
+                 "config": "lod_enabled", "evidence": "docs/STATUS.md",
+                 "floor": {"minFps": 60.0, "minOracleRatio": 0.65,
+                           "measuredFps": 62.9, "oracleFps": 91.1,
+                           "recordedAt": today}},
+            ],
+        }))
+
     def test_static_checks_and_drift(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 0, data)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 12)
+        self.assertEqual(len(data["checks"]), 17)
 
         header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
         write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
@@ -260,6 +415,116 @@ class FactoryCliTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         bad = [c for c in data["checks"] if c["id"] == "static.client_kill_scope"]
         self.assertEqual(bad[0]["status"], "fail")
+
+    def test_w6_static_gates_and_drift(self):
+        self._make_static_fixture()
+        w6_checks = ("static.abi_stub_audit", "static.validation_log_policy",
+                     "static.parity_evidence", "static.lod_floor",
+                     "static.feature_status")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
+        ids = {c["id"]: c for c in data["checks"]}
+        for check_id in w6_checks:
+            self.assertEqual(ids[check_id]["status"], "pass", ids[check_id])
+        self.assertIn("0 unaccounted", ids["static.abi_stub_audit"]["detail"])
+        self.assertIn("820", ids["static.validation_log_policy"]["detail"])
+        self.assertEqual(ids["static.parity_evidence"]["data"]["records"][0]["pass"],
+                         True)
+        self.assertAlmostEqual(ids["static.lod_floor"]["data"]["oracleRatio"], 0.69,
+                               places=2)
+        self.assertEqual(ids["static.feature_status"]["data"]["features"], 2)
+
+        # The unit tier and the policy eval list must carry the new gates.
+        mod = load_cli_module()
+        unit_ids = [step["id"] for step in mod.build_steps(self.repo, "unit", False)]
+        for check_id in w6_checks:
+            self.assertIn(check_id, unit_ids)
+        policy = json.loads((self.repo / "factory" / "policy.json").read_text(
+            encoding="utf-8"))
+        for check_id in w6_checks:
+            self.assertIn(check_id, policy["evals"]["gateChecks"])
+
+        # Removing a stub's allowlist entry must expose it as unaccounted.
+        write(self.repo / "renderer/tools/abi/intentional_stubs.txt", "# empty\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.abi_stub_audit"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("unaccounted", bad["detail"])
+        write(self.repo / "renderer/tools/abi/intentional_stubs.txt",
+              "dx12Alpha # fixture intentional stub\n")
+
+        # A local sink log with a real ERROR class must fail on re-audit.
+        write(self.repo / "dll-diag-validation-fixture.log",
+              "=== dx12 validation log opened (append) pid=2 gpu_validation=0 ===\n"
+              "[t=1ms] [val-session] begin pid=2 layer=1 gpu_validation=0 info=0\n"
+              "[t=2ms] [val] first sev=ERROR id=543 count=1 desc=fixture\n"
+              "[t=3ms] [val-totals] final total=1 unique=1 corruption=0 error=1 "
+              "warning=0 info=0 overflow_unique=0\n"
+              "[t=4ms] [val-session] end pid=2 total=1 unique=1\n")
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.validation_log_policy"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("re-audit", bad["detail"])
+        write(self.repo / "dll-diag-validation-fixture.log",
+              "=== dx12 validation log opened (append) pid=1 gpu_validation=0 ===\n"
+              "[t=1ms] [val-session] begin pid=1 layer=1 gpu_validation=0 info=0\n"
+              "[t=2ms] [val] first sev=WARNING id=820 count=1 desc=fixture\n"
+              "[t=3ms] [val-totals] final total=2 unique=1 corruption=0 error=0 "
+              "warning=2 info=0 overflow_unique=0\n"
+              "[t=4ms] [val] sev=WARNING id=820 count=2 desc=fixture\n"
+              "[t=5ms] [val-session] end pid=1 total=2 unique=1\n")
+
+        # A wall PSNR below the documented gate must fail even if pass was true.
+        evidence_path = self.repo / "renderer/tools/parity/evidence.json"
+        parity = json.loads(evidence_path.read_text(encoding="utf-8"))
+        parity["records"][0]["wallPsnr"] = 49.0
+        write(evidence_path, json.dumps(parity))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.parity_evidence"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("gate is fail", bad["detail"])
+        parity["records"][0]["wallPsnr"] = 58.75
+
+        # Stale parity evidence must fail freshness.
+        parity["records"][0]["recordedAt"] = "2020-01-01"
+        write(evidence_path, json.dumps(parity))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        self.assertIn("days old",
+                      {c["id"]: c for c in data["checks"]}["static.parity_evidence"]["detail"])
+        parity["records"][0]["recordedAt"] = date.today().isoformat()
+        write(evidence_path, json.dumps(parity))
+
+        # A LOD measurement below the floor must fail.
+        features_path = self.repo / "renderer/tools/status/features.json"
+        features = json.loads(features_path.read_text(encoding="utf-8"))
+        lod = next(row for row in features["features"] if row["id"] == "lod")
+        lod["floor"]["measuredFps"] = 55.0
+        write(features_path, json.dumps(features))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.lod_floor"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("floor", bad["detail"])
+        lod["floor"]["measuredFps"] = 62.9
+
+        # A shipped feature that is no longer live must fail status.
+        features["features"][0]["status"] = "disabled"
+        write(features_path, json.dumps(features))
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 1, data)
+        bad = {c["id"]: c for c in data["checks"]}["static.feature_status"]
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("disabled", bad["detail"])
+        features["features"][0]["status"] = "live"
+        write(features_path, json.dumps(features))
+
+        # Restored fixtures are green again.
+        rc, data, _ = run_factory(self.repo, "check-static")
+        self.assertEqual(rc, 0, data)
 
     def test_runtime_device_removal_and_dred_gates(self):
         self._make_static_fixture()

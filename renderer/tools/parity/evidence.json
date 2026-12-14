@@ -1,0 +1,123 @@
+{
+  "schema": "factory/parity-evidence/1",
+  "description": "W6 C++/Rust parity metrics and capture evidence. Values are copied from the authoritative renderer/docs/PARITY.md sections named in each record; the static.parity_evidence factory check recomputes pass/fail and verifies the captures.",
+  "tool": "renderer/tools/parity_compare.py",
+  "doc": "renderer/docs/PARITY.md",
+  "maxAgeDays": 30,
+  "staticGate": {
+    "minWallPsnr": 50.0,
+    "maxWallMae": 0.002,
+    "source": "renderer/tools/parity_compare.py argparse defaults"
+  },
+  "records": [
+    {
+      "id": "static-wall",
+      "gated": true,
+      "mode": "static",
+      "profile": "RT/RR/NRC off, amd_fg=0, hdr=0, render_scale=100, hud_native=0",
+      "scenario": "bench/scenarios/parity-static.json",
+      "recordedAt": "2026-12-14",
+      "source": "renderer/docs/PARITY.md#current-evidence-2026-12-14",
+      "command": "python renderer/tools/parity_compare.py --cpp <cpp-wall.png> --rust <rust-wall.png> --mode static",
+      "minWallPsnr": 50.0,
+      "maxWallMae": 0.002,
+      "wholePsnr": 53.45,
+      "wholeMae": 0.00044,
+      "wholePctGt005": 0.08,
+      "wallPsnr": 58.75,
+      "wallMae": 0.00031,
+      "wallPctGt005": 0.0,
+      "skyPsnr": 50.23,
+      "skyMae": 0.00058,
+      "skyPctGt005": 0.25,
+      "pass": true,
+      "evidence": [
+        "docs/evidence/parity-wall-2026-12-14.png"
+      ]
+    },
+    {
+      "id": "allon-wall",
+      "gated": true,
+      "mode": "static-allon",
+      "profile": "FSR4 + RR + NRC + RT on, wall pose",
+      "scenario": "bench/scenarios/parity-static.json",
+      "recordedAt": "2026-12-14",
+      "source": "renderer/docs/PARITY.md#all-on-redstone-parity-2026-12-14",
+      "command": "python renderer/tools/parity_compare.py --cpp <cpp-allon.png> --rust <rust-allon.png> --mode static",
+      "minWallPsnr": 50.0,
+      "maxWallMae": null,
+      "wholePsnr": 51.01,
+      "wholeMae": null,
+      "wholePctGt005": 0.0,
+      "wallPsnr": 50.3,
+      "wallMae": null,
+      "wallPctGt005": null,
+      "skyPsnr": 50.82,
+      "skyMae": null,
+      "skyPctGt005": null,
+      "pass": true,
+      "evidence": [
+        "docs/evidence/parity-allon-2026-12-14.png"
+      ]
+    },
+    {
+      "id": "allon-hdrfg",
+      "gated": true,
+      "mode": "static-allon",
+      "profile": "HDR10 (hdr=2) + FG (amd_fg=1) + FSR4/RR/NRC/RT, wall pose",
+      "scenario": "bench/scenarios/parity-static.json",
+      "recordedAt": "2026-12-14",
+      "source": "renderer/docs/PARITY.md#all-on-redstone-parity-2026-12-14",
+      "command": "python renderer/tools/parity_compare.py --cpp <cpp-hdrfg.png> --rust <rust-hdrfg.png> --mode static --min-wall-psnr 49",
+      "minWallPsnr": 49.0,
+      "maxWallMae": 0.002,
+      "wholePsnr": 50.15,
+      "wholeMae": 0.0017,
+      "wholePctGt005": 0.0,
+      "wallPsnr": 49.59,
+      "wallMae": 0.0017,
+      "wallPctGt005": 0.0,
+      "skyPsnr": null,
+      "skyMae": null,
+      "skyPctGt005": null,
+      "pass": true,
+      "evidence": [
+        "docs/evidence/parity-allon-hdrfg-2026-12-14.png"
+      ]
+    },
+    {
+      "id": "core-material",
+      "gated": false,
+      "mode": "static-core",
+      "profile": "frozen dynamic capture, RT/FSR4 off, after the mip-viewport fix",
+      "scenario": "bench/scenarios/parity-dynamic-frozen.json",
+      "recordedAt": "2026-12-14",
+      "source": "renderer/docs/PARITY.md#mip-viewport-fix-2026-12-14",
+      "wholePsnr": 49.12,
+      "wholePctGt005": 0.19,
+      "wallPsnr": 62.48,
+      "skyPsnr": 53.1,
+      "note": "Core material gate: whole frame 25.61 -> 49.12 dB after AttachmentSize::for_mip_level. Not a full-stack steady-state signal.",
+      "evidence": [
+        "docs/evidence/parity-frozen-mipfix-2026-12-14.png"
+      ]
+    },
+    {
+      "id": "warm-dynamic",
+      "gated": false,
+      "informational": true,
+      "mode": "dynamic",
+      "profile": "all-on, normal animation, no tick freeze",
+      "scenario": "bench/scenarios/parity-dynamic.json",
+      "recordedAt": "2026-12-14",
+      "source": "renderer/docs/PARITY.md#warm-dynamic-all-on",
+      "wholePsnr": 37.5,
+      "wallPsnr": 46.87,
+      "skyPsnr": 33.27,
+      "note": "Informational: animated clouds/water/foliage make whole-frame PSNR temporal. Remaining delta is RTGI radiance, not the core material path.",
+      "evidence": [
+        "docs/evidence/parity-warm-allon-2026-12-14.png"
+      ]
+    }
+  ]
+}

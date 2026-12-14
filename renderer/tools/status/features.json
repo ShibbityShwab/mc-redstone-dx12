@@ -1,0 +1,106 @@
+{
+  "schema": "factory/feature-status/1",
+  "description": "Machine-readable W6 feature status and quality floors. Each row must agree with docs/STATUS.md; the static.feature_status and static.lod_floor factory checks verify completeness, status, freshness and the LOD regression floor.",
+  "source": "docs/STATUS.md",
+  "recordedAt": "2026-12-14",
+  "maxAgeDays": 30,
+  "allowedStatuses": [
+    "live",
+    "opt-in",
+    "experimental",
+    "residual",
+    "disabled"
+  ],
+  "docClaims": [
+    "RT/FSR4/FG+HUD/RR/HDR live",
+    "validation errors 0",
+    "ABI 0 unaccounted",
+    "LOD performance target is **not met**"
+  ],
+  "shippedProfile": [
+    "fsr4_upscale",
+    "hud_native",
+    "rt_shadows",
+    "ray_regeneration",
+    "hand_denoise",
+    "frame_generation",
+    "radiance_cache",
+    "hdr10"
+  ],
+  "features": [
+    {
+      "id": "fsr4_upscale",
+      "label": "FSR 4 upscaling",
+      "status": "live",
+      "config": "render_scale",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "hud_native",
+      "label": "native HUD overlay",
+      "status": "live",
+      "config": "hud_native",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "rt_shadows",
+      "label": "DXR sun shadows",
+      "status": "live",
+      "config": "rt_shadows",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "ray_regeneration",
+      "label": "Ray Regeneration denoise",
+      "status": "live",
+      "config": "rt_denoise",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "hand_denoise",
+      "label": "hand denoise",
+      "status": "live",
+      "config": "rt_hand_denoise",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "frame_generation",
+      "label": "AMD Frame Generation",
+      "status": "live",
+      "config": "amd_fg",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "radiance_cache",
+      "label": "NRC radiance cache",
+      "status": "live",
+      "config": "rt_nrc",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "hdr10",
+      "label": "HDR10 auto present",
+      "status": "live",
+      "config": "hdr",
+      "evidence": "docs/STATUS.md"
+    },
+    {
+      "id": "lod",
+      "label": "LOD compute/indirect path",
+      "status": "live",
+      "config": "lod_enabled",
+      "evidence": "docs/STATUS.md",
+      "residual": "LOD performance target is not met; drawIndexed is ~2.22 ms vs C++ 1.24 ms. The floor below is a regression guard, not the optimization target.",
+      "floor": {
+        "minFps": 60.0,
+        "minOracleRatio": 0.65,
+        "measuredFps": 61.8,
+        "measuredFpsBest": 62.9,
+        "oracleFps": 91.1,
+        "recordedAt": "2026-12-14",
+        "scene": "lod_enabled=1, RT/FG/HDR off, render_scale=100, 1188 draws/frame",
+        "source": "docs/STATUS.md (LOD oracle comparison / per-draw optimization)"
+      }
+    }
+  ]
+}

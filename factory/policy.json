@@ -9,6 +9,17 @@
     "smokeScenario": "bench/scenarios/smoke.json",
     "coreScenario": "bench/scenarios/sun-times.json"
   },
+  "w6": {
+    "description": "W6 parity/native-quality CPU gates, checked by static.* in the unit tier. Updating a contract (ABI count or evidence freshness) is an owner-gated change to this policy, not a silent gate edit.",
+    "abiExports": 199,
+    "abiJavaNatives": 197,
+    "abiOrphans": 2,
+    "evidenceMaxAgeDays": 30,
+    "validationPolicy": "renderer/tools/validation/policy.json",
+    "validationEvidence": "renderer/tools/validation/evidence.json",
+    "parityEvidence": "renderer/tools/parity/evidence.json",
+    "featureStatus": "renderer/tools/status/features.json"
+  },
   "tiers": {
     "unit": {
       "description": "CPU harnesses plus static contracts; no client launch",
@@ -126,7 +137,12 @@
       "guard.client_watch",
       "guard.world_install",
       "core.check",
-      "integration.*"
+      "integration.*",
+      "static.abi_stub_audit",
+      "static.validation_log_policy",
+      "static.parity_evidence",
+      "static.lod_floor",
+      "static.feature_status"
     ],
     "advisory": [
       "agent reviewer verdict",

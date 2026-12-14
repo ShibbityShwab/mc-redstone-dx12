@@ -1,0 +1,27 @@
+{
+  "schema": "factory/validation-policy/1",
+  "description": "W6 validation-log policy: zero ERROR/CORRUPTION classes, and only documented W2 perf-debt warnings. Enforced by renderer/tools/validation/audit_log.py and the static.validation_log_policy factory check.",
+  "failOnError": true,
+  "failOnCorruption": true,
+  "requireCompleteSessions": true,
+  "maxEvidenceAgeDays": 30,
+  "ignoreIds": [
+    "0"
+  ],
+  "allowedWarnings": {
+    "820": {
+      "name": "CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE",
+      "severity": "WARNING",
+      "disposition": "documented-w2-debt",
+      "doc": "renderer/docs/JNI-BRIDGE.md",
+      "rationale": "Render-pass clears pass values that differ from the texture creation-time clear hint. Perf-only (the clear still happens); present in SDR and HDR runs since W2; the Java clear-value fix is tracked in the W2 validation cleanup.",
+      "gate": "allowed if every session has error=0/corruption=0 and no other warning id"
+    }
+  },
+  "zeroClassIds": [
+    "527",
+    "538",
+    "654",
+    "921"
+  ]
+}

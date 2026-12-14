@@ -1,0 +1,31 @@
+{
+  "schema": "factory/validation-evidence/1",
+  "recordedAt": "2026-12-14T05:37:24.483847Z",
+  "sourceLog": "dll-diag-validation-prehdrfg.log",
+  "sourceLogBytes": 1909,
+  "sourceLogSha256": "684a493c958d849c23e3ad83c5189aa3d0234158b577d439967b0e82b1a9596d",
+  "sourceLogMtime": "2026-12-13T16:50:01.611593Z",
+  "sessionCount": 1,
+  "sessions": [
+    {
+      "session": 1,
+      "pid": 18696,
+      "complete": true,
+      "error": 0,
+      "corruption": 0,
+      "warnings": {
+        "820": 8
+      },
+      "ignored": {}
+    }
+  ],
+  "errors": 0,
+  "corruption": 0,
+  "warnings": {
+    "820": 8
+  },
+  "classification": "pass",
+  "violations": [],
+  "policy": "renderer/tools/validation/policy.json",
+  "note": "Raw dll-diag-validation.log is an ignored machine artifact and is not committed; this summary preserves its hash and per-session verdict. The static factory gate re-audits the log when it is present."
+}

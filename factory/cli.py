@@ -15,6 +15,7 @@ import contextlib
 import csv
 import ctypes
 import hashlib
+import importlib.util
 import inspect
 import json
 import os
@@ -1091,6 +1092,13 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
         "integration.user_hold_refusal": ["factory/"],
         "guard.save_before": ["factory/"],
         "guard.save_after": ["factory/"],
+        "static.abi_stub_audit": ["factory/", "renderer/tools/abi/",
+                                  "renderer/crates/native/src/exports/"],
+        "static.validation_log_policy": ["factory/", "renderer/tools/validation/"],
+        "static.parity_evidence": ["factory/", "renderer/tools/parity/",
+                                   "renderer/docs/PARITY.md", "docs/evidence/"],
+        "static.lod_floor": ["factory/", "renderer/tools/status/", "docs/STATUS.md"],
+        "static.feature_status": ["factory/", "renderer/tools/status/", "docs/STATUS.md"],
     }
     existing = None
     for c in load_cases(repo):
@@ -1985,12 +1993,613 @@ def _gradle_pins(repo: Path) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# W6 parity / native-quality static gates
+# ---------------------------------------------------------------------------
+
+W6_DEFAULTS = {
+    "abiExports": 199,
+    "abiJavaNatives": 197,
+    "abiOrphans": 2,
+    "evidenceMaxAgeDays": 30,
+}
+
+
+def _w6_contract(repo: Path) -> dict:
+    """The ABI/freshness contract, overridable by factory/policy.json."""
+    out = dict(W6_DEFAULTS)
+    try:
+        w6 = load_policy(repo).get("w6") or {}
+    except Exception:
+        return out
+    for key in out:
+        if key not in w6 or w6[key] is None:
+            continue
+        try:
+            out[key] = int(w6[key])
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _load_python_tool(path: Path, name: str):
+    """Import a repo tool by path so the gate consumes its canonical parser."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot import {path}")
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses resolve annotations through sys.modules[cls.__module__].
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def _parse_timestamp(value) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(text[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _freshness(value, max_days: int) -> tuple[bool, float | None, str]:
+    parsed = _parse_timestamp(value)
+    if parsed is None:
+        return False, None, f"missing/invalid recordedAt {value!r}"
+    age = (datetime.now(timezone.utc) - parsed).total_seconds() / 86400.0
+    if age < -1.0:
+        return False, age, f"recordedAt {value!r} is in the future"
+    if age > max_days:
+        return False, age, f"evidence is {age:.1f} days old (> {max_days})"
+    return True, age, ""
+
+
+def _png_size(path: Path) -> tuple[int, int] | None:
+    try:
+        data = path.read_bytes()[:24]
+    except OSError:
+        return None
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def _as_float(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def check_abi_stub_audit(repo: Path) -> dict:
+    """ABI v1 is still the drop-in contract: 199 exports, 0 unaccounted stubs."""
+    check_id = "static.abi_stub_audit"
+    contract = _w6_contract(repo)
+    errors: list[str] = []
+    paths = {
+        "gen": repo / "renderer" / "tools" / "abi" / "gen_abi.py",
+        "audit": repo / "renderer" / "tools" / "abi" / "stub_audit.py",
+        "manifest": repo / "renderer" / "tools" / "abi" / "abi_manifest.json",
+        "exports": repo / "renderer" / "tools" / "abi" / "data" / "cpp-exports.txt",
+        "allow": repo / "renderer" / "tools" / "abi" / "intentional_stubs.txt",
+        "java": repo / "java-mod" / "src" / "main" / "java" / "com" / "xgdt"
+                / "dx12" / "dx12" / "Dx12Native.java",
+        "rust_exports": repo / "renderer" / "crates" / "native" / "src" / "exports",
+    }
+    for label, path in paths.items():
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)} ({label})")
+    if errors:
+        return {"id": check_id, "name": "ABI v1 export/stub audit",
+                "status": "fail", "detail": "; ".join(errors[:5]),
+                "data": {"errors": errors}}
+    try:
+        gen = _load_python_tool(paths["gen"], "factory_w6_gen_abi")
+        audit = _load_python_tool(paths["audit"], "factory_w6_stub_audit")
+        java = gen.parse_java(paths["java"])
+        java_exports, other_exports = gen.parse_all_exports(
+            paths["exports"].read_text(encoding="utf-8")
+        )
+        manifest = gen.load_manifest(paths["manifest"])
+        methods = gen.build_methods(manifest, java, {}, java_exports)
+        rows = audit.audit(paths["rust_exports"])
+    except SystemExit as exc:
+        return {"id": check_id, "name": "ABI v1 export/stub audit",
+                "status": "fail", "detail": f"ABI drift: {exc}",
+                "data": {"errors": [str(exc)]}}
+    except Exception as exc:
+        return {"id": check_id, "name": "ABI v1 export/stub audit",
+                "status": "fail", "detail": f"audit tool failed: {type(exc).__name__}: {exc}",
+                "data": {"errors": [str(exc)]}}
+
+    allow: dict[str, str] = {}
+    for line in paths["allow"].read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, _, reason = line.partition("#")
+        if name.strip():
+            allow[name.strip()] = reason.strip()
+    stubs = [(file_name, name) for file_name, name, status in rows if status == "STUB"]
+    stub_names = {name for _, name in stubs}
+    unaccounted = [(file_name, name) for file_name, name in stubs if name not in allow]
+    stale_allow = sorted(set(allow) - stub_names)
+    orphans = [method for method in methods if method.java is None]
+
+    if len(java_exports) != contract["abiExports"]:
+        errors.append(f"expected {contract['abiExports']} Java_* exports, found {len(java_exports)}")
+    if len(java) != contract["abiJavaNatives"]:
+        errors.append(f"expected {contract['abiJavaNatives']} Java natives, found {len(java)}")
+    if len(orphans) != contract["abiOrphans"]:
+        errors.append(f"expected {contract['abiOrphans']} orphan exports, found {len(orphans)}")
+    if len(methods) != len(java_exports):
+        errors.append(f"manifest/method count {len(methods)} != export count {len(java_exports)}")
+    if len(rows) != len(java_exports):
+        errors.append(f"stub audit saw {len(rows)} export bodies, expected {len(java_exports)}")
+    if unaccounted:
+        errors.append("unaccounted stubs: " + ", ".join(name for _, name in unaccounted[:8]))
+    if stale_allow:
+        errors.append("intentional_stubs.txt lists non-stubs: " + ", ".join(stale_allow[:8]))
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        detail = (f"{len(java_exports)} exports ({len(java)} Java + {len(orphans)} orphans), "
+                  f"{len(rows) - len(stubs)} implemented, {len(stubs)} intentional stubs, "
+                  "0 unaccounted")
+    return {
+        "id": check_id,
+        "name": "ABI v1 export/stub audit",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "exports": len(java_exports),
+            "javaNatives": len(java),
+            "orphans": len(orphans),
+            "otherExports": len(other_exports),
+            "implemented": len(rows) - len(stubs),
+            "stubs": len(stubs),
+            "intentional": len(stubs) - len(unaccounted),
+            "unaccounted": [{"file": f, "export": n} for f, n in unaccounted],
+            "staleAllowlist": stale_allow,
+            "errors": errors,
+        },
+    }
+
+
+def check_validation_log_policy(repo: Path) -> dict:
+    """The validation sink may show only documented W2 debt: 0 errors, 820 only."""
+    check_id = "static.validation_log_policy"
+    errors: list[str] = []
+    policy_path = repo / "renderer" / "tools" / "validation" / "policy.json"
+    evidence_path = repo / "renderer" / "tools" / "validation" / "evidence.json"
+    tool_path = repo / "renderer" / "tools" / "validation" / "audit_log.py"
+    for path in (policy_path, evidence_path, tool_path):
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+    if errors:
+        return {"id": check_id, "name": "validation log policy",
+                "status": "fail", "detail": "; ".join(errors),
+                "data": {"errors": errors}}
+    try:
+        policy = read_json(policy_path)
+        evidence = read_json(evidence_path)
+    except Exception as exc:
+        return {"id": check_id, "name": "validation log policy",
+                "status": "fail", "detail": f"invalid policy/evidence JSON: {exc}",
+                "data": {"errors": [str(exc)]}}
+
+    if policy.get("schema") != "factory/validation-policy/1":
+        errors.append(f"unexpected policy schema {policy.get('schema')!r}")
+    if policy.get("failOnError") is not True:
+        errors.append("policy must fail on validation errors")
+    if policy.get("failOnCorruption") is not True:
+        errors.append("policy must fail on validation corruption")
+    allowed = {str(k): v for k, v in (policy.get("allowedWarnings") or {}).items()}
+    if "820" not in allowed:
+        errors.append("policy does not document warning id 820")
+    elif isinstance(allowed["820"], dict):
+        doc = allowed["820"].get("doc")
+        if not doc:
+            errors.append("820 policy entry has no doc link")
+        elif not (repo / doc).exists():
+            errors.append(f"820 policy doc is missing: {doc}")
+        if not allowed["820"].get("disposition"):
+            errors.append("820 policy entry has no disposition")
+    zero_classes = {str(x) for x in (policy.get("zeroClassIds") or [])}
+    missing_zero = sorted({"527", "538", "654"} - zero_classes)
+    if missing_zero:
+        errors.append("policy zeroClassIds missing: " + ", ".join(missing_zero))
+
+    if evidence.get("schema") != "factory/validation-evidence/1":
+        errors.append(f"unexpected evidence schema {evidence.get('schema')!r}")
+    if evidence.get("classification") != "pass":
+        errors.append(f"evidence classification is {evidence.get('classification')!r}")
+    if evidence.get("violations"):
+        errors.append("evidence recorded violations")
+    if int(evidence.get("errors") or 0) != 0:
+        errors.append(f"evidence errors={evidence.get('errors')}")
+    if int(evidence.get("corruption") or 0) != 0:
+        errors.append(f"evidence corruption={evidence.get('corruption')}")
+    sessions = evidence.get("sessions") or []
+    if not sessions:
+        errors.append("evidence has no sessions")
+    for session in sessions:
+        index = session.get("session")
+        if not session.get("complete"):
+            errors.append(f"session {index} is incomplete")
+        if int(session.get("error") or 0) or int(session.get("corruption") or 0):
+            errors.append(f"session {index} has errors/corruption")
+        for ident in (session.get("warnings") or {}):
+            if str(ident) not in allowed:
+                errors.append(f"session {index} has undocumented warning id={ident}")
+    warnings = {str(k): int(v) for k, v in (evidence.get("warnings") or {}).items()}
+    if "820" not in warnings:
+        errors.append("evidence does not document a warning-820 class")
+    unknown_warnings = sorted(set(warnings) - set(allowed))
+    if unknown_warnings:
+        errors.append("evidence has undocumented warning ids: " + ", ".join(unknown_warnings))
+    sha = str(evidence.get("sourceLogSha256") or "")
+    if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha.lower()):
+        errors.append("evidence sourceLogSha256 is not a sha256")
+    max_days = int(policy.get("maxEvidenceAgeDays") or _w6_contract(repo)["evidenceMaxAgeDays"])
+    fresh, age, reason = _freshness(
+        evidence.get("sourceLogMtime") or evidence.get("recordedAt"), max_days
+    )
+    if not fresh:
+        errors.append(reason)
+
+    # If the machine-local sink log is still present, re-audit it and compare.
+    reaudited = False
+    source_log = evidence.get("sourceLog")
+    if source_log:
+        log_path = Path(source_log)
+        if not log_path.is_absolute():
+            log_path = repo / log_path
+        if log_path.is_file():
+            try:
+                tool = _load_python_tool(tool_path, "factory_w6_validation_audit")
+                result = tool.classify_text(
+                    log_path.read_text(encoding="utf-8", errors="replace"), policy
+                )
+                reaudited = True
+                if result.get("classification") != "pass":
+                    errors.append("present sink log fails the policy on re-audit")
+                if int(result.get("errors") or 0) != int(evidence.get("errors") or 0):
+                    errors.append("present sink log error count differs from evidence")
+                if {str(k): int(v) for k, v in (result.get("warnings") or {}).items()} != warnings:
+                    errors.append("present sink log warning ids differ from evidence")
+            except Exception as exc:
+                errors.append(f"re-audit of {source_log} failed: {exc}")
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        detail = (f"0 errors / 0 corruption; warnings 820 x{warnings.get('820', 0)} "
+                  f"documented W2 debt; evidence {age:.1f}d old"
+                  + ("; local sink re-audited" if reaudited else ""))
+    return {
+        "id": check_id,
+        "name": "validation log policy",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "errors": errors,
+            "errorsCount": int(evidence.get("errors") or 0),
+            "corruption": int(evidence.get("corruption") or 0),
+            "warnings": warnings,
+            "ageDays": round(age, 2) if age is not None else None,
+            "reaudited": reaudited,
+            "sourceLog": evidence.get("sourceLog"),
+        },
+    }
+
+
+def check_parity_evidence(repo: Path) -> dict:
+    """W6 parity is gated on fresh, checksummed captures and the documented metrics."""
+    check_id = "static.parity_evidence"
+    errors: list[str] = []
+    evidence_path = repo / "renderer" / "tools" / "parity" / "evidence.json"
+    tool_path = repo / "renderer" / "tools" / "parity_compare.py"
+    doc_path = repo / "renderer" / "docs" / "PARITY.md"
+    for path in (evidence_path, tool_path, doc_path):
+        if not path.exists():
+            errors.append(f"missing {rel(repo, path)}")
+    if errors:
+        return {"id": check_id, "name": "W6 parity evidence is fresh and gated",
+                "status": "fail", "detail": "; ".join(errors),
+                "data": {"errors": errors}}
+    try:
+        data = read_json(evidence_path)
+    except Exception as exc:
+        return {"id": check_id, "name": "W6 parity evidence is fresh and gated",
+                "status": "fail", "detail": f"invalid evidence JSON: {exc}",
+                "data": {"errors": [str(exc)]}}
+    if data.get("schema") != "factory/parity-evidence/1":
+        errors.append(f"unexpected evidence schema {data.get('schema')!r}")
+    static_gate = data.get("staticGate") or {}
+    expected_min = _as_float(static_gate.get("minWallPsnr"))
+    expected_max = _as_float(static_gate.get("maxWallMae"))
+    if expected_min is None or expected_max is None:
+        errors.append("staticGate is missing minWallPsnr/maxWallMae")
+
+    tool_text = tool_path.read_text(encoding="utf-8")
+    try:
+        compile(tool_text, str(tool_path), "exec")
+    except SyntaxError as exc:
+        errors.append(f"parity_compare.py does not compile: {exc}")
+    min_match = re.search(r'"--min-wall-psnr".*?default=([0-9.]+)', tool_text, re.S)
+    max_match = re.search(r'"--max-wall-mae".*?default=([0-9.]+)', tool_text, re.S)
+    if expected_min is not None:
+        if not min_match or abs(float(min_match.group(1)) - expected_min) > 1e-9:
+            errors.append("evidence staticGate.minWallPsnr != parity_compare.py default")
+    if expected_max is not None:
+        if not max_match or abs(float(max_match.group(1)) - expected_max) > 1e-9:
+            errors.append("evidence staticGate.maxWallMae != parity_compare.py default")
+
+    doc_text = doc_path.read_text(encoding="utf-8")
+    for token in ("50 dB", "--min-wall-psnr 49", "parity-static.json"):
+        if token not in doc_text:
+            errors.append(f"PARITY.md is missing gate documentation token {token!r}")
+    for scenario in ("bench/scenarios/parity-static.json",
+                     "bench/scenarios/parity-dynamic.json",
+                     "bench/scenarios/parity-dynamic-frozen.json",
+                     "bench/scenarios/parity-dynamic-long.json"):
+        if not (repo / scenario).is_file():
+            errors.append(f"missing parity scenario {scenario}")
+
+    records = {str(row.get("id")): row for row in (data.get("records") or [])
+               if isinstance(row, dict)}
+    max_days = int(data.get("maxAgeDays") or _w6_contract(repo)["evidenceMaxAgeDays"])
+    required = ("static-wall", "allon-wall", "allon-hdrfg")
+    rows = []
+    newest_age: float | None = None
+    for record_id in required:
+        record = records.get(record_id)
+        if not record:
+            errors.append(f"missing parity record {record_id}")
+            continue
+        if not record.get("gated"):
+            errors.append(f"{record_id}: record is not gated")
+            continue
+        min_psnr = _as_float(record.get("minWallPsnr"))
+        max_mae = _as_float(record.get("maxWallMae"))
+        wall_psnr = _as_float(record.get("wallPsnr"))
+        wall_mae = _as_float(record.get("wallMae"))
+        whole_pct = _as_float(record.get("wholePctGt005"))
+        if min_psnr is None or wall_psnr is None:
+            errors.append(f"{record_id}: missing numeric wall PSNR")
+            continue
+        if max_mae is not None and wall_mae is None:
+            errors.append(f"{record_id}: has maxWallMae but no wallMae")
+        computed = wall_psnr >= min_psnr and (max_mae is None or
+                                             (wall_mae is not None and wall_mae <= max_mae))
+        if record.get("pass") is not True or not computed:
+            errors.append(
+                f"{record_id}: gate is {'pass' if computed else 'fail'} "
+                f"(wall {wall_psnr:.2f} dB, min {min_psnr:.2f}; "
+                f"MAE {wall_mae if wall_mae is not None else 'n/a'}, max {max_mae})"
+            )
+        if whole_pct is not None and whole_pct > 1.0:
+            errors.append(f"{record_id}: {whole_pct:.2f}% pixels differ by >0.05 (max 1.0%)")
+        fresh, age, reason = _freshness(record.get("recordedAt"), max_days)
+        if not fresh:
+            errors.append(f"{record_id}: {reason}")
+        elif age is not None and (newest_age is None or age < newest_age):
+            newest_age = age
+        captures = record.get("evidence") or []
+        if not captures:
+            errors.append(f"{record_id}: no capture evidence")
+        for capture in captures:
+            path = repo / str(capture)
+            size = _png_size(path) if path.is_file() else None
+            if not size:
+                errors.append(f"{record_id}: missing/invalid PNG {capture}")
+            elif size[0] < 1280 or size[1] < 720:
+                errors.append(f"{record_id}: capture {capture} is {size[0]}x{size[1]}")
+        rows.append({
+            "id": record_id, "wallPsnr": wall_psnr, "minWallPsnr": min_psnr,
+            "wallMae": wall_mae, "maxWallMae": max_mae, "pass": computed,
+            "recordedAt": record.get("recordedAt"), "evidence": captures,
+        })
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        detail = ("; ".join(f"{row['id']} {row['wallPsnr']:.2f} dB"
+                            for row in rows)
+                  + f"; {len(rows)}/{len(required)} static gates pass; "
+                  f"newest {newest_age:.1f}d old")
+    return {
+        "id": check_id,
+        "name": "W6 parity evidence is fresh and gated",
+        "status": status,
+        "detail": detail,
+        "data": {"errors": errors, "records": rows,
+                 "required": list(required), "maxAgeDays": max_days},
+    }
+
+
+def check_lod_floor(repo: Path) -> dict:
+    """LOD is live but its perf residual must stay above the regression floor."""
+    check_id = "static.lod_floor"
+    errors: list[str] = []
+    path = repo / "renderer" / "tools" / "status" / "features.json"
+    status_doc = repo / "docs" / "STATUS.md"
+    for candidate in (path, status_doc):
+        if not candidate.exists():
+            errors.append(f"missing {rel(repo, candidate)}")
+    if errors:
+        return {"id": check_id, "name": "LOD regression floor",
+                "status": "fail", "detail": "; ".join(errors),
+                "data": {"errors": errors}}
+    try:
+        data = read_json(path)
+        features = {str(row.get("id")): row for row in (data.get("features") or [])
+                    if isinstance(row, dict)}
+    except Exception as exc:
+        return {"id": check_id, "name": "LOD regression floor",
+                "status": "fail", "detail": f"invalid feature status: {exc}",
+                "data": {"errors": [str(exc)]}}
+    lod = features.get("lod")
+    if not lod:
+        errors.append("feature status has no lod row")
+        floor = {}
+    else:
+        floor = lod.get("floor") or {}
+        if lod.get("status") != "live":
+            errors.append(f"lod status is {lod.get('status')!r}, expected 'live'")
+    min_fps = _as_float(floor.get("minFps"))
+    min_ratio = _as_float(floor.get("minOracleRatio"))
+    measured = _as_float(floor.get("measuredFps"))
+    oracle = _as_float(floor.get("oracleFps"))
+    if min_fps is None or min_ratio is None or measured is None or oracle is None:
+        errors.append("lod floor is missing minFps/minOracleRatio/measuredFps/oracleFps")
+        ratio = None
+    else:
+        ratio = measured / oracle if oracle > 0 else None
+        if oracle <= 0:
+            errors.append("lod floor oracleFps must be positive")
+        if measured < min_fps:
+            errors.append(f"LOD measured {measured:.1f} fps < floor {min_fps:.1f} fps")
+        if ratio is None or ratio < min_ratio:
+            errors.append(
+                f"LOD measured {measured:.1f} fps / oracle {oracle:.1f} fps "
+                f"= {ratio if ratio is not None else 'n/a'} < floor {min_ratio:.2f}"
+            )
+    max_days = int(data.get("maxAgeDays") or _w6_contract(repo)["evidenceMaxAgeDays"])
+    fresh, age, reason = _freshness(
+        floor.get("recordedAt") or data.get("recordedAt"), max_days
+    )
+    if not fresh:
+        errors.append(reason)
+    if "LOD performance target is **not met**" not in status_doc.read_text(encoding="utf-8"):
+        errors.append("STATUS.md no longer documents the LOD perf residual")
+    evidence = lod.get("evidence") if lod else None
+    if evidence and not (repo / str(evidence)).exists():
+        errors.append(f"lod evidence is missing: {evidence}")
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        detail = (f"LOD floor {min_fps:.1f} fps / {min_ratio:.2f}x oracle held: "
+                  f"{measured:.1f} fps = {ratio:.2f}x of {oracle:.1f}; "
+                  f"evidence {age:.1f}d old; optimization target still open")
+    return {
+        "id": check_id,
+        "name": "LOD regression floor",
+        "status": status,
+        "detail": detail,
+        "data": {"errors": errors, "minFps": min_fps, "minOracleRatio": min_ratio,
+                 "measuredFps": measured, "oracleFps": oracle,
+                 "oracleRatio": round(ratio, 3) if ratio is not None else None,
+                 "ageDays": round(age, 2) if age is not None else None},
+    }
+
+
+def check_feature_status(repo: Path) -> dict:
+    """Every shipped feature is live/opt-in, evidenced, and corroborated by STATUS.md."""
+    check_id = "static.feature_status"
+    errors: list[str] = []
+    path = repo / "renderer" / "tools" / "status" / "features.json"
+    status_doc = repo / "docs" / "STATUS.md"
+    for candidate in (path, status_doc):
+        if not candidate.exists():
+            errors.append(f"missing {rel(repo, candidate)}")
+    if errors:
+        return {"id": check_id, "name": "W6 feature status matrix",
+                "status": "fail", "detail": "; ".join(errors),
+                "data": {"errors": errors}}
+    try:
+        data = read_json(path)
+    except Exception as exc:
+        return {"id": check_id, "name": "W6 feature status matrix",
+                "status": "fail", "detail": f"invalid feature status: {exc}",
+                "data": {"errors": [str(exc)]}}
+    if data.get("schema") != "factory/feature-status/1":
+        errors.append(f"unexpected schema {data.get('schema')!r}")
+    allowed = {str(x) for x in (data.get("allowedStatuses") or
+                                ["live", "opt-in", "experimental", "residual", "disabled"])}
+    rows = [row for row in (data.get("features") or []) if isinstance(row, dict)]
+    by_id: dict[str, dict] = {}
+    for row in rows:
+        feature_id = str(row.get("id") or "")
+        if not feature_id:
+            errors.append("feature row has no id")
+            continue
+        if feature_id in by_id:
+            errors.append(f"duplicate feature id {feature_id}")
+        by_id[feature_id] = row
+        for key in ("label", "status", "config", "evidence"):
+            if not row.get(key):
+                errors.append(f"{feature_id}: missing {key}")
+        if row.get("status") not in allowed:
+            errors.append(f"{feature_id}: invalid status {row.get('status')!r}")
+        evidence = row.get("evidence")
+        if evidence and not (repo / str(evidence)).is_file():
+            errors.append(f"{feature_id}: evidence missing: {evidence}")
+    shipped = [str(x) for x in (data.get("shippedProfile") or [])]
+    if not shipped:
+        errors.append("shippedProfile is empty")
+    for feature_id in shipped:
+        row = by_id.get(feature_id)
+        if not row:
+            errors.append(f"shipped feature {feature_id} has no status row")
+        elif row.get("status") not in ("live", "opt-in"):
+            errors.append(f"shipped feature {feature_id} is {row.get('status')!r}")
+    status_text = status_doc.read_text(encoding="utf-8")
+    for claim in data.get("docClaims") or []:
+        if str(claim) not in status_text:
+            errors.append(f"STATUS.md does not corroborate claim {claim!r}")
+    max_days = int(data.get("maxAgeDays") or _w6_contract(repo)["evidenceMaxAgeDays"])
+    fresh, age, reason = _freshness(data.get("recordedAt"), max_days)
+    if not fresh:
+        errors.append(reason)
+
+    status = "fail" if errors else "pass"
+    if errors:
+        detail = "; ".join(errors[:5])
+    else:
+        live = sum(1 for row in rows if row.get("status") == "live")
+        detail = (f"{len(rows)} features ({live} live, {len(shipped)} shipped); "
+                  f"{len(data.get('docClaims') or [])} STATUS claims corroborated; "
+                  f"evidence {age:.1f}d old")
+    return {
+        "id": check_id,
+        "name": "W6 feature status matrix",
+        "status": status,
+        "detail": detail,
+        "data": {"errors": errors, "features": len(rows),
+                 "shipped": len(shipped), "ageDays": round(age, 2) if age is not None else None},
+    }
+
+
 def static_checks(repo: Path) -> list[dict]:
     checks = []
     for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
                check_sensors, check_gfx_scenes, check_offline_launch,
-               check_world_template, check_spec_pins):
+               check_world_template, check_spec_pins, check_abi_stub_audit,
+               check_validation_log_policy, check_parity_evidence,
+               check_lod_floor, check_feature_status):
         try:
             checks.append(fn(repo))
         except Exception as exc:
@@ -2245,7 +2854,12 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
                         ("static.gfx_scenes", check_gfx_scenes),
                         ("static.offline_launch", check_offline_launch),
                         ("static.world_template", check_world_template),
-                        ("static.spec_pins", check_spec_pins)):
+                        ("static.spec_pins", check_spec_pins),
+                        ("static.abi_stub_audit", check_abi_stub_audit),
+                        ("static.validation_log_policy", check_validation_log_policy),
+                        ("static.parity_evidence", check_parity_evidence),
+                        ("static.lod_floor", check_lod_floor),
+                        ("static.feature_status", check_feature_status)):
             out.append({"kind": "py", "id": sid, "fn": fn})
         return out
 
