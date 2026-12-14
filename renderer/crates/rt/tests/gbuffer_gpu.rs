@@ -363,7 +363,6 @@ fn gbuffer_guides_match_the_synthetic_depth_plane() {
         visibility: Some(&visibility),
         colour: Some(&colour),
         water_mask: Some(&water),
-        surface_class: None,
     };
     // The oracle delays the one-shot readback to 30 frames after an enable; run exactly that.
     for frame in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
@@ -568,7 +567,6 @@ fn the_material_table_overrides_the_estimated_albedo() {
         visibility: Some(&visibility),
         colour: Some(&colour),
         water_mask: Some(&water),
-        surface_class: None,
     };
     for _ in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
         context.begin(&device).expect("begin guide frame");
@@ -665,7 +663,6 @@ fn the_guides_do_not_depend_on_the_camera_world_position() {
         visibility: Some(&visibility),
         colour: Some(&colour),
         water_mask: Some(&water),
-        surface_class: None,
     };
 
     let origin = run_guides(&device, &mut context, &test_camera(), inputs, None);
@@ -785,7 +782,6 @@ fn the_material_grid_is_looked_up_in_world_coordinates() {
         visibility: Some(&visibility),
         colour: Some(&colour),
         water_mask: Some(&water),
-        surface_class: None,
     };
 
     let mut materials = MaterialStore::new();

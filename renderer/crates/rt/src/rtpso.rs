@@ -10,7 +10,6 @@
 //! | mask | `b0` CBV + `t0` + `t1` + `u0` | 3 | `RayGen`/`ClosestHit`/`Miss` | 4 B |
 //! | radiance | `b0` + `t0` + `t1` + `u0,u1` + `t2,t3` | 6 | `RadianceRayGen`/… | 4 B |
 //! | reflections | `b0` + `t0` + `t1` + `t2,t3` + `u0` | 5 | `ReflectionRayGen`/… | 8 B |
-//! | surface class | `b0` + `t0` + `t1` + `t2` + `u0` | 4 | `RayGen`/`ClosestHit`/`Miss` | 4 B |
 //!
 //! The oracle's parameters are kept one-for-one (including the separate `t0`/`t1` tables and the
 //! two-descriptor `u0,u1` / `t2,t3` ranges); W2 has no global-root-signature plan, so the
@@ -60,8 +59,6 @@ pub const MASK_DESCRIPTORS: u32 = 3;
 pub const RADIANCE_DESCRIPTORS: u32 = 6;
 /// Reflections: descriptors per set (`t0`, `t1`, `t2`, `t3`, `u0`).
 pub const REFLECTION_DESCRIPTORS: u32 = 5;
-/// Surface class: descriptors per set (`t0` depth, `t1` main TLAS, `t2` water TLAS, `u0` class).
-pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 
 /// The authored mask's payload (`struct ShadowPayload { float visible; }`).
 pub const MASK_PAYLOAD_BYTES: u32 = 4;
@@ -69,8 +66,6 @@ pub const MASK_PAYLOAD_BYTES: u32 = 4;
 pub const RADIANCE_PAYLOAD_BYTES: u32 = 4;
 /// The reflections payload (`struct ReflectionPayload { float hit, t; }`).
 pub const REFLECTION_PAYLOAD_BYTES: u32 = 8;
-/// The surface-class payload (`struct SurfaceClassPayload { float hit; }`).
-pub const SURFACE_CLASS_PAYLOAD_BYTES: u32 = 4;
 /// `BuiltInTriangleIntersectionAttributes` (two floats).
 pub const ATTRIBUTE_BYTES: u32 = 8;
 
@@ -121,17 +116,6 @@ pub const REFLECTION_ROOT_TLAS: u32 = 2;
 pub const REFLECTION_ROOT_INPUTS: u32 = 3;
 /// Reflections `u0`.
 pub const REFLECTION_ROOT_OUTPUT: u32 = 4;
-
-/// Surface class `b0`.
-pub const SURFACE_CLASS_ROOT_UNIFORMS: u32 = 0;
-/// Surface class `t0`.
-pub const SURFACE_CLASS_ROOT_DEPTH: u32 = 1;
-/// Surface class `t1` (main TLAS).
-pub const SURFACE_CLASS_ROOT_TLAS: u32 = 2;
-/// Surface class `t2` (water TLAS).
-pub const SURFACE_CLASS_ROOT_WATER_TLAS: u32 = 3;
-/// Surface class `u0`.
-pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// `rt_sun_angle` / `rt_samples`, clamped exactly like the oracle's `clampSunCone`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,30 +343,6 @@ const REFLECTION_PARAMS: &[ParamSpec] = &[
         kind: SRV,
         base_register: 2,
         count: 2,
-    }]),
-    ParamSpec::Table(&[RangeSpec {
-        kind: UAV,
-        base_register: 0,
-        count: 1,
-    }]),
-];
-
-const SURFACE_CLASS_PARAMS: &[ParamSpec] = &[
-    ParamSpec::Cbv(0),
-    ParamSpec::Table(&[RangeSpec {
-        kind: SRV,
-        base_register: 0,
-        count: 1,
-    }]),
-    ParamSpec::Table(&[RangeSpec {
-        kind: SRV,
-        base_register: 1,
-        count: 1,
-    }]),
-    ParamSpec::Table(&[RangeSpec {
-        kind: SRV,
-        base_register: 2,
-        count: 1,
     }]),
     ParamSpec::Table(&[RangeSpec {
         kind: UAV,
@@ -942,88 +902,6 @@ fn zeroed_buffer(device: &Device, bytes: u64) -> Result<Buffer, DxrError> {
     }
     buffer.unmap();
     Ok(buffer)
-}
-
-/// The true surface-class mask pipeline (`rt_surface_class.hlsl`).
-///
-/// A Rust-owned library with no C++ oracle: one primary-coverage ray for the reversed-Z far band
-/// that a depth epsilon cannot classify (sky/cloud vs far terrain). It exports the same
-/// `RayGen`/`ClosestHit`/`Miss` names as the mask library, so it reuses the shared RTPSO/SBT
-/// builder unchanged.
-pub struct SurfaceClassPipeline {
-    root: ID3D12RootSignature,
-    parts: PipelineParts,
-}
-
-impl std::fmt::Debug for SurfaceClassPipeline {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SurfaceClassPipeline")
-            .field("dxil_bytes", &self.parts.dxil_bytes)
-            .field("provenance", &self.parts.provenance)
-            .finish_non_exhaustive()
-    }
-}
-
-impl SurfaceClassPipeline {
-    /// Resolve `rt_surface_class.hlsl` (define-free), create the root signature/RTPSO/SBT/heap.
-    pub fn create(device: &Device) -> Result<Self, DxrError> {
-        let resolved = resolve(ShaderId::RtSurfaceClass, None)?;
-        let root = create_root_signature(device, SURFACE_CLASS_PARAMS)?;
-        let parts = build_parts(
-            device,
-            "RayGen",
-            SURFACE_CLASS_PAYLOAD_BYTES,
-            ATTRIBUTE_BYTES,
-            resolved,
-            &root,
-            SURFACE_CLASS_DESCRIPTORS,
-        )?;
-        evidence(format!(
-            "[rt-surface-class] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0/t1/t2/u0 note={} heap={}",
-            parts.dxil_bytes,
-            SURFACE_CLASS_PAYLOAD_BYTES,
-            parts.provenance,
-            parts.heap.slots()
-        ));
-        Ok(Self { root, parts })
-    }
-
-    /// Compiler/source provenance.
-    pub fn provenance(&self) -> &str {
-        &self.parts.provenance
-    }
-
-    /// The source SHA-256 the pipeline was built from.
-    pub fn source_sha256(&self) -> &str {
-        &self.parts.source_sha256
-    }
-
-    /// DXIL container size.
-    pub const fn dxil_bytes(&self) -> usize {
-        self.parts.dxil_bytes
-    }
-
-    /// The state object for `SetPipelineState1`.
-    pub fn state(&self) -> &ID3D12StateObject {
-        &self.parts.state
-    }
-
-    /// The global root signature.
-    pub fn root(&self) -> &ID3D12RootSignature {
-        &self.root
-    }
-
-    /// The SBT layout.
-    pub const fn sbt_layout(&self) -> &SbtPlan {
-        &self.parts.sbt_layout
-    }
-
-    /// The descriptor heap (3 sets × 4 descriptors).
-    pub const fn heap(&self) -> &DescriptorHeap {
-        &self.parts.heap
-    }
 }
 
 /// The radiance library's extra define arguments (part of its artifact key).

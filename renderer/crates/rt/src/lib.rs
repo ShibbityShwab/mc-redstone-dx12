@@ -37,6 +37,3 @@ pub mod rtpso;
 pub mod scene;
 pub mod stats;
 pub mod sun_mask;
-// W4.7 follow-up: the true surface-class mask (one primary-coverage ray for the reversed-Z far
-// band) that replaces the G-buffer's depth-as-classification rule. Rust-owned; no C++ oracle.
-pub mod surface_class;

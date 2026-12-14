@@ -1,9 +1,9 @@
 // rt_gbuffer.hlsl - canonical RT guide set, one compute dispatch per frame (W4.7).
 //
-// Binding contract (renderer/docs/RT.md section 17): 11 SRVs at t0..t10 and 6 UAVs at
+// Binding contract (renderer/docs/RT.md section 17): 10 SRVs at t0..t9 and 6 UAVs at
 // u0..u5. The C++ oracle put the UAV range at descriptor-table offset 5 (kUavBase)
 // on one merged table, which is the "write u0 and clobber t0" bug class. The Rust
-// port binds two named tables (11 SRVs at offset 0, 6 UAVs at offset 0) so every
+// port binds two named tables (10 SRVs at offset 0, 6 UAVs at offset 0) so every
 // slot is addressed by name, never by arithmetic on a base offset.
 //
 // Outputs (one 3-slot frame ring; each is left in NON_PIXEL_SHADER_RESOURCE):
@@ -14,7 +14,7 @@
 //   u4 motion        RGBA16F  prevUV - curUV (xy), prevZ - curZ (z) (unused slots 0)
 //   u5 hitCount      R32F     one-visibility-hit counter for the diagnostic status line
 //
-// The constant block is 60 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
+// The constant block is 56 DWORDs and must match `redstone_rt::gbuffer::GbufConstants`
 // word for word:
 //   InvVP     0..15  full inverse(view-projection), Java camera block floats 16..31
 //   CurVP    16..31  view-projection, Java camera block floats 0..15
@@ -24,30 +24,8 @@
 //   Flags    44..47  x = frame, y = depth is REAL, z = water mask is REAL,
 //                    w = visibility mask is REAL
 //   Material 48..51  uint materialRows, tableHashSlots, sectionHashSlots, materialPad
-//   PrevW    52..55  W row of the previous frame's world->clip matrix (floats 3/7/11/15 of
-//                    the Java camera block's column-major prevViewProj)
-//   Flags2   56..59  x = the surface-class mask is REAL,
-//                    yzw = previous camera position - current camera position (world blocks)
-//
-// # Surface class, not a depth epsilon
-//
-// The no-surface decision is the classifier's `SurfaceClassTex.r` (0 = none, 1 = opaque,
-// 2 = water) produced by `rt_surface_class.hlsl` from ONE primary-coverage ray for the
-// reversed-Z far band. The old rule (`depth <= 3e-4`) is a 166.7-block reversed-Z distance
-// cutoff: it classified the far-plane sky band, the cloud layer AND far terrain as no surface,
-// so AMD's Ray Regeneration passthrough neutralised the sun visibility the mask had computed
-// there (docs/PRIOR-ART-RT-2026-12-14.md §5.2/§9.1). Every real surface now keeps its real
-// linear depth, and the depth fallback is used only when the classifier is unavailable.
-//
-// # Linear depth
-//
-// `clip.w` IS the view-space linear depth for this camera layout: `CurVP` is JOML column-major
-// `projection * viewRotation` (no translation), the projection's W row is `(0,0,-1,0)`, so
-// `mul(CurVP, (P,1)).w = -z_view` = the view-axis distance in blocks (`P` is camera-relative).
-// The previous frame's depth is the previous W row dotted with the point in the previous
-// camera's frame: `P - (cam_prev - cam_cur)`, with the camera delta in `Flags2.yzw` because
-// Java writes `prevViewProj` translation-free. Both are pinned by
-// `gbuffer::tests::the_guide_depth_is_the_view_axis_distance`.
+//   PrevW    52..55  W row of the previous frame's world->clip matrix (floats 12..15 of
+//                    the Java camera block's prevViewProj), i.e. the C++ oracle's `gPrevW`
 //
 // Guide provenance: normal = DERIVED from REAL depth (silhouette-guarded);
 // albedo = ESTIMATED from the rendered colour divided by the illuminant model
@@ -71,7 +49,6 @@ cbuffer GbufConstants : register(b0)
     uint sectionHashSlots;   // 50
     uint materialPad;        // 51
     float4 PrevW;            // 52: W row of the previous world->clip (linear-depth delta)
-    float4 Flags2;           // 56: x = surface class real, yzw = prev - cur camera position
 };
 
 Texture2D<float> DepthTex : register(t0);
@@ -85,7 +62,6 @@ StructuredBuffer<uint4> MaterialTableHash : register(t6);   // (blockId, row, 0,
 StructuredBuffer<uint> MaterialGrids : register(t7);        // 16^3 cell ids per section
 StructuredBuffer<uint4> MaterialSectionHash : register(t8); // (nodeLo, nodeHi, gridIndex, valid)
 StructuredBuffer<uint> MaterialFlags : register(t9);        // per-row LabPBR flags (bit2 = glass, bit3 = foliage)
-Texture2D<float> SurfaceClassTex : register(t10);           // 0 = none, 1 = opaque, 2 = water
 
 RWTexture2D<float4> NormalsOut : register(u0);
 RWTexture2D<float4> DiffuseOut : register(u1);
@@ -94,15 +70,15 @@ RWTexture2D<float> LinearDepthOut : register(u3);
 RWTexture2D<float4> MotionOut : register(u4);
 RWTexture2D<float> HitCountOut : register(u5);
 
-// The depth fallback: used ONLY when this frame has no surface-class mask
-// (`Flags2.x == 0`). It is the shared `SkyDepth::FAR_EPSILON` rule and keeps the pass
-// running (fail-open to the old behaviour) while the classifier is unavailable. It is not
-// the classification when the mask is present.
-#define GBUF_DEPTH_FALLBACK_EPS 3e-4
-// The classifier's class values (`redstone_rt::surface_class::SurfaceClass`).
-#define GBUF_SURFACE_NONE 0.0
-#define GBUF_SURFACE_OPAQUE 1.0
-#define GBUF_SURFACE_WATER 2.0
+// The reversed-Z no-surface epsilon. This is the shared `SkyDepth::FAR_EPSILON` rule
+// (`redstone_gpu::contracts`), the same 3e-4 the NRC sky guard (`IsSkyDepth`) uses:
+// 26.4 keeps part of the sky at a far-plane depth of ~1.44e-4, and cloud/transparent
+// texels sit in the same band (the parity pose's clouds are ~319 blocks out,
+// reversed-Z 1.57e-4). A `1e-6` test classifies all of those as opaque surfaces, which
+// is what made the Ray Regeneration denoiser run its surface contract on the cloud
+// footprint. Clouds closer than ~167 blocks keep the surface path, exactly like the NRC
+// composite's accepted limitation.
+#define GBUF_SKY_EPS 3e-4
 #define GBUF_COLOUR_GAMMA 2.2
 #define GBUF_AMBIENT 0.30
 #define GBUF_ROUGHNESS_DEFAULT 0.70
@@ -149,15 +125,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const int2 px = (int2)id.xy;
     const int2 maxPx = (int2)(dims - 1u);
     const float depth = DepthTex.Load(int3(px, 0));
-    // The classifier's class (0 none, 1 opaque, 2 water); -1 = no mask this frame.
-    const bool classReal = Flags2.x > 0.5;
-    const float surfaceClass = classReal ? SurfaceClassTex.Load(int3(px, 0)) : -1.0;
-    // No surface = the classifier says so. The depth rule is the documented fallback only.
-    const bool isSky = classReal
-        ? !(surfaceClass > GBUF_SURFACE_NONE + 0.5)
-        // Fail-open to the exact old rule: only a non-negative depth at/below the epsilon is
-        // no-surface (negative/NaN stay surfaces, like the shipped build).
-        : (depth >= 0.0) && (depth <= GBUF_DEPTH_FALLBACK_EPS);
+    // Mirror `SkyDepth::is_sky`: finite, non-negative and at/below the far epsilon.
+    const bool isSky = (depth >= 0.0) && (depth <= GBUF_SKY_EPS);
 
     if (isSky)
     {
@@ -206,23 +175,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float3 dY = float3(0.0, 0.0, 0.0);
     bool okX = false;
     bool okY = false;
-    // A neighbour is geometry when the classifier says so; the depth rule is the fallback.
-    // This matters for far terrain: its depth is inside the old epsilon band, but the
-    // classifier proves it is a surface, so it must contribute to the normal again.
-    const bool okR = classReal ? (SurfaceClassTex.Load(int3(pxR, 0)) > GBUF_SURFACE_NONE + 0.5)
-                               : (depthR > GBUF_DEPTH_FALLBACK_EPS);
-    const bool okL = classReal ? (SurfaceClassTex.Load(int3(pxL, 0)) > GBUF_SURFACE_NONE + 0.5)
-                               : (depthL > GBUF_DEPTH_FALLBACK_EPS);
-    const bool okU = classReal ? (SurfaceClassTex.Load(int3(pxU, 0)) > GBUF_SURFACE_NONE + 0.5)
-                               : (depthU > GBUF_DEPTH_FALLBACK_EPS);
-    const bool okD = classReal ? (SurfaceClassTex.Load(int3(pxD, 0)) > GBUF_SURFACE_NONE + 0.5)
-                               : (depthD > GBUF_DEPTH_FALLBACK_EPS);
-    if (okR)
+    if (depthR > GBUF_SKY_EPS)
     {
         dX = WorldFromDepth(pxR, depthR) - P;
         okX = true;
     }
-    if (okL)
+    if (depthL > GBUF_SKY_EPS)
     {
         const float3 candidate = P - WorldFromDepth(pxL, depthL);
         if (!okX || dot(candidate, candidate) < dot(dX, dX))
@@ -231,12 +189,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             okX = true;
         }
     }
-    if (okU)
+    if (depthU > GBUF_SKY_EPS)
     {
         dY = WorldFromDepth(pxU, depthU) - P;
         okY = true;
     }
-    if (okD)
+    if (depthD > GBUF_SKY_EPS)
     {
         const float3 candidate = P - WorldFromDepth(pxD, depthD);
         if (!okY || dot(candidate, candidate) < dot(dY, dY))
@@ -265,9 +223,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float water = Flags.z > 0.5 ? WaterTex.Load(int3(px, 0)).r : 0.0;
     // The oracle's water test: the mask stores the water SURFACE depth (reversed-Z,
     // 0 = no water at this pixel), and water is at or in front of the opaque surface.
-    // The classifier's water class covers far water where the frontend mask is absent.
-    const bool maskWater = water > 0.0 && water >= depth;
-    const bool isWater = maskWater || (surfaceClass > GBUF_SURFACE_OPAQUE + 0.5);
+    const bool isWater = water > 0.0 && water >= depth;
 
     const float roughness = isWater ? GBUF_ROUGHNESS_WATER : GBUF_ROUGHNESS_DEFAULT;
     // Unknown/opaque stays class 0. Foliage is only classified from the LabPBR
@@ -351,19 +307,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                             : materialId == 1u ? GBUF_MATERIAL_FOLIAGE
                             : GBUF_MATERIAL_DEFAULT;
 
-    // Signed linear view depth. `CurVP` is translation-free `projection * viewRotation`, so its
-    // W row dotted with the camera-relative P is exactly `-z_view` = the view-axis distance in
-    // blocks (see the header). No clamp: a point behind the camera stays outside the denoiser's
-    // absolute bounds and passes through.
+    // Signed linear view depth (the oracle's `dot(gCurW, (P,1))`; no clamp: a surface
+    // behind the camera stays outside the denoiser's absolute bounds and passes through).
     const float4 clip = mul(CurVP, float4(P, 1.0));
     const float linearDepth = clip.w;
-    // The previous frame's linear depth for the same WORLD point. `PrevW` is the W row of the
-    // previous `projection * viewRotation` — Java writes `prevViewProj` translation-free — so it
-    // describes the previous frame's view AXES, and the point must be expressed in the previous
-    // camera's frame: `P_prev = P - (previous - current)` (`Flags2.yzw`). `motionVectors.z` is
-    // PreviousLinearDepth - CurrentLinearDepth (ffx_denoiser.h `motionVectorScale.z`).
-    const float3 prevRelative = P - Flags2.yzw;
-    const float prevLinearDepth = dot(PrevW, float4(prevRelative, 1.0));
+    // The previous frame's linear depth for the same world point: the denoiser's
+    // `motionVectors.z` contract is PreviousLinearDepth - CurrentLinearDepth (the
+    // oracle's `gPrevW` row; see ffx_denoiser.h `motionVectorScale`).
+    const float prevLinearDepth = dot(PrevW, float4(P, 1.0));
     // Motion vectors are in pixels; the guide stores UV-space deltas (the oracle's
     // `mvPx * Size.zw`). The ABI has no MV handle in W4.7, so this is zero in-game
     // and a real handle can be wired without a shader change.

@@ -1483,13 +1483,6 @@ pub(crate) struct Session {
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
     pub(crate) gbuffer: redstone_rt::gbuffer::GbufferRuntime,
-    /// The true surface-class mask (`rt_surface_class.hlsl`) the G-buffer consumes at `t10`.
-    ///
-    /// A Rust-owned primary-coverage pass: one ray for the reversed-Z far band decides whether a
-    /// far texel is terrain (real depth, real shadow) or sky/cloud (neutral). It replaces the
-    /// G-buffer's `depth <= 3e-4` distance cutoff; when it skips (no TLAS) or fails, the
-    /// G-buffer falls back to that depth rule and reports `class=MISSING`.
-    pub(crate) rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime,
     /// The W4.8 hand denoiser (`dx12RtHandDenoiseConfigure/Dispatch/Status`).
     pub(crate) hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime,
     /// The depth texture the last mask dispatch received (the W4.7 ABI passes no depth handle).
@@ -1582,7 +1575,6 @@ impl Session {
             rt_reflections: None,
             rt_lighting_mode: false,
             gbuffer: redstone_rt::gbuffer::GbufferRuntime::new(),
-            rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
             hand_denoise: redstone_rt::hand_denoise::HandDenoiseRuntime::new(),
             rt_depth: None,
             lights: redstone_rt::lights::LightStore::new(),
@@ -3847,7 +3839,6 @@ impl Bridge {
             gbuffer,
             rt,
             capture,
-            rt_surface_class,
             ..
         } = session;
         let captured = capture.captured_any(capture.frame_id());
@@ -3860,36 +3851,12 @@ impl Bridge {
             .map(|view| view.mv)
             .filter(|mv| mv.width() == width && mv.height() == height);
         let encoder = encoders.get_mut(ctx)?;
-        // The surface-class mask must be recorded before the guide dispatch consumes it, on the
-        // same list. Any skip/failure is fail-open: `surface_class = None` makes the G-buffer use
-        // the depth fallback and report `class=MISSING`.
-        let surface_class = match depth {
-            Some(depth) => match rt_surface_class.dispatch(
-                device,
-                &mut encoder.context,
-                rt,
-                depth,
-                &block,
-                width,
-                height,
-            ) {
-                Ok(class) => class,
-                Err(error) => {
-                    redstone_rt::surface_class::log_skip(&format!(
-                        "dispatch failed ({error}); the G-buffer uses the depth fallback"
-                    ));
-                    None
-                }
-            },
-            None => None,
-        };
         let inputs = redstone_rt::gbuffer::GbufferInputs {
             depth,
             motion,
             visibility,
             colour,
             water_mask,
-            surface_class,
         };
         let materials = rt.material_view();
         match gbuffer.frame(

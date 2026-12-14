@@ -19,7 +19,7 @@ D3D12 or FFX.
 |---|---|---|---|---|
 | 1 | `StrideBytes`, `BufferDescription` | buffers are always `Height == 1`; stride and declared size are explicit; FFX size fits `u32` | `ffxApiGetResourceDX12` derived stride 1 from `Height`, NRC records overwrote each other; 10–20 % of words differed between identical dispatches | `ffx_stride_is_explicit_and_never_height_derived`, `buffer_declared_size_excludes_allocation_guard_bytes`, `buffer_rejects_ffx_u32_size_overflow` |
 | 2 | `SbtAddress`, `SbtRecordStride`, `ShaderTable`, `ShaderTableLayout` | every table **start** is 64 B aligned; record stride is a positive multiple of 32 B | packed 32 B records put the miss table at `base + 32` → ERROR 1161 on every `DispatchRays` (5,658 / session) | `sbt_layout_pads_table_starts_to_64_with_32_byte_records`, `sbt_misaligned_or_null_table_start_is_rejected` |
-| 3 | `SkyDepth` (NRC/composite sky rule) + `surface_class` (RR guide class) | reversed-Z sky is `depth <= 3.0e-4`; the **RR guide's** no-surface decision is the `t10` surface-class mask (one primary-coverage ray for the far band), and `SkyDepth` survives only as the guide's fail-open fallback | `d > 1e-6` treated 26.4 far-plane sky as geometry; NRC D2b darkened the deep sky 0.7630 → 0.689; the same depth rule also cut every surface beyond 166.7 blocks, removing far direct shadows (docs/PRIOR-ART-RT-2026-12-14.md §5.2, docs/SURFACE-CLASS-2026-12-14.md) | `sky_far_epsilon_boundary_is_inclusive`, `measured_264_far_plane_sky_is_sky`, `one_micrometre_epsilon_would_miss_measured_264_sky`, `the_depth_rule_is_a_fallback_not_the_classification`, `the_guide_depth_is_the_view_axis_distance` |
+| 3 | `SkyDepth` | reversed-Z sky is `depth <= 3.0e-4` (covers 0, 26.4's ~1.44e-4 far-plane sky and cloud/transparent texels in the same band — the RR guide producer uses this same rule) | `d > 1e-6` treated 26.4 far-plane sky as geometry; NRC D2b darkened the deep sky 0.7630 → 0.689; the same `1e-6` test made the RR denoiser denoise clouds as surfaces (docs/RR-CLOUD-DENOISE-2026-12-14.md) | `sky_far_epsilon_boundary_is_inclusive`, `measured_264_far_plane_sky_is_sky`, `one_micrometre_epsilon_would_miss_measured_264_sky`, `the_no_surface_classification_is_the_shared_sky_depth_rule` |
 | 4 | `DescriptorSlot`, `DescriptorRange`, `UavRange`, `PackedDescriptorTable` | a range-relative descriptor index resolves to `table_offset + index`; UAV base follows the SRV count | P2 prepare/resolve wrote UAV views at table offsets 0/1 while the range started at `kGbUavBase`; t0/t1 clobbered, u0/u1 unwritten (radiance `meanRaw=0.0000`, coverage 0.0 %) | `p2_uav_views_written_at_zero_and_one_are_caught`, `packed_table_offsets_match_the_live_pass_shapes` |
 | 5 | `ROOT_CONSTANT_DWORD_LIMIT`, `ROOT_SIGNATURE_DWORD_LIMIT`, `RootConstantLayout`, `RootConstantBudget`, `RootConstants<N>`, `root_signature_cost` | a root signature costs at most 64 DWORDs: 1 per 32-bit constant, 1 per descriptor table, 2 per root descriptor | `CreateRootSignature` returned `E_INVALIDARG` (`0x80070057`) with no message when the config exceeded 64 DWORDs | `root_constant_limit_is_64_dwords`, `root_constant_budget_rejects_a_config_over_64`, `root_signature_cost_counts_tables_and_root_descriptors` |
 | 6 | `AttachmentSize`, `Viewport`, `ScissorRect`, `PassViewport` | viewport = full attachment; scissor = render area | `GuiItemAtlas.drawToSlot()` used the 48×48 slot as viewport, scaling the icon to 48/512 → 2–3 px (6.5 %) instead of 48 px | `gui_item_atlas_48px_icon_keeps_full_viewport_and_area_scissor`, `render_area_must_be_inside_the_attachment` |
@@ -151,62 +151,6 @@ documents the exact wrong rule; `gbuffer_linear_sky_is_the_zero_sentinel`.
 **Enforcement.** Runtime predicate with constants; no public signature will take a bare
 `f32` depth for sky decisions in the port. The measured numbers are named constants, not
 inline literals.
-
----
-
-## 3b. `surface_class` — the RR guide's no-surface decision is geometry, not a depth epsilon
-
-**Incident.** The G-buffer's no-surface rule was `SkyDepth::is_sky(depth)` (`depth <= 3e-4`).
-In 26.4's reversed-Z convention `depth = near / z` with `near = 0.05`, so that rule is also a
-**distance cutoff**: `z >= 0.05 / 3e-4 = 166.7` blocks. 26.4's far-plane sky band (`~1.44e-4`),
-the cloud layer (`~1.57e-4` at 319 blocks) and far terrain all share it. Every texel past the
-cutoff got `linearDepth = 0`, neutral guides and `v = 1` from the RR resolve — while the
-sun-cone mask still traced rays to 256 blocks and had computed the shadow there. The fix for
-the cloud footprint (docs/RR-CLOUD-DENOISE-2026-12-14.md) traded clouds for distant terrain;
-docs/PRIOR-ART-RT-2026-12-14.md §5.2/§9.1 calls that out. The depth rule is retained only as
-the **fail-open fallback** for a frame without the classifier.
-
-**Contract.**
-- `rt_surface_class.hlsl` (`rt::surface_class::SurfaceClassRuntime`) writes a full-resolution
-  `R32F` class map: `0 = none` (sky, cloud, or geometry the RT scene does not hold),
-  `1 = opaque`, `2 = water`.
-- Its inputs are exactly: the mask depth texture (`t0`), the main TLAS (`t1`, the same
-  `AccelScene::active_tlas()` the sun mask traces), the water TLAS (`t2`, when the scene has
-  one), and `CameraBlock` (`InvViewProj`, camera position, render size; `b0`).
-- `depth > 0` and `depth > SkyDepth::FAR_EPSILON` -> `Opaque` with no ray (identical to the
-  old rule). Otherwise one primary ray from the camera to the depth-reconstructed world point:
-  water-TLAS hit -> `Water`; main-TLAS hit -> `Opaque`; miss -> `None`. The ray ends at
-  `distance + 0.05` blocks, so geometry **behind** the depth sample can never classify it.
-- The G-buffer (`t10`, `Flags2.x`) consumes the class: `None` -> sentinel/neutral; `Opaque`
-  -> real guides; `Water` (or the existing frontend water mask) -> real guides with the water
-  material class. `Flags2.x == 0` (classifier skipped/failed) uses `SkyDepth::is_sky` and the
-  provenance line says `class=MISSING(depth-fallback)`.
-- The classifier's band is an *ambiguity* threshold (which texels get a ray), not a class. It
-  can only upgrade the old rule's `None` to `Opaque`; nothing that was a surface becomes
-  `None`, so a miss in the RT scene is bounded by the old behaviour.
-
-**Linear depth.** `linearDepth` is the view-axis distance in blocks — `clip.w` of
-`CurVP = projection * viewRotation` (JOML column-major, W row `(0,0,-1,0)`, hence
-`clip.w = -z_view`). `PrevW` is the previous frame's W row (floats `3/7/11/15`, **not**
-`12..15` — those are the translation column, which is what the C++ oracle's
-`prevViewProj + 12` copies and why the measured C++ guide is `near * Pz`). Java writes
-`prevViewProj` translation-free, so the previous depth also needs the CPU-cached camera delta
-in `Flags2.yzw`: `P_prev = P_cur - (previous - current)`. `linearDepthBounds` stays
-`{0.05, 2048}`; the sample's `{0, 1024}` min 0 is not copied (0 is the sentinel).
-
-**Tests.** `surface_class::tests::the_ambiguous_band_is_the_shared_sky_depth_epsilon`,
-`the_class_values_round_trip`, `the_constants_block_matches_the_shader_layout`,
-`the_hlsl_declares_the_class_values_and_the_ray_contract`;
-`gbuffer::tests::the_depth_rule_is_a_fallback_not_the_classification`,
-`the_guide_depth_is_the_view_axis_distance`,
-`the_constants_block_is_60_dwords_and_fits_the_root_signature_budget`,
-`the_hlsl_declares_the_named_tables_and_all_six_outputs`,
-`the_hlsl_cbuffer_matches_the_rust_constant_order`.
-
-**Enforcement.** The class set is a Rust enum + HLSL `#define`s pinned by a source test. The
-classifier is the only producer of `t10`; the G-buffer's fallback is gated on `Flags2.x` and
-reported in provenance. The renderer cannot see a depth-only "no surface" while the
-classifier is present.
 
 ---
 
