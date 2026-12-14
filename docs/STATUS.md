@@ -461,6 +461,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   and the loaded module path is checked; the real ignored DXC probe found Windows Kits
   `dxcompiler.dll` 1.9 and compiled a DXIL container. F3-F6 release hardening and owner/legal/signing
   decisions remain.
+- W7 final candidate ready (2026-12-14, `swarm/w7-final` @ `62b0ccd`, tree `9fa4e1f`): fast-forwards
+  main `b6f00dc`; tracked `native/*` = 0; workspace **650 passed / 0 failed / 61 ignored**; ABI v2
+  **200 exports / 141 implemented / 59 stubs / 0 unaccounted**; factory static + unit pass; packaging
+  `-NoLaunch` pass; 11 files staged, 5/5 pinned AMD DLLs, licence in jar and `dx12mod/`. **Not merged.**
+  Owner gates Q3/Q4/Q5, G5/G6/G8, legal/signing, baseline/rollback, and client/GPU evidence remain.
 - FFX trust gate blocked (2026-12-14): both trust revisions hung the Rust client at startup (after
   `configureSurface`) while C++ passed. The offline single-pass version (`a8ae434`) and the hash-only
   version (`dfaf8d6`, no Authenticode/crypto) both still hung; `DX12_FFX_TRUST=off` always passed.
