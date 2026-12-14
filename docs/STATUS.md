@@ -241,6 +241,11 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
   region; the sunlit wall matches almost exactly. RT radiance raw mean 0.369 vs 0.335, both ratio ~0.95.
   The earlier 857x482/flipped capture was the pre-present fallback, now fixed; this is the first valid
   visual parity measurement and a real remaining gap, not a capture artifact.
+- W6 parity variance (2026-12-14, repeated same-pose captures): C++↔C++ PSNR **49.8 dB** (MAE 0.00110),
+  Rust↔Rust **33.6 dB** (MAE 0.00565), C++↔Rust **26.2 dB** (MAE 0.01660). By region: wall MAE
+  0.00061 / 0.00207 / 0.00221; sky-water MAE 0.00189 / 0.00792 / **0.02428**. Wall parity is close, but
+  the sky/water gap is real and Rust is 3–5× less temporally stable there. This points at NRC/FSR4
+  temporal accumulation rather than geometry or capture.
 - ABI stub audit (2026-12-14, `renderer/tools/abi/stub_audit.py`): of 199 exports, source-scanning finds
   **131 implemented and 68 bare default-return stubs** after the handle, indirect-draw and compute fixes.
   Of those, **54 are explicitly allowlisted** as W6 dead parallel-bundle / AMD-only NGX-XeSS / orphan exports
@@ -294,7 +299,7 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 | RR+FG pair cost (CASE-0004) | factory-accepted 2026-12-13 with FFX async workloads on by default (+16-48% FG-on/RR-on at 1080p, core+soak pass, kill switch `DX12_FG_ASYNC=0`); the 2026-12-09 ~31% figure is historical | [FG-ASYNC-2026-12-13.md](FG-ASYNC-2026-12-13.md) |
 | Stale NRC header | `native/src/nrc_gi_hlsl.h` differs from the `.hlsl` by 311 lines (the header lacks the 2026-12-11 sanitise/clamp fix); W5 must regenerate it and port the source, not the header | [SHADERS.md](../renderer/docs/SHADERS.md) §7 |
 | C++ D32 format sizes | `D32_FLOAT` sized 8 B and `D32_FLOAT_S8X24_UINT` 4 B in the oracle; Rust rejects both; nothing copies depth through that path today | [FOOTPRINT.md](../renderer/docs/FOOTPRINT.md) §7 |
-| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; parity 26.6 dB (sky/water), 68 ABI stubs, LOD performance, NRC/820/mask readback remain | [parity-sdr-2026-12-14.png](evidence/parity-sdr-2026-12-14.png) |
+| Rust visual parity incomplete | RT/FSR4/FG+HUD/RR and HDR10 FG live; validation errors 0; parity 26.2 dB with real sky/water temporal gap, 14 unaccounted ABI stubs, LOD performance, NRC/820/mask readback remain | [parity-sdr-2026-12-14.png](evidence/parity-sdr-2026-12-14.png) |
 | User-instance benchmark incident | an accidental 2026-12-13 bench ran the C++ path on `DX12-26.4` before a factory ID was passed; `New World/level.dat` SHA-256 stayed `A09C073C…`, user config restored, C++ reference DLL reinstalled; no user save change | this session |
 | Scratch PGM cleanup | a 2026-12-13 cleanup glob removed ~160 gitignored `rt-shadow-mask-*.pgm` captures from earlier runs; not source or committed, and regenerable from the Rust path | this session |
 | Java DLSS/XeSS surface | UI controls and config pushes removed; config fields remain `@Deprecated` and are still read/written (three keys consumed by `DlssFrameCapture` and the render-scale mixin) | `Dx12Config.java`, `6dfb9c4` |
@@ -327,8 +332,8 @@ Evidence (Minecraft launches are noted explicitly; GPU probes ran under a factor
 
 ## 6. Where to look next
 
-- **Stub/parity next**: retire the remaining async/texture-readback stubs, tune LOD cost, close the
-  sky/water/RTGI gap, suppress/document 820 warnings, and tune NRC. Read
+- **Temporal parity next**: tune NRC/FSR4 temporal accumulation to close the sky/water gap (wall is
+  already close), retire the 14 unaccounted ABI stubs, tune LOD cost, and suppress/document 820. Read
   [JNI-BRIDGE.md](../renderer/docs/JNI-BRIDGE.md),
   [PORTING-MANIFEST-support.md](../renderer/docs/PORTING-MANIFEST-support.md) §5-§6 and
   [COMMAND.md](../renderer/docs/COMMAND.md) with [DEVICE.md](../renderer/docs/DEVICE.md).
