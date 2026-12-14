@@ -203,6 +203,14 @@ is a user-facing configuration, not a baseline.
     deploy pass. Same-class retire audit recorded in `docs/DEVLOSS-HYBRID-2026-12-14.md`; residual
     non-UAF upload/heap races (G-buffer material upload, NRC single descriptor heap) are noted as
     untested hazards, not fixed here.
+  - **Stage-C9 entity/particle proxies (2026-12-14, `2b77c4d`):** opt-in Java capture uploads up to 32
+    analytic AABB proxies (24 nearby entities incl. dropped items + particles) via
+    `dx12RtPathTraceSetEntityBoxes`; shader intersects primary rays only (t6 binding, 11 descriptors).
+    ABI v2 check passes: **200 Java natives / 199 exports / 143 implemented / 59 stubs / 0
+    unaccounted** (manifest 202). GPU probe clean DXIL 39584 B; client stage-on 87.44 fps/on-b 89.28,
+    mechanical COMPLETE, RR active. **Stage logged `entities=0 particles=0 boxes=0` throughout**, so
+    the proxy path is not visually exercised there. Proxies are not TLAS meshes, primary-only, no
+    held items; true TLAS entities, linear-HDR accumulation/NRC/tone-map and full matrix remain open.
   - **Agility unlock proven in-client:** `DX12_AGILITY_SDK=1` with 1.621.0 produced
     `runtime=agility(621)`, `sm=6.9`, `dxr=1.1`, `workGraphs=1.0`, `enhancedBarriers=yes(runtime)`,
     and a completed Minecraft benchmark (`bench/matrix-agility621.jsonl`). 1.619.6/1.621.0 probes
