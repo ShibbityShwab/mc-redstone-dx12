@@ -304,6 +304,10 @@ mod tests {
     #[test]
     fn the_dispatch_desc_uses_three_sixty_four_byte_records() {
         let source = redstone_shaders::source(redstone_shaders::ShaderId::RtLighting);
+        // Normalise newlines: a Windows checkout with core.autocrlf=true hands
+        // `include_str!` CRLF even though the committed blob is LF (the same rule
+        // the catalog's hashes use).
+        let source = redstone_shaders::normalize_newlines(source);
         assert!(source.contains("[shader(\"raygeneration\")]\nvoid RadianceRayGen()"));
     }
 }

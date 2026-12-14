@@ -67,12 +67,16 @@ changes the JNI descriptor and the Rust parameter type. The gate therefore compa
   descriptors. A known Java-vs-C++ divergence must be recorded with a reason in
   `renderer/tools/abi/data/cpp-java-signature-exceptions.txt`; unlisted or stale entries fail.
   A second accepted divergence is a contract decision (owner sign-off), not a routine tweak.
+  W7 deleted `native/`, so on a normal checkout `--check` reports `cpp_sources=0` and skips
+  this one comparison (the export snapshot, the manifest and the pinned
+  `orphan_signatures` still gate every symbol); point `--repo-root` at a
+  `cpp-reference-2026-12-13` worktree to run it.
 - `gen_abi.py --verify-javap PATH` accepts a real `javap -p -s` dump of the compiled
   `Dx12Native.class` and compares it to the source-derived descriptors.
 
 `--verify-dll` remains a name/symbol-set check because `dumpbin /exports` has no descriptors;
-the descriptor chain is Java snapshot ↔ frozen C++ bridge types → Rust export signature
-shape → compiled DLL.
+the descriptor chain is Java snapshot ↔ frozen C++ bridge types (tag checkout) → Rust export
+signature shape → compiled DLL.
 
 A descriptor change is an ABI v1 break. Regenerate the snapshot only for a reviewed ABI
 change; the review sees the descriptor diff in git.

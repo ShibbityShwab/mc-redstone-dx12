@@ -123,25 +123,26 @@ class FactoryCliTest(unittest.TestCase):
     def _make_static_fixture(self) -> None:
         for script in [
             "scripts/check.ps1", "scripts/bench.ps1", "scripts/common.ps1",
-            "scripts/deploy-dx12-26.4.ps1", "scripts/build-native-26.4.ps1",
+            "scripts/deploy-dx12-26.4.ps1", "scripts/build-renderer.ps1",
+            "scripts/test-renderer.ps1",
             "scripts/factory-client.ps1",
-            "native/tests/build-and-run.ps1",
-            "native/tests/build-and-run-tex-copy-math.ps1",
-            "native/tests/build-and-run-sun-cone.ps1",
-            "native/tests/build-and-run-dx12host.ps1",
-            "native/tests/build-and-run-pix-capture.ps1",
+            "renderer/Cargo.toml",
+            "renderer/crates/shaders/src/catalog.rs",
         ]:
             write(self.repo / script, "# fixture\n")
-        # The sensor contract reads real markers, so the fixtures carry them.
-        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
-              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
-              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
-              "rtDenoiseSmokeTestStandalone\n")
-        write(self.repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
-              "# fixture: take-capture save-capture save-screenshot CHECK RESULT: PASS\n"
-              "# CHECK RESULT: SKIP (pixtool not installed)\n")
-        write(self.repo / "native" / "tools" / "pix_present_test.cpp",
-              "// D3D12CreateDevice Present FLIP_DISCARD\n")
+        # Authored shaders now live in the Rust crate; the static contract reads them.
+        shaders = [
+            "rt_sun_cone_shadow", "rt_lighting", "rt_reflections", "nrc_gi",
+            "rr_prepare", "rr_gbuffer_prepare", "rr_gbuffer_resolve", "dxr_smoke",
+            "sun_mask_probe", "rt_gbuffer", "rt_hand_denoise_spatial",
+            "rt_hand_denoise_temporal",
+        ]
+        for slug in shaders:
+            write(self.repo / "renderer" / "crates" / "shaders" / "hlsl" / f"{slug}.hlsl",
+                  "float4 main() { return 0; }\n")
+        write(self.repo / "renderer" / "crates" / "shaders" / "src" / "catalog.rs",
+              "// fixture: include_str!(\"../hlsl/dxr_smoke.hlsl\")\n"
+              "pub const SAMPLE: &str = include_str!(\"../hlsl/dxr_smoke.hlsl\");\n")
         write(self.repo / "scripts" / "client-watch.ps1",
               "# fixture IsHungAppWindow DEVICE LOST watch.json frozen screenshots\n")
         # The kill-scope contract reads real markers, so the fixture carries them.
@@ -179,17 +180,6 @@ class FactoryCliTest(unittest.TestCase):
                 "static.feature_status",
             ]},
         }))
-        embeds = {
-            "rt_sun_cone_shadow.hlsl": "rt_sun_cone_hlsl.h",
-            "rt_lighting.hlsl": "rt_lighting_hlsl.h",
-            "rt_reflections.hlsl": "rt_reflections_hlsl.h",
-        }
-        for source, header in embeds.items():
-            text = "float4 main() { return 0; }\n"
-            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            write(self.repo / "native" / "shaders" / source, text)
-            write(self.repo / "native" / "src" / header,
-                  "// GENERATED FILE\n// source sha256 = " + digest + "\n")
         write(self.repo / "bench" / "scenarios" / "ok.json",
               json.dumps({"pose": [0, 0, 0, 0], "scenarios": [{"id": "s", "time": 9000}]}))
         # Safe graphics benchmark fixture: the static contract reads the scene file.
@@ -454,12 +444,13 @@ class FactoryCliTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(len(data["checks"]), 19)
 
-        header = self.repo / "native" / "src" / "rt_lighting_hlsl.h"
-        write(header, "// GENERATED FILE\n// source sha256 = " + ("0" * 64) + "\n")
+        # W7: the authored shader sources live in the Rust crate. Deleting one is the
+        # drift the static contract must catch.
+        (self.repo / "renderer" / "crates" / "shaders" / "hlsl" / "rt_lighting.hlsl").unlink()
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 1, data)
         self.assertFalse(data["ok"])
-        self.assertTrue(any(c["id"] == "static.hlsl_embed_drift" and c["status"] == "fail"
+        self.assertTrue(any(c["id"] == "static.shader_sources" and c["status"] == "fail"
                             for c in data["checks"]))
 
     def test_static_checks_expose_factory_lane_contracts(self):
@@ -472,18 +463,15 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(ids["static.sensors"]["status"], "pass")
         self.assertEqual(ids["static.spec_pins"]["status"], "pass")
 
-        # Breaking the PASS-line contract of the offscreen sensor must fail.
-        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
-              "# fixture with no contract\n")
+        # Breaking the surviving sensor contract must fail.
+        write(self.repo / "scripts" / "client-watch.ps1", "# fixture with no contract\n")
         rc, data, _ = run_factory(self.repo, "check-static")
         self.assertEqual(rc, 1, data)
         bad_sensors = [c for c in data["checks"] if c["id"] == "static.sensors"]
         self.assertEqual(bad_sensors[0]["status"], "fail")
         # restore the sensor fixture for the rest of the assertions below
-        write(self.repo / "native" / "tests" / "build-and-run-dx12host.ps1",
-              "# fixture: CHECK RESULT: PASS, classify on the PASS line not the exit code\n"
-              "# dxrSmokeTestStandalone nrcGiSelfTestStandalone fsr4SmokeTestStandalone "
-              "rtDenoiseSmokeTestStandalone\n")
+        write(self.repo / "scripts" / "client-watch.ps1",
+              "# fixture IsHungAppWindow DEVICE LOST watch.json frozen screenshots\n")
 
         # A name/wildcard kill in the PID-scoped path must fail the contract.
         write(self.repo / "scripts" / "factory-client.ps1",
@@ -746,7 +734,7 @@ class FactoryCliTest(unittest.TestCase):
         mod = load_cli_module()
         steps = mod.build_steps(self.repo, "gfx", False)
         ids = [step["id"] for step in steps]
-        for expected in ("static.gfx_scenes", "gfx.build_native", "gfx.deploy",
+        for expected in ("static.gfx_scenes", "gfx.build_renderer", "gfx.deploy",
                          "runtime.channels_start", "guard.world_install",
                          "guard.client_watch_start", "guard.save_before", "gfx.suite",
                          "guard.client_watch", "guard.device_hung",
@@ -868,23 +856,6 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(bad[0]["status"], "fail")
         self.assertIn("gradle.properties", bad[0]["detail"])
 
-    def test_suncone_classifier_expects_old_control_to_fail(self):
-        mod = load_cli_module()
-        good = {"exitCode": 0, "stdoutTail": (
-            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
-            "new authored cone shader  : 5.92x  (PASS)")}
-        status, detail = mod.classify_suncone(good)
-        self.assertEqual(status, "pass", detail)
-        self.assertIn("5.92", detail)
-        bad_new = {"exitCode": 0, "stdoutTail": (
-            "old embedded 1-ray shader : 0.91x  (FAIL: distance independent (fixed pixel step))\n"
-            "new authored cone shader  : 3.79x  (FAIL)")}
-        self.assertEqual(mod.classify_suncone(bad_new)[0], "fail")
-        old_passed = {"exitCode": 0, "stdoutTail": (
-            "old embedded 1-ray shader : 6.00x  (pass)\n"
-            "new authored cone shader  : 5.92x  (PASS)")}
-        self.assertEqual(mod.classify_suncone(old_passed)[0], "fail")
-
     def test_gpu_probe_manifest_drift_is_deterministic(self):
         self._make_static_fixture()
         rc, data, _ = run_factory(self.repo, "check-static")
@@ -927,7 +898,7 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(not_applicable["status"], "pass", not_applicable)
         self.assertIn("not applicable", not_applicable["detail"])
 
-    def test_gpu_tier_wiring_keeps_the_cxx_lane(self):
+    def test_gpu_tier_wiring_keeps_the_rust_lane(self):
         self._make_static_fixture()
         mod = load_cli_module()
         gpu_ids = [step["id"] for step in mod.build_steps(self.repo, "gpu", False)]
@@ -938,9 +909,12 @@ class FactoryCliTest(unittest.TestCase):
         self.assertNotIn("gpu.check", gpu_ids)
 
         shader_ids = [step["id"] for step in mod.build_steps(self.repo, "shader", False)]
-        for expected in ("shader.dx12host", "shader.pix_capture", "shader.sun_cone",
-                         "gpu.build", "gpu.probe.fixture-probe", "gpu.evidence"):
+        for expected in ("shader.renderer_catalog", "gpu.build", "gpu.probe.fixture-probe",
+                         "gpu.evidence"):
             self.assertIn(expected, shader_ids, shader_ids)
+        # W7: the C++ dx12host/PIX/sun-cone sensor steps are deleted with native/.
+        for gone in ("shader.dx12host", "shader.pix_capture", "shader.sun_cone"):
+            self.assertNotIn(gone, shader_ids, shader_ids)
 
         unit_gpu_ids = [step["id"] for step in mod.build_steps(self.repo, "unit", True)]
         self.assertIn("gpu.probe.fixture-probe", unit_gpu_ids)
@@ -1307,7 +1281,7 @@ class FactoryCliTest(unittest.TestCase):
         return cid, head
 
     def test_case_accept_requires_passing_evidence(self):
-        case_id, head = self._make_case_and_run(["unit.motion_harness"])
+        case_id, head = self._make_case_and_run(["unit.renderer_tests"])
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id,
                                   "--run", "RUN-TEST", "--candidate", head[:12])
         self.assertEqual(rc, 0, data)
@@ -1317,38 +1291,38 @@ class FactoryCliTest(unittest.TestCase):
 
     def test_accept_rejects_dirty_untied_or_failed_report(self):
         # Dirty checkout: not a clean candidate worktree.
-        case_id, _ = self._make_case_and_run(["unit.motion_harness"], dirty=3,
+        case_id, _ = self._make_case_and_run(["unit.renderer_tests"], dirty=3,
                                              run_id="RUN-DIRTY")
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-DIRTY")
         self.assertEqual(rc, 2, data)
         self.assertIn("dirty checkout", data.get("error", ""))
         # Run not tied to the case.
-        case_id, head = self._make_case_and_run(["unit.motion_harness"],
+        case_id, head = self._make_case_and_run(["unit.renderer_tests"],
                                                 case_id="CASE-9999", run_id="RUN-UNTIED")
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-UNTIED")
         self.assertEqual(rc, 2, data)
         self.assertIn("not tied", data.get("error", ""))
         # Verdict fail even though the acceptance check line says pass.
-        case_id, _ = self._make_case_and_run(["shader.sun_cone"], verdict="fail",
+        case_id, _ = self._make_case_and_run(["shader.renderer_catalog"], verdict="fail",
                                              run_id="RUN-VERDICT")
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-VERDICT")
         self.assertEqual(rc, 1, data)
         self.assertIn("verdict is not pass", data.get("error", ""))
         # Failing acceptance check.
-        case_id, _ = self._make_case_and_run(["shader.sun_cone"], run_id="RUN-CHECK")
+        case_id, _ = self._make_case_and_run(["shader.renderer_catalog"], run_id="RUN-CHECK")
         bad_dir = self.repo / "factory" / "runs" / "RUN-CHECK"
         write(bad_dir / "report.json", json.dumps({
             "schema": "factory/eval/1", "runId": "RUN-CHECK", "verdict": "fail",
             "caseId": case_id,
             "provenance": {"git": {"branch": "factory/x", "head": "a" * 40, "dirty": 0}},
-            "checks": [{"id": "shader.sun_cone", "status": "fail"}],
+            "checks": [{"id": "shader.renderer_catalog", "status": "fail"}],
         }))
         rc, data, _ = run_factory(self.repo, "case", "accept", "--id", case_id, "--run", "RUN-CHECK")
         self.assertEqual(rc, 1, data)
 
     def test_dispatch_packet_and_claim(self):
         rc, data, _ = run_factory(self.repo, "case", "new", "--title", "dispatch-me",
-                                  "--check", "unit.motion_harness")
+                                  "--check", "unit.renderer_tests")
         self.assertEqual(rc, 0, data)
         case_id = data["case"]["id"]
         rc, data, _ = run_factory(self.repo, "dispatch", "--case", case_id, "--role", "fixer",
@@ -1357,7 +1331,7 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(data["role"], "fixer")
         self.assertEqual(data["case"]["status"], "working")
         self.assertIn("unit", data["brief"])
-        self.assertIn("unit.motion_harness", data["brief"])
+        self.assertIn("unit.renderer_tests", data["brief"])
         self.assertIn("factory/", data["branch"])
         self.assertIn("worktree", data["commands"])
 

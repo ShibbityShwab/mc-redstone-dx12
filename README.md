@@ -111,8 +111,8 @@ $env:JAVA_HOME = "<path-to-jdk-25>"
 $env:GRADLE_USER_HOME = "<path-to-gradle-home>"
 .\gradlew.bat build --no-daemon
 
-# Native renderer (produces native/build-native/bin/dx12_mc.dll)
-.\scripts\build-native-26.4.ps1
+# Native renderer (Rust; produces renderer/out/dx12_mc.dll)
+.\scripts\build-renderer.ps1
 ```
 
 The scripts are **repo-relative**: they derive every path from this checkout and take the
@@ -122,8 +122,8 @@ parameter → env → repo default → legacy layout → clear error):
 | What | Parameter | Environment | Default |
 |---|---|---|---|
 | JDK 25 | `-JdkHome` | `DX12_JDK_HOME` / `JAVA_HOME` | auto-detect |
-| NVIDIA NGX SDK (DLSS) | `-NgxRoot` | `DX12_NGX_ROOT` | `native/third_party/dlss` |
-| CMake / Ninja / MSVC | `-CmakeExe` / `-NinjaExe` / `-VcVars` | `DX12_CMAKE` / `DX12_NINJA` / `DX12_VCVARS` | PATH |
+| Rust toolchain (cargo 1.100.0) | — | — | PATH; pinned by `renderer/rust-toolchain.toml` |
+| AMD FFX signed DLLs (release build) | `-BundleDir` / `-RequireBundle` | `DX12_FSR_BUNDLE_DIR` | `vendor/fidelityfx-sdk-2.4.0/signedbin` |
 | Prism instances | `-PrismInstances` | `PRISM_INSTANCES` | `%APPDATA%\PrismLauncher\instances` |
 | Prism instance | `-InstanceId` | `DX12_INSTANCE` | `DX12-26.4` |
 | AMD signed FSR DLLs | `-FsrDllDir` | `DX12_FSR_DLL_DIR` | SDK/legacy locations |

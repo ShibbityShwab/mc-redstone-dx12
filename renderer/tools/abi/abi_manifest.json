@@ -5,7 +5,7 @@
     "com.xgdt.dx12.dx12.Dx12Native"
   ],
   "generated_by": "renderer/tools/abi/gen_abi.py",
-  "source_of_truth": "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java (declarations) + native/out/dx12_mc.dll (symbols)",
+  "source_of_truth": "java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java (declarations) + renderer/tools/abi/data/cpp-exports.txt (frozen C++ DLL export snapshot at tag cpp-reference-2026-12-13). W7 deleted native/, so the frozen C++ bridge sources are read only from a tag checkout; the two orphan signatures are pinned below.",
   "status_policy": {
     "implemented": "Rust export body calls real crate code. This is a wiring classification, not a parity or acceptance claim.",
     "stub": "Intentional ABI v1 stub; every stub must have a reason in renderer/tools/abi/intentional_stubs.txt.",
@@ -23,6 +23,17 @@
     "dx12DrawIndexedIndirectCount",
     "dx12RtGbufferWaterMask"
   ],
+  "orphan_signatures": {
+    "dx12DrawIndexedIndirectCount": {
+      "ret": "jboolean",
+      "params": [["jlong", "ctx"], ["jlong", "commands"], ["jlong", "offset"],
+                 ["jlong", "countBuffer"], ["jlong", "countOffset"], ["jint", "maxCommandCount"]]
+    },
+    "dx12RtGbufferWaterMask": {
+      "ret": "void",
+      "params": [["jlong", "handle"]]
+    }
+  },
   "crate_policy": {
     "redstone-gpu": "device, queues, heaps, PSO cache, barriers, copies, swapchain, command-list recording",
     "redstone-passes": "raster/HUD/blit passes, shader-pack compute bridge",

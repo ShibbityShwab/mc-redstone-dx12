@@ -1,8 +1,9 @@
 # AMD FidelityFX signed-DLL bundle - notices, checksums and packaging
 
 Status: owner-approved 2026-12-14. Basis: `docs/OWNER-DECISIONS.md` D8 ("bundle for
-one-install v1, if you accept the notice edits"), the vendored AMD FidelityFX SDK
-licence text at `renderer/LICENSES/AMD-FIDELITYFX-SDK.md`, and the
+one-install v1, if you accept the notice edits"), the AMD FidelityFX SDK
+licence text at `renderer/LICENSES/AMD-FIDELITYFX-SDK.md` (W7 moved it out of the
+deleted `native/third_party/fsr4/` tree), and the
 provenance inventory in `docs/PROVENANCE.md` / `docs/DLL-DISTRIBUTION.md`.
 
 This document is the **canonical record** for the bundled payload: the pinned
@@ -45,7 +46,7 @@ Observed and verified on 2026-12-14 in both `DX12-26.4` and
 `DX12-26.4-factory` instances; every file has a valid Authenticode signature
 from `CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US`.
 Component versions are those exposed by the FidelityFX SDK 2.4.0 providers
-(`README.md` and `native/third_party/fsr4/README.md`).
+(`README.md` and the SDK's own `README.md`).
 
 | Deployed name | SDK name | FileVersion | Bytes | SHA-256 | Role |
 |---|---|---:|---:|---|---|
@@ -202,11 +203,11 @@ When the DLLs are resolved or already installed, the script also stages into
 `FIDELITYFX-MANIFEST.json` and `SHA256SUMS.txt` (five DLLs + `dx12_mc.dll`).
 
 The packaged `dx12_mc.dll` is chosen by `-DllSource` when `-DllPath` is not
-given: `auto` (default) takes the newest of `renderer/out` (Rust product),
-`native/out` and `native/build-native/bin` (frozen C++ oracle), so "build then
-deploy" packages the build that was just produced; `rust` and `oracle` force a
-lane. The resolved source, size and SHA-256 are printed, and an oracle
-selection is called out as "not the Rust product".
+given: `auto` (default) takes the newest of `renderer/out` (the product copy) and
+`renderer/target/release` (the cargo output), so "build then deploy" packages the
+build that was just produced; `rust` pins `renderer/out`. W7 deleted the frozen
+C++ tree, so `oracle` is refused with a message pointing at tag
+`cpp-reference-2026-12-13`. The resolved source, size and SHA-256 are printed.
 
 ### 5.3 Jar
 

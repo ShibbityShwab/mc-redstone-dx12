@@ -2,8 +2,8 @@
 //!
 //! `PORTING-MANIFEST-rt.md` §6 chose **build-time** DXC (`lib_6_3`, one artifact per define set)
 //! over the oracle's runtime `dxcompiler.dll` search. This script finds the machine's `dxc.exe`,
-//! compiles each catalogued RT source (the three C++-oracle libraries that are already authored,
-//! plus the two Rust-side snapshots that used to live in `redstone-rt`), and emits
+//! compiles each catalogued RT source (the three ported RT libraries plus the two Rust-side
+//! snapshots that used to live in `redstone-rt`), and emits
 //! `$OUT_DIR/artifacts.rs` with `include_bytes!` references and the compiler's version string.
 //!
 //! # Define-set keys

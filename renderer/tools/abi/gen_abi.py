@@ -7,7 +7,10 @@ Inputs (all repo-relative by default):
   renderer/tools/abi/data/cpp-exports.txt
       raw `dumpbin /exports native/out/dx12_mc.dll` snapshot (the frozen C++ oracle)
   native/src/jni_bridge*.cpp
-      the C++ half of the contract (current semantics + JNI C signature)
+      the C++ half of the contract (JNI C signature). W7 deleted this tree from the
+      working copy, so a normal checkout gates on the snapshot + the manifest's
+      `orphan_signatures` only; point `--repo-root` at a `cpp-reference-2026-12-13`
+      worktree to run the C++/Java signature comparison as well.
   renderer/tools/abi/abi_manifest.json
       curated per-method metadata: semantics, target crate, target wave, defaults
   renderer/tools/abi/data/java-signatures.txt
@@ -28,7 +31,8 @@ Modes:
   --dump-signatures   refresh data/java-signatures.txt from Dx12Native.java (reviewed ABI changes only)
   --verify-javap PATH diff a real `javap -p -s` dump against the Java source descriptors
   --survey            print the extraction table used to curate the manifest
-  --dump-exports      refresh data/cpp-exports.txt through dumpbin
+  --dump-exports      refresh data/cpp-exports.txt through dumpbin (needs a tag
+                      checkout: `--dll ../cpp-oracle/native/out/dx12_mc.dll`)
   --verify-dll PATH   diff a built DLL's Java_* exports against the frozen C++ snapshot
 """
 
@@ -1272,13 +1276,19 @@ def render_doc(
     mode = "v2" if additions else "v1"
     java = [m for m in methods if m.java is not None]
     orphans = [m for m in methods if m.java is None]
-    # A v2 addition is expected to be absent from the frozen C++ export snapshot; it is not a
-    # "stale declaration". Only an ABI-v1 Java declaration without a frozen export is stale.
+    # "Stale" means the Java class declares an ABI-v1 native that the frozen DLL does not
+    # export. It is computed from the export snapshot, not from `m.cpp`: after W7 there
+    # are no parsed C++ bridge sources, so `m.cpp is None` would mark every Java
+    # declaration stale. A v2 addition is expected to be absent from the frozen snapshot
+    # and is not stale either.
     addition_names = {entry["name"] for entry in additions}
+    export_names = {symbol[len(SYMBOL_PREFIX) :] for symbol in java_exports}
     stale = [
         m
         for m in methods
-        if m.java is not None and m.cpp is None and m.name not in addition_names
+        if m.java is not None
+        and m.name not in export_names
+        and m.name not in addition_names
     ]
     implemented = [m for m in methods if statuses[m.name] == "implemented"]
     stubs = [m for m in methods if statuses[m.name] == "stub"]
@@ -1392,12 +1402,16 @@ def render_doc(
         "  descriptors. A known Java-vs-C++ divergence must be recorded with a reason in",
         "  `renderer/tools/abi/data/cpp-java-signature-exceptions.txt`; unlisted or stale entries fail.",
         "  A second accepted divergence is a contract decision (owner sign-off), not a routine tweak.",
+        "  W7 deleted `native/`, so on a normal checkout `--check` reports `cpp_sources=0` and skips",
+        "  this one comparison (the export snapshot, the manifest and the pinned",
+        "  `orphan_signatures` still gate every symbol); point `--repo-root` at a",
+        "  `cpp-reference-2026-12-13` worktree to run it.",
         "- `gen_abi.py --verify-javap PATH` accepts a real `javap -p -s` dump of the compiled",
         "  `Dx12Native.class` and compares it to the source-derived descriptors.",
         "",
         "`--verify-dll` remains a name/symbol-set check because `dumpbin /exports` has no descriptors;",
-        "the descriptor chain is Java snapshot ↔ frozen C++ bridge types → Rust export signature",
-        "shape → compiled DLL.",
+        "the descriptor chain is Java snapshot ↔ frozen C++ bridge types (tag checkout) → Rust export",
+        "signature shape → compiled DLL.",
         "",
         "A descriptor change is an ABI v1 break. Regenerate the snapshot only for a reviewed ABI",
         "change; the review sees the descriptor diff in git.",
@@ -1656,6 +1670,32 @@ def dump_exports(dll: Path, out: Path) -> None:
     print(f"wrote {out} ({len(java_names)} Java_* exports)")
 
 
+def load_cpp_bridges(repo: Path, manifest: dict) -> tuple[dict[str, CppExport], int]:
+    """Frozen C++ bridge signatures, plus the number of translation units parsed.
+
+    W7 deleted `native/`, so a normal checkout has no C++ bridge source: the
+    snapshot (`data/cpp-exports.txt`) and the manifest remain the ABI source of
+    truth. The two orphan symbols have no Java declaration, so their frozen
+    signatures live in the manifest's `orphan_signatures` block instead of being
+    parsed from the deleted tree. When the tree *is* present (a tag checkout), it
+    wins and the C++/Java signature gate runs for real.
+    """
+    sources = sorted((repo / "native" / "src").glob("jni_bridge*.cpp"))
+    bridges = parse_cpp_bridges(sources)
+    for name, signature in (manifest.get("orphan_signatures") or {}).items():
+        bridges.setdefault(
+            name,
+            CppExport(
+                name=name,
+                ret=signature["ret"],
+                params=[tuple(param) for param in signature.get("params", [])],
+                body=[],
+                source="abi_manifest.json (frozen at cpp-reference-2026-12-13)",
+            ),
+        )
+    return bridges, len(sources)
+
+
 def verify_dll(path: Path, expected: list[str], additions: list[dict] | None = None) -> int:
     additions = additions or []
     names, _ = parse_all_exports(run_dumpbin(path))
@@ -1703,6 +1743,12 @@ def main() -> int:
     ap.add_argument("--verify-javap", type=Path)
     ap.add_argument("--survey", action="store_true")
     ap.add_argument("--dump-exports", action="store_true")
+    ap.add_argument(
+        "--dll",
+        type=Path,
+        default=Path("native/out/dx12_mc.dll"),
+        help="with --dump-exports: the frozen C++ DLL to dump (tag checkout path)",
+    )
     ap.add_argument("--verify-dll", type=Path)
     ap.add_argument(
         "--json",
@@ -1714,11 +1760,12 @@ def main() -> int:
     repo = args.repo_root
     exports_path = repo / args.exports
     if args.dump_exports:
-        dump_exports(repo / "native/out/dx12_mc.dll", exports_path)
+        dump_exports(repo / args.dll, exports_path)
 
     java = parse_java(repo / args.java)
     java_exports, other_exports = parse_all_exports(exports_path.read_text(encoding="utf-8"))
-    cpp = parse_cpp_bridges(sorted((repo / "native/src").glob("jni_bridge*.cpp")))
+    manifest = load_manifest(repo / args.manifest)
+    cpp, cpp_sources = load_cpp_bridges(repo, manifest)
 
     if args.dump_signatures:
         signatures_path = repo / args.signatures
@@ -1754,7 +1801,6 @@ def main() -> int:
         return 0
 
     if args.verify_dll:
-        manifest = load_manifest(repo / args.manifest)
         additions = load_additions(manifest)
         expected = list(java_exports) + [
             SYMBOL_PREFIX + addition["name"] for addition in additions
@@ -1765,7 +1811,6 @@ def main() -> int:
         survey(java, cpp, java_exports)
         return 0
 
-    manifest = load_manifest(repo / args.manifest)
     declaration_classes, prefixes = declaration_prefixes(manifest)
     additions = load_additions(manifest)
     methods = build_methods(manifest, java, cpp, java_exports, additions)
@@ -1780,7 +1825,14 @@ def main() -> int:
         repo / args.cpp_signature_exceptions, "C++/Java signature exceptions"
     )
     cpp_report: dict = {}
-    checked_cpp = validate_cpp_signatures(java, cpp, cpp_exceptions, cpp_report)
+    if cpp_sources:
+        checked_cpp = validate_cpp_signatures(java, cpp, cpp_exceptions, cpp_report)
+    else:
+        # W7 deleted the frozen C++ tree, so there is no bridge translation unit to
+        # compare types against. The export snapshot, the manifest and the pinned
+        # orphan signatures above still gate the contract; a `cpp-reference-2026-12-13`
+        # checkout (--repo-root, or a worktree) restores the full comparison.
+        checked_cpp = 0
     orphans = [m for m in methods if m.java is None]
     implemented = sum(1 for m in methods if statuses[m.name] == "implemented")
     stubs = len(methods) - implemented
@@ -1830,7 +1882,7 @@ def main() -> int:
             "doc": "fresh",
             "regen": "safe",
             "declarationClasses": declaration_classes,
-            "cppSources": len({c.source for c in cpp.values()}),
+            "cppSources": cpp_sources,
         }
         if args.json:
             print(json.dumps(report, indent=2))
@@ -1838,13 +1890,16 @@ def main() -> int:
             additions_token = f"additions={len(additions)}"
             if addition_names:
                 additions_token += " names=" + ",".join(addition_names)
+            source_note = (
+                "" if cpp_sources else " (frozen C++ tree absent; snapshot + manifest only)"
+            )
             print(
                 f"OK java={len(java)} exports={len(java_exports)} manifest={len(methods)} "
                 f"orphans={len(orphans)} implemented={implemented} stubs={stubs} "
                 f"unaccounted=0 signatures={len(java)} cpp_sigs={checked_cpp} "
                 f"cpp_sig_exceptions={len(cpp_exceptions)} {additions_token} mode={mode} "
                 f"doc=fresh regen=safe "
-                f"cpp_sources={len({c.source for c in cpp.values()})}"
+                f"cpp_sources={cpp_sources}{source_note}"
             )
         return 0
 

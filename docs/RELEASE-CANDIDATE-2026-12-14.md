@@ -5,7 +5,7 @@
 | Date | 2026-12-14, Asia/Bangkok (13:03-13:12) |
 | Branch / commit | `swarm/release` @ `c039e8b1ea2e099a0f69ccfbc26f7ac3bc1b4e9a` (`cpp-reference-2026-12-13-149-gc039e8b`) |
 | Base | `redstone-render` tip (same commit); `main` is **not** the Rust tree (see §7.4) |
-| Product | Redstone Render 1.6, Rust renderer `renderer/` (frozen C++ `native/` not built or packaged) |
+| Product | Redstone Render 1.6, Rust renderer `renderer/` (frozen C++ `native/` deleted at W7; the oracle is tag `cpp-reference-2026-12-13` only) |
 | Scope | build + package + mechanical release verification only. No Minecraft launch, no GPU work, no client lease |
 | Verdict | **Packaging PASS / release BLOCKED** (blockers in §7) |
 
@@ -131,7 +131,7 @@ the deploy log.
 | Five AMD Authenticode signatures | PASS | status `Valid`; signer `CN=Advanced Micro Devices, ...` |
 | Five AMD `FileVersion` equal pinned versions | PASS | 2.3.0.4555 / 4.1.2.4555 / 1.2.1.4555 / 4.0.2.4555 / 0.9.0.4555 |
 | AMD notice present at root and in `dx12mod/` | PASS | 2,496 B, sha `7f56e419...`; canonical text |
-| Full AMD licence present at root and in `dx12mod/` | PASS | 66,761 B, sha `b8933184...` = `native/third_party/fsr4/LICENSE-FidelityFX-SDK.md` |
+| Full AMD licence present at root and in `dx12mod/` | PASS | 66,761 B, sha `b8933184...` = `renderer/LICENSES/AMD-FIDELITYFX-SDK.md` |
 | `LICENSE`, `NOTICE`, `DLL-BUNDLE-NOTICES.md` current | PASS | hashes equal the repository files |
 | `FIDELITYFX-MANIFEST.json` (root + `dx12mod/`) | PASS | 5 files; `dx12McDll.source = "rust"`; `dx12McDll.sha256` = shipped DLL; all 5 file sources `bundle` |
 | `dx12mod/SHA256SUMS.txt` | PASS | 6 lines (5 AMD + `dx12_mc.dll`); all verify |

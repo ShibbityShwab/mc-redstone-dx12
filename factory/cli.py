@@ -54,11 +54,23 @@ CASE_TRANSITIONS = {
 TERMINAL_CASE_STATES = {"done", "cancelled"}
 RUN_TERMINAL = {"pass", "fail", "refused", "error", "cancelled", "partial"}
 
-HLSL_EMBEDS = {
-    "rt_sun_cone_shadow.hlsl": "rt_sun_cone_hlsl.h",
-    "rt_lighting.hlsl": "rt_lighting_hlsl.h",
-    "rt_reflections.hlsl": "rt_reflections_hlsl.h",
-}
+# W7: every authored HLSL source now lives in the Rust shader crate. The old
+# C++ embed-header drift check became a source-presence/no-deleted-tree check;
+# the hash pins themselves are gated by `cargo test -p redstone-shaders`.
+AUTHORED_SHADERS = [
+    "rt_sun_cone_shadow",
+    "rt_lighting",
+    "rt_reflections",
+    "nrc_gi",
+    "rr_prepare",
+    "rr_gbuffer_prepare",
+    "rr_gbuffer_resolve",
+    "dxr_smoke",
+    "sun_mask_probe",
+    "rt_gbuffer",
+    "rt_hand_denoise_spatial",
+    "rt_hand_denoise_temporal",
+]
 ALLOWED_PROFILE_KEYS = {
     "render_scale", "hud_native", "rt_shadows", "rt_samples", "rt_sun_angle",
     "rt_denoise", "rt_hand_denoise", "rt_shadow_strength", "amd_fg", "rt_nrc",
@@ -69,14 +81,12 @@ REQUIRED_SCRIPTS = [
     "scripts/bench.ps1",
     "scripts/common.ps1",
     "scripts/deploy-dx12-26.4.ps1",
-    "scripts/build-native-26.4.ps1",
+    "scripts/build-renderer.ps1",
+    "scripts/test-renderer.ps1",
     "scripts/factory-client.ps1",
     "scripts/gpu-probes.ps1",
-    "native/tests/build-and-run.ps1",
-    "native/tests/build-and-run-tex-copy-math.ps1",
-    "native/tests/build-and-run-sun-cone.ps1",
-    "native/tests/build-and-run-dx12host.ps1",
-    "native/tests/build-and-run-pix-capture.ps1",
+    "renderer/Cargo.toml",
+    "renderer/crates/shaders/src/catalog.rs",
 ]
 
 # Tokens that must never appear in the PID-scoped client path: a name/wildcard
@@ -644,6 +654,31 @@ def check_pid_scoped_refusal(repo: Path, ctx: dict) -> dict:
             "data": {"rows": rows, "errors": errors, "instance": factory}}
 
 
+def check_abi_contract(repo: Path, ctx: dict) -> dict:
+    """Run the source-side ABI gate (`gen_abi.py --check`), CPU-only and client-free.
+
+    After W7 the frozen C++ DLL is only the committed `data/cpp-exports.txt`
+    snapshot, so this is the only ABI check that can run in a checkout.
+    """
+    check_id = "unit.abi_contract"
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, str(repo / "renderer" / "tools" / "abi" / "gen_abi.py"),
+         "--repo-root", str(repo), "--check"],
+        cwd=str(repo), capture_output=True, text=True, timeout=120, errors="replace")
+    out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    ok = proc.returncode == 0 and "ABI drift" not in out
+    line = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("OK ")), "")
+    return {
+        "id": check_id, "name": "JNI ABI v1 source contract matches the frozen export snapshot",
+        "status": "pass" if ok else "fail",
+        "detail": line or (out.strip().splitlines()[-1][:300] if out.strip() else
+                           f"gen_abi.py exit {proc.returncode}"),
+        "durationSec": round(time.monotonic() - started, 2),
+        "data": {"exitCode": proc.returncode, "tail": out[-4000:]},
+    }
+
+
 def check_controller_selftest(repo: Path, ctx: dict) -> dict:
     """Deterministic proof of the controller loop's CLI contracts.
 
@@ -1092,15 +1127,14 @@ def upsert_case_from_check(repo: Path, report: dict, check: dict) -> dict:
     fingerprint = f"{report.get('tier')}:{check_id}"
     title = f"[{report.get('tier')}] {check_id} failing: {str(check.get('detail') or '')[:160]}"
     scope_map = {
-        "unit.motion_harness": ["native/tests/", "native/src/rt_motion_policy.cpp"],
-        "unit.tex_copy_math": ["native/tests/", "native/src/"],
-        "static.hlsl_embed_drift": ["native/shaders/", "native/src/"],
+        "unit.renderer_tests": ["renderer/"],
+        "unit.abi_contract": ["renderer/tools/abi/", "renderer/docs/ABI.md"],
+        "static.shader_sources": ["renderer/crates/shaders/"],
         "static.scenario_schema": ["bench/scenarios/"],
-        "shader.sun_cone": ["native/tests/", "native/shaders/"],
-        "smoke.check": ["scripts/", "java-mod/", "native/"],
-        "core.check": ["scripts/", "java-mod/", "native/"],
-        "full.check": ["scripts/", "java-mod/", "native/"],
-        "integration.check": ["scripts/", "factory/", "java-mod/", "native/"],
+        "smoke.check": ["scripts/", "java-mod/", "renderer/"],
+        "core.check": ["scripts/", "java-mod/", "renderer/"],
+        "full.check": ["scripts/", "java-mod/", "renderer/"],
+        "integration.check": ["scripts/", "factory/", "java-mod/", "renderer/"],
         "integration.pid_scoped_refusal": ["scripts/", "factory/"],
         "integration.user_hold_refusal": ["factory/"],
         "guard.save_before": ["factory/"],
@@ -1268,34 +1302,29 @@ def check_context_budget(repo: Path) -> dict:
     }
 
 
-def check_hlsl_embed(repo: Path) -> dict:
+def check_shader_sources(repo: Path) -> dict:
+    """Every authored shader lives in the Rust crate and nothing embeds the deleted tree."""
     errors, rows = [], []
-    for src_name, hdr_name in HLSL_EMBEDS.items():
-        src = repo / "native" / "shaders" / src_name
-        hdr = repo / "native" / "src" / hdr_name
-        if not src.exists():
-            errors.append(f"missing source {rel(repo, src)}")
-            continue
-        if not hdr.exists():
-            errors.append(f"missing generated header {rel(repo, hdr)}")
-            continue
-        text = src.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        match = re.search(r"source sha256 = ([0-9a-f]{64})",
-                          hdr.read_text(encoding="utf-8", errors="replace"))
-        if not match:
-            errors.append(f"{rel(repo, hdr)}: source sha256 line missing")
-            continue
-        expected = match.group(1)
-        rows.append({"source": rel(repo, src), "header": rel(repo, hdr),
-                     "sha256": digest, "matches": digest == expected})
-        if digest != expected:
-            errors.append(f"{src_name}: generated header is stale ({expected[:12]} != {digest[:12]})")
+    hlsl_dir = repo / "renderer" / "crates" / "shaders" / "hlsl"
+    for slug in AUTHORED_SHADERS:
+        src = hlsl_dir / f"{slug}.hlsl"
+        found = src.is_file()
+        rows.append({"source": rel(repo, src), "present": found})
+        if not found:
+            errors.append(f"missing authored shader {rel(repo, src)}")
+    # A `include_str!` that still points into `native/` would break the next build
+    # after the W7 cutover. Catch it statically before cargo does.
+    for path in sorted((repo / "renderer" / "crates").rglob("*.rs")):
+        for line_no, line in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "include_str!" in line and "native/" in line:
+                errors.append(f"{rel(repo, path)}:{line_no}: include_str! still reads the deleted C++ tree")
     return {
-        "id": "static.hlsl_embed_drift", "name": "HLSL embed headers match source",
+        "id": "static.shader_sources", "name": "authored shaders live in the Rust crate",
         "status": "fail" if errors else "pass",
-        "detail": "; ".join(errors) if errors else f"{len(rows)} embed(s) in sync",
-        "data": {"rows": rows, "errors": errors},
+        "detail": ("; ".join(errors[:6]) if errors
+                   else f"{len(AUTHORED_SHADERS)} authored shader(s) in renderer/crates/shaders/hlsl"),
+        "data": {"rows": rows, "errors": errors, "expected": len(AUTHORED_SHADERS)},
     }
 
 
@@ -1452,22 +1481,24 @@ def check_client_kill_scope(repo: Path) -> dict:
 
 
 def check_sensors(repo: Path) -> dict:
-    """Static contract for the GPU sensors (offscreen self-tests + PIX capture)."""
+    """Static contract for the sensors that survived the W7 C++ cutover.
+
+    W7 deleted `native/tests/build-and-run-dx12host.ps1` and the PIX capture
+    sensor with the frozen tree. The replacement GPU lane is the manifest-driven
+    Rust probe runner (`scripts/gpu-probes.ps1` + `factory/gpu-probes.json`),
+    gated by `static.gpu_probes` and executed by the shader/gpu tiers; this check
+    covers the remaining scripts: the client watchdog and the world-template
+    installer.
+    """
     check_id = "static.sensors"
     errors, rows = [], []
-    dxh = repo / "native" / "tests" / "build-and-run-dx12host.ps1"
-    pix = repo / "native" / "tests" / "build-and-run-pix-capture.ps1"
-    fixture = repo / "native" / "tools" / "pix_present_test.cpp"
     requirements = {
-        "dx12host": (dxh, ["CHECK RESULT: PASS", "dxrSmokeTestStandalone",
-                           "nrcGiSelfTestStandalone", "fsr4SmokeTestStandalone",
-                           "rtDenoiseSmokeTestStandalone"]),
-        "pix-capture": (pix, ["take-capture", "save-capture", "save-screenshot",
-                              "CHECK RESULT: PASS", "SKIP (pixtool not installed)"]),
-        "pix-fixture": (fixture, ["D3D12CreateDevice", "Present", "FLIP_DISCARD"]),
         "client-watch": (repo / "scripts" / "client-watch.ps1",
                          ["IsHungAppWindow", "DEVICE LOST", "watch.json", "frozen",
                           "screenshots"]),
+        "world-template": (repo / "scripts" / "world-template.ps1",
+                           ["snapshot", "install", "status", "treeSha256",
+                            "bench-template"]),
     }
     for name, (path, markers) in requirements.items():
         if not path.exists():
@@ -1479,17 +1510,10 @@ def check_sensors(repo: Path) -> dict:
             rows.append({"file": rel(repo, path), "marker": marker, "found": found})
             if not found:
                 errors.append(f"{rel(repo, path)}: missing {marker!r}")
-    if dxh.exists():
-        text = dxh.read_text(encoding="utf-8", errors="replace").lower()
-        ok = "exit code" in text and "pass line" in text
-        rows.append({"file": rel(repo, dxh), "marker": "PASS-line classification contract",
-                     "found": ok})
-        if not ok:
-            errors.append("build-and-run-dx12host.ps1 must document PASS-line (not exit-code) classification")
     return {
-        "id": check_id, "name": "GPU sensor scripts carry deterministic contracts",
+        "id": check_id, "name": "surviving sensor scripts carry deterministic contracts",
         "status": "fail" if errors else "pass",
-        "detail": ("sensors verified: dx12host PASS-line contract + PIX capture artifacts"
+        "detail": ("sensors verified: client watchdog + world-template installer"
                    if not errors else "; ".join(errors[:5])),
         "data": {"rows": rows, "errors": errors},
     }
@@ -2532,8 +2556,16 @@ def check_abi_contract(repo: Path) -> dict:
         )
     if report.get("orphans") != contract["orphans"]:
         errors.append(f"orphans={report.get('orphans')} != {contract['orphans']}")
+    # W7 deleted the frozen C++ tree: the C++/Java type comparison can only run from a
+    # `cpp-reference-2026-12-13` checkout, and the generator reports 0 comparisons when
+    # it cannot run. 0 means "not executable here", never a smaller contract: the pinned
+    # count is still required whenever bridge sources are present.
+    cpp_present = (repo / "native" / "src").is_dir()
     if report.get("cppSigs") != contract["cppSigs"]:
-        errors.append(f"cppSigs={report.get('cppSigs')} != {contract['cppSigs']}")
+        if not cpp_present and report.get("cppSigs") == 0:
+            pass
+        else:
+            errors.append(f"cppSigs={report.get('cppSigs')} != {contract['cppSigs']}")
     exceptions = sorted(report.get("cppSigExceptions") or [])
     if exceptions != sorted(contract["cppSigExceptions"]):
         errors.append(
@@ -2574,6 +2606,12 @@ def check_abi_contract(repo: Path) -> dict:
         detail = "; ".join(errors[:5])
     else:
         addition_count = len(additions)
+        cpp_note = (
+            ""
+            if cpp_present
+            else " (C++ bridge comparison skipped: native/ absent after W7; "
+            "snapshot + manifest contract complete)"
+        )
         total_exports = report["frozenExports"] + addition_count
         detail = (
             f"{total_exports} exports ({report['frozenExports']} frozen + "
@@ -2581,7 +2619,7 @@ def check_abi_contract(repo: Path) -> dict:
             f"cpp_sigs={report['cppSigs']} "
             f"exceptions={len(exceptions)} unlisted=0 stale=0; descriptors "
             f"{report['signatures']}/{report['snapshot']}; additions={addition_count} "
-            f"mode={report['additionsMode']}; doc=fresh regen=safe"
+            f"mode={report['additionsMode']}; doc=fresh regen=safe{cpp_note}"
         )
     return {
         "id": check_id,
@@ -3014,7 +3052,7 @@ def check_feature_status(repo: Path) -> dict:
 
 def static_checks(repo: Path) -> list[dict]:
     checks = []
-    for fn in (check_hlsl_embed, check_scenarios, check_scripts, check_factory_state,
+    for fn in (check_shader_sources, check_scenarios, check_scripts, check_factory_state,
                check_context_budget, check_factory_instance, check_client_kill_scope,
                check_sensors, check_gpu_probes, check_gfx_scenes, check_offline_launch,
                check_world_template, check_spec_pins, check_abi_stub_audit,
@@ -3055,43 +3093,16 @@ def save_run(repo: Path, run_id: str, run: dict) -> None:
     atomic_write_json(run_dir(repo, run_id) / "run.json", run)
 
 
-def classify_motion(res: dict) -> tuple[str, str]:
-    if res.get("timedOut"):
-        return "error", "timeout"
-    if "BUILD FAILED" in res.get("stdoutTail", "") or "BUILD FAILED" in res.get("stderrTail", ""):
-        return "fail", "build failed"
-    if res.get("exitCode") != 0:
-        return "fail", f"exit {res.get('exitCode')}"
-    if "HARNESS PASS" in res.get("stdoutTail", ""):
-        return "pass", "HARNESS PASS"
-    return "fail", "HARNESS PASS line missing"
-
-
-def classify_texcopy(res: dict) -> tuple[str, str]:
-    if res.get("timedOut"):
-        return "error", "timeout"
-    if "BUILD FAILED" in res.get("stdoutTail", "") or "BUILD FAILED" in res.get("stderrTail", ""):
-        return "fail", "build failed"
-    if res.get("exitCode") != 0:
-        return "fail", f"exit {res.get('exitCode')}"
-    if "RESULT: PASS" in res.get("stdoutTail", ""):
-        return "pass", "RESULT: PASS"
-    return "fail", "RESULT: PASS line missing"
-
-
-def classify_suncone(res: dict) -> tuple[str, str]:
+def classify_renderer_tests(res: dict) -> tuple[str, str]:
+    """Classify `scripts/test-renderer.ps1` (CPU-only `cargo test --workspace`)."""
     if res.get("timedOut"):
         return "error", "timeout"
     out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
-    new = re.search(r"new authored cone shader\s*:\s*([0-9.]+)x\s*\((PASS|FAIL)\)", out)
-    old = re.search(r"old embedded 1-ray shader\s*:\s*([0-9.]+)x\s*\((.*?)\)", out)
-    if new and new.group(2) == "PASS" and res.get("exitCode") == 0:
-        if old and "FAIL: distance independent" not in old.group(2):
-            return "fail", "old 1-ray control unexpectedly passed (test invalid)"
-        return "pass", f"authored cone ratio {new.group(1)}x (old control {old.group(1) if old else '?'}x as expected)"
+    if "cargo test exit: 0" in out and "test result: FAILED" not in out:
+        return "pass", "cargo test --workspace green"
     fails = [line.strip() for line in out.splitlines()
-             if re.search(r"\bFAIL\b", line) and "old embedded 1-ray shader" not in line][:4]
-    return "fail", "; ".join(fails) or f"authored cone ratio missing/failed (exit {res.get('exitCode')})"
+             if line.strip().startswith(("FAILED", "error[", "error:"))][:4]
+    return "fail", "; ".join(fails) or f"cargo test exit {res.get('exitCode')}"
 
 
 def classify_check(res: dict) -> tuple[str, str]:
@@ -3116,50 +3127,6 @@ def classify_bench(res: dict) -> tuple[str, str]:
     fails = [line.strip() for line in out.splitlines()
              if "BENCH RESULT: FAIL" in line or line.strip().startswith("FAIL:")]
     return "fail", "; ".join(fails[:4]) or f"bench exit {res.get('exitCode')}"
-
-
-# The dx12host self-tests print PASS and then can crash during process teardown
-# (measured: dxr exits 2170, rtDenoise/nrcGi 0xC0000409 after printing PASS).
-# The sensor therefore classifies on these PASS lines, never on the exit code.
-DX12HOST_PASS_PATTERNS = {
-    "dxr": r"\[dxr-standalone\] DXR smoke: PASS",
-    "fsr4": r"\[fsr4-standalone\] FSR4 smoke: PASS.*provider='4\.1\.2'",
-    "rtdenoise": r"\[rt-denoise-standalone\] RayRegen smoke: PASS",
-    "nrcgi": r"\[nrc-gi-standalone\] PASS:",
-}
-
-
-def classify_dx12host(res: dict) -> tuple[str, str]:
-    if res.get("timedOut"):
-        return "error", "timeout"
-    out = res.get("stdoutTail", "") + "\n" + res.get("stderrTail", "")
-    if "BUILD FAILED" in out:
-        return "fail", "build failed"
-    missing = [name for name, pat in DX12HOST_PASS_PATTERNS.items() if not re.search(pat, out)]
-    fails = [line.strip() for line in out.splitlines()
-             if re.search(r"TEST \w+: FAIL", line)][:4]
-    if "CHECK RESULT: PASS" in out and not missing and not fails:
-        return "pass", "4 offscreen GPU self-tests PASS (PASS lines, not exit code)"
-    if fails:
-        return "fail", "; ".join(fails)
-    if missing:
-        return "fail", "missing PASS line(s): " + ", ".join(missing)
-    return "fail", "CHECK RESULT: PASS line missing"
-
-
-def classify_pixcapture(res: dict) -> tuple[str, str]:
-    if res.get("timedOut"):
-        return "error", "timeout"
-    out = res.get("stdoutTail", "")
-    if "CHECK RESULT: SKIP" in out:
-        return "skipped", "pixtool not installed"
-    if "BUILD FAILED" in out:
-        return "fail", "build failed"
-    if "CHECK RESULT: PASS" in out:
-        return "pass", "PIX GPU capture wpix+png saved"
-    fails = [line.strip() for line in out.splitlines()
-             if line.strip().startswith("TEST pix-capture: FAIL")][:2]
-    return "fail", "; ".join(fails) or f"pix capture exit {res.get('exitCode')}"
 
 
 def classify_build(res: dict) -> tuple[str, str]:
@@ -3668,7 +3635,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
 
     def static_steps(tier_prefix: bool = False):
         out = []
-        for sid, fn in (("static.hlsl_embed_drift", check_hlsl_embed),
+        for sid, fn in (("static.shader_sources", check_shader_sources),
                         ("static.scenario_schema", check_scenarios),
                         ("static.scripts_present", check_scripts),
                         ("static.factory_state", check_factory_state),
@@ -3709,7 +3676,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         args = ["-Fast"] if fast else []
         args += ["-Tag", f"factory-{tier_name}-{'-'.join([]) or ''}{{RUN}}".replace("--", "-"),
                  "-InstanceId", factory, "-PidScoped", "-ClientStateFile", state]
-        # DRED must be armed before device creation (native/src/dx12_device.cpp reads
+        # DRED must be armed before device creation (the Rust device layer reads
         # DX12_DRED at CreateDevice), otherwise a removal leaves no breadcrumbs and
         # CASE-0003's runtime.dred.breadcrumbs gate can never be satisfied.
         env = offline_client_env(repo, factory)
@@ -3752,32 +3719,30 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
     if tier in ("unit", "shader"):
         if tier == "unit":
             steps.extend([
-                ps_step("unit.motion_harness", "native/tests/build-and-run.ps1", [], 300, classify_motion),
-                ps_step("unit.tex_copy_math", "native/tests/build-and-run-tex-copy-math.ps1", [], 300, classify_texcopy),
+                ps_step("unit.renderer_tests", "scripts/test-renderer.ps1",
+                        ["-RepoRoot", str(repo)], 600, classify_renderer_tests),
+                {"kind": "py", "id": "unit.abi_contract", "fn": check_abi_contract},
                 {"kind": "py", "id": "unit.controller_selftest", "fn": check_controller_selftest},
             ])
             steps.extend(static_steps())
         if tier == "shader":
             # The shader tier carries the same static contracts as the other
-            # tiers so a sensor case can be accepted from its own report.
+            # tiers so a sensor case can be accepted from its own report, plus the
+            # CPU shader-catalog suite and the Rust GPU probes (see below).
             steps.extend(static_steps())
+        if tier == "shader":
+            # The shader tier carries the same static contracts as the other
+            # tiers so a sensor case can be accepted from its own report, plus the
+            # CPU shader-catalog suite and the shader-set Rust GPU probes.
+            steps.extend(static_steps())
+            steps.append(ps_step("shader.renderer_catalog", "scripts/test-renderer.ps1",
+                                 ["-RepoRoot", str(repo), "-Package", "redstone-shaders"],
+                                 300, classify_renderer_tests))
         if tier == "shader" or include_gpu:
-            run_root = runs_dir(repo)
-            fsr_dir = instance_dir(repo, factory_instance(repo)) / ".minecraft" / "dx12mod"
-            steps.append(ps_step("shader.dx12host", "native/tests/build-and-run-dx12host.ps1",
-                                 ["-RepoRoot", str(repo),
-                                  "-WorkDir", str(run_root / "{RUN}" / "dx12host"),
-                                  "-FsrDllDir", str(fsr_dir)], 420, classify_dx12host))
-            steps.append(ps_step("shader.pix_capture", "native/tests/build-and-run-pix-capture.ps1",
-                                 ["-RepoRoot", str(repo),
-                                  "-WorkDir", str(run_root / "{RUN}" / "pix")], 240,
-                                 classify_pixcapture, report_only=True))
-            steps.append(ps_step("shader.sun_cone", "native/tests/build-and-run-sun-cone.ps1",
-                                 ["4", "1.5"], 300, classify_suncone, report_only=True))
-            # The W7 blocker: after the C++ oracle lane is deleted, these Rust
-            # probes are what keeps the shader tier off the CPU. They are
-            # additive on the C++-present line and become the only GPU steps
-            # after the W7 merge.
+            # W7 deleted the C++ dx12host/PIX/sun-cone sensor scripts with the frozen
+            # tree. The Rust #[ignore] probes from factory/gpu-probes.json are the
+            # replacement GPU lane: `scripts/gpu-probes.ps1` builds the test binaries
+            # once and runs one probe per cargo-test process under the GPU lease.
             steps.extend(gpu_steps("shader"))
         return steps
     if tier == "gpu":
@@ -3799,12 +3764,12 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         return steps
     if tier == "gfx":
         # Safe, self-contained graphics benchmark: static scene contract -> build
-        # native/java -> deploy -> run scripts/gfx-suite.py -> gate the suite's
+        # renderer/java -> deploy -> run scripts/gfx-suite.py -> gate the suite's
         # safety/mask checks and the run-wide device-removal/DRED checks.
         steps.extend(static_steps())
         factory = factory_instance(repo)
         env = offline_client_env(repo, factory)
-        steps.append(ps_step("gfx.build_native", "scripts/build-native-26.4.ps1",
+        steps.append(ps_step("gfx.build_renderer", "scripts/build-renderer.ps1",
                              ["-RepoRoot", str(repo)], 900, classify_build))
         steps.append(ps_step("gfx.deploy", "scripts/deploy-dx12-26.4.ps1",
                              ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
@@ -3834,7 +3799,7 @@ def build_steps(repo: Path, tier: str, include_gpu: bool) -> list[dict]:
         steps.extend(static_steps())
         factory = factory_instance(repo)
         env = offline_client_env(repo, factory)
-        steps.append(ps_step("opt.build_native", "scripts/build-native-26.4.ps1",
+        steps.append(ps_step("opt.build_renderer", "scripts/build-renderer.ps1",
                              ["-RepoRoot", str(repo)], 900, classify_build))
         steps.append(ps_step("opt.deploy", "scripts/deploy-dx12-26.4.ps1",
                              ["-NoLaunch", "-RepoRoot", str(repo), "-InstanceId", factory],
@@ -4325,8 +4290,12 @@ def cmd_doctor(args) -> int:
     missing = [s for s in REQUIRED_SCRIPTS if not (repo / s).exists()]
     add("scripts", not missing, "missing: " + ", ".join(missing) if missing else f"{len(REQUIRED_SCRIPTS)} present",
         "restore scripts from the repo")
-    tests = repo / "native" / "tests"
-    add("native-tests", tests.is_dir(), str(tests), "harness scripts live there")
+    renderer = repo / "renderer"
+    add("renderer", (renderer / "Cargo.toml").is_file(), str(renderer),
+        "the Rust renderer is the only native tree after W7")
+    cargo_probe = probe(["cargo", "--version"], repo)
+    add("cargo", cargo_probe["ok"], cargo_probe["stdout"] or cargo_probe["stderr"][:120],
+        "install the Rust 1.100 toolchain (renderer/rust-toolchain.toml)", kind="warn")
     policy_path = repo / "factory" / "policy.json"
     try:
         read_json(policy_path)
@@ -4389,16 +4358,13 @@ def cmd_doctor(args) -> int:
         except FactoryError as exc:
             add("factory client ownership", False, exc.message,
                 "check scripts/factory-client.ps1", kind="warn")
-    for name, path, hint in (
-            ("dx12host sensor", repo / "native" / "tests" / "build-and-run-dx12host.ps1",
-             "offscreen GPU self-tests (shader tier; PASS-line classified)"),
-            ("pix capture sensor", repo / "native" / "tests" / "build-and-run-pix-capture.ps1",
-             "PIX pixtool capture sensor (shader tier; requires PIX, Present-delimited target)")):
-        add(name, path.exists(), rel(repo, path) if path.exists() else "missing", hint, kind="warn")
     vcvars = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
     add("vcvars64", vcvars.exists(), str(vcvars), "install MSVC 2022 Build Tools", kind="warn")
-    dxc = repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll"
-    add("dxc", dxc.exists(), str(dxc), "the sun-cone harness loads tools/dxc", kind="warn")
+    dxc = next((p for p in (repo / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll",
+                            repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll")
+                if p.exists()), repo.parent / "tools" / "dxc" / "bin" / "x64" / "dxcompiler.dll")
+    add("dxc", dxc.exists(), str(dxc),
+        "renderer/crates/shaders/build.rs needs dxc.exe for build-time DXIL", kind="warn")
     try:
         gpu_env = gpu_environment(repo)
         gpu_manifest = load_gpu_probes(repo)
@@ -4424,8 +4390,8 @@ def cmd_doctor(args) -> int:
     except Exception as exc:
         add("rust gpu probes", False, f"probe environment/manifest error: {exc}",
             "fix factory/gpu-probes.json", kind="warn")
-    dll = repo / "native" / "build-native" / "bin" / "dx12_mc.dll"
-    add("built DLL", dll.exists(), str(dll), "run scripts/build-native-26.4.ps1", kind="warn")
+    dll = repo / "renderer" / "out" / "dx12_mc.dll"
+    add("built DLL", dll.exists(), str(dll), "run scripts/build-renderer.ps1", kind="warn")
     hold = hold_view(repo)
     add("user hold", not hold.get("held"), hold.get("reason") or "not held",
         "use `client release` after playing", kind="warn")

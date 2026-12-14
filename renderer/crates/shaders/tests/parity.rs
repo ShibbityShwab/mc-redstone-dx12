@@ -17,6 +17,16 @@
 //!
 //! Evidence and the remaining gaps are in
 //! `renderer/docs/SHADER-PARITY-AUDIT-2026-12-14.md`.
+//!
+//! The frozen tree is not part of the working copy after the W7 cutover, so the
+//! oracle-dependent tests below read it from a tag checkout and **skip with a printed
+//! note** when none is configured:
+//!
+//! ```powershell
+//! git worktree add ..\cpp-oracle cpp-reference-2026-12-13
+//! $env:REDSTONE_CPP_ORACLE_ROOT = (Resolve-Path ..\cpp-oracle).Path
+//! cargo test -p redstone-shaders
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,9 +46,42 @@ fn repo_root() -> PathBuf {
 }
 
 fn read(relative: &str) -> String {
-    let path = repo_root().join(relative);
+    let base = if relative.starts_with("native/") {
+        oracle_root().unwrap_or_else(|| {
+            panic!(
+                "{relative} needs the frozen C++ tree: set REDSTONE_CPP_ORACLE_ROOT \
+                 to a cpp-reference-2026-12-13 checkout"
+            )
+        })
+    } else {
+        repo_root()
+    };
+    let path = base.join(relative);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// Root of a checkout that still has the frozen C++ tree, if one is available.
+///
+/// `REDSTONE_CPP_ORACLE_ROOT` wins; otherwise the current checkout is used when its
+/// `native/` directory still exists (pre-W7 branches and tag worktrees).
+fn oracle_root() -> Option<PathBuf> {
+    let root = std::env::var_os("REDSTONE_CPP_ORACLE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(repo_root);
+    root.join("native").is_dir().then_some(root)
+}
+
+/// Skip the calling test, loudly, when no frozen C++ oracle checkout is available.
+fn skip_without_oracle(what: &str) -> bool {
+    if oracle_root().is_some() {
+        return false;
+    }
+    eprintln!(
+        "{what}: skipped - frozen C++ oracle tree absent \
+         (set REDSTONE_CPP_ORACLE_ROOT to a cpp-reference-2026-12-13 checkout)"
+    );
+    true
 }
 
 fn sha(text: &str) -> String {
@@ -272,16 +315,18 @@ fn authored(id: ShaderId) -> &'static redstone_shaders::ShaderDesc {
 
 #[test]
 fn every_native_hlsl_source_is_catalogued() {
+    if skip_without_oracle("every_native_hlsl_source_is_catalogued") {
+        return;
+    }
     let mut native_hlsl = BTreeSet::new();
-    for entry in std::fs::read_dir(repo_root().join("native/shaders")).expect("native/shaders") {
+    let oracle = oracle_root().expect("skip_without_oracle guards this test");
+    for entry in std::fs::read_dir(oracle.join("native/shaders")).expect("native/shaders") {
         let path = entry.expect("dir entry").path();
         if path.extension().and_then(|extension| extension.to_str()) == Some("hlsl") {
-            native_hlsl.insert(
-                path.strip_prefix(repo_root())
-                    .expect("relative")
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
+            native_hlsl.insert(format!(
+                "native/shaders/{}",
+                path.file_name().expect("file name").to_string_lossy()
+            ));
         }
     }
     assert_eq!(
@@ -295,17 +340,18 @@ fn every_native_hlsl_source_is_catalogued() {
         "the frozen tree's authored HLSL inventory moved; map the new file in the catalog"
     );
     for relative in &native_hlsl {
-        // F1: the three RT libraries are now authored in the Rust crate; the frozen
-        // native copy is retained only as the oracle's checked-in text.
-        let moved = relative.replace("native/shaders/", "renderer/crates/shaders/hlsl/");
-        let matched = ALL_SHADERS.iter().any(|shader| {
-            shader.source_path == relative.as_str() || shader.source_path == moved.as_str()
-        });
-        let nrc_pinned = relative == "native/shaders/nrc_gi.hlsl"
-            && normalize_newlines(&read(relative)) == normalize_newlines(source(ShaderId::NrcGi));
-        assert!(
-            matched || nrc_pinned,
-            "{relative} has no catalog entry (matched={matched}, nrc_pinned={nrc_pinned})"
+        // W7 moved the last three authored sources into the catalog crate. The provenance
+        // link is now the crate-local row whose embedded text must equal the frozen bytes.
+        let file = relative.rsplit('/').next().expect("hlsl file name");
+        let local = format!("renderer/crates/shaders/hlsl/{file}");
+        let shader = ALL_SHADERS
+            .iter()
+            .find(|shader| shader.source_path == local)
+            .unwrap_or_else(|| panic!("{relative} has no catalog row at {local}"));
+        assert_eq!(
+            normalize_newlines(&read(relative)),
+            normalize_newlines(shader.source),
+            "{relative}: the catalog's embedded text is not byte-identical to the frozen source"
         );
     }
     // The harness-only diagnostic raygen is deliberately not part of the shipped catalog.
@@ -314,6 +360,9 @@ fn every_native_hlsl_source_is_catalogued() {
 
 #[test]
 fn generated_headers_match_their_recorded_hashes() {
+    if skip_without_oracle("generated_headers_match_their_recorded_hashes") {
+        return;
+    }
     let mut generated = BTreeSet::new();
     for shader in ALL_SHADERS {
         let Some(header) = shader.cpp_header else {
@@ -369,7 +418,8 @@ fn generated_headers_match_their_recorded_hashes() {
         }
     }
     let mut files = BTreeSet::new();
-    for entry in std::fs::read_dir(repo_root().join("native/src")).expect("native/src") {
+    let oracle = oracle_root().expect("skip_without_oracle guards this test");
+    for entry in std::fs::read_dir(oracle.join("native/src")).expect("native/src") {
         let path = entry.expect("dir entry").path();
         let name = path
             .file_name()
@@ -387,6 +437,9 @@ fn generated_headers_match_their_recorded_hashes() {
 
 #[test]
 fn inline_cpp_literals_are_accounted_for() {
+    if skip_without_oracle("inline_cpp_literals_are_accounted_for") {
+        return;
+    }
     let expected_symbols: BTreeMap<&str, BTreeSet<String>> = BTreeMap::from([
         (
             "native/src/fsr_ray_regeneration.cpp",
@@ -576,6 +629,9 @@ fn inline_cpp_literals_are_accounted_for() {
 
 #[test]
 fn blit_family_is_extracted_byte_for_byte() {
+    if skip_without_oracle("blit_family_is_extracted_byte_for_byte") {
+        return;
+    }
     // The 2026-12-14 follow-up: every literal in dx12_blit_shaders.h has an authored row. The
     // oracle compiles a prefix + body pair for the HDR variants, so the catalog embeds the exact
     // *translation unit* it compiles, not the two literals separately.
@@ -746,8 +802,12 @@ fn blit_family_is_extracted_byte_for_byte() {
 
 #[test]
 fn embedded_dxil_blobs_are_catalogued_and_pinned() {
+    if skip_without_oracle("embedded_dxil_blobs_are_catalogued_and_pinned") {
+        return;
+    }
     let mut blobs = BTreeSet::new();
-    for entry in std::fs::read_dir(repo_root().join("native/src")).expect("native/src") {
+    let oracle = oracle_root().expect("skip_without_oracle guards this test");
+    for entry in std::fs::read_dir(oracle.join("native/src")).expect("native/src") {
         let path = entry.expect("dir entry").path();
         let name = path
             .file_name()
@@ -851,6 +911,9 @@ fn embedded_dxil_blobs_are_catalogued_and_pinned() {
 
 #[test]
 fn pending_categories_and_source_only_are_pinned() {
+    if skip_without_oracle("pending_categories_and_source_only_are_pinned") {
+        return;
+    }
     assert!(
         ALL_SHADERS
             .iter()

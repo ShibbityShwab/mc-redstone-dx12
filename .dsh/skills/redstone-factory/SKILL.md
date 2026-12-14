@@ -47,13 +47,12 @@ arguments, runs without a shell, and returns one JSON object.
 
 ## Loop
 
-- Inner: `run start --tier unit` (~10 s CPU), `run wait`, `run report`. Use after every
-  native/static edit.
-- Shader: `run start --tier shader` (GPU lease). Runs the offscreen dx12host self-tests
-  (PASS-line classified), the PIX capture sensor (report-only) and the sun-cone harness
-  (report-only while CASE-0001 is red), plus the 21-probe Rust GPU subset from
-  `factory/gpu-probes.json`. The Rust probes are the GPU lane that survives the W7 C++
-  cutover; do not delete the C++ steps early.
+- Inner: `run start --tier unit` (CPU only; a warm `cargo test --workspace` is tens of
+  seconds), `run wait`, `run report`. Use after every renderer/static edit.
+- Shader: `run start --tier shader` (GPU lease). Static contracts + the Rust shader-catalog
+  suite + the 21-probe shader-set Rust `#[ignore]` GPU probes from `factory/gpu-probes.json`.
+  The C++ dx12host/PIX/sun-cone sensors were deleted with `native/` at W7;
+  `scripts/gpu-probes.ps1` is the GPU lane that replaced them.
 - Rust GPU probes: `run start --tier gpu` (GPU lease, no client). Builds the test binaries
   once, then runs one `#[ignore]` probe per cargo-test process (the D3D12 session is
   process-global) with `DX12_DEBUG_LAYER=1`, `DX12_DRED=1` and a per-probe

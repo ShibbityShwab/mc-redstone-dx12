@@ -11,12 +11,14 @@ that cost this project the most time. Read it fully before editing anything.
 mod (`java-mod/`) plus a native renderer behind `dx12_mc.dll`. The mod is the **adapter**; the native
 renderer is the product. Game logic stays vanilla Java.
 
-**Rewrite in progress (owner decision 2026-12-13).** The native renderer is being rewritten from scratch
-in Rust under `renderer/` (big-bang; the C++ tree `native/` is frozen reference at tag
-`cpp-reference-2026-12-13`, no new C++ features). The Rust DLL exports the same JNI ABI: **197 Java
-natives / 199 DLL exports** (2 orphan exports; `renderer/docs/ABI.md` is authoritative). Product,
-platform and non-goals live in `docs/PRODUCT.md`; per-subsystem porting contracts live in
-`renderer/docs/PORTING-MANIFEST*.md`.
+**Rust-only native tree since the W7 cutover (2026-12-14).** The native renderer is Rust under
+`renderer/`; the C++ tree `native/` was deleted from the working tree and exists only at tag
+`cpp-reference-2026-12-13` as provenance/oracle. There is no C++ build lane and no second native
+artifact: `renderer/out/dx12_mc.dll` is the only native output. The Rust DLL exports the same JNI ABI:
+**197 Java natives / 199 DLL exports** (2 orphan exports; `renderer/docs/ABI.md` is authoritative).
+Product, platform and non-goals live in `docs/PRODUCT.md`; per-subsystem porting contracts live in
+`renderer/docs/PORTING-MANIFEST*.md` (their `native/...` paths are provenance into that tag).
+The cutover record and rollback plan are in `docs/W7-CUTOVER-2026-12-14.md`.
 
 Do not port the Minecraft client itself: the game is Java. "All Rust" means the native layer.
 
@@ -31,8 +33,9 @@ Do not port the Minecraft client itself: the game is Java. "All Rust" means the 
    is not.
 3. **Edit Java with a real editor tool, never a PowerShell round-trip.** `[System.IO.File]::WriteAllText`
    with a BOM has broken the Gradle build more than once.
-4. **Native `fprintf(stderr)` / `dbgLog` never reach Minecraft's log.** They go to the file sink
-   `<workspace>\dll-diag.log` via `native/src/dx12_diag_log.h`. `<workspace>` is `$DX12_WORKSPACE` if
+4. **Native diagnostics never reach Minecraft's log.** They go to the file sink
+   `<workspace>\dll-diag.log` via the Rust diag crate (`renderer/crates/diag`, which reproduces the
+   frozen `dx12_diag_log` contract). `<workspace>` is `$DX12_WORKSPACE` if
    set (the deploy and bench scripts set it to the repo root), else the directory containing
    `dx12_mc.dll`, else the process working directory. Java `System.err` *does* reach `latest.log`.
    Choose the right channel or your evidence is invisible. The validation sink
@@ -66,15 +69,16 @@ Use this to pick **disjoint** file sets when running several agents at once.
 | Area | Files | Notes |
 |---|---|---|
 | Java backend core | `java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12RenderPassBackend.java`, `Dx12CommandEncoderBackend.java`, `Dx12GpuSurface.java`, `Dx12GpuTexture.java`, `Dx12GpuBuffer.java`, `Dx12Device.java` | one owner at a time |
-| Rust renderer | `renderer/crates/**`, `renderer/docs/**`, `scripts/build-renderer.ps1` | new native layer; C++ `native/` is frozen |
+| Rust renderer | `renderer/crates/**`, `renderer/docs/**`, `scripts/build-renderer.ps1`, `scripts/test-renderer.ps1` | the only native layer; C++ reference only at tag `cpp-reference-2026-12-13` |
 | RT / denoise driver (Java) | `dx12/Dx12RtShadowDriver.java`, `Dx12RtScene.java`, `Dx12HudTarget.java`, `DlssFrameCapture.java` | one owner |
 | Config / UI | `config/Dx12Config.java`, `gui/Dx12SettingsScreen.java`, `gui/Dx12VideoSettingsScreen.java`, `Dx12Mod.java`, `lang/*.json` | UI work groups here |
 | Mixins | `mixin/*.java` + `resources/redstonerender.mixins.json` | 33 mixins; every target must be `javap`-verified |
-| Native device layer | `native/src/dx12_device.{h,cpp}` | device, heaps, PSOs, barriers, copies |
-| Native passes | `dx12_surface.cpp`, `dx12_renderpass.cpp` (if present), `dx12_rt_scene.cpp`, `rt_gbuffer.*`, `rt_hand_denoise.*` | one owner per pass family |
-| AMD integrations | `fsr4_upscale.*`, `fsr_ray_regeneration.*`, `amd_fg.*`, `fsr_radiance_cache.*`, `nrc_gi.*`, `nrc_contract.*` | one owner per integration |
-| Shaders | `native/shaders/*.hlsl` + generated `*_hlsl.h` (via `shaders/embed-hlsl.ps1`) | regenerate the header, never hand-edit it |
-| JNI | `native/src/jni_bridge*.cpp` + `Dx12Native.java` | 197 natives / 199 exports; signatures must match both sides (`renderer/docs/ABI.md`) |
+| Device layer (Rust) | `renderer/crates/gpu/**` | device, heaps, PSOs, barriers, copies, swapchain |
+| Passes (Rust) | `renderer/crates/passes/**` | raster, HUD, blit, LOD, shader-pack bridge |
+| RT / denoise (Rust) | `renderer/crates/rt/**` | BLAS/TLAS, SBT, sun shadows, G-buffer, hand denoise, motion |
+| AMD integrations (Rust) | `renderer/crates/ffx/**` | FSR4, FG, RR, NRC; the one C++ SEH shim lives here |
+| Shaders | `renderer/crates/shaders/hlsl/*.hlsl` + `renderer/crates/shaders/build.rs` | build-time DXC; the `.hlsl` is the source of truth |
+| JNI | `renderer/crates/native/src/exports/**` + `Dx12Native.java` | 197 natives / 199 exports; signatures must match both sides (`renderer/docs/ABI.md`) |
 
 Nothing under `docs/` is executable; feel free to correct it.
 
@@ -89,18 +93,15 @@ $env:JAVA_HOME       = "<jdk-25>"
 $env:GRADLE_USER_HOME= "<gradle-home>"
 .\gradlew.bat build --no-daemon
 
-# Native (configure-if-needed + build; output native/build-native/bin/dx12_mc.dll,
-# also copied to native/out/dx12_mc.dll)
-.\scripts\build-native-26.4.ps1
-#   Everything machine-specific is a parameter or env var, resolved in this order:
-#   parameter > env > repo-relative default > legacy layout beside the repo > error.
-#   JDK:   -JdkHome / DX12_JDK_HOME / JAVA_HOME (JDK 25)
-#   NGX:   -NgxRoot / DX12_NGX_ROOT  (NVIDIA DLSS SDK, not committed)
-#   CMake/Ninja/MSVC: -CmakeExe/-NinjaExe/-VcVars or DX12_CMAKE/DX12_NINJA/DX12_VCVARS
-#   `-Configure` forces a fresh CMake configure, `-Clean` runs `ninja -t clean`.
-
-# Rust renderer (the rewrite target; output renderer/out/dx12_mc.dll)
+# Rust renderer (the only native tree; output renderer/out/dx12_mc.dll)
 .\scripts\build-renderer.ps1
+
+# Rust CPU test suite (no GPU, no client; GPU probes are #[ignore]d in the source)
+.\scripts\test-renderer.ps1
+#   Everything machine-specific is a parameter or env var, resolved in this order:
+#   parameter > env > repo-relative default > error. MSVC is resolved by scripts\common.ps1
+#   (-VcVars / DX12_VCVARS); DXC is discovered by renderer/crates/shaders/build.rs
+#   (DX12_DXC_EXE / DX12_DXC_DIR / tools/dxc).
 
 # Deploy (packages jar + DLL into a Prism instance and relaunches)
 .\scripts\deploy-dx12-26.4.ps1 -SkipBuild
@@ -213,13 +214,16 @@ Read these before touching the corresponding area — they are all real, and sev
 
 The pre-Rust C++ backlog is archived at `docs/archive/AGENTS-BACKLOG-2026-12-09.md` (all items
 closed; kept as evidence). The current backlog is the Rust rewrite waves in `docs/PRODUCT.md` and
-`renderer/docs/PORTING-MANIFEST.md`. No new C++ features are accepted.
+`renderer/docs/PORTING-MANIFEST.md`. The W7 cutover deleted the C++ tree; no new C++ features are
+accepted and there is no C++ build lane to revive. Open W7 follow-ups (Rust GPU sensor runner,
+pending-shader ports) are listed in `docs/W7-CUTOVER-2026-12-14.md`.
 
 ---
 
 ## 8. Environment bootstrap
 
-* JDK 25, MSVC 2022 BuildTools, CMake, Ninja, DXC (x64).
+* JDK 25, MSVC 2022 BuildTools, Rust 1.100 (pinned by `renderer/rust-toolchain.toml`), DXC (x64)
+  for build-time shader compilation. CMake/Ninja are no longer needed.
 * A Prism Launcher instance with Minecraft 26.4 + Fabric loader 0.20.1 + Fabric API 0.169.2+26.4.
 * AMD FSR SDK 2.4.0 signed DLLs beside `dx12_mc.dll` (see README — not committed).
 * D3D12 debug layer: install the Windows optional capability `Tools.Graphics.DirectX` for validation runs.
@@ -253,15 +257,18 @@ had measured the wrong thing.
 not a second build system.
 
 - `python factory/cli.py doctor --json` before a work session: it reports whether PIX, RDTS/RGP, PresentMon,
-  the factory Prism instance, the built DLL, the client kill-scope contract and the GPU sensors are present.
-- `python factory/cli.py tick --tier unit` is the fast inner loop (~10 s CPU sensors -> cases). Explicit runs:
+  the factory Prism instance, the built Rust DLL, the client kill-scope contract, the test toolchain
+  (cargo, MSVC, DXC) and the Rust GPU-probe sensors are present.
+- `python factory/cli.py tick --tier unit` is the fast inner loop (Rust CPU suite -> cases; warm runs are
+  tens of seconds). Explicit runs:
   `run start --tier unit|shader|gpu|smoke|gfx|core|integration`, then `run wait --id <id>` and `run report --id <id> --json`.
   `gfx` runs the safe scene benchmark (`bench/scenes/*.json` via `scripts/gfx-suite.py`), gating
   `gfx.safety`/`gfx.masks` plus device-removal/DRED; scenes must be self-contained or the tier fails.
-  `shader` runs offscreen `dx12host` GPU self-tests + the PIX capture sensor + the shader-set Rust
-`#[ignore]` probes; `gpu` runs the complete 49-probe Rust suite offscreen (no client, lease held by the
-  factory; per-probe validation/DRED evidence from `factory/gpu-probes.json`). `integration` is the
-  client-lane acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
+  `shader` runs static contracts + the Rust shader-catalog suite + the shader-set Rust `#[ignore]` GPU
+  probes; `gpu` runs the complete 51-probe Rust suite offscreen (no client, lease held by the factory;
+  per-probe validation/DRED evidence from `factory/gpu-probes.json`). The C++ `dx12host`/PIX/sun-cone
+  sensors were deleted with `native/` at W7; `scripts/gpu-probes.ps1` is the GPU lane that replaced them.
+  `integration` is the client-lane acceptance tier (refusal proofs + save guard + one PID-scoped smoke run).
 - **Agents must not compose PowerShell one-liners for factory work.** Call the CLI; it invokes existing
   scripts with `powershell.exe -File` and argument lists, so quoting and 5.1 pitfalls stay out of agent text.
 - GPU/client work takes a lease stored in the shared git directory (`lease acquire --kind gpu|client`).

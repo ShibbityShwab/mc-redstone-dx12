@@ -1,8 +1,8 @@
 # Resolve dx12_mc.dll module-relative offsets to function + source line.
 #
 # hs_err / dump frames report module offsets like `dx12_mc.dll+0x9b096`. This
-# script feeds them to llvm-symbolizer with the PDB the native build now emits
-# (scripts/build-native-26.4.ps1 -Configure sets /Zi + /DEBUG).
+# script feeds them to llvm-symbolizer with the PDB the Rust build emits
+# (scripts/build-renderer.ps1 copies redstone_native.pdb beside the DLL).
 #
 # Usage:
 #   .\scripts\symbolize.ps1 0x9b096 0xEA020
@@ -10,7 +10,7 @@
 param(
     [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
     [string[]] $Offsets,
-    [string] $Dll = (Join-Path $PSScriptRoot '..\native\build-native\bin\dx12_mc.dll'),
+    [string] $Dll = (Join-Path $PSScriptRoot '..\renderer\out\dx12_mc.dll'),
     [string] $Symbolizer = 'C:\Program Files\LLVM\bin\llvm-symbolizer.exe'
 )
 
@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $Symbolizer)) {
 }
 $pdbPath = [IO.Path]::ChangeExtension($dllPath, '.pdb')
 if (-not (Test-Path -LiteralPath $pdbPath)) {
-    Write-Warning "no PDB beside $dllPath; rebuild with scripts/build-native-26.4.ps1"
+    Write-Warning "no PDB beside $dllPath; rebuild with scripts/build-renderer.ps1"
 }
 
 foreach ($raw in $Offsets) {

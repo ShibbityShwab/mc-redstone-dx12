@@ -7,7 +7,7 @@
 #     . (Join-Path $PSScriptRoot 's5-lib.ps1')
 #
 # Evidence channels (see AGENTS.md section 2 item 4):
-#   * dll-diag.log   - native C++ diag (rt-shadow scene census, rt-shadow/rt-hand ok lines)
+#   * dll-diag.log   - native diag (Rust renderer; same file-sink contract as the frozen C++ tree)
 #   * latest.log     - Java System.err ([dx12-diag] draws=, bench rows, configureSurface)
 #   * WDDM perf counters - per-process GPU memory + per-engine 3D utilisation for the javaw PID
 #   * DXGI QueryVideoMemoryInfo - adapter budget/available. NOTE: this query is process-scoped
