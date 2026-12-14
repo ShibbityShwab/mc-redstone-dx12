@@ -163,6 +163,14 @@ function New-FixtureRow([string]$Id, [string]$Raw, [string]$Hand, [string]$Resol
 #                 `[rt-denoise] dispatch ok: ... route=direct-diffuse signal=RGBA16F(radiance)`.
 #   * present callback: C++ `presentCallback stats: ... fails=0`, Rust `[dx12-fg] ... stats:
 #                 ... hudFailures=0` (Rust's equivalent HUD-callback failure counter).
+#   * HUD composite: the frozen C++ oracle and the Rust renderer both emit
+#                 `[dx12-hud] composite ok ...` from the BLIT route only. With the shipped
+#                 all-on profile the FG present callback owns the HUD (the blit route is
+#                 skipped; C++ logs `composite skipped in blit: HUD is composited after FG
+#                 interpolation`), so the gate also accepts the callback's own success
+#                 evidence: `hudRoute=callback ... hudCbDraws=N (N>0) ... hudFailures=0`.
+#                 A callback with zero draws, a failed route, or `hudRoute=blit` without the
+#                 blit composite line is still a failure.
 function Get-NoRegressionChecks([bool]$FastOnly) {
     $checks = @(
         @{ Name = 'latest.log: dx12 backend up'; Source = 'latest'; Pattern = 'configureSurface: .* ok=true\b' },
@@ -170,7 +178,7 @@ function Get-NoRegressionChecks([bool]$FastOnly) {
         @{ Name = 'latest.log: hand-denoise dispatch'; Source = 'latest'; Pattern = '\[rt-shadow\] first hand-denoised dispatch ok' },
         @{ Name = 'latest.log: sun cone ratio=1.00'; Source = 'latest'; Pattern = 'sun cone: rt_sun_angle=.*ratio=1\.00\b' },
         @{ Name = 'dll-diag: FSR4 blit-path dispatch'; Source = 'diag'; Pattern = '\[dx12-fsr\] blit-path dispatch ok' },
-        @{ Name = 'dll-diag: HUD composite'; Source = 'diag'; Pattern = '\[dx12-hud\] composite ok' },
+        @{ Name = 'dll-diag: HUD composite'; Source = 'diag'; Pattern = '(?:\[dx12-hud\] composite ok|\[dx12-fg\] stats: .*\bhudRoute=callback\b.*\bhudCbDraws=[1-9]\d*\b.*\bhudFailures=0\b)' },
         @{ Name = 'dll-diag: TLAS built, tlasFail=0'; Source = 'diag'; Pattern = 'rt-shadow scene: .*tlasFail=0\b' }
     )
     if (-not $FastOnly) {
@@ -254,6 +262,7 @@ if ($SelfTest) {
         @{ N = 'latest.log: sun cone ratio=1.00'; L = '[rt-shadow] sun cone: rt_sun_angle=0.2670deg rt_samples=4 | denoiser angularRadius=0.0023rad=0.1345deg -> ratio=1.00 (must be ~1.0)' },
         @{ N = 'dll-diag: FSR4 blit-path dispatch'; L = '[dx12-fsr] blit-path dispatch ok #3000: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=2 reset=0' },
         @{ N = 'dll-diag: HUD composite'; L = '[dx12-hud] composite ok #3000: hud=1280x720 backbuf=1280x720' },
+        @{ N = 'dll-diag: HUD composite'; L = '[dx12-fg] stats: rendered=179 generated=195 presented=374 appPresents=196 frameID=179 prepareOk=179 prepareFail=0 uplift=2.09x hudRouteCfg=callback gatePx=0.0 interpolation=on hudRoute=callback hudCbPresents=388 hudCbCopies=388 hudCbDraws=388 hudShadowCopies=179 hudFailures=0 hudMismatch=0.00% hudArmed=1 hudFailed=0' },
         @{ N = 'dll-diag: TLAS built, tlasFail=0'; L = 'rt-shadow scene: sections=1196 built=2026 tris=1276706 tlasSlot=0 tlasFail=0' },
         @{ N = 'dll-diag: rt-shadow ok (spp/built)'; L = 'rt-shadow ok #600: 857x482 tlasSlot=0 built=2026 tris=1276706 shader=authored spp=4 sunAngle=0.27deg' },
         # C++ oracle and Rust renderer forms of the three W7-audit drift lines:
@@ -276,7 +285,10 @@ if ($SelfTest) {
         @{ N = 'dll-diag: Ray Regeneration direct-diffuse'; L = '[rt-denoise] dispatch ok: 857x482 route=legacy signal=R16_FLOAT(visibility) frame=8' },
         @{ N = 'dll-diag: Frame Generation 2.00x'; L = '[dx12-fg] stats: rendered=100 presented=150 uplift=1.50x prepareFail=0' },
         @{ N = 'dll-diag: FG HUD callback fails=0'; L = '[dx12-fg] stats: rendered=1 generated=1 presented=2 hudFailures=2 hudFailed=1' },
-        @{ N = 'dll-diag: FG HUD callback fails=0'; L = '[dx12-fg] presentCallback stats: calls=300 copies=300 fails=2 armed=1' }
+        @{ N = 'dll-diag: FG HUD callback fails=0'; L = '[dx12-fg] presentCallback stats: calls=300 copies=300 fails=2 armed=1' },
+        @{ N = 'dll-diag: HUD composite'; L = '[dx12-fg] stats: rendered=179 generated=195 presented=374 frameID=179 prepareFail=0 hudRoute=callback hudCbPresents=388 hudCbCopies=388 hudCbDraws=0 hudShadowCopies=179 hudFailures=0 hudArmed=1 hudFailed=0' },
+        @{ N = 'dll-diag: HUD composite'; L = '[dx12-fg] stats: rendered=179 generated=195 presented=374 frameID=179 prepareFail=0 hudRoute=callback hudCbPresents=388 hudCbCopies=388 hudCbDraws=388 hudShadowCopies=179 hudFailures=2 hudArmed=1 hudFailed=1' },
+        @{ N = 'dll-diag: HUD composite'; L = '[dx12-fg] stats: rendered=179 generated=195 presented=374 frameID=179 prepareFail=0 hudRoute=blit hudCbPresents=0 hudCbCopies=0 hudCbDraws=388 hudShadowCopies=179 hudFailures=0 hudArmed=0 hudFailed=0' }
     )
     foreach ($p in $positive) {
         Check-That (Test-CheckLine $byName[$p.N] $p.L) ("pattern matches: " + $p.N + " :: " + $p.L.Substring(0, [Math]::Min(60, $p.L.Length)))
@@ -380,7 +392,18 @@ $maskMissing = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $current.Count; $i++) {
     $row = $current[$i]
     $base = Find-BaselineRow $row $i
-    if ($null -eq $base) { Fail ("row $i (" + $row.id + ") has no baseline counterpart"); continue }
+    if ($null -eq $base) {
+        $hint = if ($Fast) {
+            ' (a -Fast run compares the smoke row with baseline id t-09000; was baseline-matrix.jsonl recorded from sun-times.json?)'
+        } else { '' }
+        Fail ("row $i (" + $row.id + ") has no baseline counterpart" + $hint)
+        continue
+    }
+    if (-not $Fast -and [string]$base.id -ne [string]$row.id) {
+        Fail ("row $i baseline id '" + $base.id + "' does not match scenario id '" + $row.id +
+            "' (was baseline-matrix.jsonl recorded from a different scenario file?)")
+        continue
+    }
     $bits = @()
     if ($null -ne $row.fps -and $null -ne $base.fps -and [double]$base.fps -gt 0) {
         $d = 100.0 * ([double]$row.fps - [double]$base.fps) / [double]$base.fps

@@ -94,6 +94,24 @@ is a user-facing configuration, not a baseline.
   ≥60 fps gate. GPU tier `RUN-20261214-172208-7a11c4` passes **51/51**. Owner accepted the documented
   dynamic cloud/foliage residual and private unsigned AMD-DLL distribution; technical residuals remain
   in `docs/W7-FINAL-CANDIDATE-2026-12-14.md` §6.
+- **Post-cutover factory smoke triage (2026-12-14).** The first post-W7 factory smoke
+  (`RUN-20261214-172537-4c4b37`, git `bdf53d7`) failed on three independent items.
+  (1) **G8 mask readbacks were empty** because `dx12RtMaskStats` (and `rt_band_stats`) rejected
+  any readback while a bridge encoder was flagged open; the P61 deferred async submit leaves
+  it flagged open on the client tick. The rejection was removed (the readback owns its
+  allocator/list and fence wait; the oracle readbacks regardless) — see
+  `renderer/docs/JNI-BRIDGE.md` row 41 and the extended GPU probes.
+  (2) The **`dll-diag: HUD composite` gate** only matched the blit-route line; the shipped
+  all-on profile uses the FG present callback (run evidence: 9 × `hudRoute=callback …
+  hudCbDraws=1990 … hudFailures=0`, arm self-test mismatch 0.00%), so `check.ps1` now also
+  accepts that callback success evidence.
+  (3) **`bench/baseline-matrix.jsonl` at `bdf53d7` was recorded from `sun-sweep.json`**
+  (10 rows `sun-*`), not the canonical `sun-times.json` baseline whose `t-09000` row
+  `check.ps1 -Fast` compares `smoke` with, and it contains no mask series;
+  `baseline-median.ps1` now refuses mask-less baselines. Build, 650 Rust tests, fmt, clippy
+  and `check.ps1 -SelfTest` (44 checks) pass CPU-only; **the Rust baseline recording and a
+  fresh smoke/client run remain for the client lane**. Details:
+  [FACTORY-SMOKE-G8-2026-12-14.md](FACTORY-SMOKE-G8-2026-12-14.md).
 - **Previous refresh (history, superseded).** `swarm/w7-refresh` merged `d6bc3f6` and then
   `e25f2bf` (`cf1c0e7`): the RR-cloud fix, the 51-probe GPU tier, the transactional install +
   install QA, the FFX SEH waiver and the owner packet; CPU evidence was build 3,134,464 B,

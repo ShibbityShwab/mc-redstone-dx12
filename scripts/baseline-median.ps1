@@ -180,6 +180,33 @@ for ($r = 0; $r -lt $n; $r++) {
     $sample.fps = [math]::Round($median, 6)
     $rows.Add($sample)
 }
+
+# Refuse to freeze a baseline with empty mask series. A baseline recorded while the Rust
+# mask readback was returning null cannot gate mask regressions afterwards (gate G8): the
+# committed 2026-12-14 baseline had to be discarded for exactly that reason. Every row
+# whose effective config enables rt_shadows must carry parseable mask series for the
+# stages that config enables. The series tokens are "frame=mean" pairs.
+$missingMasks = New-Object System.Collections.Generic.List[string]
+foreach ($row in $rows) {
+    $cfg = $row.effectiveConfig
+    $rt = if ($null -ne $cfg) { [string]$cfg.rt_shadows } else { '' }
+    if ($rt -ne '1') { continue }
+    foreach ($field in @('maskRaw', 'maskHand', 'maskResolved')) {
+        if ($field -eq 'maskHand' -and $null -ne $cfg -and [string]$cfg.rt_hand_denoise -eq '0') { continue }
+        if ($field -eq 'maskResolved' -and $null -ne $cfg -and [string]$cfg.rt_denoise -eq '0') { continue }
+        $series = [string]$row.$field
+        if ($series -notmatch '(?:^|\s)\d+=[-+0-9.eE]+(?:\s|$)') {
+            $missingMasks.Add(([string]$row.id + ':' + $field)) | Out-Null
+        }
+    }
+}
+if ($missingMasks.Count -gt 0) {
+    $detail = ($missingMasks | Select-Object -First 8) -join ', '
+    throw ("REFUSED: baseline rows at rt_shadows=1 have no parseable mask series ($detail; " +
+        "$($missingMasks.Count) missing). A baseline recorded without mask data cannot gate " +
+        "mask regressions - fix dx12RtMaskStats first (renderer/docs/JNI-BRIDGE.md row 41).")
+}
+
 $lines = $rows | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 20 }
 [IO.File]::WriteAllLines($out, $lines, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ("baseline updated (median of {0} runs): {1}" -f $Runs, $out)

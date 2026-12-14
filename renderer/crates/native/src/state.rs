@@ -3469,8 +3469,14 @@ impl Bridge {
     /// `dx12RtMaskStats`: the blocking five-band readback of a mask texture.
     ///
     /// Returns `Ok(None)` (Java logs "mask readback unavailable") for every rejection: an invalid
-    /// handle, a texture of the wrong format, or a session with an open list (the readback waits on
-    /// the queue and would deadlock against its own recording).
+    /// handle, a texture of the wrong format, or a failed readback.
+    ///
+    /// The readback must NOT be gated on the bridge's encoder `is_open()` state. It runs through
+    /// `rt::stats::read_rows`, which owns a fresh `CommandContext`/allocator/list and waits on its
+    /// own queue ticket; it never waits on a caller's recording. In the shipped profile Java
+    /// samples on the client tick while the previous frame's async submit still leaves the
+    /// bridge encoder flagged open (P61 deferred settlement), so an open-list rejection silently
+    /// emptied every mask series (the oracle readbacks regardless). See JNI-BRIDGE.md row 41.
     fn rt_mask_stats(
         &mut self,
         texture: u64,
@@ -3478,10 +3484,7 @@ impl Bridge {
         label: &str,
     ) -> Result<Option<String>, BridgeError> {
         let Bridge {
-            session,
-            encoders,
-            objects,
-            ..
+            session, objects, ..
         } = self;
         let Some(session) = session.as_mut() else {
             redstone_diag::log(
@@ -3490,14 +3493,6 @@ impl Bridge {
             );
             return Ok(None);
         };
-        if encoders.values().any(|encoder| encoder.context.is_open()) {
-            redstone_diag::log(
-                Level::Warn,
-                "[dx12-native] dx12RtMaskStats: skipped while a command list is open (it would wait \
-                 on its own recording)",
-            );
-            return Ok(None);
-        }
         let texture = match objects.get(texture)? {
             Object::Texture(texture) => texture,
             other => {
@@ -3705,10 +3700,7 @@ impl Bridge {
         what: &'static str,
     ) -> Result<Option<String>, BridgeError> {
         let Bridge {
-            session,
-            encoders,
-            objects,
-            ..
+            session, objects, ..
         } = self;
         let Some(session) = session.as_mut() else {
             redstone_diag::log(
@@ -3717,13 +3709,6 @@ impl Bridge {
             );
             return Ok(None);
         };
-        if encoders.values().any(|encoder| encoder.context.is_open()) {
-            redstone_diag::log(
-                Level::Warn,
-                format!("[dx12-native] {what}: skipped while a command list is open"),
-            );
-            return Ok(None);
-        }
         let texture = match objects.get(texture) {
             Ok(Object::Texture(texture)) => texture,
             Ok(other) => {
@@ -11316,9 +11301,29 @@ mod tests {
         for needle in ["min=", "mean=", "max=", "penumbra=", "missProbe=", "wrote "] {
             assert!(summary.contains(needle), "missing {needle}: {summary}");
         }
+        // Shipped-profile regression (2026-12-14): the bench samples on the client tick while
+        // the bridge's deferred async-submit encoder is still flagged open. The readback owns
+        // its own allocator/list and queue-fence wait, so it must succeed with an open encoder
+        // too; a blanket `is_open` guard used to reject every mask readback in that state and
+        // left all maskRaw/maskHand/maskResolved series empty.
+        let encoder = create_command_encoder().expect("command encoder");
+        begin_command_list(encoder, None).expect("begin");
+        let open_list_summary = rt_mask_stats(visibility, "mask-abi-open", "test")
+            .expect("mask stats with an open encoder")
+            .expect("an open bridge encoder must not skip the mask readback");
+        assert!(
+            open_list_summary.contains("mean="),
+            "missing summary: {open_list_summary}"
+        );
+        end_command_list(encoder).expect("end list");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the open-list readback submission must complete"
+        );
+        destroy_command_encoder(encoder);
         // An unknown handle is an error at this layer (the export turns it into `null`, not a
-        // throw). If a sibling test happens to hold an open list, the open-list guard returns
-        // `Ok(None)` first; that is also a rejection, so accept both shapes.
+        // throw).
         let rejection = rt_mask_stats(0, "mask-abi", "bad");
         assert!(
             rejection.map(|value| value.is_none()).unwrap_or(true),
@@ -11392,6 +11397,26 @@ mod tests {
             rejection.map(|value| value.is_none()).unwrap_or(true),
             "handle 0 must not produce a summary"
         );
+
+        // Same shipped-profile open-encoder case as the mask probe: the five-band readback
+        // must not be gated on the bridge's deferred-submit `is_open()` flag.
+        let encoder = create_command_encoder().expect("command encoder");
+        begin_command_list(encoder, None).expect("begin");
+        let open_radiance = rt_radiance_stats(radiance, "rt-lighting-open", "abi")
+            .expect("radiance stats with open encoder")
+            .expect("open bridge encoder must not skip radiance stats");
+        assert!(open_radiance.contains("5-band"), "{open_radiance}");
+        let open_reflection = rt_reflection_stats(reflection, "rt-reflection-open", "abi")
+            .expect("reflection stats with open encoder")
+            .expect("open bridge encoder must not skip reflection stats");
+        assert!(open_reflection.contains("5-band"), "{open_reflection}");
+        end_command_list(encoder).expect("end list");
+        let value = submit(encoder).expect("submit");
+        assert!(
+            wait_for_fence(encoder, value, 5_000_000_000).expect("fence wait"),
+            "the open-list band-stats submission must complete"
+        );
+        destroy_command_encoder(encoder);
 
         let log = std::fs::read_to_string(redstone_diag::log_path()).unwrap_or_default();
         for needle in [
