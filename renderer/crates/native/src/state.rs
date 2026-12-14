@@ -2023,6 +2023,32 @@ impl Bridge {
         self.session.as_ref().ok_or(BridgeError::NotInitialized)
     }
 
+    /// Release every GPU object this process bridge owns and drop the session.
+    ///
+    /// [`BRIDGE`] is a `OnceLock`, so nothing drops it when the process exits: a validation
+    /// session would never see `[val-session] end` and the debug layer would print its
+    /// process-exit live-object inventory instead (GPU run `RUN-20261214-141420-d69ea3` failed
+    /// 17 native probes with `session 1: incomplete` although every one of them passed). ABI v1
+    /// has no device-teardown export (`renderer/docs/JNI-BRIDGE.md` §5 item 11), so this is the
+    /// GPU probes' explicit teardown; it is also what a future `dx12DestroyDevice` would call.
+    ///
+    /// The object/encoder/surface tables are dropped before the session on purpose: the device's
+    /// `Drop` writes the validation inventory and the `[val-session] end` line, and releasing the
+    /// resources first keeps that inventory honest instead of reporting them as live.
+    #[cfg(test)]
+    fn release_probe_gpu_state(&mut self) {
+        self.surfaces = HandleTable::default();
+        self.queries = HandleTable::default();
+        self.pipelines = HandleTable::default();
+        self.compute_pipelines = HandleTable::default();
+        self.active_surface = None;
+        self.parallel = Default::default();
+        self.objects = HandleTable::default();
+        self.encoders = HandleTable::default();
+        // Last: `Device::drop` ends the validation session (inventory + `[val-session] end`).
+        self.session = None;
+    }
+
     // -- device queries ----------------------------------------------------
 
     /// `dx12CreateDevice`: create (or reuse) the session, run the oracle's resource self-test and
@@ -10091,6 +10117,67 @@ mod tests {
     use super::*;
     use redstone_gpu::GpuFormat;
 
+    /// The `GpuFormat` ordinals the RT exports classify by (`redstone_rt::stats`).
+    ///
+    /// `42` is `RGB16_FLOAT`, which D3D12 approximates to the *same* `R16G16B16A16_FLOAT`
+    /// resource as `43` (`RGBA16_FLOAT`) — but the readbacks compare the Java ordinal on purpose,
+    /// because that is the format the game's driver actually creates. Three probes were written
+    /// with 42 while claiming "RGBA16F" and the GPU tier correctly rejected their readbacks
+    /// (`unexpected mask format (ordinal 42; want RGBA16_FLOAT or R16_FLOAT)`); use these names
+    /// instead of the raw numbers.
+    const FMT_R16_FLOAT: i32 = 40;
+    const FMT_RGBA16_FLOAT: i32 = 43;
+    const FMT_R32_FLOAT: i32 = 44;
+
+    /// One `#[ignore]` GPU probe's ABI session, torn down when the test scope ends.
+    ///
+    /// The probes drive the process-global [`BRIDGE`] (`dx12CreateDevice` and friends), not a
+    /// local [`Bridge`]. A `OnceLock` is never dropped, so before this guard the validation sink
+    /// never received its `[val-session] end` line and the factory gate failed 17 native probes
+    /// with `validation: session 1: incomplete (no [val-session] end)` even though every test
+    /// passed (GPU run `RUN-20261214-141420-d69ea3`). The guard also runs while a failed assertion
+    /// unwinds, which keeps the real panic the reported error and still closes the session.
+    ///
+    /// The probes are one per process under `scripts/gpu-probes.ps1` (`--test-threads=1`); the
+    /// process-global bridge already made a parallel run of them unsafe, teardown or not.
+    struct ProbeSession;
+
+    impl ProbeSession {
+        /// Create the session device through the ABI path and arm the teardown.
+        fn create() -> Self {
+            let line = create_device().expect("device session");
+            assert!(line.contains("D3D_FEATURE_LEVEL_"), "{line}");
+            Self
+        }
+    }
+
+    impl Drop for ProbeSession {
+        fn drop(&mut self) {
+            // Teardown cannot fail (it only drops owned state); never panic while unwinding.
+            let _ = with_bridge(|bridge| {
+                bridge.release_probe_gpu_state();
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn probe_teardown_is_a_no_op_without_a_device_session() {
+        // The guard also drops when a probe panicked before `create_device` (or after its own
+        // teardown already ran); it must never create a session as a side effect.
+        for _ in 0..2 {
+            with_bridge(|bridge| {
+                bridge.release_probe_gpu_state();
+                Ok(())
+            })
+            .expect("teardown");
+        }
+        assert!(
+            with_bridge(|bridge| Ok(bridge.session.is_none())).expect("bridge"),
+            "teardown must not create a session"
+        );
+    }
+
     fn texture_description(mips: u32) -> TextureDescription {
         TextureDescription::texture_2d(GpuFormat::try_new(6).expect("ordinal 6"), 64, 32)
             .expect("texture description")
@@ -10835,8 +10922,7 @@ mod tests {
         // The ABI path without a JVM: `dx12CreateDevice` then `dx12RunDxrSmokeTest` (the bridge
         // only wraps this string in `env.new_string`). Proves the session device — not just a
         // standalone probe device — runs the W4.0 path, and pins the returned line's contract.
-        let device_line = create_device().expect("device session");
-        assert!(device_line.contains("D3D_FEATURE_LEVEL_"), "{device_line}");
+        let _probe = ProbeSession::create();
         let line = dxr_smoke_test();
         println!("{line}");
         assert!(line.starts_with("DXR smoke: hit="), "{line}");
@@ -10908,7 +10994,7 @@ mod tests {
         // `dx12EndCommandList` -> `dx12Submit`/`dx12WaitForFence` -> `dx12RtStats`, then remove and
         // clear. The bridge's direct-ByteBuffer marshalling is the only untested layer (JVM-only);
         // everything below it is the exact code the export calls.
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         let encoder = create_command_encoder().expect("command encoder");
         begin_command_list(encoder, None).expect("begin list");
         let bytes = synthetic_packed_section();
@@ -10953,7 +11039,7 @@ mod tests {
         // `dx12RtEnsurePipeline` (twice, then a live cone change) -> `dx12CreateTexture` ->
         // `dx12RtMaskStats` -> an unknown-handle rejection. Proves the shipped RTPSO comes from
         // the build-time artifact and the readback summary reaches the export unchanged.
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         rt_set_sun_cone(0.267, 4).expect("set sun cone");
         assert!(
             rt_ensure_pipeline().expect("ensure pipeline"),
@@ -10968,8 +11054,11 @@ mod tests {
         rt_set_sun_cone(1.5, 2).expect("change sun cone");
         assert!(rt_ensure_pipeline().expect("rebuild pipeline"));
 
-        // RGBA16F 64x64, TEXTURE_BINDING|UAV: the Java mask target's shape.
-        let visibility = create_texture(36, 42, 64, 64, 1, 1).expect("visibility texture");
+        // RGBA16F 64x64, TEXTURE_BINDING|UAV: the Java mask target's shape (`GpuFormat`
+        // ordinal 43; 42 is RGB16_FLOAT and the readback rejects it on purpose — see
+        // `FMT_RGBA16_FLOAT`).
+        let visibility =
+            create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("visibility texture");
         let summary = rt_mask_stats(visibility, "mask-abi", "test")
             .expect("mask stats")
             .expect("the readback must produce a summary");
@@ -11004,15 +11093,17 @@ mod tests {
         // with no scene TLAS the pass is skip-logged and the export returns false) ->
         // `dx12RtRadianceStats` / `dx12RtReflectionStats` (5-band readback). Proves the exports,
         // the ship artifact provenance and the skip/log contract at the ABI layer.
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         rt_set_lighting_mode(true).expect("lighting mode");
         let encoder = create_command_encoder().expect("command encoder");
         begin_command_list(encoder, None).expect("begin");
-        let radiance = create_texture(36, 42, 64, 64, 1, 1).expect("radiance target");
-        let reference = create_texture(36, 42, 64, 64, 1, 1).expect("reference target");
-        let reflection = create_texture(36, 42, 64, 64, 1, 1).expect("reflection target");
-        let colour = create_texture(36, 42, 64, 64, 1, 1).expect("scene colour");
-        let depth = create_texture(4, 44, 64, 64, 1, 1).expect("depth texture");
+        // The four colour targets are the Java driver's RGBA16F UAVs (`GpuFormat` 43).
+        let radiance = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("radiance target");
+        let reference = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference target");
+        let reflection =
+            create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reflection target");
+        let colour = create_texture(36, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("scene colour");
+        let depth = create_texture(4, FMT_R32_FLOAT, 64, 64, 1, 1).expect("depth texture");
         let depth_view = create_texture_view(depth, 0, 1).expect("depth view");
         let uniforms =
             create_buffer(BufferUsage::UPLOAD.raw() as i32, 512).expect("uniform buffer");
@@ -11093,7 +11184,7 @@ mod tests {
         // No scene TLAS exists, so the G-buffer has no remembered depth: the pass still records
         // (all-sky guides) and the status line reports `depth=MISSING`, which is the honest
         // wiring proof this test pins.
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         let mut camera = [0.0f32; redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS];
         // Orthographic world->clip, column-major, as `buildCameraBlock` writes JOML matrices.
         let view_proj: [f32; 16] = [
@@ -11126,12 +11217,13 @@ mod tests {
 
         rt_gbuffer_configure(true).expect("gbuffer configure");
         rt_hand_denoise_configure(true, 60).expect("hand configure");
-        // TEXTURE_BINDING (4): colour/visibility/water are SRVs in this pass.
-        let colour = create_texture(4, 42, 64, 64, 1, 1).expect("colour");
-        let visibility = create_texture(4, 42, 64, 64, 1, 1).expect("visibility");
-        let water = create_texture(4, 44, 64, 64, 1, 1).expect("water mask");
+        // TEXTURE_BINDING (4): colour/visibility/water are SRVs in this pass. The visibility
+        // mask is the Java driver's RGBA16F (`GpuFormat` 43); `rt-hand` rejects 42 on purpose.
+        let colour = create_texture(4, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("colour");
+        let visibility = create_texture(4, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("visibility");
+        let water = create_texture(4, FMT_R32_FLOAT, 64, 64, 1, 1).expect("water mask");
         // TEXTURE_BINDING | UAV (36): the Java hand target is R16_FLOAT with UAV usage.
-        let hand = create_texture(36, 40, 64, 64, 1, 1).expect("hand target");
+        let hand = create_texture(36, FMT_R16_FLOAT, 64, 64, 1, 1).expect("hand target");
 
         // W4.10 ABI: block table, node grid, lookups and the light store.
         rt_materials_set(&[7], &[0.2, 0.4, 0.6], &[4]).expect("materials set");
@@ -11785,7 +11877,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: compute pipeline create/dispatch/UAV readback probe"]
     fn the_compute_dispatch_writes_a_uav_and_reads_it_back() {
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         // The create-failure ABI path on a live session: 0, no panic, no device damage.
         assert_eq!(
             create_compute_pipeline(b"definitely not HLSL", 0, 1, 0)
@@ -11875,7 +11967,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: forced-HDR clear/present validation probe"]
     fn the_forced_hdr_null_source_clear_and_present_is_validation_clean() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         set_hdr_config(2, 203);
         let hwnd = probe_window();
         let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
@@ -11919,7 +12011,7 @@ mod tests {
     fn the_async_submitter_stress_offscreen_is_validation_clean() {
         use crate::async_render;
 
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         let hwnd = probe_window();
         let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
         configure_surface(surface, 320, 180, 0).expect("configure");
@@ -12059,7 +12151,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease + FSR4 DLLs: cross-encoder world pass/capture/blit state ordering"]
     fn a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         assert!(fsr4_is_available(), "FSR4 context");
         set_hdr_config(2, 203);
         let hwnd = probe_window();
@@ -12180,7 +12272,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease + signed DLLs: HDR10 present-callback HUD arming/compose (PQ)"]
     fn the_hdr10_present_callback_hud_arms_and_composes_in_pq() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         let encoder = create_command_encoder().expect("encoder");
         // SDR premultiplied-green HUD source (the Java GUI target format) and 10-bit compose targets.
         let hud = create_texture(4 | 8, 6, 64, 64, 1, 1).expect("hud");
@@ -12339,7 +12431,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: CAS sharpening A/B on a synthetic band edge"]
     fn cas_sharpening_increases_high_frequency_energy_on_the_sdr_present() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         let hwnd = probe_window();
         let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
         configure_surface(surface, 1280, 720, 0).expect("configure");
@@ -12404,7 +12496,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: forced HDR10 PQ curve + CAS on a synthetic band edge"]
     fn the_hdr10_present_writes_the_pq_curve_and_cas_energy() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         // `hdr=2` forces the HDR10 swapchain even on an SDR panel (`DX12_HDR=2` does the same
         // through the environment override).
         set_hdr_config(2, 203);
@@ -12562,7 +12654,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease + FSR4 DLLs: FSR4 output -> HDR10 PQ present"]
     fn the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         assert!(fsr4_is_available(), "FSR4 context");
         set_hdr_config(2, 203);
         let hwnd = probe_window();
@@ -12752,7 +12844,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: native blit path with capture + FSR4 + back-buffer readback"]
     fn the_native_blit_path_upscales_a_synthetic_frame() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         assert!(fsr4_is_available(), "FSR4 context");
         let hwnd = probe_window();
         let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
@@ -12849,7 +12941,7 @@ mod tests {
         const HEIGHT: u32 = 720;
         const TOP: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
         const BOTTOM: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         // The PPM channel order is the SDR contract; force it even on an HDR-capable display.
         set_hdr_config(0, 203);
         // Neutralise the present-path variants so `blit_surface` takes the exact-size copy
@@ -12984,7 +13076,7 @@ mod tests {
     fn the_present_dump_decodes_hdr10_pq_codes_back_to_sdr() {
         const WIDTH: u32 = 1280;
         const HEIGHT: u32 = 720;
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         set_hdr_config(2, 203);
         set_upscale_params(0, 0.0);
         fsr4_set_config(false, 0);
@@ -13049,7 +13141,7 @@ mod tests {
     #[ignore = "GPU lease required: live AMD FG swapchain adoption + PrepareV2 + interpolation"]
     fn the_native_framegen_live_path_prepares_and_interpolates() {
         const FRAMES: u64 = 8;
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         amd_fg_set_config(true);
         assert!(fsr4_is_available(), "FSR4 context");
         let hwnd = probe_window();
@@ -13385,7 +13477,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease required: release/restore of the surface-owned swapchain"]
     fn the_surface_restores_its_own_swapchain_after_a_released_fi_attach() {
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         let hwnd = probe_window();
         let surface = create_surface(hwnd.0 as usize as u64).expect("surface");
         configure_surface(surface, 1280, 720, 0).expect("configure");
@@ -13470,7 +13562,7 @@ mod tests {
     #[test]
     #[ignore = "GPU lease: live Ray Regeneration bridge path (G-buffer -> denoiser -> resolve)"]
     fn ray_regen_live_bridge_dispatches_and_reads_back_the_radiance_ring() {
-        let _ = create_device().expect("device session");
+        let _probe = ProbeSession::create();
         let mut camera = [0.0f32; redstone_rt::gbuffer::CAMERA_BLOCK_FLOATS];
         let view_proj: [f32; 16] = [
             1.0 / 16.0,
@@ -13506,12 +13598,12 @@ mod tests {
         rt_denoise_configure(true, 2, 25);
         // RGBA16F colour/visibility/water with UAV usage so the clears can write them.
         // TEXTURE_BINDING | RENDER_ATTACHMENT | UAV (44): cleared as an RTV, read as an SRV.
-        let colour = create_texture(44, 42, 64, 64, 1, 1).expect("colour");
-        let visibility = create_texture(44, 42, 64, 64, 1, 1).expect("visibility");
-        let water = create_texture(44, 44, 64, 64, 1, 1).expect("water");
-        let denoised = create_texture(36, 40, 64, 64, 1, 1).expect("denoised");
-        let radiance = create_texture(44, 42, 64, 64, 1, 1).expect("radiance");
-        let reference = create_texture(44, 42, 64, 64, 1, 1).expect("reference");
+        let colour = create_texture(44, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("colour");
+        let visibility = create_texture(44, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("visibility");
+        let water = create_texture(44, FMT_R32_FLOAT, 64, 64, 1, 1).expect("water");
+        let denoised = create_texture(36, FMT_R16_FLOAT, 64, 64, 1, 1).expect("denoised");
+        let radiance = create_texture(44, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("radiance");
+        let reference = create_texture(44, FMT_RGBA16_FLOAT, 64, 64, 1, 1).expect("reference");
         let encoder = create_command_encoder().expect("command encoder");
         for frame in 0..3 {
             begin_command_list(encoder, None).expect("begin");
@@ -13583,7 +13675,7 @@ mod tests {
 
         use crate::async_parallel;
 
-        let _ = create_device().expect("device");
+        let _probe = ProbeSession::create();
         // The two handles the Java P33 constructor requires to be non-zero.
         let descriptor = async_parallel::descriptor_create(8);
         assert_ne!(descriptor, 0, "P33 descriptor allocator must be non-zero");

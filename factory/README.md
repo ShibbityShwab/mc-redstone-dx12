@@ -144,10 +144,11 @@ the verifier must re-run the acceptance tier from a clean state before the case 
   bridge/session is process-global). `shader` runs the 21-probe representative set; `gpu`
   runs all 51. Classification is the cargo `1 passed; 0 failed` line plus the probe's
   `dll-diag-validation.log` audited by `renderer/tools/validation/audit_log.py` (0
-  errors/corruption, only documented warning 820) plus `[dx12-dred] DRED enabled` / no
-  `DEVICE LOST` in `dll-diag.log`. Missing debug layer, DXC or signed AMD DLLs is reported
-  as a skip with the missing dependency, never as a pass; `gpu.evidence` fails the run when
-  no probe actually executed.
+  errors/corruption, a complete session, and only the policy's documented warning classes —
+  820 and the provider-scoped 1008, see `renderer/docs/DIAG.md` §5) plus
+  `[dx12-dred] DRED enabled` / no `DEVICE LOST` in `dll-diag.log`. Missing debug layer, DXC
+  or signed AMD DLLs is reported as a skip with the missing dependency, never as a pass;
+  `gpu.evidence` fails the run when no probe actually executed.
 - **W6 static gates (CPU-only).** `static.abi_stub_audit` imports the canonical
   `renderer/tools/abi/` parsers and gates 199 exports / 197 Java / 2 orphans with 0
   unaccounted stubs. `static.abi_contract` re-runs `gen_abi.py --check --json` and pins

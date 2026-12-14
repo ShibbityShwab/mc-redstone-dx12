@@ -23,8 +23,10 @@
 //!    ranges live in [`RootSignaturePlan`] and the NULL tail in
 //!    [`PushTableLayout`](crate::heap::PushTableLayout); both are derived from the same
 //!    `extra_*_registers` list.
-//! 4. **`CreateRootSignature` has a 64-DWORD root-constant budget.** The compute plan goes
-//!    through [`RootConstantLayout`] so `E_INVALIDARG` cannot be expressed.
+//! 4. **`CreateRootSignature` has a 64-DWORD budget for the whole signature.** Constants cost 1
+//!    DWORD each, descriptor tables 1 and root descriptors 2, so 64 constants *plus* a table is
+//!    65 and fails. Both plans go through [`root_signature_cost`] so that `E_INVALIDARG` (no
+//!    message, `0x80070057`) cannot be expressed; the GPU tier measured the boundary.
 //!
 //! What this module does **not** do: compile HLSL. `redstone-shaders` owns DXC/D3DCompile and
 //! the DXBC reflection that produces the extra registers; the builders consume finished
@@ -49,7 +51,10 @@ use windows::core::{Interface, PCSTR, PCWSTR};
 
 use redstone_diag::{Level, counter, diag};
 
-use crate::contracts::{ContractError, ROOT_CONSTANT_DWORD_LIMIT, RootConstantLayout, StrideBytes};
+use crate::contracts::{
+    ContractError, ROOT_CONSTANT_DWORD_LIMIT, ROOT_SIGNATURE_DWORD_LIMIT, RootConstantLayout,
+    StrideBytes, root_signature_cost,
+};
 use crate::descriptor::{DescriptorError, TextureView};
 use crate::device::Device;
 use crate::error::{GpuError, Hr, hr_code};
@@ -190,6 +195,21 @@ pub enum PipelineError {
         /// Requested DWORDs.
         dwords: u32,
         /// [`ROOT_CONSTANT_DWORD_LIMIT`].
+        limit: u32,
+    },
+
+    /// The whole root signature exceeds the D3D12 64-DWORD budget.
+    ///
+    /// Constants, descriptor tables and root descriptors share one budget, so a plan whose
+    /// constants alone fit can still be illegal. Returning this instead of the `E_INVALIDARG`
+    /// propagates the reason: `CreateRootSignature` failures carry no message.
+    #[error("root signature costs {dwords} DWORDs ({breakdown}), limit is {limit}")]
+    RootSignatureBudget {
+        /// Total cost in DWORDs.
+        dwords: u32,
+        /// Where the DWORDs go, e.g. `constants=64 tables=1 root_descriptors=0`.
+        breakdown: String,
+        /// [`ROOT_SIGNATURE_DWORD_LIMIT`].
         limit: u32,
     },
 
@@ -1278,6 +1298,20 @@ impl RootSignaturePlan {
             }
             uav_registers.push(*register);
         }
+        // The graphics plan spends 2 DWORDs per root CBV descriptor and 1 per descriptor table;
+        // there are no root constants here. Over budget is `E_INVALIDARG` at create time.
+        let tables = u32::from(!srv_registers.is_empty()) + u32::from(!uav_registers.is_empty());
+        let cost = root_signature_cost(0, tables, cbv_registers.len() as u32);
+        if cost > ROOT_SIGNATURE_DWORD_LIMIT {
+            return Err(PipelineError::RootSignatureBudget {
+                dwords: cost,
+                breakdown: format!(
+                    "constants=0 tables={tables} root_descriptors={}",
+                    cbv_registers.len()
+                ),
+                limit: ROOT_SIGNATURE_DWORD_LIMIT,
+            });
+        }
         Ok(Self {
             cbv_registers,
             srv_registers,
@@ -1367,6 +1401,21 @@ impl ComputeRootPlan {
                 dwords: const_count,
                 limit: ROOT_CONSTANT_DWORD_LIMIT,
             })?;
+        // The constants and the merged SRV/UAV table share one 64-DWORD budget. The plan used to
+        // accept `consts=64` regardless of the table and then fail inside `CreateRootSignature`
+        // with an unlabelled `E_INVALIDARG` (GPU run `RUN-20261214-141420-d69ea3`).
+        let tables = u32::from(srv_count.saturating_add(uav_count) > 0);
+        let cost = root_signature_cost(const_layout.dword_count(), tables, 0);
+        if cost > ROOT_SIGNATURE_DWORD_LIMIT {
+            return Err(PipelineError::RootSignatureBudget {
+                dwords: cost,
+                breakdown: format!(
+                    "constants={} tables={tables} root_descriptors=0",
+                    const_layout.dword_count()
+                ),
+                limit: ROOT_SIGNATURE_DWORD_LIMIT,
+            });
+        }
         Ok(Self {
             srv_count,
             uav_count,
@@ -3175,9 +3224,21 @@ mod tests {
         assert_eq!(layout.srv_table, Some(1));
         assert_eq!(layout.cbv_count, 0);
         // 64 DWORDs is legal; 65 is not (`E_INVALIDARG` with no message, CONTRACTS.md §5).
-        assert!(ComputeRootPlan::new(1, 0, 64).is_ok());
+        // Constants alone are not the budget: the merged SRV/UAV table costs one more DWORD, so
+        // 64 constants *with* a table is 65 and must be rejected at plan time. 63 + table = 64.
+        assert!(ComputeRootPlan::new(0, 0, 64).is_ok(), "64 constants, no table");
+        assert!(ComputeRootPlan::new(2, 1, 63).is_ok(), "63 constants + table = 64");
         assert!(matches!(
-            ComputeRootPlan::new(1, 0, 65),
+            ComputeRootPlan::new(2, 1, 64),
+            Err(PipelineError::RootSignatureBudget {
+                dwords: 65,
+                limit: 64,
+                ..
+            })
+        ));
+        // 65 constants stay rejected by the constant layout itself.
+        assert!(matches!(
+            ComputeRootPlan::new(0, 0, 65),
             Err(PipelineError::ComputeConstants {
                 dwords: 65,
                 limit: 64
@@ -3191,6 +3252,22 @@ mod tests {
         let plan = ComputeRootPlan::new(2, 1, 0).expect("plan");
         assert_eq!(plan.layout().root_constants, None);
         assert_eq!(plan.layout().srv_table, Some(0));
+    }
+
+    #[test]
+    fn root_signature_cost_counts_tables_and_root_descriptors() {
+        // The cost arithmetic the two plans share (CONTRACTS.md §5).
+        assert_eq!(root_signature_cost(64, 0, 0), 64);
+        assert_eq!(root_signature_cost(63, 1, 0), 64);
+        assert_eq!(root_signature_cost(0, 1, 1), 3);
+        assert_eq!(root_signature_cost(48, 2, 0), 50);
+        assert_eq!(root_signature_cost(0, 2, 20), 42);
+        // Graphics: the oracle's real signatures are far below the limit (8 CBVs + 2 tables).
+        let bindings = [
+            ShaderBinding::new(BindingKind::ConstantBuffer, 0),
+            ShaderBinding::new(BindingKind::Texture, 0),
+        ];
+        assert!(RootSignaturePlan::graphics(&bindings, &[1], &[0]).is_ok());
     }
 
     #[test]
@@ -3565,8 +3642,20 @@ mod tests {
         assert!(Arc::ptr_eq(&signature, &cached));
         assert_eq!(cache.stats().hits, 1);
         assert_eq!(cache.stats().misses, 1);
-        // A compute signature with the 64-DWORD budget exercised must also create.
-        let compute = ComputeRootPlan::new(2, 1, 64).expect("compute plan");
+        // A compute signature with the 64-DWORD budget exercised must also create. The budget is
+        // the whole signature: 63 constants + the merged table = 64. 64 constants + the table
+        // costs 65 and `CreateRootSignature` rejects it with E_INVALIDARG, so the plan must refuse
+        // it before the device call (GPU run RUN-20261214-141420-d69ea3 found the unlabelled
+        // HRESULT when this probe still asked for 64 + table).
+        assert!(matches!(
+            ComputeRootPlan::new(2, 1, 64),
+            Err(PipelineError::RootSignatureBudget {
+                dwords: 65,
+                limit: 64,
+                ..
+            })
+        ));
+        let compute = ComputeRootPlan::new(2, 1, 63).expect("compute plan: 63 constants + table");
         let compute_signature = cache
             .get_or_create(&device, &RootSignatureKey::Compute(compute))
             .expect("compute root signature");
@@ -3574,7 +3663,7 @@ mod tests {
         assert_eq!(compute_signature.layout().srv_table, Some(1));
         assert_eq!(cache.len(), 2);
         println!(
-            "root signature probe ok: graphics=2 params, compute srv=2 uav=1 consts=64, \
+            "root signature probe ok: graphics=2 params, compute srv=2 uav=1 consts=63 + table, \
              cache hits={} misses={}",
             cache.stats().hits,
             cache.stats().misses

@@ -21,7 +21,7 @@ D3D12 or FFX.
 | 2 | `SbtAddress`, `SbtRecordStride`, `ShaderTable`, `ShaderTableLayout` | every table **start** is 64 B aligned; record stride is a positive multiple of 32 B | packed 32 B records put the miss table at `base + 32` → ERROR 1161 on every `DispatchRays` (5,658 / session) | `sbt_layout_pads_table_starts_to_64_with_32_byte_records`, `sbt_misaligned_or_null_table_start_is_rejected` |
 | 3 | `SkyDepth` | reversed-Z sky is `depth <= 3.0e-4` (covers 0, 26.4's ~1.44e-4 far-plane sky and cloud/transparent texels in the same band — the RR guide producer uses this same rule) | `d > 1e-6` treated 26.4 far-plane sky as geometry; NRC D2b darkened the deep sky 0.7630 → 0.689; the same `1e-6` test made the RR denoiser denoise clouds as surfaces (docs/RR-CLOUD-DENOISE-2026-12-14.md) | `sky_far_epsilon_boundary_is_inclusive`, `measured_264_far_plane_sky_is_sky`, `one_micrometre_epsilon_would_miss_measured_264_sky`, `the_no_surface_classification_is_the_shared_sky_depth_rule` |
 | 4 | `DescriptorSlot`, `DescriptorRange`, `UavRange`, `PackedDescriptorTable` | a range-relative descriptor index resolves to `table_offset + index`; UAV base follows the SRV count | P2 prepare/resolve wrote UAV views at table offsets 0/1 while the range started at `kGbUavBase`; t0/t1 clobbered, u0/u1 unwritten (radiance `meanRaw=0.0000`, coverage 0.0 %) | `p2_uav_views_written_at_zero_and_one_are_caught`, `packed_table_offsets_match_the_live_pass_shapes` |
-| 5 | `ROOT_CONSTANT_DWORD_LIMIT`, `RootConstantLayout`, `RootConstantBudget`, `RootConstants<N>` | a root signature has at most 64 32-bit values | `CreateRootSignature` returned `E_INVALIDARG` (`0x80070057`) with no message when the config exceeded 64 DWORDs | `root_constant_limit_is_64_dwords`, `root_constant_budget_rejects_a_config_over_64` |
+| 5 | `ROOT_CONSTANT_DWORD_LIMIT`, `ROOT_SIGNATURE_DWORD_LIMIT`, `RootConstantLayout`, `RootConstantBudget`, `RootConstants<N>`, `root_signature_cost` | a root signature costs at most 64 DWORDs: 1 per 32-bit constant, 1 per descriptor table, 2 per root descriptor | `CreateRootSignature` returned `E_INVALIDARG` (`0x80070057`) with no message when the config exceeded 64 DWORDs | `root_constant_limit_is_64_dwords`, `root_constant_budget_rejects_a_config_over_64`, `root_signature_cost_counts_tables_and_root_descriptors` |
 | 6 | `AttachmentSize`, `Viewport`, `ScissorRect`, `PassViewport` | viewport = full attachment; scissor = render area | `GuiItemAtlas.drawToSlot()` used the 48×48 slot as viewport, scaling the icon to 48/512 → 2–3 px (6.5 %) instead of 48 px | `gui_item_atlas_48px_icon_keeps_full_viewport_and_area_scissor`, `render_area_must_be_inside_the_attachment` |
 
 ---
@@ -200,17 +200,31 @@ use `PackedDescriptorTable`/`DescriptorRange` rather than hand-writing
 
 ---
 
-## 5. `ROOT_CONSTANT_DWORD_LIMIT` — the 64-DWORD budget
+## 5. `ROOT_CONSTANT_DWORD_LIMIT` / `ROOT_SIGNATURE_DWORD_LIMIT` — the 64-DWORD budget
 
 **Incident.** `ID3D12Device::CreateRootSignature` returns `E_INVALIDARG` (`0x80070057`) when
-a root signature asks for more than 64 32-bit root-constant values per signature. The error
-carries no message, so the C++ failure presented as an unexplained pipeline-creation failure
-and had to be bisected (`AGENTS.md` §6). The compute path already guarded it
-(`native/src/dx12_device.cpp:4915-4919`). The G-buffer and hand denoiser constant blocks are
-48 DWORDs each (`renderer/docs/PORTING-MANIFEST-rt.md` §3 and §4).
+a root signature asks for more than 64 DWORDs. The error carries no message, so the C++
+failure presented as an unexplained pipeline-creation failure and had to be bisected
+(`AGENTS.md` §6). The compute path already guarded the *constant count*
+(`native/src/dx12_device.cpp:4915-4919`), which is only part of the budget: the budget covers
+the whole signature — 1 DWORD per 32-bit root constant, 1 per descriptor table, 2 per root
+descriptor. The G-buffer and hand denoiser constant blocks are 48 DWORDs each plus one table
+(`renderer/docs/PORTING-MANIFEST-rt.md` §3 and §4), so they fit; a 64-constant compute plan
+with its merged SRV/UAV table costs 65 and does not.
+
+**Measured.** GPU run `RUN-20261214-141420-d69ea3` proved the boundary on the RX 9070 XT:
+`ComputeRootPlan::new(2, 1, 64)` → `CreateRootSignature` → `HRESULT 0x80070057` inside
+`pipeline::tests::root_signature_creation_requires_a_lease`. After the fix the probe creates
+`consts=63` (63 + table = 64) and the plan rejects 64 + table with
+`PipelineError::RootSignatureBudget { dwords: 65, limit: 64 }` before the device call.
 
 **Contract.**
-- `ROOT_CONSTANT_DWORD_LIMIT = 64`.
+- `ROOT_CONSTANT_DWORD_LIMIT = 64` (constants alone: the usable maximum when the signature
+  declares no table and no root descriptors).
+- `ROOT_SIGNATURE_DWORD_LIMIT = 64`; `root_signature_cost(constants, tables, root_descriptors)`
+  is the one arithmetic both plans use.
+- `ComputeRootPlan::new` and `RootSignaturePlan::graphics` reject an over-budget plan with
+  `PipelineError::RootSignatureBudget`, which names the cost breakdown and the limit.
 - `RootConstantLayout::new(dwords)` rejects `> 64` with the requested count and the limit.
 - `RootConstantBudget` is the dynamic-config builder: `reserve(dwords)` accumulates with a
   checked sum and leaves the budget unchanged on rejection; `freeze()` produces the layout.
@@ -222,7 +236,9 @@ and had to be bisected (`AGENTS.md` §6). The compute path already guarded it
 `root_constant_budget_rejects_a_config_over_64` (32 + 16 = 48, `reserve(17)` → error at 65,
 the failed reservation does not consume, then 16 more reaches exactly 64 and one more fails);
 `static_root_constant_counts_are_compile_time_checked` (0, 48, 64 compile and report their
-count).
+count); `root_signature_cost_counts_tables_and_root_descriptors` and
+`compute_plan_budget_is_64_dwords_and_binding_count_is_capped` (64 constants + a table is 65
+and rejected; 63 + table is 64 and accepted).
 
 **Could not be compile-time.** A dynamic count (from a Java record, config, or shader
 reflection) cannot be a const generic, so the builder is runtime. The static form is

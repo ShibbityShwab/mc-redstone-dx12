@@ -1063,6 +1063,84 @@ class FactoryCliTest(unittest.TestCase):
         self.assertEqual(missing["status"], "fail", missing)
         self.assertIn("missing", missing["detail"])
 
+    def test_validation_policy_scopes_third_party_warnings(self):
+        """An allowed warning id stays scoped to the resources it is documented for.
+
+        GPU run RUN-20261214-141420-d69ea3 failed four probes on two warning ids. Id 1008 is
+        recorded inside AMD's signed denoiser/radiance-cache DLLs against their own
+        `FFX_RESOURCE`/`NRC_Params` buffers, so the committed policy documents it for exactly
+        those names; the same id against a resource this renderer names stays a violation. Id
+        1328 was our own NRC live path creating buffers in a UAV state D3D12 ignores, so it is
+        zero-class and must never be allowed.
+        """
+        repo_root = CLI.parents[1]
+        policy = json.loads((repo_root / "renderer/tools/validation/policy.json").read_text(
+            encoding="utf-8"))
+        allowed = policy["allowedWarnings"]
+        self.assertIn("820", allowed)
+        self.assertIn("1008", allowed)
+        self.assertEqual(allowed["1008"].get("disposition"), "third-party-provider-internal")
+        self.assertTrue(allowed["1008"].get("descContains"))
+        self.assertTrue((repo_root / allowed["1008"]["doc"]).exists())
+        self.assertIn("1328", policy["zeroClassIds"])
+        self.assertNotIn("1328", allowed)
+
+        spec = importlib.util.spec_from_file_location(
+            "factory_validation_audit_under_test",
+            repo_root / "renderer/tools/validation/audit_log.py")
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+
+        def sink(messages, warning_total):
+            body = "".join(f"[t={index + 2}ms] {message}\n"
+                           for index, message in enumerate(messages))
+            return (
+                "[t=1ms] [val-session] begin pid=1 layer=1 gpu_validation=0 info=0\n"
+                f"{body}"
+                f"[t=9ms] [val-totals] final total={warning_total} unique={len(messages)} "
+                f"corruption=0 error=0 warning={warning_total} info=0 overflow_unique=0\n"
+                "[t=9ms] [val-session] end pid=1 total=0 unique=0\n"
+            )
+
+        def warning(ident, count, description, repeat=False):
+            tag = "val-count" if repeat else "val"
+            return (f"[{tag}] sev=WARNING id={ident} count={count} "
+                    f"desc=ID3D12CommandList::ResourceBarrier: {description}")
+
+        provider_desc = ("Called on the same subresource(s) of Resource(0x000001FE816B3550:"
+                         "'{name}') in separate Barrier Descs which is inefficient")
+        provider = sink([
+            warning(1008, 1, provider_desc.format(name="FFX_RESOURCE")),
+            warning(1008, 3, provider_desc.format(name="NRC_Params")),
+        ], warning_total=4)
+        result = audit.classify_text(provider, policy)
+        self.assertEqual(result["classification"], "pass", result["violations"])
+        self.assertEqual(result["warnings"], {"1008": 4})
+
+        ours = sink([warning(1008, 1, provider_desc.format(name="dx12-tex#7"))],
+                    warning_total=1)
+        result = audit.classify_text(ours, policy)
+        self.assertEqual(result["classification"], "fail", result)
+        self.assertTrue(any("documented only for" in v for v in result["violations"]),
+                        result["violations"])
+
+        uav = sink(["[val] first sev=WARNING id=1328 count=1 desc=ID3D12Device::"
+                    "CreateCommittedResource: Ignoring InitialState "
+                    "D3D12_RESOURCE_STATE_UNORDERED_ACCESS"], warning_total=1)
+        result = audit.classify_text(uav, policy)
+        self.assertEqual(result["classification"], "fail", result)
+        self.assertTrue(any("id=1328" in v for v in result["violations"]),
+                        result["violations"])
+
+        # One id can carry many distinct descriptions (id 0 prints one line per live object).
+        # Their counts must add up to the totals line instead of reading as unclassified.
+        live = sink([f"[val] first sev=WARNING id=0 count=1 desc=Live Object at 0x{addr:08X}, "
+                     f"Refcount: 0." for addr in (0x1000, 0x2000, 0x3000)], warning_total=3)
+        result = audit.classify_text(live, policy)
+        self.assertEqual(result["classification"], "pass", result["violations"])
+        self.assertEqual(result["warnings"], {})
+        self.assertEqual(result["ignoredWarnings"], {"0": 3})
+
     def test_gpu_tier_dry_run_acquires_and_releases_the_lease(self):
         """End-to-end tier dry run with a fake cargo process (no GPU touched)."""
         self._make_static_fixture()

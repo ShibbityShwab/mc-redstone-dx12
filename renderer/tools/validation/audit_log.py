@@ -8,7 +8,10 @@ deterministic verdict so the factory can gate it without a GPU run:
 
 * every session must be complete (``[val-session] end``),
 * ``corruption`` and ``error`` totals must be zero,
-* warning ids must be listed in the policy's ``allowedWarnings`` (W2 debt),
+* warning ids must be listed in the policy's ``allowedWarnings`` (W2 debt or a documented
+  third-party provider class), and an entry with ``descContains`` only covers a message whose
+  description names one of those strings — that is how an AMD-DLL-internal warning stays scoped
+  to the provider's own resources instead of becoming a blanket id allowance,
 * ids in ``ignoreIds`` (live-object reports at process exit, id ``0``) are
   counted but not gated.
 
@@ -65,9 +68,20 @@ def _new_session(pid: str | None) -> dict:
     }
 
 
+def _message_key(ident: str, description: str) -> tuple[str, str]:
+    """The sink's own dedupe key: the same id can carry several distinct messages.
+
+    The Rust sink dedupes on ``(severity, id, description)``, so id ``0`` arrives once per live
+    object (each with its own address in the text) and id ``1008`` once per duplicated resource.
+    Keying by the id alone made the per-session counts a max instead of a sum, which then looked
+    like unclassified warnings in the ``totals.warning`` reconciliation.
+    """
+    return (ident, description)
+
+
 def classify_text(text: str, policy: dict) -> dict:
     """Parse a validation sink log into sessions + a policy verdict."""
-    allowed = {str(k) for k in (policy.get("allowedWarnings") or {})}
+    allowed = {str(k): v for k, v in (policy.get("allowedWarnings") or {}).items()}
     ignored = {str(v) for v in (policy.get("ignoreIds") or [])}
     sessions: list[dict] = []
     current: dict | None = None
@@ -101,13 +115,18 @@ def classify_text(text: str, policy: dict) -> dict:
         entry = ENTRY.search(line)
         if entry:
             severity, ident, count = entry.group(1), entry.group(2), int(entry.group(3))
+            description = entry.group(4).strip()
+            key = _message_key(ident, description)
             if ident in ignored:
-                current["ignored"][ident] = max(current["ignored"].get(ident, 0), count)
+                current["ignored"][key] = max(current["ignored"].get(key, 0), count)
                 continue
-            old = current["entries"].get(ident)
+            old = current["entries"].get(key)
             if old is None:
-                current["entries"][ident] = {
-                    "severity": severity, "count": count, "desc": entry.group(4).strip(),
+                current["entries"][key] = {
+                    "severity": severity,
+                    "id": ident,
+                    "count": count,
+                    "desc": description,
                 }
             else:
                 old["count"] = max(old["count"], count)
@@ -128,12 +147,23 @@ def classify_text(text: str, policy: dict) -> dict:
         total_corruption += corruption
         session_warnings: dict[str, int] = {}
         session_ignored: dict[str, int] = {}
-        for ident, entry in session["entries"].items():
+        for entry in session["entries"].values():
+            ident = entry["id"]
             if entry["severity"] == "WARNING":
-                session_warnings[ident] = entry["count"]
+                session_warnings[ident] = session_warnings.get(ident, 0) + entry["count"]
                 warnings[ident] = warnings.get(ident, 0) + entry["count"]
                 if ident not in allowed:
                     violations.append(f"session {index}: warning id={ident} is not documented")
+                    continue
+                # An allowed id can be scoped to the resource names it may appear for: a warning
+                # inside AMD's signed DLL is not a licence for the same id on our resources.
+                patterns = allowed[ident].get("descContains") if isinstance(
+                    allowed[ident], dict) else None
+                if patterns and not any(pattern in entry["desc"] for pattern in patterns):
+                    violations.append(
+                        f"session {index}: warning id={ident} is documented only for "
+                        f"{'/'.join(patterns)}; got: {entry['desc']}"
+                    )
             elif entry["severity"] == "ERROR":
                 violations.append(f"session {index}: validation ERROR id={ident} present")
             elif entry["severity"] == "CORRUPTION":
@@ -149,8 +179,8 @@ def classify_text(text: str, policy: dict) -> dict:
         # ``ignoreIds`` entries (id 0 live-object dumps at process exit) are
         # real warning totals but are not gated; subtract them while checking
         # that every remaining warning carried an id we could classify.
-        for ident, count in session["ignored"].items():
-            session_ignored[ident] = count
+        for (ident, _description), count in session["ignored"].items():
+            session_ignored[ident] = session_ignored.get(ident, 0) + count
             ignored_counts[ident] = ignored_counts.get(ident, 0) + count
         missing_ids = (int(totals.get("warning", 0)) - sum(session_warnings.values())
                        - sum(session_ignored.values()))
