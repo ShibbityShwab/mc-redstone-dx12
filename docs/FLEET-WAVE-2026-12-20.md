@@ -269,3 +269,52 @@ New docs: `renderer/docs/P-020d-CUTOUT.md`; new bench scenarios
   diag shows `provider defaults ... queried=7/7 failed=0 | ...` and `tuning: off` with no
   overrides configured — defaults safely preserved. Tests: `redstone-rt` **189**, `redstone-ffx`
   **139**, `redstone-native` 85 + 22 ignored, shaders 27+12+8+1, Java **95/95**, ABI check OK.
+
+## Goal round 5 — async GPU timestamp ring (X-033 / INF-01 first slice) + automated focus attempt
+
+- **GPU pass timing (`gpu-timestamps`)**: new `renderer/crates/gpu/src/timing.rs` adds
+  `GpuPassTimers` — one `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap with **8 slots × 64 queries** and
+  one 4096 B READBACK buffer; pass boundaries record `EndQuery(TIMESTAMP)` on the caller's open
+  command list (no submit/wait); at submit one frame-end timestamp + one `ResolveQueryData` are
+  recorded on the same list, then the normal single submission carries both. Reaping via
+  `dx12GpuTimingPoll` checks fence `GetCompletedValue` non-blockingly, maps completed slots,
+  pairs ticks, converts with the direct queue `GetTimestampFrequency`, and recycles slots only
+  after copying; no `wait_idle`, no blocking `Fence::wait`, no `QueryHeap::read`. Off unless
+  **`DX12_GPU_TIMING=1`** (strict env opt-in): disabled sessions allocate no heap/readback and only
+  pay an Option check; Java never polls. Failed/closed-list/overflow/no-slot captures are dropped
+  whole and counted; backwards ticks clamp to 0 and increment anomalies. New ABI v2 export
+  `dx12GpuTimingPoll()` → String (`gpuTiming v1 …` lines); ABI regenerated, `gen_abi.py --check`
+  OK (`java=203`, `exports=199`, `manifest=205`, `unaccounted=0`, additions=6).
+- **Instrumented now:** `rt_shadow`/`rt_radiance`/`rt_reflections` (rt_dispatch),
+  `path_trace`, `path_trace_rr`, `path_trace_rr_copy` (path_trace dispatch),
+  `fsr_upscale`, and automatic whole-capture `full_us`. Still absent: world/raster, G-buffer,
+  hand denoise, legacy RR, NRC/radiance cache, FG prepare, HUD/composite, blit/present,
+  BLAS/TLAS builds, uploads. FG-generated frames run off the app queue and are absent by
+  construction (documented in the row caveat).
+- **Runtime test `fleet-gpu-timing` (DX12_GPU_TIMING=1, DLL `17639d645bb46de6`, max-quality all-on):**
+  `gpuTimingEnabled=true`, frequency **100 MHz**, 76 frames, zero droppedNoSlot/Overflow/Abandoned/
+  Empty, zero anomalies, pending 1 at row time. `gpuFrameMs`: count 76, mean **27.277 ms**, p50
+  **26.578 ms**, p95 **33.219 ms**, max 36.571 ms. `gpuPassMs`: `path_trace` mean **10.271 ms**
+  (p95 11.424, share 0.3765), `path_trace_rr` mean **6.749 ms** (p95 7.936, share 0.2474),
+  `path_trace_rr_copy` mean 0.161 ms, `fsr_upscale` mean 0.663 ms. Row fps **35.5** at native
+  2560×1440; pathTrace/nrcPath active; clean capture
+  [evidence/fleet-gpu-timing-20261220.png](evidence/fleet-gpu-timing-20261220.png).
+- **Default-off row check `fleet-round5-live`:** no env → `gpuTimingEnabled=false`,
+  `gpuPassMs=null`, meta `{requested:false,nativeEnabled:false,frequencyHz:0,windowFrames:0,...}`,
+  **35.6 rendered fps**, clean live capture
+  [evidence/fleet-round5-live-20261220.webp](evidence/fleet-round5-live-20261220.webp) — timing
+  off adds no recorded work.
+- **Automated factory smoke focus attempt** (`b25e1f3`): `Dx12BenchEntrypoint` now reflects
+  Minecraft 26.4 `Window.handle` and calls `SDLVideo.SDL_ShowWindow`/`SDL_RaiseWindow` at most
+  twice a second while its own window is unfocused. Factory run `RUN-20261220-225536-5d64a5`:
+  trial a1 logged `window raise requested handle=… shown=true raised=true focusNow=false`,
+  stayed unfocused at 42.2 fps; trial a2 was **windowFocused=true for all 75 frames** yet measured
+  only **33.1 fps** (p50 30.06 ms) under current desktop load and still failed the FPS gate.
+  A direct focused hybrid smoke on the same build measured **58.1 fps** (focus true, LOD off),
+  down from the earlier 103.9 fps measurement on the same profile; the focused default path
+  remains below the committed fps gate in the current environment. The raise is retained as a
+  necessary but not sufficient foreground step; X-032 occlusion/performance validity remains
+  open and automated factory smoke is not yet passing.
+- **Tests round 5:** redstone-gpu **271 passed** (12 new timing tests) + 6 ignored; redstone-native
+  85 + 22 ignored; Rust workspace green; Java **104/104** (9 new GPU timing row/percentile tests);
+  ABI check and `--check-regen` OK. Doc `renderer/docs/GPU-TIMESTAMPS.md`.

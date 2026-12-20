@@ -48,9 +48,10 @@ use redstone_gpu::swapchain::color_space_name;
 use redstone_gpu::{
     Buffer, BufferUsage, CbvSrvUavHeap, ClearHint, ColorAttachment, ComputePipeline,
     ComputePipelineDesc, DEFAULT_WAIT_TIMEOUT, DepthAttachment, DescriptorError, Device,
-    DeviceConfig, DrawBinding, DrawHeap, GpuError, GpuFormat, GraphicsPipeline, MapAccess,
-    PipelineCache, PipelineError, RING_SLOTS, ResourceError, RootSignatureCache, Sampler,
-    SamplerDescription, SamplerHeap, Texture, TextureDescription, TextureUsage, TextureView,
+    DeviceConfig, DrawBinding, DrawHeap, GpuError, GpuFormat, GpuPass, GpuPassTimers,
+    GraphicsPipeline, MapAccess, PipelineCache, PipelineError, RING_SLOTS, ResourceError,
+    RootSignatureCache, Sampler, SamplerDescription, SamplerHeap, Texture, TextureDescription,
+    TextureUsage, TextureView, gpu_timing_requested,
 };
 use redstone_gpu::{
     ConfigureOutcome, HdrConfig, HdrMode, HdrOutput, PresentMode, PresentStatus, ResourceState,
@@ -376,6 +377,7 @@ fn fsr4_blit_path(
         fsr4_skip(path, format!("FSR4 colour transition: {error}"));
         return false;
     }
+    let timing_key = encoder.gpu_timing_key();
     let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
     let Some(list) = guard.command_list() else {
         drop(guard);
@@ -407,7 +409,15 @@ fn fsr4_blit_path(
         },
         color_format,
     };
+    // The FSR 4 dispatch records into the raw list this guard already holds, so the opt-in GPU
+    // timing ring writes its span timestamps on that same list without entering a second guard.
+    if let Some(timers) = session.gpu_timing.as_mut() {
+        timers.begin_pass_on_list(list, timing_key, GpuPass::FsrUpscale);
+    }
     let dispatched = fsr4.dispatch(session.device.raw_device(), &inputs);
+    if let Some(timers) = session.gpu_timing.as_mut() {
+        timers.end_pass_on_list(list, timing_key, GpuPass::FsrUpscale);
+    }
     // Always restore the actual states before returning, success or failure.
     surface_raw::transition(
         list,
@@ -776,6 +786,12 @@ fn framegen_prepare_frame(
 /// contract has nowhere to put a record size.
 pub(crate) const BRIDGE_BUFFER_STRIDE: u32 = 1;
 
+/// Next process-unique key for a command encoder's opt-in GPU timing capture (`CommandEncoder::timing_key`).
+///
+/// Never reused, so an aborted or completed capture can never be re-bound to an encoder created
+/// after the original one was destroyed.
+static NEXT_ENCODER_TIMING_KEY: AtomicU64 = AtomicU64::new(1);
+
 /// Capability line returned before a device exists (the oracle printed the same zeros from an
 /// empty `gCtx`, `native/src/dx12_device.cpp:1448-1460`).
 pub(crate) const ZERO_CAPABILITIES: &str =
@@ -1103,11 +1119,47 @@ pub(crate) struct CommandEncoder {
     /// the bridge marks these slots on the pool after a real submit and drops the list entries
     /// when the encoder is destroyed without submitting (§1.4).
     query_writes: Vec<(u64, u32)>,
+    /// Process-unique, never-reused key that binds an opt-in GPU timing capture to this encoder.
+    ///
+    /// The registry stores encoders inline in a `Vec`, so the entry's address can move when the
+    /// table grows; a dedicated counter is the only stable identity across begin and submit.
+    timing_key: u64,
 }
 
 impl CommandEncoder {
     pub(crate) const fn is_open(&self) -> bool {
         self.context.is_open()
+    }
+
+    /// Stable identity used by the opt-in GPU timing ring to bind a capture to this encoder.
+    pub(crate) fn gpu_timing_key(&self) -> u64 {
+        self.timing_key
+    }
+
+    /// Record the opening GPU timestamp of `pass` on this encoder's open list.
+    ///
+    /// This is a single `Option` branch when `DX12_GPU_TIMING` is not `1`: the off path owns no
+    /// query heap, no readback buffer and performs no list access.
+    pub(crate) fn gpu_pass_begin(
+        &mut self,
+        timers: &mut Option<GpuPassTimers>,
+        device: &Device,
+        pass: GpuPass,
+    ) {
+        let Some(timers) = timers.as_mut() else {
+            return;
+        };
+        let key = self.gpu_timing_key();
+        timers.begin_pass(device, &mut self.context, key, pass);
+    }
+
+    /// Record the closing GPU timestamp of `pass` on this encoder's open list.
+    pub(crate) fn gpu_pass_end(&mut self, timers: &mut Option<GpuPassTimers>, pass: GpuPass) {
+        let Some(timers) = timers.as_mut() else {
+            return;
+        };
+        let key = self.gpu_timing_key();
+        timers.end_pass(&mut self.context, key, pass);
     }
 }
 
@@ -1426,6 +1478,14 @@ pub(crate) struct ComputeDispatchBinding {
 /// The process's D3D12 device, the descriptor heaps W3 resources live in and the command
 /// layer's shared fence/deferred-delete state.
 pub(crate) struct Session {
+    /// Opt-in async GPU pass timing ring (`DX12_GPU_TIMING=1`; see `renderer/docs/GPU-TIMESTAMPS.md`).
+    ///
+    /// `None` on every shipped/default session: no query heap, no readback buffer and only an
+    /// `Option` test at each instrumented pass boundary.
+    ///
+    /// Declared before `device` so the timestamp heap and readback buffer are released before
+    /// `Device::drop` ends the validation session and writes its live-object inventory.
+    pub(crate) gpu_timing: Option<GpuPassTimers>,
     pub(crate) device: Device,
     pub(crate) srv_heap: CbvSrvUavHeap,
     pub(crate) sampler_heap: SamplerHeap,
@@ -1597,8 +1657,32 @@ impl Session {
         // writes AMD's normalized material id/3 and the foliage flag instead of the raw water id.
         // Read once per session, matching the FFX direct-diffuse switch on the same variable.
         gbuffer.set_rt_composite(redstone_shaders::options::rt_composite_enabled());
+        let gpu_timing = if gpu_timing_requested() {
+            match GpuPassTimers::create(&device) {
+                Ok(timers) => {
+                    evidence(format!(
+                        "[dx12-native] gpu timing enabled (DX12_GPU_TIMING=1): {}",
+                        timers.summary()
+                    ));
+                    Some(timers)
+                }
+                Err(error) => {
+                    redstone_diag::log(
+                        Level::Warn,
+                        format!(
+                            "[dx12-native] gpu timing requested but unavailable; timing stays \
+                             disabled: {error}"
+                        ),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             device,
+            gpu_timing,
             srv_heap,
             sampler_heap,
             draw_heap,
@@ -3430,6 +3514,26 @@ impl Bridge {
         }
     }
 
+    /// `dx12GpuTimingPoll`: non-blocking drain of completed opt-in GPU pass timing captures.
+    ///
+    /// Reaps only submissions whose fence already completed (`GetCompletedValue`), copies their
+    /// resolved ticks out of the readback ring and returns the new `gpuTiming v1` lines. It never
+    /// submits, waits or idles. Returns [`redstone_gpu::TIMING_DISABLED_REPORT`] when the session
+    /// does not exist or `DX12_GPU_TIMING=1` was not set when it was created.
+    fn gpu_timing_poll_text(&mut self) -> String {
+        let Some(session) = self.session.as_mut() else {
+            return redstone_gpu::TIMING_DISABLED_REPORT.to_owned();
+        };
+        let Session {
+            device, gpu_timing, ..
+        } = session;
+        let Some(timers) = gpu_timing.as_mut() else {
+            return redstone_gpu::TIMING_DISABLED_REPORT.to_owned();
+        };
+        timers.poll(device);
+        timers.drain_report()
+    }
+
     /// `dx12RtSetSunCone`: record the wanted cone/sample count (applied by
     /// [`Bridge::rt_ensure_pipeline`]).
     fn rt_set_sun_cone(&mut self, angle_deg: f32, samples: i32) -> Result<(), BridgeError> {
@@ -3581,7 +3685,8 @@ impl Bridge {
             }
         };
         let encoder = encoders.get_mut(ctx)?;
-        match redstone_rt::sun_mask::dispatch(
+        encoder.gpu_pass_begin(&mut session.gpu_timing, &session.device, GpuPass::RtShadow);
+        let dispatched = redstone_rt::sun_mask::dispatch(
             &session.device,
             &mut encoder.context,
             pipeline,
@@ -3592,7 +3697,9 @@ impl Bridge {
             uniform_offset,
             width,
             height,
-        ) {
+        );
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::RtShadow);
+        match dispatched {
             Ok(()) => Ok(true),
             Err(error) => {
                 redstone_diag::log(
@@ -3702,6 +3809,7 @@ impl Bridge {
         let encoder = encoders.get_mut(ctx)?;
         let Session {
             device,
+            gpu_timing,
             rt_radiance,
             rt,
             lights,
@@ -3733,7 +3841,8 @@ impl Bridge {
             );
             return Ok(false);
         }
-        match redstone_rt::radiance::dispatch(
+        encoder.gpu_pass_begin(gpu_timing, device, GpuPass::RtRadiance);
+        let dispatched = redstone_rt::radiance::dispatch(
             device,
             &mut encoder.context,
             pipeline,
@@ -3745,7 +3854,9 @@ impl Bridge {
             uniform_offset,
             width,
             height,
-        ) {
+        );
+        encoder.gpu_pass_end(gpu_timing, GpuPass::RtRadiance);
+        match dispatched {
             Ok(()) => Ok(true),
             Err(error) => {
                 redstone_rt::radiance::log_skip(&error.to_string());
@@ -3804,7 +3915,12 @@ impl Bridge {
         // The camera coordinates are only used by the Java-side uniform writer.
         let _ = (camera_x, camera_y, camera_z);
         let encoder = encoders.get_mut(ctx)?;
-        match redstone_rt::reflections::dispatch(
+        encoder.gpu_pass_begin(
+            &mut session.gpu_timing,
+            &session.device,
+            GpuPass::RtReflections,
+        );
+        let dispatched = redstone_rt::reflections::dispatch(
             &session.device,
             &mut encoder.context,
             pipeline,
@@ -3816,7 +3932,9 @@ impl Bridge {
             uniform_offset,
             width,
             height,
-        ) {
+        );
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::RtReflections);
+        match dispatched {
             Ok(()) => Ok(true),
             Err(error) => {
                 redstone_rt::reflections::log_skip(&error.to_string());
@@ -3950,6 +4068,7 @@ impl Bridge {
         let encoder = encoders.get_mut(ctx)?;
         let Session {
             device,
+            gpu_timing,
             rt_path_trace,
             rt,
             lights,
@@ -4038,7 +4157,8 @@ impl Bridge {
         // dispatch. The views borrow `rt` for the duration of the call and are rewritten only when
         // a newer TLAS generation reuses its slot (the existing 4-slot rotation).
         let hit_attributes = rt.hit_attribute_binding();
-        match redstone_rt::path_trace::dispatch(
+        encoder.gpu_pass_begin(gpu_timing, device, GpuPass::PathTrace);
+        let traced = redstone_rt::path_trace::dispatch(
             device,
             &mut encoder.context,
             pipeline,
@@ -4050,7 +4170,9 @@ impl Bridge {
             uniform_offset,
             width,
             height,
-        ) {
+        );
+        encoder.gpu_pass_end(gpu_timing, GpuPass::PathTrace);
+        match traced {
             Ok(()) => {
                 // Stage-C: consume the four raw path-trace signals through AMD RR whenever the
                 // shipped RR route has a valid camera/jitter and the shared G-buffer guides exist
@@ -4103,6 +4225,8 @@ impl Bridge {
                                     linear_depth: &slot.linear_depth,
                                     motion: &slot.motion,
                                 };
+                                // Open the RR span before `inputs` borrows the encoder context.
+                                encoder.gpu_pass_begin(gpu_timing, device, GpuPass::PathTraceRr);
                                 let mut inputs = redstone_ffx::rayregen::PathTraceDenoiseInputs {
                                     context: &mut encoder.context,
                                     guides,
@@ -4142,6 +4266,7 @@ impl Bridge {
                                     result = rayregen_path_trace
                                         .dispatch_path_trace(device.raw_device(), &mut inputs);
                                 }
+                                encoder.gpu_pass_end(gpu_timing, GpuPass::PathTraceRr);
                                 // FFX leaves its own root signature/descriptor heap bound even on
                                 // failure; restore the engine's draw state before any further
                                 // transitions/copies and before Java's preview pipeline.
@@ -4159,6 +4284,11 @@ impl Bridge {
                                             indirect_diffuse,
                                             indirect_specular,
                                         ];
+                                        encoder.gpu_pass_begin(
+                                            gpu_timing,
+                                            device,
+                                            GpuPass::PathTraceRrCopy,
+                                        );
                                         for (index, raw) in raw_targets.iter().enumerate() {
                                             if let Err(error) =
                                                 encoder.context.copy_texture_to_texture(
@@ -4184,6 +4314,7 @@ impl Bridge {
                                                 break;
                                             }
                                         }
+                                        encoder.gpu_pass_end(gpu_timing, GpuPass::PathTraceRrCopy);
                                         for raw in raw_targets {
                                             let _ = encoder
                                                 .context
@@ -5430,6 +5561,7 @@ impl Bridge {
         let handle = encoders.insert(CommandEncoder {
             context,
             query_writes: Vec::new(),
+            timing_key: NEXT_ENCODER_TIMING_KEY.fetch_add(1, Ordering::Relaxed),
         });
         diag!(
             Level::Debug,
@@ -5442,6 +5574,18 @@ impl Bridge {
 
     /// Tear down an encoder: wait its last submission, close a stray list, drain deletes.
     fn destroy_command_encoder(&mut self, handle: u64) -> Result<(), BridgeError> {
+        // Release an opt-in GPU timing capture owned by this encoder before the entry is taken:
+        // its list will never be submitted, so its slot must go back to the ring without a resolve.
+        if let Ok(encoder) = self.encoders.get(handle) {
+            let timing_key = encoder.gpu_timing_key();
+            if let Some(timers) = self
+                .session
+                .as_mut()
+                .and_then(|session| session.gpu_timing.as_mut())
+            {
+                timers.abort_capture(timing_key);
+            }
+        }
         let encoder = self.encoders.take(handle)?;
         let result = {
             let session = self.session.as_ref().ok_or(BridgeError::NotInitialized)?;
@@ -5508,9 +5652,13 @@ impl Bridge {
 
     fn end_command_list(&mut self, handle: u64) -> Result<(), BridgeError> {
         let Bridge {
-            encoders, objects, ..
+            session,
+            encoders,
+            objects,
+            ..
         } = self;
         let encoder = require_encoder_mut(encoders, objects, handle)?;
+        let timing_key = encoder.gpu_timing_key();
         encoder
             .context
             .end()
@@ -5518,6 +5666,12 @@ impl Bridge {
                 kind: "end command list",
                 source,
             })?;
+        // An explicitly ended list is never executed by this bridge (`dx12Submit` skips a closed
+        // list), so any opt-in GPU timing capture recorded on it is abandoned and its ring slot
+        // freed here. Resolving queries that were never performed would be debug-layer ERROR 1319.
+        if let Some(timers) = session.as_mut().and_then(|s| s.gpu_timing.as_mut()) {
+            timers.abort_capture(timing_key);
+        }
         diag!(
             Level::Debug,
             "[dx12-native] endCommandList ok handle=0x{handle:016X} open={}",
@@ -5539,9 +5693,23 @@ impl Bridge {
                 objects,
                 ..
             } = self;
-            let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+            let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
             let encoder = require_encoder_mut(encoders, objects, handle)?;
             let was_open = encoder.context.is_open();
+            let timing_key = encoder.gpu_timing_key();
+            // Reap completed timing captures before a new capture can claim a slot. This is a
+            // non-blocking `GetCompletedValue` comparison and does nothing when timing is off.
+            if let Some(timers) = session.gpu_timing.as_mut() {
+                timers.poll(&session.device);
+            }
+            // Opt-in GPU timing: record this capture's frame-end timestamp and its single
+            // ResolveQueryData into the slot's readback slice on the same open list, so the
+            // submit below carries the queries and their resolve atomically. No extra
+            // submission and no wait: the ring is reaped later once this fence completes.
+            let timing_planned = was_open
+                && session.gpu_timing.as_mut().is_some_and(|timers| {
+                    timers.resolve_before_submit(&mut encoder.context, timing_key)
+                });
             match encoder.context.submit(&session.device) {
                 Ok(ticket) => {
                     if !was_open {
@@ -5549,6 +5717,13 @@ impl Bridge {
                         // these timestamp writes were never performed and must stay
                         // unresolvable.
                         encoder.query_writes.clear();
+                        if let Some(timers) = session.gpu_timing.as_mut() {
+                            timers.abort_capture(timing_key);
+                        }
+                    } else if timing_planned {
+                        if let Some(timers) = session.gpu_timing.as_mut() {
+                            timers.on_submitted(timing_key, ticket.value());
+                        }
                     }
                     (ticket.value(), was_open)
                 }
@@ -5556,6 +5731,9 @@ impl Bridge {
                     // The submission is in an unknown state; dropping the pending writes keeps
                     // a later read from claiming they were performed.
                     encoder.query_writes.clear();
+                    if let Some(timers) = session.gpu_timing.as_mut() {
+                        timers.abort_capture(timing_key);
+                    }
                     return Err(BridgeError::Command {
                         kind: "submit command list",
                         source,
@@ -9610,6 +9788,15 @@ pub(crate) fn rt_build_scene(ctx: u64) -> Result<bool, BridgeError> {
 pub(crate) fn rt_stats() -> String {
     with_bridge(|bridge| Ok(bridge.rt_stats()))
         .unwrap_or_else(|_| "sections=0 built=0 tris=0 tlas=no".to_owned())
+}
+
+/// `dx12GpuTimingPoll`: completed opt-in GPU pass timings since the previous call.
+///
+/// The text is the `gpuTiming v1` format documented in `renderer/docs/GPU-TIMESTAMPS.md`; a
+/// missing, uninitialised or timing-disabled session returns the one-line `enabled=0` report.
+pub(crate) fn gpu_timing_poll() -> String {
+    with_bridge(|bridge| Ok(bridge.gpu_timing_poll_text()))
+        .unwrap_or_else(|_| redstone_gpu::TIMING_DISABLED_REPORT.to_owned())
 }
 
 /// `dx12RtSetSunCone`: the Java-side `rt_sun_angle` / `rt_samples` values.

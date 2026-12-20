@@ -66,6 +66,8 @@ pub mod pso_cache;
 pub mod resource;
 pub mod surface;
 pub mod swapchain;
+/// Opt-in asynchronous GPU pass timestamp ring (`DX12_GPU_TIMING=1`; `renderer/docs/GPU-TIMESTAMPS.md`).
+pub mod timing;
 
 pub use adapter::{
     ALLOW_UNSUPPORTED_ENV, AdapterClass, AdapterEntry, AdapterInfo, AdapterList, AdapterLuid,
@@ -141,6 +143,12 @@ pub use swapchain::{
     HdrClock, HdrConfig, HdrDecision, HdrFormatCache, HdrMode, HdrOutput, PresentMode,
     PresentParams, SURFACE_BUFFER_COUNT, SwapChain, SwapChainConfig, SwapChainError,
     SwapChainFormat, SwapChainTier, choose_format, detect_output,
+};
+pub use timing::{
+    GPU_PASS_COUNT, GPU_PASS_LABELS, GPU_TIMING_ENV, GpuPass, GpuPassTimers,
+    TIMING_BYTES_PER_QUERY, TIMING_DISABLED_REPORT, TIMING_HEAP_QUERIES,
+    TIMING_MAX_QUERIES_PER_SLOT, TIMING_RING_SLOTS, TimingError, TimingHeader,
+    gpu_timing_requested, gpu_timing_requested_value,
 };
 
 /// Human-readable name of the backend implemented by this crate.

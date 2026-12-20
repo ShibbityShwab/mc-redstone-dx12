@@ -1,0 +1,267 @@
+# GPU pass timestamps — opt-in async ring (X-033 / INF-01)
+
+Status: **first slice implemented, CPU-tested only**. This document describes exactly what was
+built, how to enable it, what the numbers mean, and what has **not** been validated on a GPU.
+
+Scope of this slice: an asynchronous timestamp ring in `redstone-gpu`
+(`renderer/crates/gpu/src/timing.rs`), pass-boundary instrumentation in
+`renderer/crates/native/src/state.rs`, one additive JNI export (`dx12GpuTimingPoll`), and additive
+bench row fields in `Dx12BenchEntrypoint.java`. The `scripts/bench.ps1 -GpuTiming` switch and a
+`bench_gpu_timing` config key were **not** added (both files are outside this change's write
+scope); the gate is the environment variable only.
+
+## Enable
+
+```powershell
+# The native session reads this once, when Session::create() runs (first dx12CreateDevice).
+$env:DX12_GPU_TIMING = "1"
+# The Java bench reads the same variable in readGate(); it polls only when it is exactly "1".
+```
+
+Only the exact value `1` enables anything (`gpu_timing_requested_value` /
+`Dx12BenchEntrypoint.gpuTimingRequestedValue`). Unset, `0`, `true`, ` 1` and every other value keep
+the default path.
+
+* **Off path**: `Session::create` does not call `GpuPassTimers::create`; `Session.gpu_timing` is
+  `None`; no `ID3D12QueryHeap` and no readback buffer exist. Every instrumented pass boundary is
+  one `Option::is_none` test (`CommandEncoder::gpu_pass_begin/end` return immediately). The Java
+  bench never calls `dx12GpuTimingPoll`; rows carry `gpuTimingEnabled=false`, `gpuPassMs=null`,
+  `gpuFrameMs=null` and a `gpuTiming` meta block with `requested=false`.
+* **On path**: one timestamp heap and one readback buffer per device session. If heap/readback
+  creation fails, a warning is logged and timing stays disabled for that session; the session
+  itself never fails because of timing.
+
+## Mechanism
+
+`GpuPassTimers` (in `redstone-gpu`) owns:
+
+* one `D3D12_QUERY_HEAP_TYPE_TIMESTAMP` heap of `TIMING_HEAP_QUERIES = 8 × 64 = 512` queries;
+* one `READBACK` buffer of `512 × 8 = 4096` bytes, split into 8 slices of 64 `UINT64` values;
+* `TimingRingCore`, a pure-CPU state machine for slot lifetime, open spans and ordering.
+
+Recording:
+
+1. A pass boundary calls `begin_pass` / `end_pass` (or `*_on_list` where the caller already holds a
+   `ForeignDispatch` guard, as the FSR 4 path does). The core allocates the next local query index
+   of the active capture's slot and returns the heap index. The wrapper writes one
+   `ID3D12GraphicsCommandList::EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, heap_index)` on the
+   caller's **already open** list. No submit, no resolve and no wait happens here.
+2. A capture is created lazily by the first `begin_pass` and is bound to the calling command
+   encoder by a process-unique `CommandEncoder::timing_key` (assigned from an `AtomicU64`, never
+   reused). A pass boundary from another encoder while a capture is open **abandons** that
+   unresolved capture (no resolve was ever recorded for it) and starts a fresh capture for the new
+   encoder; the old encoder's later begin/end/resolve calls are ignored. The one exception is a
+   capture that has already recorded its `ResolveQueryData` on its owner's list and is waiting for
+   that submit: its slot must not be reused yet, so a foreign boundary in that short window is
+   ignored. Either way a submission can never resolve a query that was not performed on its own
+   list (the debug layer's ERROR 1319 case) and a late resolve can never overwrite a newer
+   capture's readback slice.
+3. `Bridge::submit_command_list` asks the ring, before `CommandContext::submit` closes and
+   executes the list, to record the frame-end timestamp (`EndQuery`) and **one**
+   `ResolveQueryData(TIMESTAMP, first_heap_index, query_count, readback, slot_offset)` for the
+   capture on that same open list. The normal submit then closes and executes the list once. The
+   ring never submits a command list of its own and never creates an allocator/list per frame.
+4. After the submit returns its fence ticket, `on_submitted(key, fence)` moves the capture into
+   the slot's pending state with that fence value.
+
+Reaping:
+
+5. `poll(device)` reads `ID3D12Fence::GetCompletedValue` (non-blocking), takes every pending slot
+   with `fence <= completed`, maps its 8-byte-aligned readback slice, copies the ticks out and
+   pushes a `FrameTiming` into a bounded report queue (1024 entries). Slots become free only
+   after their data has been copied out.
+6. `drain_report()` renders the queued frames as `gpuTiming v1` text (below).
+
+There is **no** `device.wait_idle`, `Fence::wait`, `WaitForSingleObject` or blocking
+`QueryHeap::read` anywhere in this path. `poll` is called from `dx12GpuTimingPoll`,
+`Bridge::gpu_timing_poll_text`, and once at the start of `submit_command_list` so completed slots
+are recycled even when Java polls rarely.
+
+### Ring policy (never blocks)
+
+* 8 slots × 64 timestamps. A capture with no free slot when its first pass begins is dropped whole
+  (`dropped_no_slot`). A capture that would exceed 64 queries is dropped whole at the overflowing
+  write (`dropped_overflow`); later spans in the same list may start a new capture, which is why a
+  frame line is a capture, not a Java frame.
+* A capture whose list is explicitly ended (`dx12EndCommandList`), destroyed
+  (`dx12DestroyCommandEncoder`), or whose submit fails is aborted and its slot is freed
+  (`dropped_abandoned`); no resolve is ever recorded for it. A submit of an already closed list
+  also aborts any capture owned by that encoder.
+* A submit that owns a capture but recorded no pass span is not resolved (`dropped_empty`).
+* Timestamps whose end tick is smaller than their start tick are clamped to a zero-length span and
+  counted as `anomalies`; they never wrap. Missing readback data is counted the same way and the
+  frame reports no whole span.
+* Two encoders recording instrumented passes concurrently cannot both be measured on one list:
+  the later encoder's first pass abandons the earlier unresolved capture (counted in
+  `dropped_abandoned`). Single-encoder frames, the normal case, are unaffected.
+* On session teardown the timing field is declared before `device` in `Session`, so the heap and
+  readback are released before `Device::drop` ends a validation session / writes its inventory.
+
+### How timestamps are recorded and the cache hazard
+
+`EndQuery`/`ResolveQueryData` are reached through the existing `ForeignDispatch` raw-list guard
+(the same guard `query_raw.rs` uses). Its `Drop` invalidates the command layer's draw-state cache,
+so the next tracked draw re-binds its PSO/root signature. That is correct (the cache is only an
+optimisation) and is acceptable at pass boundaries in an opt-in bench mode; the off path never
+enters the guard. `query_raw.rs`'s blocking `QueryHeap::read` path is **not** used.
+
+## Conversion
+
+The timestamp frequency is captured once at ring creation from the direct queue
+(`ID3D12Device` → `Device::timestamp_frequency()` → `ID3D12CommandQueue::GetTimestampFrequency`,
+already logged as `[dx12-device] queue: type=DIRECT timestamp_frequency=…`).
+
+`microseconds = raw_ticks × 1_000_000 / frequency`. A zero frequency converts every value to zero
+instead of guessing. `f64` is used only for the final division so common 10 MHz / 100 MHz counters
+keep sub-microsecond resolution. The report prints `_us` values with three decimals; the Java bench
+divides by 1000 and stores milliseconds rounded to six decimals.
+
+## What each number means
+
+* **Pass span** (`<pass>_us`): GPU time between two `EndQuery` timestamps recorded immediately
+  before and after the native dispatch call on the app's direct-queue command list. It includes the
+  queue-side work recorded inside that wrapped call (barriers, clears, copies, uploads on the same
+  list), not just shader execution. If a pass is recorded more than once in a capture, its spans
+  are summed for that capture.
+* **Whole capture** (`full_us` → row `gpuFrameMs`): first recorded timestamp in the capture to the
+  frame-end timestamp written immediately before `ResolveQueryData`. It covers the whole command
+  list from the first instrumented pass to the end of the list, including uninstrumented work in
+  that window; it excludes work recorded before the first instrumented pass.
+* **Absent means absent**: a pass with no recorded span in a capture is omitted from that frame
+  line and never appears as zero. `gpuPassMs` only contains labels observed in the window.
+
+### Instrumented in this slice
+
+| label | recorded around | native site |
+|---|---|---|
+| `rt_shadow` | the authored sun-cone shadow mask dispatch | `Bridge::rt_dispatch` → `redstone_rt::sun_mask::dispatch` |
+| `rt_radiance` | the RTGI radiance / legacy mask dispatch | `Bridge::rt_dispatch_radiance` → `redstone_rt::radiance::dispatch` |
+| `rt_reflections` | the water reflection dispatch | `Bridge::rt_dispatch_reflections` → `redstone_rt::reflections::dispatch` |
+| `path_trace` | the opt-in DXR path-trace dispatch only | `Bridge::rt_dispatch_path_trace` → `redstone_rt::path_trace::dispatch` |
+| `path_trace_rr` | the AMD Ray Regeneration dispatch of the four raw signals (both attempts if a context recreate is required; the existing rare recreate `wait_idle` is inside this span) | `Bridge::rt_dispatch_path_trace` → `rayregen_path_trace.dispatch_path_trace` |
+| `path_trace_rr_copy` | the four denoised-output writeback copies | `Bridge::rt_dispatch_path_trace` writeback loop |
+| `fsr_upscale` | the FSR 4 upscale dispatch | `fsr4_blit_path` → `fsr4.dispatch` |
+
+The whole-capture span is automatic for every capture.
+
+### NOT instrumented in this slice
+
+These spans from the audit's wish list remain open and are **absent**, not zero:
+
+* world/raster passes and Java-driven pipeline work (most of them are recorded through generic
+  `dx12Draw*`/`dx12SetPipeline` exports in `exports/w2.rs`/`w6.rs` and `Dx12RenderPassBackend`, not
+  through `state.rs` dispatch boundaries);
+* G-buffer generation and the hand denoiser (their dispatch sites exist in `state.rs` but are not
+  wrapped here);
+* the legacy RR denoise in the non-path-trace route, NRC / radiance cache and `fg_prepare`;
+* HUD/composite, scaled/copy blit, present, RT BLAS/TLAS builds and resource uploads;
+* FFX Frame Generation interpolation/present work, which executes off the app queue on FFX's own
+  queue/thread. FG-generated frames are **absent by construction**; `gpuFrameMs` describes one
+  application-queue submission, never presented-frame cadence. Pair with PresentMon for presented
+  frames;
+* anything on another device queue, compute-only helper lists, copy queues, or driver-internal
+  work.
+
+A capture is per command-list submission. If one Java frame submits several instrumented lists, or
+a list is submitted without any instrumented pass, the frame lines reflect submissions, not Java
+frames (a capture with no span produces no line).
+
+## ABI
+
+`Dx12Native.java` (ABI v2 addition, pinned in `renderer/tools/abi/abi_manifest.json` and
+`data/java-signatures.txt`; `renderer/docs/ABI.md` is generated):
+
+```java
+public static native String dx12GpuTimingPoll();
+```
+
+Native export: `renderer/crates/native/src/exports/w6.rs`
+(`Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingPoll`) → `state::gpu_timing_poll()`. The export
+marshals the string itself; no `bridge.rs` change was made.
+
+Text format (`gpuTiming v1`), one header line then zero or more frame lines:
+
+```text
+gpuTiming v1 enabled=1 freq=10000000 slots=8 max_queries=64 frames=12 dropped_no_slot=0 dropped_overflow=0 dropped_abandoned=0 dropped_empty=0 pending=1 anomalies=0 report_dropped=0
+f seq=10 full_us=1234.500 rt_shadow_us=12.250 path_trace_us=900.000 path_trace_rr_us=120.000
+```
+
+* The call is a **drain**: it returns only captures completed since the previous call. It never
+  waits for in-flight captures; call it again later.
+* Tokens are space-separated `key=value`. Header `frames` and `dropped_*` / `anomalies` are
+  session-cumulative; `pending` is the current in-flight count; `report_dropped` counts completed
+  captures dropped from the 1024-entry report queue before a drain.
+* Disabled session, no session, or unavailable ring: exactly `gpuTiming v1 enabled=0\n`.
+* Unknown header tokens and frame tokens are ignored by the Java parser for forward compatibility.
+
+## Bench row fields and log line
+
+Added to every matrix row by `gpuTimingRow(acc)` (order: after `fgCaptureCaveat`):
+
+| field | type | meaning |
+|---|---|---|
+| `gpuTimingEnabled` | boolean | `true` only when `DX12_GPU_TIMING=1` was read by Java **and** the native header reported `enabled=1`. `false` on every default-off row. |
+| `gpuPassMs` | object \| null | per-pass summary keyed by native label; `null` when disabled or no pass samples in the window. Each entry: `count`, `mean`, `p50`, `p95`, `max`, and `share` (pass mean ÷ whole-capture mean) when the frame mean is positive. |
+| `gpuFrameMs` | object \| null | whole-capture-span summary (`count`, `mean`, `p50`, `p95`, `max`); `null` when disabled or no frame samples. |
+| `gpuTiming` | object | always present meta block: `requested`, `nativeEnabled`, `nativeDisabledSeen`, `frequencyHz`, `windowFrames`, `headerFrames`, `droppedNoSlot`, `droppedOverflow`, `droppedAbandoned`, `droppedEmpty`, `pending`, `anomalies`, `reportDropped`, `caveat`. |
+
+Percentiles use the nearest-rank convention of the existing `FrameTimeRecorder`
+(`index = ceil(q·n) − 1`, clamped). Sample rings hold at most 4096 samples per label and overwrite
+the oldest.
+
+**Sampling window.** When timing is requested, the bench polls the native ring from `tickFps`
+(each 20 Hz tick while the fps window is open) and once more at window end. At window start it
+drains once and discards those samples, so warm-up captures do not count; header facts (enabled,
+frequency, session-cumulative counters) are retained. Captures reaped during the window are
+asynchronously completed submissions, so a capture begun just before the window can land in it and
+the last few in-flight captures at window end are simply absent until the next poll/window (the
+ring never waits for them). This is why the row's `windowFrames` can be smaller than `benchFrames`.
+
+**Log line** (`System.err`, so it reaches `latest.log`): when `DX12_GPU_TIMING=1`,
+
+```text
+[bench] scenario '<id>' gpuTiming frames=4 freqHz=10000000 frameMs[count=4 mean=3.500 p50=3.000 p95=5.000 max=5.000] rt_shadow[count=4 mean=0.475 ...] ... dropped(noSlot=1 overflow=0 abandoned=2 empty=0) anomalies=3 pending=1
+```
+
+Disabled or requested-but-native-disabled runs log the matching `gpuTiming disabled …` /
+`gpuTiming requested but native ring disabled …` line instead.
+
+## Tests added and run
+
+CPU-only (no GPU, no client, no deploy):
+
+* `redstone-gpu` unit tests (`timing::tests`, 12 tests): strict env gate; idle core does no work;
+  ring slots are reused only after `poll` observes the fence complete; captures are reaped in
+  sequence order; stray end/abort consume no query; abort/empty/overflow never resolve or leak a
+  slot; nested begin; a foreign encoder abandons an unresolved capture but cannot steal a planned
+  one; tick conversion with queue frequency and backwards-tick clamping; absent passes omitted
+  from the report format; every pass label covered once.
+* `redstone-native --lib`: existing suite still passes (85 passed, 22 GPU `#[ignore]`d).
+* Java (`Dx12BenchGpuTimingTest`, 9 tests): env gate; default-off row has only disabled markers;
+  requested-but-native-disabled is not reported enabled; parsing four completed frames into
+  per-pass and whole-capture summaries with exact count/mean/p50/p95/max/share; absent pass labels
+  are not zero-filled; summary log line; warm-up drain keeps header facts; new window resets;
+  malformed tokens ignored; bounded sample ring percentiles.
+* `python renderer/tools/abi/gen_abi.py --check` passes with `additions=6 names=…,dx12GpuTimingPoll`.
+
+Commands used are listed in the change report; all exited 0 except where noted.
+
+## Runtime validation status (honest caveats)
+
+This change was produced under a no-client/no-deploy/no-GPU-test instruction. Therefore:
+
+* No matrix run with `DX12_GPU_TIMING=1` has been executed. There is **no** measured
+  `gpuPassMs`/`gpuFrameMs` row, no A/B overhead measurement, and no determinism check across two
+  runs.
+* No D3D12 debug-layer run has exercised the ring, so "no query errors / ERROR 1319" and clean
+  teardown are argued from the state machine and the submit ordering, not observed. The CPU tests
+  cover the ordering rules; only a real run can confirm the runtime and driver behaviour.
+* Not yet wired: `scripts/bench.ps1 -GpuTiming` and a `bench_gpu_timing` config key. A run today
+  must launch the client with `DX12_GPU_TIMING=1` in its environment (and the bench still needs
+  `bench_matrix=1` as before).
+* Expected residual risks once run on GPU: timestamp frequency/quantisation differs per GPU; an
+  enabled validation layer may report the `EndQuery`/`ResolveQueryData` calls if the engine's list
+  is in an unexpected state (it is outside render passes at submit by construction); `full_us`
+  undercounts uninstrumented work before the first pass; the draw-state cache is invalidated at
+  each pass boundary in timing-on runs, which is part of the timing-on overhead; FG-generated
+  frames and other queues are absent as described.

@@ -102,6 +102,17 @@ config keys + own UI sliders + `dx12FfxSetProviderTuning` JNI applied at next pr
 `nrcPath=731/731`, 34.1 fps, clean capture/evidence, Rust 189/ffx 139/Java 95/ABI OK; live client
 running. Next: LabPBR per-texel maps, real TLAS entity/particle geometry, secondary dielectric
 media, GPU timestamps/presentation truth.
+**Goal round 5:** X-033 async GPU timestamp ring landed and runtime-verified — opt-in
+`DX12_GPU_TIMING=1`, new `dx12GpuTimingPoll()` ABI, JSONL `gpuTimingEnabled`/`gpuPassMs`/
+`gpuFrameMs`/`gpuTiming`, 8×64 query ring with non-blocking reaping; measured at 2560×1440 max
+quality: frame mean 27.28 ms / p95 33.22 ms, path_trace 10.27 ms (37.7% share), path_trace_rr
+6.75 ms (24.7%), rr_copy 0.161 ms, fsr_upscale 0.663 ms, zero drops/anomalies. Default-off rows
+carry `gpuTimingEnabled=false`/`gpuPassMs=null`. Bench also attempts SDL raise of its own window
+(`b25e1f3`); factory smoke `RUN-20261220-225536` got focus=true on a2 but fps 33.1 still failed
+the FPS gate; direct focused hybrid 58.1 fps today vs 103.9 earlier — automated smoke/presentation
+truth still open. Final DLL `17639d645bb46de6`, live client running max-quality all-on (timing off),
+Rust workspace/Java 104/ABI green. Remaining: other GPU passes, LabPBR maps, real TLAS entities,
+secondary media, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

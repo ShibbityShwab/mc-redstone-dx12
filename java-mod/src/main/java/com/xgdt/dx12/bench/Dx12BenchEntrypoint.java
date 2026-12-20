@@ -179,6 +179,10 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private boolean captureStarted;
     private volatile boolean captureDone;
     private volatile boolean captureOk;
+    // ---- opt-in async GPU pass timing (X-033 / INF-01, DX12_GPU_TIMING=1) ----
+    private boolean gpuTimingRequested;
+    private boolean gpuTimingPollWarned;
+    private final GpuTimingAccumulator gpuTiming = new GpuTimingAccumulator();
     private boolean captureLockHeld;
     private boolean uiProbeOpened;
     private boolean uiProbeShotStarted;
@@ -358,6 +362,11 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.sampleCount = clamp(readInt(text, "bench_samples", 5), 1, 8);
             this.captureEnabled = readInt(text, "bench_capture", 1) == 1;
             this.maxPhaseSeconds = clamp(readInt(text, "bench_phase_timeout_sec", 45), 5, 300);
+            // Opt-in GPU pass timing is an environment gate, the same one the native session
+            // reads at creation time. Default off: the bench never calls the native poll export.
+            this.gpuTimingRequested =
+                gpuTimingRequestedValue(System.getenv("DX12_GPU_TIMING"));
+            this.gpuTiming.setRequested(this.gpuTimingRequested);
             // Stable settle is opt-in: no key (or bench_settle=built) keeps the
             // historic 3-check `built` contract, byte for byte.
             String settle = readString(text, "bench_settle", "built");
@@ -383,6 +392,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             log("matrix gate: tag=" + this.tag + " scenarios=" + this.scenariosPath
                 + " instance=" + this.instance + " parallel=" + this.parallel
                 + " out=" + this.outDir + " settleDefault=" + this.settleMode
+                + " gpuTiming=" + (this.gpuTimingRequested ? "on(DX12_GPU_TIMING=1)" : "off")
                 + ("stable".equals(this.settleMode)
                     ? "(k=" + this.settleChecks + " check=" + this.settleCheckFrames
                         + " eps=" + this.settleEpsilon + " timeout="
@@ -1297,6 +1307,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
 
     private void tickFps(Minecraft client) {
         lockPose(client);
+        if (this.gpuTimingRequested && this.fpsFrame0 >= 0 && this.phase == P_FPS) {
+            this.sampleGpuTiming();
+        }
         if (this.frames < this.fpsStartFrame) {
             return;
         }
@@ -1339,6 +1352,13 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.focusFramesFocused = 0;
         this.focusFramesUnfocused = 0;
         this.focusFramesUnknown = 0;
+        this.gpuTiming.beginWindow();
+        if (this.gpuTimingRequested) {
+            // Discard captures that completed before the window opened (warm-up frames); the
+            // header still tells us whether the native session actually has a timing ring.
+            this.sampleGpuTiming();
+            this.gpuTiming.clearSamples();
+        }
     }
 
     /** One END_MAIN observation: timestamp every frame, count focus only in the window. */
@@ -1359,6 +1379,11 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
 
     private void finishFrameTimeWindow(Minecraft client) {
         this.frameTimeSummary = this.frameTimeRecorder.finish();
+        if (this.gpuTimingRequested) {
+            // Final non-blocking drain so captures that completed during the last tick are counted.
+            this.sampleGpuTiming();
+        }
+        this.gpuTiming.finishWindow();
         this.focusAtEnd = readWindowFocus(client);
         this.windowFocused = deriveWindowFocused(this.focusAtStart, this.focusAtEnd,
             this.focusFramesFocused, this.focusFramesUnfocused, this.focusFramesUnknown);
@@ -1816,6 +1841,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         Boolean fgEnabled = readAmdFgEnabled();
         row.put("fgEnabled", fgEnabled);
         row.put("fgCaptureCaveat", fgCaptureCaveat(fgEnabled));
+        row.putAll(gpuTimingRow(this.gpuTiming));
         row.put("poseRequested", this.poseRequested);
         row.put("camPose", this.camPose);
         // Automated scenes must never kill or nearly-kill the player (observed:
@@ -1891,6 +1917,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 this.frameTimeSummary.p99Ms(), this.frameTimeSummary.maxMs(),
                 this.frameTimeSummary.count(), this.frameTimeSummary.meanFps(),
                 this.windowFocused, fgEnabled));
+        }
+        if (this.gpuTimingRequested) {
+            log("scenario '" + s.id + "' " + this.gpuTiming.summaryLine());
         }
         if (stableSettleFor(s)) {
             log(String.format(Locale.ROOT,
@@ -2417,6 +2446,55 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return Math.round(v * 1.0e6) / 1.0e6;
     }
 
+    // ---- opt-in GPU pass timing (X-033 / INF-01) -------------------------
+
+    /** Strict environment gate: only the exact value {@code "1"} requests GPU pass timing. */
+    static boolean gpuTimingRequestedValue(String value) {
+        return "1".equals(value);
+    }
+
+    /** Honest caveat carried in every row's {@code gpuTiming} block. */
+    static String gpuTimingCaveat() {
+        return "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first"
+            + " instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData"
+            + " on the same app-queue command list (one submission), converted with the direct"
+            + " queue timestamp frequency. Each pass is the GPU time between that pass's"
+            + " begin/end EndQuery timestamps on that list. AMD Frame Generation generated and"
+            + " presented frames execute off the app queue and are absent. A capture is reaped"
+            + " only after its submission fence completes; a capture that found no free ring slot"
+            + " or ran out of queries is dropped whole, never waited for. Passes not recorded on"
+            + " a capture are absent, not zero.";
+    }
+
+    /** Non-blocking native poll, called only while the window is open and timing was requested. */
+    private void sampleGpuTiming() {
+        if (!this.gpuTimingRequested) {
+            return;
+        }
+        try {
+            this.gpuTiming.accept(Dx12Native.dx12GpuTimingPoll());
+        } catch (Throwable t) {
+            if (!this.gpuTimingPollWarned) {
+                this.gpuTimingPollWarned = true;
+                this.warn("gpu timing poll unavailable: " + t);
+            }
+        }
+    }
+
+    /**
+     * Additive GPU timing row fields. Default-off rows carry only the honest disabled marker
+     * ({@code gpuTimingEnabled=false}, null summaries, a meta block saying why).
+     */
+    static LinkedHashMap<String, Object> gpuTimingRow(GpuTimingAccumulator acc) {
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        boolean enabled = acc.isEnabled();
+        out.put("gpuTimingEnabled", enabled);
+        out.put("gpuPassMs", enabled ? acc.passesJson() : null);
+        out.put("gpuFrameMs", enabled ? acc.frameJson() : null);
+        out.put("gpuTiming", acc.metaJson());
+        return out;
+    }
+
     private static String sanitize(String s) {
         return s == null || s.isEmpty() ? "s" : s.replaceAll("[^A-Za-z0-9._-]", "-");
     }
@@ -2596,6 +2674,358 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 throw new IllegalArgumentException("motion." + key + " must be finite");
             }
             return v;
+        }
+    }
+
+    /**
+     * Window accumulator for the opt-in asynchronous GPU pass timing ring
+     * ({@code dx12GpuTimingPoll}, {@code DX12_GPU_TIMING=1}). Pure Java, package-private for
+     * unit tests.
+     *
+     * <p>The native side returns a self-describing {@code gpuTiming v1} text snapshot: one header
+     * line followed by zero or more {@code f seq=... full_us=... <pass>_us=...} lines for the
+     * captures that completed since the previous call. Values are microseconds; this class keeps
+     * milliseconds per pass label and for the whole capture span, bounded by {@link #MAX_SAMPLES}.
+     * Header counters are session-cumulative and reflect the most recent header seen; the
+     * per-pass samples and {@code windowFrames} describe only the current fps window.
+     */
+    static final class GpuTimingAccumulator {
+        static final int MAX_SAMPLES = 4096;
+
+        private boolean requested;
+        private boolean nativeEnabled;
+        private boolean nativeDisabledSeen;
+        private long frequencyHz;
+        private long headerFrames;
+        private long droppedNoSlot;
+        private long droppedOverflow;
+        private long droppedAbandoned;
+        private long droppedEmpty;
+        private long pending;
+        private long anomalies;
+        private long reportDropped;
+        private int acceptedFrames;
+        private final SampleRing frame = new SampleRing(MAX_SAMPLES);
+        private final LinkedHashMap<String, SampleRing> passes = new LinkedHashMap<>();
+
+        void setRequested(boolean requested) {
+            this.requested = requested;
+        }
+
+        boolean isRequested() {
+            return this.requested;
+        }
+
+        /** True only when timing was requested AND the native header reported {@code enabled=1}. */
+        boolean isEnabled() {
+            return this.requested && this.nativeEnabled;
+        }
+
+        boolean nativeDisabledSeen() {
+            return this.nativeDisabledSeen;
+        }
+
+        long frequencyHz() {
+            return this.frequencyHz;
+        }
+
+        int windowFrames() {
+            return this.acceptedFrames;
+        }
+
+        /** Start a new scenario window: forget header knowledge and samples. */
+        void beginWindow() {
+            this.nativeEnabled = false;
+            this.nativeDisabledSeen = false;
+            this.frequencyHz = 0L;
+            this.headerFrames = 0L;
+            this.droppedNoSlot = 0L;
+            this.droppedOverflow = 0L;
+            this.droppedAbandoned = 0L;
+            this.droppedEmpty = 0L;
+            this.pending = 0L;
+            this.anomalies = 0L;
+            this.reportDropped = 0L;
+            clearSamples();
+        }
+
+        /**
+         * Drop the samples counted so far but keep header facts (native enabled flag, frequency
+         * and the last header's counters). Used to discard captures that completed before the
+         * fps window opened.
+         */
+        void clearSamples() {
+            this.acceptedFrames = 0;
+            this.frame.clear();
+            this.passes.clear();
+        }
+
+        void finishWindow() {
+            // The samples stay readable for row assembly; nothing to flush (the native poll is
+            // non-blocking and never waits for in-flight captures).
+        }
+
+        /**
+         * Parse one {@code dx12GpuTimingPoll} snapshot. Malformed lines/tokens are ignored.
+         *
+         * @return number of {@code f} frame lines accepted by this call
+         */
+        int accept(String text) {
+            if (text == null || text.isEmpty()) {
+                return 0;
+            }
+            int added = 0;
+            for (String raw : text.split("\n")) {
+                String line = raw.trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String[] tok = line.split("\\s+");
+                if (tok.length >= 2 && "gpuTiming".equals(tok[0]) && "v1".equals(tok[1])) {
+                    for (int i = 2; i < tok.length; i++) {
+                        int eq = tok[i].indexOf('=');
+                        if (eq <= 0) {
+                            continue;
+                        }
+                        String key = tok[i].substring(0, eq);
+                        String value = tok[i].substring(eq + 1);
+                        try {
+                            switch (key) {
+                                case "enabled" -> {
+                                    this.nativeEnabled = "1".equals(value);
+                                    this.nativeDisabledSeen = "0".equals(value);
+                                }
+                                case "freq" -> this.frequencyHz = Long.parseLong(value);
+                                case "frames" -> this.headerFrames = Long.parseLong(value);
+                                case "dropped_no_slot" ->
+                                    this.droppedNoSlot = Long.parseLong(value);
+                                case "dropped_overflow" ->
+                                    this.droppedOverflow = Long.parseLong(value);
+                                case "dropped_abandoned" ->
+                                    this.droppedAbandoned = Long.parseLong(value);
+                                case "dropped_empty" -> this.droppedEmpty = Long.parseLong(value);
+                                case "pending" -> this.pending = Long.parseLong(value);
+                                case "anomalies" -> this.anomalies = Long.parseLong(value);
+                                case "report_dropped" ->
+                                    this.reportDropped = Long.parseLong(value);
+                                default -> {
+                                    // Unknown header tokens are forward-compatible additions.
+                                }
+                            }
+                        } catch (NumberFormatException ignored) {
+                            // Keep the previous value; a broken token never fails the row.
+                        }
+                    }
+                } else if (tok.length >= 2 && "f".equals(tok[0])) {
+                    Double wholeUs = null;
+                    LinkedHashMap<String, Double> perPass = new LinkedHashMap<>();
+                    for (int i = 1; i < tok.length; i++) {
+                        int eq = tok[i].indexOf('=');
+                        if (eq <= 0) {
+                            continue;
+                        }
+                        String key = tok[i].substring(0, eq);
+                        if (!key.endsWith("_us")) {
+                            continue; // seq=... and unknown future tokens
+                        }
+                        double us;
+                        try {
+                            us = Double.parseDouble(tok[i].substring(eq + 1));
+                        } catch (NumberFormatException ignored) {
+                            continue;
+                        }
+                        if (!Double.isFinite(us) || us < 0.0) {
+                            continue;
+                        }
+                        String label = key.substring(0, key.length() - 3);
+                        if ("full".equals(label)) {
+                            wholeUs = us;
+                        } else {
+                            perPass.put(label, us);
+                        }
+                    }
+                    if (wholeUs == null && perPass.isEmpty()) {
+                        continue;
+                    }
+                    if (wholeUs != null) {
+                        this.frame.add(wholeUs / 1000.0);
+                    }
+                    for (Map.Entry<String, Double> e : perPass.entrySet()) {
+                        this.passes.computeIfAbsent(e.getKey(), key -> new SampleRing(MAX_SAMPLES))
+                            .add(e.getValue() / 1000.0);
+                    }
+                    this.acceptedFrames++;
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        /** Whole-capture-span summary in ms, or null when the window has no frame samples. */
+        LinkedHashMap<String, Object> frameJson() {
+            if (this.frame.count() <= 0) {
+                return null;
+            }
+            return this.frame.json(Double.NaN);
+        }
+
+        /**
+         * Per-pass summaries keyed by native pass label, or null when the window has no pass
+         * samples. {@code share} is the pass mean divided by the whole-capture mean when both
+         * exist; it is omitted otherwise.
+         */
+        LinkedHashMap<String, Object> passesJson() {
+            if (this.passes.isEmpty()) {
+                return null;
+            }
+            LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+            double frameMean = this.frame.mean();
+            for (Map.Entry<String, SampleRing> e : this.passes.entrySet()) {
+                double share = frameMean > 0.0 ? e.getValue().mean() / frameMean : Double.NaN;
+                out.put(e.getKey(), e.getValue().json(share));
+            }
+            return out;
+        }
+
+        /** Metadata block always present on the row (honest disabled marker when off). */
+        LinkedHashMap<String, Object> metaJson() {
+            LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+            o.put("requested", this.requested);
+            o.put("nativeEnabled", this.nativeEnabled);
+            o.put("nativeDisabledSeen", this.nativeDisabledSeen);
+            o.put("frequencyHz", this.frequencyHz);
+            o.put("windowFrames", this.acceptedFrames);
+            o.put("headerFrames", this.headerFrames);
+            o.put("droppedNoSlot", this.droppedNoSlot);
+            o.put("droppedOverflow", this.droppedOverflow);
+            o.put("droppedAbandoned", this.droppedAbandoned);
+            o.put("droppedEmpty", this.droppedEmpty);
+            o.put("pending", this.pending);
+            o.put("anomalies", this.anomalies);
+            o.put("reportDropped", this.reportDropped);
+            o.put("caveat", gpuTimingCaveat());
+            return o;
+        }
+
+        /** One compact log line for the scenario finish (also concatenated onto the row). */
+        String summaryLine() {
+            if (!this.requested) {
+                return "gpuTiming disabled (DX12_GPU_TIMING is not 1)";
+            }
+            if (!this.nativeEnabled) {
+                return "gpuTiming requested but native ring disabled"
+                    + (this.nativeDisabledSeen ? " (native reported enabled=0)" : "")
+                    + "; no GPU pass samples";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("gpuTiming frames=").append(this.acceptedFrames)
+                .append(" freqHz=").append(this.frequencyHz);
+            if (this.frame.count() > 0) {
+                sb.append(String.format(Locale.ROOT,
+                    " frameMs[count=%d mean=%.3f p50=%.3f p95=%.3f max=%.3f]",
+                    this.frame.count(), this.frame.mean(), this.frame.percentile(0.50),
+                    this.frame.percentile(0.95), this.frame.max()));
+            } else {
+                sb.append(" frameMs=none");
+            }
+            for (Map.Entry<String, SampleRing> e : this.passes.entrySet()) {
+                SampleRing ring = e.getValue();
+                sb.append(String.format(Locale.ROOT, " %s[count=%d mean=%.3f p50=%.3f p95=%.3f max=%.3f]",
+                    e.getKey(), ring.count(), ring.mean(), ring.percentile(0.50),
+                    ring.percentile(0.95), ring.max()));
+            }
+            sb.append(String.format(Locale.ROOT,
+                " dropped(noSlot=%d overflow=%d abandoned=%d empty=%d) anomalies=%d pending=%d",
+                this.droppedNoSlot, this.droppedOverflow, this.droppedAbandoned,
+                this.droppedEmpty, this.anomalies, this.pending));
+            return sb.toString();
+        }
+    }
+
+    /**
+     * Bounded ring of millisecond samples with nearest-rank percentile summaries (the same
+     * percentile convention as {@link FrameTimeRecorder#percentileMs}). The oldest sample is
+     * overwritten when full so memory stays fixed.
+     */
+    static final class SampleRing {
+        private final double[] values;
+        private int next;
+        private int count;
+        private double total;
+        private int dropped;
+
+        SampleRing(int capacity) {
+            this.values = new double[Math.max(1, capacity)];
+        }
+
+        void clear() {
+            this.next = 0;
+            this.count = 0;
+            this.total = 0.0;
+            this.dropped = 0;
+        }
+
+        void add(double value) {
+            if (!Double.isFinite(value) || value < 0.0) {
+                return;
+            }
+            if (this.count < this.values.length) {
+                this.values[this.next] = value;
+                this.next = (this.next + 1) % this.values.length;
+                this.count++;
+                this.total += value;
+                return;
+            }
+            this.total += value - this.values[this.next];
+            this.values[this.next] = value;
+            this.next = (this.next + 1) % this.values.length;
+            this.dropped++;
+        }
+
+        int count() {
+            return this.count;
+        }
+
+        int dropped() {
+            return this.dropped;
+        }
+
+        double mean() {
+            return this.count > 0 ? this.total / this.count : 0.0;
+        }
+
+        double percentile(double fraction) {
+            if (this.count <= 0) {
+                return 0.0;
+            }
+            double[] sorted = Arrays.copyOf(this.values, this.count);
+            Arrays.sort(sorted);
+            double q = Double.isFinite(fraction)
+                ? Math.max(0.0, Math.min(1.0, fraction)) : 0.0;
+            int rank = (int) Math.ceil(q * sorted.length);
+            int index = Math.max(0, Math.min(sorted.length - 1, rank - 1));
+            return sorted[index];
+        }
+
+        double max() {
+            double max = 0.0;
+            for (int i = 0; i < this.count; i++) {
+                max = Math.max(max, this.values[i]);
+            }
+            return max;
+        }
+
+        LinkedHashMap<String, Object> json(double share) {
+            LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+            o.put("count", this.count);
+            o.put("mean", round6(this.mean()));
+            o.put("p50", round6(this.percentile(0.50)));
+            o.put("p95", round6(this.percentile(0.95)));
+            o.put("max", round6(this.max()));
+            if (Double.isFinite(share)) {
+                o.put("share", round6(share));
+            }
+            return o;
         }
     }
 

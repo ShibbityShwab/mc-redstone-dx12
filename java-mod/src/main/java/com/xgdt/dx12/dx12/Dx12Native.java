@@ -1296,6 +1296,21 @@ public final class Dx12Native {
      */
     public static native void dx12FfxSetProviderTuning(int effect, int key, float value);
 
+    /**
+     * Opt-in asynchronous GPU pass timing (X-033 / INF-01, ABI v2 addition).
+     *
+     * <p>Only active when the native session was created with environment variable
+     * {@code DX12_GPU_TIMING=1}; every other session returns {@code "gpuTiming v1 enabled=0\n"}.
+     * The call is a non-blocking poll: it reaps captures whose submission fence has already
+     * completed, copies their resolved timestamps from the readback ring and returns the new
+     * {@code gpuTiming v1} lines since the previous call (a header line followed by zero or more
+     * {@code f seq=... full_us=... <pass>_us=...} lines). It never submits GPU work, waits on a
+     * fence or idles the device. Values are microseconds from the direct queue's timestamp
+     * frequency; AMD Frame Generation generated frames execute off the app queue and never
+     * appear here.
+     */
+    public static native String dx12GpuTimingPoll();
+
     // ------------------------------------------------------------------
     // AMD FSR Frame Generation 4.0.2ï¼ˆffx-api swapchain å˜ä½“ï¼‰
     // ------------------------------------------------------------------

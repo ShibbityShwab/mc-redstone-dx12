@@ -787,3 +787,15 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12XessIsAvailable(
     env.with_env(|_env| -> JniResult<jboolean> { Ok(JNI_FALSE) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// Non-blocking drain of completed opt-in GPU pass timing captures (DX12_GPU_TIMING=1).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingPoll(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jstring {
+    env.with_env(|env| -> JniResult<jstring> {
+        Ok(env.new_string(crate::state::gpu_timing_poll())?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
