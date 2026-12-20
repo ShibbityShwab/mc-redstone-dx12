@@ -929,6 +929,36 @@ the existing code, so it added diagnostic instrumentation rather than speculativ
   capture had transient white water/particle specks; immediate recapture clean); client running
   max-quality all-on with config aligned.
 
+### Round-22 follow-up — emission alpha path deeper audit (no fix yet)
+
+Lead re-inspected the remaining suspects after round 21's localization:
+
+- `GpuFormat` ordinal 6 maps to `DXGI_FORMAT_R8G8B8A8_UNORM` (alpha-capable); the geometry upload
+  planner is format-aware (`row_bytes_for(format, source_width)`) and the LabPBR upload passes the
+  correct pixel width/height with an upload buffer sized `width*height*4`.
+- Shader `LabPbrLoad` returns full `float4` `.Load`; `LabPbrBilinear`/`LabPbrSampleFiltered` lerp
+  all four channels including alpha; `SampleLabPbrSidecars` decodes `s.a` with the LabPBR
+  1..254/255 sentinel rule; `ApplyLabPbrTextures` sets `emission=saturate(baseAlbedo)*texel.emissive*4`;
+  primary raygen writes `primaryEmission` after `ResolveHitSurface`.
+- Java `LabPbrAtlasLoader.blit`/`blitSpecular` copies `(argb>>>24)` alpha bytes and the runtime
+  breadcrumb counts confirm 551,936 emissive texels in the uploaded bytes.
+- Re-running the emissive A=100 pack with `DX12_PT_EMISSION_DEBUG=1` (DLL `d691cc7c`) reproduced the
+  localization: t6 coverage valid (sky sentinel vs covered black, no magenta), emission values
+  near-zero on covered terrain (wall mean 0.452/255, max 48; grass mean 0.318, max 6).
+
+So the obvious format/pitch/shader-carry suspects look correct in source; the observed near-zero
+alpha is still unexplained and most likely requires a direct **sampled `_s` RGBA debug view**
+(or raw readback after sampling) to see whether alpha is wrong in the atlas texture sample or lost
+at decode/emission capture. I am not making a speculative change; default guided preview source
+is unchanged. Next round: add that sampled-alpha probe and fix accordingly; also align the legacy
+block-average emissive contract. Synthetic pack removed, factory options restored
+(`resourcePacks:[]`).
+
+**Final live `fleet-round22-live`** (vanilla, DLL `d691cc7c…`, timing off): **30.1 fps**, masks
+raw/resolved 1.0000, clean live
+[evidence/fleet-round22-live-20261221.webp](evidence/fleet-round22-live-20261221.webp); client
+running max-quality all-on with config aligned. No code changes this round.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

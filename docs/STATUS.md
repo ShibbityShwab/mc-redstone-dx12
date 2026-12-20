@@ -265,6 +265,13 @@ valid), wall mean0.452/max48, grass mean0.318/max6 → primary emission zero/nea
 addition. Likely alpha sampling/upload/UV mismatch or decode; needs `_s` RGBA debug/alpha inspection.
 Legacy block-average emissive contract also mismatched. Tests rt214/native88/Java130, DXC variants.
 Pack/options cleaned; final live fleet-round21-live 29.8fps masks1.0 clean recapture, config aligned.
+**Goal round 22:** deeper emission-alpha audit ruled out obvious format/pitch/shader-carry bugs
+(ordinal6=RGBA8_UNORM; planner format-aware; full float4 bilinear/alpha; Java blit alpha). Runtime
+emission debug with A=100 synthetic pack reproduced covered-black/near-zero values. Unexplained;
+needs sampled `_s` RGBA debug view/raw readback to localize alpha sample vs decode. No speculative
+code change. Synthetic pack removed/options restored. Final live `fleet-round22-live` vanilla DLL
+`d691cc7cbae75eed70bb7b18af394fb593967c5be44d519b1432f730a47ca5df` 30.1fps masks1.0 clean, config
+aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
