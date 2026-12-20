@@ -130,6 +130,12 @@ mean (−13.9%), p95 11.483 → 9.804**, 32.2% → 29.0% share; gpuFrame mean 27
 max-quality all-on. Formula/stride/targets unchanged; short run printed early-gate `bridgeGate=0`
 full-grid/calib0/predCopy0. Tests ffx 140/shaders green/Rust workspace green, Java 104. Remaining:
 further NRC provider cost, LabPBR maps, real TLAS geometry, world pass timing, factory smoke.
+**Round 8 audit:** 1900-frame full-coverage optimized run: 37.1 fps, nrc_update 7.382 ms mean
+(28.1% share), clean image; BUT `bridgeGate` max 0.0079 (typically 0.0000–0.0004) because held-out
+error far exceeds drift noise → confidence ~0.008; effective NRC correction ≤~0.03% display. Bridge
+trains/infers/composites but visual correction is nearly suppressed; prior full-ramp clean runs
+were not confidence-full. Long-run mask telemetry showed 0.0000/missing while image clean. Next:
+path-primary NRC guides/target agreement before opening gate; LabPBR sidecars in progress.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

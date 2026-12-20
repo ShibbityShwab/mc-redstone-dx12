@@ -529,3 +529,26 @@ The frame evidence line now appends, in bridge mode only,
 `bridgeGate=<ramp*confidence> targets=<full-grid|sampled-only> calib=<0|1> predCopy=<0|1>`
 so the client log shows which plan ran (e.g. warm-up frames report `sampled-only`,
 full-ramp frames `full-grid` with `calib=0 predCopy=0`).
+
+## Confidence audit after the optimized-shader full-coverage run (2026-12-20, round 8)
+
+Lead ran the full-coverage scenario (`max-quality-nrc-bridge-div1-full`, 1900-frame warmup,
+`-GpuTiming`, DLL `9dad4fb4c08ceceb`, default bridge on, res_div=1, gain=100). The capture was
+visually clean and pass costs improved (`nrc_update` 7.382 ms mean, p95 7.453; path_trace 10.626;
+frame mean 26.247 ms; 37.1 fps; zero drops/anomalies). **However the new `bridgeGate` evidence
+field (Misc5.z = coverage ramp × confidence) stayed tiny: max 0.0079 at frame 1740 and
+0.0000–0.0004 around frames 2280–2460** (several NRC resets occurred as the scene settled).
+Held-out relative error was ~0.25–0.69 while held-out drift noise was ~0.26–0.33, so
+`confidence = (noise/error)^2` is ≈0.008 or lower, not 1. With the 4% relative bound the actual
+display correction is therefore at most ~0.03% — visually invisible. `nrcPath` all frames proves
+the bridge trains/infers/composites mechanically, but the clean picture is explained by the
+confidence gate suppressing the correction, not by a strong validated GI correction.
+
+Consequences: keep the bridge default-on (safe, trains every frame), but treat prior "full-ramp
+clean" claims as ramp-only: the correction was effectively near zero at those gates too. Raising
+confidence or relaxing the gate is NOT the next step on its own — held-out error genuinely exceeds
+drift noise, so meaningful correction needs better NRC input/target agreement (path-primary
+normals/hit guides, albedo-free target alignment, spatial target filtering) before the gate can
+open. This long run also showed row `maskRaw=0.0000 / maskResolved absent` while the captured PNG
+was visually clean; mask telemetry on long FG/timing runs is suspect and should not be the sole
+quality gate there.

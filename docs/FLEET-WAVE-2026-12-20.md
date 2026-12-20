@@ -420,3 +420,21 @@ Tests: `redstone-ffx` **140**, shaders **27+12+8+1** (NRC DXIL sizes/pins update
 isolation plus a clean full rerun), native check OK. Residual: inference/training still every frame;
 if further cost is provider-side the next step is sample/grid reduction; Debug views keep full
 path. Doc `renderer/docs/NRC-PATH-BRIDGE-TUNING.md` updated.
+
+### Round-8 follow-up: full-coverage run + confidence audit
+
+Lead re-ran the 1900-frame full-coverage NRC scenario on the optimized DLL (`9dad4fb4c08ceceb`,
+default bridge on, `-GpuTiming`): **37.1 fps**, `gpuFrame` mean 26.247 ms/p95 26.395, `nrc_update`
+mean **7.382 ms** (p95 7.453, max 7.464, share 28.1%), `path_trace` 10.626, `path_trace_rr` 6.645,
+zero drops/anomalies; captured image visually clean
+(`bench/matrix-fleet-nrc-fullgate-opt-path-trace-nrc-bridge-div1-full.png`). **Important honesty
+correction:** the new `bridgeGate` field (ramp × confidence) showed max **0.0079** at frame 1740
+and 0.0000–0.0004 later; held-out relL1 (~0.25–0.69) is much larger than drift noise
+(~0.26–0.33), so confidence=(noise/error)² is ~0.008 or less. The effective correction is
+therefore at most ~0.03% of display value — the bridge is mechanically active (trains/infers/
+composites every frame) but its visual correction is currently nearly suppressed by the
+confidence gate. Prior "full-ramp clean" A/Bs were ramp-full, not confidence-full. Next NRC work
+is improving input/target agreement (path-primary normals/guides, albedo-free target alignment)
+before opening the gate, not simply relaxing it. Also that long run's row reported maskRaw
+0.0000/maskResolved absent while the PNG was clean; mask telemetry on long FG/timing runs is
+suspect. Full audit added to `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`.
