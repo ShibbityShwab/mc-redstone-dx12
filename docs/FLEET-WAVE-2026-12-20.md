@@ -1185,6 +1185,36 @@ No new code or live relaunch this round; round-27 live client remains running on
 max-quality all-on, config aligned. Caveat: this is still a synthetic all-block extreme palette
 (uniform smoothness/bump), not a realistic production LabPBR pack; look-dev remains open.
 
+## Goal round 29 — legacy block-average LabPBR decode aligned with LabPBR 1.3
+
+`legacy-emissive-contract` fixed the remaining old-contract decode in `LabPbrSidecar.average`
+(CPU block-average material rows used when the per-texel `_s` atlas is not bound/valid):
+
+| `_s` channel | Old block-average | New (LabPBR 1.3, mirrors `LabPbrAtlas`) |
+|---|---|---|
+| R | `1 − mean(R/255)` | per-texel roughness `clamp((1−R/255)^2, 0.04, 1)`, equal-weight mean, final clamp `[0.04, 0.97]` |
+| G | continuous `mean(G/255)` | metal fraction = count(G ≥ 230)/samples; G 0..229 dielectric |
+| B | treated as emissive | **not read for emission** — porosity 0..64 / subsurface 65..255, carried only |
+| A | opacity weight; a<8 skipped; all-transparent → null | **1..254 = linear emissive A/255; 255 ignored; 0 valid neutral data**; equal weight |
+
+Neutral `(42,128,0,0)` → roughness `(1−42/255)^2 = 0.6977` (code 178), non-metal, emission 0;
+missing `_s` defaults remain 0.70/0/0. Packing/ABI unchanged (roughness 8-bit, metal 4-bit,
+emissive 8-bit). F0 note: block-average flags have no F0 field; shader `LoadMaterial` keeps its
+dielectric default/heuristic (0.04, 0.055 specular, 0.07 glass) and blends toward base albedo by
+averaged metal fraction; exact per-texel F0 is atlas-only. Java-only, one-shot per block during
+material scan, no per-frame cost. `LabPbrSidecarTest` rewritten to **13** LabPBR 1.3 tests (alpha
+100→emissive100/255, 254, 255→0, 0 valid, B never emits, G threshold 229/230/255 & 0.75 fraction,
+neutral→0.6977, equal weights, first animation frame, PNG round trip); Java full suite **139 tests,
+0 failures**, build OK. Docs P-020c-LABPBR §3/§6/§10 and PT-08 updated. Residual: block-average
+dielectric F0 heuristic remains; metalness/emission are spatial averages; no in-world fallback
+appearance A/B (atlas-bound route validated in rounds 25/28); stale historical prose in
+STAGE-C/STATUS/LabPbrAtlas javadoc.
+
+**Final live `fleet-round29-live`:** vanilla (no sidecars → neutral defaults unchanged), new jar +
+DLL `13cf6344…`, timing off, **32.5 fps**, masks raw/resolved **1.0000**, clean live
+[evidence/fleet-round29-live-20261221.webp](evidence/fleet-round29-live-20261221.webp); client
+running max-quality all-on with config aligned.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

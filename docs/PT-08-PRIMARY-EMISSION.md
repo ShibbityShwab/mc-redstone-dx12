@@ -540,3 +540,40 @@ positive control. Vanilla/no-sidecar fallback is untouched (flags clear → shad
 padding → identical blit origin). The earlier "`_s.a` is lost" conclusion is superseded: the
 `.a`/t14 path was reading neutral texels too. Residual risk: sidecar padding texels stay neutral
 (no edge extrusion), only first animation frame, and the fix was not GPU-verified by this unit.
+
+## Round 25 (2026-12-21) — block-average `LabPbrSidecar` decode aligned with LabPBR 1.3
+
+The legacy block-average fallback that supplies terrain emission (and roughness/metalness) when
+the per-texel `_s` sidecar atlas is not bound/valid previously read `_s` **B** as emissive and
+**A** as an opacity weight, so a LabPBR 1.3 pack's alpha emission was lost and its metal/roughness
+averages were wrong. `LabPbrSidecar.average()` (Java only; used by `BlockMaterialLibrary`) now
+mirrors `LabPbrAtlas` and the shader:
+
+* `_s`.R → per-texel `clamp((1 - R/255)^2, 0.04, 1)`, equal-weight mean, final clamp
+  `[0.04, 0.97]` for the 8-bit roughness code (old: `1 - mean(R/255)`).
+* `_s`.G → fraction of texels with `G >= 230` = metal (old: continuous `mean(G/255)`).
+* `_s`.A `1..254` → linear emissive `A/255`; `A=255` ignored/no emission. Alpha is emissive, not
+  opacity: all texels have equal weight and an all-zero-alpha frame is valid neutral data, not
+  null (old: alpha-weighted, `a < 8` skipped, B emissive).
+* `_s`.B → porosity (0..64) / subsurface scattering (65..255), never emissive.
+* Neutral `(42,128,0,0)` → roughness `0.6977` (code 178), non-metal, zero emission. A missing `_s`
+  sidecar still defaults to roughness 0.70 / no metal / no emission.
+
+The flags word (bits 8..15 roughness, 16..19 metalness, 20..27 emissive), ABI, native material
+struct, shader and Rust are unchanged. **No F0 field exists in the block-average flags:**
+`LoadMaterial` keeps its existing dielectric F0 default/heuristic (0.04, 0.055 for the specular
+bit, 0.07 for glass) and blends F0 toward base albedo by the averaged metal fraction. Exact
+per-texel F0 (`G/255 * 0.08` for `G < 230`, albedo for `G >= 230`) remains atlas-only, so neutral
+block-average rows can still differ from the per-texel neutral F0 0.0402; changing that needs a
+native/shader/ABI change outside this slice.
+
+Primary-emission effect: for blocks without a valid per-texel `_s` sample, `LoadMaterial` now
+feeds `emission = saturate(albedo) * (emissiveCode / 255) * 4` from the LabPBR 1.3 alpha average
+instead of the old B-channel heuristic; `u10` capture, `t6` copy, additive preview formulas and
+the t14 path are untouched. Verified by `LabPbrSidecarTest` (13 JUnit tests incl. A=100 →
+emissive 100/255, A=255 → 0, B never emits, neutral fill, G 230 metal threshold, first-frame
+animation, PNG round trip) and full `gradlew.bat -p java-mod build --offline --no-daemon`
+(BUILD SUCCESSFUL; 24 suites, 139 tests, 0 failures, 0 errors, 0 skipped). No GPU/client run by
+this unit; see `renderer/docs/P-020c-LABPBR.md` §10 for
+the full old-vs-new table and residual risks. Stale prose in
+`docs/PATH-TRACE-STAGE-C-2026-12-14.md` and `docs/STATUS.md` was not edited (outside write scope).

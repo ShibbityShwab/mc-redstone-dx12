@@ -509,12 +509,13 @@ public final class BlockMaterialLibrary {
             hasS = TEXTURES.containsKey(base + "_s");
             specResource = hasS ? TEXTURES.get(base + "_s") : null;
         }
-        float roughness = 0.70f;
+        float roughness = LabPbrSidecar.DEFAULT_ROUGHNESS;
         float metalness = 0.0f;
         float emissive = 0.0f;
         if (specResource != null) {
-            // Real LabPBR _s sidecar: R = perceptual smoothness, G = metalness/F0 mask,
-            // B = emissive mask. Average the first frame over non-transparent texels.
+            // Real LabPBR 1.3 _s sidecar: R = perceptual smoothness ((1-R/255)^2 roughness),
+            // G >= 230 = metal, A 1..254 = linear emissive (255 ignored). B is porosity/SSS,
+            // never emission; alpha is not an opacity weight. Average the first frame.
             float[] pbr = averageSpecular(specResource);
             if (pbr != null) {
                 roughness = pbr[0];

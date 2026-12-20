@@ -330,6 +330,13 @@ max130,22.8% pixels>2; wall mean abs1.024 (p99 7; means65.63 vs65.83); grass2.33
 94.66 vs94.31); sky0.72 (means209.60 vs209.55). Local roughness/normal modulation genuine, no
 brightness shift; synthetic all-block palette only, realistic look-dev open. No code/relaunch this
 round; round27 live client remains running final build, max-quality all-on, config aligned.
+**Goal round 29 — legacy block-average LabPBR decode aligned (Java LabPbrSidecar):** R→per-texel
+roughness mean, G→metal fraction count(G≥230), B no longer emissive (porosity/SSS carried), A
+1..254→linear emissive, 255 ignored, 0 valid; neutral→roughness0.6977/code178/nonmetal/emissive0;
+no F0 field in block-average (shader heuristic stays, atlas exact F0). Java-only, no ABI/Rust.
+LabPbrSidecarTest rewritten to13 LabPBR1.3 tests; Java full **139 tests 0 failures**, build OK.
+Docs P-020c-LABPBR/PT-08 updated. No in-world block-average fallback A/B. Final live
+fleet-round29-live vanilla new jar DLL13cf6344 32.5fps masks1.0 clean, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

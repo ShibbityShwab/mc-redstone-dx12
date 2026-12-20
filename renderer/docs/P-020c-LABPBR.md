@@ -79,10 +79,27 @@ Neutral fill: `_s = (42, 128, 0, 0)` (roughness ~0.697, dielectric F0 ~0.0402, n
 emission); `_n = (128, 128, 255, 255)` (flat normal, AO 1). Sprites without a sidecar in a
 LabPBR pack therefore shade as the default dielectric, not the block-average heuristic.
 
-The pre-existing **block-average** `LabPbrSidecar` packing (bits 8..15 roughness, 16..19
-metalness, 20..27 emissive; `_s` R smoothness `1-R/255`, G metalness average, B emissive) is
-unchanged and still supplies the no-sidecar fallback. It is a legacy heuristic, not the LabPBR
-1.3 per-texel contract above; with `b2 == 0` nothing in this slice changes it.
+The **block-average** fallback (`LabPbrSidecar`, used by `BlockMaterialLibrary` to fill the
+existing flags word: bits 8..15 roughness, 16..19 metalness, 20..27 emissive) now uses the same
+LabPBR 1.3 channel interpretation as the per-texel atlas, within the scalar fields that word can
+carry (see §10 for the round-25 alignment):
+
+* `_s` R: each texel decodes to `clamp((1 - R/255)^2, 0.04, 1)`; the equal-weight mean is
+  finally clamped to `[0.04, 0.97]` for the 8-bit code.
+* `_s` G: `G >= 230` is metal (predefined 230..254 / custom 255), `G < 230` is dielectric; the
+  average stores the fraction of metal texels, quantised to 4 bits. The flags word has no F0
+  field, so dielectric F0 remains `LoadMaterial`'s existing default/heuristic and the metal
+  fraction blends F0 toward the base albedo (`albedo *= 1 - fraction`). Exact per-texel F0
+  (`G/255 * 0.08` dielectric, albedo for metal) is only carried by the sidecar atlas.
+* `_s` B: porosity (0..64) / subsurface scattering (65..255); it is not part of the scalar
+  average and never produces emission.
+* `_s` A: linear emissive `A/255` for `A = 1..254`; `A = 255` is ignored/no emission. Alpha is
+  emissive, not opacity: every sampled texel has equal weight and an all-zero-alpha frame is
+  valid neutral data, not a transparent frame.
+
+Neutral `_s = (42,128,0,0)` therefore decodes to roughness `(1 - 42/255)^2 = 0.6977` (code 178),
+non-metal, zero emission. With `b2 == 0` the shader still consumes only this block-average
+flags-word contract.
 
 ## 4. Shader shading changes
 
@@ -138,8 +155,9 @@ atlas vs fallback; compiled, not run).
   real LabPBR pack remains outstanding.
 * Predefined LabPBR metals (G 230..254) use the custom-metal approximation (F0 = albedo) instead
   of their N/K tables; G is treated as binary metal, not partial metalness.
-* `_s` B porosity/SSS and `_n` B AO/A height are decoded but not shaded; emission B-vs-A legacy
-  interpretation of the block-average path is intentionally left untouched for fallback parity.
+* `_s` B porosity/SSS and `_n` B AO/A height are decoded but not shaded. The block-average
+  fallback reads A (not B) as emissive, G >= 230 as metal and squared R as roughness, but it
+  carries no dielectric F0 or predefined-metal N/K table; those remain per-texel-atlas-only.
 * The box-projected tangent frame ignores UV rotation/mirroring and is not a true per-face
   tangent basis; normal perturbation is deliberately bounded to 35%.
 * In a LabPBR pack, a sprite without a `_s` sidecar gets the neutral default (roughness 0.70,
@@ -344,3 +362,73 @@ existing test or assertion was removed or skipped.
   stitched dimensions used for `u0/v0` (true for the vanilla `minecraft:blocks` atlas).
 * Not GPU/in-world verified by this unit: the lead must rebuild/deploy (Java + jar only; no
   native rebuild needed) and re-run the RGB/alpha probes + A/B.
+
+## 10. Round 25 — block-average `LabPbrSidecar` decode aligned with LabPBR 1.3
+
+The legacy block-average decode in `LabPbrSidecar.average()` (Java; consumed by
+`BlockMaterialLibrary.load`/`pushToNative` and, when no per-texel sidecar atlas is bound or valid,
+by the path-trace shader's `LoadMaterial`) still read the old, non-LabPBR channel contract. It now
+matches LabPBR 1.3 and the per-texel `LabPbrAtlas` / shader decode within the scalar fields the
+existing flags word can carry. No flag layout, ABI, native material struct, shader, Rust or config
+was changed.
+
+| channel | old block-average decode | new LabPBR 1.3 block-average decode |
+|---|---|---|
+| `_s`.R | `roughness = 1 - mean(R/255)` | per-texel `clamp((1 - R/255)^2, 0.04, 1)`, equal-weight mean, final clamp `[0.04, 0.97]` |
+| `_s`.G | continuous `mean(G/255)` metalness | fraction of sampled texels with `G >= 230` (metal); `G < 230` is dielectric |
+| `_s`.B | `mean(B/255)` emissive | ignored by the scalar decode (porosity 0..64 / subsurface scattering 65..255; never emissive) |
+| `_s`.A | opacity weight (`a < 8` skipped), all-transparent frame returned null | `1..254` = linear emissive `A/255`; `255` = ignored/no emission; equal weight, never an opacity weight; an all-zero-alpha frame is valid neutral data |
+
+* **Packing unchanged.** `packFlags` still writes bits 8..15 roughness, 16..19 metalness and
+  20..27 emissive; low sidecar/glass/foliage/optical-class bits are untouched. The average is an
+  unweighted mean over the same sampled first-frame grid (vertical animation strips use the first
+  `width x width` frame).
+* **Neutral fill.** `(42,128,0,0)` now decodes to roughness `(1 - 42/255)^2 = 0.6977` (8-bit code
+  **178**), non-metal, zero emission, matching the per-texel neutral fill. A missing/unreadable
+  `_s` sidecar still leaves the row at the default roughness 0.70, no metal, no emission.
+* **F0 is not carried by the block-average flags.** Only the 4-bit metal fraction is stored.
+  `LoadMaterial` keeps its existing dielectric F0 default/heuristic (0.04, raised to 0.055 for the
+  specular bit / 0.07 for glass) and blends F0 toward the base albedo by the metal fraction
+  (`albedo *= 1 - fraction`). The exact per-texel dielectric F0 (`G/255 * 0.08` for `G < 230`) and
+  metal F0 = albedo (plus predefined-metal N/K tables) remain available only through the per-texel
+  sidecar atlas; adding an F0 field would be a native/shader/ABI change outside this round.
+* **Consumer note.** `BlockMaterialLibrary` now uses `LabPbrSidecar.DEFAULT_ROUGHNESS` for its
+  no-sidecar default and its comment documents the LabPBR 1.3 decode; its packing/upload logic is
+  unchanged. `pbrSmooth` in the material-table summary compares against code 178, which is exactly
+  the neutral-fill code, and `pbrMetal`/`pbrEmissive` now count LabPBR 1.3 metal/emissive rows.
+
+### Tests run (round 25)
+
+```
+JAVA_HOME=<temurin25> GRADLE_USER_HOME=<repo>/.gradle TEMP=TMP=<repo>/renderer/target/tmp-test
+java-mod\gradlew.bat -p java-mod test --tests 'com.xgdt.dx12.dx12.LabPbrSidecarTest' --offline --no-daemon
+  -> BUILD SUCCESSFUL; LabPbrSidecarTest: 13 tests, 0 failures, 0 errors, 0 skipped
+java-mod\gradlew.bat -p java-mod build --offline --no-daemon
+  -> BUILD SUCCESSFUL (24 suites, 139 tests, 0 failures, 0 errors, 0 skipped)
+```
+
+`LabPbrSidecarTest` was rewritten from the old B-emissive/alpha-opacity pins (7 tests) to 13
+LabPBR 1.3 tests: known ARGB decode, committed PNG fixture (R=204 → roughness 0.04, 3/4 metal,
+A=255 sentinel and B=128 → emission 0), A=0/100/254/255 emissive semantics and alpha not weighting
+R/G, B=0/64/128/255 never emitting, G=229/230/255 metal threshold and 0.75 metal fraction,
+neutral fill → roughness 0.6977 / code 178 / non-metal / no emission, flag packing/clamping/NaN,
+zero-code fallback, invalid-input nulls, all-zero-alpha validity, equal texel weights with
+first-frame-only animation strips, and a runtime PNG round trip with A=100 → emissive 100/255.
+No test or assertion was removed or skipped; the old "fully transparent frame returns null"
+assertion was replaced because alpha is emissive, not transparency, in LabPBR 1.3.
+
+### Residual risk
+
+* No GPU/in-world run by this unit; evidence is CPU/JUnit plus source inspection. The runtime
+  effect needs a lead rebuild/deploy and a pack whose `_s` alpha carries emission with the atlas
+  fallback active (no bound/valid `_s` atlas).
+* Block-average dielectric F0 stays on the shader's old heuristic (not `G/255 * 0.08`), so a
+  neutral-sidecar block can still have F0 0.055 (when the specular sidecar bit is set) instead of
+  the per-texel 0.0402. Metal F0 blending is proportional to the averaged metal fraction, not a
+  per-texel binary switch.
+* Metalness is a 4-bit block average (15 levels); roughness an 8-bit average. Emissive is the
+  spatial mean of alpha over the block, so a mostly-dark texture with a few bright emissive texels
+  gets a proportionally smaller block-average glow than the per-texel atlas.
+* Stale prose outside this round's write scope (`docs/PATH-TRACE-STAGE-C-2026-12-14.md`,
+  `docs/STATUS.md`, `LabPbrAtlas`'s javadoc note about historical block-average packing) still
+  describes the old B-emissive contract.
