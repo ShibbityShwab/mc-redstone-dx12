@@ -374,7 +374,7 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
     // `)NzRcGi"`, which lost the newline after three opener lines and produced a3d64df8…/1278
     // lines — a parser artifact, not a header body. The real delta is 24 removed + 2 added
     // lines (the three 2026-12-11 sanitize/clamp blocks), pinned here.
-    const SOURCE_SHA: &str = "f4279a255ee26253bba0b5f2e91166bfb54c819985ef5e681e58c011b7899595";
+    const SOURCE_SHA: &str = "c9cfa45d5aca3dae9de50b790842c8c9bcf236530a1123dce1aff67378928523";
     const DECLARED_SHA: &str = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
     const BODY_SHA: &str = DECLARED_SHA;
 
@@ -388,7 +388,7 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
         sha256_hex(normalize_newlines(&pinned).as_bytes()),
         SOURCE_SHA
     );
-    assert_eq!(pinned.lines().count(), 1588);
+    assert_eq!(pinned.lines().count(), 1669);
     // The three 2026-12-11 sanitize/clamp blocks are in the pinned source.
     for marker in [
         "Sanitize the inference output before it enters the calibration sums",
@@ -438,9 +438,10 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
             assert_eq!(body.lines().count(), 1281);
             assert_eq!(
                 pinned.lines().count() - body.lines().count(),
-                307,
-                "the correct stale-header delta is 307 lines (70 at wave 1 + 143 for the \
-                 2026-12-20 bridge-safety tuning + 94 for the second bridge investigation)"
+                388,
+                "the correct stale-header delta is 388 lines (70 at wave 1 + 143 for the \
+                 2026-12-20 bridge-safety tuning + 94 for the second bridge investigation + 81 \
+                 for the bridge GPU-cost pass)"
             );
             for marker in [
                 "Sanitize the inference output before it enters the calibration sums",
@@ -493,15 +494,18 @@ fn nrc_entries_are_seven_build_time_cs_6_5_artifacts() {
     // the frozen oracle numbers. The second bridge investigation (coprime training stride in
     // NrcTraceSamples; display-linear relative-normalised correction in NrcGiModulate) re-based
     // NrcTraceSamples 13356 -> 14460 and NrcGiModulate 15672 -> 15668; NrcEmitGrid stayed at
-    // 12116. A rewrite is meant to trip this pin and be re-based explicitly.
+    // 12116. The bridge GPU-cost pass (warp-aggregated slot allocation in NrcEmitGrid,
+    // deferred targets in NrcTraceSamples, closed-gate early-out in NrcGiModulate) measured
+    // NrcEmitGrid 12752, NrcTraceSamples 16572, NrcGiModulate 15836; the other four are
+    // unchanged. A rewrite is meant to trip this pin and be re-based explicitly.
     let oracle_sizes = [
         ("NrcClearCounters", 4_396u64),
-        ("NrcEmitGrid", 12_116),
-        ("NrcTraceSamples", 14_460),
+        ("NrcEmitGrid", 12_752),
+        ("NrcTraceSamples", 16_572),
         ("NrcMetric", 7_828),
         ("NrcCopyPredictions", 4_932),
         ("NrcGiCalib", 9_292),
-        ("NrcGiModulate", 15_668),
+        ("NrcGiModulate", 15_836),
     ];
     let mut seen = 0usize;
     for (name, oracle_size) in oracle_sizes {

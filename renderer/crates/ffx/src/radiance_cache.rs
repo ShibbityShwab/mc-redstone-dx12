@@ -3715,6 +3715,51 @@ fn path_bridge_confidence(diag: NrcDiag) -> f32 {
     ratio * ratio
 }
 
+/// Which NRC stages are actually consumed this frame.
+///
+/// In path-trace bridge mode at the normal composite view (`debug_view == 0`)
+/// the only output the path composite reads is `GiTex` (the bridge correction).
+/// Two hybrid-only stages are then dead work over the whole grid and are
+/// skipped on the host:
+///
+/// * `NrcGiCalib` — the per-cell albedo/energy calibration that feeds the
+///   hybrid in-place blend (`prediction * albedo * ratio`). The bridge
+///   correction is a display-relative residual and never reads `cal_k_amb`,
+///   `cal_k_sun` or `cal_ratio`.
+/// * `NrcCopyPredictions` — the prediction texture for the hybrid composite.
+///   The path-trace composite (`NRC_PATH_ADD_PS`) samples only `GiTex`; the
+///   hybrid path runs the copy again on the first non-bridge frame.
+///
+/// `emit_full_grid_targets` mirrors `NrcBridgeDeferredTargets()` in the shader:
+/// with the correction gate closed (`Misc5.z = ramp * confidence <= 0` at the
+/// normal view) Stage D2 writes zero and reads no per-cell target, so only the
+/// hold-out/training cells need a filtered target and `NrcEmitGrid` skips
+/// `PathBridgeCellTarget` for the rest of the grid.  With the gate open every
+/// cell is read by the upsampler and the full grid is filtered.  Debug views
+/// keep every stage and the full target grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BridgeStagePlan {
+    calibration: bool,
+    copy_predictions: bool,
+    emit_full_grid_targets: bool,
+}
+
+fn bridge_stage_plan(bridge: bool, debug_view: u32, bridge_gate: f32) -> BridgeStagePlan {
+    if !bridge || debug_view != 0 {
+        return BridgeStagePlan {
+            calibration: true,
+            copy_predictions: true,
+            emit_full_grid_targets: true,
+        };
+    }
+    BridgeStagePlan {
+        calibration: false,
+        copy_predictions: false,
+        // `!(gate > 0)` matches the shader's `!(Misc5.z > 0.0)`, including NaN.
+        emit_full_grid_targets: bridge_gate > 0.0,
+    }
+}
+
 /// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
 #[allow(clippy::too_many_arguments)]
 fn build_params(
@@ -4266,6 +4311,7 @@ impl NrcRuntime {
                 path_bridge_ramp(frame_state.train_steps, state.grid_count, cfg.train_samples)
                     * bridge_confidence;
         }
+        let stage_plan = bridge_stage_plan(bridge, cfg.debug_view, params.misc5[2]);
         // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
         unsafe { params.write_to(state.params_ptr) };
 
@@ -4399,13 +4445,17 @@ impl NrcRuntime {
 
         // Stage B/D: measured error, predictions → reduced-res texture, calibration, composite.
         state.dispatch(&list, PSO_METRIC, 1, 1);
-        state.dispatch(
-            &list,
-            PSO_COPY_PREDICTIONS,
-            state.grid_count.div_ceil(64),
-            1,
-        );
-        state.dispatch(&list, PSO_CALIB, NRC_CAL_GROUPS, 1);
+        if stage_plan.copy_predictions {
+            state.dispatch(
+                &list,
+                PSO_COPY_PREDICTIONS,
+                state.grid_count.div_ceil(64),
+                1,
+            );
+        }
+        if stage_plan.calibration {
+            state.dispatch(&list, PSO_CALIB, NRC_CAL_GROUPS, 1);
+        }
         state.dispatch(&list, PSO_MODULATE, width.div_ceil(8), height.div_ceil(8));
 
         nrc_transition(inputs.context, inputs.prediction, ResourceUse::ShaderRead)?;
@@ -4425,9 +4475,27 @@ impl NrcRuntime {
             reset,
             millis: 0.0,
         };
+        // Bridge work plan in the periodic evidence line: gate = Misc5.z
+        // (ramp * confidence), targets = full grid in EmitGrid or only the
+        // sampled cells on demand, plus whether the two hybrid-only stages ran.
+        let bridge_note = if bridge {
+            format!(
+                " bridgeGate={:.4} targets={} calib={} predCopy={}",
+                params.misc5[2],
+                if stage_plan.emit_full_grid_targets {
+                    "full-grid"
+                } else {
+                    "sampled-only"
+                },
+                u8::from(stage_plan.calibration),
+                u8::from(stage_plan.copy_predictions),
+            )
+        } else {
+            String::new()
+        };
         let line = format!(
             "[dx12-nrc-gi] frame {frame}: {width}x{height} grid={}x{} ({}) inference~{}{} reset={} \
-             lr={learning_rate:.6} provider='{}' frames={}",
+             lr={learning_rate:.6} provider='{}' frames={}{bridge_note}",
             state.grid_w,
             state.grid_h,
             state.grid_count,
@@ -4441,7 +4509,7 @@ impl NrcRuntime {
             provider
                 .as_ref()
                 .map_or("(unknown)", |provider| provider.name.as_str()),
-            *live_frames
+            *live_frames,
         );
         if (frame == 1 || frame % 60 == 0) && last_frame_log.as_deref() != Some(&line) {
             evidence(&line);
@@ -6190,6 +6258,27 @@ mod tests {
             "* agree * (gainB * mask * ramp);",
             "if (any(isnan(delta)) || any(isinf(delta)))",
             "GiTex[px] = float4(delta, 1.0);",
+            // GPU-cost reductions (F-013-A, 2026-12-20 performance pass).
+            // Warp-aggregated inference slot allocation: one atomic per wave,
+            // contiguous per-lane slots, still dense in [0, Counters[0]).
+            "const uint prefix = WavePrefixCountBits(emits);",
+            "const uint waveCount = WaveActiveSum(emits ? 1u : 0u);",
+            "InterlockedAdd(Counters[0], waveCount, waveBase);",
+            "const uint firstLane = WaveReadLaneFirst(emits ? WaveGetLaneIndex() : 0u);",
+            "waveBase = WaveReadLaneAt(waveBase, firstLane);",
+            "const uint slot = waveBase + prefix;",
+            // Bridge-mode skipping: sun rays and calibration are hybrid/debug
+            // inputs only; closed-gate frames defer target filtering to the
+            // sampled cells and write an exact zero correction.
+            "bool NrcBridgeDeferredTargets()",
+            "return Misc5.w > 0.5 && !(Misc5.z > 0.0) && ((int)(Misc4.z + 0.5) == 0);",
+            "const bool bridgeView = Misc5.w > 0.5 && ((int)(Misc4.z + 0.5) == 0);",
+            "GridVis[g] = bridgeView ? 0.0 : SunVisibility(P, N, SunDir.xyz, Misc0.w);",
+            "if (Misc5.w > 0.5 && !NrcBridgeDeferredTargets())",
+            "cellValid = PathBridgeCellTarget(g, P, N, filteredTarget);",
+            "if (debugMode == 0 && Misc5.w > 0.5 && !(Misc5.z > 0.0))",
+            "GiTex[px] = float4(0.0, 0.0, 0.0, 1.0);",
+            "if (debugMode == 0 && Misc5.w > 0.5)",
         ] {
             assert!(source.contains(marker), "bridge source lost {marker:?}");
         }
@@ -6206,6 +6295,68 @@ mod tests {
         // The signed correction is never pre-clamped to positive in the shader: the
         // composite owns the sign (dropping the negative half would bias brightness).
         assert!(!source.contains("delta = max(delta, 0.0);"));
+    }
+
+    #[test]
+    fn bridge_stage_plan_skips_only_hybrid_work_in_live_bridge_mode() {
+        // Hybrid NRC: every stage and the full target grid are untouched.
+        assert_eq!(
+            bridge_stage_plan(false, 0, 0.0),
+            BridgeStagePlan {
+                calibration: true,
+                copy_predictions: true,
+                emit_full_grid_targets: true,
+            }
+        );
+        // Bridge, normal view, correction gate closed (warm-up / confidence 0):
+        // calibration and prediction copy are dead, targets are filtered on
+        // demand for the sampled cells only.
+        assert_eq!(
+            bridge_stage_plan(true, 0, 0.0),
+            BridgeStagePlan {
+                calibration: false,
+                copy_predictions: false,
+                emit_full_grid_targets: false,
+            }
+        );
+        // A NaN gate is treated like zero in both the host plan and the shader.
+        assert_eq!(
+            bridge_stage_plan(true, 0, f32::NAN),
+            BridgeStagePlan {
+                calibration: false,
+                copy_predictions: false,
+                emit_full_grid_targets: false,
+            }
+        );
+        // Bridge, normal view, gate open: the upsampler reads every cell, so
+        // EmitGrid must filter the full grid; the hybrid-only stages stay off.
+        assert_eq!(
+            bridge_stage_plan(true, 0, 1e-6),
+            BridgeStagePlan {
+                calibration: false,
+                copy_predictions: false,
+                emit_full_grid_targets: true,
+            }
+        );
+        assert_eq!(
+            bridge_stage_plan(true, 0, 0.75),
+            BridgeStagePlan {
+                calibration: false,
+                copy_predictions: false,
+                emit_full_grid_targets: true,
+            }
+        );
+        // Debug views need the calibration tables and every target.
+        for debug_view in [1u32, 2, 7, 8] {
+            assert_eq!(
+                bridge_stage_plan(true, debug_view, 0.0),
+                BridgeStagePlan {
+                    calibration: true,
+                    copy_predictions: true,
+                    emit_full_grid_targets: true,
+                }
+            );
+        }
     }
 
     #[test]

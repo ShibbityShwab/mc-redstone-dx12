@@ -368,3 +368,55 @@ capture, resource uploads, fallback clears, FFX generated frames/present-callbac
 other queues/helper lists remain absent. No debug-layer run, timing-on overhead A/B or determinism
 run yet. Tests: `redstone-gpu` **272**, `redstone-native` **86** (+22 ignored), Rust workspace
 green, Java unchanged **104/104**; docs `renderer/docs/GPU-TIMESTAMPS.md` updated.
+
+## Goal round 7 — NRC bridge update cost reduced (GPU-timed)
+
+Following round 6's discovery that `nrc_update` was 8.824 ms mean / 32.2% of the frame,
+`nrc-update-perf` optimized the bridge compute without changing the corrected formula, units,
+training stride, coverage ramp, target filtering rules or 4% bound:
+
+1. **Warp-aggregated inference-slot allocation** in `NrcEmitGrid`: replaced ~3.69M same-address
+   `InterlockedAdd(Counters[0],1,slot)` with one atomic per wave (`waveBase`) +
+   `WavePrefixCountBits` / `WaveReadLaneAt`; records stay packed `[0,count)` and `PredIn` writes
+   become contiguous. Counter contract unchanged.
+2. **No shadow ray per grid cell in bridge view**: `GridVis` is unused by the path correction, so
+   `SunVisibility` is skipped when bridge active/debug view 0; hybrid/debug keep tracing it.
+3. **Hybrid-only stages skipped in bridge view**: `NrcGiCalib` and `NrcCopyPredictions` do not run
+   while bridge active; first hybrid frame re-runs calibration/copy (route change resets cache).
+   Hybrid calibration diagnostic fields are stale while bridge is active.
+4. **Closed-gate deferred targets**: when ramp×confidence ≤ 0 at debug view 0, `NrcEmitGrid`
+   skips whole-grid `PathBridgeCellTarget`; `NrcGiModulate` writes `(0,0,0,1)` early and
+   `NrcTraceSamples` filters only its ≤H+T hold-out/training cells (same filter/acceptance/drift
+   values); open-gate frames still filter the full grid exactly as before.
+5. **Single SceneColor load/gamma decode** in the bridge branch; formula/constants unchanged.
+6. Host `bridge_stage_plan` mirrors the shader predicate; periodic evidence line appends
+   `bridgeGate= targets=<full-grid|sampled-only> calib=<0|1> predCopy=<0|1>`.
+
+**GPU-timed runtime check `fleet-nrc-update-perf` (`-GpuTiming`, DLL `9dad4fb4c08ceceb`, max-quality
+all-on, 76 captures):** zero drops/anomalies, pending 1, **36.9 fps** (up from 35.5).
+
+| metric | round 6 | round 7 | delta |
+|---|---:|---:|---:|
+| gpuFrame mean | 27.443 ms | **26.157 ms** | −1.286 ms (−4.7%) |
+| gpuFrame p95 | 32.001 ms | **30.097 ms** | −1.904 ms |
+| nrc_update mean | 8.824 ms | **7.598 ms** | **−1.226 ms (−13.9%)** |
+| nrc_update p95 | 11.483 ms | **9.804 ms** | −1.679 ms (−14.6%) |
+| nrc_update max | 13.287 ms | **11.307 ms** | −1.980 ms |
+| nrc_update share | 32.2% | 29.0% | −3.2 pp |
+
+`path_trace` 10.365 ms (39.6%), `path_trace_rr` 6.681 ms (25.5%), `fsr_upscale` 0.657,
+`gbuffer` 0.172, `rr_copy` 0.162, `fg_prepare` 0.103, `present_blit` 0.016, `rt_build` 0.008.
+Clean capture [evidence/fleet-nrc-update-perf-20261220.png](evidence/fleet-nrc-update-perf-20261220.png);
+bridge ran all frames (`nrcPath=755/755`), evidence line showed `bridgeGate=0.0000
+targets=full-grid calib=0 predCopy=0` during the short benchmark captures (ramp early; the full-gate
+clean A/B from round 2 remains the prior visual proof; this run did not repeat an open-gate A/B).
+Default-off live launch `fleet-round7-live` (DLL `9dad4fb4…`, timing off) measured **36.5 rendered
+fps**, clean live view [evidence/fleet-round7-live-20261220.webp](evidence/fleet-round7-live-20261220.webp);
+live client left running max-quality all-on with config aligned.
+
+Tests: `redstone-ffx` **140**, shaders **27+12+8+1** (NRC DXIL sizes/pins updated: NrcEmitGrid
+12752 B, NrcTraceSamples 16572 B, NrcGiModulate 15836 B; SOURCE_SHA c9cfa45d…), Rust workspace green
+(a single redstone-diag temp-file collision occurred in a shared workspace run and passed in
+isolation plus a clean full rerun), native check OK. Residual: inference/training still every frame;
+if further cost is provider-side the next step is sample/grid reduction; Debug views keep full
+path. Doc `renderer/docs/NRC-PATH-BRIDGE-TUNING.md` updated.

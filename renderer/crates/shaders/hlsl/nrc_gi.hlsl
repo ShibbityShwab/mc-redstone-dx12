@@ -733,6 +733,20 @@ bool PathBridgeCellTarget(uint g, float3 Pc, float3 Nc, out float3 target)
     return true;
 }
 
+// Bridge mode, normal composite view, correction gate closed
+// (Misc5.z = coverage ramp * measured confidence == 0): Stage D2 writes an
+// exact zero for every pixel and never reads GridTarget, so the only consumers
+// of this frame's filtered targets are the hold-out and training samples.
+// EmitGrid then skips PathBridgeCellTarget for the whole grid and
+// NrcTraceSamples filters its own <= H + T cells directly.  With the gate open
+// every grid cell is read by the upsampler, so the full grid is filtered in
+// EmitGrid exactly as before.  Debug views and hybrid NRC always take the full
+// path (their consumers read GridTarget/GridVis tables).
+bool NrcBridgeDeferredTargets()
+{
+    return Misc5.w > 0.5 && !(Misc5.z > 0.0) && ((int)(Misc4.z + 0.5) == 0);
+}
+
 // ---------------------------------------------------------------------------
 // 1) clear counters + metric accumulator
 // ---------------------------------------------------------------------------
@@ -770,14 +784,45 @@ void NrcClearCounters(uint3 tid : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
 {
-    uint g = tid.x;
-    uint total = (uint)Dims.z * (uint)Dims.w;
-    if (g >= total)
+    const uint g = tid.x;
+    const uint total = (uint)Dims.z * (uint)Dims.w;
+    const bool inRange = g < total;
+    float3 P = float3(0.0, 0.0, 0.0);
+    float3 N = float3(0.0, 1.0, 0.0);
+    float3 V = float3(0.0, 0.0, 0.0);
+    bool surface = false;
+    if (inRange)
+    {
+        surface = SampleFromGrid(g, P, N, V);
+    }
+
+    // Warp-aggregated emission of inference records.  The old per-thread
+    // InterlockedAdd(Counters[0], 1u) hit the SAME address from every grid
+    // cell (3.69M threads at 2560x1440, res_div=1) and serialised on one cache
+    // line.  One atomic per wave reserves a contiguous run of slots; each
+    // emitting lane takes base + its prefix within the wave.  The counter
+    // contract is unchanged: Counters[0] is the number of valid records and
+    // they occupy [0, Counters[0]); every lane still gets a unique index derived
+    // from the atomic result.  The contiguous run also makes the 44-byte PredIn
+    // writes coalesced instead of scattered across the whole buffer.
+    // All lanes (including out-of-range tail lanes) reach the wave intrinsics;
+    // early returns happen only afterwards.
+    const bool emits = surface;
+    const uint prefix = WavePrefixCountBits(emits);
+    const uint waveCount = WaveActiveSum(emits ? 1u : 0u);
+    uint waveBase = 0u;
+    if (emits && prefix == 0u)
+    {
+        InterlockedAdd(Counters[0], waveCount, waveBase);
+    }
+    const uint firstLane = WaveReadLaneFirst(emits ? WaveGetLaneIndex() : 0u);
+    waveBase = WaveReadLaneAt(waveBase, firstLane);
+
+    if (!inRange)
     {
         return;
     }
-    float3 P, N, V;
-    if (!SampleFromGrid(g, P, N, V))
+    if (!surface)
     {
         GridSlot[g] = NRC_SKY_SLOT;
         GridVis[g] = 0.0;
@@ -791,20 +836,26 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
     GridGeom[2u * g + 1u] = float4(N, 0.0);
     // Sun visibility for the albedo estimate.  Same ray, same bias, same TLAS as
     // the radiance targets, so the composite and the cache agree about shadow.
-    GridVis[g] = SunVisibility(P, N, SunDir.xyz, Misc0.w);
+    // Bridge mode at the normal composite view never reads GridVis: the
+    // bridge correction is geometry-masked and display-relative, and its
+    // calibration pass is skipped on the host.  Do not trace one shadow ray per
+    // grid cell per frame (3.69M rays at res_div=1) that nothing consumes.
+    const bool bridgeView = Misc5.w > 0.5 && ((int)(Misc4.z + 0.5) == 0);
+    GridVis[g] = bridgeView ? 0.0 : SunVisibility(P, N, SunDir.xyz, Misc0.w);
     // Path-trace bridge: one filtered, validity-checked target per cell.  In
-    // hybrid mode the buffer is written as invalid (nothing reads it).
+    // hybrid mode the buffer is written as invalid (nothing reads it).  With the
+    // correction gate closed and the normal view the targets are filtered on
+    // demand in NrcTraceSamples instead (NrcBridgeDeferredTargets).
     float3 bridgeTarget = float3(0.0, 0.0, 0.0);
     bool bridgeValid = false;
-    if (Misc5.w > 0.5)
+    if (Misc5.w > 0.5 && !NrcBridgeDeferredTargets())
     {
         bridgeValid = PathBridgeCellTarget(g, P, N, bridgeTarget);
     }
     GridTarget[g] = float4(bridgeValid ? bridgeTarget : float3(0.0, 0.0, 0.0),
                            bridgeValid ? 1.0 : 0.0);
 
-    uint slot;
-    InterlockedAdd(Counters[0], 1u, slot);
+    const uint slot = waveBase + prefix;
     PredIn[slot] = MakeRecord(P, N, V);
     GridSlot[g] = slot;
 }
@@ -879,8 +930,22 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
         // FILTERED over this cell's coherent footprint (NrcEmitGrid), not one
         // noisy centre pixel.  A cell whose window straddles a silhouette, sky
         // or a firefly is dropped instead of being trained on a wrong label.
-        const float4 cellTarget = GridTarget[g];
-        if (cellTarget.w < 0.5)
+        // When the correction gate is closed EmitGrid leaves the full-grid
+        // target unfiltered, so the few sampled cells filter their own target
+        // here with the same function and the same acceptance rules.
+        float3 filteredTarget = float3(0.0, 0.0, 0.0);
+        bool cellValid;
+        if (NrcBridgeDeferredTargets())
+        {
+            cellValid = PathBridgeCellTarget(g, P, N, filteredTarget);
+        }
+        else
+        {
+            const float4 cellTarget = GridTarget[g];
+            cellValid = cellTarget.w >= 0.5;
+            filteredTarget = cellTarget.rgb;
+        }
+        if (!cellValid)
         {
             if (isHoldout)
             {
@@ -889,7 +954,7 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
             }
             return;
         }
-        tgt = max(cellTarget.rgb, 0.0);
+        tgt = max(filteredTarget, 0.0);
         tgt = min(tgt, max(Misc2.y, 0.001));
     }
     else
@@ -1353,6 +1418,17 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
+    // Path-trace bridge with the correction gate closed (ramp * confidence
+    // == 0): the bridge branch below would multiply every delta by zero.  Skip
+    // the surface reconstruction and the 4-cell footprint completely.  The
+    // composite reads gi.rgb * saturate(gi.a), so black with alpha 1 is the
+    // same contribution the bridge branch would write.
+    if (debugMode == 0 && Misc5.w > 0.5 && !(Misc5.z > 0.0))
+    {
+        GiTex[px] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
     float3 P, N, V;
     if (!SurfaceAtPixel(px, maxPx, P, N, V))
     {
@@ -1461,20 +1537,11 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     float3 predRaw = (rawSum > 1e-6) ? rawAcc / rawSum : float3(0.0, 0.0, 0.0);
     float vis = (wSum > 1e-6) ? saturate(visAcc / wSum) : 0.0;
 
-    float3 sceneDisp = SceneColor.Load(int3(px, 0)).rgb;
-    float3 albedo = NrcAlbedoEstimate(sceneDisp, N, kAmb, kSun, vis);
-
-    float3 gi = predM * albedo * ratio * gain * mask;
-    // Final belt-and-braces clamp: the composite adds this straight to the image, and a
-    // single inf/NaN pixel is a saturated band that follows the shadow boundary.
-    if (!(gi.x >= 0.0) || !(gi.y >= 0.0) || !(gi.z >= 0.0))
-    {
-        gi = float3(0.0, 0.0, 0.0);
-    }
-    gi = min(gi, 64.0);
-    float atten = 1.0 - giFraction * gain * mask;
-    if (atten < 0.0) atten = 0.0;
-
+    // Path-trace bridge correction.  It is placed before the hybrid albedo
+    // estimate on purpose: the bridge delta needs only predM, tgtM, the
+    // geometry mask and the decoded scene value, so it loads SceneColor and
+    // raises it to gamma ONCE instead of also computing the unused hybrid
+    // albedo/ratio term (which loaded and decoded the same pixel a second time).
     if (debugMode == 0 && Misc5.w > 0.5)
     {
         // Path-trace bridge (F-013-A, 2026-12-20 second investigation): the
@@ -1532,6 +1599,20 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
         GiTex[px] = float4(delta, 1.0);
         return;
     }
+
+    float3 sceneDisp = SceneColor.Load(int3(px, 0)).rgb;
+    float3 albedo = NrcAlbedoEstimate(sceneDisp, N, kAmb, kSun, vis);
+
+    float3 gi = predM * albedo * ratio * gain * mask;
+    // Final belt-and-braces clamp: the composite adds this straight to the image, and a
+    // single inf/NaN pixel is a saturated band that follows the shadow boundary.
+    if (!(gi.x >= 0.0) || !(gi.y >= 0.0) || !(gi.z >= 0.0))
+    {
+        gi = float3(0.0, 0.0, 0.0);
+    }
+    gi = min(gi, 64.0);
+    float atten = 1.0 - giFraction * gain * mask;
+    if (atten < 0.0) atten = 0.0;
 
     if (debugMode == 0)
     {

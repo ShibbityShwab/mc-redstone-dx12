@@ -122,6 +122,14 @@ max-quality all-on: 35.5 fps, frame mean 27.443 ms/p95 32.001, path_trace 10.385
 off launch `fleet-round6-live`: 35.0 fps, `gpuTimingEnabled=false`, `gpuPassMs=null`, live client
 running max-quality all-on timing off. World/raster pass, validation, overhead A/B still open.
 Rust workspace green (gpu 272/native 86), Java 104.
+**Goal round 7:** NRC bridge update optimized (warp-aggregated slot atomics, no per-cell shadow
+ray in bridge view, skip hybrid calib/pred-copy, deferred targets at closed gate, single SceneColor
+decode). GPU-timed `fleet-nrc-update-perf` on DLL `9dad4fb4c08ceceb`: nrc_update **8.824 → 7.598 ms
+mean (−13.9%), p95 11.483 → 9.804**, 32.2% → 29.0% share; gpuFrame mean 27.443 → 26.157 ms,
+35.5 → 36.9 fps; zero drops/anomalies; clean capture; default-off live 36.5 fps, client running
+max-quality all-on. Formula/stride/targets unchanged; short run printed early-gate `bridgeGate=0`
+full-grid/calib0/predCopy0. Tests ffx 140/shaders green/Rust workspace green, Java 104. Remaining:
+further NRC provider cost, LabPBR maps, real TLAS geometry, world pass timing, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
