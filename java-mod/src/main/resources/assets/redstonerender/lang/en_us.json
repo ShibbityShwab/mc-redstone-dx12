@@ -43,7 +43,7 @@
   "options.redstonerender.rt_hand_denoise_strength.tip": "Spatial radius and maximum history weight of the hand-written denoiser. Configured once when it first runs.",
 
   "options.redstonerender.rt_nrc": "Neural Radiance Cache (GI)",
-  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 GI term composited into the frame. Requires ray-traced sun shadows; the first context in a process takes about 20 seconds to compile. Hybrid path only: while Path-Traced Lighting is on, NRC is not dispatched (effective off) because the path tracer owns indirect light and the NRC bridge is still open.",
+  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 GI correction. Requires ray-traced sun shadows; the first context in a process takes about 20 seconds to compile. Active in hybrid mode and on path-traced frames: the path bridge trains on the filtered path indirect target and applies a conservative, agreement-gated signed correction (up to 4% of local display value). Set DX12_NRC_PATH_BRIDGE=0 to opt out on path-traced frames.",
   "options.redstonerender.nrc_res_div": "Sample Grid",
   "options.redstonerender.nrc_res_div.tip": "One radiance sample per N by N render pixels. This defines the radiance cache's capacity, so it is baked in when NRC initialises.",
   "options.redstonerender.nrc_train_every": "Training Interval",

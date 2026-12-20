@@ -499,6 +499,23 @@ pub fn atlas_albedo(texel_rgb: [f32; 3], tint: [f32; 3], hardware_linear: bool) 
     out
 }
 
+/// CPU mirror of the shader's CUTOUT alpha cutoff (`RT_PATH_CUTOUT_ALPHA_CUTOFF`): Minecraft
+/// 26.4's CUTOUT alpha test uses 0.5. Alpha equal to the cutoff is opaque (inclusive).
+pub const CUTOUT_ALPHA_CUTOFF: f32 = 0.5;
+
+/// Whether an atlas alpha value survives the CUTOUT alpha test (`alpha >= 0.5`).
+///
+/// Mirrors `CutoutAlphaPasses` in `rt_path_trace.hlsl` after `saturate`: NaN fails the comparison
+/// and is discarded, exactly like an HLSL `>=` comparison with NaN.
+pub fn cutout_alpha_passes(alpha: f32) -> bool {
+    alpha.clamp(0.0, 1.0) >= CUTOUT_ALPHA_CUTOFF
+}
+
+/// Whether an RGBA8_UNORM atlas alpha byte (`0..=255`) survives the CUTOUT alpha test.
+pub fn cutout_alpha_byte_passes(alpha: u8) -> bool {
+    cutout_alpha_passes(f32::from(alpha) / 255.0)
+}
+
 /// Record the offscreen path-trace dispatch on the caller's open list.
 ///
 /// Preconditions are typed errors, mirroring the existing water-reflection pass: no main TLAS,
@@ -2066,6 +2083,132 @@ mod tests {
         assert!(!format_is_srgb(DXGI_FORMAT_R8G8B8A8_UNORM));
         assert!(format_is_srgb(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB));
         assert!(format_is_srgb(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
+    }
+
+    #[test]
+    fn cutout_alpha_cutoff_is_half_with_an_inclusive_boundary() {
+        assert_eq!(CUTOUT_ALPHA_CUTOFF, 0.5);
+        // Boundary: 0.5 survives, the next representable value below does not.
+        assert!(cutout_alpha_passes(0.5));
+        assert!(!cutout_alpha_passes(f32::from_bits(0.5f32.to_bits() - 1)));
+        assert!(cutout_alpha_passes(0.500_001));
+        assert!(!cutout_alpha_passes(0.499_999));
+        assert!(!cutout_alpha_passes(0.0));
+        assert!(cutout_alpha_passes(1.0));
+        assert!(!cutout_alpha_passes(f32::NAN));
+        // RGBA8_UNORM texel boundary: 128/255 (0.50196) is the first passing byte, 127/255
+        // (0.49804) is the last discarded byte. 127.5/255 is not representable in RGBA8.
+        assert!(!cutout_alpha_byte_passes(127));
+        assert!(cutout_alpha_byte_passes(128));
+        assert!(!cutout_alpha_byte_passes(0));
+        assert!(cutout_alpha_byte_passes(255));
+        // The CPU mirror and the shader source constant must agree.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        assert!(shader.contains("#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5"));
+    }
+
+    #[test]
+    fn cutout_hit_group_and_anyhit_alpha_contract_is_pinned() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5",
+            "bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics)",
+            "if (HitAttributeInstanceCounts.z == 0u) return true;",
+            "const HitAttributesSample attributes = SampleHitAttributes(\n        instancePlusOne, primitiveIndex, barycentrics, false);",
+            "if (!attributes.valid) return true;",
+            "BlockAtlas.GetDimensions(atlasWidth, atlasHeight);",
+            "const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);",
+            "const float alpha = saturate(BlockAtlas.Load(int3(texel, 0)).a);",
+            "return alpha >= RT_PATH_CUTOUT_ALPHA_CUTOFF;",
+            "[shader(\"anyhit\")]\nvoid CutoutAnyHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)",
+            "if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics))\n        IgnoreHit();",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing cutout alpha contract token: {token}"
+            );
+        }
+        // Every TraceRay must drop RAY_FLAG_FORCE_OPAQUE: that flag skips AnyHit shaders, so
+        // primary, reflection, transmission, diffuse and shadow rays would otherwise ignore the
+        // cutout alpha test. SOLID geometry stays opaque by its BLAS geometry flag + hit group.
+        let calls: Vec<&str> = shader.split("TraceRay(").skip(1).collect();
+        assert_eq!(calls.len(), 7, "expected seven TraceRay call sites");
+        for call in &calls {
+            let end = call.find(");").expect("TraceRay call is terminated");
+            assert!(
+                !call[..end].contains("RAY_FLAG_FORCE_OPAQUE"),
+                "TraceRay still forces opaque and would skip the cutout AnyHit shader"
+            );
+            assert!(
+                call[..end].contains("RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH"),
+                "TraceRay lost its first-hit termination flag"
+            );
+        }
+        // The shadow ray still skips ClosestHit: an accepted cutout hit leaves payload.t at -1
+        // (occluded); a rejected hit continues to Miss, which writes t = 0 (visible).
+        let shadow = calls
+            .iter()
+            .find(|call| {
+                call[..call.find(");").expect("terminated")]
+                    .contains("RAY_FLAG_SKIP_CLOSEST_HIT_SHADER")
+            })
+            .expect("shadow TraceRay call");
+        assert!(
+            shadow.trim_start().starts_with("Scene,"),
+            "the alpha-tested shadow ray must trace the main Scene TLAS"
+        );
+
+        // Native pipeline/topology tokens: second hit group in the state object and SBT, BLAS
+        // opaque flag only for non-cutout keys, and per-instance hit-group contribution.
+        let pipeline_source = include_str!("rtpso.rs");
+        for token in [
+            "create_state_object_with_cutout",
+            "SbtPlan::build_hit_groups",
+            "rtpso::CUTOUT_HIT_GROUP",
+            "rtpso::PATH_TRACE_HIT_GROUP_RECORDS",
+        ] {
+            assert!(
+                pipeline_source.contains(token),
+                "rtpso.rs missing cutout hit-group pipeline token: {token}"
+            );
+        }
+        let accel_source = include_str!("accel.rs");
+        for token in [
+            "pub const HIT_GROUP_CUTOUT: u32 = 1;",
+            "pub const fn hit_group_for_key(key: RtKey) -> u32",
+            "pub const fn geometry_flags_for_key(key: RtKey) -> D3D12_RAYTRACING_GEOMETRY_FLAGS",
+            "D3D12_RAYTRACING_GEOMETRY_FLAG_NONE",
+            "hit_group & 0x00FF_FFFF",
+        ] {
+            assert!(
+                accel_source.contains(token),
+                "accel.rs missing cutout instance/BLAS token: {token}"
+            );
+        }
+        let rtpso_source = include_str!("dxr/rtpso.rs");
+        for token in [
+            "pub const CUTOUT_ANY_HIT: &str = \"CutoutAnyHit\";",
+            "pub const CUTOUT_HIT_GROUP: &str = \"CutoutHitGroup\";",
+            "pub const PATH_TRACE_HIT_GROUP_RECORDS: u32 = 2;",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "dxr/rtpso.rs missing cutout export token: {token}"
+            );
+        }
+        let gpu_source = include_str!("dxr/gpu.rs");
+        for token in [
+            "create_state_object_with_cutout",
+            "AnyHitShaderImport: PCWSTR(cutout_any_hit_name.as_ptr())",
+            "HitGroupExport: PCWSTR(cutout_hit_group_name.as_ptr())",
+        ] {
+            assert!(
+                gpu_source.contains(token),
+                "dxr/gpu.rs missing cutout state-object token: {token}"
+            );
+        }
     }
 
     #[test]

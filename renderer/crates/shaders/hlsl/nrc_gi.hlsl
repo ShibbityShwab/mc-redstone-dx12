@@ -84,7 +84,8 @@ cbuffer NrcParams : register(b0)
     float4 Misc2;           // x=normalOfs  y=maxRadiance z=holdoutSeed w=doTrain
     float4 Misc3;           // x=giFraction y=maskDepthTol z=maskNormalTh w=displayGamma
     float4 Misc4;           // x=giGain     y=giMaskSky?  z=debugView  w=kAmb
-    float4 Misc5;           // x=kSun       y=giRatio      z=spare      w=spare
+    float4 Misc5;           // x=kSun       y=giRatio      z=bridge gate (ramp*confidence)
+                            // w=path-trace bridge flag (Misc5.w > 0.5)
     // RTX-Remix-style local block lights (rtx_lights): position.xyz + range,
     // colour.rgb + intensity. LightMisc.x = active count (0 = disabled).
     float4 LightPosRange[8];
@@ -243,6 +244,69 @@ uint PcgHash(uint v)
     uint state = v * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
+}
+
+// Greatest common divisor (Euclid).  Used once per NrcTraceSamples thread to pick
+// the bridge training stride; the loop is at most ~20 iterations for u32.
+uint NrcGcd(uint a, uint b)
+{
+    [loop] while (b != 0u)
+    {
+        uint t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+// Stride between the training cells drawn in ONE frame (path-trace bridge,
+// F-013-A 2026-12-20 later).  The host advances trainBase by T every training
+// frame (`train_base = (frame * T) % total`), so the selected cells are
+//     g = (trainBase + k * stride) % total,  k = 0..T-1.
+// With the old stride = total / T this left most of the grid NEVER supervised:
+// at 2560x1440, res_div=1 (total = 3,686,400, T = 2048, stride = 1800,
+// trainBase = 2048*frame) every selected cell satisfied g % 8 == 0, so 7 of
+// every 8 columns were never trained in ANY frame; res_div=2 left half the
+// grid trained (even columns only).  The network then extrapolated over the
+// unsampled cells and its prediction error was a fixed spatial pattern ->
+// blocky/smear patches.
+//
+// Fix (proof, not a heuristic):
+//  * T divides total: with stride s coprime to T and to total, the map
+//    (f, k) -> (f*T + k*s) mod total is a bijection on [0,total/T) x [0,T):
+//    reducing mod T gives k = k', then (f-f')*T = 0 mod total gives f = f'.
+//    So the first total/T training frames train EVERY cell exactly once, and
+//    the odd stride keeps each frame's cells spread across the whole image
+//    instead of a contiguous strip.
+//  * T does not divide total: stride 1.  Frame f then trains the contiguous
+//    block [f*T, (f+1)*T) mod total; consecutive frames are adjacent, so the
+//    first ceil(total/T) frames cover the whole grid.
+uint NrcTrainingStride(uint total, uint T)
+{
+    if (total <= 1u || T == 0u || T >= total)
+    {
+        return 1u;
+    }
+    if (total % T != 0u)
+    {
+        return 1u;
+    }
+    uint stride = max(total / max(T, 1u), 1u);
+    if ((stride & 1u) == 0u)
+    {
+        stride += 1u;
+    }
+    [loop] for (uint k = 0u; k < 64u; ++k)
+    {
+        if (stride < total && NrcGcd(stride, total) == 1u && NrcGcd(stride, T) == 1u)
+        {
+            return stride;
+        }
+        stride += 2u;
+    }
+    // Stride 1: the T-blocks are contiguous and slide by T, so every cell is
+    // reached within ceil(total / T) frames.
+    return 1u;
 }
 
 float HashToUnit(uint h)
@@ -601,6 +665,12 @@ NrcInput MakeRecord(float3 P, float3 N, float3 V)
 // the Stage-D2 correction compare like with like.
 // ---------------------------------------------------------------------------
 #define PATH_BRIDGE_TAP_CLAMP 8.0
+// Correction normalisation (see the bridge branch of NrcGiModulate): the
+// correction is a relative modulation of the pixel's decoded display-linear
+// value, driven by the dimensionless residual of the indirect signal.
+#define PATH_BRIDGE_REL_EPS 0.05
+#define PATH_BRIDGE_RESPONSE 0.5
+#define PATH_BRIDGE_MAX_REL 0.04
 
 int PathBridgeWindowRadius(float resDiv)
 {
@@ -778,8 +848,14 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
     }
     else
     {
-        // strided slice that rotates every frame -> whole-image coverage
-        uint step = max(total / max(T, 1u), 1u);
+        // Strided slice that rotates every frame -> whole-image coverage.
+        // In bridge mode `step` must be coprime to `total` (see
+        // NrcTrainingStride): the old `total / T` stride shared factors with the
+        // host's trainBase and left 7/8 of the columns at res_div=1 never
+        // trained.  Hybrid NRC keeps the frozen stride so its learned function
+        // is not perturbed by the bridge work.
+        uint step = (Misc5.w > 0.5) ? NrcTrainingStride(total, T)
+                                    : max(total / max(T, 1u), 1u);
         g = ((uint)Misc1.w + localIdx * step) % total;
         seed = PcgHash(g * 2246822519u + (uint)Misc0.z + 17u);
     }
@@ -1401,36 +1477,54 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
 
     if (debugMode == 0 && Misc5.w > 0.5)
     {
-        // Path-trace bridge (F-013-A tuning, 2026-12-20): the cache contributes
-        // a conservative, bounded CORRECTION between its cell prediction and the
-        // SAME filtered path target it was trained on:
-        //   delta = (predM - tgtM) * agree^2 * clamp(gain,0,1) * mask * ramp
+        // Path-trace bridge (F-013-A, 2026-12-20 second investigation): the
+        // cache contributes a bounded correction between its cell prediction and
+        // the SAME filtered path target it was trained on.  The first tuning
+        // added `(pred - tgt)` in raw path-indirect radiance units to the
+        // path preview's LINEARISED DISPLAY value - two different unit systems.
+        // The preview never adds indirect radiance to the image: it drives
+        // `diffuseGain = clamp(0.66 + 0.95*diffuseLum, 0.78, 1.55)` and a 30 %
+        // tint on the raster carrier, then an ACES fit and sRGB encode.  A
+        // 0.05 radiance delta added to a 0.3 display-linear value is a 17 %
+        // display change, and its sign/space is unrelated to the screen
+        // quantity NRC_PATH_ADD_PS adds to (`baseLin = pow(preview, gamma)`).
+        // What is well-defined in both domains is the DIMENSIONLESS residual:
+        //     relErr = (pred - tgt) / (tgt + 0.05)
+        // and the correction is applied as a relative modulation of the pixel's
+        // own decoded display-linear value (SceneColor is the raster scene the
+        // path preview's ACES/sRGB output replaced; its decode is the local
+        // luminance scale in the same units the driver adds to):
+        //     displayLin = pow(SceneColor, gamma)
+        //     delta      = displayLin * clamp(0.5 * relErr, -4%, +4%)
+        //                  * agree^2 * clamp(gain, 0, 1) * mask * ramp
         // Layers, all independent:
-        //   1. target = per-cell filtered path signal (GridTarget), never the
-        //      single noisy pixel, so delta carries no per-pixel MC noise;
-        //   2. agreement gate: the cache is only trusted while it already
-        //      agrees with the path target (rel = |pred-tgt|/(tgt+0.05));
-        //      delta * (1-rel)^2 vanishes for an untrained/divergent cache and
-        //      never exceeds ~15% of the local signal;
-        //   3. bridge gain is capped at 1.0, so a large giGain (the 25/100
-        //      values that exposed the smearing) cannot amplify the correction;
-        //   4. ramp (Misc5.z) = host smoothstep over a long warmup times the
-        //      measured hold-out confidence (noise floor / prediction error);
-        //   5. hard bound: at most 8% of the local target + 0.002 linear, and
-        //      never more than 0.05 linear, regardless of gain or bounds.
+        //   1. relative residual -> no absolute path-radiance gain leaks into
+        //      the display; delta is zero on black and colour-proportional;
+        //   2. agreement gate agree = saturate(1 - |relErr|)^2: an untrained
+        //      cell (pred ~ 0 -> |relErr| -> 1) or diverging cache contributes 0;
+        //      the product relErr * agree^2 peaks at |relErr| = 1/3;
+        //   3. bridge gain is capped at 1.0, so a large giGain (25/100) cannot
+        //      amplify the correction;
+        //   4. ramp (Misc5.z) = host smoothstep over measured TRAINING COVERAGE
+        //      (train_steps * train_samples / grid_count) times the held-out
+        //      confidence (noise floor / prediction error);
+        //   5. hard bound: at most 4 % of the pixel's own display-linear value,
+        //      which is <= 0.04 absolute because SceneColor is RGBA8 [0,1].
         // The correction is SIGNED.  The composite must add it as written
         // (out = baseLin + gi.rgb); clamping negative parts away turns an
         // unbiased error into a one-sided brightening bias.
         const float ramp = saturate(Misc5.z);
         const float3 predB = clamp(predM, 0.0, 64.0);
         const float3 tgtB = clamp(tgtM, 0.0, 64.0);
-        const float3 rel = abs(predB - tgtB) / (tgtB + 0.05);
-        float3 agree = saturate(1.0 - rel);
+        const float3 relErr = (predB - tgtB) / (tgtB + PATH_BRIDGE_REL_EPS);
+        float3 agree = saturate(1.0 - abs(relErr));
         agree *= agree;
         const float gainB = clamp(gain, 0.0, 1.0);
-        float3 delta = (predB - tgtB) * agree * (gainB * mask * ramp);
-        const float3 bound = min(tgtB * 0.08 + 0.002, float3(0.05, 0.05, 0.05));
-        delta = clamp(delta, -bound, bound);
+        const float3 bridgeDisp = SceneColor.Load(int3(px, 0)).rgb;
+        const float3 displayLin = pow(max(bridgeDisp, 0.0), gamma);
+        float3 delta = displayLin
+            * clamp(relErr * PATH_BRIDGE_RESPONSE, -PATH_BRIDGE_MAX_REL, PATH_BRIDGE_MAX_REL)
+            * agree * (gainB * mask * ramp);
         if (any(isnan(delta)) || any(isinf(delta)))
         {
             delta = float3(0.0, 0.0, 0.0);

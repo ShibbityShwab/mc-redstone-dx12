@@ -362,17 +362,19 @@ fn rr_compute_shaders_keep_their_pinned_text() {
 #[test]
 fn nrc_pinned_copy_and_stale_header_are_documented() {
     // W5's NRC prerequisite. The header is an *older but self-consistent* revision:
-    //   * the *current* source (renderer/crates/shaders/hlsl/nrc_gi.hlsl, 1494 lines);
+    //   * the *current* source (renderer/crates/shaders/hlsl/nrc_gi.hlsl, 1588 lines);
     //   * native/src/nrc_gi_hlsl.h records eba62f2b… and embeds the exact body that hashes to
     //     eba62f2b… (1281 lines) — so re-running the generator on that old text would reproduce
-    //     it, but it is 213 lines shorter than the current source (the path-trace bridge added
+    //     it, but it is 304 lines shorter than the current source (the path-trace bridge added
     //     48 lines; the 2026-12-20 bridge-safety tuning added 143 more: per-cell filtered target
-    //     + edge/firefly rejection + agreement gate, gain cap, longer ramp and bound).
+    //     + edge/firefly rejection + agreement gate, gain cap, longer ramp and bound; the
+    //     second 2026-12-20 investigation added 94 more: coprime training stride that covers
+    //     every grid cell, and the display-linear relative-normalised signed correction).
     // The earlier test extracted the chunked literal by dropping every line that was exactly
     // `)NzRcGi"`, which lost the newline after three opener lines and produced a3d64df8…/1278
     // lines — a parser artifact, not a header body. The real delta is 24 removed + 2 added
     // lines (the three 2026-12-11 sanitize/clamp blocks), pinned here.
-    const SOURCE_SHA: &str = "8ce9e7ef0ffbb2d28235b4fb973cb73622429ac81a640d4ef1372e1b4348d35e";
+    const SOURCE_SHA: &str = "f4279a255ee26253bba0b5f2e91166bfb54c819985ef5e681e58c011b7899595";
     const DECLARED_SHA: &str = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
     const BODY_SHA: &str = DECLARED_SHA;
 
@@ -386,7 +388,7 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
         sha256_hex(normalize_newlines(&pinned).as_bytes()),
         SOURCE_SHA
     );
-    assert_eq!(pinned.lines().count(), 1494);
+    assert_eq!(pinned.lines().count(), 1588);
     // The three 2026-12-11 sanitize/clamp blocks are in the pinned source.
     for marker in [
         "Sanitize the inference output before it enters the calibration sums",
@@ -436,9 +438,9 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
             assert_eq!(body.lines().count(), 1281);
             assert_eq!(
                 pinned.lines().count() - body.lines().count(),
-                213,
-                "the correct stale-header delta is 213 lines (70 at wave 1 + 143 for the \
-                 2026-12-20 bridge-safety tuning)"
+                307,
+                "the correct stale-header delta is 307 lines (70 at wave 1 + 143 for the \
+                 2026-12-20 bridge-safety tuning + 94 for the second bridge investigation)"
             );
             for marker in [
                 "Sanitize the inference output before it enters the calibration sums",
@@ -488,15 +490,18 @@ fn nrc_entries_are_seven_build_time_cs_6_5_artifacts() {
     // cap and bound in Modulate) and their artifacts now exceed the frozen oracle's ±10% band
     // (12116 B vs 9852 B and 15672 B vs 13212 B on the current DXC). The size guard is kept,
     // re-based on the measured authored artifacts for those two entries; the other five stay on
-    // the frozen oracle numbers. A rewrite is meant to trip this pin and be re-based explicitly.
+    // the frozen oracle numbers. The second bridge investigation (coprime training stride in
+    // NrcTraceSamples; display-linear relative-normalised correction in NrcGiModulate) re-based
+    // NrcTraceSamples 13356 -> 14460 and NrcGiModulate 15672 -> 15668; NrcEmitGrid stayed at
+    // 12116. A rewrite is meant to trip this pin and be re-based explicitly.
     let oracle_sizes = [
         ("NrcClearCounters", 4_396u64),
         ("NrcEmitGrid", 12_116),
-        ("NrcTraceSamples", 13_356),
+        ("NrcTraceSamples", 14_460),
         ("NrcMetric", 7_828),
         ("NrcCopyPredictions", 4_932),
         ("NrcGiCalib", 9_292),
-        ("NrcGiModulate", 15_672),
+        ("NrcGiModulate", 15_668),
     ];
     let mut seen = 0usize;
     for (name, oracle_size) in oracle_sizes {

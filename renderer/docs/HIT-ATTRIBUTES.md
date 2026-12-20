@@ -421,3 +421,15 @@ root-constant slots, the sRGB/UV conventions, and the residual alpha/mip limitat
 statements above that "no texture is sampled" and that UV is only carried for a future
 sampler describe the P-020b checkpoint and are superseded by that document. The block-average
 material lookup remains the explicit fallback when attributes or the atlas are absent.
+
+### 8.7 P-020d update (true CUTOUT alpha hits, 2026-12-20)
+
+CUTOUT (layer 1) sections now use a second SBT hit group (`CutoutHitGroup` with the `CutoutAnyHit`
+export + the shared `ClosestHit`) selected by `InstanceContributionToHitGroupIndex = 1`, and their
+BLAS geometry drops `D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE`. SOLID (layer 0) and TRANSLUCENT
+(layer 2) keep hit group 0 and opaque geometry. `CutoutAnyHit` interpolates the same per-face UV as
+§3 from the hit-attribute sidecar and samples `BlockAtlas.a` at mip 0; alpha `>= 0.5` is accepted
+and lower alpha calls `IgnoreHit()`, including for shadow and secondary rays (all `TraceRay` calls
+lost `RAY_FLAG_FORCE_OPAQUE`). With no atlas/sidecar the pre-P-020d opaque fallback is kept. See
+[P-020d-CUTOUT.md](P-020d-CUTOUT.md) for the instance flags, 256 B two-hit-group SBT layout,
+cutoff mirror, tests, the ignored leaf-card GPU probe and residuals.

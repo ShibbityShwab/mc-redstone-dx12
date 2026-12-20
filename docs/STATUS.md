@@ -77,6 +77,14 @@ albedo and RR guide; runtime log `2048x2048 mips=5 format=RGBA8_UNORM`, 45.0 ren
 and build `6b65af14df1d0ead`; tests green (Rust workspace, Java 86, ABI OK). NRC bridge A/B with
 420-frame warmup still showed smear patches, remains opt-in; alpha cutout, atlas filtering and
 per-texel LabPBR `_n`/`_s` remain open.
+**Goal round 2:** P-020d CUTOUT alpha hits are live (CUTOUT sections use a second AnyHit hit group
+with 256 B SBT and atlas-alpha cutoff 0.5; leaves are visibly open); NRC path bridge normalized
+(coprime training stride covers every grid cell, coverage ramp, dimensionless ≤4%-of-display signed
+correction) passes clean A/B at res_div2 near-full ramp and res_div1 full 1800-frame ramp and is
+now **default ON** (`fleet-nrc-default-on`, `nrcPath=646/646`, 36.3 fps, clean capture; opt-out
+`DX12_NRC_PATH_BRIDGE=0`). Final DLL `bbfafd7f0c89f2b5`, live client running max-quality all-on.
+Details: [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md) and
+[renderer/docs/NRC-PATH-BRIDGE-TUNING.md](../renderer/docs/NRC-PATH-BRIDGE-TUNING.md).
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

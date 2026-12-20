@@ -499,17 +499,61 @@ pub(crate) fn create_state_object(
     attribute_bytes: u32,
     ray_gen: &'static str,
 ) -> Result<ID3D12StateObject, DxrError> {
-    let export_names: Vec<Vec<u16>> = [ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS]
-        .into_iter()
-        .map(wide)
-        .collect();
-    let associated_names: Vec<Vec<u16>> =
-        [ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS, rtpso::HIT_GROUP]
-            .into_iter()
-            .map(wide)
-            .collect();
+    create_state_object_with_hit_groups(
+        device5,
+        dxil,
+        root,
+        payload_bytes,
+        attribute_bytes,
+        ray_gen,
+        false,
+    )
+}
+
+/// Build the path-trace RTPSO with an extra `CutoutHitGroup` (AnyHit `CutoutAnyHit` + shared
+/// `ClosestHit`) selected by `InstanceContributionToHitGroupIndex == 1` (P-020d).
+pub(crate) fn create_state_object_with_cutout(
+    device5: &ID3D12Device5,
+    dxil: &[u8],
+    root: &ID3D12RootSignature,
+    payload_bytes: u32,
+    attribute_bytes: u32,
+    ray_gen: &'static str,
+) -> Result<ID3D12StateObject, DxrError> {
+    create_state_object_with_hit_groups(
+        device5,
+        dxil,
+        root,
+        payload_bytes,
+        attribute_bytes,
+        ray_gen,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_state_object_with_hit_groups(
+    device5: &ID3D12Device5,
+    dxil: &[u8],
+    root: &ID3D12RootSignature,
+    payload_bytes: u32,
+    attribute_bytes: u32,
+    ray_gen: &'static str,
+    cutout: bool,
+) -> Result<ID3D12StateObject, DxrError> {
+    let mut export_list = vec![ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS];
+    let mut associated_list = vec![ray_gen, rtpso::CLOSEST_HIT, rtpso::MISS, rtpso::HIT_GROUP];
+    if cutout {
+        export_list.push(rtpso::CUTOUT_ANY_HIT);
+        associated_list.push(rtpso::CUTOUT_ANY_HIT);
+        associated_list.push(rtpso::CUTOUT_HIT_GROUP);
+    }
+    let export_names: Vec<Vec<u16>> = export_list.iter().map(|name| wide(name)).collect();
+    let associated_names: Vec<Vec<u16>> = associated_list.iter().map(|name| wide(name)).collect();
     let hit_group_name = wide(rtpso::HIT_GROUP);
+    let cutout_hit_group_name = wide(rtpso::CUTOUT_HIT_GROUP);
     let closest_hit_name = wide(rtpso::CLOSEST_HIT);
+    let cutout_any_hit_name = wide(rtpso::CUTOUT_ANY_HIT);
 
     let exports: Vec<D3D12_EXPORT_DESC> = export_names
         .iter()
@@ -539,6 +583,13 @@ pub(crate) fn create_state_object(
         ClosestHitShaderImport: PCWSTR(closest_hit_name.as_ptr()),
         IntersectionShaderImport: PCWSTR(std::ptr::null()),
     };
+    let cutout_hit_group = D3D12_HIT_GROUP_DESC {
+        HitGroupExport: PCWSTR(cutout_hit_group_name.as_ptr()),
+        Type: D3D12_HIT_GROUP_TYPE_TRIANGLES,
+        AnyHitShaderImport: PCWSTR(cutout_any_hit_name.as_ptr()),
+        ClosestHitShaderImport: PCWSTR(closest_hit_name.as_ptr()),
+        IntersectionShaderImport: PCWSTR(std::ptr::null()),
+    };
     let shader_config = D3D12_RAYTRACING_SHADER_CONFIG {
         MaxPayloadSizeInBytes: payload_bytes,
         MaxAttributeSizeInBytes: attribute_bytes,
@@ -549,35 +600,40 @@ pub(crate) fn create_state_object(
     let global_root = D3D12_GLOBAL_ROOT_SIGNATURE {
         pGlobalRootSignature: ManuallyDrop::new(Some(root.clone())),
     };
-    let mut association = D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION {
-        pSubobjectToAssociate: std::ptr::null(),
+    // The subobject array is the self-referential piece: the association points at the
+    // shader-config entry inside it. Reserve the final capacity before pushing so the pointer
+    // stays valid, then publish the association last (`native/src/dx12_raytracing.cpp:328-349`).
+    let mut subobjects: Vec<D3D12_STATE_SUBOBJECT> = Vec::with_capacity(if cutout { 7 } else { 6 });
+    subobjects.push(subobject(D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &library));
+    subobjects.push(subobject(D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hit_group));
+    if cutout {
+        subobjects.push(subobject(
+            D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP,
+            &cutout_hit_group,
+        ));
+    }
+    let shader_config_index = subobjects.len();
+    subobjects.push(subobject(
+        D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG,
+        &shader_config,
+    ));
+    subobjects.push(subobject(
+        D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
+        &pipeline_config,
+    ));
+    subobjects.push(subobject(
+        D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
+        &global_root,
+    ));
+    let association = D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION {
+        pSubobjectToAssociate: std::ptr::addr_of!(subobjects[shader_config_index]),
         NumExports: association_exports.len() as u32,
         pExports: association_exports.as_ptr(),
     };
-
-    // The subobject array is the self-referential piece: `association` points at the shader-config
-    // entry inside it. Build the entries first, then fill in the pointer, then publish the
-    // association as subobject 5 (`native/src/dx12_raytracing.cpp:328-349`).
-    let mut subobjects = [D3D12_STATE_SUBOBJECT::default(); 6];
-    subobjects[0] = subobject(D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &library);
-    subobjects[1] = subobject(D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hit_group);
-    subobjects[2] = subobject(
-        D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG,
-        &shader_config,
-    );
-    subobjects[3] = subobject(
-        D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
-        &pipeline_config,
-    );
-    subobjects[4] = subobject(
-        D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
-        &global_root,
-    );
-    association.pSubobjectToAssociate = std::ptr::addr_of!(subobjects[2]);
-    subobjects[5] = subobject(
+    subobjects.push(subobject(
         D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION,
         &association,
-    );
+    ));
 
     let desc = D3D12_STATE_OBJECT_DESC {
         Type: D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,

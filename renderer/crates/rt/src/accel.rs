@@ -51,7 +51,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_GEOMETRY_DESC,
-    D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+    D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+    D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, D3D12_RAYTRACING_GEOMETRY_FLAGS,
     D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
     ID3D12Device5, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4,
 };
@@ -84,6 +85,38 @@ pub const INSTANCE_DESC_BYTES: usize = 64;
 
 /// `D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE` — Minecraft winding vs DXR.
 pub const INSTANCE_FLAG_CULL_DISABLE: u32 = 2;
+
+/// SBT hit-group record index 0: the original closest-hit-only opaque group.
+pub const HIT_GROUP_OPAQUE: u32 = 0;
+
+/// SBT hit-group record index 1: the cutout group (AnyHit alpha test + the shared ClosestHit).
+pub const HIT_GROUP_CUTOUT: u32 = 1;
+
+/// The SBT hit-group record (`InstanceContributionToHitGroupIndex`) for one section key.
+///
+/// P-020d: CUTOUT sections (layer 1) select the alpha-tested hit group; SOLID and unknown layers
+/// stay on the opaque hit group, and TRANSLUCENT (layer 2) keeps its separate dielectric transport
+/// and opaque geometry in the water TLAS (translucent alpha is not part of this change).
+pub const fn hit_group_for_key(key: RtKey) -> u32 {
+    if key.is_cutout() {
+        HIT_GROUP_CUTOUT
+    } else {
+        HIT_GROUP_OPAQUE
+    }
+}
+
+/// The BLAS geometry flags for one section key.
+///
+/// Only CUTOUT geometry drops `D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE` so DXR invokes the cutout
+/// hit group's AnyHit shader. SOLID geometry keeps the opaque flag (no AnyHit, unchanged fast
+/// path); TRANSLUCENT geometry is opaque in the water TLAS.
+pub const fn geometry_flags_for_key(key: RtKey) -> D3D12_RAYTRACING_GEOMETRY_FLAGS {
+    if key.is_cutout() {
+        D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
+    } else {
+        D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+    }
+}
 
 /// The buffer-description stride for raw-byte buffers (the `BRIDGE_BUFFER_STRIDE` convention).
 const RAW_BUFFER_STRIDE: u32 = 1;
@@ -756,8 +789,12 @@ impl AccelScene {
         }
         ib.unmap();
 
-        let geometry_desc =
-            blas_geometry(vb.gpu_virtual_address(), ib.gpu_virtual_address(), geometry);
+        let geometry_desc = blas_geometry(
+            vb.gpu_virtual_address(),
+            ib.gpu_virtual_address(),
+            geometry,
+            geometry_flags_for_key(key),
+        );
         let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
             Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
@@ -858,7 +895,7 @@ impl AccelScene {
             self.ensure_instances(device, slot, entries.len())?;
             // Origins are read before the instance buffer is borrowed mutably: the descriptor
             // bytes are pure data, the buffer write is the only GPU-adjacent step.
-            let descriptors: Vec<(u32, [f32; 3], u64)> = entries
+            let descriptors: Vec<(u32, [f32; 3], u64, u32)> = entries
                 .iter()
                 .enumerate()
                 .map(|(index, (key, address))| {
@@ -869,7 +906,7 @@ impl AccelScene {
                             section.origin[2] as f32,
                         ]
                     });
-                    (index as u32, origin, *address)
+                    (index as u32, origin, *address, hit_group_for_key(*key))
                 })
                 .collect();
             {
@@ -1056,7 +1093,7 @@ impl AccelScene {
             })?;
 
             self.ensure_water_instances(device, slot, entries.len())?;
-            let descriptors: Vec<(u32, [f32; 3], u64)> = entries
+            let descriptors: Vec<(u32, [f32; 3], u64, u32)> = entries
                 .iter()
                 .enumerate()
                 .map(|(index, (key, address))| {
@@ -1067,7 +1104,7 @@ impl AccelScene {
                             section.origin[2] as f32,
                         ]
                     });
-                    (index as u32, origin, *address)
+                    (index as u32, origin, *address, hit_group_for_key(*key))
                 })
                 .collect();
             {
@@ -1549,15 +1586,15 @@ fn write_indices(bytes: &mut [u8], indices: &[u32]) {
     }
 }
 
-/// One `D3D12_RAYTRACING_INSTANCE_DESC` per `(instance_id, world_origin, blas_address)`.
+/// One `D3D12_RAYTRACING_INSTANCE_DESC` per `(instance_id, world_origin, blas_address, hit_group)`.
 ///
 /// The 3x4 transform is row-major with the translation in `[0][3]`, `[1][3]`, `[2][3]`; the two
 /// bitfield words are `InstanceID:24 | InstanceMask:8` and
 /// `InstanceContributionToHitGroupIndex:24 | Flags:8`. Culling is disabled because Minecraft's
 /// winding is not DXR's front-face convention (`dx12_rt_scene.cpp:1706-1707`).
-fn write_instance_descs(bytes: &mut [u8], entries: &[(u32, [f32; 3], u64)]) {
+fn write_instance_descs(bytes: &mut [u8], entries: &[(u32, [f32; 3], u64, u32)]) {
     debug_assert_eq!(bytes.len(), entries.len() * INSTANCE_DESC_BYTES);
-    for (instance, (instance_id, origin, address)) in entries.iter().enumerate() {
+    for (instance, (instance_id, origin, address, hit_group)) in entries.iter().enumerate() {
         let base = instance * INSTANCE_DESC_BYTES;
         let transform = [
             1.0f32, 0.0, 0.0, origin[0], //
@@ -1569,7 +1606,7 @@ fn write_instance_descs(bytes: &mut [u8], entries: &[(u32, [f32; 3], u64)]) {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         let word1 = (instance_id & 0x00FF_FFFF) | (0xFF << 24);
-        let word2 = INSTANCE_FLAG_CULL_DISABLE << 24;
+        let word2 = (hit_group & 0x00FF_FFFF) | (INSTANCE_FLAG_CULL_DISABLE << 24);
         bytes[base + 48..base + 52].copy_from_slice(&word1.to_le_bytes());
         bytes[base + 52..base + 56].copy_from_slice(&word2.to_le_bytes());
         bytes[base + 56..base + 64].copy_from_slice(&address.to_le_bytes());
@@ -1581,10 +1618,11 @@ fn blas_geometry(
     vertex_address: u64,
     index_address: u64,
     geometry: &CpuGeometry,
+    flags: D3D12_RAYTRACING_GEOMETRY_FLAGS,
 ) -> D3D12_RAYTRACING_GEOMETRY_DESC {
     D3D12_RAYTRACING_GEOMETRY_DESC {
         Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        Flags: flags,
         Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
             Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                 Transform3x4: 0,
@@ -1678,8 +1716,18 @@ mod tests {
     #[test]
     fn instance_descriptors_are_64_byte_translated_identity_transforms() {
         let entries = [
-            (0u32, [16.0f32, 32.0, 48.0], 0x0000_1111_2222_3330u64),
-            (7u32, [-16.0, 0.0, 16.0], 0x0000_4444_5555_6660u64),
+            (
+                0u32,
+                [16.0f32, 32.0, 48.0],
+                0x0000_1111_2222_3330u64,
+                HIT_GROUP_OPAQUE,
+            ),
+            (
+                7u32,
+                [-16.0, 0.0, 16.0],
+                0x0000_4444_5555_6660u64,
+                HIT_GROUP_CUTOUT,
+            ),
         ];
         let mut bytes = [0u8; INSTANCE_DESC_BYTES * 2];
         write_instance_descs(&mut bytes, &entries);
@@ -1692,7 +1740,7 @@ mod tests {
                 bytes[offset + 3],
             ])
         };
-        for (instance, (instance_id, origin, address)) in entries.iter().enumerate() {
+        for (instance, (instance_id, origin, address, hit_group)) in entries.iter().enumerate() {
             let base = instance * INSTANCE_DESC_BYTES;
             assert_eq!(float_at(base), 1.0);
             assert_eq!(float_at(base + 4), 0.0);
@@ -1716,7 +1764,11 @@ mod tests {
             ]);
             assert_eq!(word1 & 0x00FF_FFFF, *instance_id);
             assert_eq!(word1 >> 24, 0xFF, "instance mask");
-            assert_eq!(word2 & 0x00FF_FFFF, 0, "hit-group contribution");
+            assert_eq!(
+                word2 & 0x00FF_FFFF,
+                *hit_group,
+                "InstanceContributionToHitGroupIndex"
+            );
             assert_eq!(word2 >> 24, INSTANCE_FLAG_CULL_DISABLE);
             let observed = u64::from_le_bytes([
                 bytes[base + 56],
@@ -1730,6 +1782,78 @@ mod tests {
             ]);
             assert_eq!(observed, *address);
         }
+    }
+
+    #[test]
+    fn cutout_sections_select_the_cutout_hit_group_and_non_opaque_blas_geometry() {
+        // P-020d: section layer -> SBT hit-group contribution and BLAS geometry flag.
+        let solid = RtKey::new(1, crate::scene::LAYER_SOLID);
+        let cutout = RtKey::new(1, crate::scene::LAYER_CUTOUT);
+        let water = RtKey::new(1, crate::scene::LAYER_TRANSLUCENT);
+        assert_eq!(hit_group_for_key(solid), HIT_GROUP_OPAQUE);
+        assert_eq!(hit_group_for_key(cutout), HIT_GROUP_CUTOUT);
+        assert_eq!(
+            hit_group_for_key(water),
+            HIT_GROUP_OPAQUE,
+            "translucent transport keeps the original hit group"
+        );
+        assert_eq!(
+            geometry_flags_for_key(solid),
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+        );
+        assert_eq!(
+            geometry_flags_for_key(cutout),
+            D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
+        );
+        assert_eq!(
+            geometry_flags_for_key(water),
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+        );
+
+        // The descriptor's 24-bit contribution field reaches word2 [55:52] (bytes 52..56) without
+        // disturbing the cull-disable flag byte or the 64 B instance layout.
+        let mut bytes = [0u8; INSTANCE_DESC_BYTES];
+        write_instance_descs(
+            &mut bytes,
+            &[(3, [1.0, 2.0, 3.0], 0x1000, HIT_GROUP_CUTOUT)],
+        );
+        let word2 = u32::from_le_bytes([bytes[52], bytes[53], bytes[54], bytes[55]]);
+        assert_eq!(word2 & 0x00FF_FFFF, HIT_GROUP_CUTOUT);
+        assert_eq!(word2 >> 24, INSTANCE_FLAG_CULL_DISABLE);
+        let word1 = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]);
+        assert_eq!(word1 & 0x00FF_FFFF, 3);
+        assert_eq!(word1 >> 24, 0xFF);
+        assert_eq!(
+            u64::from_le_bytes([
+                bytes[56], bytes[57], bytes[58], bytes[59], bytes[60], bytes[61], bytes[62],
+                bytes[63]
+            ]),
+            0x1000
+        );
+    }
+
+    #[test]
+    fn blas_geometry_is_opaque_only_for_non_cutout_sections() {
+        let geometry = CpuGeometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+        };
+        let solid = blas_geometry(
+            0x1000,
+            0x2000,
+            &geometry,
+            geometry_flags_for_key(RtKey::new(1, crate::scene::LAYER_SOLID)),
+        );
+        let cutout = blas_geometry(
+            0x1000,
+            0x2000,
+            &geometry,
+            geometry_flags_for_key(RtKey::new(1, crate::scene::LAYER_CUTOUT)),
+        );
+        assert_eq!(solid.Flags, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE);
+        assert_eq!(cutout.Flags, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+        assert_eq!(solid.Type, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES);
+        assert_eq!(cutout.Type, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES);
     }
 
     #[test]
@@ -1809,6 +1933,9 @@ mod tests {
         assert!(!RtKey::new(1, 0).is_water());
         assert!(!RtKey::new(1, 1).is_water());
         assert!(RtKey::new(1, 2).is_water());
+        assert!(RtKey::new(1, 1).is_cutout());
+        assert!(!RtKey::new(1, 0).is_cutout());
+        assert!(!RtKey::new(1, 2).is_cutout());
     }
 
     #[test]

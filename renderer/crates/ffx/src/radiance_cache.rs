@@ -3661,19 +3661,31 @@ fn scheduled_learning_rate(config: &NrcConfig, train_steps: i64) -> f32 {
     config.learning_rate * scale
 }
 
-/// Warm-up ramp for the path-trace bridge's additive correction.
+/// Minimum warm-up (in training frames) for the path-trace bridge correction.
 ///
-/// The correction is held at zero while the cache completes
-/// `PATH_BRIDGE_WARMUP_TRAIN` training frames and then follows a smoothstep to 1.
-/// `train_steps` is the session's completed-training-frame counter (reset to 0 by the
-/// cache reset a bridge mode change forces). 16 frames was far too short for a network
-/// reset onto a new (high-variance, path-traced) target distribution: the old ramp was
-/// fully open after ~0.27 s while the prediction was still mostly untrained. 240 frames
-/// (~4 s at 60 fps) is the minimum warmup; [`path_bridge_confidence`] is ANDed with it.
+/// The ramp is driven by the fraction of the grid the training batches have covered,
+/// not by wall-clock frames: the correction opens only once, on average, every grid
+/// cell has been drawn into the training set at least once
+/// (`ceil(grid_count / train_samples)` training frames; 1800 at 2560x1440,
+/// res_div=1, train_samples=2048).  `PATH_BRIDGE_WARMUP_TRAIN` is the floor for
+/// tiny grids. `train_steps` is the session's completed-training-frame counter
+/// (reset to 0 by the cache reset a bridge mode change forces); 16 frames was the
+/// old wave-1 ramp and 240 the old fixed warm-up (~4 s at 60 fps), both of which
+/// opened the correction while most cells had never been supervised.
 pub const PATH_BRIDGE_WARMUP_TRAIN: i64 = 240;
 
-fn path_bridge_ramp(train_steps: i64) -> f32 {
-    let t = (train_steps.max(0) as f32 / PATH_BRIDGE_WARMUP_TRAIN as f32).clamp(0.0, 1.0);
+/// Training frames after which every grid cell has been trained once on average.
+#[must_use]
+pub fn path_bridge_full_coverage_train_steps(grid_count: u32, train_samples: u32) -> i64 {
+    let per_frame = u64::from(train_samples.max(1));
+    let needed = u64::from(grid_count).div_ceil(per_frame).max(1);
+    needed.max(PATH_BRIDGE_WARMUP_TRAIN as u64) as i64
+}
+
+/// Smoothstep over training coverage `train_steps * train_samples / grid_count`.
+fn path_bridge_ramp(train_steps: i64, grid_count: u32, train_samples: u32) -> f32 {
+    let full = path_bridge_full_coverage_train_steps(grid_count, train_samples).max(1) as f32;
+    let t = (train_steps.max(0) as f32 / full).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -4244,12 +4256,15 @@ impl NrcRuntime {
             do_train,
         );
         if bridge {
-            // Misc5.w = bridge flag, Misc5.z = correction gate = warmup ramp * measured
-            // confidence. The ramp holds the correction at zero until the cache has completed
-            // PATH_BRIDGE_WARMUP_TRAIN training frames; the confidence term additionally fades
-            // it while the hold-out error is far above the target's own Monte-Carlo noise.
+            // Misc5.w = bridge flag, Misc5.z = correction gate = training-coverage ramp *
+            // measured confidence. The ramp holds the correction at zero until every grid
+            // cell has been drawn into the training set once on average (ceil(grid_count /
+            // train_samples) frames, min 240); the confidence term additionally fades it while
+            // the hold-out error is far above the target's own Monte-Carlo noise.
             params.misc5[3] = 1.0;
-            params.misc5[2] = path_bridge_ramp(frame_state.train_steps) * bridge_confidence;
+            params.misc5[2] =
+                path_bridge_ramp(frame_state.train_steps, state.grid_count, cfg.train_samples)
+                    * bridge_confidence;
         }
         // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
         unsafe { params.write_to(state.params_ptr) };
@@ -5915,24 +5930,176 @@ mod tests {
         assert_close(params.misc4[0], config.gain);
     }
 
+    /// Pure-Rust mirror of `NrcTrainingStride` in `nrc_gi.hlsl` (F-013-A, 2026-12-20
+    /// second investigation). When T divides the grid, the shader picks an odd stride
+    /// s coprime to both total and T so (f, k) -> (f*T + k*s) mod total is a bijection
+    /// over total/T frames (every cell trained exactly once, spread across the image
+    /// each frame). Otherwise it returns 1: contiguous T-blocks sliding by T cover the
+    /// grid in ceil(total/T) frames.
+    fn nrc_gcd(mut a: u32, mut b: u32) -> u32 {
+        while b != 0 {
+            let t = a % b;
+            a = b;
+            b = t;
+        }
+        a
+    }
+
+    fn path_bridge_training_stride(total: u32, train: u32) -> u32 {
+        if total <= 1 || train == 0 || train >= total {
+            return 1;
+        }
+        if total % train != 0 {
+            // T contiguous cells sliding by T per frame: adjacent blocks cover the grid.
+            return 1;
+        }
+        let mut stride = (total / train).max(1);
+        if stride % 2 == 0 {
+            stride += 1;
+        }
+        for _ in 0..64 {
+            if stride < total && nrc_gcd(stride, total) == 1 && nrc_gcd(stride, train) == 1 {
+                return stride;
+            }
+            stride += 2;
+        }
+        1
+    }
+
+    /// Distinct cells visited by the training schedule over `frames` training frames,
+    /// mirroring `g = (trainBase + localIdx * stride) % total` with
+    /// `trainBase = (frame * train) % total`.
+    fn path_bridge_visited(total: u32, train: u32, stride: u32, frames: u32) -> usize {
+        let mut seen = vec![false; total as usize];
+        let mut count = 0usize;
+        let total64 = u64::from(total);
+        for frame in 1..=u64::from(frames) {
+            let base = (frame * u64::from(train)) % total64;
+            for k in 0..train {
+                let g = ((base + u64::from(k) * u64::from(stride)) % total64) as usize;
+                if !seen[g] {
+                    seen[g] = true;
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Root cause of the structured prediction error: the old
+    /// `stride = max(total / T, 1)` schedule left most cells NEVER trained because
+    /// the stride and the host's `trainBase` shared factors with the grid size.
+    /// At 2560x1440, res_div=1, T=2048: stride=1800, trainBase=2048*frame, so every
+    /// selected cell had `g % 8 == 0` - 7 of every 8 columns were never supervised.
     #[test]
-    fn the_path_bridge_ramp_holds_until_warmup_then_saturates() {
-        assert_eq!(path_bridge_ramp(0), 0.0);
-        assert_eq!(path_bridge_ramp(-5), 0.0);
-        assert_close(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN / 2), 0.5);
+    fn the_old_path_bridge_training_stride_left_most_cells_untrained() {
+        let (gw, gh, total) = plan_grid(2560, 1440, 1);
+        assert_eq!((gw, gh, total), (2560, 1440, 3_686_400));
+        let old = total / 2048;
+        assert_eq!(old, 1800);
+        let visited = path_bridge_visited(total, 2048, old, 1800);
+        assert_eq!(
+            visited, 460_800,
+            "12.5% of the grid, i.e. one column in eight"
+        );
+        assert_eq!(visited, (total / 8) as usize);
+        // res_div=2: total = 921600, step = 450 -> only even-indexed cells.
+        let (_, _, total2) = plan_grid(2560, 1440, 2);
+        assert_eq!(total2, 921_600);
+        assert_eq!(path_bridge_visited(total2, 2048, 450, 450), 460_800);
+        // The old stride is even and shares a factor with the sample count: the
+        // trainBase = 2048*frame sequence therefore only visits 225 of the 1800
+        // residue classes mod 1800.
+        assert_eq!(nrc_gcd(old, total), 1800);
+        assert_eq!(nrc_gcd(old, 2048), 8);
+    }
+
+    /// The new stride is odd and coprime to both the grid and the sample count (or 1
+    /// when T does not divide the grid), so the per-frame training sets tile the whole
+    /// grid: every cell is supervised within ceil(total / T) training frames.
+    #[test]
+    fn path_bridge_training_schedule_covers_every_cell() {
+        // (render_w, render_h, res_div, train_samples)
+        let cases = [
+            (2560u32, 1440u32, 1u32, 2048u32),
+            (2560, 1440, 2, 2048),
+            (2560, 1440, 4, 2048),
+            (1920, 1080, 1, 2048),
+            (1280, 720, 2, 512),
+            (3840, 2160, 1, 4096),
+        ];
+        for (w, h, div, train) in cases {
+            let (_, _, total) = plan_grid(w, h, div);
+            let stride = path_bridge_training_stride(total, train);
+            assert_eq!(
+                stride % 2,
+                1,
+                "{w}x{h} div={div}: stride {stride} must be odd"
+            );
+            assert_eq!(
+                nrc_gcd(stride, total),
+                1,
+                "{w}x{h} div={div}: stride {stride} must be coprime to total {total}"
+            );
+            let frames = total.div_ceil(train);
+            let visited = path_bridge_visited(total, train, stride, frames);
+            assert_eq!(
+                visited, total as usize,
+                "{w}x{h} div={div}: stride {stride} covered {visited}/{total} cells in {frames} frames"
+            );
+        }
+        // Degenerate inputs still pick stride 1 and visit every cell.
+        assert_eq!(path_bridge_training_stride(1, 2048), 1);
+        assert_eq!(path_bridge_training_stride(16, 2048), 1);
+        assert_eq!(path_bridge_visited(16, 2048, 1, 1), 16);
+        // The old stride at the failing 2560x1440, res_div=1 configuration is replaced by
+        // an odd, coprime stride (1800 -> 1801) that tiles the grid in total / T = 1800
+        // frames (bijection). res_div=4 (T does not divide total) uses stride 1, whose
+        // contiguous T-blocks cover the grid in ceil(total/T) = 113 frames.
+        assert_eq!(path_bridge_training_stride(3_686_400, 2048), 1801);
+        assert_eq!(path_bridge_visited(3_686_400, 2048, 1801, 1800), 3_686_400);
+        assert_eq!(path_bridge_training_stride(230_400, 2048), 1);
+        assert_eq!(path_bridge_visited(230_400, 2048, 1, 113), 230_400);
+    }
+
+    #[test]
+    fn the_path_bridge_ramp_holds_until_full_training_coverage_then_saturates() {
+        const GRID_R1: u32 = 2560 * 1440; // res_div=1
+        const GRID_R2: u32 = 1280 * 720; // res_div=2
+        const TRAIN: u32 = 2048;
+        let full_r1 = path_bridge_full_coverage_train_steps(GRID_R1, TRAIN);
+        assert_eq!(full_r1, 1800);
+        assert_eq!(path_bridge_full_coverage_train_steps(GRID_R2, TRAIN), 450);
+        // Tiny grid: the 240-frame floor applies. Zero train samples: never divides by 0.
+        assert_eq!(
+            path_bridge_full_coverage_train_steps(64, TRAIN),
+            PATH_BRIDGE_WARMUP_TRAIN
+        );
+        assert_eq!(
+            path_bridge_full_coverage_train_steps(0, 0),
+            PATH_BRIDGE_WARMUP_TRAIN
+        );
+        assert_eq!(path_bridge_ramp(0, GRID_R1, TRAIN), 0.0);
+        assert_eq!(path_bridge_ramp(-5, GRID_R1, TRAIN), 0.0);
+        assert_close(path_bridge_ramp(full_r1 / 2, GRID_R1, TRAIN), 0.5);
         // Smoothstep: slow start, slow finish, never above 1.
-        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN / 4) < 0.25);
-        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN - 1) > 0.99);
-        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN - 1) < 1.0);
-        assert_eq!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN), 1.0);
-        assert_eq!(path_bridge_ramp(10_000), 1.0);
-        // 16 frames was the old wave-1 ramp (fully open at 1.0); it must no longer open
-        // the correction (smoothstep(16/240) ~= 0.0127).
-        assert!(path_bridge_ramp(16) < 0.02);
+        assert!(path_bridge_ramp(full_r1 / 4, GRID_R1, TRAIN) < 0.25);
+        assert!(path_bridge_ramp(full_r1 - 1, GRID_R1, TRAIN) > 0.99);
+        assert!(path_bridge_ramp(full_r1 - 1, GRID_R1, TRAIN) < 1.0);
+        assert_eq!(path_bridge_ramp(full_r1, GRID_R1, TRAIN), 1.0);
+        assert_eq!(path_bridge_ramp(100_000, GRID_R1, TRAIN), 1.0);
+        // The 420-frame A/B at res_div=1 covered only 420*2048/3686400 = 23.3% of the
+        // grid: the coverage ramp keeps the correction at smoothstep(0.2333) ~= 0.138,
+        // so even at full confidence it is a fraction of the 4% relative bound.
+        let r1_420 = path_bridge_ramp(420, GRID_R1, TRAIN);
+        assert!(r1_420 > 0.13 && r1_420 < 0.15, "{r1_420}");
+        // res_div=2 needs 450 frames; 420 frames is 93.3% covered -> 0.987 (nearly open).
+        let r2_420 = path_bridge_ramp(420, GRID_R2, TRAIN);
+        assert!(r2_420 > 0.98 && r2_420 < 1.0, "{r2_420}");
         // Monotonic over the whole ramp.
         let mut previous = 0.0f32;
-        for step in 0..=PATH_BRIDGE_WARMUP_TRAIN {
-            let value = path_bridge_ramp(step);
+        for step in 0..=(full_r1 + 10) {
+            let value = path_bridge_ramp(step, GRID_R1, TRAIN);
             assert!(value >= previous, "ramp must not go backwards at {step}");
             previous = value;
         }
@@ -6000,13 +6167,27 @@ mod tests {
             // Firefly clamp and single-tap outlier rejection.
             "#define PATH_BRIDGE_TAP_CLAMP 8.0",
             "if (maxL > 4.0 * others + 1.0) return false;",
-            // Agreement gate, gain cap, ramp and hard bound in the correction.
-            "const float3 rel = abs(predB - tgtB) / (tgtB + 0.05);",
-            "float3 agree = saturate(1.0 - rel);",
+            // Training-sample spatial mapping (F-013-A second investigation): an odd
+            // stride coprime to the grid; the old `total / T` stride left 7/8 of the
+            // columns at res_div=1 never trained (trainBase and stride shared a factor).
+            "uint NrcGcd(uint a, uint b)",
+            "uint NrcTrainingStride(uint total, uint T)",
+            "NrcGcd(stride, total) == 1u && NrcGcd(stride, T) == 1u",
+            "uint step = (Misc5.w > 0.5) ? NrcTrainingStride(total, T)",
+            ": max(total / max(T, 1u), 1u);",
+            // Normalised correction: dimensionless residual of the indirect signal,
+            // applied as a bounded relative modulation of the decoded display value.
+            // Raw path-radiance units are no longer added to the display-linear target.
+            "#define PATH_BRIDGE_REL_EPS 0.05",
+            "#define PATH_BRIDGE_RESPONSE 0.5",
+            "#define PATH_BRIDGE_MAX_REL 0.04",
+            "const float3 relErr = (predB - tgtB) / (tgtB + PATH_BRIDGE_REL_EPS);",
+            "float3 agree = saturate(1.0 - abs(relErr));",
             "const float gainB = clamp(gain, 0.0, 1.0);",
-            "float3 delta = (predB - tgtB) * agree * (gainB * mask * ramp);",
-            "const float3 bound = min(tgtB * 0.08 + 0.002, float3(0.05, 0.05, 0.05));",
-            "delta = clamp(delta, -bound, bound);",
+            "const float3 bridgeDisp = SceneColor.Load(int3(px, 0)).rgb;",
+            "const float3 displayLin = pow(max(bridgeDisp, 0.0), gamma);",
+            "* clamp(relErr * PATH_BRIDGE_RESPONSE, -PATH_BRIDGE_MAX_REL, PATH_BRIDGE_MAX_REL)",
+            "* agree * (gainB * mask * ramp);",
             "if (any(isnan(delta)) || any(isinf(delta)))",
             "GiTex[px] = float4(delta, 1.0);",
         ] {
@@ -6015,6 +6196,13 @@ mod tests {
         // The old centre-pixel target and the unbounded 0.75*path bound must be gone.
         assert!(!source.contains("tgt = max(PathIndirect.Load"));
         assert!(!source.contains("pathId * 0.75 + 0.02"));
+        // The old un-normalised radiance-domain correction must be gone: it added a
+        // path-radiance delta straight to the post-tonemap display-linear value.
+        assert!(!source.contains("float3 delta = (predB - tgtB) * agree"));
+        assert!(!source.contains("const float3 bound = min(tgtB * 0.08 + 0.002"));
+        // The bridge no longer uses the old `total / T` stride (it left cells
+        // untrained); hybrid keeps it explicitly on the non-bridge branch.
+        assert!(!source.contains("uint step = max(total / max(T, 1u), 1u);"));
         // The signed correction is never pre-clamped to positive in the shader: the
         // composite owns the sign (dropping the negative half would bias brightness).
         assert!(!source.contains("delta = max(delta, 0.0);"));

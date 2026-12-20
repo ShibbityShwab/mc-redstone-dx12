@@ -51,6 +51,12 @@ pub const FACE_STRIDE: usize = packed_vertex::FACE_STRIDE;
 /// World units per chunk section.
 pub const SECTION_WORLD_SIZE: i32 = 16;
 
+/// The SOLID layer ordinal (`ChunkSectionLayer.SOLID.ordinal()`).
+pub const LAYER_SOLID: i32 = 0;
+
+/// The CUTOUT layer ordinal (`ChunkSectionLayer.CUTOUT.ordinal()`): alpha-tested terrain/leaves.
+pub const LAYER_CUTOUT: i32 = 1;
+
 /// The TRANSLUCENT layer ordinal (`ChunkSectionLayer.TRANSLUCENT.ordinal()`).
 pub const LAYER_TRANSLUCENT: i32 = 2;
 
@@ -72,6 +78,20 @@ impl RtKey {
     /// Whether this key is the TRANSLUCENT (water) layer.
     pub const fn is_water(self) -> bool {
         self.layer == LAYER_TRANSLUCENT
+    }
+
+    /// Whether this key is the CUTOUT (alpha-tested) layer (P-020d).
+    ///
+    /// Java uploads `ChunkSectionLayer.ordinal()` as the layer: 0 SOLID, 1 CUTOUT, 2 TRANSLUCENT.
+    /// A CUTOUT section's faces must stay alpha-tested in the ray tracer; SOLID faces remain fully
+    /// opaque and TRANSLUCENT faces keep their separate dielectric transport (not this test).
+    pub const fn is_cutout(self) -> bool {
+        self.layer == LAYER_CUTOUT
+    }
+
+    /// Whether this key is SOLID (fully opaque, never alpha-tested).
+    pub const fn is_solid(self) -> bool {
+        self.layer == LAYER_SOLID
     }
 }
 
@@ -895,6 +915,26 @@ mod tests {
             3 * 2,
             "the water stream has faces only; the palette comes from the cache"
         );
+    }
+
+    #[test]
+    fn cutout_classification_comes_from_the_section_layer_only() {
+        // P-020d: the per-section layer ordinal is the only classifier. SOLID (0) is never
+        // alpha-tested, CUTOUT (1) always uses the cutout hit group, and TRANSLUCENT (2) keeps
+        // its separate dielectric transport and is never classified as cutout.
+        let solid = RtKey::new(7, LAYER_SOLID);
+        let cutout = RtKey::new(7, LAYER_CUTOUT);
+        let water = RtKey::new(7, LAYER_TRANSLUCENT);
+        assert!(solid.is_solid() && !solid.is_cutout() && !solid.is_water());
+        assert!(cutout.is_cutout() && !cutout.is_solid() && !cutout.is_water());
+        assert!(water.is_water() && !water.is_cutout() && !water.is_solid());
+        assert_eq!(LAYER_SOLID, 0);
+        assert_eq!(LAYER_CUTOUT, 1);
+        assert_eq!(LAYER_TRANSLUCENT, 2);
+        // An unknown layer is neither solid nor cutout nor water: it stays opaque in the main
+        // TLAS (the pre-P-020d behavior), never silently alpha-tested.
+        let unknown = RtKey::new(7, 3);
+        assert!(!unknown.is_solid() && !unknown.is_cutout() && !unknown.is_water());
     }
 
     #[test]

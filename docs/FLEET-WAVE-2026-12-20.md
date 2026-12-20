@@ -151,3 +151,44 @@ tracer, and lead verified it in-world.
 capture (`bench/matrix-fleet-nrc-bridge-420-path-trace-nrc-bridge-420.png`) still showed blocky
 ghost/smear patches on the stone wall versus the clean `rt_nrc=0` control. Bridge stays opt-in and
 default-off; details in `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`.
+
+## Goal round 2 — P-020d alpha cutout + NRC normalized & default ON
+
+Two more fleet units landed and both are live in the max-quality build (DLL `bbfafd7f0c89f2b5`,
+commit below):
+
+- **P-020d CUTOUT alpha hits**: `RtKey::is_cutout()` derives cutout classification from section
+  layer (0 SOLID, 1 CUTOUT, 2 TRANSLUCENT); CUTOUT sections get SBT hit-group contribution 1 and
+  geometry flag `NONE`, SOLID/TRANSLUCENT keep the opaque fast path. `dxr/rtpso`/`rtpso` add a
+  `CutoutAnyHit` hit group and path-trace SBT grows to 256 B (raygen +0, miss +64, opaque +128,
+  cutout +192; all 64 B aligned). New `CutoutAnyHit` in `rt_path_trace.hlsl` interpolates typed
+  hit UV, samples `BlockAtlas.a`, and `IgnoreHit()` below cutoff 0.5 (inclusive ≥0.5); all seven
+  TraceRay sites drop FORCE_OPAQUE so primary/shadow/reflection/transmission/bounce rays pass
+  through cutout. Missing atlas/attributes keep the old opaque fallback. Runtime tag `fleet-cutout`:
+  DLL `bbfafd7f`, pathTrace=592/598, 42.4 fps rendered, clean capture
+  [evidence/fleet-cutout-max-quality-20261220.png](evidence/fleet-cutout-max-quality-20261220.png)
+  with visibly open/holey leaf cards. Tests: `redstone-rt` 172, `redstone-ffx` 135, shaders 27+12+8+1,
+  Java 86. Ignored GPU leaf-card probe compiled only; AnyHit perf cost not isolated; mip-0 nearest
+  alpha.
+- **F-013-A NRC normalized, clean A/B, default ON**: root cause found by `nrc-normalize` was the
+  training-cell stride schedule leaving 7/8 columns (res_div=1) / half (res_div=2) of the grid
+  untrained forever, plus a radiance-unit delta added into tonemapped display-linear colour.
+  Fixed: coprime stride covering every cell in 1800 frames (res_div1) / 450 frames (res_div2),
+  coverage-based ramp, and a dimensionless signed relative correction bounded to 4% of local
+  display-linear value with agreement gate. Clean captures at res_div2 near-full ramp
+  (`fleet-nrc-div2`, 39.3 fps, mean .3666) and res_div1 full ramp (`fleet-nrc-div1-full2`,
+  1900-frame warmup, 34.9 fps, mean .3665) showed no smear. Bridge is now **default ON**; the
+  final max-quality launch (`fleet-nrc-default-on`, no env) logged `NRC path-trace bridge active`
+  and **`nrcPath=646/646`**, 36.3 rendered fps, pathTrace=646/654, reflections=0/0, masks raw
+  .9570/resolved .9490, clean capture
+  [evidence/fleet-nrc-default-on-max-quality-20261220.png](evidence/fleet-nrc-default-on-max-quality-20261220.png)
+  and live [evidence/fleet-round2-live-20261220.webp](evidence/fleet-round2-live-20261220.webp).
+  `DX12_NRC_PATH_BRIDGE=0` remains an opt-out; tooltips updated both languages. Full derivation
+  in `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`. Residual: NRC inputs still raster-depth normals and
+  constant albedo/roughness; render cost ~14% in single-run A/B (42.4→36.3 at res_div1); longer
+  motion A/B still recommended.
+
+New docs: `renderer/docs/P-020d-CUTOUT.md`; new bench scenarios
+`max-quality-nrc-bridge-div2.json`, `max-quality-nrc-bridge-div1-full.json`; NRC A/B captures in
+`bench/matrix-fleet-nrc-normalized-*`, `matrix-fleet-nrc-div2-*`, `matrix-fleet-nrc-div1-full2-*`,
+`matrix-fleet-nrc-default-on-*`.

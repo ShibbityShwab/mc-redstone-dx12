@@ -63,20 +63,21 @@ public final class Dx12RtShadowDriver {
     private static final String TAG = "[rt-shadow]";
     private static final Dx12RtShadowDriver INSTANCE = new Dx12RtShadowDriver();
     /**
-     * Experimental F-013-A bridge: train/infer NRC from the path-traced indirect signal and add
-     * its bounded correction over the preview. Verified mechanically (pathNrc=ok) but its first
-     * correction output still smears geometry on the max-quality profile, so it is opt-in until
-     * the target normalization/convergence tuning lands. Default path trace stays authoritative.
+     * F-013-A bridge: NRC trains on the filtered path-traced indirect-diffuse target and adds a
+     * dimensionless, agreement-gated signed correction (at most 4% of local display-linear value;
+     * ramp reaches 1 only after the training schedule has covered the whole grid). Default ON
+     * after the clean max-quality A/Bs at full-res (1900-frame coverage) and res_div=2 (420-frame
+     * near-full ramp). Set DX12_NRC_PATH_BRIDGE=0 to use the path preview without NRC.
      */
-    private static final boolean NRC_PATH_BRIDGE = readEnvFlag("DX12_NRC_PATH_BRIDGE");
+    private static final boolean NRC_PATH_BRIDGE = readEnvFlagDefaultOn("DX12_NRC_PATH_BRIDGE");
 
-    private static boolean readEnvFlag(String name) {
+    private static boolean readEnvFlagDefaultOn(String name) {
         String value = System.getenv(name);
         if (value == null) {
-            return false;
+            return true;
         }
         String v = value.trim().toLowerCase(java.util.Locale.ROOT);
-        return v.equals("1") || v.equals("true") || v.equals("on") || v.equals("yes");
+        return !(v.equals("0") || v.equals("false") || v.equals("off") || v.equals("no"));
     }
 
     /**
@@ -1167,8 +1168,8 @@ public final class Dx12RtShadowDriver {
                         && !this.nrcPathTraceNoticeLogged) {
                     this.nrcPathTraceNoticeLogged = true;
                     System.err.println(TAG + " rt_nrc effective=off on path-traced frames:"
-                        + " experimental NRC bridge disabled by default"
-                        + " (DX12_NRC_PATH_BRIDGE=1 opts in; hybrid NRC is unaffected)");
+                        + " NRC inactive or disabled by DX12_NRC_PATH_BRIDGE=0"
+                        + " (hybrid NRC is unaffected)");
                     System.err.flush();
                 }
                 bypassMaskStatsForPathTrace();

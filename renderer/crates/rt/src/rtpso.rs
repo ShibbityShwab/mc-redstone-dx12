@@ -45,7 +45,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
-use crate::dxr::gpu::{create_state_object, shader_identifier};
+use crate::dxr::gpu::{create_state_object, create_state_object_with_cutout, shader_identifier};
 use crate::dxr::rtpso::{self, SbtPlan};
 use crate::dxr::{DxcRuntime, DxrError, TARGET_PROFILE};
 
@@ -822,35 +822,77 @@ fn build_parts(
     root: &ID3D12RootSignature,
     descriptors_per_set: u32,
 ) -> Result<PipelineParts, DxrError> {
+    build_parts_with_hit_groups(
+        device,
+        ray_gen,
+        payload_bytes,
+        attribute_bytes,
+        resolved,
+        root,
+        descriptors_per_set,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_parts_with_hit_groups(
+    device: &Device,
+    ray_gen: &'static str,
+    payload_bytes: u32,
+    attribute_bytes: u32,
+    resolved: ResolvedShader,
+    root: &ID3D12RootSignature,
+    descriptors_per_set: u32,
+    cutout_hit_group: bool,
+) -> Result<PipelineParts, DxrError> {
     let device5 = device.device5().ok_or(DxrError::Unavailable {
         tier: device.caps().raytracing_tier,
         device5: device.caps().device5,
     })?;
-    let state = create_state_object(
-        device5,
-        &resolved.dxil,
-        root,
-        payload_bytes,
-        attribute_bytes,
-        ray_gen,
-    )?;
+    let state = if cutout_hit_group {
+        create_state_object_with_cutout(
+            device5,
+            &resolved.dxil,
+            root,
+            payload_bytes,
+            attribute_bytes,
+            ray_gen,
+        )?
+    } else {
+        create_state_object(
+            device5,
+            &resolved.dxil,
+            root,
+            payload_bytes,
+            attribute_bytes,
+            ray_gen,
+        )?
+    };
     let properties: windows::Win32::Graphics::Direct3D12::ID3D12StateObjectProperties =
         state.cast().map_err(|error| {
             redstone_gpu::GpuError::hresult("cast ID3D12StateObjectProperties", &error)
         })?;
-    let identifiers = [
-        shader_identifier(&properties, ray_gen)?,
-        shader_identifier(&properties, rtpso::MISS)?,
-        shader_identifier(&properties, rtpso::HIT_GROUP)?,
-    ];
+    let mut identifiers = Vec::with_capacity(4);
+    identifiers.push(shader_identifier(&properties, ray_gen)?);
+    identifiers.push(shader_identifier(&properties, rtpso::MISS)?);
+    identifiers.push(shader_identifier(&properties, rtpso::HIT_GROUP)?);
+    if cutout_hit_group {
+        identifiers.push(shader_identifier(&properties, rtpso::CUTOUT_HIT_GROUP)?);
+    }
+    let sbt_bytes = SbtPlan::bytes_for_hit_groups(if cutout_hit_group {
+        rtpso::PATH_TRACE_HIT_GROUP_RECORDS
+    } else {
+        1
+    });
     let mut sbt = Buffer::create(
         device,
         BufferUsage::UPLOAD,
-        BufferDescription::for_buffer(1, rtpso::SBT_BYTES)?,
+        BufferDescription::for_buffer(1, sbt_bytes)?,
     )?;
-    let sbt_layout = SbtPlan::build(sbt.gpu_virtual_address(), identifiers)?;
+    let sbt_layout = SbtPlan::build_hit_groups(sbt.gpu_virtual_address(), &identifiers)?;
+    debug_assert_eq!(sbt_layout.image.len() as u64, sbt_bytes);
     {
-        let mut mapped = sbt.map(MapAccess::Write, 0, rtpso::SBT_BYTES)?;
+        let mut mapped = sbt.map(MapAccess::Write, 0, sbt_bytes)?;
         mapped.as_mut_slice().copy_from_slice(&sbt_layout.image);
     }
     sbt.unmap();
@@ -1293,7 +1335,7 @@ impl PathTracePipeline {
     pub fn create(device: &Device) -> Result<Self, DxrError> {
         let resolved = resolve(ShaderId::RtPathTrace, None)?;
         let root = create_root_signature(device, PATH_TRACE_PARAMS)?;
-        let parts = build_parts(
+        let parts = build_parts_with_hit_groups(
             device,
             "PathTraceRayGen",
             PATH_TRACE_PAYLOAD_BYTES,
@@ -1301,6 +1343,7 @@ impl PathTracePipeline {
             resolved,
             &root,
             PATH_TRACE_DESCRIPTORS,
+            true,
         )?;
         let materials = [
             zeroed_buffer(device, PATH_TRACE_MATERIAL_BYTES)?,
@@ -1334,7 +1377,8 @@ impl PathTracePipeline {
             zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t11/u0..u3/b1 note={} heap={} materialCapacity={} materialSets={} \
+             rootSig=b0/t0..t11/u0..u3/b1 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
+             note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,

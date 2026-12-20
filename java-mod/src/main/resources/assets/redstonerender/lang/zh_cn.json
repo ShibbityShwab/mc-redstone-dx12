@@ -43,7 +43,7 @@
   "options.redstonerender.rt_hand_denoise_strength.tip": "手写降噪器的空间半径与最大历史权重。它第一次运行时配置一次。",
 
   "options.redstonerender.rt_nrc": "神经辐射缓存（GI）",
-  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 的 GI 项合成进画面。需要先打开光追太阳阴影；进程内第一个 context 约需 20 秒编译。仅混合渲染路径生效：开启路径追踪光照时不会调度 NRC（实际关闭），因为间接光由路径追踪器负责，两者之间的桥接仍未完成。",
+  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 的 GI 修正。需要先打开光追太阳阴影；进程内第一个 context 约需 20 秒编译。混合渲染与路径追踪帧均会生效：路径桥接使用滤波后的路径间接光目标进行训练，并应用保守、按一致性门控的有符号修正（最多为局部显示亮度的 4%）。可在路径追踪模式下设置 DX12_NRC_PATH_BRIDGE=0 关闭。",
   "options.redstonerender.nrc_res_div": "采样网格",
   "options.redstonerender.nrc_res_div.tip": "每 N×N 个渲染像素一个辐射采样。它决定辐射缓存的容量，在 NRC 初始化时烘焙进去。",
   "options.redstonerender.nrc_train_every": "训练间隔",

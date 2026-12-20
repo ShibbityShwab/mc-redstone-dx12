@@ -73,6 +73,9 @@
 //   t10 WaterHitAttributeInstances: water-TLAS instance table
 //   t11 BlockAtlas: Texture2D<float4>, the Minecraft block atlas SRV supplied by the Java
 //       adapter (Dx12GpuTextureView of AtlasIds.BLOCKS); NULL when unavailable
+//   Hit groups (P-020d): HitGroup (ClosestHit only) for SOLID and the water TLAS, and
+//       CutoutHitGroup (CutoutAnyHit + ClosestHit) selected by cutout instance descriptors.
+//       The AnyHit alpha-tests CUTOUT terrain against BlockAtlas alpha at the interpolated UV.
 //   b1 PathTraceHitAttributeCounts: uint4(main instance count, water instance count,
 //       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
 //   u0..u3 the four RGBA16F signal targets
@@ -430,6 +433,29 @@ bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)
     if (HitAttributeInstanceCounts.w == 0u) rgb = AtlasSrgbToLinear(rgb);
     albedo = saturate(rgb * saturate(attributes.rgb));
     return true;
+}
+
+// P-020d: Minecraft 26.4 CUTOUT alpha cutoff. Alpha >= cutoff is opaque (the breakpoint is
+// inclusive, matching the CUTOUT variant's alpha test); alpha < cutoff is discarded.
+#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5
+
+// AnyHit alpha test for the cutout hit group. Only CUTOUT terrain instances select this hit
+// group; SOLID geometry keeps its opaque BLAS flag and the closest-hit-only HitGroup, so its
+// texels (whose packed alpha may be 0) are never tested. A missing atlas or missing hit-attribute
+// sidecar has no alpha to test and keeps the pre-P-020d opaque fallback.
+bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics)
+{
+    if (HitAttributeInstanceCounts.z == 0u) return true;
+    const HitAttributesSample attributes = SampleHitAttributes(
+        instancePlusOne, primitiveIndex, barycentrics, false);
+    if (!attributes.valid) return true;
+    uint atlasWidth;
+    uint atlasHeight;
+    BlockAtlas.GetDimensions(atlasWidth, atlasHeight);
+    if (atlasWidth == 0u || atlasHeight == 0u) return true;
+    const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);
+    const float alpha = saturate(BlockAtlas.Load(int3(texel, 0)).a);
+    return alpha >= RT_PATH_CUTOUT_ALPHA_CUTOFF;
 }
 
 // Atlas-sampled albedo when available; otherwise the exact previous per-face tint of the
@@ -945,8 +971,10 @@ bool TraceShadow(float3 origin, float3 direction, float tmax)
     ray.Direction = direction;
     ray.TMin = 0.0;
     ray.TMax = max(tmax, 0.0);
+    // No RAY_FLAG_FORCE_OPAQUE: cutout instances must reach CutoutAnyHit so transparent
+    // texels do not block sun/local-light shadow rays. SOLID instances are opaque geometry.
     TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
-             | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_FORCE_OPAQUE,
+             | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xFF, 0, 0, 0, ray, payload);
     return payload.t >= 0.0;
 }
@@ -1118,11 +1146,12 @@ void PathTraceRayGen()
     ray.Direction = primary;
     ray.TMin = 0.01;
     ray.TMax = tmax;
-    TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+    // Cutout alpha is resolved by CutoutAnyHit before the nearest hit is committed.
+    TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
              0xFF, 0, 0, 0, ray, opaque);
 
     PathPayload wet = MakePayload();
-    TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+    TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
              0xFF, 0, 0, 0, ray, wet);
 
     const bool opaqueHit = opaque.instance != 0u;
@@ -1208,7 +1237,7 @@ void PathTraceRayGen()
             rr.Direction = R;
             rr.TMin = 1e-3;
             rr.TMax = tmax;
-            TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+            TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                      0xFF, 0, 0, 0, rr, rp);
             float3 radiance = SkyRadiance(R);
             if (rp.instance != 0u)
@@ -1251,7 +1280,7 @@ void PathTraceRayGen()
                 er.Direction = exitDirection;
                 er.TMin = 1e-3;
                 er.TMax = tmax;
-                TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                          0xFF, 0, 0, 0, er, exitHit);
                 if (exitHit.instance == 0u)
                     break;
@@ -1288,7 +1317,7 @@ void PathTraceRayGen()
             tr.Direction = exitDirection;
             tr.TMin = 1e-3;
             tr.TMax = tmax;
-            TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+            TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                      0xFF, 0, 0, 0, tr, tp);
             float3 radiance;
             if (tp.instance != 0u)
@@ -1420,7 +1449,7 @@ void PathTraceRayGen()
         nextRay.Direction = L;
         nextRay.TMin = 1e-4;
         nextRay.TMax = tmax;
-        TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+        TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                  0xFF, 0, 0, 0, nextRay, next);
         if (bounce == 0)
             firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;
@@ -1472,6 +1501,15 @@ void ClosestHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttribu
     payload.barycentrics = attr.barycentrics;
     payload.t = RayTCurrent();
     payload.reserved = 0u;
+}
+
+// P-020d cutout hit group AnyHit: reject transparent CUTOUT texels so the ray continues to the
+// next geometry (or the miss shader). Accepted hits fall through to ClosestHit for the payload.
+[shader("anyhit")]
+void CutoutAnyHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics))
+        IgnoreHit();
 }
 
 [shader("miss")]

@@ -36,17 +36,22 @@
 
 use redstone_gpu::cmd::{CommandContext, CommandSync, ValidationTail};
 use redstone_gpu::contracts::BufferDescription;
+use redstone_gpu::descriptor::DescriptorWriter;
+use redstone_gpu::heap::{DescriptorHeap, DescriptorHeapType, HeapSlot};
 use redstone_gpu::resource::{
-    Buffer, BufferUsage, MapAccess, Texture, TextureDescription, TextureUsage,
+    Buffer, BufferUsage, MapAccess, ResourceUse, SrvViewDescription, Texture, TextureDescription,
+    TextureUsage,
 };
 use redstone_gpu::{Device, DeviceConfig, GpuFormat};
 use redstone_rt::accel::AccelScene;
 use redstone_rt::path_trace::{
-    self, DEFAULT_FIREFLY_CLAMP, DEFAULT_MAX_BOUNCES, PathTraceConstants, PathTraceTargets,
+    self, DEFAULT_FIREFLY_CLAMP, DEFAULT_MAX_BOUNCES, PathTraceAtlasSrv, PathTraceConstants,
+    PathTraceTargets,
 };
 use redstone_rt::rtpso::{PathTracePipeline, descriptor_set};
 use redstone_rt::scene::{FACE_STRIDE, RtKey, SectionUpload};
 use redstone_rt::stats;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 
 const GRID: u32 = 64;
 
@@ -884,4 +889,314 @@ fn analytic_cpu_model_pins_synthetic_primary_counts() {
         expected.hits + expected.sky,
         u64::from(GRID) * u64::from(GRID)
     );
+}
+
+/// RGBA8 2x2 cutout test atlas: white RGB (so only the face tint colours the card) and alpha
+/// that exercises both sides of the 0.5 cutoff. Row 0 (v < 0.5) has 127 (reject) / 128 (accept);
+/// row 1 (v >= 0.5) has 0 (reject) / 255 (accept). D3D12 row 0 is the top row and the shader
+/// loads mip 0 without a V flip.
+const CUTOUT_ATLAS_RGBA: [u8; 16] = [
+    255, 255, 255, 127, // row 0, x=0: alpha 127/255 < 0.5 -> rejected
+    255, 255, 255, 128, // row 0, x=1: alpha 128/255 >= 0.5 -> accepted
+    255, 255, 255, 0, // row 1, x=0: fully transparent -> rejected
+    255, 255, 255, 255, // row 1, x=1: fully opaque -> accepted
+];
+
+/// One CUTOUT quad at world z=8 spanning x=4..12, y=1..5 (section-local, node origin 0), with a
+/// green per-face RGB tint and UVs covering the 2x2 atlas. `QUAD_INDICES` splits it into the two
+/// triangles the AnyHit attributes interpolate.
+fn cutout_card_section() -> Vec<u8> {
+    let mut bytes = vec![0u8; FACE_STRIDE + 128];
+    let packed = 7u32 | (7u32 << 8) | (7u32 << 16);
+    write_u32(&mut bytes, 0, packed);
+    // Word 1: low byte alpha/padding (ff), then R=00, G=ff, B=00 -> green tint.
+    write_u32(
+        &mut bytes,
+        4,
+        0x0000_00FF | (0x00u32 << 8) | (0xFFu32 << 16) | (0x00u32 << 24),
+    );
+    write_u32(&mut bytes, 8, 0xFFFF_FFFF);
+    write_u32(&mut bytes, 12, 0xFFFF_FFFF);
+    write_u32(&mut bytes, 16, 0xFFFF_FFFF);
+    write_u32(&mut bytes, 20, 0);
+    let corners: [([f32; 3], [f32; 2]); 4] = [
+        ([4.0, 1.0, 8.0], [0.0, 0.0]),
+        ([12.0, 1.0, 8.0], [1.0, 0.0]),
+        ([12.0, 5.0, 8.0], [1.0, 1.0]),
+        ([4.0, 5.0, 8.0], [0.0, 1.0]),
+    ];
+    let palette_start = FACE_STRIDE;
+    for (corner, (xyz, uv)) in corners.iter().enumerate() {
+        let offset = palette_start + corner * 32;
+        for (axis, value) in xyz.iter().copied().enumerate() {
+            write_f32(&mut bytes, offset + axis * 4, value);
+        }
+        write_f32(&mut bytes, offset + 12, uv[0]);
+        write_f32(&mut bytes, offset + 16, uv[1]);
+        write_u32(&mut bytes, offset + 20, 0xFFFF_FFFF);
+    }
+    bytes
+}
+
+/// Add the CUTOUT leaf card to a fresh synthetic scene and rebuild its BLAS/TLAS.
+fn open_cutout_scene(device: &Device) -> Result<AccelScene, Box<dyn std::error::Error>> {
+    let mut scene = open_scene(device)?;
+    let card = cutout_card_section();
+    scene.update_section(upload(RtKey::new(2, 1), &card))?;
+    let mut context = CommandContext::new(device, CommandSync::new())?;
+    context.begin(device)?;
+    scene.build(device, &mut context)?;
+    let ticket = context.submit(device)?;
+    context.wait_for_fence(device, ticket, None)?;
+    context.destroy(device)?;
+    Ok(scene)
+}
+
+/// Upload the 2x2 RGBA8 atlas into a GPU texture and mint its CPU-readable SRV mirror, exactly
+/// like the Java block-atlas view path (`PathTraceAtlasSrv` over a non-shader-visible heap).
+fn cutout_atlas(
+    device: &Device,
+    mut context: CommandContext,
+) -> Result<(Texture, DescriptorHeap, PathTraceAtlasSrv), Box<dyn std::error::Error>> {
+    let usage = TextureUsage::from_raw(
+        TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+    );
+    let description =
+        // GpuFormat ordinal 6 is RGBA8_UNORM (DXGI_FORMAT_R8G8B8A8_UNORM = 28 for the SRV view).
+        TextureDescription::texture_2d(GpuFormat::try_new(6)?, 2, 2)?.with_usage(usage)?;
+    let texture = Texture::create(device, &description)?;
+    let mut upload = Buffer::create(
+        device,
+        BufferUsage::UPLOAD,
+        BufferDescription::for_buffer(1, 256)?,
+    )?;
+    {
+        let mut mapped = upload.map(MapAccess::Write, 0, 256)?;
+        mapped.as_mut_slice().fill(0);
+        mapped.as_mut_slice()[..CUTOUT_ATLAS_RGBA.len()].copy_from_slice(&CUTOUT_ATLAS_RGBA);
+    }
+    upload.unmap();
+    context.begin(device)?;
+    context.copy_buffer_to_texture(device, &mut upload, 0, 2, 2, &texture, 0, 0, 0, 0, 2, 2)?;
+    context.transition_texture(&texture, ResourceUse::ShaderRead)?;
+    let ticket = context.submit(device)?;
+    context.wait_for_fence(device, ticket, None)?;
+    context.destroy(device)?;
+    let heap = DescriptorHeap::create(device, DescriptorHeapType::CbvSrvUav, 1, false)?;
+    let view = SrvViewDescription::for_texture(texture.description(), 0, 1)?;
+    DescriptorWriter::new(device, &heap).write_texture_srv(HeapSlot::new(0), &texture, &view)?;
+    let descriptor = heap.cpu_readable_handle(HeapSlot::new(0))?;
+    let srv = PathTraceAtlasSrv::new(descriptor, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Ok((texture, heap, srv))
+}
+
+/// Dispatch the path tracer in a fresh context and read the four RGBA16F signals back.
+fn dispatch_and_read(
+    device: &Device,
+    pipeline: &mut PathTracePipeline,
+    scene: &AccelScene,
+    atlas: Option<PathTraceAtlasSrv>,
+    constants: &PathTraceConstants,
+) -> Result<[stats::ReadbackImage; 4], Box<dyn std::error::Error>> {
+    let mut context = CommandContext::new(device, CommandSync::new())?;
+    context.begin(device)?;
+    let set = descriptor_set(&context);
+    pipeline.upload_materials(set, &[[0.72, 0.66, 0.55, 0.55]])?;
+    let uniforms = uniform_buffer(device, constants)?;
+    let dd = rgba16f_target(device)?;
+    let id = rgba16f_target(device)?;
+    let ds = rgba16f_target(device)?;
+    let is = rgba16f_target(device)?;
+    let targets = PathTraceTargets {
+        direct_diffuse: &dd,
+        indirect_diffuse: &id,
+        direct_specular: &ds,
+        indirect_specular: &is,
+    };
+    path_trace::dispatch(
+        device,
+        &mut context,
+        pipeline,
+        scene,
+        scene.hit_attribute_binding(),
+        atlas,
+        targets,
+        &uniforms,
+        0,
+        GRID,
+        GRID,
+    )?;
+    let ticket = context.submit(device)?;
+    context.wait_for_fence(device, ticket, None)?;
+    context.destroy(device)?;
+    Ok([
+        stats::read_image(device, &dd)?,
+        stats::read_image(device, &id)?,
+        stats::read_image(device, &ds)?,
+        stats::read_image(device, &is)?,
+    ])
+}
+
+/// CPU oracle for the leaf card: primary rays that hit the z=8 quad return the interpolated UV;
+/// the atlas alpha byte at that UV decides whether the cutout hit is opaque.
+fn cutout_card_at_pixel(constants: &PathTraceConstants, x: u32, y: u32) -> Option<(u32, u32)> {
+    let origin = [
+        constants.camera_pos[0],
+        constants.camera_pos[1],
+        constants.camera_pos[2],
+    ];
+    let right = constants.camera_right;
+    let up = constants.camera_up;
+    let forward = constants.camera_forward;
+    let ndc_x = (x as f32 + 0.5) * constants.viewport[2] * 2.0 - 1.0;
+    let ndc_y = 1.0 - (y as f32 + 0.5) * constants.viewport[3] * 2.0;
+    let direction = normalize([
+        forward[0] + right[0] * ndc_x * right[3] + up[0] * ndc_y * up[3],
+        forward[1] + right[1] * ndc_x * right[3] + up[1] * ndc_y * up[3],
+        forward[2] + right[2] * ndc_x * right[3] + up[2] * ndc_y * up[3],
+    ]);
+    if direction[2].abs() < 1e-8 {
+        return None;
+    }
+    let t = (8.0 - origin[2]) / direction[2];
+    if t <= 0.01 {
+        return None;
+    }
+    let px = origin[0] + direction[0] * t;
+    let py = origin[1] + direction[1] * t;
+    if !(4.0..=12.0).contains(&px) || !(1.0..=5.0).contains(&py) {
+        return None;
+    }
+    let uv = [(px - 4.0) / 8.0, (py - 1.0) / 4.0];
+    path_trace::atlas_texel_coord(uv, 2, 2)
+}
+
+fn guides_close(a: Option<([f32; 3], f32)>, b: Option<([f32; 3], f32)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((ac, af)), Some((bc, bf))) => {
+            (0..3).all(|i| (ac[i] - bc[i]).abs() <= 1.5 / 255.0) && (af - bf).abs() <= 2.0 / 127.0
+        }
+        _ => false,
+    }
+}
+
+/// Leased-GPU leaf-card probe (P-020d), NOT run in the authoring worktree.
+///
+/// Adds one CUTOUT card in front of the SOLID box with a 2x2 test atlas (white RGB; alpha
+/// 127/128 in one row and 0/255 in the other; green per-face tint). The same camera is dispatched
+/// against the baseline SOLID+water scene and the cutout scene, both with the atlas bound.
+/// Expected: pixels whose interpolated UV lands on alpha 0/127 pass through and match the
+/// baseline exactly; pixels landing on alpha 128/255 are opaque card hits and carry the green
+/// guide albedo. This exercises the cutout hit group, the AnyHit cutoff boundary, and the
+/// primary-ray pass-through. It does not measure a sun/local-shadow count (the source-contract
+/// test pins that the shadow TraceRay lost FORCE_OPAQUE).
+#[test]
+#[ignore = "GPU lease required: builds a cutout card TLAS, uploads a 2x2 atlas SRV and dispatches the path tracer"]
+fn path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group() {
+    let debug_layer = flag("DX12_DEBUG_LAYER");
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    println!(
+        "adapter: {}",
+        redstone_gpu::DeviceCaps::summary(device.caps())
+    );
+    assert!(device.caps().raytracing_tier >= 10, "DXR 1.0 required");
+    let mut validation = ValidationTail::open();
+    if debug_layer {
+        assert!(
+            validation.is_some(),
+            "DX12_DEBUG_LAYER=1 must open the sink"
+        );
+    }
+    let baseline = open_scene(&device).expect("baseline scene");
+    let cutout = open_cutout_scene(&device).expect("cutout scene");
+    assert!(cutout.stats().tlas_ready, "cutout main TLAS active");
+    assert!(cutout.stats().water_tlas_ready, "water TLAS still active");
+    let atlas_context = CommandContext::new(&device, CommandSync::new()).expect("atlas ctx");
+    let (_atlas_texture, _atlas_heap, atlas_srv) =
+        cutout_atlas(&device, atlas_context).expect("upload 2x2 atlas");
+    let mut pipeline = PathTracePipeline::create(&device).expect("path-trace RTPSO");
+    // Upload once so the material count matches the dispatch helper's upload; both dispatches
+    // then use identical constants.
+    pipeline
+        .upload_materials(0, &[[0.72, 0.66, 0.55, 0.55]])
+        .expect("prime material row");
+    let mut constants = camera_constants();
+    constants.set_counts(pipeline.material_count(), pipeline.light_count());
+    let baseline_images = dispatch_and_read(
+        &device,
+        &mut pipeline,
+        &baseline,
+        Some(atlas_srv),
+        &constants,
+    )
+    .expect("baseline dispatch");
+    let cutout_images =
+        dispatch_and_read(&device, &mut pipeline, &cutout, Some(atlas_srv), &constants)
+            .expect("cutout dispatch");
+
+    let mut card_accepts = 0u64;
+    let mut card_rejects = 0u64;
+    let mut green_card_pixels = 0u64;
+    let mut pass_through_mismatches = 0u64;
+    let green_dominant = |guide: Option<([f32; 3], f32)>| -> bool {
+        guide.is_some_and(|(albedo, _)| {
+            albedo[1] > 0.8 && albedo[1] > albedo[0] * 3.0 && albedo[1] > albedo[2] * 3.0
+        })
+    };
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let base = baseline_images[0].pixel(x, y);
+            let cut = cutout_images[0].pixel(x, y);
+            let base_guide = decode_primary_guide(base[3], baseline_images[2].pixel(x, y)[3]);
+            let cut_guide = decode_primary_guide(cut[3], cutout_images[2].pixel(x, y)[3]);
+            let green = green_dominant(cut_guide);
+            if green {
+                green_card_pixels += 1;
+            }
+            match cutout_card_at_pixel(&constants, x, y) {
+                Some((tx, ty)) => {
+                    let alpha = CUTOUT_ATLAS_RGBA[((ty * 2 + tx) as usize) * 4 + 3];
+                    if path_trace::cutout_alpha_byte_passes(alpha) {
+                        card_accepts += 1;
+                        assert!(
+                            green,
+                            "accepted cutout texel at ({x},{y}) alpha={alpha} texel=({tx},{ty}) \
+                             must show the green card guide, got {cut_guide:?}"
+                        );
+                        assert!(
+                            !green_dominant(base_guide),
+                            "the baseline SOLID/water pixel at ({x},{y}) should not already be green"
+                        );
+                    } else {
+                        card_rejects += 1;
+                        if !guides_close(cut_guide, base_guide) {
+                            pass_through_mismatches += 1;
+                        }
+                        assert!(
+                            !green,
+                            "rejected cutout texel at ({x},{y}) alpha={alpha} must not show the card"
+                        );
+                    }
+                }
+                None => {
+                    if !guides_close(cut_guide, base_guide) {
+                        pass_through_mismatches += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "path_trace cutout: cardAccepts={card_accepts} cardRejects={card_rejects} \
+         greenCardPixels={green_card_pixels} passThroughMismatches={pass_through_mismatches}"
+    );
+    assert!(card_accepts > 0, "no accepted alpha texels were visible");
+    assert!(card_rejects > 0, "no rejected alpha texels were visible");
+    assert!(green_card_pixels >= card_accepts);
+    assert_eq!(
+        pass_through_mismatches, 0,
+        "rays through rejected/absent cutout texels must match the baseline scene"
+    );
+    validate(&device, &mut validation, debug_layer);
 }

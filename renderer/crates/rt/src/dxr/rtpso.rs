@@ -36,6 +36,15 @@ pub const MISS: &str = "Miss";
 /// Hit-group export (`D3D12_HIT_GROUP_TYPE_TRIANGLES`).
 pub const HIT_GROUP: &str = "HitGroup";
 
+/// Cutout AnyHit export (P-020d): alpha-tests a CUTOUT terrain hit against the block atlas.
+pub const CUTOUT_ANY_HIT: &str = "CutoutAnyHit";
+
+/// Cutout hit-group export (`D3D12_HIT_GROUP_TYPE_TRIANGLES`): uses `CutoutAnyHit` + `ClosestHit`.
+pub const CUTOUT_HIT_GROUP: &str = "CutoutHitGroup";
+
+/// Hit-group records in the path-trace SBT: opaque group at contribution 0, cutout group at 1.
+pub const PATH_TRACE_HIT_GROUP_RECORDS: u32 = 2;
+
 /// `Payload` bytes: `{ uint code; uint instance; }`.
 pub const PAYLOAD_BYTES: u32 = 8;
 
@@ -145,7 +154,7 @@ pub struct SbtPlan {
     /// Validated `(raygen, miss, hit-group)` table layout at the buffer's GPU virtual address.
     pub layout: ShaderTableLayout,
     /// The upload bytes: zero-padded 64-byte records, identifier in the first 32 bytes.
-    pub image: [u8; SBT_BYTES_USIZE],
+    pub image: Vec<u8>,
 }
 
 impl SbtPlan {
@@ -157,23 +166,52 @@ impl SbtPlan {
         base: u64,
         identifiers: [[u8; IDENTIFIER_BYTES]; 3],
     ) -> Result<Self, ContractError> {
+        Self::build_hit_groups(base, &identifiers)
+    }
+
+    /// Lay out and fill the three tables with a variable number of hit-group records.
+    ///
+    /// `identifiers[0]` is the raygen, `identifiers[1]` the miss, and `identifiers[2..]` are the
+    /// hit groups in `InstanceContributionToHitGroupIndex` order. Every hit group is one
+    /// 64-byte record; its start stays 64-byte aligned because the previous table is padded to
+    /// the same boundary.
+    pub fn build_hit_groups(
+        base: u64,
+        identifiers: &[[u8; IDENTIFIER_BYTES]],
+    ) -> Result<Self, ContractError> {
+        assert!(
+            identifiers.len() >= 3,
+            "an SBT needs a raygen, a miss and at least one hit group"
+        );
+        let hit_group_records =
+            u32::try_from(identifiers.len() - 2).expect("SBT hit-group record count fits in u32");
         let layout = ShaderTableLayout::pack(
             SbtAddress::try_new(base)?,
             SbtRecordStride::try_new(SMOKE_SBT_STRIDE)?,
             1,
             1,
-            1,
+            hit_group_records,
         )?;
-        let mut image = [0u8; SBT_BYTES_USIZE];
-        for (table, identifier) in [
-            (layout.raygen(), identifiers[0]),
-            (layout.miss(), identifiers[1]),
-            (layout.hit_group(), identifiers[2]),
-        ] {
-            let offset = (table.start().get() - base) as usize;
-            image[offset..offset + IDENTIFIER_BYTES].copy_from_slice(&identifier);
+        let total_bytes = SMOKE_SBT_STRIDE as usize * identifiers.len();
+        let mut image = vec![0u8; total_bytes];
+        let raygen_offset = (layout.raygen().start().get() - base) as usize;
+        image[raygen_offset..raygen_offset + IDENTIFIER_BYTES].copy_from_slice(&identifiers[0]);
+        let miss_offset = (layout.miss().start().get() - base) as usize;
+        image[miss_offset..miss_offset + IDENTIFIER_BYTES].copy_from_slice(&identifiers[1]);
+        for (index, identifier) in identifiers[2..].iter().enumerate() {
+            let address = layout
+                .hit_group()
+                .record_address(index as u32)
+                .expect("hit-group record index is within the packed table");
+            let offset = (address - base) as usize;
+            image[offset..offset + IDENTIFIER_BYTES].copy_from_slice(identifier);
         }
         Ok(Self { layout, image })
+    }
+
+    /// Bytes in the SBT upload image for `hit_group_records` hit-group records.
+    pub const fn bytes_for_hit_groups(hit_group_records: u32) -> u64 {
+        SMOKE_SBT_STRIDE as u64 * (2 + hit_group_records as u64)
     }
 }
 
@@ -224,6 +262,50 @@ mod tests {
         assert_region(96..128, 0x00);
         assert_region(128..160, 0x33);
         assert_region(160..192, 0x00);
+    }
+
+    #[test]
+    fn the_path_trace_sbt_has_opaque_and_cutout_hit_group_records() {
+        let base = 0x1_0000_0000;
+        let identifiers = [
+            [0x11; IDENTIFIER_BYTES],
+            [0x22; IDENTIFIER_BYTES],
+            [0x33; IDENTIFIER_BYTES],
+            [0x44; IDENTIFIER_BYTES],
+        ];
+        let plan = SbtPlan::build_hit_groups(base, &identifiers).expect("layout");
+        assert_eq!(PATH_TRACE_HIT_GROUP_RECORDS, 2);
+        assert_eq!(
+            SbtPlan::bytes_for_hit_groups(PATH_TRACE_HIT_GROUP_RECORDS),
+            256
+        );
+        assert_eq!(plan.image.len(), 256);
+        assert_eq!(plan.layout.raygen().start().get() - base, 0);
+        assert_eq!(plan.layout.miss().start().get() - base, 64);
+        assert_eq!(plan.layout.hit_group().start().get() - base, 128);
+        assert_eq!(plan.layout.hit_group().record_count(), 2);
+        assert_eq!(plan.layout.hit_group().size_in_bytes(), 128);
+        for table in [
+            plan.layout.raygen(),
+            plan.layout.miss(),
+            plan.layout.hit_group(),
+        ] {
+            assert_eq!(table.start().get() % SBT_TABLE_START_ALIGNMENT, 0);
+            assert_eq!(table.record_stride().get(), SMOKE_SBT_STRIDE);
+        }
+        // Contribution 0 (opaque) is at +128, contribution 1 (cutout) is at +192.
+        assert_eq!(plan.image[128..160], [0x33; 32]);
+        assert_eq!(plan.image[160..192], [0x00; 32]);
+        assert_eq!(plan.image[192..224], [0x44; 32]);
+        assert_eq!(plan.image[224..256], [0x00; 32]);
+    }
+
+    #[test]
+    fn the_cutout_exports_are_named_for_the_path_trace_state_object() {
+        assert_eq!(CUTOUT_ANY_HIT, "CutoutAnyHit");
+        assert_eq!(CUTOUT_HIT_GROUP, "CutoutHitGroup");
+        assert_ne!(CUTOUT_HIT_GROUP, HIT_GROUP);
+        assert_ne!(CUTOUT_ANY_HIT, CLOSEST_HIT);
     }
 
     #[test]
