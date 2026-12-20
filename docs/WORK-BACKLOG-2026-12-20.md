@@ -134,3 +134,15 @@ All eight read-only audit workstreams completed and wrote full reports under
   upscale, HDR, distant LOD, RT shadows, path tracing/reflections, NRC and AMD FG/motion gate, and
   no longer shows the dead built-in frame-gen/interpolation-weight controls. Evidence:
   [OWN-SETTINGS-MENU-2026-12-20.md](OWN-SETTINGS-MENU-2026-12-20.md).
+- **All-on max-quality tuning (2026-12-20):** live factory instance set to render_scale 100,
+  rt_samples 8, shadow/hand strengths 100, NRC res_div 1, LOD high/unlimited, rtx_sky/lights,
+  path_trace, FG gate 32 and RR active; 54–68 rendered fps at native 2560×1440 with FG presented
+  uplift ~1.7–1.9× when stationary (see
+  [MAX-QUALITY-ALL-ON-2026-12-20.md](MAX-QUALITY-ALL-ON-2026-12-20.md)). Fixed all-on-only
+  failures: hybrid-only rtx_reflections probe was rejected every frame under path trace and is
+  now gated with a one-shot notice; rtx_sky was briefly wired to the path-trace carrier but its
+  heuristic cloud matte caused sky seams on upward views, so it is now explicitly gated hybrid-only
+  as well. NRC remains F-013-A open and reports effective-off under path trace. FG motion ghosting
+  fixed with gate 32 (64 px at 1440p) + RayRegen per-frame history reset (`cooldown_frames=1`);
+  real-window motion snapshots clean. Bench present-dump PNGs during active FG motion can show
+  stale/generated buffers and are not reliable visual verdicts.

@@ -553,6 +553,9 @@ public final class Dx12RtShadowDriver {
     private long reflectionOk;
     private long reflectionFail;
     private boolean reflectionFailLogged;
+    private boolean reflectionPathTraceSkipLogged;
+    private boolean nrcPathTraceNoticeLogged;
+    private boolean skyPathTraceSkipLogged;
     private boolean reflectionStatsDumped;
     /** One-shot diagnostic: camera basis written for the reflection raygen. */
     private boolean basisLogged;
@@ -978,7 +981,20 @@ public final class Dx12RtShadowDriver {
         //       live TLAS, shaded from the world-colour copy at the hit's screen
         //       position. Probe phase: dispatch + one-shot band readback only;
         //       the composite blend lands next. Off = zero work.
-        if (Dx12Config.getInstance().getRtxReflections() == 1) {
+        // The legacy reflection probe expects the hybrid RGBA16F scene-colour copy and is not
+        // composited on the path-trace-owned frame. Running it there made dx12RtDispatchReflections
+        // reject every frame ("scene colour input is not RGBA16F"), spamming diag and burning a
+        // JNI call per frame while adding nothing. Path tracing owns indirect specular / water
+        // reflections through the four RR signals, so skip the redundant probe explicitly.
+        final boolean reflectionsOn = Dx12Config.getInstance().getRtxReflections() == 1 && !pathTraceOn;
+        if (Dx12Config.getInstance().getRtxReflections() == 1 && pathTraceOn
+                && !this.reflectionPathTraceSkipLogged) {
+            this.reflectionPathTraceSkipLogged = true;
+            System.err.println(TAG + " rtx_reflections probe ignored while rt_path_trace=1: "
+                + "path tracing owns indirect specular reflections");
+            System.err.flush();
+        }
+        if (reflectionsOn) {
             try {
                 tryReflections(ctx, colorWidth, colorHeight, slot);
             } catch (Throwable t) {
@@ -997,7 +1013,19 @@ public final class Dx12RtShadowDriver {
         //      work at all.
         Dx12GpuTexture sceneTex = this.colorCopy;
         Dx12GpuTextureView sceneView = this.colorCopyView;
-        if (Dx12Config.getInstance().getRtxSky() == 1) {
+        // The display-referred sky replacement is a hybrid-path feature: its cloud-preservation
+        // matte is heuristic and its output is not the path tracer's linear sky radiance. Feeding
+        // it into the path-trace carrier produced visible sky-region seams when looking upward.
+        // Path tracing owns sky radiance (P-022); keep the faithful vanilla carrier for it.
+        final boolean skyOn = Dx12Config.getInstance().getRtxSky() == 1 && !pathTraceOn;
+        if (Dx12Config.getInstance().getRtxSky() == 1 && pathTraceOn
+                && !this.skyPathTraceSkipLogged) {
+            this.skyPathTraceSkipLogged = true;
+            System.err.println(TAG + " rtx_sky replacement ignored while rt_path_trace=1: "
+                + "hybrid-only display sky pass; path tracer keeps the vanilla carrier");
+            System.err.flush();
+        }
+        if (skyOn) {
             try {
                 if (trySkyReplace(ctx, color, colorWidth, colorHeight)) {
                     sceneTex = this.skyCopy;
@@ -1047,7 +1075,14 @@ public final class Dx12RtShadowDriver {
         // the depth/visibility pair. If the path trace cannot dispatch, fall through to
         // the unchanged hybrid chain as the fail-open fallback.
         if (pathTraceOn) {
-            if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot, minecraft)) {
+            if (Dx12Config.getInstance().getRtNrc() == 1 && !this.nrcPathTraceNoticeLogged) {
+                this.nrcPathTraceNoticeLogged = true;
+                System.err.println(TAG + " rt_nrc effective=off on path-traced frames: "
+                    + "Radiance Caching is hybrid-only until the path-indirect bridge lands (F-013-A)");
+                System.err.flush();
+            }
+            if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot, minecraft,
+                    sceneTex, sceneView)) {
                 bypassMaskStatsForPathTrace();
                 maybeDumpGbufferStats();
                 benchTick(minecraft);
@@ -1547,7 +1582,8 @@ public final class Dx12RtShadowDriver {
      * to the old renderer instead of black-screening.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
-                                 int slot, Minecraft minecraft) {
+                                 int slot, Minecraft minecraft,
+                                 Dx12GpuTexture sceneTex, Dx12GpuTextureView sceneView) {
         // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
         // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
         PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
@@ -1611,10 +1647,14 @@ public final class Dx12RtShadowDriver {
             }
             pf.lightCount = lightCount;
             pf.colorFormatOrdinal = color.getFormat().ordinal();
-            pf.sceneColorCopyView = this.colorCopyView.handle();
+            // Feed the actual carrier selected above: when rtx_sky=1 and the atmosphere pass
+            // succeeded this is skyCopy (with the replaced sky); otherwise it is colorCopy. The
+            // previous code always handed the pass colorCopy and silently ignored rtx_sky on the
+            // path-trace route.
+            pf.sceneColorCopyView = sceneView.handle();
             pf.uniformBuffer = this.uniformBuffer.handle();
             pf.uniformSlot = slot;
-            if (this.pathTrace.run(ctx, color, this.colorCopy, this.colorCopyView, pf)) {
+            if (this.pathTrace.run(ctx, color, sceneTex, sceneView, pf)) {
                 this.pathTraceOk++;
                 return true;
             }

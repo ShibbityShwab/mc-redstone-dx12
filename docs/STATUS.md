@@ -42,6 +42,21 @@ and its three replacement/layout mixins; Vanilla Video Settings is shown untouch
 tracing/reflections, NRC and AMD FG/motion gate, with dead built-in FG controls no longer exposed.
 Real-window evidence and details: [OWN-SETTINGS-MENU-2026-12-20.md](OWN-SETTINGS-MENU-2026-12-20.md).
 
+**2026-12-20 owner max-quality all-on pass:** the factory instance is left running with
+`render_scale=100` (native 2560×1440), `rt_samples=8`, full shadow/hand-denoise strength, full-res
+NRC settings, high/unlimited distant LOD, HDR10 auto, RT shadows, RR, hand denoiser, AMD FG with
+32 px motion gate (64 px at 1440p), path-traced lighting and block lights all enabled. Measured
+54–68 rendered fps at native 1440p (FG ~1.7–1.9× presented when stationary). Fixed the all-on
+defects: the hybrid-only `rtx_reflections` probe is explicitly gated off under path trace (was
+rejected every frame); `rtx_sky` was tested wired to the path-trace carrier but its heuristic cloud
+matte caused upward-view sky seams, so it is now explicitly gated hybrid-only too; FG motion
+ghosting was fixed with gate 32 and a per-frame RayRegen history reset (`cooldown_frames=1`) —
+real-window snapshots during scripted moderate/fast motion are clean. NRC is still not bridged
+into path trace and logs/tooltips `rt_nrc effective=off on path-traced frames`. Benchmark
+present-dump PNGs during active FG motion can contain stale/generated swapchain buffers; use
+real-window captures. Full details and caveats:
+[MAX-QUALITY-ALL-ON-2026-12-20.md](MAX-QUALITY-ALL-ON-2026-12-20.md).
+
 ## 1. Current truth
 
 | Item | Value | Evidence |

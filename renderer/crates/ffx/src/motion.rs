@@ -710,6 +710,12 @@ impl SharedMotionPulse {
         MotionPolicyConfig {
             reset_px: self.config.reset_px.min(64.0),
             soft_px: self.config.soft_px.min(32.0),
+            // RR's temporal network leaves visible multi-frame reproductions of the previous
+            // camera view during fast motion (the old six-frame cooldown allowed five accumulated
+            // frames between resets, ~20 degrees at 4 deg/frame). Let the ray-regeneration stage
+            // drop history on every above-threshold frame; static/low-motion frames keep full
+            // temporal accumulation.
+            cooldown_frames: 1,
             ..self.config
         }
         .sanitised()
@@ -1179,5 +1185,20 @@ mod tests {
         assert_eq!(pulse.stage_state(MotionStage::Nrc).resets, 0);
         assert_eq!(pulse.config_for_stage(MotionStage::Nrc).reset_px, 160.0);
         assert_eq!(pulse.config_for_stage(MotionStage::RayRegen).reset_px, 64.0);
+        assert_eq!(
+            pulse
+                .config_for_stage(MotionStage::RayRegen)
+                .cooldown_frames,
+            1
+        );
+        assert_eq!(pulse.config_for_stage(MotionStage::Nrc).cooldown_frames, 6);
+        // Still above the band on the very next frames: RR resets every frame, NRC still waits
+        // out its own cooldown and never sees an above-threshold pulse at 80 px.
+        for frame in 8..=13 {
+            assert!(pulse.take_reset(MotionStage::RayRegen, frame));
+            assert!(!pulse.take_reset(MotionStage::Nrc, frame));
+        }
+        assert_eq!(pulse.stage_state(MotionStage::RayRegen).resets, 7);
+        assert_eq!(pulse.stage_state(MotionStage::Nrc).resets, 0);
     }
 }

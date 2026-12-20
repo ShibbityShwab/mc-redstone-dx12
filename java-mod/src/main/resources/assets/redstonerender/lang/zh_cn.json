@@ -43,7 +43,7 @@
   "options.redstonerender.rt_hand_denoise_strength.tip": "手写降噪器的空间半径与最大历史权重。它第一次运行时配置一次。",
 
   "options.redstonerender.rt_nrc": "神经辐射缓存（GI）",
-  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 的 GI 项合成进画面。需要先打开光追太阳阴影；进程内第一个 context 约需 20 秒编译。",
+  "options.redstonerender.rt_nrc.tip": "AMD FidelityFX Radiance Caching 0.9.0 的 GI 项合成进画面。需要先打开光追太阳阴影；进程内第一个 context 约需 20 秒编译。仅混合渲染路径生效：开启路径追踪光照时不会调度 NRC（实际关闭），因为间接光由路径追踪器负责，两者之间的桥接仍未完成。",
   "options.redstonerender.nrc_res_div": "采样网格",
   "options.redstonerender.nrc_res_div.tip": "每 N×N 个渲染像素一个辐射采样。它决定辐射缓存的容量，在 NRC 初始化时烘焙进去。",
   "options.redstonerender.nrc_train_every": "训练间隔",
@@ -90,9 +90,9 @@
   "options.redstonerender.rtx_lights": "路径追踪方块光源",
   "options.redstonerender.rtx_lights.tip": "将方块光源发布到光追场景。启用路径追踪光照时使用。",
   "options.redstonerender.rtx_sky": "光线追踪天空",
-  "options.redstonerender.rtx_sky.tip": "实验性光追天空/大气光照路径。启用路径追踪光照时使用。",
+  "options.redstonerender.rtx_sky.tip": "仅混合渲染使用的光追大气替换（含太阳圆盘和暮光）。开启路径追踪光照时会被忽略，因为天空辐射由路径追踪器负责，其载色画面必须保持干净的原始世界目标；完整接入路径追踪仍是未完成工作。",
   "options.redstonerender.rtx_reflections": "光线追踪反射（探测）",
-  "options.redstonerender.rtx_reflections.tip": "独立的屏幕空间/光追反射探测功能。普通路径追踪渲染器请保持关闭；开启会增加反射通道和统计回读。",
+  "options.redstonerender.rtx_reflections.tip": "仅混合渲染使用的光追反射探测。开启路径追踪光照时会被忽略，因为路径追踪器已经通过间接镜面信号携带反射。",
 
   "options.redstonerender.amd_fg": "AMD 帧生成",
   "options.redstonerender.amd_fg.tip": "AMD FSR 帧生成。它会把 swapchain 换成 FFX 的插值 swapchain，这一步在创建 surface 之前决定，所以每次启动只读一次。",

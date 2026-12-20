@@ -1,0 +1,36 @@
+{
+  "_comment": "Owner max-quality all-on profile: native-resolution render (render_scale=100), maximum sun-cone samples (8), full-resolution NRC setting, every feature toggle on including path-traced lighting, block lights, ray-traced sky and reflections probe, AMD FG with motion gate 48. LOD/HDR live in the instance config because the bench profile whitelist does not carry them.",
+  "pose": [20.17, 68.62, -381.82, 45.0, 0.0],
+  "profile": {
+    "render_scale": 100,
+    "hud_native": 1,
+    "upscale_mode": 0,
+    "upscale_sharpness": 100,
+    "amd_fg": 1,
+    "fg_interp_gate_px": 32,
+    "rt_shadows": 1,
+    "rt_samples": 8,
+    "rt_sun_angle": 0.267,
+    "rt_shadow_strength": 100,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_hand_denoise_strength": 100,
+    "rt_nrc": 1,
+    "nrc_res_div": 1,
+    "nrc_gain": 100,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "rtx_sky": 1,
+    "rtx_reflections": 1
+  },
+  "scenarios": [
+    {
+      "id": "path-trace-max-quality",
+      "time": 9000,
+      "samples": 5,
+      "warmup": 120,
+      "settle": "built",
+      "capture": true
+    }
+  ]
+}

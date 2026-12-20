@@ -471,6 +471,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 if (o.has("motion")) {
                     s.motion = MotionSpec.parse(o.get("motion"));
                 }
+                if (o.has("motionDuringCapture")) {
+                    s.motionDuringCapture = o.get("motionDuringCapture").getAsBoolean();
+                }
                 if (o.has("uiProbe")) {
                     String probe = o.get("uiProbe").getAsString();
                     switch (probe) {
@@ -950,7 +953,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
      */
     private void advanceMotionPerFrame() {
         int p = this.phase;
-        if (p != P_WARMUP && p != P_SAMPLE && p != P_FPS) {
+        boolean captureMoving = p == P_CAPTURE && this.index >= 0 && this.index < this.plan.size()
+            && this.plan.get(this.index).motionDuringCapture;
+        if (p != P_WARMUP && p != P_SAMPLE && p != P_FPS && !captureMoving) {
             return;
         }
         if (this.motionFaulted || !this.poseActive || this.index < 0
@@ -964,15 +969,16 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             }
             synchronized (this.poseLock) {
                 int now = this.phase;
-                if ((now != P_WARMUP && now != P_SAMPLE && now != P_FPS)
-                    || !this.poseActive || client.player == null) {
-                    return;
-                }
                 int idx = this.index;
                 if (idx < 0 || idx >= this.plan.size()) {
                     return;
                 }
                 Scenario s = this.plan.get(idx);
+                boolean nowCaptureMoving = now == P_CAPTURE && s.motionDuringCapture;
+                if ((now != P_WARMUP && now != P_SAMPLE && now != P_FPS && !nowCaptureMoving)
+                    || !this.poseActive || client.player == null) {
+                    return;
+                }
                 if (!s.motion.active() || this.motionFaulted) {
                     return;
                 }
@@ -2302,6 +2308,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         String safeId = "s";
         String uiProbe;
         boolean uiProbeKeep;
+        boolean motionDuringCapture;
         double[] pose;
         MotionSpec motion = new MotionSpec();
         Double sun;
