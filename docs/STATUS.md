@@ -230,6 +230,16 @@ LabPBR effect is visibly expressed. Full-primary mode ran mechanically (dark pat
 not production-tuned). Tests rt209/native87/Java122, 18 HLSL DXC variants OK. Final live
 `fleet-round17-live` DLL `a4aac6162b685a58daa9eaba4aa5898cf934ab32f8ed8403b2a3f3bb0b209dd1`, vanilla,
 29.9 fps, masks1.0, pathTrace656/662, nrcPath656/656, clean; config aligned. Pack/options cleaned.
+**Goal round 18 — PT-01 landed:** Ray Regeneration on path-trace frames now consumes path-primary
+RGBA16F guides u7 (octa normal|roughness B|material type A), u8 sqrt diffuse albedo, u9 sqrt
+scalar F0, with raster G-buffer fallback only if any path guide missing/stale; depth/motion still
+shared G-buffer; hybrid unchanged. UAV count10/descriptors24. Runtime `fleet-rr-path-guides`
+(-GpuTiming, DLL fc5a9ab151988ef0c551bcdef3a2de58c26e840bd0ef9659259e8f93c3b1023a): diag
+`path-trace RR guides=path-primary`, 30.24 fps, masks1.0, clean capture; gpuFrame mean30.150ms,
+path_trace14.342, path_trace_rr6.581, nrc_update7.544, zero drops/anomalies. Tests rt211/ffx147/
+native87/shaders green. Final live fleet-round18-live timing off 30.3fps masks1.0 clean; config
+aligned. Next: RR path-vs-raster image A/B, coloured F0 richer guides, NRC fixed-frame A/B,
+real meshes, world pass timing, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

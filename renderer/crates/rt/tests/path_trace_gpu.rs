@@ -584,6 +584,27 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         stats::read_image(&device, guide_normal_texture).expect("read guide normal"),
         stats::read_image(&device, guide_albedo_texture).expect("read guide albedo"),
     ];
+    // PT-01 path-primary RR guides: the same raygen writes u7..u9 in the FFX guide layouts
+    // (normals = octa RG | linear roughness B | normalised material A, diffuse/specular = sqrt
+    // RGB). They are the resources the native RR handoff selects instead of the raster G-buffer
+    // normal/albedo views when present at the render size.
+    let (rr_normal_texture, rr_diffuse_texture, rr_specular_texture) = pipeline
+        .path_rr_guides()
+        .expect("path-trace dispatch must create the path-primary RR guide trio");
+    for texture in [rr_normal_texture, rr_diffuse_texture, rr_specular_texture] {
+        assert_eq!(texture.description().width(), GRID);
+        assert_eq!(texture.description().height(), GRID);
+        assert_eq!(
+            texture.description().format().ordinal(),
+            stats::RGBA16F_ORDINAL,
+            "RR guides must be RGBA16F like the shared G-buffer views they replace"
+        );
+    }
+    let rr_guide_images = [
+        stats::read_image(&device, rr_normal_texture).expect("read RR guide normals"),
+        stats::read_image(&device, rr_diffuse_texture).expect("read RR guide diffuse"),
+        stats::read_image(&device, rr_specular_texture).expect("read RR guide specular"),
+    ];
     let total = u64::from(GRID) * u64::from(GRID);
     let mut hits = 0u64;
     let mut sky = 0u64;
@@ -623,6 +644,12 @@ fn path_trace_signals_cover_the_synthetic_scene() {
             for value in guide_normal.iter().chain(guide_albedo.iter()) {
                 assert!(value.is_finite(), "non-finite path guide at ({x},{y})");
             }
+            let rr_normal = rr_guide_images[0].pixel(x, y);
+            let rr_diffuse = rr_guide_images[1].pixel(x, y);
+            let rr_specular = rr_guide_images[2].pixel(x, y);
+            for value in rr_normal.iter().chain(&rr_diffuse).chain(&rr_specular) {
+                assert!(value.is_finite(), "non-finite RR path guide at ({x},{y})");
+            }
             if covered {
                 assert!(
                     guide_normal[3] >= 0.5,
@@ -647,9 +674,63 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                     (0.0..=1.0).contains(&guide_albedo[3]),
                     "path-primary guide roughness out of range at ({x},{y}): {guide_albedo:?}"
                 );
+                // u7: RR normals layout (octa RG 0..1, linear roughness B, material type A).
+                for channel in &rr_normal[..3] {
+                    assert!(
+                        (0.0..=1.0).contains(channel),
+                        "RR normals guide out of range at ({x},{y}): {rr_normal:?}"
+                    );
+                }
+                assert!(
+                    rr_normal[3] == 0.0 || (rr_normal[3] - 2.0 / 3.0).abs() < 2e-3,
+                    "synthetic opaque/water hit has an unexpected RR material type at ({x},{y}): \
+                     {rr_normal:?}"
+                );
+                // u8: sqrt-encoded copy of the same primary linear diffuse albedo as u5 RGB.
+                for channel in 0..3 {
+                    let expected = guide_albedo[channel].clamp(0.0, 1.0).sqrt();
+                    assert!(
+                        (rr_diffuse[channel] - expected).abs() < 4e-3,
+                        "RR diffuse guide is not sqrt(u5 albedo) at ({x},{y}): \
+                         u8={rr_diffuse:?} u5={guide_albedo:?}"
+                    );
+                }
+                assert_eq!(rr_diffuse[3], 1.0);
+                // u9: sqrt-encoded scalar F0 in RGB, alpha 1.
+                for channel in &rr_specular[..3] {
+                    assert!(
+                        (0.0..=1.0).contains(channel),
+                        "RR specular guide out of range at ({x},{y}): {rr_specular:?}"
+                    );
+                }
+                assert_eq!(rr_specular[3], 1.0);
                 guide_covered += 1;
             } else if guide_normal[3] == 0.0 && guide_albedo == [0.0; 4] {
                 guide_sky += 1;
+                // RR guides use the shared G-buffer neutral sky guide, not the NRC zero sentinel.
+                for (got, want) in rr_normal.iter().zip([0.5f32, 1.0, 1.0, 0.0]) {
+                    assert!(
+                        (got - want).abs() < 2e-3,
+                        "RR sky normals guide mismatch at ({x},{y}): {rr_normal:?}"
+                    );
+                }
+                for (got, want) in rr_diffuse.iter().zip([1.0f32; 4]) {
+                    assert!(
+                        (got - want).abs() < 2e-3,
+                        "RR sky diffuse guide mismatch at ({x},{y}): {rr_diffuse:?}"
+                    );
+                }
+                let sky_specular = path_trace::RR_GUIDE_SKY_SPECULAR_F0.sqrt();
+                for (got, want) in
+                    rr_specular
+                        .iter()
+                        .zip([sky_specular, sky_specular, sky_specular, 1.0])
+                {
+                    assert!(
+                        (got - want).abs() < 2e-3,
+                        "RR sky specular guide mismatch at ({x},{y}): {rr_specular:?}"
+                    );
+                }
             }
             // Primary water/glass hits carry direct reflection/transmission and intentionally
             // zero both indirect signals (no continuation ran).

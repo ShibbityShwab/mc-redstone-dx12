@@ -4468,10 +4468,15 @@ impl Bridge {
                         .then(|| gbuffer.guide_slot())
                         .flatten()
                         .filter(|slot| {
-                            slot.normals.width() == width
-                                && slot.normals.height() == height
-                                && slot.linear_depth.width() == width
-                                && slot.motion.width() == width
+                            [
+                                &slot.normals,
+                                &slot.diffuse_albedo,
+                                &slot.specular_albedo,
+                                &slot.linear_depth,
+                                &slot.motion,
+                            ]
+                            .iter()
+                            .all(|texture| texture.width() == width && texture.height() == height)
                         });
                     if let Some(slot) = guides {
                         if ensure_path_trace_rr_outputs(
@@ -4507,11 +4512,33 @@ impl Bridge {
                                     linear_depth: &slot.linear_depth,
                                     motion: &slot.motion,
                                 };
+                                // PT-01: the path raygen's u7..u9 guides were written by the
+                                // dispatch immediately above on this same command list. Hand
+                                // them to RR in place of the raster normal/albedo views; depth
+                                // and motion still come from the shared G-buffer. Before the
+                                // guides exist or after a size mismatch, `None` selects the
+                                // existing raster G-buffer guides unchanged.
+                                let path_guides = pipeline.path_rr_guides().and_then(
+                                    |(normals, diffuse_albedo, specular_albedo)| {
+                                        [normals, diffuse_albedo, specular_albedo]
+                                            .iter()
+                                            .all(|texture| {
+                                                texture.width() == width
+                                                    && texture.height() == height
+                                            })
+                                            .then_some(redstone_ffx::rayregen::PathPrimaryGuides {
+                                                normals,
+                                                diffuse_albedo,
+                                                specular_albedo,
+                                            })
+                                    },
+                                );
                                 // Open the RR span before `inputs` borrows the encoder context.
                                 encoder.gpu_pass_begin(gpu_timing, device, GpuPass::PathTraceRr);
                                 let mut inputs = redstone_ffx::rayregen::PathTraceDenoiseInputs {
                                     context: &mut encoder.context,
                                     guides,
+                                    path_guides,
                                     signals_in: [
                                         direct_diffuse,
                                         direct_specular,

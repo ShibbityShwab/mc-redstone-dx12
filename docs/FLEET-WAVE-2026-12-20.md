@@ -951,3 +951,52 @@ running max-quality all-on with config aligned.
   `nrcPath=656/656`, clean live
   [evidence/fleet-round17-live-20261221.webp](evidence/fleet-round17-live-20261221.webp); client
   left running max-quality all-on with config aligned.
+
+## Goal round 18 — Ray Regeneration now uses path-primary guides (PT-01)
+
+`rr-path-guides` replaced the shared raster-derived G-buffer guides for the path-trace RR dispatch:
+
+- **FFX RR contract verified** from FSDK `ffx_denoiser.h`: normals = octahedral RG, linear
+  roughness B, material type A; diffuse/specular albedo = sqrt-encoded RGB.
+- **Path raygen writes three additional RGBA16F guides every primary exit:**
+  - **u7 RR normals**: `OctEncode(shading normal)` RG, linear primary roughness B, normalised
+    material type A (`0` opaque/proxy, `1/3` LabPBR foliage/cutout, `2/3` water/glass/ice; sky uses
+    shared G-buffer neutral `(0.5,1,1,0)`).
+  - **u8 RR diffuse albedo**: `sqrt(saturate(primary linear diffuse albedo))`, alpha 1; water/glass
+    uses `sqrt(1−F)`; sky writes white.
+  - **u9 RR specular albedo**: `sqrt(saturate(scalar F0))` replicated RGB, alpha 1; water/glass
+    uses `sqrt(F)`; sky writes `sqrt(0.02)`.
+  - u4/u5 NRC guides, u6 dedicated preview guide, four albedo-free RR signals and existing cutout
+    AnyHit/cutoff are unchanged. Guides are written only for the committed accepted hit; proxies
+    stay opaque with resolved flat material.
+- **Pipeline:** `ensure_path_guides` lazily creates all six persistent guides together and recreates
+  only on size mismatch (no device wait). `PATH_TRACE_UAV_COUNT=10`, `PATH_TRACE_DESCRIPTORS=24`
+  (u7/u8/u9 = 7/8/9); dispatch binds/transitions all six on the same command list.
+- **RR selection:** `dispatch_path_trace` uses the path trio only when all three exist at the
+  render size, else it falls back to all three shared raster G-buffer views when size-matched;
+  linear depth/motion always come from the shared G-buffer. `NON_ENCODED_ALBEDO` stays clear.
+  Hybrid RR and `rt_path_trace=0` untouched. Diagnostics: one-shot `[rt-denoise] path-trace RR
+  guides=path-primary …` / `guides=raster …`; counters `rt.path_trace.rr_guides.{path_primary,raster}`;
+  periodic dispatch log appends `guides=path-primary|raster`.
+- Tests: redstone-rt **211**, redstone-ffx **147**, native **87** (+22 ignored), shaders
+  27+12+8+1 with DXC-compiled RtPathTrace; ignored GPU probe extended to validate u7–u9 formats,
+  sky neutrals, covered material types, `u8 == sqrt(u5)`, alpha channels (compiled only).
+  Doc `docs/PT-01-RR-PATH-GUIDES.md`, pointer in PATH-TRACE-RR-ALBEDO. Residual: specular guide is
+  scalar F0 replicated; material type coarse; three extra RGBA16F guides (24 B/pixel, ~47.5 MiB at
+  1080p) + three reads, cost not isolated; sky neutral source-reviewed only.
+- **Runtime `fleet-rr-path-guides` (`-GpuTiming`, DLL `fc5a9ab151988ef0c551bcdef3a2de58c26e840bd0ef9659259e8f93c3b1023a`,
+  max-quality all-on):** diag `[rt-denoise] path-trace RR guides=path-primary 2560x1440:
+  normals=u7 RGBA16F (octa RG|roughness B|normalised material A), diffuseAlbedo=u8 RGBA16F
+  (sqrt RGB), specularAlbedo=u9 RGBA16F (sqrt RGB); depth/motion=shared G-buffer`; **30.24 fps**,
+  masks raw/resolved **1.0000**, clean capture
+  [evidence/fleet-rr-path-guides-20261221.png](evidence/fleet-rr-path-guides-20261221.png).
+  `gpuFrame` mean 30.150 ms (p50 29.714, p95 34.686, max 38.899); `path_trace` 14.342 (p95 16.591),
+  `path_trace_rr` 6.581 (p95 7.349, max 7.674 — roughly in line with prior 6.44–6.59 runs),
+  `nrc_update` 7.544, `rr_copy` 0.152, `fsr_upscale` 0.691, `gbuffer` 0.170, `rt_build` 0.107;
+  zero drops/anomalies. An initial `path-trace dispatch failed (#1)` during shader warm-up is the
+  normal first-frame fallback; subsequent frames ran path-primary RR. No ghosting/artifact in the
+  clean capture; a dedicated RR path-vs-raster image-quality A/B remains.
+- **Final live `fleet-round18-live`:** DLL `fc5a9ab1…`, timing off, **30.3 fps**, masks raw/resolved
+  1.0000, clean live
+  [evidence/fleet-round18-live-20261221.webp](evidence/fleet-round18-live-20261221.webp); client left
+  running max-quality all-on with config aligned. No ABI change this round.

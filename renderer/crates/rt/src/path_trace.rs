@@ -17,8 +17,10 @@
 //!
 //! The four outputs map to AMD FidelityFX Ray Regeneration 1.2.1's
 //! `FFX_DENOISER_SIGNAL_{DIRECT,INDIRECT}_{DIFFUSE,SPECULAR}` signals. Wiring the four RR
-//! dispatches lives in `redstone-ffx::rayregen::dispatch_path_trace`; path-owned guides are
-//! still the separate PT-01 work item.
+//! dispatches lives in `redstone-ffx::rayregen::dispatch_path_trace`. The raygen also writes
+//! the three path-primary RR guide textures (`u7..u9`, see [`rr_guide_normal_texel`] and
+//! [`rr_guide_albedo`]); the state handoff selects them in place of the shared raster
+//! G-buffer's normal/albedo views and falls back to the raster guides before they exist.
 
 #![allow(unsafe_code)] // DXR-only COM calls; each unsafe block carries a SAFETY note.
 
@@ -55,9 +57,10 @@ use crate::rtpso::{
     PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
     PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS,
     PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_ROOT_WATER_BOUNDS,
-    PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
-    PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline,
-    descriptor_set, heap_slot,
+    PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, PATH_TRACE_RR_GUIDE_NORMAL_UAV,
+    PATH_TRACE_RR_GUIDE_SPECULAR_UAV, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
+    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+    PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline, descriptor_set, heap_slot,
 };
 use crate::scene::SceneBounds;
 use crate::stats::RGBA16F_ORDINAL;
@@ -264,6 +267,75 @@ pub fn primary_guide_from_texel(texel: [u8; 4]) -> Option<PrimaryGuide> {
         ],
         specular_f0: f32::from(texel[3] & 127) / 127.0,
     })
+}
+
+/// AMD RR normalised material type for opaque/proxy primary hits.
+pub const RR_GUIDE_MATERIAL_OPAQUE: f32 = 0.0;
+/// AMD RR normalised material type for foliage/cutout primary hits (`id / 3`).
+pub const RR_GUIDE_MATERIAL_FOLIAGE: f32 = 1.0 / 3.0;
+/// AMD RR normalised material type for water/glass/ice primary hits (`id / 3`).
+pub const RR_GUIDE_MATERIAL_WATER: f32 = 2.0 / 3.0;
+/// Neutral sky specular guide value matching `rt_gbuffer.hlsl`: `0.04 * (1 - 0.5 * 1)`.
+pub const RR_GUIDE_SKY_SPECULAR_F0: f32 = 0.02;
+
+/// CPU mirror of `RRGuideOctEncode` in `rt_path_trace.hlsl` (AMD `denoising.md` 5.3.1).
+/// Encodes a unit-ish normal into the RR guide's `[0,1]` RG octahedral layout.
+#[must_use]
+pub fn rr_guide_octa_encode(normal: [f32; 3]) -> [f32; 2] {
+    let divisor = (normal[0].abs() + normal[1].abs() + normal[2].abs()).max(1e-8);
+    let n = [
+        normal[0] / divisor,
+        normal[1] / divisor,
+        normal[2] / divisor,
+    ];
+    let sign_not_zero = |value: f32| if value >= 0.0 { 1.0 } else { -1.0 };
+    let encoded = if n[2] >= 0.0 {
+        [n[0], n[1]]
+    } else {
+        [
+            (1.0 - n[1].abs()) * sign_not_zero(n[0]),
+            (1.0 - n[0].abs()) * sign_not_zero(n[1]),
+        ]
+    };
+    [encoded[0] * 0.5 + 0.5, encoded[1] * 0.5 + 0.5]
+}
+
+/// CPU mirror of `RRGuideNormal` (`u7`): `[octa_u, octa_v, saturate(roughness),
+/// saturate(material_type)]`. The material type is the RR normalised encoding
+/// ([`RR_GUIDE_MATERIAL_OPAQUE`], [`RR_GUIDE_MATERIAL_FOLIAGE`], [`RR_GUIDE_MATERIAL_WATER`]).
+#[must_use]
+pub fn rr_guide_normal_texel(normal: [f32; 3], roughness: f32, material_type: f32) -> [f32; 4] {
+    let octa = rr_guide_octa_encode(normal);
+    [
+        octa[0],
+        octa[1],
+        roughness.clamp(0.0, 1.0),
+        material_type.clamp(0.0, 1.0),
+    ]
+}
+
+/// CPU mirror of `RRGuideAlbedo` (`u8`/`u9`): default FFX sqrt encoding of linear RGB albedo.
+/// The shader replicates scalar primary F0 across RGB for the specular guide.
+#[must_use]
+pub fn rr_guide_albedo(linear_albedo: [f32; 3]) -> [f32; 3] {
+    linear_albedo.map(|value| value.clamp(0.0, 1.0).sqrt())
+}
+
+/// The neutral sky texels written to `u7..u9`, identical to the shared G-buffer's sky guide.
+#[must_use]
+pub fn rr_guide_sky_texels() -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let normals = rr_guide_normal_texel([0.0, 1.0, 0.0], 1.0, RR_GUIDE_MATERIAL_OPAQUE);
+    let diffuse = [1.0, 1.0, 1.0, 1.0];
+    let specular = rr_guide_albedo([
+        RR_GUIDE_SKY_SPECULAR_F0,
+        RR_GUIDE_SKY_SPECULAR_F0,
+        RR_GUIDE_SKY_SPECULAR_F0,
+    ]);
+    (
+        normals,
+        diffuse,
+        [specular[0], specular[1], specular[2], 1.0],
+    )
 }
 
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -883,10 +955,35 @@ pub fn dispatch(
             });
         }
     }
-    // NRC path-primary guides (u4/u5): persistent RGBA16F textures owned by the pipeline at this
-    // dispatch size. Allocated on the first dispatch and recreated only on a render-size change,
-    // so a normal frame adds no allocation and no device wait.
+    // Path-primary guides: the NRC pair (u4/u5), dedicated preview guide (u6) and RR trio
+    // (u7..u9) are persistent pipeline-owned textures at this dispatch size. Allocated on the
+    // first dispatch and recreated only on a render-size change, so a normal frame adds no
+    // allocation and no device wait.
     pipeline.ensure_path_guides(device, width, height)?;
+    let (guide_normal, guide_albedo) =
+        pipeline
+            .path_guides()
+            .ok_or_else(|| DxrError::MaskDispatch {
+                reason: "path-trace NRC guide textures were not created".to_owned(),
+            })?;
+    let guide_primary = pipeline
+        .primary_guide()
+        .ok_or_else(|| DxrError::MaskDispatch {
+            reason: "path-trace dedicated primary guide texture was not created".to_owned(),
+        })?;
+    let (rr_guide_normal, rr_guide_diffuse, rr_guide_specular) = pipeline
+        .path_rr_guides()
+        .ok_or_else(|| DxrError::MaskDispatch {
+            reason: "path-trace RR guide textures were not created".to_owned(),
+        })?;
+    let guide_textures = [
+        guide_normal,
+        guide_albedo,
+        guide_primary,
+        rr_guide_normal,
+        rr_guide_diffuse,
+        rr_guide_specular,
+    ];
 
     let set = descriptor_set(context);
     // Instance counts are written as root constants b1; they are also the shader's explicit
@@ -1099,16 +1196,16 @@ pub fn dispatch(
                 &view,
             )?;
         }
-        // Path-primary guides for the NRC bridge (`u4` normal+a, `u5` albedo+roughness).
-        let (guide_normal, guide_albedo) =
-            pipeline
-                .path_guides()
-                .ok_or_else(|| DxrError::MaskDispatch {
-                    reason: "path-trace NRC guide textures were not created".to_owned(),
-                })?;
+        // Path-primary guides: NRC bridge (`u4` normal+a, `u5` albedo+roughness), dedicated
+        // preview (`u6` RGBA8), and RR normals/albedo (`u7..u9`, RR channel layouts). All are
+        // written by this raygen; RR reads only u7..u9, never u4/u5/u6.
         for (register, texture) in [
             (PATH_TRACE_GUIDE_NORMAL_UAV, guide_normal),
             (PATH_TRACE_GUIDE_ALBEDO_UAV, guide_albedo),
+            (PATH_TRACE_GUIDE_PRIMARY_UAV, guide_primary),
+            (PATH_TRACE_RR_GUIDE_NORMAL_UAV, rr_guide_normal),
+            (PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, rr_guide_diffuse),
+            (PATH_TRACE_RR_GUIDE_SPECULAR_UAV, rr_guide_specular),
         ] {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
@@ -1117,45 +1214,15 @@ pub fn dispatch(
                 &view,
             )?;
         }
-        // Dedicated full-resolution first-bounce preview guide (`u6`, RGBA8_UNORM). Written by
-        // every raygen path (zero on sky/uncovered) and never touched by RR; Java copies it into
-        // its preview target with `dx12RtPathTraceGuideCopy`.
-        let guide_primary = pipeline
-            .primary_guide()
-            .ok_or_else(|| DxrError::MaskDispatch {
-                reason: "path-trace dedicated primary guide texture was not created".to_owned(),
-            })?;
-        let view = UavViewDescription::for_texture(guide_primary.description(), 0)?;
-        writer.write_texture_uav(
-            heap_slot(
-                set,
-                PATH_TRACE_UAV_BASE + PATH_TRACE_GUIDE_PRIMARY_UAV,
-                PATH_TRACE_DESCRIPTORS,
-            ),
-            guide_primary,
-            &view,
-        )?;
     }
 
     let outputs = targets.all();
     for texture in outputs {
         context.transition_texture(texture, ResourceUse::UnorderedAccess)?;
     }
-    let (guide_normal, guide_albedo) =
-        pipeline
-            .path_guides()
-            .ok_or_else(|| DxrError::MaskDispatch {
-                reason: "path-trace NRC guide textures were not created".to_owned(),
-            })?;
-    for texture in [guide_normal, guide_albedo] {
+    for texture in guide_textures {
         context.transition_texture(texture, ResourceUse::UnorderedAccess)?;
     }
-    let guide_primary = pipeline
-        .primary_guide()
-        .ok_or_else(|| DxrError::MaskDispatch {
-            reason: "path-trace dedicated primary guide texture was not created".to_owned(),
-        })?;
-    context.transition_texture(guide_primary, ResourceUse::UnorderedAccess)?;
     {
         let guard = ForeignDispatch::begin(context);
         let Some(list) = guard.command_list() else {
@@ -1245,10 +1312,9 @@ pub fn dispatch(
     for texture in targets.all() {
         context.transition_texture(texture, ResourceUse::ShaderRead)?;
     }
-    for texture in [guide_normal, guide_albedo] {
+    for texture in guide_textures {
         context.transition_texture(texture, ResourceUse::ShaderRead)?;
     }
-    context.transition_texture(guide_primary, ResourceUse::ShaderRead)?;
 
     let n = DISPATCH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     let stats = scene.stats();
@@ -3003,8 +3069,10 @@ mod tests {
             PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
             PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
-            PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT,
-            PATH_TRACE_UAV_BASE, PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+            PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_RR_GUIDE_DIFFUSE_UAV,
+            PATH_TRACE_RR_GUIDE_NORMAL_UAV, PATH_TRACE_RR_GUIDE_SPECULAR_UAV,
+            PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
+            PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
             PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PATH_TRACE_WATER_BOUNDS_DWORDS,
         };
         assert_eq!(PATH_TRACE_SRV_COUNT, 14);
@@ -3016,11 +3084,14 @@ mod tests {
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
         assert_eq!(PATH_TRACE_UAV_BASE, 14);
-        assert_eq!(PATH_TRACE_UAV_COUNT, 7);
+        assert_eq!(PATH_TRACE_UAV_COUNT, 10);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
         assert_eq!(PATH_TRACE_GUIDE_PRIMARY_UAV, 6);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 21);
+        assert_eq!(PATH_TRACE_RR_GUIDE_NORMAL_UAV, 7);
+        assert_eq!(PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, 8);
+        assert_eq!(PATH_TRACE_RR_GUIDE_SPECULAR_UAV, 9);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 24);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
@@ -3264,6 +3335,206 @@ mod tests {
             assert!(
                 dispatch_source.contains(token),
                 "path_trace dispatch missing guide lifecycle token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn rr_primary_guide_channel_mapping_matches_the_ffx_layout() {
+        use crate::gbuffer::octa_decode;
+
+        // FFX normals guide: octahedral normal in RG, linear roughness in B, material type in A.
+        // The octa encoder is the same one the shared G-buffer uses, so a covered path hit and
+        // a covered raster hit decode to the same normal in RR.
+        let raw = [0.3f32, -0.8, 0.5];
+        let length = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
+        let normal = [raw[0] / length, raw[1] / length, raw[2] / length];
+        let texel = rr_guide_normal_texel(normal, 0.7, RR_GUIDE_MATERIAL_FOLIAGE);
+        for channel in &texel[..2] {
+            assert!(
+                (0.0..=1.0).contains(channel),
+                "octa channel out of range: {texel:?}"
+            );
+        }
+        let decoded = octa_decode([texel[0], texel[1]]);
+        for (got, want) in decoded.iter().zip(normal) {
+            assert!(
+                (got - want).abs() < 2e-3,
+                "octa normal must round-trip: {decoded:?} vs {normal:?}"
+            );
+        }
+        assert!((texel[2] - 0.7).abs() < 1e-6, "roughness stays linear in B");
+        assert!((texel[3] - RR_GUIDE_MATERIAL_FOLIAGE).abs() < 1e-6);
+        assert_eq!(RR_GUIDE_MATERIAL_OPAQUE, 0.0);
+        assert!((RR_GUIDE_MATERIAL_FOLIAGE - 1.0 / 3.0).abs() < 1e-6);
+        assert!((RR_GUIDE_MATERIAL_WATER - 2.0 / 3.0).abs() < 1e-6);
+        let clamped = rr_guide_normal_texel([0.0, 0.0, 1.0], 2.0, -1.0);
+        assert_eq!(clamped[2], 1.0);
+        assert_eq!(clamped[3], 0.0);
+
+        // u8/u9: default FFX sqrt encoding of linear RGB albedo (no NON_ENCODED_ALBEDO flag).
+        let encoded = rr_guide_albedo([0.25, 0.64, 1.0]);
+        for (got, want) in encoded.iter().zip([0.5f32, 0.8, 1.0]) {
+            assert!((got - want).abs() < 1e-6, "sqrt albedo: {encoded:?}");
+        }
+        assert_eq!(rr_guide_albedo([-0.5, 2.0, 0.0]), [0.0, 1.0, 0.0]);
+
+        // Sky uses the shared G-buffer's neutral guide, not the NRC zero sentinel.
+        let (sky_normal, sky_diffuse, sky_specular) = rr_guide_sky_texels();
+        assert_eq!(sky_normal[0], 0.5);
+        assert_eq!(sky_normal[1], 1.0);
+        assert_eq!(sky_normal[2], 1.0);
+        assert_eq!(sky_normal[3], RR_GUIDE_MATERIAL_OPAQUE);
+        assert_eq!(sky_diffuse, [1.0, 1.0, 1.0, 1.0]);
+        let sky_f0_sqrt = RR_GUIDE_SKY_SPECULAR_F0.sqrt();
+        for channel in &sky_specular[..3] {
+            assert!((channel - sky_f0_sqrt).abs() < 1e-6);
+        }
+        assert_eq!(sky_specular[3], 1.0);
+        assert_eq!(RR_GUIDE_SKY_SPECULAR_F0, 0.02);
+    }
+
+    #[test]
+    fn rr_path_primary_guides_are_pinned_across_shader_dispatch_native_and_ffx() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "RWTexture2D<float4> OutRRGuideNormal : register(u7);",
+            "RWTexture2D<float4> OutRRGuideDiffuse : register(u8);",
+            "RWTexture2D<float4> OutRRGuideSpecular : register(u9);",
+            "#define RT_PATH_RR_MATERIAL_OPAQUE 0.0",
+            "#define RT_PATH_RR_MATERIAL_FOLIAGE (1.0 / 3.0)",
+            "#define RT_PATH_RR_MATERIAL_WATER (2.0 / 3.0)",
+            "#define RT_PATH_RR_MATERIAL_FLAG_FOLIAGE 8u",
+            "#define RT_PATH_RR_SKY_SPECULAR_F0 0.02",
+            "float2 RRGuideSignNotZero(float2 v)",
+            "float2 RRGuideOctEncode(float3 n)",
+            "float4 RRGuideNormal(float3 n, float roughness, float materialType)",
+            "float4 RRGuideAlbedo(float3 linearAlbedo)",
+            "float PrimaryRRMaterialType(float3 P, HitAttributesSample attributes)",
+            "if (attributes.proxy) return RT_PATH_RR_MATERIAL_OPAQUE;",
+            "OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);",
+            "OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);",
+            "OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,",
+            "primaryGuideMaterialType = PrimaryRRMaterialType(P, primaryAttributes);",
+            "OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,",
+            "OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);",
+            "OutRRGuideDiffuse[pix] = float4(1.0, 1.0, 1.0, 1.0);",
+            "void CutoutAnyHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)",
+            "if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics,",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing path-primary RR guide token: {token}"
+            );
+        }
+        // Every raygen path writes all three RR guides: primary sky, water/glass/ice, and the
+        // opaque/proxy end-of-raygen branch. Cutout acceptance is still resolved by AnyHit before
+        // the closest hit commits, so the guides describe the hit the shader actually shaded.
+        let lines = shader.lines().map(str::trim_start).collect::<Vec<_>>();
+        for prefix in [
+            "OutRRGuideNormal[pix] =",
+            "OutRRGuideDiffuse[pix] =",
+            "OutRRGuideSpecular[pix] =",
+        ] {
+            assert_eq!(
+                lines.iter().filter(|line| line.starts_with(prefix)).count(),
+                3,
+                "expected all three raygen exit branches to write {prefix}"
+            );
+        }
+        // The RR guides are separate outputs; the four albedo-free signal writes are unchanged.
+        for token in [
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+        ] {
+            assert!(shader.contains(token), "RR signal write changed: {token}");
+        }
+
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "pipeline.path_rr_guides()",
+            "let guide_textures = [",
+            "(PATH_TRACE_GUIDE_NORMAL_UAV, guide_normal),",
+            "(PATH_TRACE_GUIDE_ALBEDO_UAV, guide_albedo),",
+            "(PATH_TRACE_GUIDE_PRIMARY_UAV, guide_primary),",
+            "(PATH_TRACE_RR_GUIDE_NORMAL_UAV, rr_guide_normal),",
+            "(PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, rr_guide_diffuse),",
+            "(PATH_TRACE_RR_GUIDE_SPECULAR_UAV, rr_guide_specular),",
+            "for texture in guide_textures {",
+            "context.transition_texture(texture, ResourceUse::UnorderedAccess)?;",
+            "context.transition_texture(texture, ResourceUse::ShaderRead)?;",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing RR guide token: {token}"
+            );
+        }
+
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_RR_GUIDE_NORMAL_UAV: u32 = 7;",
+            "pub const PATH_TRACE_RR_GUIDE_DIFFUSE_UAV: u32 = 8;",
+            "pub const PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;",
+            "pub const PATH_TRACE_UAV_COUNT: u32 = 10;",
+            "rr_guide_normal: Option<Texture>,",
+            "rr_guide_diffuse: Option<Texture>,",
+            "rr_guide_specular: Option<Texture>,",
+            "pub fn path_rr_guides(&self) -> Option<(&Texture, &Texture, &Texture)>",
+            "self.rr_guide_normal = rr_normal;",
+            "self.rr_guide_diffuse = rr_diffuse;",
+            "self.rr_guide_specular = rr_specular;",
+            "for _ in 0..5 {",
+            "let rr_new = existing_rr != Some((width, height));",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing RR guide lifecycle token: {token}"
+            );
+        }
+
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "let path_guides = pipeline",
+            ".path_rr_guides()",
+            "|(normals, diffuse_albedo, specular_albedo)|",
+            "redstone_ffx::rayregen::PathPrimaryGuides {",
+            "path_guides,",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing RR guide handoff token: {token}"
+            );
+        }
+
+        let ffx_source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ffx/src/rayregen.rs"
+        ))
+        .expect("read rayregen.rs");
+        for token in [
+            "pub struct PathPrimaryGuides<'a>",
+            "pub enum PathTraceGuideSource",
+            "pub fn choose_path_trace_guide_source(",
+            "path-trace RR guides=path-primary",
+            "path-trace RR guides=raster",
+            "inputs.guides.linear_depth.raw()",
+            "inputs.guides.motion.raw()",
+            "guide_normals.raw()",
+            "guide_diffuse.raw()",
+            "guide_specular.raw()",
+            "counter!(\"rt.path_trace.rr_guides.path_primary\").inc();",
+            "counter!(\"rt.path_trace.rr_guides.raster\").inc();",
+        ] {
+            assert!(
+                ffx_source.contains(token),
+                "rayregen missing RR guide selection token: {token}"
             );
         }
     }

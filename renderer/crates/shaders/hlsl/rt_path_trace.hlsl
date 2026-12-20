@@ -131,6 +131,14 @@
 //      guide consumed by the Java preview/composite after RR: rgb = linear diffuse albedo,
 //      a = (128 | round(saturate(F0) * 127)) / 255 on a covered primary hit, zero = sky/uncovered.
 //      Written for every pixel on every dispatch; never read or modified by RR.
+//   u7 RRGuideNormal: RGBA16F in the AMD RR guide layout: RG = octahedral primary shading normal
+//      in [0,1], B = linear primary roughness, A = normalised material type (0 opaque/proxy,
+//      1/3 foliage/cutout, 2/3 water). Sky writes the shared G-buffer's neutral guide
+//      (up normal, roughness 1, material 0), not the NRC zero sentinel.
+//   u8 RRGuideDiffuse: RGBA16F, rgb = sqrt(saturate(primary linear diffuse albedo)), a = 1.
+//   u9 RRGuideSpecular: RGBA16F, rgb = sqrt(saturate(primary scalar F0)) replicated, a = 1.
+//      u7..u9 are written by every raygen path and consumed only by the path-trace RR dispatch
+//      (`redstone_ffx::rayregen::dispatch_path_trace`); the four RR signals stay albedo-free.
 // ===========================================================================
 
 #ifndef RT_PATH_LIGHT_MAX
@@ -150,6 +158,14 @@
 #define RT_PATH_GUIDE_HALF_CODES 30720u
 // Dedicated RGBA8 guide (u6): alpha = covered bit 128 | 7-bit scalar F0; all-zero = sky.
 #define RT_PATH_GUIDE_COVERED_BIT 128u
+// AMD RR guide material types (denoising.md 5.4, id / 3). The path-owned guides always use the
+// normalised encoding; the shared G-buffer keeps its own default/opt-in behaviour.
+#define RT_PATH_RR_MATERIAL_OPAQUE 0.0
+#define RT_PATH_RR_MATERIAL_FOLIAGE (1.0 / 3.0)
+#define RT_PATH_RR_MATERIAL_WATER (2.0 / 3.0)
+#define RT_PATH_RR_MATERIAL_FLAG_FOLIAGE 8u
+// Sky specular guide value matching rt_gbuffer.hlsl: 0.04 * (1 - 0.5 * roughness=1).
+#define RT_PATH_RR_SKY_SPECULAR_F0 0.02
 // AnyHit has no legal derivative op in lib_6_3; its primary-ray mip hint approximates the
 // Minecraft atlas density as 16 mip-0 texels per world-unit block face.
 #define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0
@@ -281,6 +297,10 @@ RWTexture2D<float4> OutGuideAlbedo : register(u5);
 // a = 128|F0_7 on a covered primary hit, zero = sky/uncovered. Never touched by RR; the Java
 // preview reads a copy of this texture instead of the RR-denoised direct alphas.
 RWTexture2D<float4> OutPrimaryGuide : register(u6);
+// Path-primary guides in the exact layouts FFX Ray Regeneration 1.2.1 consumes (u7..u9).
+RWTexture2D<float4> OutRRGuideNormal : register(u7);
+RWTexture2D<float4> OutRRGuideDiffuse : register(u8);
+RWTexture2D<float4> OutRRGuideSpecular : register(u9);
 
 // Payload convention shared by surface and shadow rays (24 B, inside DXR's 32 B limit):
 //   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
@@ -398,6 +418,34 @@ float4 PrimaryGuideDedicated(float3 diffuseAlbedo, float specularF0)
 void WritePrimaryGuide(uint2 pix, float3 diffuseAlbedo, float specularF0)
 {
     OutPrimaryGuide[pix] = PrimaryGuideDedicated(diffuseAlbedo, specularF0);
+}
+
+// AMD's octahedral normal encoder (denoising.md 5.3.1), identical to rt_gbuffer.hlsl's
+// SignNotZero/OctEncode so the path-primary normal guide lands in the same [0,1] RG layout.
+float2 RRGuideSignNotZero(float2 v)
+{
+    return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+}
+
+float2 RRGuideOctEncode(float3 n)
+{
+    n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-8);
+    const float2 p = n.xy;
+    const float2 encoded = n.z >= 0.0 ? p : (1.0 - abs(p.yx)) * RRGuideSignNotZero(p);
+    return encoded * 0.5 + 0.5;
+}
+
+// RR normals guide: RG = octa normal, B = linear roughness, A = normalised material type.
+float4 RRGuideNormal(float3 n, float roughness, float materialType)
+{
+    return float4(RRGuideOctEncode(n), saturate(roughness), saturate(materialType));
+}
+
+// RR albedo guides (diffuse and specular share this sqrt transfer, with no hardware sRGB view;
+// FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO stays clear for the path-trace context).
+float4 RRGuideAlbedo(float3 linearAlbedo)
+{
+    return float4(sqrt(saturate(linearAlbedo)), 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,6 +1188,19 @@ void ResolveHitSurface(float3 P, uint instancePlusOne, HitAttributesSample attri
     LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);
     ResolveAtlasAlbedo(attributes, footprint, albedo);
     ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);
+}
+
+// Material type for the path-primary RR guide. Proxies stay opaque; terrain uses the LabPBR
+// foliage/cutout flag (the same block-table lookup LoadMaterial used) for AMD's 1/3 class.
+float PrimaryRRMaterialType(float3 P, HitAttributesSample attributes)
+{
+    if (attributes.proxy) return RT_PATH_RR_MATERIAL_OPAQUE;
+    float3 unusedAlbedo;
+    uint flags = 0u;
+    if (LookupLabPbrAlbedo(P, unusedAlbedo, flags)
+        && (flags & RT_PATH_RR_MATERIAL_FLAG_FOLIAGE) != 0u)
+        return RT_PATH_RR_MATERIAL_FOLIAGE;
+    return RT_PATH_RR_MATERIAL_OPAQUE;
 }
 
 // ---------------------------------------------------------------------------
@@ -2045,6 +2106,13 @@ void PathTraceRayGen()
         OutGuideNormal[pix] = zero;
         OutGuideAlbedo[pix] = zero;
         OutPrimaryGuide[pix] = zero;
+        // RR does not treat the sky as an uncovered sentinel: use the same neutral guide the
+        // shared G-buffer writes (up normal, roughness 1, white diffuse, F0 0.02).
+        OutRRGuideNormal[pix] = RRGuideNormal(float3(0.0, 1.0, 0.0), 1.0,
+                                              RT_PATH_RR_MATERIAL_OPAQUE);
+        OutRRGuideDiffuse[pix] = float4(1.0, 1.0, 1.0, 1.0);
+        OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(
+            RT_PATH_RR_SKY_SPECULAR_F0, RT_PATH_RR_SKY_SPECULAR_F0, RT_PATH_RR_SKY_SPECULAR_F0));
         return;
     }
     const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
@@ -2284,12 +2352,19 @@ void PathTraceRayGen()
         // NRC input expects (water's indirect signal is zero in this slice).
         OutGuideNormal[pix] = float4(N, 1.0);
         OutGuideAlbedo[pix] = float4(saturate(primaryDiffuseAlbedo), saturate(optics.roughness));
+        // Path-primary RR guides for the dielectric entry: the interface normal/roughness, the
+        // (1-F) diffuse-side and F specular-side first-interface reflectance in sqrt encoding.
+        OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);
+        OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);
+        OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,
+                                                       primarySpecularF0));
         return;
     }
     // Path-primary guides captured before any continuation vertex overwrites N/albedo/roughness.
     float3 primaryGuideNormal = N;
     float3 primaryGuideAlbedo = float3(0.0, 0.0, 0.0);
     float primaryGuideRoughness = 0.0;
+    float primaryGuideMaterialType = RT_PATH_RR_MATERIAL_OPAQUE;
     {
         // Primary opaque/terrain OR dynamic proxy cube hit. `primaryAttributes.proxy` selects the
         // flat proxy branch inside ResolveHitSurface; the box face normal comes from the proxy
@@ -2305,6 +2380,7 @@ void PathTraceRayGen()
         primaryGuideNormal = N;
         primaryGuideAlbedo = albedo;
         primaryGuideRoughness = roughness;
+        primaryGuideMaterialType = PrimaryRRMaterialType(P, primaryAttributes);
         // Proxy face records carry lightmap/brightness = 1.0, so this is 1.0 for proxies too.
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
@@ -2449,6 +2525,14 @@ void PathTraceRayGen()
     OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);
     OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);
     OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));
+    // Path-primary RR guides (u7..u9): resolved shading normal/roughness/material type and
+    // sqrt-encoded first-bounce diffuse/specular reflectance. The four RR signals above remain
+    // albedo-free; these are separate outputs consumed only by RR's guide descriptors.
+    OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,
+                                          primaryGuideMaterialType);
+    OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);
+    OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,
+                                                   primarySpecularF0));
 }
 
 [shader("closesthit")]

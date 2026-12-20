@@ -225,3 +225,14 @@ alpha, cutout/atlas/LabPBR/proxy logic are untouched.
 4. Guide is still block-average diffuse + scalar F0 only (no roughness/normal/coloured metal).
 5. The legacy alpha fallback is known-broken in-world; it exists only for an older DLL or a
    failed copy, and logs its use.
+
+## PT-01 follow-up (2026-12-21)
+
+The separate PT-01 work item implemented path-primary RR guides in
+[`PT-01-RR-PATH-GUIDES.md`](PT-01-RR-PATH-GUIDES.md). The path raygen now writes `u7..u9`
+(RGBA16F RR normals/roughness/material, sqrt diffuse albedo, sqrt specular albedo); the native
+path-trace RR handoff selects them in place of the shared raster G-buffer's normal/albedo views
+when present at the render size and falls back to the raster guides otherwise. `u4/u5` (NRC
+bridge), `u6` (dedicated preview guide), the four albedo-free RR signals and the Java preview
+reapply are unchanged. Residual item 3 above (RR still consumes raster guides) is therefore
+superseded for the path-trace route; GPU/live validation remains open.

@@ -36,7 +36,7 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use redstone_diag::evidence;
+use redstone_diag::{counter, evidence};
 use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
 use redstone_gpu::{
     CommandSync, Device, GpuFormat, ResourceUse, Texture, TextureDescription, TextureUsage,
@@ -500,6 +500,9 @@ pub struct RayRegenRuntime {
     /// Last four-signal path-trace dispatch size, so a resize (or skipped frame after one)
     /// cannot silently reuse history from an incompatible render target.
     last_path_trace_size: Option<(u32, u32)>,
+    /// Bit 0/1: the path-primary/raster path-trace RR guide source has already produced its
+    /// one-shot `RR guides=...` evidence line.
+    path_trace_guide_source_logged: u8,
 }
 
 impl Default for RayRegenRuntime {
@@ -558,6 +561,7 @@ impl RayRegenRuntime {
             last_live_size: None,
             last_live_route: None,
             last_path_trace_size: None,
+            path_trace_guide_source_logged: 0,
         }
     }
 
@@ -1181,12 +1185,15 @@ impl RayRegenRuntime {
 
     /// One four-signal path-trace RR dispatch through the SEH guard.
     ///
-    /// Requires the shared G-buffer guides (normals include roughness; diffuse/specular albedo
-    /// and motion/depth are already the RR guide format, sqrt-encoded unless the opt-in
-    /// `NON_ENCODED_ALBEDO` flag is set; this dispatch deliberately does not set it). The caller
-    /// opens the command list, transitions the signal targets to their compute states and owns
-    /// the lifetime of every resource. A provider fault is latched by the runtime exactly like
-    /// the single-signal route.
+    /// Requires the shared G-buffer guides for linear depth and motion vectors (and as the
+    /// fallback for normals/albedo). When `inputs.path_guides` is present at the render size,
+    /// its path-primary normals (octa RG, roughness B, material type A), sqrt-encoded diffuse
+    /// albedo and sqrt-encoded specular albedo replace the shared G-buffer's normal/albedo
+    /// views. The path-trace dispatch deliberately does not set `NON_ENCODED_ALBEDO`: both the
+    /// path-primary and raster albedo guides use FFX's default sqrt encoding. The caller opens
+    /// the command list, transitions the guide/signal textures and owns the lifetime of every
+    /// resource on the same command list. A provider fault is latched by the runtime exactly
+    /// like the single-signal route.
     ///
     /// The path shader emits first-bounce-albedo-free signals (AMD RR 1.2.1 `denoising.md`
     /// 5.1.1) and carries its primary-hit guide in the preserved direct-signal alpha channels;
@@ -1214,6 +1221,68 @@ impl RayRegenRuntime {
         let library = self.library.as_ref().ok_or(FfxError::NotLoaded)?;
         let list = open_list(inputs.context)?;
 
+        // PT-01 guide selection: normals/diffuse/specular come from the path raygen's
+        // full-resolution guides when they exist and match this render size. Depth and motion
+        // are not path-primary outputs and always come from the shared G-buffer. An absent or
+        // size-mismatched path set falls back to the raster G-buffer views for all three.
+        let path_primary = inputs.path_guides.as_ref();
+        let path_primary_size = path_primary.and_then(|guides| {
+            common_guide_extent([
+                guides.normals,
+                guides.diffuse_albedo,
+                guides.specular_albedo,
+            ])
+        });
+        let raster_guide_size = common_guide_extent([
+            inputs.guides.normals,
+            inputs.guides.diffuse_albedo,
+            inputs.guides.specular_albedo,
+            inputs.guides.linear_depth,
+            inputs.guides.motion,
+        ]);
+        let guide_source =
+            choose_path_trace_guide_source((w, h), path_primary_size, raster_guide_size)?;
+        let (guide_normals, guide_diffuse, guide_specular) = match (guide_source, path_primary) {
+            (PathTraceGuideSource::PathPrimary, Some(guides)) => (
+                guides.normals,
+                guides.diffuse_albedo,
+                guides.specular_albedo,
+            ),
+            _ => (
+                inputs.guides.normals,
+                inputs.guides.diffuse_albedo,
+                inputs.guides.specular_albedo,
+            ),
+        };
+        let source_bit = match guide_source {
+            PathTraceGuideSource::PathPrimary => 1u8,
+            PathTraceGuideSource::RasterFallback => 2u8,
+        };
+        if self.path_trace_guide_source_logged & source_bit == 0 {
+            self.path_trace_guide_source_logged |= source_bit;
+            match guide_source {
+                PathTraceGuideSource::PathPrimary => evidence(format!(
+                    "[rt-denoise] path-trace RR guides=path-primary {w}x{h}: normals=u7 RGBA16F \
+                     (octa RG|roughness B|normalised material A), diffuseAlbedo=u8 RGBA16F \
+                     (sqrt RGB), specularAlbedo=u9 RGBA16F (sqrt RGB); depth/motion=shared \
+                     G-buffer"
+                )),
+                PathTraceGuideSource::RasterFallback => evidence(format!(
+                    "[rt-denoise] path-trace RR guides=raster {w}x{h}: path-primary guides \
+                     unavailable or size-mismatched; using shared G-buffer normals/diffuseAlbedo/\
+                     specularAlbedo (depth/motion are always shared G-buffer)"
+                )),
+            };
+        }
+        match guide_source {
+            PathTraceGuideSource::PathPrimary => {
+                counter!("rt.path_trace.rr_guides.path_primary").inc();
+            }
+            PathTraceGuideSource::RasterFallback => {
+                counter!("rt.path_trace.rr_guides.raster").inc();
+            }
+        }
+
         let linear_depth = unsafe {
             guide_resource(
                 "linearDepth",
@@ -1231,21 +1300,21 @@ impl RayRegenRuntime {
         let normals = unsafe {
             guide_resource(
                 "normals",
-                inputs.guides.normals.raw(),
+                guide_normals.raw(),
                 FFX_API_RESOURCE_STATE_COMPUTE_READ,
             )
         }?;
         let diffuse_albedo = unsafe {
             guide_resource(
                 "diffuseAlbedo",
-                inputs.guides.diffuse_albedo.raw(),
+                guide_diffuse.raw(),
                 FFX_API_RESOURCE_STATE_COMPUTE_READ,
             )
         }?;
         let specular_albedo = unsafe {
             guide_resource(
                 "specularAlbedo",
-                inputs.guides.specular_albedo.raw(),
+                guide_specular.raw(),
                 FFX_API_RESOURCE_STATE_COMPUTE_READ,
             )
         }?;
@@ -1376,10 +1445,10 @@ impl RayRegenRuntime {
                 height: h,
             },
             frame_index: self.frame_index,
-            // Only RESET is ever set here. The albedo guides above are the shared G-buffer's
-            // sqrt-encoded textures, so `FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO` must stay
-            // clear; the path shader's own first-bounce guide lives in the signal alphas and
-            // is decoded by the Java composite, never by the denoiser.
+            // Only RESET is ever set here. Both the path-primary (u8/u9) and shared G-buffer
+            // albedo guides are sqrt-encoded, so `FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO`
+            // must stay clear. The path shader's separate first-bounce preview guide lives in
+            // u6 and is decoded by the Java composite, never by the denoiser.
             flags: if reset {
                 FFX_DENOISER_DISPATCH_RESET
             } else {
@@ -1396,9 +1465,11 @@ impl RayRegenRuntime {
                 let line = format!(
                     "[rt-denoise] path-trace 4-signal dispatch ok: {w}x{h} \
                      signals=direct_diffuse|direct_specular|indirect_diffuse|indirect_specular \
-                     in/out=RGBA16F frame={} reset={} provider='{}' ({millis:.2} ms, dispatches={})",
+                     in/out=RGBA16F frame={} reset={} guides={} provider='{}' ({millis:.2} ms, \
+                     dispatches={})",
                     desc.frame_index,
                     u8::from(reset),
+                    guide_source.name(),
                     self.provider
                         .as_ref()
                         .map_or("(unknown)", |provider| provider.name.as_str()),
@@ -2408,6 +2479,77 @@ pub struct GbufferGuides<'a> {
     pub motion: &'a Texture,
 }
 
+/// Path-primary guide views handed to the four-signal path-trace RR dispatch. All three are
+/// RGBA16F at the path-trace render size; the raygen writes them in the layouts documented on
+/// `FfxApiResource` (`ffx_denoiser.h`):
+/// * normals: octahedral normal in RG (0..1), linear roughness in B, normalised material type A;
+/// * diffuse_albedo: sqrt-encoded linear diffuse albedo RGB;
+/// * specular_albedo: sqrt-encoded linear specular F0 RGB (replicated for scalar-F0).
+///
+/// Linear depth and motion vectors are not produced by the path raygen; those two always come
+/// from the shared G-buffer passed alongside this set.
+pub struct PathPrimaryGuides<'a> {
+    pub normals: &'a Texture,
+    pub diffuse_albedo: &'a Texture,
+    pub specular_albedo: &'a Texture,
+}
+
+/// Which guide set the path-trace RR dispatch binds for normals/diffuse/specular albedo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathTraceGuideSource {
+    /// Full-resolution path-primary hit guides (`u7..u9`), written by the same command list's
+    /// path-trace raygen immediately before RR.
+    PathPrimary,
+    /// Shared raster-derived G-buffer views: the documented fallback when the path guides are
+    /// absent, not yet created, or size-mismatched.
+    RasterFallback,
+}
+
+impl PathTraceGuideSource {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PathPrimary => "path-primary",
+            Self::RasterFallback => "raster",
+        }
+    }
+}
+
+/// Pick the path-trace RR guide source before any FFX call. `path_primary_size` is `Some` only
+/// when all three path guide textures exist and agree on one extent; `raster_guide_size` is the
+/// common extent of the five shared G-buffer guides. A matching path-primary set wins; a
+/// missing/mismatched set falls back to a size-matching raster set; neither matching is an error
+/// rather than handing FFX a wrong-size guide.
+pub fn choose_path_trace_guide_source(
+    render_size: (u32, u32),
+    path_primary_size: Option<(u32, u32)>,
+    raster_guide_size: Option<(u32, u32)>,
+) -> Result<PathTraceGuideSource, FfxError> {
+    if path_primary_size == Some(render_size) {
+        Ok(PathTraceGuideSource::PathPrimary)
+    } else if raster_guide_size == Some(render_size) {
+        Ok(PathTraceGuideSource::RasterFallback)
+    } else {
+        Err(FfxError::Argument {
+            message: format!(
+                "RayRegen path trace: no guide set at {}x{} (path-primary={path_primary_size:?}, \
+                 raster={raster_guide_size:?})",
+                render_size.0, render_size.1
+            ),
+        })
+    }
+}
+
+/// Common extent of a guide set, or `None` if the set is empty or its textures disagree.
+fn common_guide_extent<'a>(textures: impl IntoIterator<Item = &'a Texture>) -> Option<(u32, u32)> {
+    let mut textures = textures.into_iter();
+    let first = textures.next()?;
+    let extent = (first.width(), first.height());
+    textures
+        .all(|texture| texture.width() == extent.0 && texture.height() == extent.1)
+        .then_some(extent)
+}
+
 /// Everything one live `dx12RtDenoiseDispatch` needs.
 pub struct LiveDispatchInputs<'a> {
     /// The game's open command list, owned by the W2 command context (the runtime records the
@@ -2454,8 +2596,10 @@ pub struct LiveDispatchStats {
 ///
 /// `signals_in` / `signals_out` are in AMD's canonical order:
 /// `[DIRECT_DIFFUSE, DIRECT_SPECULAR, INDIRECT_DIFFUSE, INDIRECT_SPECULAR]`. All eight textures
-/// are RGBA16F at `render_size`; the guide set is the shared G-buffer guide slot (still
-/// raster-derived — path-owned guides are the separate PT-01 work item). The signal RGB is the
+/// are RGBA16F at `render_size`. The shared G-buffer guide slot supplies linear depth and motion
+/// vectors and is also the fallback for normals/albedo; when `path_guides` is present at
+/// `render_size`, its path-primary views replace the G-buffer normals, diffuse albedo and
+/// specular albedo guides (PT-01). The signal RGB is the
 /// first-bounce-albedo-free radiance contract (AMD RR 1.2.1 `denoising.md` 5.1.1): the path
 /// shader removes first-bounce diffuse albedo and first-bounce specular F0 from every signal,
 /// keeps subsequent-bounce albedo, and carries its primary-hit guide
@@ -2472,6 +2616,9 @@ pub struct LiveDispatchStats {
 pub struct PathTraceDenoiseInputs<'a> {
     pub context: &'a mut CommandContext,
     pub guides: GbufferGuides<'a>,
+    /// Path-primary normals/diffuse/specular guide views (`u7..u9` in the path pipeline), or
+    /// `None` to use the shared G-buffer views for all three. Size mismatches also fall back.
+    pub path_guides: Option<PathPrimaryGuides<'a>>,
     pub signals_in: [&'a Texture; 4],
     pub signals_out: [&'a Texture; 4],
     pub render_size: (u32, u32),
@@ -5198,6 +5345,115 @@ mod tests {
             assert!(
                 java_pass.contains(token),
                 "Java composite missing reapply token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_trace_rr_guide_selection_prefers_path_primary_and_falls_back_to_raster() {
+        use super::{PathTraceGuideSource, choose_path_trace_guide_source};
+
+        assert_eq!(
+            choose_path_trace_guide_source((1280, 720), Some((1280, 720)), Some((1280, 720)))
+                .expect("matching path guides"),
+            PathTraceGuideSource::PathPrimary,
+            "path-primary guides win when present at the render size"
+        );
+        assert_eq!(
+            choose_path_trace_guide_source((1280, 720), Some((1280, 720)), None)
+                .expect("path guides without a raster match"),
+            PathTraceGuideSource::PathPrimary
+        );
+        assert_eq!(
+            choose_path_trace_guide_source((1280, 720), None, Some((1280, 720)))
+                .expect("missing path guides"),
+            PathTraceGuideSource::RasterFallback,
+            "before the path guides exist the shared G-buffer guides are used"
+        );
+        for stale in [(640, 360), (1280, 1080), (2560, 1440)] {
+            assert_eq!(
+                choose_path_trace_guide_source((1280, 720), Some(stale), Some((1280, 720)))
+                    .expect("size-mismatched path guides"),
+                PathTraceGuideSource::RasterFallback,
+                "a stale path guide size must never be handed to FFX; fall back to raster"
+            );
+        }
+        assert!(choose_path_trace_guide_source((1280, 720), None, Some((640, 360))).is_err());
+        assert!(
+            choose_path_trace_guide_source((1280, 720), Some((640, 360)), None).is_err(),
+            "neither guide set matching the render size is a clear error"
+        );
+        assert_eq!(PathTraceGuideSource::PathPrimary.name(), "path-primary");
+        assert_eq!(PathTraceGuideSource::RasterFallback.name(), "raster");
+    }
+
+    #[test]
+    fn path_trace_rr_guide_handoff_is_pinned_across_ffx_and_native() {
+        let source = include_str!("rayregen.rs");
+        let start = source
+            .find("pub fn dispatch_path_trace(")
+            .expect("dispatch_path_trace");
+        let end = source[start..]
+            .find("pub fn status_text(")
+            .map(|offset| start + offset)
+            .expect("status_text follows dispatch_path_trace");
+        let body = &source[start..end];
+        let code_lines: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for token in [
+            "inputs.path_guides.as_ref()",
+            "choose_path_trace_guide_source((w, h), path_primary_size, raster_guide_size)?",
+            "PathTraceGuideSource::PathPrimary",
+            "PathTraceGuideSource::RasterFallback",
+            "inputs.guides.normals,",
+            "inputs.guides.diffuse_albedo,",
+            "inputs.guides.specular_albedo,",
+            "inputs.guides.linear_depth.raw()",
+            "inputs.guides.motion.raw()",
+            "guide_normals.raw()",
+            "guide_diffuse.raw()",
+            "guide_specular.raw()",
+            "path-trace RR guides=path-primary",
+            "path-trace RR guides=raster",
+            "counter!(\"rt.path_trace.rr_guides.path_primary\").inc();",
+            "counter!(\"rt.path_trace.rr_guides.raster\").inc();",
+            "self.path_trace_guide_source_logged & source_bit == 0",
+        ] {
+            assert!(
+                body.contains(token) || source.contains(token),
+                "rayregen missing path-trace RR guide token: {token}"
+            );
+        }
+        assert!(
+            !code_lines.contains("NON_ENCODED_ALBEDO"),
+            "path-trace RR guides stay sqrt-encoded; both path and raster albedo use sqrt"
+        );
+        assert!(source.contains("pub path_guides: Option<PathPrimaryGuides<'a>>,"));
+        assert!(source.contains("pub struct PathPrimaryGuides<'a> {"));
+        assert!(source.contains("pub normals: &'a Texture,"));
+        assert!(source.contains("pub diffuse_albedo: &'a Texture,"));
+        assert!(source.contains("pub specular_albedo: &'a Texture,"));
+
+        let native = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read native state.rs");
+        for token in [
+            "let path_guides = pipeline",
+            ".path_rr_guides()",
+            "redstone_ffx::rayregen::PathPrimaryGuides {",
+            "normals,",
+            "diffuse_albedo,",
+            "specular_albedo,",
+            "path_guides,",
+        ] {
+            assert!(
+                native.contains(token),
+                "native path-trace RR handoff missing token: {token}"
             );
         }
     }
