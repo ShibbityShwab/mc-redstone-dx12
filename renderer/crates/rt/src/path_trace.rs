@@ -3,7 +3,8 @@
 //! Wired through `redstone-native` (`dx12RtDispatchPathTrace`) and Java only while the opt-in
 //! `rt_path_trace=1` route is active; the shipped default (`rt_path_trace=0`) never allocates or
 //! dispatches it. It remains a prototype renderer (block-average materials, dynamic entity/particle
-//! proxy cubes in the main TLAS, primary-only dielectric transport, shared G-buffer guides for RR).
+//! proxy cubes in the main TLAS, primary dielectric transport plus bounded one-event secondary
+//! dielectric transport, shared G-buffer guides for RR).
 //! The four-signal output
 //! follows AMD RR 1.2.1's albedo-free contract: see `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`,
 //! the guide pack/unpack helpers below, and `rt_path_trace.hlsl`.
@@ -1357,6 +1358,161 @@ pub fn absorb_through(
 }
 
 // ---------------------------------------------------------------------------
+// P-022b secondary dielectric transport: CPU mirrors of the shader's trace-mode and bounded
+// exit decisions. A secondary ray tests both TLAS families and resolves at most one new
+// dielectric interface; both of that event's outgoing branches then trace opaque geometry/sky
+// only (no recursive dielectric entry).
+// ---------------------------------------------------------------------------
+
+/// Maximum dielectric interfaces a single secondary ray may resolve. The HLSL helper's two
+/// outgoing branches call `TraceOpaqueSecondaryRadiance`, which traces only `Scene`; there is no
+/// recursive call back into `ShadeDielectricSecondary`.
+pub const SECONDARY_DIELECTRIC_MAX_ENTRIES: u32 = 1;
+/// Maximum exit/TIR probes inside one secondary dielectric event. Mirrors the shared
+/// `RT_PATH_DIELECTRIC_MAX_EXIT` bound in the shader.
+pub const SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS: u32 = DIELECTRIC_MAX_EXIT_ITERATIONS;
+/// Worst-case TLAS intersection calls for one secondary ray that hits the dielectric family:
+/// two nearest-hit probes (`Scene` + `WaterScene`), one opaque reflection probe, up to four
+/// `WaterScene` exit/TIR probes, and one opaque transmission probe.
+pub const SECONDARY_DIELECTRIC_TRACE_CALLS: u32 =
+    2 + 1 + SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS + 1;
+
+/// Which surface family a secondary ray sees after testing both TLASes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondaryHitSurface {
+    /// The nearest hit is on the opaque `Scene` TLAS (SOLID/CUTOUT/proxy families).
+    Opaque,
+    /// The nearest hit is on the translucent `WaterScene` family (water/glass/ice classes).
+    Dielectric,
+}
+
+/// CPU mirror of the shader's `TraceSecondaryNearest` decision.
+///
+/// A water hit wins only when it exists and is strictly nearer than an opaque hit; a tie keeps
+/// the opaque hit, matching `water.t < opaque.t`. NaN compares false in HLSL, so a non-finite
+/// water distance cannot displace an opaque hit.
+pub fn choose_secondary_hit(
+    opaque_t: Option<f32>,
+    water_t: Option<f32>,
+) -> Option<SecondaryHitSurface> {
+    match (opaque_t, water_t) {
+        (None, None) => None,
+        (Some(_), None) => Some(SecondaryHitSurface::Opaque),
+        (None, Some(_)) => Some(SecondaryHitSurface::Dielectric),
+        (Some(opaque), Some(water)) if water < opaque => Some(SecondaryHitSurface::Dielectric),
+        (Some(_), Some(_)) => Some(SecondaryHitSurface::Opaque),
+    }
+}
+
+/// Probe of one bounded exit/TIR iteration in the secondary dielectric transport loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SecondaryExitProbe {
+    /// `WaterScene` returned no hit: the ray leaves the medium into the exterior/sky.
+    Miss,
+    /// The next layer-2 face belongs to a different optical medium family: not crossed as air.
+    OtherMedium {
+        /// Ray distance to that face.
+        distance: f32,
+    },
+    /// The next face in the entered medium family. Its cosine determines refraction vs TIR.
+    Interface {
+        /// Ray distance to the face.
+        distance: f32,
+        /// `saturate(dot(Ne, -exitDirection))` at the exit candidate.
+        cos_exit: f32,
+    },
+}
+
+/// CPU result of the bounded secondary exit loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SecondaryExitResult {
+    /// Fresnel transmission product for the accepted exit (`0` if blocked/exhausted).
+    pub transmission: f32,
+    /// Accumulated inside path length (or `max_thickness` for an immediate miss).
+    pub path_length: f32,
+    /// Whether a non-TIR exit interface was accepted.
+    pub exited: bool,
+    /// Whether an exit face belonged to another medium family (no exterior leak).
+    pub blocked_by_other_medium: bool,
+    /// Whether all exit/TIR iterations were consumed without exiting or being blocked.
+    pub exhausted: bool,
+    /// Exit-loop iterations executed.
+    pub iterations: u32,
+    /// Number of internal total-internal-reflection bounces followed.
+    pub tir_bounces: u32,
+}
+
+/// CPU mirror of the bounded exit/TIR loop in `ShadeDielectricSecondary`.
+///
+/// `probes` is the sequence of `WaterScene` outcomes; missing tail probes behave like `Miss`,
+/// exactly as a ray that runs out of geometry. `max_iterations` is explicit so tests can pin the
+/// shader's `RT_PATH_DIELECTRIC_MAX_EXIT` cap. The loop accumulates distance, reflects on TIR,
+/// accepts only a non-TIR face in the same medium family, and zeroes transmission when another
+/// family blocks the exit or the iteration cap is exhausted.
+pub fn trace_secondary_exit(
+    optics: DielectricOptics,
+    probes: &[SecondaryExitProbe],
+    max_iterations: u32,
+) -> SecondaryExitResult {
+    let mut transmission = 1.0f32;
+    let mut path_length = 0.0f32;
+    let mut exited = false;
+    let mut blocked_by_other_medium = false;
+    let mut loop_completed = true;
+    let mut iterations = 0u32;
+    let mut tir_bounces = 0u32;
+
+    for index in 0..max_iterations as usize {
+        iterations += 1;
+        let probe = probes
+            .get(index)
+            .copied()
+            .unwrap_or(SecondaryExitProbe::Miss);
+        match probe {
+            SecondaryExitProbe::Miss => {
+                loop_completed = false;
+                break;
+            }
+            SecondaryExitProbe::OtherMedium { distance } => {
+                path_length += distance.max(0.0);
+                blocked_by_other_medium = true;
+                loop_completed = false;
+                break;
+            }
+            SecondaryExitProbe::Interface { distance, cos_exit } => {
+                path_length += distance.max(0.0);
+                let cos_exit = cos_exit.clamp(0.0, 1.0);
+                let k = 1.0 - optics.ior * optics.ior * (1.0 - cos_exit * cos_exit);
+                if k >= 0.0 {
+                    let exit_f = dielectric_fresnel(optics.ior, cos_exit);
+                    transmission = (1.0 - exit_f).clamp(0.0, 1.0);
+                    exited = true;
+                    loop_completed = false;
+                    break;
+                }
+                tir_bounces += 1;
+            }
+        }
+    }
+
+    if loop_completed || blocked_by_other_medium {
+        transmission = 0.0;
+    }
+    if !exited && path_length <= 0.0 {
+        path_length = optics.max_thickness;
+    }
+    SecondaryExitResult {
+        transmission,
+        path_length,
+        exited,
+        blocked_by_other_medium,
+        exhausted: loop_completed && !blocked_by_other_medium,
+        iterations,
+        tir_bounces,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Shared sky / atmosphere radiance: CPU oracle for the HLSL `SkyRadiance()` in
 // rt_path_trace.hlsl (and the shared model ported from `SKY_REPLACE_PS` in
 // Dx12RtShadowDriver.java). Keep the two implementations in step; the GPU probe
@@ -1866,11 +2022,12 @@ pub fn block_face_normal(point: [f32; 3], incoming_direction: [f32; 3]) -> [f32;
 
 /// CPU worst-case ray/output budget for one frame of the prototype.
 ///
-/// Per primary pixel: two TLAS intersections (opaque + water), then `max_bounces`
-/// continuation rays. Every visited vertex (`max_bounces + 1`, including the primary hit)
-/// issues one sun-cone ray and up to `min(light_count, 8)` block-light shadow rays. This is an
-/// upper bound; sky pixels and early terminations issue fewer rays. It is arithmetic, not a
-/// measurement of RX 9070 XT throughput.
+/// The [`Self::rays_per_pixel`] baseline counts two primary TLAS intersections, `max_bounces`
+/// continuation rays, and shadow rays for `max_bounces + 1` opaque NEE vertices. The P-022b
+/// bounded secondary dielectric transport adds a hard-capped number of extra intersection calls
+/// and opaque NEE vertices; [`Self::rays_per_pixel_with_secondary_dielectrics`] includes them.
+/// Both are arithmetic upper bounds: sky pixels and early terminations issue fewer rays. They are
+/// not a measurement of RX 9070 XT throughput.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PathTraceBudget {
     /// Internal render width.
@@ -1899,13 +2056,14 @@ impl PathTraceBudget {
         1 + u64::from(self.light_count.min(PATH_TRACE_LIGHT_MAX as u32))
     }
 
-    /// Worst-case rays per pixel (2 primary intersections + continuations + shadow rays).
+    /// Opaque-only baseline rays per pixel (2 primary intersections + continuations + shadow
+    /// rays), before the P-022b secondary dielectric calls.
     pub fn rays_per_pixel(&self) -> u64 {
         2 + u64::from(self.max_bounces)
             + u64::from(self.max_bounces + 1) * self.shadow_rays_per_vertex()
     }
 
-    /// Worst-case total rays for one frame.
+    /// Opaque-only baseline total rays for one frame.
     pub fn rays_per_frame(&self) -> u64 {
         self.pixels() * self.rays_per_pixel()
     }
@@ -1913,6 +2071,40 @@ impl PathTraceBudget {
     /// Rays per second needed to sustain `fps`.
     pub fn rays_per_second(&self, fps: f64) -> f64 {
         self.rays_per_frame() as f64 * fps
+    }
+
+    /// Worst-case rays per pixel including the bounded P-022b secondary dielectric transport.
+    ///
+    /// * Opaque primary: the last continuation may hit a dielectric surface, spending
+    ///   [`SECONDARY_DIELECTRIC_TRACE_CALLS`] intersections and up to two opaque NEE vertices
+    ///   instead of the one continuation intersection / one vertex. Earlier bounces stay opaque.
+    /// * Dielectric primary: its reflection ray and post-exit transmission ray may both resolve a
+    ///   secondary dielectric event, and its own exit loop costs up to
+    ///   [`DIELECTRIC_MAX_EXIT_ITERATIONS`] probes. Each event can add up to two opaque NEE
+    ///   vertices (reflected hit, transmitted hit).
+    ///
+    /// The result is `max(opaque path, dielectric primary path)`; there are no recursive
+    /// dielectric entries because secondary outgoing branches trace only `Scene`/sky.
+    pub fn rays_per_pixel_with_secondary_dielectrics(&self) -> u64 {
+        let shadow = self.shadow_rays_per_vertex();
+        let bounces = u64::from(self.max_bounces);
+        let opaque = if bounces == 0 {
+            2 + shadow
+        } else {
+            // 2 primary + (bounces - 1) opaque continuations + one dielectric continuation
+            // plus primary, opaque, and two dielectric-NEE vertices.
+            bounces + 1 + u64::from(SECONDARY_DIELECTRIC_TRACE_CALLS) + (bounces + 2) * shadow
+        };
+        let dielectric_primary = 2
+            + u64::from(DIELECTRIC_MAX_EXIT_ITERATIONS)
+            + 2 * u64::from(SECONDARY_DIELECTRIC_TRACE_CALLS)
+            + 4 * shadow;
+        opaque.max(dielectric_primary)
+    }
+
+    /// Worst-case total rays for one frame including bounded secondary dielectric transport.
+    pub fn rays_per_frame_with_secondary_dielectrics(&self) -> u64 {
+        self.pixels() * self.rays_per_pixel_with_secondary_dielectrics()
     }
 }
 
@@ -2509,9 +2701,11 @@ mod tests {
             "ResolveAtlasAlbedo(attributes, footprint, albedo);",
             // Ray-cone footprint propagation and AnyHit origin hints through the payload.
             "payload.atlas_footprint = atlasFootprintHint;",
-            "rp.atlas_footprint = surfaceFootprint;",
-            "tp.atlas_footprint = surfaceFootprint;",
-            "next.atlas_footprint = surfaceFootprint;",
+            // P-022b: secondary dual-TLAS rays and the opaque post-dielectric branch copy the
+            // origin footprint into their payloads through the shared helpers.
+            "opaque.atlas_footprint = atlasFootprintHint;",
+            "water.atlas_footprint = atlasFootprintHint;",
+            "hit.atlas_footprint = originFootprint;",
             "surfaceFootprint += next.t * pixelAngle;",
             "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
         ] {
@@ -2924,7 +3118,12 @@ mod tests {
         // primary, reflection, transmission, diffuse and shadow rays would otherwise ignore the
         // cutout alpha test. SOLID geometry stays opaque by its BLAS geometry flag + hit group.
         let calls: Vec<&str> = shader.split("TraceRay(").skip(1).collect();
-        assert_eq!(calls.len(), 7, "expected seven TraceRay call sites");
+        assert_eq!(
+            calls.len(),
+            8,
+            "expected eight TraceRay call sites (2 primary, shadow, 2 dual-TLAS nearest, \
+             opaque post-dielectric branch, primary dielectric exit loop, secondary dielectric exit loop)"
+        );
         for call in &calls {
             let end = call.find(");").expect("TraceRay call is terminated");
             assert!(
@@ -3142,8 +3341,10 @@ mod tests {
             "const float3 sky = min(max(SkyRadiance(primary), 0.0), float3(firefly, firefly, firefly));",
             "OutDirectDiffuse[pix] = float4(sky, 0.0);",
             "OutDirectSpecular[pix] = zero;",
-            // Secondary sky lookups: dielectric reflection, dielectric transmission, indirect.
-            "float3 radiance = SkyRadiance(R);",
+            // Secondary sky lookups: opaque post-dielectric branch, primary dielectric reflection,
+            // primary dielectric transmission and indirect escape.
+            "if (hit.instance == 0u) return SkyRadiance(direction);",
+            "radiance = SkyRadiance(R);",
             "radiance = SkyRadiance(exitDirection);",
             "const float3 radiance = throughput * SkyRadiance(L);",
         ] {
@@ -3156,7 +3357,7 @@ mod tests {
             !source.contains("lerp(SkyHorizon.rgb * SkyHorizon.w, SkyZenith.rgb * SkyZenith.w, w)"),
             "the placeholder two-colour SkyRadiance must stay removed"
         );
-        // Only the definition and the four explicit miss sites may call SkyRadiance.
+        // Only the definition and the five explicit miss sites may call SkyRadiance.
         // Comments are excluded by counting the call form `SkyRadiance(` in code lines that
         // do not start with a comment marker.
         let calls = source
@@ -3166,8 +3367,9 @@ mod tests {
             .filter(|line| !line.contains("float3 SkyRadiance(float3 dir)"))
             .count();
         assert_eq!(
-            calls, 4,
-            "expected exactly primary + reflection + transmission + indirect SkyRadiance calls"
+            calls, 5,
+            "expected exactly primary + secondary opaque + reflection + transmission + indirect \
+             SkyRadiance calls"
         );
     }
 
@@ -3613,6 +3815,193 @@ mod tests {
     }
 
     #[test]
+    fn secondary_dielectric_trace_mode_tests_both_tlas_families_and_is_bounded() {
+        use SecondaryHitSurface::{Dielectric, Opaque};
+        assert_eq!(choose_secondary_hit(None, None), None);
+        assert_eq!(choose_secondary_hit(Some(4.0), None), Some(Opaque));
+        assert_eq!(choose_secondary_hit(None, Some(4.0)), Some(Dielectric));
+        assert_eq!(choose_secondary_hit(Some(4.0), Some(3.5)), Some(Dielectric));
+        assert_eq!(choose_secondary_hit(Some(3.5), Some(4.0)), Some(Opaque));
+        // `water.t < opaque.t` keeps the opaque hit on an exact tie.
+        assert_eq!(choose_secondary_hit(Some(4.0), Some(4.0)), Some(Opaque));
+        // A non-finite water distance compares false in HLSL and cannot displace an opaque hit.
+        assert_eq!(
+            choose_secondary_hit(Some(4.0), Some(f32::NAN)),
+            Some(Opaque)
+        );
+        assert_eq!(choose_secondary_hit(None, Some(f32::NAN)), Some(Dielectric));
+
+        assert_eq!(SECONDARY_DIELECTRIC_MAX_ENTRIES, 1);
+        assert_eq!(
+            SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS,
+            DIELECTRIC_MAX_EXIT_ITERATIONS
+        );
+        assert_eq!(
+            SECONDARY_DIELECTRIC_TRACE_CALLS,
+            2 + 1 + SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS + 1
+        );
+        assert_eq!(SECONDARY_DIELECTRIC_TRACE_CALLS, 8);
+    }
+
+    #[test]
+    fn secondary_dielectric_exit_loop_handles_tir_media_and_max_depth() {
+        let glass = dielectric_optics(OpticalClass::Glass.flag_bits(), true);
+        let max_iterations = SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS;
+
+        // A ray that finds no exit face leaves to sky with the bounded slab absorption distance.
+        let miss = trace_secondary_exit(glass, &[SecondaryExitProbe::Miss], max_iterations);
+        assert!(!miss.exited && !miss.blocked_by_other_medium && !miss.exhausted);
+        assert_eq!(miss.transmission, 1.0);
+        assert_eq!(miss.iterations, 1);
+        assert_eq!(miss.path_length, glass.max_thickness);
+
+        // cos_exit = 0.2 is above glass's critical angle (TIR); cos_exit = 0.8 refracts out.
+        let exited = trace_secondary_exit(
+            glass,
+            &[
+                SecondaryExitProbe::Interface {
+                    distance: 0.4,
+                    cos_exit: 0.2,
+                },
+                SecondaryExitProbe::Interface {
+                    distance: 0.6,
+                    cos_exit: 0.8,
+                },
+            ],
+            max_iterations,
+        );
+        assert!(exited.exited && !exited.blocked_by_other_medium && !exited.exhausted);
+        assert_eq!(exited.iterations, 2);
+        assert_eq!(exited.tir_bounces, 1);
+        assert!((exited.path_length - 1.0).abs() < 1e-6);
+        let expected_exit = 1.0 - dielectric_fresnel(glass.ior, 0.8);
+        assert!((exited.transmission - expected_exit).abs() < 1e-5);
+        // Entry reflection plus both transmitted interfaces cannot exceed unit energy.
+        let entry_f = dielectric_fresnel(1.0 / glass.ior, 0.7);
+        assert!(entry_f + (1.0 - entry_f) * exited.transmission <= 1.0 + 1e-5);
+        let absorbed = absorb_through(
+            [1.0, 1.0, 1.0],
+            exited.path_length,
+            glass.absorption,
+            glass.max_thickness,
+        );
+        assert!(
+            absorbed
+                .iter()
+                .all(|value| value.is_finite() && *value > 0.9 && *value <= 1.0)
+        );
+
+        // A second medium family is not crossed as air; the path contributes zero transmission
+        // while retaining the accumulated inside distance for diagnostics.
+        let blocked = trace_secondary_exit(
+            glass,
+            &[
+                SecondaryExitProbe::Interface {
+                    distance: 0.3,
+                    cos_exit: 0.2,
+                },
+                SecondaryExitProbe::OtherMedium { distance: 0.2 },
+            ],
+            max_iterations,
+        );
+        assert!(!blocked.exited && blocked.blocked_by_other_medium && !blocked.exhausted);
+        assert_eq!(blocked.transmission, 0.0);
+        assert_eq!(blocked.tir_bounces, 1);
+        assert_eq!(blocked.iterations, 2);
+        assert!((blocked.path_length - 0.5).abs() < 1e-6);
+
+        // Four TIR faces exhaust the hard cap instead of leaking out of the medium.
+        let tir_probe = SecondaryExitProbe::Interface {
+            distance: 0.25,
+            cos_exit: 0.1,
+        };
+        let exhausted = trace_secondary_exit(glass, &[tir_probe; 4], 4);
+        assert!(exhausted.exhausted && !exhausted.exited && !exhausted.blocked_by_other_medium);
+        assert_eq!(exhausted.transmission, 0.0);
+        assert_eq!(exhausted.iterations, 4);
+        assert_eq!(exhausted.tir_bounces, 4);
+        assert!((exhausted.path_length - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn secondary_dielectric_source_contract_pins_dual_tlas_and_non_recursive_branches() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "bool TraceSecondaryNearest(",
+            "return water.instance != 0u && (opaque.instance == 0u || water.t < opaque.t);",
+            "float3 TraceOpaqueSecondaryRadiance(",
+            "float3 ShadeDielectricSecondary(",
+            "const bool reflectionHitsWater = TraceSecondaryNearest(",
+            "const bool transmissionHitsWater = TraceSecondaryNearest(",
+            "const bool nextHitsWater = TraceSecondaryNearest(",
+            "radiance = ShadeDielectricSecondary(",
+            "radiance = F * reflected;",
+            "radiance += (1.0 - F) * exitTransmission * transmitted;",
+            "transmitted = AbsorbThrough(transmitted, exitDistance, optics.sigma,",
+            "const float3 radiance = throughput * ShadeDielectricSecondary(",
+            "firstContinuationDistance = nextWater.t;",
+            "if (firstLobe == 0) indirectDiffuse += radiance;",
+            "else indirectSpecular += radiance;",
+            // The primary water guide/transmission contract must remain in place.
+            "primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);",
+            "primarySpecularF0 = F;",
+            "directSpecular += radiance;",
+            "directDiffuse += radiance;",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing P-022b secondary dielectric token: {token}"
+            );
+        }
+
+        let opaque_start = shader
+            .find("float3 TraceOpaqueSecondaryRadiance(")
+            .expect("TraceOpaqueSecondaryRadiance definition");
+        let secondary_start = shader
+            .find("float3 ShadeDielectricSecondary(")
+            .expect("ShadeDielectricSecondary definition");
+        assert!(opaque_start < secondary_start);
+        let opaque_window = &shader[opaque_start..secondary_start];
+        assert!(
+            opaque_window.contains("TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,")
+        );
+        assert!(
+            !opaque_window.contains("WaterScene"),
+            "the post-dielectric opaque helper must not re-enter the water TLAS"
+        );
+        assert!(
+            !opaque_window.contains("ShadeDielectricSecondary("),
+            "the opaque helper must not recurse into dielectric transport"
+        );
+
+        let raygen_marker = "// Ray-gen";
+        let secondary_end = secondary_start
+            + shader[secondary_start..]
+                .find(raygen_marker)
+                .expect("Ray-gen marker");
+        let secondary_window = &shader[secondary_start..secondary_end];
+        let body_open = secondary_window
+            .find('{')
+            .expect("ShadeDielectricSecondary body");
+        let secondary_body = &secondary_window[body_open..];
+        assert!(
+            !secondary_body.contains("ShadeDielectricSecondary("),
+            "ShadeDielectricSecondary must not call itself recursively"
+        );
+        assert!(
+            !secondary_body.contains("TraceSecondaryNearest("),
+            "a secondary dielectric event must not recurse into the dual-TLAS nearest trace"
+        );
+        assert!(
+            secondary_body
+                .contains("TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,")
+        );
+        assert!(secondary_body.contains("internalBounce < RT_PATH_DIELECTRIC_MAX_EXIT"));
+        assert!(secondary_body.contains("TraceOpaqueSecondaryRadiance("));
+    }
+
+    #[test]
     fn optical_class_flag_contract_is_pinned_across_java_native_and_hlsl() {
         let java = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3971,6 +4360,33 @@ mod tests {
         // 2 primary + 0 continuation + 1 primary vertex * 1 sun ray.
         assert_eq!(no_lights.rays_per_pixel(), 3);
         assert_eq!(no_lights.rays_per_frame(), 2_764_800);
+
+        // P-022b bounded secondary dielectric transport: for two bounces and eight block
+        // lights the opaque path is 47 rays (11 intersections + 4 NEE vertices * 9 shadow
+        // rays) and the dielectric-primary path is 58 (2 primary + 4 exit probes + 2 secondary
+        // dielectric events * 8 trace calls + 4 NEE vertices * 9 shadow rays).
+        assert_eq!(
+            internal_720p.rays_per_pixel_with_secondary_dielectrics(),
+            58
+        );
+        assert_eq!(
+            internal_720p.rays_per_frame_with_secondary_dielectrics(),
+            53_452_800
+        );
+        // With no block lights and no indirect bounce the dielectric-primary worst case still
+        // bounds at 26 rays/pixel, not an unbounded recursion.
+        assert_eq!(no_lights.rays_per_pixel_with_secondary_dielectrics(), 26);
+        assert_eq!(
+            no_lights.rays_per_frame_with_secondary_dielectrics(),
+            23_961_600
+        );
+        // Four bounces let the opaque path overtake the dielectric-primary path: 13
+        // intersections + 6 NEE vertices * 9 = 67.
+        let four_bounces = PathTraceBudget {
+            max_bounces: 4,
+            ..internal_720p
+        };
+        assert_eq!(four_bounces.rays_per_pixel_with_secondary_dielectrics(), 67);
     }
 
     #[test]

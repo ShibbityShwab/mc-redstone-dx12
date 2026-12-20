@@ -62,10 +62,14 @@
 //     class in material flags bits 4..7 (water/flowing water, glass, stained/tinted
 //     glass, ice) with per-class IOR/roughness/absorption, exact unpolarised Fresnel,
 //     real face normals (attributes, then block-face fallback; no hardcoded +Y),
-//     a bounded TIR/exit loop and a same-medium exit check. Only primary transport
-//     through the entered medium is modelled: secondary reflection/transmission and
-//     continuations still trace only the opaque TLAS, exit internal reflection is
-//     omitted, and layered/adjacent media beyond the exit family check are not tracked;
+//     a bounded TIR/exit loop and a same-medium exit check. P-022b extends every
+//     secondary reflection / post-exit transmission / GI continuation ray to test
+//     both Scene and WaterScene and evaluate one bounded Fresnel reflection +
+//     transmission event on a nearer dielectric hit (same exit/TIR loop, same-family
+//     exit check, Beer-Lambert absorption). Secondary branches trace only the opaque
+//     TLAS/sky after that one dielectric event (no recursive dielectric entries), so
+//     layered/adjacent media beyond the entered exit and non-TIR exit reflection are
+//     still outside this slice;
 //   * the sun/block lights are direct NEE at every path vertex. Environment is
 //     the shared single-scattering Rayleigh/Mie atmosphere (SkyRadiance: sun
 //     disk + glow + night stars, no clouds or textures) used by primary sky
@@ -1661,6 +1665,184 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
 }
 
 // ---------------------------------------------------------------------------
+// P-022b: bounded secondary dielectric transport
+// ---------------------------------------------------------------------------
+
+// Trace both TLAS families for one secondary ray. Scene keeps its SOLID/CUTOUT and proxy
+// families (the cutout AnyHit is unchanged), and WaterScene supplies the layer-2 dielectric
+// family. A tie keeps the opaque hit, matching the primary selection rule. Return true when the
+// nearer hit belongs to WaterScene; the caller then shades it through ShadeDielectricSecondary.
+bool TraceSecondaryNearest(float3 origin, float3 direction, float tmin, float tmax,
+                           float atlasFootprintHint, out PathPayload opaque, out PathPayload water)
+{
+    opaque = MakePayload();
+    opaque.atlas_footprint = atlasFootprintHint;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = tmin;
+    ray.TMax = tmax;
+    TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+             0xFF, 0, 0, 0, ray, opaque);
+
+    water = MakePayload();
+    water.atlas_footprint = atlasFootprintHint;
+    TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+             0xFF, 0, 0, 0, ray, water);
+    return water.instance != 0u && (opaque.instance == 0u || water.t < opaque.t);
+}
+
+// Opaque/sky background for one secondary dielectric branch. This deliberately traces only
+// Scene: the secondary ray has already spent its one bounded dielectric event, so it must not
+// recurse into WaterScene. SUN/local-light NEE, proxy shading, atlas/LabPBR material resolution
+// and cutout AnyHit stay on the same shared helpers as every other opaque hit.
+float3 TraceOpaqueSecondaryRadiance(float3 origin, float3 direction, float tmin, float tmax,
+                                    float originFootprint, inout uint rng)
+{
+    PathPayload hit = MakePayload();
+    hit.atlas_footprint = originFootprint;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = tmin;
+    ray.TMax = tmax;
+    TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+             0xFF, 0, 0, 0, ray, hit);
+    if (hit.instance == 0u) return SkyRadiance(direction);
+
+    const float3 H = origin + direction * hit.t;
+    const HitAttributesSample attributes = SampleHitAttributes(
+        hit.instance, hit.primitive_index, hit.barycentrics, false);
+    float3 N = ResolveHitNormal(attributes, H, direction, BlockFaceNormal(H, direction));
+    float3 albedo;
+    float roughness;
+    float3 f0;
+    float3 emission;
+    const float footprint = originFootprint + hit.t * AtlasCameraPixelAngle();
+    ResolveHitSurface(H, hit.instance, attributes, footprint, N, albedo, roughness, f0, emission);
+    float3 dd;
+    float3 ds;
+    AddDirect(H, N, -direction, albedo, roughness, f0, true, footprint, rng, dd, ds);
+    return dd + ds + emission;
+}
+
+// Resolve one secondary dielectric hit completely (entry Fresnel split, reflected branch,
+// transmitted branch with bounded same-family exit/TIR loop and Beer-Lambert absorption). This
+// returns full radiance, unlike the primary-water branch whose entry F / (1-F) is carried in the
+// RR first-bounce guide. Both branches end in TraceOpaqueSecondaryRadiance (Scene/sky only), so
+// each secondary ray resolves at most one new dielectric interface; RT_PATH_DIELECTRIC_MAX_EXIT
+// bounds the exit probes and there is no recursive dielectric entry.
+float3 ShadeDielectricSecondary(float3 origin, float3 direction, float tmax, PathPayload wet,
+                                float originFootprint, inout uint rng)
+{
+    const float3 P = origin + direction * wet.t;
+    const HitAttributesSample wetAttributes = SampleHitAttributes(
+        wet.instance, wet.primitive_index, wet.barycentrics, true);
+    const float3 N = ResolveHitNormal(wetAttributes, P, direction, BlockFaceNormal(P, direction));
+    float3 blockAlbedo;
+    uint blockFlags = 0u;
+    const bool hasBlock = LookupLabPbrAlbedo(P - N * 0.01, blockAlbedo, blockFlags);
+    const DielectricOptics optics = SelectDielectricOptics(blockFlags, hasBlock);
+    const float ior = optics.ior;
+    const float pixelAngle = AtlasCameraPixelAngle();
+    const float wetFootprint = originFootprint + wet.t * pixelAngle;
+    const float cosI = saturate(dot(N, -direction));
+    const float F = clamp(DielectricFresnel(1.0 / ior, cosI), 0.0, 1.0);
+
+    // Reflected branch: class-roughness GGX perturbation matches the primary reflection lobe.
+    float3 R = reflect(direction, N);
+    if (optics.roughness > 0.0)
+    {
+        const float ru1 = Rand(rng);
+        const float ru2 = Rand(rng);
+        float3 Hr;
+        if (SampleGgxHalfVector(N, optics.roughness, ru1, ru2, Hr))
+        {
+            const float3 sampledR = reflect(direction, Hr);
+            if (dot(sampledR, N) > 0.0) R = sampledR;
+        }
+    }
+    const float3 reflected = TraceOpaqueSecondaryRadiance(
+        P + N * RT_PATH_BIAS, R, 1e-3, tmax, wetFootprint, rng);
+    float3 radiance = F * reflected;
+
+    // Transmitted branch: refract into the entered medium, then follow at most
+    // RT_PATH_DIELECTRIC_MAX_EXIT same-family exit/TIR faces in WaterScene.
+    float3 T;
+    if (RefractDirection(direction, N, 1.0 / ior, T))
+    {
+        float3 exitOrigin = P - N * RT_PATH_BIAS;
+        float3 exitDirection = T;
+        float exitDistance = 0.0;
+        bool exited = false;
+        bool blockedByOtherMedium = false;
+        bool loopCompleted = true;
+        float exitTransmission = 1.0;
+        [loop] for (int internalBounce = 0;
+                    internalBounce < RT_PATH_DIELECTRIC_MAX_EXIT; ++internalBounce)
+        {
+            PathPayload exitHit = MakePayload();
+            RayDesc er;
+            er.Origin = exitOrigin;
+            er.Direction = exitDirection;
+            er.TMin = 1e-3;
+            er.TMax = tmax;
+            TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, 0, 0, 0, er, exitHit);
+            if (exitHit.instance == 0u)
+            {
+                loopCompleted = false;
+                break;
+            }
+            const float3 Pe = exitOrigin + exitDirection * exitHit.t;
+            exitDistance += exitHit.t;
+            const HitAttributesSample exitAttributes = SampleHitAttributes(
+                exitHit.instance, exitHit.primitive_index, exitHit.barycentrics, true);
+            const float3 Ne = ResolveHitNormal(
+                exitAttributes, Pe, exitDirection, BlockFaceNormal(Pe, exitDirection));
+            if (!ExitMatchesPrimaryMedium(optics.opticalClass, Pe, Ne))
+            {
+                blockedByOtherMedium = true;
+                loopCompleted = false;
+                break;
+            }
+            float3 T2;
+            if (RefractDirection(exitDirection, Ne, ior, T2))
+            {
+                const float cosExit = saturate(dot(Ne, -exitDirection));
+                const float exitF = clamp(DielectricFresnel(ior, cosExit), 0.0, 1.0);
+                exitOrigin = Pe - Ne * RT_PATH_BIAS;
+                exitDirection = T2;
+                exitTransmission = 1.0 - exitF;
+                exited = true;
+                loopCompleted = false;
+                break;
+            }
+            else
+            {
+                exitOrigin = Pe + Ne * RT_PATH_BIAS;
+                exitDirection = reflect(exitDirection, Ne);
+            }
+        }
+        if (loopCompleted || blockedByOtherMedium)
+            exitTransmission = 0.0;
+        if (!exited && exitDistance <= 0.0)
+            exitDistance = optics.maxThickness;
+
+        if (exitTransmission > 0.0)
+        {
+            float3 transmitted = TraceOpaqueSecondaryRadiance(
+                exitOrigin, exitDirection, 1e-3, tmax,
+                wetFootprint + exitDistance * pixelAngle, rng);
+            transmitted = AbsorbThrough(transmitted, exitDistance, optics.sigma,
+                                        optics.maxThickness);
+            radiance += (1.0 - F) * exitTransmission * transmitted;
+        }
+    }
+    return radiance;
+}
+
+// ---------------------------------------------------------------------------
 // Ray-gen
 // ---------------------------------------------------------------------------
 [shader("raygeneration")]
@@ -1775,8 +1957,10 @@ void PathTraceRayGen()
         // without (1-F). Re-applying (F, 1-F) after RR reproduces the Fresnel split exactly.
         primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
         primarySpecularF0 = F;
-        // Reflection ray into the opaque scene / sky. The class roughness perturbs the mirror
+        // Reflection ray into both TLAS families. The class roughness perturbs the mirror
         // direction with a GGX half-vector (water is nearly a mirror; ice is noticeably rough).
+        // A nearer WaterScene hit resolves one secondary dielectric event; an opaque hit keeps
+        // the exact existing opaque shading path.
         {
             float3 R = reflect(primary, N);
             if (optics.roughness > 0.0)
@@ -1791,16 +1975,21 @@ void PathTraceRayGen()
                 }
             }
             PathPayload rp = MakePayload();
-            rp.atlas_footprint = surfaceFootprint;
+            PathPayload rw = MakePayload();
             RayDesc rr;
             rr.Origin = P + N * RT_PATH_BIAS;
             rr.Direction = R;
             rr.TMin = 1e-3;
             rr.TMax = tmax;
-            TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                     0xFF, 0, 0, 0, rr, rp);
-            float3 radiance = SkyRadiance(R);
-            if (rp.instance != 0u)
+            const bool reflectionHitsWater = TraceSecondaryNearest(
+                rr.Origin, rr.Direction, rr.TMin, rr.TMax, surfaceFootprint, rp, rw);
+            float3 radiance;
+            if (reflectionHitsWater)
+            {
+                radiance = ShadeDielectricSecondary(
+                    rr.Origin, rr.Direction, tmax, rw, surfaceFootprint, rng);
+            }
+            else if (rp.instance != 0u)
             {
                 const float3 Pr = rr.Origin + R * rp.t;
                 const HitAttributesSample reflectionAttributes = SampleHitAttributes(
@@ -1816,6 +2005,10 @@ void PathTraceRayGen()
                 AddDirect(Pr, Nr, -R, albR, roughR, f0R, true,
                           reflectionFootprint, rng, ddR, dsR);
                 radiance = ddR + dsR + emR;
+            }
+            else
+            {
+                radiance = SkyRadiance(R);
             }
             directSpecular += radiance;
         }
@@ -1892,16 +2085,21 @@ void PathTraceRayGen()
             if (exitTransmission > 0.0)
             {
                 PathPayload tp = MakePayload();
-                tp.atlas_footprint = surfaceFootprint;
+                PathPayload tw = MakePayload();
                 RayDesc tr;
                 tr.Origin = exitOrigin;
                 tr.Direction = exitDirection;
                 tr.TMin = 1e-3;
                 tr.TMax = tmax;
-                TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                         0xFF, 0, 0, 0, tr, tp);
+                const bool transmissionHitsWater = TraceSecondaryNearest(
+                    tr.Origin, tr.Direction, tr.TMin, tr.TMax, surfaceFootprint, tp, tw);
                 float3 radiance;
-                if (tp.instance != 0u)
+                if (transmissionHitsWater)
+                {
+                    radiance = ShadeDielectricSecondary(
+                        tr.Origin, tr.Direction, tmax, tw, surfaceFootprint, rng);
+                }
+                else if (tp.instance != 0u)
                 {
                     const float3 Pt = tr.Origin + exitDirection * tp.t;
                     const HitAttributesSample transmissionAttributes = SampleHitAttributes(
@@ -2023,16 +2221,32 @@ void PathTraceRayGen()
         // Offset the secondary origin along the geometric normal.
         const float3 nextOrigin = P + N * RT_PATH_BIAS;
         PathPayload next = MakePayload();
-        next.atlas_footprint = surfaceFootprint;
+        PathPayload nextWater = MakePayload();
         RayDesc nextRay;
         nextRay.Origin = nextOrigin;
         nextRay.Direction = L;
         nextRay.TMin = 1e-4;
         nextRay.TMax = tmax;
-        TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                 0xFF, 0, 0, 0, nextRay, next);
+        const bool nextHitsWater = TraceSecondaryNearest(
+            nextRay.Origin, nextRay.Direction, nextRay.TMin, nextRay.TMax,
+            surfaceFootprint, next, nextWater);
         if (bounce == 0)
             firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;
+        if (bounce == 0 && nextHitsWater)
+            firstContinuationDistance = nextWater.t;
+
+        if (nextHitsWater)
+        {
+            // The secondary continuation sees a dielectric surface: resolve its bounded
+            // reflection/transmission split (including exits and absorption), add it to the
+            // first-lobe signal bucket, and terminate this path because the helper's two
+            // branches already traced their opaque/sky background.
+            const float3 radiance = throughput * ShadeDielectricSecondary(
+                nextRay.Origin, nextRay.Direction, tmax, nextWater, surfaceFootprint, rng);
+            if (firstLobe == 0) indirectDiffuse += radiance;
+            else indirectSpecular += radiance;
+            break;
+        }
 
         if (next.instance == 0u)
         {

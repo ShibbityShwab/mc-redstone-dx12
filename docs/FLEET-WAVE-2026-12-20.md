@@ -597,3 +597,53 @@ zero anomalies/drops) measured `rt_build` mean **0.107 ms**, p95 0.261, max 0.32
 therefore **cheap on GPU (~0.1 ms)** and not the main explanation for the 34.6 vs 37.9 fps gap
 in earlier single-run data — CPU/present pacing or run variance remains; no claim of a specific
 cause yet. Evidence `bench/matrix-fleet-tlas-proxy-timing.jsonl`.
+
+## Goal round 11 — bounded secondary dielectric transport + FSR4 sharpness image A/B
+
+### P-022b secondary dielectric transport (`secondary-dielectric`)
+
+- Secondary reflection rays, post-exit transmission rays and GI continuation rays now trace **both**
+  the main `Scene` and `WaterScene` TLAS and select the nearer hit. A nearer dielectric hit is
+  shaded with entry Fresnel reflection/transmission, optical-class IOR selection, roughness
+  perturbation, a bounded **≤4 iteration** same-medium exit/TIR loop with medium-family checks,
+  and Beer-Lambert absorption. After one secondary dielectric event, branches trace only opaque
+  geometry or sky — no recursive dielectric entries.
+- Primary RR 1.2.1 guide/split, physical sky, atlas base colour + trilinear/CUTOUT AnyHit, LabPBR
+  t12/t13, proxy cubes and existing primary optic math are preserved. `rtpso.rs` descriptors/water
+  flags needed no change. Worst-case secondary budget: 8 TraceRay calls per event, one entry event
+  and four exit/TIR probes → 58 rays/pixel at 2 bounces / 8 lights and 67 at 4 bounces / 8 lights.
+- CPU tests: secondary dual-TLAS hit-selection matrix and hard bounds, exit-loop mirror covering
+  TIR/refracted exit/Fresnel energy bound/absorption/other-medium blocking/4-TIR exhaustion,
+  shader source-contract pins for all three secondary call sites. TraceRay site inventory grew
+  7→8 and SkyRadiance sites 4→5 intentionally. Ignored GPU probe updated (positive GI water hits
+  + sky misses) but not executed. Doc `renderer/docs/P-022b-SECONDARY.md`.
+- **Runtime `fleet-secondary-dielectric`** (DLL `9e0c9e264c51f3d7db0864db2da42bbf300db5c53283f604cdfead918fa67d90`,
+  max-quality all-on, sharpness 100): `pathTrace=669/674`, `nrcPath=669/669`, TLAS proxies=32,
+  FSR4 `sharpen=1 sharpness=1.00` dispatch ok, **30.7 rendered fps** at native 2560×1440, masks
+  raw/resolved **1.0000**, clean capture [evidence/fleet-secondary-dielectric-20261220.png](evidence/fleet-secondary-dielectric-20261220.png)
+  and live [evidence/fleet-round11-live-20261220.webp](evidence/fleet-round11-live-20261220.webp).
+  Fps is lower than the prior 33.5–34.1 single runs; added dual-TLAS secondary rays are the
+  likely cost but this has not yet been isolated with GPU timers.
+- Remaining limits: one secondary dielectric event per ray, no recursive/multi-event medium stack,
+  no non-TIR exit internal reflection, no rough refraction/dispersion/caustics, no
+  secondary-surface shadowing of opaque-background NEE. Tests: `redstone-rt` **202**, shaders
+  27+12+8+1, native check OK; Rust workspace green.
+
+### FSR4 sharpness — quantitative image A/B (sharpness 0 vs 100)
+
+Lead ran the sharpness-0 control (`fleet-fsr4-sharp0`, DLL `0fc8eda7…`): diag `creating context …
+sharpen=0 sharpness=0.00`, dispatch #600 `sharpen=0 sharpness=0.00`, **34.1 fps**, masks 1.0,
+clean capture [evidence/fleet-fsr4-sharp0-20261220.png](evidence/fleet-fsr4-sharp0-20261220.png).
+Comparing it with the round-10 sharpness-100 capture [evidence/fleet-fsr4-sharpness-20261220.png](evidence/fleet-fsr4-sharpness-20261220.png)
+over the central world crop (x 100..1700, y 80..1000, 8-bit luma):
+
+| metric | sharpness 0 | sharpness 100 | change |
+|---|---:|---:|---:|
+| Laplacian mean | 4.0407 | **8.1886** | **2.03×** |
+| mean gradient X | 1.8086 | **2.9090** | +60.8% |
+| mean gradient Y | 1.7949 | **2.8954** | +61.3% |
+| full-image luma mean | 93.377 | 93.200 | −0.19% |
+| pixel difference | — | — | mean abs 1.22/255, p99 9, 57.4% pixels changed |
+
+This confirms the slider now has a real, edge-concentrated FSR4 sharpening effect with negligible
+overall brightness shift. The owner default caveat (fallback 60 now active) remains for decision.

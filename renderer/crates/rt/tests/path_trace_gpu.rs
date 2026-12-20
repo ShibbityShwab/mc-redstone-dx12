@@ -26,6 +26,11 @@
 //!     prototype's water contract, so they cannot contribute direct diffuse;
 //!   * direct-specular and indirect-energy coverage are still checked with modest sanity floors
 //!     (they are GGX tail/termination dependent, not exact invariants);
+//!   * P-022b: opaque-box GI continuation rays now test both `Scene` and `WaterScene`, so the
+//!     downward bounces from the visible box front hit the water quad and record positive
+//!     first-continuation hit distances; upward bounces still miss (0.0). The probe therefore
+//!     requires both `indirectHits > 0` and `indirectMisses > 0` (the old all-misses assertion
+//!     described primary-only transport);
 //!   * the synthetic probe uploads no material table/grids, so its water pixels exercise the
 //!     P-022a legacy fallback (`dielectric_optics(0, false)` -> water IOR 1.33) and the geometric
 //!     block-face/procedural attribute normal, not an explicit class row. The class/flag matrix
@@ -620,11 +625,10 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                     translucent += 1;
                 } else {
                     // Indirect alpha is the first-continuation ray hit distance, 0 on a miss.
-                    // Both indirect signals share the one first-continuation ray. This scene's
-                    // box top/front continuation rays leave the box into the empty Scene TLAS
-                    // (the water quad is in WaterScene and is not traced by continuations), so
-                    // the true hit-distance distribution here is all misses (0.0), never the
-                    // old placeholder 1.0.
+                    // Both indirect signals share the one first-continuation ray. P-022b traces
+                    // both Scene and WaterScene for continuations: downward box-front rays can
+                    // hit the water quad at y=0 (positive water t), while upward box-top/front
+                    // rays still miss into sky (0.0), never the old placeholder 1.0.
                     assert_eq!(
                         pixels[1][3], pixels[3][3],
                         "ID/IS alpha must be the same first-continuation hit distance at ({x},{y})"
@@ -689,14 +693,14 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         hits,
         "every covered pixel is either translucent (no continuation) or has one hit-distance alpha"
     );
-    assert_eq!(
-        indirect_hits, 0,
-        "this scene's opaque continuations all leave the box into the empty Scene TLAS, so the \
-         true hit-distance alpha is the 0 miss sentinel everywhere (never the old constant 1.0)"
+    assert!(
+        indirect_hits > 0,
+        "P-022b: opaque-box GI continuations must reach the WaterScene water quad and record \
+         positive first-continuation hit distances (the old external Scene-only trace had none)"
     );
     assert!(
         indirect_misses > 0,
-        "expected opaque pixels with the miss sentinel alpha"
+        "upward opaque-box continuation rays must still miss both TLASes and keep the 0 sentinel"
     );
     println!(
         "path_trace: pixels={total} hits={hits} sky={sky} directDiffuse={nonzero_dd} \

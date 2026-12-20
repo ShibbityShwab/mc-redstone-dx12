@@ -165,6 +165,16 @@ mean 25.902 ms, 33.65 fps, 75 captures, zero drops) — not the bottleneck. Test
 Java 110, Rust workspace green. Live client running max-quality all-on with sharpness 100, config
 aligned. Remaining: real skinned/block-entity meshes, NRC confidence, LabPBR pack A/B, secondary
 media, factory smoke.
+**Goal round 11:** P-022b bounded secondary dielectric transport landed (secondary reflection/
+post-exit transmission/GI rays trace Scene + WaterScene, nearer dielectric hit shaded Fresnel/IOR/
+TIR/Beer-Lambert, ≤4 exits, one secondary dielectric event per ray). Runtime
+`fleet-secondary-dielectric` DLL `9e0c9e264c51f3d7db0864db2da42bbf300db5c53283f604cdfead918fa67d90`:
+pathTrace=669/674, nrcPath=669/669, proxies=32, sharpness1.0, 30.7 fps, masks 1.0, clean capture/live
+(fps down from 33.5–34.1 single runs; dual-TLAS cost not yet GPU-timed). FSR4 sharpness 0 vs 100
+image A/B: Laplacian mean 4.04→8.19 (2.03×), gradients +61%, luma mean −0.19%, 57% pixels changed;
+sharp0 control logs sharpen=0/sharpness=0.00, 34.1 fps. Tests rt202/ffx143/native86/Java110, Rust
+workspace green. Live max-quality client running sharpness100 config aligned. Next: secondary
+media recursion/rough refraction, NRC guides, real meshes, LabPBR pack, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

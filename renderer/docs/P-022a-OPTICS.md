@@ -104,7 +104,9 @@ The layer-2 primary-hit branch now consumes the explicit class:
 ## 3. What remains (explicit limits)
 
 This is **primary dielectric correctness plus an explicit class sidecar**, not full
-medium tracking (P-022b):
+medium tracking. P-022b (`renderer/docs/P-022b-SECONDARY.md`) adds a bounded one-event secondary
+dielectric slice; the limits below that still apply after it are called out there. The P-022a
+state was:
 
 * The reflected primary ray, the transmitted opaque hit and all continuation rays still
   trace only the opaque `Scene` TLAS. Reflection/refraction of/through a second water or
