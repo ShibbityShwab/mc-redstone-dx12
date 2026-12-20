@@ -318,3 +318,53 @@ New docs: `renderer/docs/P-020d-CUTOUT.md`; new bench scenarios
 - **Tests round 5:** redstone-gpu **271 passed** (12 new timing tests) + 6 ignored; redstone-native
   85 + 22 ignored; Rust workspace green; Java **104/104** (9 new GPU timing row/percentile tests);
   ABI check and `--check-regen` OK. Doc `renderer/docs/GPU-TIMESTAMPS.md`.
+
+## Goal round 6 — expanded GPU pass coverage and first-class `-GpuTiming` switch
+
+`gpu-timing-coverage` extended the X-033 timestamp ring without changing the ABI: eight new
+`GpuPass` variants/labels joined the original seven with their ordinals preserved —
+`gbuffer` (around `gbuffer.frame`), `rt_denoise` (around `rayregen.dispatch_live`, legacy and RR;
+recreate wait_idle outside), `hand_denoise`, `nrc_update` (around `radiance_cache.record_frame`),
+`present_blit` (FSR output copy/scaled blit or non-FSR blit), `hud_composite`
+(`blit::record_hud_composite`), `fg_prepare` (app-queue `framegen.prepare` only; generated frames
+stay absent), and `rt_build` (BLAS/TLAS recording batch; near-zero span when nothing pending).
+No new span nests inside another; query budget contract is now 15 labels → 2 spans each + frame-end
+= 61 ≤ 64; repeated labels beyond budget still drop the whole capture, counted not waited.
+`scripts/bench.ps1` adds **`-GpuTiming`**, which sets `DX12_GPU_TIMING=1` before deploy/launch and
+logs `gpu timing: on (…)`; without the switch it clears any inherited `DX12_GPU_TIMING` from the
+bench client environment (`gpu timing: off (…)`). Dry runs verified both.
+
+**Runtime check `fleet-gpu-timing2` (`-GpuTiming`, DLL `5e6f90ebb121873d`, max-quality all-on):**
+`gpuTimingEnabled=true`, 100 MHz, 76 frames, dropped 0/0/0/0, anomalies 0, pending 1. `gpuFrameMs`
+count 76, mean **27.443 ms**, p50 26.948, p95 32.001, max 35.322; rendered **35.5 fps** at native
+2560×1440. Newly observed spans (ms):
+
+| label | count | mean | p95 | max | share |
+|---|---:|---:|---:|---:|---:|
+| path_trace | 76 | 10.385 | 11.185 | 11.860 | 37.8% |
+| nrc_update | 76 | **8.824** | 11.483 | 13.287 | **32.2%** |
+| path_trace_rr | 76 | 6.717 | 7.628 | 8.200 | 24.5% |
+| fsr_upscale | 76 | 0.658 | 0.803 | 0.918 | 2.4% |
+| gbuffer | 76 | 0.174 | 0.209 | 0.242 | 0.6% |
+| path_trace_rr_copy | 76 | 0.162 | 0.168 | 0.171 | 0.6% |
+| fg_prepare | 76 | 0.102 | 0.109 | 0.116 | 0.4% |
+| present_blit | 76 | 0.016 | 0.020 | 0.022 | 0.1% |
+| rt_build | 76 | 0.000 | 0.000 | 0.000 | 0% (no pending build batch) |
+
+`rt_shadow`/`rt_radiance`/`rt_reflections` were not recorded on this path-traced route (the path
+trace owns indirect lighting; legacy radiance not dispatched); `rt_denoise`, `hand_denoise`,
+`hud_composite` were absent on this capture (path-trace RR route / FG callback owns HUD). The big
+new insight: **NRC update is now ~8.8 ms mean / 32% share**, the second-largest cost after the
+path trace itself. Clean capture [evidence/fleet-gpu-timing2-20261220.png](evidence/fleet-gpu-timing2-20261220.png).
+Default-off launch `fleet-round6-live` printed `gpu timing: off (DX12_GPU_TIMING cleared from the
+bench client environment)`, row `gpuTimingEnabled=false`, `gpuPassMs=null`,
+`gpuTiming.requested=false`, **35.0 rendered fps**, clean live capture
+[evidence/fleet-round6-live-20261220.webp](evidence/fleet-round6-live-20261220.webp); live client
+left running max-quality all-on with timing off.
+
+Limits still open: world/raster main pass is Java-driven generic draw/pass calls with no pass name
+and would double-count if wrapped around instrumented passes; `DX12_RT_SURFACE_CLASS`, FSR MV/depth
+capture, resource uploads, fallback clears, FFX generated frames/present-callback HUD draws and
+other queues/helper lists remain absent. No debug-layer run, timing-on overhead A/B or determinism
+run yet. Tests: `redstone-gpu` **272**, `redstone-native` **86** (+22 ignored), Rust workspace
+green, Java unchanged **104/104**; docs `renderer/docs/GPU-TIMESTAMPS.md` updated.

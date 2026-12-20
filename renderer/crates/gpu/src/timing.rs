@@ -104,7 +104,7 @@ pub const TIMING_DISABLED_REPORT: &str = "gpuTiming v1 enabled=0\n";
 /// Header token of the enabled report; the Java bench requires this exact version marker.
 pub const TIMING_REPORT_HEADER: &str = "gpuTiming v1";
 
-/// The instrumented pass spans of this first slice.
+/// Every instrumented pass span of the opt-in async timestamp ring.
 ///
 /// The ordinal is the array index used by [`TimingRingCore`]'s open-span table; the label is
 /// emitted as `<label>_us` in the report. Only spans that are actually recorded on a capture
@@ -126,10 +126,29 @@ pub enum GpuPass {
     PathTraceRrCopy = 5,
     /// `fsr4_blit_path`: the FSR 4 upscale dispatch.
     FsrUpscale = 6,
+    /// `dx12RtGbufferFrame`: the shared G-buffer guide dispatch.
+    Gbuffer = 7,
+    /// `dx12RtDenoiseDispatch` / `dx12RtDenoiseRadianceDispatch`: the legacy / radiance
+    /// Ray Regeneration denoiser dispatch.
+    RtDenoise = 8,
+    /// `dx12RtHandDenoiseDispatch`: the two-pass hand denoiser recording call.
+    HandDenoise = 9,
+    /// `dx12NrcFrame`: the Radiance Caching update (stages A-D plus provider inference/training).
+    NrcUpdate = 10,
+    /// `fsr4_blit_path` / `blit_surface`: the copy or scaled blit that writes the final world
+    /// image into the acquired back buffer (the output side of the FSR 4 blit path).
+    PresentBlit = 11,
+    /// `compose_hud_overlay` (FSR 4, scaled-blit and exact-copy present paths): the native HUD
+    /// composite draw into the back buffer.
+    HudComposite = 12,
+    /// `framegen_prepare_frame`: FFX Frame Generation's `Prepare` recording on the app list.
+    FgPrepare = 13,
+    /// `dx12RtBuildScene`: the BLAS-build / TLAS-rebuild command batch recorded on the app list.
+    RtBuild = 14,
 }
 
 /// Number of distinct instrumented passes.
-pub const GPU_PASS_COUNT: usize = 7;
+pub const GPU_PASS_COUNT: usize = 15;
 
 /// Report labels indexed by pass ordinal (`<label>_us` is the frame-line token).
 pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
@@ -140,6 +159,14 @@ pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
     "path_trace_rr",
     "path_trace_rr_copy",
     "fsr_upscale",
+    "gbuffer",
+    "rt_denoise",
+    "hand_denoise",
+    "nrc_update",
+    "present_blit",
+    "hud_composite",
+    "fg_prepare",
+    "rt_build",
 ];
 
 impl GpuPass {
@@ -152,6 +179,14 @@ impl GpuPass {
         GpuPass::PathTraceRr,
         GpuPass::PathTraceRrCopy,
         GpuPass::FsrUpscale,
+        GpuPass::Gbuffer,
+        GpuPass::RtDenoise,
+        GpuPass::HandDenoise,
+        GpuPass::NrcUpdate,
+        GpuPass::PresentBlit,
+        GpuPass::HudComposite,
+        GpuPass::FgPrepare,
+        GpuPass::RtBuild,
     ];
 
     /// Ordinal used by the ring's open-span table.
@@ -1437,5 +1472,48 @@ mod tests {
             assert!(seen.insert(pass.label()));
         }
         assert_eq!(seen.len(), GPU_PASS_COUNT);
+    }
+
+    #[test]
+    fn pass_labels_keep_the_landed_order_and_fit_the_timestamp_budget() {
+        // The first slice's labels (and therefore its ordinals) are stable ABI for existing
+        // gpuPassMs consumers: never rename or reorder them when extending coverage.
+        assert_eq!(
+            &GPU_PASS_LABELS[..7],
+            &[
+                "rt_shadow",
+                "rt_radiance",
+                "rt_reflections",
+                "path_trace",
+                "path_trace_rr",
+                "path_trace_rr_copy",
+                "fsr_upscale",
+            ]
+        );
+        assert_eq!(
+            GPU_PASS_LABELS,
+            [
+                "rt_shadow",
+                "rt_radiance",
+                "rt_reflections",
+                "path_trace",
+                "path_trace_rr",
+                "path_trace_rr_copy",
+                "fsr_upscale",
+                "gbuffer",
+                "rt_denoise",
+                "hand_denoise",
+                "nrc_update",
+                "present_blit",
+                "hud_composite",
+                "fg_prepare",
+                "rt_build",
+            ]
+        );
+        assert_eq!(GPU_PASS_LABELS.len(), GPU_PASS_COUNT);
+        assert_eq!(GpuPass::ALL.len(), GPU_PASS_COUNT);
+        // One frame-end timestamp plus at least two spans of every label must fit inside the
+        // 64-query capture slot; the ring still drops any capture that overruns at runtime.
+        assert!(GPU_PASS_COUNT * 4 + 1 <= TIMING_MAX_QUERIES_PER_SLOT as usize);
     }
 }

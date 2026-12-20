@@ -1,14 +1,15 @@
 # GPU pass timestamps — opt-in async ring (X-033 / INF-01)
 
-Status: **first slice implemented, CPU-tested only**. This document describes exactly what was
-built, how to enable it, what the numbers mean, and what has **not** been validated on a GPU.
+Status: **implemented and CPU-tested only**. This document describes exactly what was built,
+how to enable it, what the numbers mean, and what has **not** been validated on a GPU.
 
-Scope of this slice: an asynchronous timestamp ring in `redstone-gpu`
+Scope: an asynchronous timestamp ring in `redstone-gpu`
 (`renderer/crates/gpu/src/timing.rs`), pass-boundary instrumentation in
 `renderer/crates/native/src/state.rs`, one additive JNI export (`dx12GpuTimingPoll`), and additive
-bench row fields in `Dx12BenchEntrypoint.java`. The `scripts/bench.ps1 -GpuTiming` switch and a
-`bench_gpu_timing` config key were **not** added (both files are outside this change's write
-scope); the gate is the environment variable only.
+bench row fields in `Dx12BenchEntrypoint.java`. `scripts/bench.ps1 -GpuTiming` sets (or, when the
+switch is absent, clears) `DX12_GPU_TIMING` for the launched bench client. No `bench_gpu_timing`
+config key was added: both the Java bench and the native session already read the same
+environment gate, and the PowerShell switch owns that environment for the child process.
 
 ## Enable
 
@@ -16,11 +17,20 @@ scope); the gate is the environment variable only.
 # The native session reads this once, when Session::create() runs (first dx12CreateDevice).
 $env:DX12_GPU_TIMING = "1"
 # The Java bench reads the same variable in readGate(); it polls only when it is exactly "1".
+
+# Or let the benchmark harness own the gate for the bench client it launches:
+.\scripts\bench.ps1 -Mode matrix -Scenarios bench\scenarios\sun-sweep.json -GpuTiming -Tag gputiming
 ```
 
 Only the exact value `1` enables anything (`gpu_timing_requested_value` /
 `Dx12BenchEntrypoint.gpuTimingRequestedValue`). Unset, `0`, `true`, ` 1` and every other value keep
-the default path.
+the default path. Without `-GpuTiming`, `scripts/bench.ps1` removes any inherited
+`DX12_GPU_TIMING` from its own environment before launching a client, so a stray shell value cannot
+turn timing on for a default bench run. With `-GpuTiming`, it sets `DX12_GPU_TIMING=1` before the
+deploy/factory launch and all parallel-slot `Start-Process` launches; those children inherit the
+block, so the value reaches prismlauncher -> javaw -> `dx12_mc.dll` and the Java bench. The Java
+gate log line `gpuTiming=on(DX12_GPU_TIMING=1)` confirms the child received it. A `-DryRun` never
+launches a client but prints the chosen gate.
 
 * **Off path**: `Session::create` does not call `GpuPassTimers::create`; `Session.gpu_timing` is
   `None`; no `ID3D12QueryHeap` and no readback buffer exist. Every instrumented pass boundary is
@@ -119,10 +129,11 @@ divides by 1000 and stores milliseconds rounded to six decimals.
 ## What each number means
 
 * **Pass span** (`<pass>_us`): GPU time between two `EndQuery` timestamps recorded immediately
-  before and after the native dispatch call on the app's direct-queue command list. It includes the
-  queue-side work recorded inside that wrapped call (barriers, clears, copies, uploads on the same
-  list), not just shader execution. If a pass is recorded more than once in a capture, its spans
-  are summed for that capture.
+  before and after the native dispatch/recording call on the app's direct-queue command list. It
+  includes the queue-side work recorded inside that wrapped call (barriers, clears, copies,
+  uploads on the same list), not just shader execution. If a pass is recorded more than once in a
+  capture, its spans are summed for that capture. Spans are deliberately non-nested: each new
+  boundary wraps a call that encloses none of the other instrumented calls listed below.
 * **Whole capture** (`full_us` → row `gpuFrameMs`): first recorded timestamp in the capture to the
   frame-end timestamp written immediately before `ResolveQueryData`. It covers the whole command
   list from the first instrumented pass to the end of the list, including uninstrumented work in
@@ -130,41 +141,57 @@ divides by 1000 and stores milliseconds rounded to six decimals.
 * **Absent means absent**: a pass with no recorded span in a capture is omitted from that frame
   line and never appears as zero. `gpuPassMs` only contains labels observed in the window.
 
-### Instrumented in this slice
+### Instrumented pass boundaries
 
-| label | recorded around | native site |
+| label | recorded around (begin/end placement) | native site |
 |---|---|---|
-| `rt_shadow` | the authored sun-cone shadow mask dispatch | `Bridge::rt_dispatch` → `redstone_rt::sun_mask::dispatch` |
-| `rt_radiance` | the RTGI radiance / legacy mask dispatch | `Bridge::rt_dispatch_radiance` → `redstone_rt::radiance::dispatch` |
-| `rt_reflections` | the water reflection dispatch | `Bridge::rt_dispatch_reflections` → `redstone_rt::reflections::dispatch` |
-| `path_trace` | the opt-in DXR path-trace dispatch only | `Bridge::rt_dispatch_path_trace` → `redstone_rt::path_trace::dispatch` |
-| `path_trace_rr` | the AMD Ray Regeneration dispatch of the four raw signals (both attempts if a context recreate is required; the existing rare recreate `wait_idle` is inside this span) | `Bridge::rt_dispatch_path_trace` → `rayregen_path_trace.dispatch_path_trace` |
-| `path_trace_rr_copy` | the four denoised-output writeback copies | `Bridge::rt_dispatch_path_trace` writeback loop |
-| `fsr_upscale` | the FSR 4 upscale dispatch | `fsr4_blit_path` → `fsr4.dispatch` |
+| `rt_shadow` | the authored sun-cone shadow mask dispatch: begin immediately before `redstone_rt::sun_mask::dispatch`, end immediately after it | `Bridge::rt_dispatch` |
+| `rt_radiance` | the RTGI radiance / legacy mask dispatch: begin immediately before `redstone_rt::radiance::dispatch`, end immediately after it (light upload before begin is excluded) | `Bridge::rt_dispatch_radiance` |
+| `rt_reflections` | the water reflection dispatch: begin immediately before `redstone_rt::reflections::dispatch`, end immediately after it | `Bridge::rt_dispatch_reflections` |
+| `path_trace` | the opt-in DXR path-trace dispatch only: begin immediately before `redstone_rt::path_trace::dispatch`, end immediately after it | `Bridge::rt_dispatch_path_trace` |
+| `path_trace_rr` | the AMD Ray Regeneration dispatch of the four raw signals (both attempts if a context recreate is required; the existing rare recreate `wait_idle` is inside this span): begin before the first RR attempt, end after the last | `Bridge::rt_dispatch_path_trace` → `rayregen_path_trace.dispatch_path_trace` |
+| `path_trace_rr_copy` | the four denoised-output writeback copies: begin before the writeback loop, end after it | `Bridge::rt_dispatch_path_trace` |
+| `fsr_upscale` | the FSR 4 upscale dispatch: begin immediately before `fsr4.dispatch` and end immediately after it, on the raw list the existing `ForeignDispatch` guard already holds (output transitions before/after are excluded) | `fsr4_blit_path` |
+| `gbuffer` | the shared G-buffer guide pass: begin immediately before `gbuffer.frame(...)`, end immediately after it (the optional surface-class classifier recorded before the G-buffer pass is excluded) | `Bridge::gbuffer_frame` |
+| `rt_denoise` | the legacy single-signal / radiance-pair Ray Regeneration denoiser: begin before constructing `LiveDispatchInputs` and calling `rayregen.dispatch_live(...)`, end immediately after that call; the rare context-recreate `wait_idle`/`shutdown` after a failed attempt is outside this span | `Bridge::rt_denoise_dispatch_common` (called by `dx12RtDenoiseDispatch` and `dx12RtDenoiseRadianceDispatch`) |
+| `hand_denoise` | the hand denoiser's two-pass recording call: begin immediately before `hand_denoise.dispatch(...)`, end immediately after it | `Bridge::hand_dispatch` |
+| `nrc_update` | the Radiance Caching update: begin before constructing `NrcFrameInputs` and calling `radiance_cache.record_frame(...)`, end immediately after that call (stages A-D plus provider inference/training recorded by the call); no blocking readback is included | `Bridge::nrc_frame` |
+| `present_blit` | the final world-image write into the acquired back buffer: in the FSR 4 blit route, begin immediately before the FSR-output `surface_raw::copy_to_back_buffer` or `blit::record_scaled_blit`, end immediately after that call; in the non-FSR route the same placement wraps the fullscreen `blit::record_scaled_blit` and the exact-size `surface_raw::copy_to_back_buffer` (transitions and PSO lookup are outside; a fallback black clear is not wrapped) | `fsr4_blit_path` and `Bridge::blit_surface` |
+| `hud_composite` | the native HUD overlay composite draw: begin immediately before `blit::record_hud_composite(...)`, end immediately after it, on every present route that calls `Session::compose_hud_overlay` (FSR 4, scaled blit, exact copy). Absent when no overlay is pushed, the FG callback route owns the HUD, or the composite fails before recording | `Session::compose_hud_overlay` |
+| `fg_prepare` | FFX Frame Generation's `Prepare` recording on the app-queue list only: begin after the existing raw-list guard is obtained and immediately before `framegen.prepare(&inputs)`, end immediately after that call on the same list; generated/interpolated frames are not included | `framegen_prepare_frame` |
+| `rt_build` | the `dx12RtBuildScene` call's BLAS-build / TLAS-rebuild batch: begin immediately before `rt.build(device, &mut encoder.context)`, end immediately after it. Recorded only on an open app-queue list. When the scene has no pending BLAS and no dirty TLAS, the wrapped call records no build commands and the two adjacent timestamps yield a near-zero span; this is an empty batch, not CPU build time | `Bridge::rt_build_scene` |
 
 The whole-capture span is automatic for every capture.
 
-### NOT instrumented in this slice
+### Still NOT instrumented
 
-These spans from the audit's wish list remain open and are **absent**, not zero:
+These remain open and are **absent**, not zero:
 
-* world/raster passes and Java-driven pipeline work (most of them are recorded through generic
-  `dx12Draw*`/`dx12SetPipeline` exports in `exports/w2.rs`/`w6.rs` and `Dx12RenderPassBackend`, not
-  through `state.rs` dispatch boundaries);
-* G-buffer generation and the hand denoiser (their dispatch sites exist in `state.rs` but are not
-  wrapped here);
-* the legacy RR denoise in the non-path-trace route, NRC / radiance cache and `fg_prepare`;
-* HUD/composite, scaled/copy blit, present, RT BLAS/TLAS builds and resource uploads;
+* world/raster main pass and Java-driven draws/pipelines (most are recorded through generic
+  `dx12Draw*`/`dx12SetPipeline` exports in `exports/w2.rs`/`w6.rs` and `Dx12RenderPassBackend`).
+  `dx12BeginRenderPass`/`dx12EndRenderPass` are not wrapped: they have no pass name, the world pass
+  can stay open across other instrumented stages, and a span around it would double-count nested
+  work. Per-draw timestamps would also overflow the 64-query budget;
+* the optional `DX12_RT_SURFACE_CLASS=1` classifier dispatch before the G-buffer pass, the
+  FSR 4 capture MV/depth compute (`dlss_capture_frame`), and `fg_dlss` capture work unless listed
+  above;
+* resource uploads, clears that are not inside a wrapped call, and the fallback black clear;
 * FFX Frame Generation interpolation/present work, which executes off the app queue on FFX's own
   queue/thread. FG-generated frames are **absent by construction**; `gpuFrameMs` describes one
-  application-queue submission, never presented-frame cadence. Pair with PresentMon for presented
-  frames;
+  application-queue submission, never presented-frame cadence. `fg_prepare` covers only FFX's
+  app-queue `Prepare` recording, not generated-frame work or the present callback's HUD draws.
+  Pair with PresentMon for presented frames;
 * anything on another device queue, compute-only helper lists, copy queues, or driver-internal
   work.
 
 A capture is per command-list submission. If one Java frame submits several instrumented lists, or
 a list is submitted without any instrumented pass, the frame lines reflect submissions, not Java
 frames (a capture with no span produces no line).
+
+The ring has 15 distinct labels. A capture holds at most 64 timestamps, including the final
+frame-end timestamp; the `redstone-gpu` contract test asserts that two spans of every label plus
+the frame end fit (15 × 4 + 1 = 61). If extra repeated calls push a capture past 64 queries, the
+existing whole-capture overflow drop applies (`dropped_overflow`); no partial range is resolved.
 
 ## ABI
 
@@ -226,17 +253,32 @@ ring never waits for them). This is why the row's `windowFrames` can be smaller 
 Disabled or requested-but-native-disabled runs log the matching `gpuTiming disabled …` /
 `gpuTiming requested but native ring disabled …` line instead.
 
+**Bench switch.** `scripts/bench.ps1 -GpuTiming` sets `DX12_GPU_TIMING=1` for every bench client
+it launches; omitting it clears `DX12_GPU_TIMING` from the script environment first. The script
+prints `gpu timing: on (-GpuTiming; DX12_GPU_TIMING=1 inherited by the bench client)` or
+`gpu timing: off (DX12_GPU_TIMING cleared from the bench client environment)` in the launch plan,
+including `-DryRun`. The existing Java gate log line (`matrix gate: ... gpuTiming=on(...)`) is
+the in-client confirmation that the variable reached the child. `Dx12BenchEntrypoint` row
+semantics are unchanged; no Java file was modified for the switch. `-Mode parallel` is still
+image-only (GPU contention makes pass timings incomparable between slots).
+
 ## Tests added and run
 
 CPU-only (no GPU, no client, no deploy):
 
-* `redstone-gpu` unit tests (`timing::tests`, 12 tests): strict env gate; idle core does no work;
+* `redstone-gpu` unit tests (`timing::tests`, 13 tests): strict env gate; idle core does no work;
   ring slots are reused only after `poll` observes the fence complete; captures are reaped in
   sequence order; stray end/abort consume no query; abort/empty/overflow never resolve or leak a
   slot; nested begin; a foreign encoder abandons an unresolved capture but cannot steal a planned
   one; tick conversion with queue frequency and backwards-tick clamping; absent passes omitted
-  from the report format; every pass label covered once.
-* `redstone-native --lib`: existing suite still passes (85 passed, 22 GPU `#[ignore]`d).
+  from the report format; every pass label covered once; the first seven labels/ordinals are
+  unchanged, the 15-label table is exact, and two spans of every label plus the frame end fit
+  the 64-query slot.
+* `redstone-native --lib`: existing suite plus one CPU source-contract test
+  (`gpu_timing_source_contract_labels_boundaries_and_docs`) that reads `state.rs` and this
+  document, asserts every `GpuPass` label has a coverage-table row here, and asserts each new
+  label's begin/end site brackets its intended dispatch/recording call. The GPU `#[ignore]`d
+  probes remain ignored.
 * Java (`Dx12BenchGpuTimingTest`, 9 tests): env gate; default-off row has only disabled markers;
   requested-but-native-disabled is not reported enabled; parsing four completed frames into
   per-pass and whole-capture summaries with exact count/mean/p50/p95/max/share; absent pass labels
@@ -256,9 +298,11 @@ This change was produced under a no-client/no-deploy/no-GPU-test instruction. Th
 * No D3D12 debug-layer run has exercised the ring, so "no query errors / ERROR 1319" and clean
   teardown are argued from the state machine and the submit ordering, not observed. The CPU tests
   cover the ordering rules; only a real run can confirm the runtime and driver behaviour.
-* Not yet wired: `scripts/bench.ps1 -GpuTiming` and a `bench_gpu_timing` config key. A run today
-  must launch the client with `DX12_GPU_TIMING=1` in its environment (and the bench still needs
-  `bench_matrix=1` as before).
+* The `-GpuTiming` switch was exercised only by `-DryRun` and a child-environment inheritance
+  probe in this change; it has not driven a live matrix run. No live run has confirmed the Java
+  `matrix gate: ... gpuTiming=on(...)` line or produced populated `gpuPassMs` rows.
+* No `bench_gpu_timing` config key exists; the bench switch sets the environment for the child,
+  and the bench still needs `bench_matrix=1` as before.
 * Expected residual risks once run on GPU: timestamp frequency/quantisation differs per GPU; an
   enabled validation layer may report the `EndQuery`/`ResolveQueryData` calls if the engine's list
   is in an unexpected state (it is outside render passes at submit by construction); `full_us`

@@ -14,6 +14,7 @@
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Tag sun1 -UpdateBaseline
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
 #   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\parity-dynamic.json -StableSettle -Tag parity
+#   .\bench.ps1 -Mode matrix -Scenarios ... -GpuTiming -Tag gputiming
 #   .\bench.ps1 -Mode matrix -Scenarios ... -NoBuild -DllPath renderer\out\dx12_mc.dll -PidScoped -InstanceId DX12-26.4-factory
 #   .\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 #   .\bench.ps1 -Mode matrix -Scenarios ... -DryRun
@@ -49,6 +50,11 @@ param(
     # (sections/built/tris/TLAS + RT upload counters) stops moving for K checks
     # before warm-up. Default off = the historic 3-check `built` contract.
     [switch]$StableSettle,
+    # Opt-in async GPU pass timing (X-033): sets DX12_GPU_TIMING=1 for the bench client
+    # process (native Session::create and Dx12BenchEntrypoint readGate both gate on the exact
+    # value "1"). Without this switch the variable is removed from this script's environment
+    # before any child is launched, so an inherited value can never turn timing on.
+    [switch]$GpuTiming,
     [int]$SettleK = 5,
     [int]$SettleEpsilon = 0,
     [int]$SettleTimeoutFrames = 1800,
@@ -96,6 +102,15 @@ if (-not $env:DX12_WORKSPACE) { $env:DX12_WORKSPACE = $repo }
 # a breadcrumb chain naming the last recorded op. The play client launched by the
 # deploy script stays DRED-free (no overhead).
 if (-not $env:DX12_DRED) { $env:DX12_DRED = '1' }
+# -GpuTiming is the single bench gate for the opt-in async timestamp ring. `Start-Process`
+# launches (Prism directly, the factory helper, and parallel slots) inherit this process
+# environment, so the exact value "1" reaches prismlauncher -> javaw -> dx12_mc.dll and the
+# Java bench; Dx12BenchEntrypoint.readGate logs `gpuTiming=on(DX12_GPU_TIMING=1)` when it does.
+if ($GpuTiming) {
+    $env:DX12_GPU_TIMING = '1'
+} else {
+    Remove-Item Env:DX12_GPU_TIMING -ErrorAction SilentlyContinue
+}
 
 function Log([string]$s) { Write-Host $s }
 function Die([string]$s) { Write-Host ("REFUSED: " + $s); exit 2 }
@@ -543,6 +558,11 @@ Log ("settle    : " + $(if ($script:settleMode -eq 'stable') {
             "stable (k=$SettleK eps=$SettleEpsilon timeout=${SettleTimeoutFrames}f/${SettleWallSec}s; scenario rows may override via settle/settleStable)"
         } else {
             "built-count (legacy; pass -StableSettle to wait for RT scene quiescence)"
+        }))
+Log ("gpu timing: " + $(if ($GpuTiming) {
+            "on (-GpuTiming; DX12_GPU_TIMING=1 inherited by the bench client)"
+        } else {
+            "off (DX12_GPU_TIMING cleared from the bench client environment)"
         }))
 if ($Mode -eq 'parallel') {
     Log "mode note : parallel rows are valid for IMAGE/MASK comparison only. fps is not measured and"

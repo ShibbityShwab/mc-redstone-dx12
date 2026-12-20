@@ -464,13 +464,20 @@ fn fsr4_blit_path(
             );
         }
         let output = session.fsr4_outputs.get(slot).expect("ring ensured");
-        if let Err(error) = surface_raw::copy_to_back_buffer(
+        encoder.gpu_pass_begin(
+            &mut session.gpu_timing,
+            &session.device,
+            GpuPass::PresentBlit,
+        );
+        let copied = surface_raw::copy_to_back_buffer(
             &mut encoder.context,
             back_buffer,
             output,
             surface_width,
             surface_height,
-        ) {
+        );
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::PresentBlit);
+        if let Err(error) = copied {
             fsr4_skip(path, format!("output copy failed: {error}"));
             return false;
         }
@@ -512,7 +519,12 @@ fn fsr4_blit_path(
             width: surface_width,
             height: surface_height,
         };
-        if let Err(error) = blit::record_scaled_blit(
+        encoder.gpu_pass_begin(
+            &mut session.gpu_timing,
+            &session.device,
+            GpuPass::PresentBlit,
+        );
+        let blitted = blit::record_scaled_blit(
             &mut encoder.context,
             &session.device,
             &mut session.blit,
@@ -521,7 +533,9 @@ fn fsr4_blit_path(
             &back_buffer_view,
             variant,
             values,
-        ) {
+        );
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::PresentBlit);
+        if let Err(error) = blitted {
             fsr4_skip(path, format!("FSR4 scaled blit: {error}"));
             return false;
         }
@@ -539,6 +553,7 @@ fn fsr4_blit_path(
         session.compose_hud_overlay(
             objects,
             &mut encoder.context,
+            timing_key,
             &back_buffer_view,
             surface_format,
             "fsr4",
@@ -734,6 +749,7 @@ fn framegen_prepare_frame(
             (!motion_raw.is_null()).then(|| &*motion_raw),
         )
     };
+    let timing_key = encoder.gpu_timing_key();
     let guard = redstone_gpu::cmd::ForeignDispatch::begin(&mut encoder.context);
     let Some(list) = guard.command_list() else {
         return false;
@@ -761,7 +777,15 @@ fn framegen_prepare_frame(
         synthetic_capture: synthetic,
         present_callback,
     };
+    // Frame Generation's generated/presented frames run on FFX's own queue/thread and are never
+    // measured here. This span covers only the `Prepare` work FFX records on this app-queue list.
+    if let Some(timers) = session.gpu_timing.as_mut() {
+        timers.begin_pass_on_list(list, timing_key, GpuPass::FgPrepare);
+    }
     let outcome = framegen.prepare(&inputs);
+    if let Some(timers) = session.gpu_timing.as_mut() {
+        timers.end_pass_on_list(list, timing_key, GpuPass::FgPrepare);
+    }
     drop(guard);
     session.fg_prepared_frame = Some(frame_id);
     match outcome {
@@ -1161,6 +1185,37 @@ impl CommandEncoder {
         let key = self.gpu_timing_key();
         timers.end_pass(&mut self.context, key, pass);
     }
+}
+
+/// Record a pass-open timestamp when timing is enabled; the off path is one `Option` test.
+///
+/// Used where the caller already split the session borrow (for example a HUD or build helper that
+/// owns the session fields rather than a `CommandEncoder`) and therefore cannot call the encoder
+/// method. The caller's list must already be open.
+fn gpu_pass_begin(
+    timers: &mut Option<GpuPassTimers>,
+    device: &Device,
+    context: &mut CommandContext,
+    key: u64,
+    pass: GpuPass,
+) {
+    let Some(timers) = timers.as_mut() else {
+        return;
+    };
+    timers.begin_pass(device, context, key, pass);
+}
+
+/// Record a pass-close timestamp when timing is enabled; the off path is one `Option` test.
+fn gpu_pass_end(
+    timers: &mut Option<GpuPassTimers>,
+    context: &mut CommandContext,
+    key: u64,
+    pass: GpuPass,
+) {
+    let Some(timers) = timers.as_mut() else {
+        return;
+    };
+    timers.end_pass(context, key, pass);
 }
 
 /// One registered graphics pipeline: the W2 object behind a `jlong` handle.
@@ -1743,6 +1798,7 @@ impl Session {
         &mut self,
         objects: &HandleTable<Object>,
         context: &mut CommandContext,
+        timing_key: u64,
         back_buffer: &blit::ScaledBackBuffer<'_>,
         target: DXGI_FORMAT,
         world_path: &'static str,
@@ -1782,6 +1838,7 @@ impl Session {
             roots,
             blit: blit_pipelines,
             hud,
+            gpu_timing,
             ..
         } = self;
         // HDR10 back buffers take the oracle's `psoHdrHud`: de-premultiply -> PQ -> re-premultiply
@@ -1798,7 +1855,14 @@ impl Session {
                     return;
                 }
             };
-        match blit::record_hud_composite(
+        gpu_pass_begin(
+            gpu_timing,
+            device,
+            context,
+            timing_key,
+            GpuPass::HudComposite,
+        );
+        let composited = blit::record_hud_composite(
             context,
             device,
             blit_pipelines,
@@ -1807,7 +1871,9 @@ impl Session {
             back_buffer,
             variant,
             values,
-        ) {
+        );
+        gpu_pass_end(gpu_timing, context, timing_key, GpuPass::HudComposite);
+        match composited {
             Ok(()) => {
                 let composites = hud.note_composite();
                 let (hud_width, hud_height) = hud.size();
@@ -2556,6 +2622,7 @@ impl Bridge {
             .map_or((0.0, 0.0), |view| view.frame.camera.jitter);
         self.last_denoise_jitter = jitter;
         let frame_phase = session.gbuffer.frames() as u32;
+        encoder.gpu_pass_begin(&mut session.gpu_timing, &session.device, GpuPass::RtDenoise);
         let mut inputs = redstone_ffx::rayregen::LiveDispatchInputs {
             context: &mut encoder.context,
             visibility,
@@ -2571,7 +2638,9 @@ impl Bridge {
             frame_phase,
             reset: motion_reset,
         };
-        match rayregen.dispatch_live(&session.device, &mut inputs) {
+        let denoised = rayregen.dispatch_live(&session.device, &mut inputs);
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::RtDenoise);
+        match denoised {
             Ok(_) => {
                 *rayregen_last_failure = None;
                 true
@@ -2854,6 +2923,7 @@ impl Bridge {
         // NRC only acts on the pulse together with a real camera translation (the frozen
         // `motion && cameraDelta > 4` predicate), so a fast look-around cannot reset the cache.
         let motion_reset = session.capture.take_motion_reset(MotionStage::Nrc);
+        encoder.gpu_pass_begin(&mut session.gpu_timing, &session.device, GpuPass::NrcUpdate);
         let mut inputs = redstone_ffx::radiance_cache::NrcFrameInputs {
             context: &mut encoder.context,
             depth,
@@ -2867,7 +2937,9 @@ impl Bridge {
             camera,
             render_size: (width as u32, height as u32),
         };
-        match radiance_cache.record_frame(&session.device, &mut inputs) {
+        let recorded = radiance_cache.record_frame(&session.device, &mut inputs);
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::NrcUpdate);
+        match recorded {
             Ok(_stats) => {
                 *radiance_cache_ensure_error = None;
                 true
@@ -3493,8 +3565,16 @@ impl Bridge {
         } = self;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         let encoder = encoders.get_mut(ctx)?;
-        let Session { device, rt, .. } = session;
-        match rt.build(device, &mut encoder.context) {
+        let Session {
+            device,
+            rt,
+            gpu_timing,
+            ..
+        } = session;
+        encoder.gpu_pass_begin(gpu_timing, device, GpuPass::RtBuild);
+        let built = rt.build(device, &mut encoder.context);
+        encoder.gpu_pass_end(gpu_timing, GpuPass::RtBuild);
+        match built {
             Ok(()) => Ok(true),
             Err(error) => {
                 redstone_diag::log(
@@ -4512,6 +4592,7 @@ impl Bridge {
             rt,
             capture,
             rt_surface_class,
+            gpu_timing,
             ..
         } = session;
         let captured = capture.captured_any(capture.frame_id());
@@ -4577,7 +4658,8 @@ impl Bridge {
         // shortcut, or RR waits/ghosts on a garbage motionVectors.z.
         let path_trace_guides = visibility.is_none();
         let materials = rt.material_view();
-        match gbuffer.frame(
+        encoder.gpu_pass_begin(gpu_timing, device, GpuPass::Gbuffer);
+        let framed = gbuffer.frame(
             device,
             &mut encoder.context,
             inputs,
@@ -4586,7 +4668,9 @@ impl Bridge {
             width,
             height,
             path_trace_guides,
-        ) {
+        );
+        encoder.gpu_pass_end(gpu_timing, GpuPass::Gbuffer);
+        match framed {
             Ok(_) => Ok(true),
             Err(error) => {
                 redstone_diag::log(
@@ -4689,6 +4773,7 @@ impl Bridge {
             hand_denoise,
             gbuffer,
             rt_depth,
+            gpu_timing,
             ..
         } = session;
         let size_matches =
@@ -4708,7 +4793,8 @@ impl Bridge {
         };
         let camera = redstone_rt::hand_denoise::HandCamera::from_block(&block);
         let encoder = encoders.get_mut(ctx)?;
-        match hand_denoise.dispatch(
+        encoder.gpu_pass_begin(gpu_timing, device, GpuPass::HandDenoise);
+        let dispatched = hand_denoise.dispatch(
             device,
             &mut encoder.context,
             visibility,
@@ -4719,7 +4805,9 @@ impl Bridge {
             &camera,
             width,
             height,
-        ) {
+        );
+        encoder.gpu_pass_end(gpu_timing, GpuPass::HandDenoise);
+        match dispatched {
             Ok(()) => Ok(true),
             Err(error) => {
                 hand_denoise.log_skip(&error.to_string());
@@ -7940,6 +8028,7 @@ impl Bridge {
                 source: CommandError::NoOpenList { op: "blitSurface" },
             });
         }
+        let timing_key = encoder.gpu_timing_key();
 
         if texture == 0 {
             surface_raw::clear_back_buffer(
@@ -8071,6 +8160,7 @@ impl Bridge {
                 pipeline_cache,
                 roots,
                 blit: blit_pipelines,
+                gpu_timing,
                 ..
             } = session;
             let sampleable = !source.is_volume() && !source.usage().cubemap_compatible();
@@ -8109,7 +8199,8 @@ impl Bridge {
                 height: surface_height,
             };
             if let Some(pipeline) = pipeline {
-                if let Err(error) = blit::record_scaled_blit(
+                encoder.gpu_pass_begin(gpu_timing, device, GpuPass::PresentBlit);
+                let blitted = blit::record_scaled_blit(
                     &mut encoder.context,
                     device,
                     blit_pipelines,
@@ -8118,7 +8209,9 @@ impl Bridge {
                     &back_buffer_view,
                     variant,
                     values,
-                ) {
+                );
+                encoder.gpu_pass_end(gpu_timing, GpuPass::PresentBlit);
+                if let Err(error) = blitted {
                     diag!(
                         Level::Warn,
                         "[dx12-blit] fullscreen scaled blit failed: {error}; falling back to the \
@@ -8147,6 +8240,7 @@ impl Bridge {
                         session.compose_hud_overlay(
                             objects,
                             &mut encoder.context,
+                            timing_key,
                             &back_buffer_view,
                             target_format,
                             "scaled",
@@ -8180,13 +8274,20 @@ impl Bridge {
                 kind: "blitSurface: source transition",
                 source,
             })?;
-        surface_raw::copy_to_back_buffer(
+        encoder.gpu_pass_begin(
+            &mut session.gpu_timing,
+            &session.device,
+            GpuPass::PresentBlit,
+        );
+        let copied = surface_raw::copy_to_back_buffer(
             &mut encoder.context,
             &back_buffer,
             source,
             surface_width,
             surface_height,
-        )?;
+        );
+        encoder.gpu_pass_end(&mut session.gpu_timing, GpuPass::PresentBlit);
+        copied?;
         evidence(format!(
             "[dx12-native] blitSurface ok handle=0x{surface_handle:016X} idx={index} \
              path=copy src=0x{texture:016X} {surface_width}x{surface_height} fmt={}",
@@ -8205,6 +8306,7 @@ impl Bridge {
             session.compose_hud_overlay(
                 objects,
                 &mut encoder.context,
+                timing_key,
                 &back_buffer_view,
                 target_format,
                 "copy",
@@ -11328,6 +11430,69 @@ mod tests {
     const FMT_R16_FLOAT: i32 = 40;
     const FMT_RGBA16_FLOAT: i32 = 43;
     const FMT_R32_FLOAT: i32 = 44;
+
+    #[test]
+    fn gpu_timing_source_contract_labels_boundaries_and_docs() {
+        let source = include_str!("state.rs");
+        let docs = include_str!("../../../docs/GPU-TIMESTAMPS.md");
+        let bench = include_str!("../../../../scripts/bench.ps1");
+        let java = include_str!(
+            "../../../../java-mod/src/main/java/com/xgdt/dx12/bench/Dx12BenchEntrypoint.java"
+        );
+
+        assert_eq!(redstone_gpu::GPU_PASS_COUNT, GpuPass::ALL.len());
+        for pass in GpuPass::ALL {
+            let row = format!("| `{}` |", pass.label());
+            assert!(
+                docs.contains(&row),
+                "GPU-TIMESTAMPS.md coverage table has no row for {}",
+                pass.label()
+            );
+            let variant = format!("GpuPass::{pass:?}");
+            assert!(
+                source.matches(&variant).count() >= 2,
+                "{} needs distinct begin and end sites in state.rs",
+                pass.label()
+            );
+        }
+
+        // The new coverage must bracket the actual recording call, not merely mention the label.
+        // PresentBlit has four spans (FSR copy/scaled blit and non-FSR scaled blit/copy); the
+        // other new labels have one begin and one end site each.
+        for (variant, anchor) in [
+            ("Gbuffer", "gbuffer.frame("),
+            ("RtDenoise", "rayregen.dispatch_live("),
+            ("HandDenoise", "hand_denoise.dispatch("),
+            ("NrcUpdate", "radiance_cache.record_frame("),
+            ("PresentBlit", "surface_raw::copy_to_back_buffer("),
+            ("HudComposite", "blit::record_hud_composite("),
+            ("FgPrepare", "framegen.prepare(&inputs)"),
+            ("RtBuild", "rt.build(device, &mut encoder.context)"),
+        ] {
+            let needle = format!("GpuPass::{variant}");
+            let sites: Vec<usize> = source.match_indices(&needle).map(|(at, _)| at).collect();
+            let call = source
+                .find(anchor)
+                .unwrap_or_else(|| panic!("missing boundary anchor {anchor}"));
+            assert!(
+                sites.len() >= 2,
+                "{variant} must have at least a begin and an end site"
+            );
+            assert!(
+                sites[0] < call && call < *sites.last().expect("sites non-empty"),
+                "{variant} timestamps must bracket {anchor}"
+            );
+        }
+        let present_blit = ["GpuPass::", "PresentBlit"].concat();
+        assert_eq!(source.matches(&present_blit).count(), 8);
+
+        // The bench switch owns the same exact environment gate the native session and Java bench
+        // read; the default (no switch) clears it before any child launch.
+        assert!(bench.contains("[switch]$GpuTiming"));
+        assert!(bench.contains("$env:DX12_GPU_TIMING = '1'"));
+        assert!(bench.contains("Remove-Item Env:DX12_GPU_TIMING"));
+        assert!(java.contains("gpuTimingRequestedValue(System.getenv(\"DX12_GPU_TIMING\"))"));
+    }
 
     /// One `#[ignore]` GPU probe's ABI session, torn down when the test scope ends.
     ///

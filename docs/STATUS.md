@@ -113,6 +113,15 @@ the FPS gate; direct focused hybrid 58.1 fps today vs 103.9 earlier — automate
 truth still open. Final DLL `17639d645bb46de6`, live client running max-quality all-on (timing off),
 Rust workspace/Java 104/ABI green. Remaining: other GPU passes, LabPBR maps, real TLAS entities,
 secondary media, factory smoke.
+**Goal round 6:** GPU timing coverage expanded (15 labels; +gbuffer, rt_denoise, hand_denoise,
+nrc_update, present_blit, hud_composite, fg_prepare, rt_build) and `scripts/bench.ps1 -GpuTiming`
+wired (clears inherited env when absent). Runtime `fleet-gpu-timing2` on DLL `5e6f90ebb121873d`,
+max-quality all-on: 35.5 fps, frame mean 27.443 ms/p95 32.001, path_trace 10.385 ms (37.8%),
+**nrc_update 8.824 ms (32.2%, new hotspot)**, path_trace_rr 6.717 ms (24.5%), fsr .658, gbuffer
+.174, rr_copy .162, fg_prepare .102, present_blit .016, rt_build ~0; zero drops/anomalies. Default
+off launch `fleet-round6-live`: 35.0 fps, `gpuTimingEnabled=false`, `gpuPassMs=null`, live client
+running max-quality all-on timing off. World/raster pass, validation, overhead A/B still open.
+Rust workspace green (gpu 272/native 86), Java 104.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
