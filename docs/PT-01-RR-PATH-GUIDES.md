@@ -213,3 +213,24 @@ the new RR trio creation as `new=true/false`.
    guide reads is unmeasured.
 6. **Legacy in-band alpha fallback and preview** are untouched and keep their documented
    limitations; only the RR guide inputs and native handoff were changed.
+
+## Runtime A/B control and result (2026-12-21, round 19)
+
+`DX12_RR_PATH_GUIDES=0|false|off|no` forces the pre-PT-01 shared raster G-buffer guide trio for
+the path-trace RR dispatch (depth/motion already shared); unset/any other value keeps the default
+path-primary trio. The cached check is in `path_rr_guides_disabled()`; diagnostics show
+`path-trace RR guides=path-primary` (default) vs `guides=raster` (forced control).
+
+Lead ran both on DLL `1e9c0ebd81f87721e8f132f3a3fcc09c72b89bc04f65e73164853befea7138d7`
+(max-quality all-on, timing off):
+
+- raster control `fleet-rr-guides-raster`: 30.5 fps, masks 1.0; diag `guides=raster`.
+- path guides `fleet-rr-guides-path`: 30.6 fps, masks 1.0; diag `guides=path-primary`.
+- Captures differ modestly and without a brightness shift: full-image mean abs **0.9365/255**,
+  p50 1, p95 3, p99 7, max 75, **17.2% pixels changed >2**, 79.7% >0. Wall mean abs 0.891
+  (p99 5; luma mean 65.558 raster vs 65.573 path); grass 1.123 (p99 9; 94.389 vs 94.413); sky
+  0.487 (p99 1; 205.701 vs 205.707); left foliage 0.521 (p99 5; 202.880 vs 202.899). Both
+  captures look clean (no ghost/artifact); the difference is consistent with local denoise/
+  guide changes rather than global exposure change. A perceptual quality win is not claimed —
+  a motion/ghost-focused A/B would be needed to quantify the RR guide benefit. Evidence
+  captures `docs/evidence/fleet-rr-guides-{raster,path}-20261221.png`.

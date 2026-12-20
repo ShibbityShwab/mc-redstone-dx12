@@ -240,6 +240,13 @@ path_trace14.342, path_trace_rr6.581, nrc_update7.544, zero drops/anomalies. Tes
 native87/shaders green. Final live fleet-round18-live timing off 30.3fps masks1.0 clean; config
 aligned. Next: RR path-vs-raster image A/B, coloured F0 richer guides, NRC fixed-frame A/B,
 real meshes, world pass timing, factory smoke.
+**Goal round 19:** RR path-vs-raster guide A/B control `DX12_RR_PATH_GUIDES=0` added (DLL
+`1e9c0ebd81f87721e8f132f3a3fcc09c72b89bc04f65e73164853befea7138d7`). Raster 30.5fps vs path
+30.6fps, masks1.0; captures differ modestly (mean abs0.9365/255, p99 7, 17.2% pixels>2) with no
+brightness shift (wall means 65.558→65.573); clean; motion-quality win not yet quantified.
+Vanilla full-primary preview assessed: 27.5fps, dark/noisy/ragged path-only image, no
+textures/entities/emission → remains experimental debug path, default guided preview stays.
+Final live fleet-round19-live 29.9fps masks1.0 clean, config aligned, full Rust workspace green.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

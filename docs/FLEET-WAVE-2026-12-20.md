@@ -1000,3 +1000,30 @@ running max-quality all-on with config aligned.
   1.0000, clean live
   [evidence/fleet-round18-live-20261221.webp](evidence/fleet-round18-live-20261221.webp); client left
   running max-quality all-on with config aligned. No ABI change this round.
+
+## Goal round 19 — RR path-vs-raster guide A/B + vanilla full-primary assessment
+
+- Added cached `DX12_RR_PATH_GUIDES=0|false|off|no` control in `rayregen.rs` to force the raster
+  G-buffer guide trio for the path-trace RR dispatch; default remains path-primary. Diagnostics
+  `guides=path-primary|raster` confirm selection. Rebuilt DLL
+  `1e9c0ebd81f87721e8f132f3a3fcc09c72b89bc04f65e73164853befea7138d7`.
+- **A/B captures (max-quality, timing off):** raster 30.5 fps / path 30.6 fps, masks both 1.0.
+  Full-image mean abs **0.9365/255**, p50 1, p95 3, p99 7, max 75, 17.2% pixels >2, 79.7% >0;
+  wall mean abs 0.891 (p99 5; mean 65.558→65.573), grass 1.123 (p99 9; 94.389→94.413), sky
+  0.487 (p99 1; 205.701→205.707), left foliage 0.521 (p99 5; 202.880→202.899). Both clean; RR
+  guide source changes local pixels modestly with no global brightness shift; no quality win
+  claimed without a motion/ghost-focused A/B. Captures:
+  [raster](evidence/fleet-rr-guides-raster-20261221.png), [path](evidence/fleet-rr-guides-path-20261221.png).
+  Doc `docs/PT-01-RR-PATH-GUIDES.md` updated with control semantics/result.
+- **Vanilla full-primary assessment `fleet-full-primary-vanilla`** (env `DX12_PT_FULL_PRIMARY=1`,
+  DLL fc5a9ab1, exposure 1.0): 27.5 fps, maskRaw 0.2044, log `preview mode=FULL_PRIMARY …
+  formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+
+  IndirectSpecular); sky=DirectDiffuse.rgb transfer=exposure->ACES->sRGB; history=Stage-C`.
+  Capture [evidence/fleet-full-primary-vanilla-20261221.png](evidence/fleet-full-primary-vanilla-20261221.png)
+  is dark, low-exposure and noisy/ragged at silhouettes/water, with no raster textures/entities
+  or emission; full-primary remains an experimental debug/verification path, not production
+  quality. Default guided preview stays.
+- **Final live `fleet-round19-live`:** DLL `1e9c0ebd…`, timing off, **29.9 fps**, masks raw/resolved
+  1.0000, clean live [evidence/fleet-round19-live-20261221.webp](evidence/fleet-round19-live-20261221.webp);
+  client running max-quality all-on with config aligned. Tests: full Rust workspace green
+  (ffx 147 etc); no Java/ABI changes.

@@ -1240,8 +1240,13 @@ impl RayRegenRuntime {
             inputs.guides.linear_depth,
             inputs.guides.motion,
         ]);
-        let guide_source =
-            choose_path_trace_guide_source((w, h), path_primary_size, raster_guide_size)?;
+        // A/B control: DX12_RR_PATH_GUIDES=0 forces the pre-PT-01 raster G-buffer guide trio
+        // without changing depth/motion. Default (unset/1/on) prefers path-primary guides.
+        let guide_source = if path_rr_guides_disabled() {
+            choose_path_trace_guide_source((w, h), None, raster_guide_size)?
+        } else {
+            choose_path_trace_guide_source((w, h), path_primary_size, raster_guide_size)?
+        };
         let (guide_normals, guide_diffuse, guide_specular) = match (guide_source, path_primary) {
             (PathTraceGuideSource::PathPrimary, Some(guides)) => (
                 guides.normals,
@@ -2488,6 +2493,20 @@ pub struct GbufferGuides<'a> {
 ///
 /// Linear depth and motion vectors are not produced by the path raygen; those two always come
 /// from the shared G-buffer passed alongside this set.
+fn path_rr_guides_disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("DX12_RR_PATH_GUIDES")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                )
+            })
+            .unwrap_or(false)
+    })
+}
+
 pub struct PathPrimaryGuides<'a> {
     pub normals: &'a Texture,
     pub diffuse_albedo: &'a Texture,
