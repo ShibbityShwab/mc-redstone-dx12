@@ -821,6 +821,9 @@ pub(crate) const BRIDGE_BUFFER_STRIDE: u32 = 1;
 /// after the original one was destroyed.
 static NEXT_ENCODER_TIMING_KEY: AtomicU64 = AtomicU64::new(1);
 
+/// One-shot evidence line for the opt-in LabPBR raw `_s` sample probe (`DX12_PT_LABPBR_DEBUG`).
+static LABPBR_DEBUG_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// Capability line returned before a device exists (the oracle printed the same zeros from an
 /// empty `gCtx`, `native/src/dx12_device.cpp:1448-1460`).
 pub(crate) const ZERO_CAPABILITIES: &str =
@@ -4439,6 +4442,28 @@ impl Bridge {
         // dispatch. The views borrow `rt` for the duration of the call and are rewritten only when
         // a newer TLAS generation reuses its slot (the existing 4-slot rotation).
         let hit_attributes = rt.hit_attribute_binding();
+        // Opt-in raw `_s` sample probe: `DX12_PT_LABPBR_DEBUG=1|rgb|alpha|metal` is packed into
+        // LabPbrAtlasFlags.x bits 8..15, and the shader replaces only the opaque primary hit's
+        // u10 emission RGB with the raw sidecar sample (read with `DX12_PT_EMISSION_DEBUG=1`).
+        // Unset/invalid is 0, which leaves the default emission path bit-exact.
+        let labpbr_debug_mode = redstone_rt::rtpso::labpbr_debug_mode(
+            std::env::var("DX12_PT_LABPBR_DEBUG").ok().as_deref(),
+        );
+        pipeline.set_labpbr_debug_mode(labpbr_debug_mode);
+        if labpbr_debug_mode != 0 && !LABPBR_DEBUG_PROBE_LOGGED.swap(true, Ordering::Relaxed) {
+            evidence(format!(
+                "[rt-path-trace] LabPBR raw `_s` sample probe active: env=DX12_PT_LABPBR_DEBUG \
+                 mode={} ({}); opaque primary hits write the sampled `_s` {} into u10 emission RGB \
+                 with alpha=1 (covered sentinel); view with DX12_PT_EMISSION_DEBUG=1",
+                labpbr_debug_mode,
+                redstone_rt::rtpso::labpbr_debug_mode_name(labpbr_debug_mode),
+                match labpbr_debug_mode {
+                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_ALPHA => "alpha replicated",
+                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_METAL => "green replicated",
+                    _ => "RGB",
+                }
+            ));
+        }
         encoder.gpu_pass_begin(gpu_timing, device, GpuPass::PathTrace);
         let traced = redstone_rt::path_trace::dispatch(
             device,

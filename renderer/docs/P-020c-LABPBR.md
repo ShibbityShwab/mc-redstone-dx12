@@ -148,3 +148,16 @@ atlas vs fallback; compiled, not run).
 * `TextureAtlas.sprites` is accessed reflectively with a resource-list fallback; a future MC
   change to either the field name or the sprite-name/resource-id mapping would silently yield
   an empty sidecar atlas (flags 0) and keep the fallback rather than crash.
+
+## 7. Round 22 diagnostic: raw `_s` primary-sample probe
+
+`DX12_PT_LABPBR_DEBUG=1|rgb|alpha|metal` (native env, default off) sets a probe mode stored on
+`PathTracePipeline` and packed into `LabPbrAtlasFlags.x` bits 8..15. On opaque primary hits the
+shader calls the same new `LabPbrSampleSpecularSidecar(attributes, atlasFootprint, out valid)`
+helper used by `SampleLabPbrSidecars` and replaces only the u10 emission RGB with the raw sample:
+`rgb` = raw RGB, `alpha` = `raw.a` replicated, `metal` = `raw.g` replicated. Combined with
+`DX12_PT_EMISSION_DEBUG=1` this shows the actual sampled `_s` channels on screen. u10 alpha stays
+1 because the Java debug preview uses it as a covered-hit sentinel; sample alpha is viewed via
+RGB replication. Proxies and unbound sidecars read black. The default shading/emission path is
+unchanged when the env is unset. The probe was not GPU/client-run by this unit; findings guide
+the lead's runtime diagnosis (see `docs/PT-08-PRIMARY-EMISSION.md`, Round 22).

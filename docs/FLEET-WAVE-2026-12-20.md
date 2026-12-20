@@ -959,6 +959,47 @@ raw/resolved 1.0000, clean live
 [evidence/fleet-round22-live-20261221.webp](evidence/fleet-round22-live-20261221.webp); client
 running max-quality all-on with config aligned. No code changes this round.
 
+## Goal round 23 — sampled `_s` probe proves alpha channel lost while RGB samples correctly
+
+`sampled-alpha-probe` added an opt-in native probe so the actual specular-sidecar sample can be
+inspected:
+
+- Env **`DX12_PT_LABPBR_DEBUG=1|rgb|alpha|a|metal|g`** selects a mode packed into
+  `LabPbrAtlasFlags.x` bits 8..15 (no ABI/JNI/root-signature change; unset = off/default path).
+  On opaque primary hits the real `_s` sample is taken through the **same**
+  `LabPbrSampleSpecularSidecar(attributes, footprint)` used by shading (UV/LOD/filter/bound
+  checks cannot drift) and its RGB is written into the emission u10 RGB; u10 alpha stays 1.0
+  (covered sentinel) so Java EMISSION_DEBUG does not mistake it for sky. `rgb` = raw sample RGB,
+  `alpha` = sampled `_s` alpha replicated into RGB, `metal` = sampled green replicated. Sky/water
+  keep existing payloads; proxies/unbound sidecars are black on covered hits. One-shot log names
+  the active mode. Tests: redstone-rt **216**, native 88 (+22 ignored), shaders green. Docs
+  PT-08-PRIMARY-EMISSION/PATH-TRACE-PREVIEW-MODES/P-020c-LABPBR updated.
+- **Runtime probes** on DLL `716efc32306501e4620934f1eaaf975dcdc7b81bae9b74756ecf4e45e11db15d`
+  with the synthetic all-block pack (`_s=(120,128,0,100)`), launched with
+  `DX12_PT_EMISSION_DEBUG=1 DX12_PT_LABPBR_DEBUG=<mode>`:
+
+| probe | wall mean/max/p99/nonzero | grass mean/max/p99/nonzero | sky |
+|---|---|---|---|
+| `alpha` | **0.5 / 48 / 29 / 16.8%** | **0.6 / 8 / 1 / 81.7%** | 35.33 sentinel |
+| `metal` (G=128 positive control) | **89.29 / 113 / 101 / 95.2%** | 19.26 / 113 / 103 / 97.1% | 35.33 sentinel |
+
+  Expected metal view for G=128: 128/255≈0.502 × 0.25 = 0.1255 → sRGB≈0.388 (≈99/255); wall
+  mean 89 is consistent, so **RGB channels including G sample correctly and broadly**. The
+  `alpha` probe is near-zero on the same hits (only a few percent pixels nonzero, tiny values)
+  even though the uploaded bytes contain 551,936 emissive texels. **Root cause narrowed to the
+  native `_s` texture upload/copy or SRV alpha mapping: RGB survives but alpha is lost/zero in
+  the sampled RGBA8_UNORM texture.** Java atlas bytes, UV/LOD/sprite mapping, shader decode and
+  preview addition are ruled out by the shared-sample probe + positive G control. Evidence:
+  `docs/evidence/fleet-labpbr-probe-{alpha,metal}-20261221.png`.
+- **Next fix:** inspect native upload/copy (`copy_buffer_to_texture`/planner/format) and SRV alpha
+  path; or eliminate the issue by storing LabPBR emissive in a channel that demonstrably survives
+  (e.g. a separate R8 alpha/emissive texture or pack emissive into B/G in a dedicated `_e` atlas),
+  then rerun A=100 vs A=0 A/B. Cleanup: pack removed, options restored `resourcePacks:[]`.
+- **Final live `fleet-round23-live`** (vanilla, DLL `716efc32…`, timing off): **31.2 fps**, masks
+  raw/resolved 1.0000, clean live
+  [evidence/fleet-round23-live-20261221.webp](evidence/fleet-round23-live-20261221.webp); client
+  running max-quality all-on with config aligned.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

@@ -850,6 +850,21 @@ void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, in
 // never sRGB-decoded. Both use the same explicit-footprint bilinear/trilinear helper as t11.
 // ---------------------------------------------------------------------------
 
+// Opt-in raw `_s` sample probe (`DX12_PT_LABPBR_DEBUG`, carried in LabPbrAtlasFlags.x bits 8..15
+// so the b2 root-constant layout stays unchanged). 0 = off; 1 = raw RGB; 2 = alpha replicated
+// into RGB; 3 = green (LabPBR dielectric F0 / metal) replicated into RGB. The probe replaces the
+// opaque primary hit's emission RGB only; u10 alpha stays 1 (covered-hit sentinel).
+#define RT_PATH_LABPBR_DEBUG_SHIFT 8u
+#define RT_PATH_LABPBR_DEBUG_MASK 0xFFu
+#define RT_PATH_LABPBR_DEBUG_RGB 1u
+#define RT_PATH_LABPBR_DEBUG_ALPHA 2u
+#define RT_PATH_LABPBR_DEBUG_METAL 3u
+
+uint LabPbrDebugMode()
+{
+    return (LabPbrAtlasFlags.x >> RT_PATH_LABPBR_DEBUG_SHIFT) & RT_PATH_LABPBR_DEBUG_MASK;
+}
+
 float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, bool normalAtlas)
 {
     const int3 location = int3(clamp(texel, int2(0, 0), maximum), (int)mip);
@@ -887,6 +902,25 @@ float4 LabPbrSampleFiltered(float2 uv, float lod, uint width, uint height, uint 
     return lerp(s0, s1, blend);
 }
 
+// The exact `_s` sample used for shading (same bound-bit check, dimensions, footprint LOD and
+// filter), exposed so the diagnostic probe cannot drift from the material path. `valid` is false
+// when attributes are absent, the t12 atlas is unbound, or its dimensions are empty.
+float4 LabPbrSampleSpecularSidecar(HitAttributesSample attributes, float atlasFootprint,
+                                   out bool valid)
+{
+    valid = false;
+    if (!attributes.valid || (LabPbrAtlasFlags.x & 1u) == 0u) return float4(0.0, 0.0, 0.0, 0.0);
+    uint width;
+    uint height;
+    uint mips;
+    BlockSpecularAtlas.GetDimensions(0, width, height, mips);
+    if (width == 0u || height == 0u) return float4(0.0, 0.0, 0.0, 0.0);
+    mips = max(mips, 1u);
+    const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
+    valid = true;
+    return LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, false);
+}
+
 struct LabPbrTexel
 {
     bool validSpecular;
@@ -916,15 +950,10 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
 
     if ((LabPbrAtlasFlags.x & 1u) != 0u)
     {
-        uint width;
-        uint height;
-        uint mips;
-        BlockSpecularAtlas.GetDimensions(0, width, height, mips);
-        if (width > 0u && height > 0u)
+        bool specularValid;
+        const float4 s = LabPbrSampleSpecularSidecar(attributes, atlasFootprint, specularValid);
+        if (specularValid)
         {
-            mips = max(mips, 1u);
-            const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
-            const float4 s = LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, false);
             // R: LabPBR perceptual smoothness -> linear roughness = (1 - smoothness)^2.
             const float smoothness = saturate(s.r);
             result.roughness = clamp((1.0 - smoothness) * (1.0 - smoothness), 0.04, 1.0);
@@ -2393,6 +2422,25 @@ void PathTraceRayGen()
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,
                           roughness, f0, emission);
+        // Opt-in raw `_s` probe: replace the opaque primary hit's emission RGB with the exact
+        // raw sidecar sample (or one of its channels) for the `DX12_PT_EMISSION_DEBUG` view.
+        // Off by default; proxies/unbound sidecars produce black. The covered-hit alpha written
+        // to u10 below stays 1.0, because the Java preview uses u10 alpha as its sky sentinel.
+        if (LabPbrDebugMode() != 0u)
+        {
+            bool specularValid;
+            const float4 raw = LabPbrSampleSpecularSidecar(primaryAttributes, surfaceFootprint,
+                                                           specularValid);
+            const uint debugMode = LabPbrDebugMode();
+            float3 probe = float3(0.0, 0.0, 0.0);
+            if (specularValid)
+            {
+                if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA) probe = raw.aaa;
+                else if (debugMode == RT_PATH_LABPBR_DEBUG_METAL) probe = raw.ggg;
+                else if (debugMode == RT_PATH_LABPBR_DEBUG_RGB) probe = raw.rgb;
+            }
+            emission = probe;
+        }
         // Capture the path-primary shading normal (after LabPBR `_n` perturbation) and the
         // resolved linear albedo/roughness for the NRC bridge guide (u4/u5).
         primaryGuideNormal = N;

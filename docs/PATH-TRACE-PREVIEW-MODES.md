@@ -438,3 +438,15 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 - PT-01 之后 RR 使用路径 raygen 写入的 u7..u9 引导（深度/运动仍来自共享 G-buffer）；第 17/18 轮
   的 u6/u10 写入→复制→t5/t6 读取及 GPU 实际画质本次未做硬件验证。
 - NRC 路径桥接（`DX12_NRC_PATH_BRIDGE`）必须保持关闭；其显示空间加性修正假设默认引导预览。
+
+### Round 22：LabPBR `_s` 原始采样探针（与 `DX12_PT_EMISSION_DEBUG` 配合）
+- 新增 `DX12_PT_LABPBR_DEBUG=1|rgb|alpha|metal`（默认未设置/0/未知值 = 关闭，默认发光与预览
+  逐字节不变）：`rgb` 将不透明主命中的 u10 发光 RGB 替换为着色时实际采样的原始 `_s` RGBA 的
+  RGB；`alpha` 把采样 alpha（LabPBR 自发光）复制到 RGB；`metal` 把采样 G（F0/金属）复制到 RGB。
+  用 `DX12_PT_EMISSION_DEBUG=1` 查看（raw*0.25 普通 sRGB）。
+- 语义：探针只替换 RGB，u10 alpha 恒为 1（覆盖命中哨兵）。Java `EMISSION_DEBUG_PS` 将
+  `raw.a < 0.5` 视为天空，若把 A=100/255=0.392 的原样 alpha 写入 u10 会误显示为天空；故
+  alpha 通过 RGB 复制观察。代理立方体和未绑定 `_s` 时覆盖命中显示黑色。
+- 实现：`state.rs` 读取环境变量并调用 `PathTracePipeline::set_labpbr_debug_mode`；模式打包在
+  `LabPbrAtlasFlags.x` 第 8..15 位（无 ABI/根签名/配置改动）；着色器共用
+  `LabPbrSampleSpecularSidecar`，与真实着色路径使用同一 `attributes.uv`/footprint LOD/过滤。

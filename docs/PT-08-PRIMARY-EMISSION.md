@@ -355,3 +355,42 @@ scope. This unit did not launch, stop, deploy or GPU-test the live client.
 - No test or assertion was removed or skipped. The emission debug view was not GPU- or
   client-verified by this unit; DXC compilation of the Rust path-trace shader was unchanged
   (no HLSL edits in this round).
+
+## Round 22 — opt-in raw `_s` sample probe (primary-emission diagnosis)
+
+Round 22 adds a diagnostic path for the synthetic all-block LabPBR `_s=(120,128,0,100)` pack:
+the atlas bytes contain 551,936 emissive texels and the t6 emission copy is live, yet covered
+terrain emission is near zero. To separate "the sampled `_s` alpha is wrong at the primary hit"
+from "the shading formula/downstream consumer drops emission", the shader can now replace the
+opaque primary hit's u10 emission RGB with the **exact raw `_s` sample used by shading**.
+
+* **Enable:** `DX12_PT_LABPBR_DEBUG=1|rgb` (raw RGB), `=alpha` (alpha replicated into RGB), or
+  `=metal` (green replicated into RGB). Unset, `0`, or any other value = off (default path is
+  bit-exact). View the result with `DX12_PT_EMISSION_DEBUG=1` (plain-sRGB raw view, linear 1.0
+  displays as 0.25, i.e. mid-gray).
+* **Plumbing:** a native-side `std::env::var("DX12_PT_LABPBR_DEBUG")` in `state.rs` is parsed by
+  `rtpso::labpbr_debug_mode` and stored on `PathTracePipeline`; `labpbr_flags()` packs it into
+  `LabPbrAtlasFlags.x` bits 8..15. No ABI/JNI/config/root-signature change. A one-shot evidence
+  line `[rt-path-trace] LabPBR raw _s sample probe active: env=DX12_PT_LABPBR_DEBUG mode=...`
+  is emitted on the first opt-in dispatch.
+* **Sampling:** the shader factors the specular sidecar into
+  `LabPbrSampleSpecularSidecar(attributes, atlasFootprint, out valid)`; both the real shading
+  decode and the probe call it, so they share the bound-bit check, `GetDimensions`, footprint
+  LOD and `LabPbrSampleFiltered` bilinear/trilinear read at `attributes.uv`. The probe cannot
+  silently drift from the material path.
+* **Alpha contract:** the u10 alpha stays `1.0` (covered-hit sentinel); the probe only replaces
+  RGB. The Java `EMISSION_DEBUG_PS` treats `raw.a < 0.5` as sky, so writing `sample.a` into u10
+  alpha would turn an A=100 (0.392) hit into the sky sentinel. Sample alpha is therefore read
+  through `alpha` mode's RGB replication, not through payload alpha. Proxies and unbound
+  sidecars yield black on covered hits.
+* **Reading the probe:** `alpha` black on the wall means the sampled `_s` alpha is zero/ignored
+  (UV/atlas alignment or upload/format issue); `alpha` bright (~0.392) while default emission
+  stays near zero points downstream of the sampled texel (decode or consumer). `metal` mode
+  (`_s.G=128` -> ~0.502) is a positive control for the same sampling path.
+* **Tests:** new `rtpso` unit test for env parsing and mode-bit packing; new `path_trace` source
+  pin covering the shader helper/probe tokens, ordering after `ResolveHitSurface`, final u10
+  alpha 1 write, Java sky-sentinel contract, native env/setter plumbing. No test removed or
+  skipped.
+* **Not run by this unit:** the live client/GPU probe (per task rules); the lead must launch with
+  both env vars set and capture the debug view. No concrete bug was fixed from this static slice
+  alone beyond the probe itself.

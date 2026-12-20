@@ -272,6 +272,17 @@ needs sampled `_s` RGBA debug view/raw readback to localize alpha sample vs deco
 code change. Synthetic pack removed/options restored. Final live `fleet-round22-live` vanilla DLL
 `d691cc7cbae75eed70bb7b18af394fb593967c5be44d519b1432f730a47ca5df` 30.1fps masks1.0 clean, config
 aligned.
+**Goal round 23 — sampled `_s` alpha probe:** `DX12_PT_LABPBR_DEBUG=1|rgb|alpha|metal` (bits 8..15
+of LabPbrAtlasFlags.x, no ABI) writes the exact shading-sidecar sample to emission RGB for
+EMISSION_DEBUG. Runtime on A=100 synthetic pack (DLL
+`716efc32306501e4620934f1eaaf975dcdc7b81bae9b74756ecf4e45e11db15d`): `alpha` probe wall mean
+0.5/max48/nonzero16.8%, grass mean0.6/max8/nonzero81.7%; `metal` positive control wall mean89.29/
+p99 101/nonzero95.2%, grass19.26/97.1% (expected ≈99 for G=128) → RGB/G sample correctly but
+alpha is near-zero in sampled texture despite 551,936 emissive bytes. Root cause narrowed to native
+`_s` upload/copy or SRV alpha mapping; Java bytes/UV/decode/preview ruled out. Next: fix upload/alpha
+mapping or move emissive to separate surviving R8 atlas/channel. Tests rt216/native88/shaders green.
+Pack/options cleaned; final live `fleet-round23-live` vanilla DLL 716efc32 31.2fps masks1.0 clean,
+config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

@@ -5622,4 +5622,86 @@ mod tests {
         assert!(!java_pass.contains("History : register(t6);"));
         assert!(!java_pass.contains("History : register(t5);"));
     }
+
+    #[test]
+    fn labpbr_raw_sample_probe_is_opt_in_and_reuses_the_shading_sample() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_LABPBR_DEBUG_SHIFT 8u",
+            "#define RT_PATH_LABPBR_DEBUG_MASK 0xFFu",
+            "#define RT_PATH_LABPBR_DEBUG_RGB 1u",
+            "#define RT_PATH_LABPBR_DEBUG_ALPHA 2u",
+            "#define RT_PATH_LABPBR_DEBUG_METAL 3u",
+            "return (LabPbrAtlasFlags.x >> RT_PATH_LABPBR_DEBUG_SHIFT) & RT_PATH_LABPBR_DEBUG_MASK;",
+            "float4 LabPbrSampleSpecularSidecar(HitAttributesSample attributes, float atlasFootprint,",
+            "const float4 s = LabPbrSampleSpecularSidecar(attributes, atlasFootprint, specularValid);",
+            "if (LabPbrDebugMode() != 0u)",
+            "const float4 raw = LabPbrSampleSpecularSidecar(primaryAttributes, surfaceFootprint,",
+            "if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA) probe = raw.aaa;",
+            "else if (debugMode == RT_PATH_LABPBR_DEBUG_METAL) probe = raw.ggg;",
+            "else if (debugMode == RT_PATH_LABPBR_DEBUG_RGB) probe = raw.rgb;",
+            "emission = probe;",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing LabPBR raw-sample probe token: {token}"
+            );
+        }
+        // The probe must run after ResolveHitSurface and keep the final u10 covered-hit alpha 1:
+        // the Java emission-debug preview treats raw alpha < 0.5 as sky. Alpha is therefore
+        // read through RGB replication (`alpha` mode), never through the payload's alpha.
+        let resolve_at = shader
+            .find("ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,")
+            .expect("primary ResolveHitSurface call");
+        let probe_at = shader
+            .find("if (LabPbrDebugMode() != 0u)")
+            .expect("LabPBR debug probe");
+        let write_at = shader
+            .find("OutPrimaryEmission[pix] = float4(primaryEmission, 1.0);")
+            .expect("opaque primary emission write");
+        assert!(resolve_at < probe_at && probe_at < write_at);
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        assert!(
+            java_pass.contains("if (raw.a < 0.5) return float4(0.012, 0.016, 0.024, 1.0);"),
+            "Java emission-debug preview must still treat u10 alpha < 0.5 as the sky sentinel"
+        );
+
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_LABPBR_DEBUG_SHIFT: u32 = 8;",
+            "pub const PATH_TRACE_LABPBR_DEBUG_MASK: u32 = 0xFF;",
+            "pub fn labpbr_debug_mode(value: Option<&str>) -> u32",
+            "pub const fn labpbr_flags_with_debug(bound_flags: u32, debug_mode: u32) -> u32",
+            "labpbr_debug_mode: u32,",
+            "labpbr_debug_mode: PATH_TRACE_LABPBR_DEBUG_NONE,",
+            "labpbr_flags_with_debug(flags, self.labpbr_debug_mode)",
+            "pub fn set_labpbr_debug_mode(&mut self, mode: u32)",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing LabPBR raw-sample probe token: {token}"
+            );
+        }
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "std::env::var(\"DX12_PT_LABPBR_DEBUG\")",
+            "pipeline.set_labpbr_debug_mode(labpbr_debug_mode);",
+            "LabPBR raw `_s` sample probe active: env=DX12_PT_LABPBR_DEBUG",
+            "DX12_PT_EMISSION_DEBUG=1",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing LabPBR raw-sample probe token: {token}"
+            );
+        }
+    }
 }

@@ -239,6 +239,49 @@ pub const PATH_TRACE_LABPBR_FLAG_DWORDS: u32 = 4;
 pub const PATH_TRACE_LABPBR_FLAG_SPECULAR: u32 = 1;
 /// `LabPbrAtlasFlags.x` bit 1: the `t13` normal sidecar atlas is bound.
 pub const PATH_TRACE_LABPBR_FLAG_NORMAL: u32 = 2;
+/// `LabPbrAtlasFlags.x` shift of the opt-in raw `_s` sample probe mode (bits 8..15).
+pub const PATH_TRACE_LABPBR_DEBUG_SHIFT: u32 = 8;
+/// Mask of the raw `_s` sample probe mode in `LabPbrAtlasFlags.x`.
+pub const PATH_TRACE_LABPBR_DEBUG_MASK: u32 = 0xFF;
+/// Probe off: default emission path, byte-for-byte unchanged.
+pub const PATH_TRACE_LABPBR_DEBUG_NONE: u32 = 0;
+/// Probe writes the raw `_s` sample RGB into the primary emission channel.
+pub const PATH_TRACE_LABPBR_DEBUG_RGB: u32 = 1;
+/// Probe replicates the raw `_s` alpha (LabPBR emissive) into RGB.
+pub const PATH_TRACE_LABPBR_DEBUG_ALPHA: u32 = 2;
+/// Probe replicates the raw `_s` green (dielectric F0 / metal id) into RGB.
+pub const PATH_TRACE_LABPBR_DEBUG_METAL: u32 = 3;
+
+/// Parse the opt-in `DX12_PT_LABPBR_DEBUG` value. `None`/empty/`0` is off; `1`/`rgb` selects the
+/// raw RGB probe, `alpha`/`a` replicates the sampled alpha, `metal`/`g` replicates the sampled
+/// green. Anything else is off (fail closed: default preview/emission behavior is unchanged).
+pub fn labpbr_debug_mode(value: Option<&str>) -> u32 {
+    let Some(value) = value else {
+        return PATH_TRACE_LABPBR_DEBUG_NONE;
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "rgb" => PATH_TRACE_LABPBR_DEBUG_RGB,
+        "alpha" | "a" => PATH_TRACE_LABPBR_DEBUG_ALPHA,
+        "metal" | "g" => PATH_TRACE_LABPBR_DEBUG_METAL,
+        _ => PATH_TRACE_LABPBR_DEBUG_NONE,
+    }
+}
+
+/// Human-readable probe mode name for the one-shot native evidence line.
+pub const fn labpbr_debug_mode_name(mode: u32) -> &'static str {
+    match mode {
+        PATH_TRACE_LABPBR_DEBUG_RGB => "rgb",
+        PATH_TRACE_LABPBR_DEBUG_ALPHA => "alpha",
+        PATH_TRACE_LABPBR_DEBUG_METAL => "metal",
+        _ => "off",
+    }
+}
+
+/// Combine the LabPBR sidecar bound bits with a raw-probe mode in bits 8..15.
+pub const fn labpbr_flags_with_debug(bound_flags: u32, debug_mode: u32) -> u32 {
+    (bound_flags & !(PATH_TRACE_LABPBR_DEBUG_MASK << PATH_TRACE_LABPBR_DEBUG_SHIFT))
+        | ((debug_mode & PATH_TRACE_LABPBR_DEBUG_MASK) << PATH_TRACE_LABPBR_DEBUG_SHIFT)
+}
 /// Path-trace root constants `b3` (`float4` min + `float4` max): the conservative world-space
 /// water-family AABB (`WaterBoundsMin.xyz` / `WaterBoundsMax.xyz`) and its availability flag
 /// (`WaterBoundsMin.w == 1` only when the water family has instances and the bounds exist).
@@ -1510,6 +1553,9 @@ pub struct PathTracePipeline {
     labpbr_normal_upload: Option<Buffer>,
     /// Generation of the sidecar atlas pair last uploaded (0 = none pending/bound).
     labpbr_generation: u64,
+    /// Opt-in raw `_s` sample probe mode (`DX12_PT_LABPBR_DEBUG`, 0 = off). Packed into
+    /// `LabPbrAtlasFlags.x` bits 8..15 by [`Self::labpbr_flags`]; never changes default shading.
+    labpbr_debug_mode: u32,
     /// NRC path-primary guide textures (`u4` normal+a, `u5` albedo+roughness), RGBA16F at the
     /// path-trace render size. Persist across frames and are rewritten by every `PathTraceRayGen`
     /// dispatch; recreated only on a render-size change. Kept alive across the three descriptor
@@ -1625,6 +1671,7 @@ impl PathTracePipeline {
             labpbr_normal: None,
             labpbr_normal_upload: None,
             labpbr_generation: 0,
+            labpbr_debug_mode: PATH_TRACE_LABPBR_DEBUG_NONE,
             guide_normal: None,
             guide_albedo: None,
             guide_primary: None,
@@ -1884,7 +1931,8 @@ impl PathTracePipeline {
         self.labpbr_generation
     }
 
-    /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` bound, bit 1 = `t13` bound.
+    /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` bound, bit 1 = `t13` bound,
+    /// bits 8..15 = opt-in raw `_s` sample probe mode (0 = off).
     pub fn labpbr_flags(&self) -> u32 {
         let mut flags = 0u32;
         if self.labpbr_specular.is_some() {
@@ -1893,7 +1941,13 @@ impl PathTracePipeline {
         if self.labpbr_normal.is_some() {
             flags |= PATH_TRACE_LABPBR_FLAG_NORMAL;
         }
-        flags
+        labpbr_flags_with_debug(flags, self.labpbr_debug_mode)
+    }
+
+    /// Select the opt-in raw `_s` sample probe (`DX12_PT_LABPBR_DEBUG`). 0 (the default) leaves
+    /// the shader's emission path unchanged; 1/2/3 select RGB / alpha / green replication.
+    pub fn set_labpbr_debug_mode(&mut self, mode: u32) {
+        self.labpbr_debug_mode = mode & PATH_TRACE_LABPBR_DEBUG_MASK;
     }
 
     /// Upload one LabPBR sidecar atlas (`_s` when `normal` is false, `_n` when true) as a
@@ -2848,5 +2902,58 @@ mod tests {
         assert_eq!(labpbr_specular_alpha_counts(&all100), (0, 16, 0));
         let all0 = vec![120u8, 128, 0, 0].repeat(16);
         assert_eq!(labpbr_specular_alpha_counts(&all0), (16, 0, 0));
+    }
+
+    #[test]
+    fn labpbr_debug_probe_env_parse_and_flag_packing_are_opt_in() {
+        assert_eq!(labpbr_debug_mode(None), PATH_TRACE_LABPBR_DEBUG_NONE);
+        for off in ["", "0", "off", "no", "2", "bogus"] {
+            assert_eq!(
+                labpbr_debug_mode(Some(off)),
+                PATH_TRACE_LABPBR_DEBUG_NONE,
+                "{off}"
+            );
+        }
+        for rgb in ["1", "rgb", " RGB "] {
+            assert_eq!(
+                labpbr_debug_mode(Some(rgb)),
+                PATH_TRACE_LABPBR_DEBUG_RGB,
+                "{rgb}"
+            );
+        }
+        for alpha in ["alpha", "A", " Alpha "] {
+            assert_eq!(
+                labpbr_debug_mode(Some(alpha)),
+                PATH_TRACE_LABPBR_DEBUG_ALPHA,
+                "{alpha}"
+            );
+        }
+        for metal in ["metal", "g", "G"] {
+            assert_eq!(
+                labpbr_debug_mode(Some(metal)),
+                PATH_TRACE_LABPBR_DEBUG_METAL,
+                "{metal}"
+            );
+        }
+        assert_eq!(labpbr_debug_mode_name(PATH_TRACE_LABPBR_DEBUG_RGB), "rgb");
+        assert_eq!(
+            labpbr_debug_mode_name(PATH_TRACE_LABPBR_DEBUG_ALPHA),
+            "alpha"
+        );
+        assert_eq!(
+            labpbr_debug_mode_name(PATH_TRACE_LABPBR_DEBUG_METAL),
+            "metal"
+        );
+        assert_eq!(labpbr_debug_mode_name(99), "off");
+        // Off leaves the bound bits untouched; a mode occupies only bits 8..15.
+        assert_eq!(labpbr_flags_with_debug(3, 0), 3);
+        assert_eq!(labpbr_flags_with_debug(3, 1), 3 | (1 << 8));
+        assert_eq!(labpbr_flags_with_debug(1, 2), 1 | (2 << 8));
+        assert_eq!(labpbr_flags_with_debug(3, 3), 3 | (3 << 8));
+        assert_eq!(
+            labpbr_flags_with_debug(3, 0x1FF),
+            3 | (0xFF << 8),
+            "mode is bounded to its byte"
+        );
     }
 }
