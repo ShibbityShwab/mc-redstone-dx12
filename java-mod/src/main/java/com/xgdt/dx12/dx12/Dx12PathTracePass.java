@@ -28,8 +28,9 @@ import java.util.List;
  */
 final class Dx12PathTracePass {
     private static final int USAGE_UAV = 32;
-    private static final int CONST_BYTES = 224;
-    private static final int CONST_SLOT = 256;
+    private static final int CONST_BYTES = 288;
+    // D3D12 root CBV addresses are 256-byte aligned; 288 bytes needs a 512-byte ring slot.
+    private static final int CONST_SLOT = 512;
     private static final int CONST_RING = 3;
 
     private static final String COMPOSITE_PS = """
@@ -42,7 +43,6 @@ final class Dx12PathTracePass {
         static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
         float Luma(float3 c) { return dot(c, LUMA); }
         float3 NonNeg(float3 c) { return max(c, 0.0); }
-        static const float PT_EXPOSURE = 0.65;
         static const float PT_AMBIENT_BASE = 0.018;
         static const float PT_AMBIENT_INDIRECT = 0.045;
         static const float PT_SPECULAR_SCALE = 0.20;
@@ -145,7 +145,12 @@ final class Dx12PathTracePass {
                 + "            current.rgb = lerp(current.rgb, ch, 0.65);\n"
                 + "            return current;");
 
-    /** Final display pass: linear-HDR RGBA16F input -> exposure -> ACES fit -> sRGB encode. */
+    /**
+     * Final display encode. The guided composite's carrier is the already display-referred
+     * RGBA8 world target decoded to linear, so applying ACES/exposure here a second time
+     * washed sky pixels and double-tone-mapped terrain. Coverage-zero sky must round-trip
+     * exactly; covered pixels are linear-light modulated and encoded once.
+     */
     private static final String TONEMAP_PS = """
         Texture2D<float4> LinearColor : register(t0);
         float3 LinearToSrgb(float3 c)
@@ -155,16 +160,10 @@ final class Dx12PathTracePass {
             float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
             return lerp(hi, lo, step(c, float3(0.0031308, 0.0031308, 0.0031308)));
         }
-        float3 AcesFitted(float3 x)
-        {
-            x = max(x, 0.0);
-            return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-        }
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
             float3 c = max(LinearColor.Load(int3(p, 0)).rgb, 0.0);
-            c = AcesFitted(c * 0.65);
             return float4(LinearToSrgb(c), 1.0);
         }
         """;
@@ -187,6 +186,8 @@ final class Dx12PathTracePass {
         long sceneColorCopyView;
         long uniformBuffer;
         int uniformSlot;
+        /** Column-major inverse(jittered projection * viewRotation * translate(-cam)). */
+        final float[] invViewProj = new float[16];
     }
 
     private Dx12GpuTexture[] targets = new Dx12GpuTexture[4];
@@ -407,6 +408,10 @@ final class Dx12PathTracePass {
         b.putFloat(base + 212, 8.0f);
         b.putFloat(base + 216, 24.0f);
         b.putFloat(base + 220, 4096.0f);
+        // 14..17 CameraInvViewProj: exact raster projection (bob + dynamic FOV + FSR4 jitter)
+        for (int i = 0; i < 16; i++) {
+            b.putFloat(base + 224 + i * 4, f.invViewProj[i]);
+        }
     }
 
     private long compositePipeline(int formatOrdinal, boolean withHistory) {

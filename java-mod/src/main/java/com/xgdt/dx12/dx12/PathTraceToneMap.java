@@ -3,16 +3,14 @@ package com.xgdt.dx12.dx12;
 /**
  * Pure final-display transfer contract for the opt-in path-trace preview composite.
  *
- * <p>The Stage-B/C display-space guided multiplier is replaced by: sRGB-decode the hybrid carrier
- * to linear light, apply the path-trace diffuse gain / coloured tint / linear ambient fill /
- * path specular evidence in linear, expose once, ACES-fit tone-map, then sRGB-encode. HLSL mirrors
- * these constants and formulas in {@code Dx12PathTracePass.COMPOSITE_PS}. The existing preview
- * history remains a post-tonemap display-space stabilizer; RR is still the per-signal linear
- * temporal filter (this helper does not add NRC retraining).
+ * <p>sRGB-decode the hybrid carrier to linear light, apply the path-trace diffuse gain / coloured
+ * tint / linear ambient fill / path specular evidence in linear, then sRGB-encode once. The
+ * carrier is already display-referred RGBA8 from the vanilla world pass/FSR capture; applying
+ * exposure and ACES here a second time washed sky pixels and double-tone-mapped terrain
+ * (the 2026-12-20 overlay/veil fix). A future true linear-HDR carrier should own a single
+ * exposure/ACES stage at the point where the carrier stops being display-referred.
  */
 public final class PathTraceToneMap {
-    /** Linear exposure applied before the ACES fit (calibrated to preserve Stage-C midtone luma). */
-    public static final float EXPOSURE = 0.65f;
     /** Linear sky fill base and indirect-diffuse-driven term. */
     public static final float AMBIENT_BASE = 0.018f;
     public static final float AMBIENT_INDIRECT = 0.045f;
@@ -49,12 +47,12 @@ public final class PathTraceToneMap {
         return clamp01(numerator / denominator);
     }
 
-    /** Apply exposure, ACES fit and sRGB encode to a linear-light RGB triple. */
+    /** Encode the modulated linear RGB back to display sRGB without a second tone-map. */
     public static float[] finish(float linearR, float linearG, float linearB) {
         return new float[] {
-            linearToSrgb(acesFitted(Math.max(0.0f, linearR) * EXPOSURE)),
-            linearToSrgb(acesFitted(Math.max(0.0f, linearG) * EXPOSURE)),
-            linearToSrgb(acesFitted(Math.max(0.0f, linearB) * EXPOSURE))
+            linearToSrgb(Math.max(0.0f, linearR)),
+            linearToSrgb(Math.max(0.0f, linearG)),
+            linearToSrgb(Math.max(0.0f, linearB))
         };
     }
 

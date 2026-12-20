@@ -225,6 +225,19 @@ public final class DlssFrameCapture {
     }
 
     /**
+     * Copy the frame's jittered, bobbed inverse view-projection (clip -> world) for consumers
+     * that generate their own primary rays from NDC. Returns false before the capture matrices
+     * exist so the caller can build its own unjittered fallback.
+     */
+    public static boolean copyInvJitteredViewProj(float[] dst) {
+        if (!frameActive || !matricesReady || dst == null || dst.length < 16) {
+            return false;
+        }
+        invJitteredViewProjCol.get(dst);
+        return true;
+    }
+
+    /**
      * 世界几何渲染完成后、原版清深度之前调用。
      * 把深度纹理和矩阵数据交给原生侧生成运动矢量。
      */

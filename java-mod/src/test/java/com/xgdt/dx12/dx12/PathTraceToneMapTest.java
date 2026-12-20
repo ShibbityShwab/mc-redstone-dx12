@@ -36,7 +36,7 @@ final class PathTraceToneMapTest {
     }
 
     @Test
-    void finishExposesOnceAndProducesDisplayBoundedFiniteOutput() {
+    void finishEncodesLinearOnceWithoutDoubleToneMapping() {
         float[] mid = PathTraceToneMap.finish(0.18f, 0.18f, 0.18f);
         for (float channel : mid) {
             assertTrue(Float.isFinite(channel));
@@ -50,7 +50,15 @@ final class PathTraceToneMapTest {
         assertEquals(0.0f, black[2], 0.0f);
         float[] bright = PathTraceToneMap.finish(10.0f, 10.0f, 10.0f);
         assertTrue(bright[0] > mid[0] && bright[0] <= 1.0f);
-        assertEquals(PathTraceToneMap.EXPOSURE, 0.65f, 0.0f);
+        // The RGBA8 sky carrier [181,209,255] must round-trip once decoded/encoded; the old
+        // second ACES*0.65 pass mapped it to [177,197,217].
+        float[] sky = PathTraceToneMap.finish(
+            PathTraceToneMap.srgbToLinear(181.0f / 255.0f),
+            PathTraceToneMap.srgbToLinear(209.0f / 255.0f),
+            PathTraceToneMap.srgbToLinear(255.0f / 255.0f));
+        assertEquals(181.0f / 255.0f, sky[0], 2.0e-4f);
+        assertEquals(209.0f / 255.0f, sky[1], 2.0e-4f);
+        assertEquals(1.0f, sky[2], 2.0e-4f);
     }
 
     @Test

@@ -1579,6 +1579,7 @@ impl GbufferRuntime {
         camera: &CameraBlock,
         width: u32,
         height: u32,
+        use_prev_view_depth: bool,
     ) -> Result<u32, DxrError> {
         if !self.config.enabled {
             return Err(DxrError::ComputeDispatch {
@@ -1739,12 +1740,18 @@ impl GbufferRuntime {
         //   camera position -> the shader's `dot(PrevW, (P - Flags2.yzw, 1))` is view-space depth.
         // * prev_depth off: `PrevW` = the legacy translation column (floats 12..15) and a zero
         //   delta -> the same shader expression reduces to the shipped `dot(prev[12..15], (P,1))`.
-        if !self.depth_policy.prev_depth {
+        // Path-trace-owned frames always need real previous view depth: RR reprojects four
+        // signals against the guide's motion.z. The legacy translation-column shortcut is kept
+        // only for the frozen hybrid parity route unless explicitly enabled.
+        let effective_prev_depth = self.depth_policy.prev_depth || use_prev_view_depth;
+        let mut effective_policy = self.depth_policy;
+        effective_policy.prev_depth = effective_prev_depth;
+        if !effective_prev_depth {
             constants.set_prev_w_legacy(&camera.prev_view_proj);
         }
         // The previous view-projection is rotation-only, so the previous view depth needs the
         // camera displacement. No previous frame = a zero delta (the first frame has no history).
-        let camera_delta = if self.depth_policy.prev_depth {
+        let camera_delta = if effective_prev_depth {
             self.last_camera_position.map_or([0.0; 3], |previous| {
                 [
                     previous[0] - camera.position[0],
@@ -1798,7 +1805,7 @@ impl GbufferRuntime {
                     "MISSING"
                 },
                 water,
-                self.depth_policy.label(),
+                effective_policy.label(),
                 if self.rt_composite { "OPT-IN" } else { "off" },
                 self.provenance_line(),
             ));

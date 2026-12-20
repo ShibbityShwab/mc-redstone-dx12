@@ -486,6 +486,9 @@ pub struct RayRegenRuntime {
     /// Last live `(width, height)`/route, so a resize or mode change resets the temporal history.
     last_live_size: Option<(u32, u32)>,
     last_live_route: Option<LiveRoute>,
+    /// Last four-signal path-trace dispatch size, so a resize (or skipped frame after one)
+    /// cannot silently reuse history from an incompatible render target.
+    last_path_trace_size: Option<(u32, u32)>,
 }
 
 impl Default for RayRegenRuntime {
@@ -529,6 +532,7 @@ impl RayRegenRuntime {
             last_live: None,
             last_live_size: None,
             last_live_route: None,
+            last_path_trace_size: None,
         }
     }
 
@@ -1171,7 +1175,12 @@ impl RayRegenRuntime {
             }?;
         }
 
-        let reset = inputs.reset || self.needs_reset;
+        let graph_changed = self.last_path_trace_size != Some((w, h));
+        if graph_changed {
+            self.last_path_trace_size = Some((w, h));
+            self.needs_reset = true;
+        }
+        let reset = inputs.reset || self.needs_reset || graph_changed;
         if reset {
             self.frame_index = 0;
             self.previous_position = None;
@@ -1388,6 +1397,7 @@ impl RayRegenRuntime {
         self.previous_position = None;
         self.last_live_size = None;
         self.last_live_route = None;
+        self.last_path_trace_size = None;
         evidence("[rt-denoise] context destroyed (runtime DLL intentionally stays loaded)");
     }
 }

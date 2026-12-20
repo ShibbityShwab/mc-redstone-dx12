@@ -65,6 +65,7 @@ cbuffer PathTraceConstants : register(b0)
     float4 SurfaceParams;   // x = dielectric F0, y = min roughness, z/w = pSpec clamp
     float4 Counts;          // x = material count, y = light count, zw reserved
     float4 LightParams;     // x = gridCells, y = cellSize, z = cellCap, w = indexBase
+    float4x4 CameraInvViewProj; // jittered/bobbed clip -> world; matches capture MVs + RR jitter
 };
 
 RaytracingAccelerationStructure Scene : register(t0);
@@ -562,10 +563,13 @@ void PathTraceRayGen()
 
     const float2 ndc = float2((float(pix.x) + 0.5) * Viewport.z * 2.0 - 1.0,
                               1.0 - (float(pix.y) + 0.5) * Viewport.w * 2.0);
-    const float3 primary = normalize(CameraForward.xyz
-        + CameraRight.xyz * (ndc.x * CameraRight.w)
-        + CameraUp.xyz * (ndc.y * CameraUp.w));
     const float3 rayOrigin = CameraPos.xyz;
+    // Use the exact same jittered/bobbed inverse view-projection as the raster capture.
+    // NDC z=1 is the reversed-Z near plane; the direction from the camera is the ray. This
+    // registers path-trace primary hits to the raster depth/MV guides and RR jitterOffsets
+    // through dynamic FOV, view bob and FSR4 subpixel jitter (the old raw option-FOV basis did not).
+    const float4 worldH = mul(CameraInvViewProj, float4(ndc, 1.0, 1.0));
+    const float3 primary = normalize(worldH.xyz / max(worldH.w, 1e-6) - rayOrigin);
     const float tmax = max(PathParams.y, RT_PATH_TMAX_DEFAULT);
 
     uint rng = (uint)pix.x * 1973u + (uint)pix.y * 9277u

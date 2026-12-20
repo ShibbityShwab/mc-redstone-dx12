@@ -360,6 +360,7 @@ fn camera_constants() -> PathTraceConstants {
     constants.camera_right = [right[0], right[1], right[2], tan_half];
     constants.camera_up = [up[0], up[1], up[2], tan_half];
     constants.camera_forward = [forward[0], forward[1], forward[2], 0.0];
+    constants.set_camera_basis_inverse(right, up, forward, tan_half, tan_half);
     let sun = normalize([0.3, 0.8, 0.2]);
     constants.sun_direction = [sun[0], sun[1], sun[2], 12.0];
     // 4-degree half-angle sun cone.

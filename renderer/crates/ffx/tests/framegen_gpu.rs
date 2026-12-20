@@ -478,6 +478,8 @@ fn run_framegen_probe(swapchain_format: u32) {
             camera_basis: basis,
             frame_time_ms: Some(16.667),
             reset: frame == 0,
+            motion_estimate: None,
+            synthetic_capture: false,
             present_callback: None,
         };
         let stats = framegen

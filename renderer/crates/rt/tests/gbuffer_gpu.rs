@@ -301,7 +301,9 @@ fn run_guides(
     for frame in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
         context.begin(device).expect("begin guide frame");
         runtime
-            .frame(device, context, inputs, materials, camera, GRID, GRID)
+            .frame(
+                device, context, inputs, materials, camera, GRID, GRID, false,
+            )
             .unwrap_or_else(|error| panic!("guide frame {frame}: {error}"));
         let ticket = context.submit(device).expect("submit guide frame");
         context
@@ -369,7 +371,16 @@ fn gbuffer_guides_match_the_synthetic_depth_plane() {
     for frame in 0..gbuffer::GUIDE_READBACK_MIN_FRAMES {
         context.begin(&device).expect("begin guide frame");
         let slot = runtime
-            .frame(&device, &mut context, inputs, None, &camera, GRID, GRID)
+            .frame(
+                &device,
+                &mut context,
+                inputs,
+                None,
+                &camera,
+                GRID,
+                GRID,
+                false,
+            )
             .unwrap_or_else(|error| panic!("guide frame {frame}: {error}"));
         assert!(
             slot < gbuffer::RING_SLOTS,
@@ -581,6 +592,7 @@ fn the_material_table_overrides_the_estimated_albedo() {
                 &camera,
                 GRID,
                 GRID,
+                false,
             )
             .expect("guide frame");
         let ticket = context.submit(&device).expect("submit guide frame");

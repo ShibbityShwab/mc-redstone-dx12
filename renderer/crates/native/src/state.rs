@@ -715,6 +715,7 @@ fn framegen_prepare_frame(
         redstone_ffx::capture::CameraCapture::depth_only(16.0 / 9.0),
         true,
     ));
+    let motion_estimate = Some(session.capture.motion_estimate());
     // SAFETY: the pointers came from capture textures owned by this session for the whole frame;
     // no owner is dropped while the borrows below are live.
     let (depth, motion_vectors) = unsafe {
@@ -746,6 +747,8 @@ fn framegen_prepare_frame(
         },
         frame_time_ms: None,
         reset: synthetic,
+        motion_estimate,
+        synthetic_capture: synthetic,
         present_callback,
     };
     let outcome = framegen.prepare(&inputs);
@@ -2305,6 +2308,9 @@ impl Bridge {
             );
             return false;
         };
+        // Port of the C++ motion policy's RR stage: reset single-signal Ray Regeneration history
+        // when per-frame motion leaves the stable band instead of accumulating ghost trails.
+        let motion_reset = session.capture.take_motion_reset(MotionStage::RayRegen);
         let Ok(encoder) = encoders.get_mut(ctx) else {
             note_rayregen_failure(
                 rayregen_failures,
@@ -2415,7 +2421,7 @@ impl Bridge {
             camera,
             jitter,
             frame_phase,
-            reset: false,
+            reset: motion_reset,
         };
         match rayregen.dispatch_live(&session.device, &mut inputs) {
             Ok(_) => {
@@ -3248,6 +3254,9 @@ impl Bridge {
         // `fsr_ray_regeneration.cpp:2454-2472`): a scene/size cut otherwise reprojects the old
         // mask into the new one for several frames.
         self.rayregen.reset();
+        // The four-signal path-trace RR context is an independent runtime with its own history;
+        // it must be reset on the same scene/size cuts or cuts ghost the previous world.
+        self.rayregen_path_trace.reset();
     }
 
     // -- RT scene (W4.1) ---------------------------------------------------
@@ -3771,6 +3780,7 @@ impl Bridge {
             rt,
             lights,
             gbuffer,
+            capture,
             rt_path_trace_rr_outputs,
             path_trace_entity_boxes,
             ..
@@ -3778,6 +3788,9 @@ impl Bridge {
         let Some(pipeline) = rt_path_trace.as_mut() else {
             return Ok(false);
         };
+        // Same motion-adaptive history rejection as the legacy RR route (and the C++ oracle's
+        // rt_motion_policy): consume the shared metric before borrowing capture guides below.
+        let motion_reset = capture.take_motion_reset(MotionStage::RayRegen);
         let direct_diffuse = texture_object(
             objects,
             direct_diffuse_texture,
@@ -3914,10 +3927,27 @@ impl Bridge {
                                     render_size: (width, height),
                                     camera,
                                     jitter: *last_denoise_jitter,
-                                    reset: false,
+                                    reset: motion_reset,
                                 };
-                                let result = rayregen_path_trace
+                                let mut result = rayregen_path_trace
                                     .dispatch_path_trace(device.raw_device(), &mut inputs);
+                                if matches!(result, Err(FfxError::ContextRecreateRequired { .. })) {
+                                    // Resolution growth cannot be covered by the existing RR
+                                    // context. Wait for the GPU, destroy the old context and
+                                    // recreate it at the new render size in the same frame.
+                                    if let Err(error) = device.wait_idle(None) {
+                                        redstone_diag::log(
+                                            Level::Warn,
+                                            format!(
+                                                "[dx12-native] path-trace RR idle before recreate \
+                                                 failed: {error}"
+                                            ),
+                                        );
+                                    }
+                                    rayregen_path_trace.shutdown();
+                                    result = rayregen_path_trace
+                                        .dispatch_path_trace(device.raw_device(), &mut inputs);
+                                }
                                 // FFX leaves its own root signature/descriptor heap bound even on
                                 // failure; restore the engine's draw state before any further
                                 // transitions/copies and before Java's preview pipeline.
@@ -4212,6 +4242,10 @@ impl Bridge {
             water_mask,
             surface_class,
         };
+        // The maskless G-buffer call is the path-trace-owned route (legacy always passes a real
+        // visibility texture). It must use real previous view depth, not the legacy parity
+        // shortcut, or RR waits/ghosts on a garbage motionVectors.z.
+        let path_trace_guides = visibility.is_none();
         let materials = rt.material_view();
         match gbuffer.frame(
             device,
@@ -4221,6 +4255,7 @@ impl Bridge {
             &block,
             width,
             height,
+            path_trace_guides,
         ) {
             Ok(_) => Ok(true),
             Err(error) => {

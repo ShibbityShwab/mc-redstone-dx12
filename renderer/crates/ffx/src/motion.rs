@@ -31,8 +31,9 @@
 
 use redstone_diag::evidence;
 
-/// Stage ids match the frozen `NGX_MOTION_STAGE_*` block; each owns its own history and cooldown.
-pub const MOTION_STAGE_COUNT: usize = 4;
+/// The first four stage ids match the frozen `NGX_MOTION_STAGE_*` block; `RayRegen` is the
+/// Rust port's missing RR entry from `rt_motion_policy.cpp`. Each owns its own history/cooldown.
+pub const MOTION_STAGE_COUNT: usize = 5;
 
 /// One temporal consumer of the shared pulse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub enum MotionStage {
     HandDenoise = 2,
     /// The NRC radiance cache (`NGX_MOTION_STAGE_NRC`).
     Nrc = 3,
+    /// FSR Ray Regeneration (single- and four-signal routes) — ported from the C++ motion policy.
+    RayRegen = 4,
 }
 
 impl MotionStage {
@@ -58,7 +61,13 @@ impl MotionStage {
     /// All stages, in id order.
     #[must_use]
     pub const fn all() -> [Self; MOTION_STAGE_COUNT] {
-        [Self::Upscaler, Self::FrameGen, Self::HandDenoise, Self::Nrc]
+        [
+            Self::Upscaler,
+            Self::FrameGen,
+            Self::HandDenoise,
+            Self::Nrc,
+            Self::RayRegen,
+        ]
     }
 }
 
@@ -690,6 +699,22 @@ impl SharedMotionPulse {
         ));
     }
 
+    /// Effective policy for one stage. Ray Regeneration is much more ghost-prone than NRC and the
+    /// frozen C++ motion policy used a tighter 64 px / 32 px band for the denoiser path; keep the
+    /// other stages on the operator-configured thresholds (and respect an explicit 0 = disabled).
+    #[must_use]
+    pub fn config_for_stage(&self, stage: MotionStage) -> MotionPolicyConfig {
+        if stage != MotionStage::RayRegen || self.config.reset_px <= 0.0 {
+            return self.config;
+        }
+        MotionPolicyConfig {
+            reset_px: self.config.reset_px.min(64.0),
+            soft_px: self.config.soft_px.min(32.0),
+            ..self.config
+        }
+        .sanitised()
+    }
+
     /// One stage's persistent state (diagnostics / tests).
     #[must_use]
     pub fn stage_state(&self, stage: MotionStage) -> MotionPolicyState {
@@ -708,7 +733,8 @@ impl SharedMotionPulse {
         if self.cached_frame[index] == Some(frame) {
             return self.cached_reset[index];
         }
-        let decision = update_policy(&mut self.stages[index], &self.config, &self.estimate);
+        let config = self.config_for_stage(stage);
+        let decision = update_policy(&mut self.stages[index], &config, &self.estimate);
         self.cached_frame[index] = Some(frame);
         self.cached_reset[index] = decision.reset;
         if decision.reset {
@@ -718,7 +744,7 @@ impl SharedMotionPulse {
                 index,
                 self.estimate.max_px,
                 self.estimate.p99_px,
-                self.config.reset_px,
+                config.reset_px,
                 self.stages[index].resets
             ));
         }
@@ -1138,5 +1164,20 @@ mod tests {
         assert_eq!(sanitised.soft_px, 0.0);
         assert_eq!(sanitised.cooldown_frames, 1);
         assert_eq!(sanitised.exit_fraction, 0.0);
+    }
+
+    #[test]
+    fn ray_regen_stage_uses_the_tighter_denoiser_motion_band_independently() {
+        let mut pulse = SharedMotionPulse::default();
+        pulse.estimate = estimate_with(80.0);
+        pulse.have_frame = true;
+        // 80 px at 720p is below the shared 160 px threshold (NRC keeps history) but above RR's
+        // tighter 64 px band, so the two stages must decide differently.
+        assert!(!pulse.take_reset(MotionStage::Nrc, 7));
+        assert!(pulse.take_reset(MotionStage::RayRegen, 7));
+        assert_eq!(pulse.stage_state(MotionStage::RayRegen).resets, 1);
+        assert_eq!(pulse.stage_state(MotionStage::Nrc).resets, 0);
+        assert_eq!(pulse.config_for_stage(MotionStage::Nrc).reset_px, 160.0);
+        assert_eq!(pulse.config_for_stage(MotionStage::RayRegen).reset_px, 64.0);
     }
 }

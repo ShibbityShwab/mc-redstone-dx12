@@ -148,6 +148,34 @@ pub fn interp_gate_px(config: f32, env: Option<f32>) -> f32 {
     }
 }
 
+/// Whether this frame may enable frame generation. Real non-synthetic capture inputs, ready
+/// callbacks and a valid motion metric below the (render-height scaled) gate are required.
+/// `None` estimate keeps legacy probes/tests on the pre-gate path.
+#[must_use]
+pub fn interpolation_allowed(
+    have_capture: bool,
+    callbacks_ready: bool,
+    gate_px: f32,
+    estimate: Option<crate::motion::MotionEstimate>,
+    synthetic_capture: bool,
+) -> bool {
+    if !have_capture || !callbacks_ready || synthetic_capture {
+        return false;
+    }
+    let Some(estimate) = estimate else {
+        return true;
+    };
+    if !estimate.valid {
+        return false;
+    }
+    if gate_px <= 0.0 {
+        return true;
+    }
+    let render_h = estimate.render_h.max(1) as f32;
+    let threshold = gate_px * (render_h / 720.0);
+    estimate.p99_px < threshold
+}
+
 /// Environment inputs to [`build_create_flags`], split out so the decision is unit-testable.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CreateFlagInputs {
@@ -528,6 +556,11 @@ pub struct PrepareInputs<'a> {
     pub frame_time_ms: Option<f32>,
     /// Scene cut / resize / config change pulse.
     pub reset: bool,
+    /// Shared per-frame motion estimate (p99 displacement in render pixels). `None` keeps the
+    /// legacy unit-test behaviour; the live bridge always passes `Some(capture.motion_estimate())`.
+    pub motion_estimate: Option<crate::motion::MotionEstimate>,
+    /// The capture used synthetic zero MVs; interpolation must not run on it.
+    pub synthetic_capture: bool,
     /// The caller's present callback (the native HUD composite).
     ///
     /// `None` leaves `presentCallback` unregistered: FFX copies the presented image itself, and
@@ -1003,6 +1036,8 @@ pub struct FramegenRuntime {
     prepare_fail: u64,
     /// Whether the last `Configure` enabled generation (the callback will run during Present).
     interpolation_enabled: bool,
+    /// Last logged state of the motion gate (for one-shot evidence on transitions).
+    gate_active: bool,
     /// The DXGI colour space applied to the FI swapchain (`12` = PQ/P2020 when HDR10);
     /// `None` for SDR (the swapchain keeps its default sRGB space).
     color_space: Option<u32>,
@@ -1063,6 +1098,7 @@ impl FramegenRuntime {
             prepare_ok: 0,
             prepare_fail: 0,
             interpolation_enabled: false,
+            gate_active: false,
             color_space: None,
             hdr_rejected: false,
             callback_missing_logged: false,
@@ -1806,7 +1842,40 @@ impl FramegenRuntime {
         // Present. Without capture the swapchain still presents the real frames
         // (`frameGenerationEnabled=false`, the oracle's no-input path).
         let callbacks_ready = self.callback.is_ready();
-        let enable_interpolation = have_capture && callbacks_ready;
+        let gate_px = self.interp_gate_px();
+        let estimate = inputs.motion_estimate;
+        let render_h = estimate.map_or(inputs.render_size.1, |m| m.render_h).max(1) as f32;
+        let scaled_gate = gate_px * (render_h / 720.0);
+        let motion_invalid = estimate.is_some_and(|m| !m.valid);
+        let allowed = interpolation_allowed(
+            have_capture,
+            callbacks_ready,
+            gate_px,
+            estimate,
+            inputs.synthetic_capture,
+        );
+        let gate_engaged =
+            gate_px > 0.0 && estimate.is_some_and(|m| m.valid && m.p99_px >= scaled_gate);
+        if gate_engaged != self.gate_active {
+            self.gate_active = gate_engaged;
+            evidence(format!(
+                "[dx12-fg] motion gate {} — p99Px={:.1} gatePx={:.1} (threshold {:.1} px at render height {:.0}), synthetic={}",
+                if gate_engaged {
+                    "ENGAGED: interpolation disabled"
+                } else {
+                    "released"
+                },
+                estimate.map_or(0.0, |m| m.p99_px),
+                gate_px,
+                scaled_gate,
+                render_h,
+                inputs.synthetic_capture
+            ));
+        }
+        // Generation requires real (non-synthetic, finite-metric) capture inputs, ready
+        // callbacks, and a frame below the configured motion gate. The old code only stored
+        // fg_interp_gate_px for the stats line, so fast motion kept interpolating and ghosting.
+        let enable_interpolation = allowed && !motion_invalid && !gate_engaged;
         if have_capture && !callbacks_ready && !self.callback_missing_logged {
             self.callback_missing_logged = true;
             evidence(
@@ -2711,6 +2780,75 @@ mod tests {
         assert!(!runtime.set_interp_gate_px(7.5), "same value: no change");
         assert!(!runtime.set_interp_gate_px(f32::NAN), "invalid ignored");
         assert_eq!(runtime.config().interp_gate_px, 7.5);
+    }
+
+    #[test]
+    fn interpolation_gate_and_synthetic_capture_disable_generation() {
+        let estimate = |p99: f32, valid: bool, h: u32| crate::motion::MotionEstimate {
+            valid,
+            max_px: p99 * 1.1,
+            p99_px: p99,
+            mean_px: p99 * 0.5,
+            nearest_plane: 4.0,
+            samples: 273,
+            planes: 3,
+            render_h: h,
+        };
+        // 48 px gate at 720p: 47 px interpolates, 48/64 blocks.
+        assert!(interpolation_allowed(
+            true,
+            true,
+            48.0,
+            Some(estimate(47.0, true, 720)),
+            false
+        ));
+        assert!(!interpolation_allowed(
+            true,
+            true,
+            48.0,
+            Some(estimate(48.0, true, 720)),
+            false
+        ));
+        // The gate scales with render height (964p -> ~64 px).
+        assert!(interpolation_allowed(
+            true,
+            true,
+            48.0,
+            Some(estimate(63.0, true, 964)),
+            false
+        ));
+        assert!(!interpolation_allowed(
+            true,
+            true,
+            48.0,
+            Some(estimate(65.0, true, 964)),
+            false
+        ));
+        // Synthetic / invalid / missing capture or callbacks are never safe to interpolate.
+        assert!(!interpolation_allowed(
+            true,
+            true,
+            0.0,
+            Some(estimate(0.0, true, 720)),
+            true
+        ));
+        assert!(!interpolation_allowed(
+            true,
+            true,
+            0.0,
+            Some(estimate(0.0, false, 720)),
+            false
+        ));
+        assert!(!interpolation_allowed(false, true, 0.0, None, false));
+        assert!(!interpolation_allowed(true, false, 0.0, None, false));
+        // Gate 0 disables only the threshold check, not safety checks.
+        assert!(interpolation_allowed(
+            true,
+            true,
+            0.0,
+            Some(estimate(900.0, true, 720)),
+            false
+        ));
     }
 
     #[test]

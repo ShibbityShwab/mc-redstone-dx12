@@ -7,7 +7,7 @@
 //! * [`PathTracePipeline`](crate::rtpso::PathTracePipeline) owns the RTPSO/root signature/SBT and
 //!   the per-ring-set material + light buffers;
 //! * [`dispatch`] binds the existing main/water TLASes and the four RGBA16F signal targets;
-//! * [`PathTraceConstants`] is the exact 14-float4 cbuffer the HLSL reads;
+//! * [`PathTraceConstants`] is the exact 18-float4 cbuffer the HLSL reads;
 //! * the `pub` math helpers are the CPU mirror used by tests for Fresnel/GGX/RNG/energy checks.
 //!
 //! The four outputs map to AMD FidelityFX Ray Regeneration 1.2.1's
@@ -46,10 +46,10 @@ pub const PATH_TRACE_OUTPUTS: usize = 4;
 /// Bytes of one `PathTraceConstants` float4.
 pub const CONSTANT_FLOAT4_FLOATS: usize = 4;
 /// Number of float4 rows in `PathTraceConstants`.
-pub const CONSTANT_FLOAT4_ROWS: usize = 14;
+pub const CONSTANT_FLOAT4_ROWS: usize = 18;
 /// Total floats/dwords in `PathTraceConstants`.
 pub const CONSTANT_FLOATS: usize = CONSTANT_FLOAT4_FLOATS * CONSTANT_FLOAT4_ROWS;
-/// Size of `PathTraceConstants` in bytes (224; well under the 64-DWORD root-constant budget).
+/// Size of `PathTraceConstants` in bytes (288; Java reserves a 512-byte aligned ring slot).
 pub const CONSTANT_BYTES: usize = CONSTANT_FLOATS * 4;
 /// `RT_PATH_LIGHT_MAX` in the prototype shader.
 pub const PATH_TRACE_LIGHT_MAX: usize = 8;
@@ -73,7 +73,7 @@ pub const DEFAULT_FIREFLY_CLAMP: f32 = 64.0;
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The 224-byte cbuffer at `b0` of `rt_path_trace.hlsl`.
+/// The 288-byte cbuffer at `b0` of `rt_path_trace.hlsl`.
 ///
 /// Each field is one `float4`; the field order is the cbuffer declaration order. The test
 /// `constants_field_names_match_the_hlsl_contract` reads the shader source and checks every name.
@@ -108,6 +108,9 @@ pub struct PathTraceConstants {
     pub counts: [f32; 4],
     /// `x` = grid cells per axis, `y` = cell size in blocks, `z` = cell cap, `w` = index base.
     pub light_params: [f32; 4],
+    /// Full jittered/bobbed inverse(view-proj), column-major rows, so primary rays match
+    /// raster capture MVs and RR jitter exactly on every frame.
+    pub camera_inv_view_proj: [[f32; 4]; 4],
 }
 
 impl Default for PathTraceConstants {
@@ -142,6 +145,12 @@ impl Default for PathTraceConstants {
             ],
             counts: [0.0, 0.0, 0.0, 0.0],
             light_params: [16.0, 8.0, 24.0, 4096.0],
+            camera_inv_view_proj: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
         }
     }
 }
@@ -164,6 +173,10 @@ impl PathTraceConstants {
             self.surface_params,
             self.counts,
             self.light_params,
+            self.camera_inv_view_proj[0],
+            self.camera_inv_view_proj[1],
+            self.camera_inv_view_proj[2],
+            self.camera_inv_view_proj[3],
         ];
         let mut out = [0.0f32; CONSTANT_FLOATS];
         for (row, values) in rows.iter().enumerate() {
@@ -192,6 +205,36 @@ impl PathTraceConstants {
     pub fn set_counts(&mut self, materials: u32, lights: u32) {
         self.counts[0] = materials as f32;
         self.counts[1] = lights as f32;
+    }
+
+    /// Build the clip(z=1)->world matrix for a camera at `camera_pos` with orthonormal basis and
+    /// half-FOV tangents. Equivalent to `inverse(viewProj)` for ray directions; useful to CPU/GPU
+    /// tests whose cameras are synthetic. Rows are HLSL cbuffer columns (column-major).
+    pub fn set_camera_basis_inverse(
+        &mut self,
+        right: [f32; 3],
+        up: [f32; 3],
+        forward: [f32; 3],
+        tan_half_x: f32,
+        tan_half_y: f32,
+    ) {
+        let p = self.camera_pos;
+        self.camera_inv_view_proj = [
+            [
+                right[0] * tan_half_x,
+                right[1] * tan_half_x,
+                right[2] * tan_half_x,
+                0.0,
+            ],
+            [
+                up[0] * tan_half_y,
+                up[1] * tan_half_y,
+                up[2] * tan_half_y,
+                0.0,
+            ],
+            [0.0, 0.0, 0.0, 0.0],
+            [p[0] + forward[0], p[1] + forward[1], p[2] + forward[2], 1.0],
+        ];
     }
 }
 
@@ -771,9 +814,9 @@ mod tests {
 
     #[test]
     fn constants_block_is_fourteen_float4s_and_encodes_little_endian() {
-        assert_eq!(CONSTANT_FLOAT4_ROWS, 14);
-        assert_eq!(CONSTANT_FLOATS, 56);
-        assert_eq!(CONSTANT_BYTES, 224);
+        assert_eq!(CONSTANT_FLOAT4_ROWS, 18);
+        assert_eq!(CONSTANT_FLOATS, 72);
+        assert_eq!(CONSTANT_BYTES, 288);
         assert_eq!(std::mem::size_of::<PathTraceConstants>(), CONSTANT_BYTES);
         let mut constants = PathTraceConstants::default();
         constants.set_viewport(1280, 720);
@@ -812,6 +855,7 @@ mod tests {
             "SurfaceParams",
             "Counts",
             "LightParams",
+            "CameraInvViewProj",
         ] {
             assert!(source.contains(name), "shader missing cbuffer field {name}");
         }

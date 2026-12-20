@@ -648,6 +648,7 @@ public final class Dx12RtShadowDriver {
     private int compositeDenoisedFormat = -1;
     /** 86 个 float 的相机块（布局与 Dx12Native.dx12RtDenoiseDispatch 一致）。 */
     private final float[] cameraBlock = new float[86];
+    private long cameraBlockFrame = Long.MIN_VALUE;
     private final Matrix4f curViewProj = new Matrix4f();
     private final Matrix4f prevViewProj = new Matrix4f();
     private boolean havePrevViewProj;
@@ -906,7 +907,8 @@ public final class Dx12RtShadowDriver {
         // (background thread: one directory scan + one decode per block).
         if (!this.materialsPushed
                 && (Dx12Config.getInstance().getRtLighting() == 1
-                    || Dx12Config.getInstance().getRtxLights() == 1)) {
+                    || Dx12Config.getInstance().getRtxLights() == 1
+                    || pathTraceOn)) {
             this.materialsPushed = true;
             Thread t = new Thread(BlockMaterialLibrary::pushToNative, "dx12-block-materials");
             t.setDaemon(true);
@@ -1045,7 +1047,7 @@ public final class Dx12RtShadowDriver {
         // the depth/visibility pair. If the path trace cannot dispatch, fall through to
         // the unchanged hybrid chain as the fail-open fallback.
         if (pathTraceOn) {
-            if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot)) {
+            if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot, minecraft)) {
                 bypassMaskStatsForPathTrace();
                 maybeDumpGbufferStats();
                 benchTick(minecraft);
@@ -1545,7 +1547,7 @@ public final class Dx12RtShadowDriver {
      * to the old renderer instead of black-screening.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
-                                 int slot) {
+                                 int slot, Minecraft minecraft) {
         // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
         // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
         PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
@@ -1572,6 +1574,20 @@ public final class Dx12RtShadowDriver {
             pf.sunX = this.uniformSunX;
             pf.sunY = this.uniformSunY;
             pf.sunZ = this.uniformSunZ;
+            if (!DlssFrameCapture.copyInvJitteredViewProj(pf.invViewProj)) {
+                // Before the first capture matrix exists (e.g. headless probes), use the same
+                // level projection * view without jitter.
+                GameRenderState renderState = minecraft.gameRenderer == null ? null
+                    : minecraft.gameRenderer.gameRenderState();
+                CameraRenderState camera = renderState == null ? null
+                    : renderState.levelRenderState.cameraRenderState;
+                Matrix4f vp = new Matrix4f();
+                if (camera != null) {
+                    vp.set(Dx12ShaderPackRenderer.levelProjection(camera, renderState))
+                        .mul(camera.viewRotationMatrix);
+                }
+                vp.invert().get(pf.invViewProj);
+            }
             // Absolute irradiance units for the preview; the hybrid composite has its own
             // unrelated display-space scale. Recalibrate only with a fixed-pose image A/B.
             pf.sunStrength = 4.0f;
@@ -1759,6 +1775,12 @@ public final class Dx12RtShadowDriver {
      * 光方向按 ffx 约定由光源指向目标，因此取太阳方向的负向。
      */
     private void buildCameraBlock(Minecraft minecraft) {
+        // G-buffer, hand/RR and NRC all consume the same frame's block. Rebuilding per consumer
+        // advanced prevViewProj twice in one frame (making prev == current for legacy RR) and
+        // repeated PoseStack/Matrix4f work. One build per frameIndex is the contract.
+        if (this.cameraBlockFrame == this.frameIndex) {
+            return;
+        }
         GameRenderState renderState = minecraft.gameRenderer == null ? null
             : minecraft.gameRenderer.gameRenderState();
         LevelRenderState levelState = renderState == null ? null : renderState.levelRenderState;
@@ -1813,6 +1835,7 @@ public final class Dx12RtShadowDriver {
         m[o] = 0.0f;
 
         this.prevViewProj.set(viewProj);
+        this.cameraBlockFrame = this.frameIndex;
     }
 
     // ------------------------------------------------------------------
@@ -3585,6 +3608,8 @@ public final class Dx12RtShadowDriver {
         }
         this.reflectionWidth = 0;
         this.reflectionHeight = 0;
+        this.reflectionStatsDumped = false;
+        this.reflectionStatsFrames = -1;
     }
 
     private void tryReflections(long ctx, int width, int height, int slot) {
@@ -3609,6 +3634,9 @@ public final class Dx12RtShadowDriver {
 
     /** One-shot 5-band readback, 30 traced frames after the first (diagnostics only). */
     private void maybeDumpReflectionStats() {
+        if (this.reflectionStatsDumped) {
+            return;
+        }
         if (this.reflectionStatsFrames < 0) {
             this.reflectionStatsFrames = this.frameIndex;
         }
@@ -3616,6 +3644,7 @@ public final class Dx12RtShadowDriver {
         if (since < 60 || (since % 120) != 0) {
             return;
         }
+        this.reflectionStatsDumped = true;
         try {
             String summary = Dx12Native.dx12RtReflectionStats(this.reflectionTex.handle(),
                 "rt-reflection", "water-pose");
