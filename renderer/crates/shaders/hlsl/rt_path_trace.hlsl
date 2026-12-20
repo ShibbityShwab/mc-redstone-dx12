@@ -110,6 +110,15 @@
 //       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
 //   b2 PathTraceLabPbrFlags: uint4 (x bit 0 = t12 `_s` atlas bound, bit 1 = t13 `_n` atlas bound)
 //   u0..u3 the four RGBA16F signal targets
+//   u4 PathGuideNormal: RGBA16F, rgb = path-primary shading normal (unit, facing the camera ray),
+//      a = 1 on a covered primary hit, 0 on primary sky.  This and u5 are the F-013-A
+//      path-primary guide hand-off consumed by nrc_gi.hlsl (PathGuideNormal t4): NRC's bridge
+//      inputs use the primary hit's normal/albedo/roughness instead of raster-derived guides.
+//      The four RR signal outputs above are unchanged (the RR albedo-free contract is untouched;
+//      these are separate outputs, never read by RR).
+//   u5 PathGuideAlbedo: RGBA16F, rgb = primary linear diffuse albedo (for a dielectric entry:
+//      the 1-F diffuse-side interface reflectance), a = primary roughness (LabPBR/atlas material
+//      for opaque/proxy hits, the optical-class roughness for water/glass/ice).
 // ===========================================================================
 
 #ifndef RT_PATH_LIGHT_MAX
@@ -234,6 +243,10 @@ RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
 RWTexture2D<float4> OutIndirectSpecular : register(u3);
+// Path-primary guides for the NRC bridge (F-013-A). Written for every pixel (sky = zero) on
+// every dispatch, independently of the four RR signals; see the bindings header above.
+RWTexture2D<float4> OutGuideNormal : register(u4);
+RWTexture2D<float4> OutGuideAlbedo : register(u5);
 
 // Payload convention shared by surface and shadow rays (24 B, inside DXR's 32 B limit):
 //   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
@@ -1903,6 +1916,8 @@ void PathTraceRayGen()
         OutIndirectDiffuse[pix] = zero;
         OutDirectSpecular[pix] = zero;
         OutIndirectSpecular[pix] = zero;
+        OutGuideNormal[pix] = zero;
+        OutGuideAlbedo[pix] = zero;
         return;
     }
     const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
@@ -2133,8 +2148,17 @@ void PathTraceRayGen()
         OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), waterGuideHigh);
         OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, 0.0);
         OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        // Dielectric primary guide: the interface normal; the diffuse-side (1-F) interface
+        // reflectance and optical-class roughness stand in for the diffuse albedo/roughness the
+        // NRC input expects (water's indirect signal is zero in this slice).
+        OutGuideNormal[pix] = float4(N, 1.0);
+        OutGuideAlbedo[pix] = float4(saturate(primaryDiffuseAlbedo), saturate(optics.roughness));
         return;
     }
+    // Path-primary guides captured before any continuation vertex overwrites N/albedo/roughness.
+    float3 primaryGuideNormal = N;
+    float3 primaryGuideAlbedo = float3(0.0, 0.0, 0.0);
+    float primaryGuideRoughness = 0.0;
     {
         // Primary opaque/terrain OR dynamic proxy cube hit. `primaryAttributes.proxy` selects the
         // flat proxy branch inside ResolveHitSurface; the box face normal comes from the proxy
@@ -2145,6 +2169,11 @@ void PathTraceRayGen()
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,
                           roughness, f0, emission);
+        // Capture the path-primary shading normal (after LabPBR `_n` perturbation) and the
+        // resolved linear albedo/roughness for the NRC bridge guide (u4/u5).
+        primaryGuideNormal = N;
+        primaryGuideAlbedo = albedo;
+        primaryGuideRoughness = roughness;
         // Proxy face records carry lightmap/brightness = 1.0, so this is 1.0 for proxies too.
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
@@ -2286,6 +2315,8 @@ void PathTraceRayGen()
     OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
     OutDirectSpecular[pix] = float4(directSpecular, guideHigh);
     OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);
+    OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);
+    OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));
 }
 
 [shader("closesthit")]

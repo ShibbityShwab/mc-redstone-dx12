@@ -175,6 +175,16 @@ image A/B: Laplacian mean 4.04→8.19 (2.03×), gradients +61%, luma mean −0.1
 sharp0 control logs sharpen=0/sharpness=0.00, 34.1 fps. Tests rt202/ffx143/native86/Java110, Rust
 workspace green. Live max-quality client running sharpness100 config aligned. Next: secondary
 media recursion/rough refraction, NRC guides, real meshes, LabPBR pack, factory smoke.
+**Goal round 12:** NRC bridge path-primary guides live — path raygen writes RGBA16F normal+coverage
+(u4) and linear albedo+roughness (u5); NRC binds t4/t5, bridge MakeRecord uses validated path
+guides (hybrid unchanged), diag `guides=path-primary`; full-coverage `fleet-nrc-guides-full`
+(DLL `bc359f5b0a3415b09c10f6f134e845ebd9a321982cb58868edeb3ccd17b4f312`): held relL1 0.141–0.145
+vs roll 0.170–0.175, bridgeGate max **0.3477** (prior 0.0079, ~44×), resets still drop gate to
+0.087 at capture; 30.3 fps, masks1.0, clean capture. Short `-GpuTiming`: frame mean 30.384ms,
+path_trace 14.721ms (+1.08 from guide writes), nrc_update7.55. Secondary dielectric timing
+`fleet-secondary-timing`: path_trace 13.646ms vs 10.2–10.4 before (+~3.3ms/+32%), frame mean
+29.194ms, 31.2fps. Final live running DLL bc359f5b timing off 30.3fps, config aligned. Tests rt204/
+ffx145/native86/Java110, Rust workspace green.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

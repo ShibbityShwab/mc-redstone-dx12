@@ -647,3 +647,62 @@ over the central world crop (x 100..1700, y 80..1000, 8-bit luma):
 
 This confirms the slider now has a real, edge-concentrated FSR4 sharpening effect with negligible
 overall brightness shift. The owner default caveat (fallback 60 now active) remains for decision.
+
+## Goal round 12 — NRC bridge now consumes path-primary guides (confidence gate opens) + secondary-dielectric cost measured
+
+### F-013-A path-primary NRC guides (`nrc-path-guides`) — runtime-verified
+
+- Path raygen now writes two persistent full-resolution **RGBA16F guides** per dispatch: `u4` =
+  primary shading normal + covered alpha (0 on sky), `u5` = primary linear diffuse albedo +
+  roughness (opaque/proxy resolved material; dielectric entry uses interface normal, 1−F
+  reflectance, optical-class roughness). Written before continuation overwrites them; sky writes
+  zeros; RR four signals/alpha guide unchanged. `PathTracePipeline` lazily allocates guides per
+  render size, reuses on same size (recreate only on resize, pure `path_guide_texture_action`),
+  writes u4/u5 descriptors for all 3 ring sets and transitions UAV→ShaderRead. Path-trace set is now
+  **14 SRVs + 6 UAVs = 20 descriptors**.
+- NRC binds `PathGuideNormal` at **t4** and `PathGuideAlbedo` at **t5** (NRC_SRV_COUNT 6, 17 UAVs,
+  23 descriptors; heap slots shifted). `state.rs` hands the guide pair to `dx12NrcFrame` only with
+  matching path-indirect hand-off/size; a bridge frame without guides is rejected with a typed
+  error and falls back safely.
+- `MakeRecord(g,P,N,V)` keeps frozen raster normal/albedo/roughness in hybrid mode; only in bridge
+  mode does it substitute the path-primary normal/albedo/roughness when `LoadPathGuide` validates
+  (alpha≥0.5, finite non-degenerate normal, non-negative finite albedo/alpha), per-cell raster
+  fallback otherwise. Both `NrcEmitGrid` and `NrcTraceSamples` use it, so inference, training and
+  hold-out inputs agree. Bridge diag now appends **`guides=path-primary`**. Position/view still come
+  from raster depth/camera; dielectric primary guides are a documented stand-in.
+- Pins updated: catalog SOURCE_SHA `87f9ec0c…`, lines 1669→1726, stale delta 388→445; DXIL sizes
+  NrcEmitGrid 12752→13500 B, NrcTraceSamples 16572→17368 B, NrcGiModulate 15836 B unchanged.
+  Rust tests: rt **204**, ffx **145**, native check OK, shaders green; ignored GPU guide-readback
+  probe compiled only (not run).
+- **Runtime short check `fleet-nrc-guides` (`-GpuTiming`, DLL `bc359f5b0a3415b09c10f6f134e845ebd9a321982cb58868edeb3ccd17b4f312`):**
+  diag `bridgeGate=… guides=path-primary` on every frame, 30.25 fps, zero drops/anomalies;
+  `gpuFrame` mean 30.384 ms, `path_trace` mean **14.721 ms** (p95 16.815; up from 13.646 before
+  guides because raygen now writes two full-res guides), `nrc_update` 7.550 ms, `path_trace_rr`
+  6.465, `rt_build` 0.101. Clean capture [evidence/fleet-nrc-guides-20261220.png](evidence/fleet-nrc-guides-20261220.png).
+  That timing run's row reported maskRaw 0.791/maskResolved 0.788 (mask telemetry variance noted
+  earlier); the default live run below reports 1.0.
+- **Long full-coverage check `fleet-nrc-guides-full` (1900-frame warmup, timing off):** **30.3 fps**,
+  masks raw/resolved **1.0000**, clean capture [evidence/fleet-nrc-guides-full-20261220.png](evidence/fleet-nrc-guides-full-20261220.png).
+  Before a reset around frames 2430–2450: held relL1 **0.141–0.145** vs drift roll **0.170–0.175**
+  (confidence ratio ≥1 → capped 1), and **`bridgeGate` max rose to 0.3477 at frame 2160** versus
+  the prior round-8 max **0.0079** (~44× higher gating). After resets=4/5 at capture time, held
+  error rose to 0.73–0.76 and gate fell to 0.087 (frame 2400). So path-primary guides materially
+  improved input/target agreement and opened a meaningful gate (up to 4%×0.35 ≈ 1.4% local display
+  correction) on trained frames, while NRC resets during scene settle still drop confidence
+  temporarily. No smear/artifacts seen in the clean capture; a deliberate open-gate visual A/B and
+  reset-tracking tuning remain. Doc `renderer/docs/NRC-PATH-BRIDGE-TUNING.md` updated.
+
+### Secondary-dielectric cost isolated (`fleet-secondary-timing`, DLL `9e0c9e26`)
+
+`-GpuTiming` max-quality all-on, 76 captures, zero drops/anomalies: `gpuFrame` mean **29.194 ms**
+(p50 28.640, p95 34.451, max 38.034), **31.2 fps**. `path_trace` mean **13.646 ms** (p95 16.271,
+max 18.175, **46.7% share**) versus 10.2–10.4 ms before secondary dielectric transport — **+~3.3 ms
+(+32%) on the path trace**, explaining most of the 34→30.7 fps drop. Other passes: `path_trace_rr`
+6.464, `nrc_update` 7.447, `fsr_upscale` 0.687, `gbuffer` 0.172, `rr_copy` 0.166, `fg_prepare`
+0.098, `present_blit` 0.015, `rt_build` 0.098 ms. Evidence `bench/matrix-fleet-secondary-timing.jsonl`.
+
+**Final live `fleet-round12-live`** (DLL `bc359f5b…`, timing off, no env): **30.3 rendered fps**,
+masks raw/resolved 1.0000, clean live
+[evidence/fleet-round12-live-20261220.webp](evidence/fleet-round12-live-20261220.webp); live client
+left running max-quality all-on with `upscale_sharpness=100`, path-primary NRC guides active, secondary
+dielectric transport active, config aligned.

@@ -2301,8 +2301,13 @@ const PSO_COPY_PREDICTIONS: usize = 4;
 const PSO_CALIB: usize = 5;
 const PSO_MODULATE: usize = 6;
 
-// t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse (bridge only).
-const NRC_SRV_COUNT: u32 = 4;
+// t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse (bridge only),
+// t4/t5 path-primary guide normal+a and albedo+roughness (bridge only, F-013-A).
+const NRC_SRV_COUNT: u32 = 6;
+/// Heap slot / HLSL register of the path-primary normal guide (`PathGuideNormal`, t4).
+const NRC_GUIDE_NORMAL_SRV: u32 = 4;
+/// Heap slot / HLSL register of the path-primary albedo/roughness guide (`PathGuideAlbedo`, t5).
+const NRC_GUIDE_ALBEDO_SRV: u32 = 5;
 // u0..u16: the 16 frozen provider/working UAVs plus u16 = GridTarget, the
 // per-cell filtered path-trace target of the opt-in bridge (see nrc_gi.hlsl).
 const NRC_UAV_COUNT: u32 = 17;
@@ -2382,6 +2387,16 @@ impl NrcLiveCamera {
     }
 }
 
+/// The pair of full-resolution path-primary guide textures produced by the path-trace dispatch.
+///
+/// `normal` is `u4` of `rt_path_trace.hlsl`: rgb = shading normal, a = 1 for a covered primary
+/// hit / 0 for primary sky. `albedo` is `u5`: rgb = linear diffuse albedo, a = roughness.
+#[derive(Clone, Copy)]
+pub struct NrcPathGuides<'a> {
+    pub normal: &'a Texture,
+    pub albedo: &'a Texture,
+}
+
 /// Everything one live `dx12NrcFrame` needs.
 pub struct NrcFrameInputs<'a> {
     /// The game's open command list, owned by the W2 command context (the runtime records into the
@@ -2401,6 +2416,11 @@ pub struct NrcFrameInputs<'a> {
     /// emits the additive correction (prediction - path signal) instead of an in-place GI
     /// composite. `None` keeps the original hybrid route unchanged.
     pub path_indirect: Option<&'a Texture>,
+    /// Path-primary guide pair (`t4`/`t5`) written by the same path-trace dispatch that produced
+    /// `path_indirect`. Required whenever `path_indirect` is `Some`: the bridge NRC inputs then
+    /// use the path primary hit's normal/albedo/roughness (invalid cells fall back to the
+    /// raster-derived inputs). `None` with `path_indirect == None` is the unchanged hybrid route.
+    pub path_guides: Option<NrcPathGuides<'a>>,
     /// GPU virtual address of the chunk TLAS (t1). No TLAS → the caller must not call this.
     pub tlas_gpu_va: u64,
     /// Chunk scene AABB; the cache's position-normalisation box (camera ±48 without it).
@@ -3013,7 +3033,7 @@ impl NrcLiveState {
             working_promoted: false,
         };
         evidence(
-            "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t3)/UAV(u0..u16) slots=21",
+            "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t5)/UAV(u0..u16) slots=23",
         );
         Ok(state)
     }
@@ -3160,15 +3180,15 @@ impl NrcLiveState {
         }
     }
 
-    /// Write all 19 descriptors for this frame (the provider buffers are shared; the textures are
-    /// caller-owned and can change when Java resizes).
+    /// Write all 23 descriptors for this frame (the provider buffers are shared; the textures are
+    /// caller-owned/pipeline-owned and can change when the render size changes).
     fn write_descriptors(
         &self,
         device: &ID3D12Device,
         buffers: &NrcBuffers,
         inputs: &NrcFrameInputs<'_>,
     ) {
-        // t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse.
+        // t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse, t4/t5 path guides.
         self.write_srv_texture(device, 0, DXGI_FORMAT_R32_FLOAT, inputs.depth);
         self.write_srv_tlas(device, 1, inputs.tlas_gpu_va);
         self.write_srv_texture(device, 2, DXGI_FORMAT_R8G8B8A8_UNORM, inputs.scene_color);
@@ -3184,57 +3204,70 @@ impl NrcLiveState {
             },
             inputs.path_indirect.unwrap_or(inputs.scene_color),
         );
-        // u0..u4 / heap slots 4..8: the five provider buffers (contract-bound descriptions).
-        self.write_uav_buffer(device, 4, buffers.sample_counters.raw(), 4, 4);
+        // t4/t5 path-primary guides (RGBA16F). Bridge inactive: bind scene colour as a harmless
+        // dummy so both slots are always valid views; the shader reads them only when Misc5.w
+        // says the bridge is on, and even then falls back per cell when the guide is invalid.
+        let (guide_normal, guide_albedo, guide_format) = match inputs.path_guides {
+            Some(guides) => (guides.normal, guides.albedo, DXGI_FORMAT_R16G16B16A16_FLOAT),
+            None => (
+                inputs.scene_color,
+                inputs.scene_color,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+            ),
+        };
+        self.write_srv_texture(device, NRC_GUIDE_NORMAL_SRV, guide_format, guide_normal);
+        self.write_srv_texture(device, NRC_GUIDE_ALBEDO_SRV, guide_format, guide_albedo);
+        // u0..u4 / heap slots 6..10: the five provider buffers (contract-bound descriptions).
+        self.write_uav_buffer(device, 6, buffers.sample_counters.raw(), 4, 4);
         self.write_uav_buffer(
             device,
-            5,
+            7,
             buffers.prediction_inputs.raw(),
             crate::contract::NRC_INPUT_RECORD_BYTES,
             buffers.capacity_inference,
         );
         self.write_uav_buffer(
             device,
-            6,
+            8,
             buffers.train_inputs.raw(),
             crate::contract::NRC_INPUT_RECORD_BYTES,
             buffers.capacity_training,
         );
         self.write_uav_buffer(
             device,
-            7,
+            9,
             buffers.prediction_outputs.raw(),
             crate::contract::NRC_OUTPUT_RECORD_BYTES,
             buffers.capacity_inference,
         );
         self.write_uav_buffer(
             device,
-            8,
+            10,
             buffers.train_targets.raw(),
             crate::contract::NRC_OUTPUT_RECORD_BYTES,
             buffers.capacity_training,
         );
-        // u5 = heldTarget (9), u6 = metric (10), u7 = predTex (11).
-        self.write_uav_buffer(device, 9, &self.held_target, 12, self.holdout);
-        self.write_uav_buffer(device, 10, &self.metric, 4, 16);
+        // u5 = heldTarget (11), u6 = metric (12), u7 = predTex (13).
+        self.write_uav_buffer(device, 11, &self.held_target, 12, self.holdout);
+        self.write_uav_buffer(device, 12, &self.metric, 4, 16);
         self.write_uav_texture(
             device,
-            11,
+            13,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
             inputs.prediction,
         );
-        // u8..u14 / heap slots 12..18: engine-owned working buffers.
-        self.write_uav_buffer(device, 12, &self.grid_slot, 4, self.grid_count);
-        self.write_uav_buffer(device, 13, &self.held_slot, 4, self.holdout);
-        self.write_uav_buffer(device, 14, &self.train_slot, 4, self.train_cap);
-        self.write_uav_buffer(device, 15, &self.held_prev, 12, self.holdout);
-        self.write_uav_buffer(device, 16, &self.grid_geom, 16, self.grid_count * 2);
-        self.write_uav_buffer(device, 17, &self.grid_vis, 4, self.grid_count);
-        self.write_uav_buffer(device, 18, &self.gi_calib, 4, NRC_CAL_ELEMENTS);
-        // u15 = giTex (19).
-        self.write_uav_texture(device, 19, DXGI_FORMAT_R16G16B16A16_FLOAT, inputs.composite);
-        // u16 = gridTarget (20): per-cell filtered path target, bridge only.
-        self.write_uav_buffer(device, 20, &self.grid_target, 16, self.grid_count);
+        // u8..u14 / heap slots 14..20: engine-owned working buffers.
+        self.write_uav_buffer(device, 14, &self.grid_slot, 4, self.grid_count);
+        self.write_uav_buffer(device, 15, &self.held_slot, 4, self.holdout);
+        self.write_uav_buffer(device, 16, &self.train_slot, 4, self.train_cap);
+        self.write_uav_buffer(device, 17, &self.held_prev, 12, self.holdout);
+        self.write_uav_buffer(device, 18, &self.grid_geom, 16, self.grid_count * 2);
+        self.write_uav_buffer(device, 19, &self.grid_vis, 4, self.grid_count);
+        self.write_uav_buffer(device, 20, &self.gi_calib, 4, NRC_CAL_ELEMENTS);
+        // u15 = giTex (21).
+        self.write_uav_texture(device, 21, DXGI_FORMAT_R16G16B16A16_FLOAT, inputs.composite);
+        // u16 = gridTarget (22): per-cell filtered path target, bridge only.
+        self.write_uav_buffer(device, 22, &self.grid_target, 16, self.grid_count);
     }
 
     fn bind(&self, list: &ID3D12GraphicsCommandList) {
@@ -4138,6 +4171,37 @@ impl NrcRuntime {
                 });
             }
         }
+        if let Some(guides) = inputs.path_guides {
+            for (what, guide) in [
+                ("normal", guides.normal),
+                ("albedo/roughness", guides.albedo),
+            ] {
+                if guide.dxgi_format().0 as u32 != half_float {
+                    return Err(FfxError::Argument {
+                        message: format!(
+                            "NRC frame: path-primary {what} guide must be RGBA16_FLOAT"
+                        ),
+                    });
+                }
+                if guide.width() != width || guide.height() != height {
+                    return Err(FfxError::Argument {
+                        message: format!(
+                            "NRC frame: path-primary {what} guide is {}x{}, render size is \
+                             {width}x{height}",
+                            guide.width(),
+                            guide.height()
+                        ),
+                    });
+                }
+            }
+        }
+        if inputs.path_indirect.is_some() && inputs.path_guides.is_none() {
+            return Err(FfxError::Argument {
+                message: "NRC frame: the path-trace bridge requires both path-primary guide \
+                          textures (t4/t5); refusing to mix path targets with raster-only inputs"
+                    .to_owned(),
+            });
+        }
         if !self.is_ready() {
             return Err(FfxError::NrcNotReady {
                 reason: self.status_text(),
@@ -4321,6 +4385,13 @@ impl NrcRuntime {
         if let Some(path_indirect) = inputs.path_indirect {
             nrc_transition(inputs.context, path_indirect, ResourceUse::ShaderRead)?;
         }
+        // The path-primary guides are written by the path-trace dispatch and left in
+        // SHADER_RESOURCE; re-assert that use on the shared state tracker (a no-op in the steady
+        // state) and leave them there for the next path-trace dispatch to reclaim as UAV.
+        if let Some(guides) = inputs.path_guides {
+            nrc_transition(inputs.context, guides.normal, ResourceUse::ShaderRead)?;
+            nrc_transition(inputs.context, guides.albedo, ResourceUse::ShaderRead)?;
+        }
         nrc_transition(
             inputs.context,
             inputs.prediction,
@@ -4480,7 +4551,7 @@ impl NrcRuntime {
         // sampled cells on demand, plus whether the two hybrid-only stages ran.
         let bridge_note = if bridge {
             format!(
-                " bridgeGate={:.4} targets={} calib={} predCopy={}",
+                " bridgeGate={:.4} targets={} calib={} predCopy={} guides={}",
                 params.misc5[2],
                 if stage_plan.emit_full_grid_targets {
                     "full-grid"
@@ -4489,6 +4560,11 @@ impl NrcRuntime {
                 },
                 u8::from(stage_plan.calibration),
                 u8::from(stage_plan.copy_predictions),
+                if inputs.path_guides.is_some() {
+                    "path-primary"
+                } else {
+                    "raster-fallback"
+                },
             )
         } else {
             String::new()
@@ -5229,6 +5305,7 @@ pub fn run_live_probe(device: &Device) -> Result<NrcLiveProbeSummary, FfxError> 
                 composite: &composite,
                 scene_color: &scene_color,
                 path_indirect: None,
+                path_guides: None,
                 tlas_gpu_va,
                 scene_bounds: None,
                 motion_reset: false,
@@ -6361,8 +6438,105 @@ mod tests {
 
     #[test]
     fn nrc_descriptor_layout_covers_the_bridge_target_uav() {
-        assert_eq!(NRC_SRV_COUNT, 4);
+        // t0..t3 (depth, TLAS, scene colour, path indirect) + t4/t5 path-primary guides.
+        assert_eq!(NRC_SRV_COUNT, 6);
+        assert_eq!(NRC_GUIDE_NORMAL_SRV, 4);
+        assert_eq!(NRC_GUIDE_ALBEDO_SRV, 5);
         assert_eq!(NRC_UAV_COUNT, 17);
-        assert_eq!(NRC_DESCRIPTOR_COUNT, 21);
+        assert_eq!(NRC_DESCRIPTOR_COUNT, 23);
+    }
+
+    /// F-013-A round 9: bridge-mode NRC inputs take the path-primary normal/albedo/roughness
+    /// from the guide textures (`t4`/`t5`), with a per-cell fallback to the frozen raster inputs
+    /// and a hybrid route that never reads the guides.
+    #[test]
+    fn path_bridge_inputs_use_path_primary_guides_with_raster_fallback() {
+        let source = include_str!("../../shaders/hlsl/nrc_gi.hlsl").replace("\r\n", "\n");
+        for marker in [
+            "Texture2D<float4> PathGuideNormal : register(t4);",
+            "Texture2D<float4> PathGuideAlbedo : register(t5);",
+            "int2 GridCellPixel(uint g, int2 maxRenderPx)",
+            "bool LoadPathGuide(uint g, out float3 guideNormal, out float3 guideAlbedo, out float guideRoughness)",
+            "if (!(gn.w >= 0.5) || !(len2 > 1e-8) || !(ga.a >= 0.0)) return false;",
+            "guideNormal = gn.xyz * rsqrt(len2);",
+            "guideAlbedo = saturate(ga.rgb);",
+            "guideRoughness = saturate(ga.a);",
+            "NrcInput MakeRecord(uint g, float3 P, float3 N, float3 V)",
+            "float3 albedo = float3(Misc0.y, Misc0.y, Misc0.y);",
+            "float roughness = Misc0.x;",
+            "if (Misc5.w > 0.5)",
+            "if (LoadPathGuide(g, guideNormal, guideAlbedo, guideRoughness))",
+            "N = guideNormal;",
+            "albedo = guideAlbedo;",
+            "roughness = guideRoughness;",
+            "PredIn[slot] = MakeRecord(g, P, N, V);",
+            "NrcInput rec = MakeRecord(g, P, N, V);",
+        ] {
+            assert!(
+                source.contains(marker),
+                "NRC guide input source lost {marker:?}"
+            );
+        }
+        // Both record producers (NrcEmitGrid inference inputs and NrcTraceSamples training/hold-out
+        // inputs) pass the grid cell; the old 3-argument call no longer exists anywhere.
+        assert!(!source.contains("MakeRecord(P, N, V)"));
+        // Hybrid route is unchanged: the guide load is guarded by the bridge flag, and the
+        // constants are the initial values the fallback keeps.
+        let make_record = source
+            .split("NrcInput MakeRecord(uint g, float3 P, float3 N, float3 V)")
+            .nth(1)
+            .expect("MakeRecord definition");
+        let make_record = &make_record[..make_record.find("\n}").expect("MakeRecord end")];
+        assert!(make_record.contains("if (Misc5.w > 0.5)"));
+        assert!(make_record.contains("float3 albedo = float3(Misc0.y, Misc0.y, Misc0.y);"));
+        assert!(make_record.contains("float roughness = Misc0.x;"));
+
+        // Host side: the guide SRVs are written at t4/t5 (dummy scene colour when hybrid), the
+        // descriptor-table base moved to heap slot 6, and a bridge frame without guides is
+        // rejected instead of silently feeding raster-only inputs against path targets.
+        let host = include_str!("radiance_cache.rs");
+        for marker in [
+            "const NRC_GUIDE_NORMAL_SRV: u32 = 4;",
+            "const NRC_GUIDE_ALBEDO_SRV: u32 = 5;",
+            "self.write_srv_texture(device, NRC_GUIDE_NORMAL_SRV, guide_format, guide_normal);",
+            "self.write_srv_texture(device, NRC_GUIDE_ALBEDO_SRV, guide_format, guide_albedo);",
+            "let uav = self.gpu_handle(NRC_SRV_COUNT);",
+            "the path-trace bridge requires both path-primary guide \\",
+            "guides={}",
+        ] {
+            assert!(
+                host.contains(marker),
+                "NRC guide host source lost {marker:?}"
+            );
+        }
+    }
+
+    /// The native hand-off passes the pipeline-owned guide textures to the bridge NRC frame only
+    /// when that frame also receives the path-trace indirect signal (same dispatch); a hybrid
+    /// frame gets `None` and never reads the guides.
+    #[test]
+    fn native_handoff_pairs_path_guides_with_the_path_indirect_signal() {
+        let state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read native state.rs");
+        for token in [
+            "pub(crate) struct PathTraceIndirectSource",
+            "let mut path_indirect = path_trace_source.and_then(|source| {",
+            "let path_guides = if path_indirect.is_some() {",
+            ".and_then(|pipeline| pipeline.path_guides())",
+            "normal.width() == width as u32",
+            "albedo.height() == height as u32",
+            "redstone_ffx::radiance_cache::NrcPathGuides {",
+            "path-trace bridge skipped: path-primary guide textures \\",
+            "path_indirect,",
+            "path_guides,",
+        ] {
+            assert!(
+                state.contains(token),
+                "native state missing path-guide hand-off token: {token}"
+            );
+        }
     }
 }

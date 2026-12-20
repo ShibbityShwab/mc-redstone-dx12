@@ -2918,7 +2918,7 @@ impl Bridge {
         // correction source. Resolution is best-effort: a stale/destroyed target or a size
         // mismatch disables the bridge for this frame (hybrid/existing targets are not used,
         // because NrcGiModulate's bridge branch is only active when the input is present).
-        let path_indirect = path_trace_source.and_then(|source| {
+        let mut path_indirect = path_trace_source.and_then(|source| {
             if source.width != width as u32 || source.height != height as u32 {
                 evidence(format!(
                     "[dx12-nrc-gi] path-trace bridge skipped: signal is {}x{}, NRC frame is \
@@ -2938,6 +2938,39 @@ impl Bridge {
                 }
             }
         });
+        // NRC path-primary guides (F-013-A): the same path-trace dispatch that armed the indirect
+        // signal wrote the pipeline-owned RGBA16F guide pair (u4 normal+a, u5 albedo+roughness).
+        // Hand both to the bridge NRC frame only when the indirect signal is present and the pair
+        // matches this frame's render size; otherwise the frame falls back to the unchanged
+        // hybrid NRC route (no path target is passed, so path targets never mix with raster-only
+        // inputs). The pipeline is the same Session pipeline the dispatch used.
+        let path_guides = if path_indirect.is_some() {
+            let guides = session
+                .rt_path_trace
+                .as_ref()
+                .and_then(|pipeline| pipeline.path_guides())
+                .filter(|(normal, albedo)| {
+                    normal.width() == width as u32
+                        && normal.height() == height as u32
+                        && albedo.width() == width as u32
+                        && albedo.height() == height as u32
+                });
+            match guides {
+                Some((normal, albedo)) => {
+                    Some(redstone_ffx::radiance_cache::NrcPathGuides { normal, albedo })
+                }
+                None => {
+                    evidence(
+                        "[dx12-nrc-gi] path-trace bridge skipped: path-primary guide textures \
+                         unavailable for this render size; keeping the hybrid NRC route",
+                    );
+                    path_indirect = None;
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if path_indirect.is_some() {
             if !*path_trace_bridge_logged {
                 *path_trace_bridge_logged = true;
@@ -2960,6 +2993,7 @@ impl Bridge {
             composite,
             scene_color,
             path_indirect,
+            path_guides,
             tlas_gpu_va,
             scene_bounds,
             motion_reset,

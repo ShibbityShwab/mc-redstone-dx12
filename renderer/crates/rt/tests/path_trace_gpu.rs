@@ -549,7 +549,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     path_trace::dispatch(
         &device,
         &mut context,
-        &pipeline,
+        &mut pipeline,
         &scene,
         scene.hit_attribute_binding(),
         None,
@@ -572,6 +572,18 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         stats::read_image(&device, &direct_specular).expect("read direct specular"),
         stats::read_image(&device, &indirect_specular).expect("read indirect specular"),
     ];
+    // F-013-A path-primary guides: pipeline-owned RGBA16F pair written by the same dispatch
+    // (`u4` normal+a, `u5` albedo+roughness). Covered pixels carry a unit normal facing the
+    // camera ray and in-range albedo/roughness; sky pixels are the exact zero sentinel.
+    let (guide_normal_texture, guide_albedo_texture) = pipeline
+        .path_guides()
+        .expect("path-trace dispatch must create the NRC path-primary guide pair");
+    assert_eq!(guide_normal_texture.description().width(), GRID);
+    assert_eq!(guide_normal_texture.description().height(), GRID);
+    let guide_images = [
+        stats::read_image(&device, guide_normal_texture).expect("read guide normal"),
+        stats::read_image(&device, guide_albedo_texture).expect("read guide albedo"),
+    ];
     let total = u64::from(GRID) * u64::from(GRID);
     let mut hits = 0u64;
     let mut sky = 0u64;
@@ -583,6 +595,8 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     let clamp = DEFAULT_FIREFLY_CLAMP + 1.0;
     let mut indirect_hits = 0u64;
     let mut indirect_misses = 0u64;
+    let mut guide_covered = 0u64;
+    let mut guide_sky = 0u64;
     for y in 0..GRID {
         for x in 0..GRID {
             let pixels = [
@@ -604,6 +618,39 @@ fn path_trace_signals_cover_the_synthetic_scene() {
             // DirectSpecular.a), and the sky sentinel decodes to None.
             let guide = decode_primary_guide(pixels[0][3], pixels[2][3]);
             let covered = guide.is_some();
+            let guide_normal = guide_images[0].pixel(x, y);
+            let guide_albedo = guide_images[1].pixel(x, y);
+            for value in guide_normal.iter().chain(guide_albedo.iter()) {
+                assert!(value.is_finite(), "non-finite path guide at ({x},{y})");
+            }
+            if covered {
+                assert!(
+                    guide_normal[3] >= 0.5,
+                    "covered pixel must carry a valid path-primary guide at ({x},{y}): {:?}",
+                    guide_normal
+                );
+                let length = (guide_normal[0] * guide_normal[0]
+                    + guide_normal[1] * guide_normal[1]
+                    + guide_normal[2] * guide_normal[2])
+                    .sqrt();
+                assert!(
+                    (length - 1.0).abs() < 1e-2,
+                    "path-primary guide normal must be unit at ({x},{y}): {length}"
+                );
+                for channel in 0..3 {
+                    assert!(
+                        (0.0..=1.0).contains(&guide_albedo[channel]),
+                        "path-primary guide albedo out of range at ({x},{y}): {guide_albedo:?}"
+                    );
+                }
+                assert!(
+                    (0.0..=1.0).contains(&guide_albedo[3]),
+                    "path-primary guide roughness out of range at ({x},{y}): {guide_albedo:?}"
+                );
+                guide_covered += 1;
+            } else if guide_normal[3] == 0.0 && guide_albedo == [0.0; 4] {
+                guide_sky += 1;
+            }
             // Primary water/glass hits carry direct reflection/transmission and intentionally
             // zero both indirect signals (no continuation ran).
             let indirect_zero = pixels[1] == [0.0; 4] && pixels[3] == [0.0; 4];
@@ -744,6 +791,14 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         total,
         "every pixel must be either covered or sky"
     );
+    assert_eq!(
+        guide_covered, hits,
+        "every covered primary hit must write a valid path-primary guide (normal alpha >= 0.5)"
+    );
+    assert_eq!(
+        guide_sky, sky,
+        "every primary sky pixel must write the zero path-primary guide sentinel"
+    );
     assert!(
         nonzero_ds * 50 >= hits,
         "expected >=2% of hits with direct specular, got {nonzero_ds}/{hits}"
@@ -807,7 +862,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     path_trace::dispatch(
         &device,
         &mut context2,
-        &pipeline,
+        &mut pipeline,
         &proxy_scene,
         proxy_scene.hit_attribute_binding(),
         None,

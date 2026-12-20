@@ -49,13 +49,13 @@ use crate::dxr::DxrError;
 use crate::materials::OpticalClass;
 use crate::rtpso::{
     PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
-    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_LABPBR_FLAG_DWORDS,
-    PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
-    PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
-    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS,
-    PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
-    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PathTracePipeline,
-    descriptor_set, heap_slot,
+    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_GUIDE_ALBEDO_UAV,
+    PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
+    PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV,
+    PATH_TRACE_PAYLOAD_BYTES, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
+    PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_SPECULAR_SRV,
+    PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+    PathTracePipeline, descriptor_set, heap_slot,
 };
 use crate::stats::RGBA16F_ORDINAL;
 
@@ -795,7 +795,7 @@ pub fn labpbr_blue(blue: u8) -> (f32, f32) {
 pub fn dispatch(
     device: &Device,
     context: &mut CommandContext,
-    pipeline: &PathTracePipeline,
+    pipeline: &mut PathTracePipeline,
     scene: &AccelScene,
     hit_attributes: HitAttributeBinding<'_>,
     atlas: Option<PathTraceAtlasSrv>,
@@ -842,6 +842,10 @@ pub fn dispatch(
             });
         }
     }
+    // NRC path-primary guides (u4/u5): persistent RGBA16F textures owned by the pipeline at this
+    // dispatch size. Allocated on the first dispatch and recreated only on a render-size change,
+    // so a normal frame adds no allocation and no device wait.
+    pipeline.ensure_path_guides(device, width, height)?;
 
     let set = descriptor_set(context);
     // Instance counts are written as root constants b1; they are also the shader's explicit
@@ -1043,10 +1047,37 @@ pub fn dispatch(
                 &view,
             )?;
         }
+        // Path-primary guides for the NRC bridge (`u4` normal+a, `u5` albedo+roughness).
+        let (guide_normal, guide_albedo) =
+            pipeline
+                .path_guides()
+                .ok_or_else(|| DxrError::MaskDispatch {
+                    reason: "path-trace NRC guide textures were not created".to_owned(),
+                })?;
+        for (register, texture) in [
+            (PATH_TRACE_GUIDE_NORMAL_UAV, guide_normal),
+            (PATH_TRACE_GUIDE_ALBEDO_UAV, guide_albedo),
+        ] {
+            let view = UavViewDescription::for_texture(texture.description(), 0)?;
+            writer.write_texture_uav(
+                heap_slot(set, PATH_TRACE_UAV_BASE + register, PATH_TRACE_DESCRIPTORS),
+                texture,
+                &view,
+            )?;
+        }
     }
 
     let outputs = targets.all();
     for texture in outputs {
+        context.transition_texture(texture, ResourceUse::UnorderedAccess)?;
+    }
+    let (guide_normal, guide_albedo) =
+        pipeline
+            .path_guides()
+            .ok_or_else(|| DxrError::MaskDispatch {
+                reason: "path-trace NRC guide textures were not created".to_owned(),
+            })?;
+    for texture in [guide_normal, guide_albedo] {
         context.transition_texture(texture, ResourceUse::UnorderedAccess)?;
     }
     {
@@ -1116,6 +1147,9 @@ pub fn dispatch(
         unsafe { list4.DispatchRays(&desc) };
     }
     for texture in targets.all() {
+        context.transition_texture(texture, ResourceUse::ShaderRead)?;
+    }
+    for texture in [guide_normal, guide_albedo] {
         context.transition_texture(texture, ResourceUse::ShaderRead)?;
     }
 
@@ -2571,10 +2605,12 @@ mod tests {
         use crate::rtpso::{
             PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
             PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
+            PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
             PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
             PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
-            PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+            PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+            PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
         };
         assert_eq!(PATH_TRACE_SRV_COUNT, 14);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
@@ -2585,7 +2621,10 @@ mod tests {
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
         assert_eq!(PATH_TRACE_UAV_BASE, 14);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 18);
+        assert_eq!(PATH_TRACE_UAV_COUNT, 6);
+        assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
+        assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 20);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
@@ -2755,10 +2794,72 @@ mod tests {
             "PATH_TRACE_ATLAS_SRV",
             "writer.write_null_srv(",
             "u32::from(atlas.is_some())",
+            "PATH_TRACE_GUIDE_NORMAL_UAV",
+            "PATH_TRACE_GUIDE_ALBEDO_UAV",
+            "pipeline.ensure_path_guides(device, width, height)?",
+            "pipeline.path_guides()",
+            "PATH_TRACE_UAV_BASE + register",
         ] {
             assert!(
                 dispatch_source.contains(token),
                 "path_trace dispatch missing attribute binding token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_primary_guide_outputs_are_pinned() {
+        // F-013-A: the path raygen writes a full-resolution primary guide for the NRC bridge
+        // (u4 normal+a, u5 albedo+roughness) without touching the four RR albedo-free signals.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "RWTexture2D<float4> OutGuideNormal : register(u4);",
+            "RWTexture2D<float4> OutGuideAlbedo : register(u5);",
+            // Sky marks the guide invalid (alpha 0) so the NRC shader falls back per cell.
+            "OutGuideNormal[pix] = zero;",
+            "OutGuideAlbedo[pix] = zero;",
+            // Opaque/proxy primary captures the resolved shading normal/albedo/roughness before
+            // any continuation vertex can overwrite them.
+            "primaryGuideNormal = N;",
+            "primaryGuideAlbedo = albedo;",
+            "primaryGuideRoughness = roughness;",
+            // Water/glass/ice primary: interface normal + diffuse-side (1-F)/optical roughness.
+            "OutGuideNormal[pix] = float4(N, 1.0);",
+            "OutGuideAlbedo[pix] = float4(saturate(primaryDiffuseAlbedo), saturate(optics.roughness));",
+            // Opaque end-of-raygen write and the covered-surface alpha marker.
+            "OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);",
+            "OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing primary guide token: {token}"
+            );
+        }
+        // The four RR signal outputs keep their exact albedo-free write forms (guides are a
+        // separate output, never folded into the alpha guide side channel).
+        for token in [
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "RR signal output write changed: {token}"
+            );
+        }
+        // The dispatch owns the guide textures through the pipeline, validates them at dispatch
+        // size, writes them into the u4/u5 descriptors and transitions them UAV -> ShaderRead.
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "pipeline.ensure_path_guides(device, width, height)?;",
+            "context.transition_texture(texture, ResourceUse::UnorderedAccess)?;",
+            "context.transition_texture(texture, ResourceUse::ShaderRead)?;",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing guide lifecycle token: {token}"
             );
         }
     }

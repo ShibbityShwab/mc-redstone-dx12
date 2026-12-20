@@ -552,3 +552,148 @@ normals/hit guides, albedo-free target alignment, spatial target filtering) befo
 open. This long run also showed row `maskRaw=0.0000 / maskResolved absent` while the captured PNG
 was visually clean; mask telemetry on long FG/timing runs is suspect and should not be the sole
 quality gate there.
+
+## Path-primary guide inputs for the bridge (2026-12-21, round 9 / F-013-A)
+
+Status: **source-contract tested and DXC-compiled; not runtime-verified** (no client launch,
+deploy or GPU test was part of this pass). The bridge remains default-on; the *change* is that
+bridge-mode NRC inputs now use the path tracer's own primary-hit attributes instead of raster
+depth-derived normals plus the constant `Misc0.y`/`Misc0.x` material. Hybrid NRC is
+bit-for-bit on the old input path.
+
+### What was added
+
+* **`rt_path_trace.hlsl` — two new full-resolution guide outputs per path-trace dispatch:**
+  * `u4 OutGuideNormal` (RGBA16F): `rgb` = path-primary shading normal (unit, facing the camera
+    ray, after the LabPBR `_n` perturbation, for proxies the flat face normal), `a` = 1 for a
+    covered primary hit, 0 for primary sky.
+  * `u5 OutGuideAlbedo` (RGBA16F): `rgb` = primary linear diffuse albedo (for a water/glass/ice
+    entry the diffuse-side `1-F` interface reflectance), `a` = primary roughness (resolved
+    LabPBR/atlas material for opaque/proxy hits, the optical-class roughness for a dielectric
+    entry).
+  * The primary values are captured **before** the continuation loop can overwrite
+    `N`/`albedo`/`roughness`; every exit (sky, water/glass/ice, opaque/proxy) writes both
+    guides. The four RR signal outputs and the packed first-bounce alpha guide are unchanged
+    (the guide pair is a separate output, never read by RR); the RR albedo-free contract is
+    untouched.
+* **`rtpso.rs` / `path_trace.rs` — persistent guide textures owned by `PathTracePipeline`:**
+  * Two `RGBA16F` textures with `TEXTURE_BINDING | UAV`, allocated lazily by
+    `ensure_path_guides(device, width, height)` on the first dispatch of a size and recreated
+    only when the render size changes (`PathGuideTextureAction::{Reuse,Create}` is a pure,
+    unit-tested decision). Both new textures are created before either old one is replaced, so
+    a failed creation keeps the previous pair. No device wait is added: the three descriptor
+    ring sets each re-bind the current pair (`u4`/`u5`) on their next dispatch, and an
+    in-flight command list holds its own resource reference to the texture it was recorded
+    with.
+  * Path-trace descriptor layout: 14 SRVs (`t0..t13`) + 6 UAVs (`u0..u3` signals, `u4`/`u5`
+    guides) = **20 descriptors per set**, `PATH_TRACE_UAV_COUNT = 6`. The guide UAVs are
+    transitioned UAV before `DispatchRays` and back to `SHADER_RESOURCE` after it, like the
+    four signals.
+* **`radiance_cache.rs` — bridge bindings and validation:**
+  * `NRC_SRV_COUNT` 4 → **6** (`t4 PathGuideNormal`, `t5 PathGuideAlbedo`), `NRC_UAV_COUNT`
+    stays 17, descriptor count **23**; all UAV heap-slot writes moved from 4..20 to 6..22 and
+    the UAV table now starts at `NRC_SRV_COUNT = 6`. Guide SRVs are written as RGBA16F for a
+    bridge frame and as dummy scene-colour SRVs on hybrid frames (never read then).
+  * New `NrcFrameInputs::path_guides: Option<NrcPathGuides>`; a bridge frame
+    (`path_indirect = Some`) without a matching pair is rejected with a typed error, so path
+    targets can never train against raster-only inputs. Guide format/size are validated like
+    `path_indirect`.
+  * The bridge evidence line now appends `guides=path-primary` (hybrid keeps no bridge note).
+* **`state.rs` — hand-off without a new JNI export:** the path-trace pipeline is already in the
+  same `Session`; when the `path_trace_indirect` hand-off is present, `nrc_frame` takes the
+  pipeline's guide pair, checks it matches the current `width x height`, and passes
+  `NrcPathGuides { normal, albedo }` with `path_indirect`. If the pair is missing or the wrong
+  size, the frame logs `path-trace bridge skipped: path-primary guide textures unavailable`
+  and falls back to the unchanged hybrid NRC route (no path target is passed).
+* **`nrc_gi.hlsl` — input selection:**
+  * `GridCellPixel(g, maxRenderPx)` factors out the cell-centre pixel shared by
+    `SampleFromGrid` and the new `LoadPathGuide`.
+  * `LoadPathGuide` loads `PathGuideNormal`/`PathGuideAlbedo` at that pixel and is **NaN-safe**:
+    it accepts only `alpha >= 0.5`, a non-degenerate normal (`len2 > 1e-8`) and
+    non-negative finite albedo/alpha; otherwise it returns false.
+  * `MakeRecord(g, P, N, V)` starts from the frozen hybrid inputs (raster-derived normal,
+    constant `Misc0.y` albedo / `Misc0.x` roughness). **Only when `Misc5.w > 0.5`** (bridge) and
+    the guide is valid does it replace `N`, `albedo` and `roughness` with the path-primary
+    values. Hybrid frames (`Misc5.w <= 0.5`) never read `t4`/`t5` and take exactly the old
+    code path. Both producers — `NrcEmitGrid` inference records and `NrcTraceSamples`
+    training/hold-out records — call `MakeRecord(g, P, N, V)`, so inputs and targets now refer
+    to the same primary hit.
+
+### Expected confidence effect (not yet measured)
+
+The correction gate is `Misc5.z = coverage ramp × (rel_drift_heldout / rel_l1_heldout)^2`. The
+round-8 run measured held-out relative error 0.25–0.69 against a drift noise floor of
+0.26–0.33, i.e. confidence ≈ 0.008. The input/target mismatch fixed here — raster depth
+normals + constant grey albedo/roughness as the network input versus path-primary shading
+normals + sampled LabPBR/atlas albedo/roughness as the target — is a plausible large share of
+that error on normal-mapped blocks, textured faces, coloured materials and silhouettes. If
+held-out error falls toward the drift floor the squared ratio rises toward 1 and the existing
+4 % relative bound becomes reachable; if error stays well above the drift floor the gate
+still suppresses the correction (the change is safe either way). **No confidence number is
+predicted or claimed** — this must be read from `[dx12-nrc-gi]` diagnostics
+(`rel_l1_heldout`, `rel_drift_heldout`, `bridgeGate`, and the new `guides=path-primary`
+field) after a full-coverage warm-up at `res_div=1`.
+
+Expected diagnostics after rebuild/deploy: one
+`[rt-path-trace] NRC path-primary guide textures ready: WxH RGBA16F ...` line on the first
+dispatch, `[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t5)/UAV(u0..u16)
+slots=23`, and per-frame bridge lines ending `guides=path-primary`. A hybrid frame has no
+bridge fields at all.
+
+### Pins, tests and what was run (CPU only)
+
+* `renderer/crates/shaders/tests/catalog.rs` (NRC pins only): `SOURCE_SHA` =
+  `87f9ec0cc0fbbefd83df8583dea158352d7de630b352e30c1c8c5acc42fa8988`, pinned line count
+  1669 → 1726, stale-header delta 388 → 445. DXC artifact sizes re-measured on this DXC:
+  `NrcEmitGrid` 12752 → 13500 B, `NrcTraceSamples` 16572 → 17368 B (both now load the guides
+  and pass the cell index); `NrcGiModulate` stays 15836 B, the other four are unchanged. The
+  ±10 % guard stays active for all seven entries.
+* `redstone-ffx` (`radiance_cache::tests`): descriptor-count pin updated to 6 SRVs / 17 UAVs /
+  23 slots and guide slots 4/5; new `path_bridge_inputs_use_path_primary_guides_with_raster_fallback`
+  pins the guide declarations, NaN-safe validity test, `MakeRecord` bridge guard + constant
+  hybrid defaults, both call sites, the absence of the old 3-argument call, the host guide
+  SRV writes and the missing-guide rejection; new
+  `native_handoff_pairs_path_guides_with_the_path_indirect_signal` pins the `state.rs`
+  hand-off pairing and size check.
+* `redstone-rt` (`rtpso::tests`, `path_trace::tests`): `PATH_TRACE_UAV_COUNT = 6`,
+  `PATH_TRACE_DESCRIPTORS = 20`, guide UAV registers 4/5 and root-table count updated;
+  `path_guide_textures_are_reused_only_at_the_same_render_size` covers reuse and resize
+  recreation; `path_primary_guide_outputs_are_pinned` pins every shader guide write (sky zero,
+  opaque capture-before-continuation, dielectric branch, end-of-raygen write), the unchanged
+  four RR output writes, and the dispatch's ensure/descriptor/transition tokens.
+* `redstone-rt` GPU probe `path_trace_gpu.rs`: compile-checked (`--no-run`) and updated to
+  pass `&mut pipeline`; the main probe now reads the two guide textures back and asserts
+  covered pixels have guide alpha ≥ 0.5 with a unit finite normal and in-range albedo /
+  roughness, sky pixels are the exact zero sentinel, and guide-covered/sky counts equal the
+  signal-covered/sky counts. Not executed here (GPU lease required; the live client was not
+  touched).
+* Commands run (from `renderer/`, `TEMP/TMP = target/tmp-test`): `cargo fmt --all`;
+  `cargo test -p redstone-rt --lib --offline`; `cargo test -p redstone-ffx --lib --offline`;
+  `cargo test -p redstone-shaders --offline`; `cargo test -p redstone-rt --test
+  path_trace_gpu --no-run --offline`; `cargo check -p redstone-native --offline`. All exit 0.
+
+### Residual risk
+
+* No runtime evidence yet. In particular the guide's normal/albedo/roughness feed a network
+  trained in AMD's normalization; a distribution shift can as easily raise held-out error as
+  lower it for the first frames. The gate is confidence-driven, so the visible risk is bounded
+  to the existing 4 % relative cap; actual confidence must be read in-world.
+* Position and view direction in the NRC record are still the raster depth/camera values; only
+  normal, albedo and roughness come from the path primary. A path-primary hit and the raster
+  depth surface can still disagree at cutout/silhouette pixels (the per-cell `GridTarget`
+  window plane/sky rejection is unchanged). Storing path position too would need more guide
+  channels.
+* Dielectric (water/glass/ice) primaries use the interface normal and
+  `(1-F)`/optical-roughness as a diffuse-input analogue, while their indirect signal is zero
+  in this slice; that is a documented stand-in, not a material match. A cell whose guide
+  marks primary sky keeps the raster-derived fallback inputs if depth says surface (the
+  target's own rejection rules still apply).
+* The guide textures are rewritten every path-trace dispatch and are not temporally filtered;
+  any instability is the single-frame hit attributes. They are shared by the three path-trace
+  descriptor ring sets and re-bound per dispatch; a resize relies on command-list resource
+  retention and never waits for the device. The GPU probe must be run under the lease with
+  `DX12_DEBUG_LAYER=1` to confirm no validation complaints about the resize path.
+* Cost: two RGBA16F writes per path-trace pixel plus two loads per emitted/traced NRC cell
+  (negligible against the existing path trace and inference/training), and no new pass or
+  dispatch. Descriptor tables gained 2 SRVs (NRC) and 2 UAVs (path trace); heap sizes and
+  root signatures were updated in the same change.

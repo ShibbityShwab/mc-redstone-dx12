@@ -111,6 +111,18 @@ Texture2D<float4> SceneColor : register(t2);
 // the per-pixel Monte-Carlo variance out of the network AND out of the image.
 // Bound as a dummy SRV whenever the bridge is inactive; never read then.
 Texture2D<float4> PathIndirect : register(t3);
+// Path-trace bridge primary guides (F-013-A): full-res RGBA16F textures written by
+// `rt_path_trace.hlsl` on every path-trace dispatch (u4/u5). When Misc5.w > 0.5 each NRC
+// input record uses the path primary hit's shading normal, linear diffuse albedo and roughness
+// instead of the raster depth-derived normal and the constant Misc0.y/Misc0.x material.
+//   t4 PathGuideNormal: rgb = unit shading normal (facing the camera ray), a = 1 when the
+//      primary hit covered a surface, 0 when the primary ray missed into sky.
+//   t5 PathGuideAlbedo: rgb = linear diffuse albedo, a = roughness.
+// A cell whose guide is invalid (alpha 0, non-finite or a zero normal) falls back to the
+// raster-derived normal/constant material of the hybrid route. Bound as harmless dummy SRVs
+// whenever the bridge is inactive; never read then (hybrid NRC is unchanged).
+Texture2D<float4> PathGuideNormal : register(t4);
+Texture2D<float4> PathGuideAlbedo : register(t5);
 
 // Everything else is a UAV on purpose: the five provider buffers live in
 // D3D12_RESOURCE_STATE_UNORDERED_ACCESS permanently (that is the state the
@@ -623,10 +635,10 @@ bool SurfaceAtPixel(int2 px, int2 maxRenderPx, out float3 P, out float3 N,
     return true;
 }
 
-bool SampleFromGrid(uint g, out float3 P, out float3 N, out float3 V)
+// The render pixel at the centre of grid cell g (one sample per resDiv x resDiv pixels).
+int2 GridCellPixel(uint g, int2 maxRenderPx)
 {
     const uint gw = (uint)Dims.z;
-    const int2 maxRenderPx = (int2)Dims.xy - 1;
     int gx = (int)(g % gw);
     int gy = (int)(g / gw);
 
@@ -634,13 +646,58 @@ bool SampleFromGrid(uint g, out float3 P, out float3 N, out float3 V)
     float resDiv = max(floor((float)Dims.x / max((float)Dims.z, 1.0) + 0.5), 1.0);
     int px = (int)min(floor(((float)gx + 0.5) * resDiv), (float)maxRenderPx.x);
     int py = (int)min(floor(((float)gy + 0.5) * resDiv), (float)maxRenderPx.y);
-
-    return SurfaceAtPixel(int2(px, py), maxRenderPx, P, N, V);
+    return int2(px, py);
 }
 
-NrcInput MakeRecord(float3 P, float3 N, float3 V)
+bool SampleFromGrid(uint g, out float3 P, out float3 N, out float3 V)
 {
-    return ConstructNrcInput(P, N, V, float3(Misc0.y, Misc0.y, Misc0.y), Misc0.x);
+    const int2 maxRenderPx = (int2)Dims.xy - 1;
+    return SurfaceAtPixel(GridCellPixel(g, maxRenderPx), maxRenderPx, P, N, V);
+}
+
+// Path-primary guide lookup for grid cell g's centre pixel (bridge mode only). Returns false
+// when the guide is invalid (path primary missed into sky, or a non-finite/zero normal), in
+// which case the caller keeps the raster-derived normal and constant material fallback.
+bool LoadPathGuide(uint g, out float3 guideNormal, out float3 guideAlbedo, out float guideRoughness)
+{
+    guideNormal = float3(0.0, 1.0, 0.0);
+    guideAlbedo = float3(0.0, 0.0, 0.0);
+    guideRoughness = 0.5;
+    const int2 maxRenderPx = (int2)Dims.xy - 1;
+    const int2 px = GridCellPixel(g, maxRenderPx);
+    const float4 gn = PathGuideNormal.Load(int3(px, 0));
+    const float4 ga = PathGuideAlbedo.Load(int3(px, 0));
+    const float len2 = dot(gn.xyz, gn.xyz);
+    // NaN-safe validity: alpha must be a covered-surface marker, the normal non-degenerate.
+    if (!(gn.w >= 0.5) || !(len2 > 1e-8) || !(ga.a >= 0.0)) return false;
+    if (!(ga.r >= 0.0) || !(ga.g >= 0.0) || !(ga.b >= 0.0)) return false;
+    guideNormal = gn.xyz * rsqrt(len2);
+    guideAlbedo = saturate(ga.rgb);
+    guideRoughness = saturate(ga.a);
+    return true;
+}
+
+// One NRC input record. Hybrid mode (Misc5.w <= 0.5) is the frozen raster-derived normal with
+// the constant material (Misc0.y albedo, Misc0.x roughness). In path-trace bridge mode the
+// record takes the path primary hit's normal/albedo/roughness from the guide textures, with a
+// per-cell fallback to the frozen inputs when the guide is invalid (sky / zero normal).
+NrcInput MakeRecord(uint g, float3 P, float3 N, float3 V)
+{
+    float3 albedo = float3(Misc0.y, Misc0.y, Misc0.y);
+    float roughness = Misc0.x;
+    if (Misc5.w > 0.5)
+    {
+        float3 guideNormal;
+        float3 guideAlbedo;
+        float guideRoughness;
+        if (LoadPathGuide(g, guideNormal, guideAlbedo, guideRoughness))
+        {
+            N = guideNormal;
+            albedo = guideAlbedo;
+            roughness = guideRoughness;
+        }
+    }
+    return ConstructNrcInput(P, N, V, albedo, roughness);
 }
 
 // ---------------------------------------------------------------------------
@@ -856,7 +913,7 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
                            bridgeValid ? 1.0 : 0.0);
 
     const uint slot = waveBase + prefix;
-    PredIn[slot] = MakeRecord(P, N, V);
+    PredIn[slot] = MakeRecord(g, P, N, V);
     GridSlot[g] = slot;
 }
 
@@ -922,7 +979,7 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    NrcInput rec = MakeRecord(P, N, V);
+    NrcInput rec = MakeRecord(g, P, N, V);
     float3 tgt;
     if (Misc5.w > 0.5)
     {

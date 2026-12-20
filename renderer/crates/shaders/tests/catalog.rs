@@ -362,19 +362,21 @@ fn rr_compute_shaders_keep_their_pinned_text() {
 #[test]
 fn nrc_pinned_copy_and_stale_header_are_documented() {
     // W5's NRC prerequisite. The header is an *older but self-consistent* revision:
-    //   * the *current* source (renderer/crates/shaders/hlsl/nrc_gi.hlsl, 1588 lines);
+    //   * the *current* source (renderer/crates/shaders/hlsl/nrc_gi.hlsl, 1726 lines);
     //   * native/src/nrc_gi_hlsl.h records eba62f2b… and embeds the exact body that hashes to
     //     eba62f2b… (1281 lines) — so re-running the generator on that old text would reproduce
     //     it, but it is 304 lines shorter than the current source (the path-trace bridge added
     //     48 lines; the 2026-12-20 bridge-safety tuning added 143 more: per-cell filtered target
     //     + edge/firefly rejection + agreement gate, gain cap, longer ramp and bound; the
     //     second 2026-12-20 investigation added 94 more: coprime training stride that covers
-    //     every grid cell, and the display-linear relative-normalised signed correction).
+    //     every grid cell, and the display-linear relative-normalised signed correction; round 9
+    //     added 57 lines: path-primary guide SRVs t4/t5 and the guide-fed MakeRecord path with a
+    //     per-cell raster fallback).
     // The earlier test extracted the chunked literal by dropping every line that was exactly
     // `)NzRcGi"`, which lost the newline after three opener lines and produced a3d64df8…/1278
     // lines — a parser artifact, not a header body. The real delta is 24 removed + 2 added
     // lines (the three 2026-12-11 sanitize/clamp blocks), pinned here.
-    const SOURCE_SHA: &str = "c9cfa45d5aca3dae9de50b790842c8c9bcf236530a1123dce1aff67378928523";
+    const SOURCE_SHA: &str = "87f9ec0cc0fbbefd83df8583dea158352d7de630b352e30c1c8c5acc42fa8988";
     const DECLARED_SHA: &str = "eba62f2b96d166323b651b5c76447261216dd68d5bbb58091570edebd579cb5e";
     const BODY_SHA: &str = DECLARED_SHA;
 
@@ -388,7 +390,7 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
         sha256_hex(normalize_newlines(&pinned).as_bytes()),
         SOURCE_SHA
     );
-    assert_eq!(pinned.lines().count(), 1669);
+    assert_eq!(pinned.lines().count(), 1726);
     // The three 2026-12-11 sanitize/clamp blocks are in the pinned source.
     for marker in [
         "Sanitize the inference output before it enters the calibration sums",
@@ -438,10 +440,10 @@ fn nrc_pinned_copy_and_stale_header_are_documented() {
             assert_eq!(body.lines().count(), 1281);
             assert_eq!(
                 pinned.lines().count() - body.lines().count(),
-                388,
-                "the correct stale-header delta is 388 lines (70 at wave 1 + 143 for the \
+                445,
+                "the correct stale-header delta is 445 lines (70 at wave 1 + 143 for the \
                  2026-12-20 bridge-safety tuning + 94 for the second bridge investigation + 81 \
-                 for the bridge GPU-cost pass)"
+                 for the bridge GPU-cost pass + 57 for the path-primary NRC guide inputs)"
             );
             for marker in [
                 "Sanitize the inference output before it enters the calibration sums",
@@ -497,11 +499,15 @@ fn nrc_entries_are_seven_build_time_cs_6_5_artifacts() {
     // 12116. The bridge GPU-cost pass (warp-aggregated slot allocation in NrcEmitGrid,
     // deferred targets in NrcTraceSamples, closed-gate early-out in NrcGiModulate) measured
     // NrcEmitGrid 12752, NrcTraceSamples 16572, NrcGiModulate 15836; the other four are
-    // unchanged. A rewrite is meant to trip this pin and be re-based explicitly.
+    // unchanged. Round 9 (F-013-A path-primary NRC guide inputs: t4/t5 SRVs and the guide-fed
+    // MakeRecord with raster fallback) re-measured on this DXC: NrcEmitGrid 12752 -> 13500 and
+    // NrcTraceSamples 16572 -> 17368 (both call MakeRecord with the cell index now and load the
+    // guides); NrcGiModulate stayed 15836. A rewrite is meant to trip this pin and be re-based
+    // explicitly.
     let oracle_sizes = [
         ("NrcClearCounters", 4_396u64),
-        ("NrcEmitGrid", 12_752),
-        ("NrcTraceSamples", 16_572),
+        ("NrcEmitGrid", 13_500),
+        ("NrcTraceSamples", 17_368),
         ("NrcMetric", 7_828),
         ("NrcCopyPredictions", 4_932),
         ("NrcGiCalib", 9_292),
