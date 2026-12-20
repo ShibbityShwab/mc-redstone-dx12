@@ -1098,6 +1098,38 @@ running max-quality all-on with config aligned.
   live [evidence/fleet-round25-live-20261221.webp](evidence/fleet-round25-live-20261221.webp);
   client running max-quality all-on with config aligned.
 
+## Goal round 26 — current-build GPU timings and factory smoke re-run
+
+- **GPU timing on the final round-25 build (DLL `13cf6344…` + padded-UV jar, `-GpuTiming`,
+  max-quality all-on, vanilla, tag `fleet-round26-timing`):** **30.3 fps**, masks raw/resolved
+  **1.0000**, `gpuTimingEnabled=true`, **zero anomalies, zero dropped slots/overflow/abandoned**.
+  `gpuFrameMs`: n75, mean **30.013 ms**, p50 29.764, p95 34.390, max 38.337.
+  Pass means: `path_trace` **14.118** (p95 16.619, max 18.377); `path_trace_rr` **6.622**
+  (p95 7.300, max 7.708); `path_trace_rr_copy` 0.155; `nrc_update` **7.559** (p95 8.787, max 10.015);
+  `fsr_upscale` 0.688; `gbuffer` 0.176; `rt_build` 0.107; `present_blit` 0.016; `fg_prepare` 0.098.
+  Compared with round 18 (`gpuFrame` 30.150, path_trace 14.342, rr 6.581, nrc 7.544), all within
+  run-to-run noise — no measured cost regression from emission u10/copy, LabPBR t14 emissive atlas,
+  RR path-primary guides or the Java UV fix. World/raster generic draws still lack per-pass GPU
+  labels (unchanged known gap).
+- **Factory smoke re-run `RUN-20261221-022811-40a4f4` (tier smoke, 2 attempts, exit gate fail):**
+  all guard steps **pass** — `guard.world_install` world reset from template (36 files, 9,484,368
+  bytes, sha `eafb3de89ac8`); `guard.client_watch` 20 samples, max stall 0 s, 2 screenshots, no
+  freeze/device-lost/runaway; `guard.device_hung`/`runtime.device_removed` no removal lines;
+  `runtime.dred.breadcrumbs` DRED armed at 2 device creations, 0 removals, all with breadcrumbs;
+  `guard.save_after` user save unchanged (59 files, 51,480,937 bytes, treeSha256
+  `8cf76fb2107f567c62a472b788b6b0f2203664328268ad8ca83ad1fe0067d91f` before/after).
+  **`smoke.check` fail:** attempt 1 fps −72% off baseline; attempt 2 **37.5 fps (−68.4%)**, masks
+  raw 0.3127 / resolved 0.3057 (coverage checks ok). Report marks baseline invalidated: current
+  DLL `13cf6344a8202622` vs baseline `57c15dcdabcc276f`; current jar `1f1823efb399b1e2` vs baseline
+  `3a7ec822e6d7ec14`. The numeric fps gate therefore still fails against the older baseline, while
+  all safety/liveness/save guards pass. No claim of a passing factory smoke. Report
+  `factory/runs/RUN-20261221-022811-40a4f4/report.json`.
+- **Final live `fleet-round26-live`:** factory smoke stopped; relaunched directly on the final
+  build (DLL `13cf6344…`, padded-UV jar), timing off, **30.1 fps**, masks raw/resolved **1.0000**,
+  clean capture [evidence/fleet-round26-live-20261221.webp](evidence/fleet-round26-live-20261221.webp)
+  from the template-restored world pose; client running max-quality all-on with config aligned.
+  Factory options confirmed `resourcePacks:[]`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

@@ -305,6 +305,16 @@ wall mean65.63→138.41 (+111%), grass94.66→113.26, sky unchanged → primary 
 LabPBR now genuinely sampled. Extreme emissive pack bright/blown by design, not production art.
 Pack/options cleaned; final live fleet-round25-live vanilla new jar DLL13cf6344 29.8fps masks1.0
 clean, config aligned.
+**Goal round 26 — final-build timing + factory smoke:** `fleet-round26-timing` (-GpuTiming, DLL
+13cf6344 + padded-UV jar, max-quality all-on): 30.3fps masks1.0, zero anomalies/drops; gpuFrame mean
+30.013ms (p50 29.764,p95 34.390,max38.337); path_trace14.118(p95 16.619); path_trace_rr6.622;
+rr_copy0.155; nrc_update7.559(p95 8.787); fsr0.688; gbuffer0.176; rt_build0.107; present0.016;
+fg_prepare0.098 → within noise of round18, no measured regression. Factory smoke
+RUN-20261221-022811-40a4f4: all guards pass (world reset, watcher max stall0, no device loss, DRED
+2 creations/0 removals, user save unchanged59 files sha8cf76f…), smoke.check FAIL fps37.5 (−68.4%
+vs old baseline; baseline invalidated hashes current DLL13cf6344/jar1f1823ef vs baseline
+57c15dcd/3a7ec822); masks raw0.3127/resolved0.3057 coverage ok. No smoke pass claimed. Final live
+fleet-round26-live vanilla template-world pose 30.1fps masks1.0 clean, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
