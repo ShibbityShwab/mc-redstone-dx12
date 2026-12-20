@@ -201,6 +201,15 @@ opens with enough settled frames; live screenshots clean. Fresh full-coverage be
 gate (0.96→0.117→0.002–0.006→0.085) due to resets, so short capture is not a stable full-gate
 probe. Final live `fleet-round14-live` timing off 30.0 fps masks1.0. No code changes; next: paired
 on/off image diff at gate 1.0 and remaining mesh/LabPBR/factory items.
+**Goal round 15 (LabPBR runtime test):** temporary synthetic LabPBR pack (all 1322 block textures:
+smooth metallic `_s`, strong bump `_n`) loaded on DLL d2382ea8: Java log sprites=3976 labpbr_s=1322
+labpbr_n=1322 decodeFail=0 flags=3 size=4096x4096; native t12/t13 specular=bound normal=bound;
+29.4 fps, masks1.0, clean capture. Pack discovery/atlas build/upload/SRV binding proven. BUT image
+visibly unchanged: wall mean abs diff 0.196/255 (noise); path preview is guided raster preview
+(COMPOSITE_PS modulates raster sceneLinear gain/tint) so LabPBR material shading is not visibly
+expressed. LabPBR visible effect remains undemonstrated; needs guide/material debug view or fuller
+primary-shaded preview. Pack/options cleaned up; final live fleet-round15-live vanilla 29.8 fps
+masks1.0, clean; config aligned. No code changes.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

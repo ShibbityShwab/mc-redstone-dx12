@@ -776,3 +776,42 @@ valid full-gate evidence. A paired on/off image diff at gate 1.0 remains a usefu
 raw/resolved 1.0000, clean live
 [evidence/fleet-round14-live-20261221.webp](evidence/fleet-round14-live-20261221.webp); client
 left running max-quality all-on with config aligned (no code changes this round).
+
+## Goal round 15 — synthetic LabPBR pack runtime test (binding proven; visible effect not yet demonstrated)
+
+To exercise the P-020c LabPBR path on real data, lead built a temporary synthetic LabPBR resource
+pack in the factory instance (not committed; options backed up/restored, pack removed after the
+test). Minecraft 26.4 requires resource pack metadata `min_format`/`max_format` **[104,0]** plus
+`pack_format:104`; a loose folder is ignored, a zip lacking root `pack.mcmeta` logs “Missing
+metadata”, and `pack_format` alone is rejected as incompatible. The corrected zip loaded.
+
+- **Pack contents:** base textures copied from the client jar with synthetic sidecars. First
+  4 blocks (stone/oak_planks/dirt/grass_top), then 31 common terrain blocks, finally **all 1322
+  top-level block textures** with `_s` = smooth metallic (R=230,G=245,B=0,A=0 → roughness~0.01,
+  metal F0=albedo) and `_n` = strong sine bump map, so any LabPBR material effect should be
+  obvious.
+- **Runtime logs with 1322 sidecars (`fleet-labpbr-synth6`, DLL `d2382ea8`, max-quality):**
+  `[rt-shadow] path-trace LabPBR sidecar atlases: sprites=3976 labpbr_s=1322 labpbr_n=1322
+  decodeFail=0 flags=3 size=4096x4096 (2049 ms)` (animated-sprite expansion raised the atlas from
+  2048 to 4096); native diag `[dx12-native] path-trace LabPBR sidecar atlases bound: generation=1
+  size=4096x4096 specular=bound normal=bound (t12/t13, RGBA8_UNORM uploaded once; block-average
+  fallback when absent)`; material summary `textures=3966 labpbr_n=1322 …`; 29.4 fps, masks
+  raw/resolved 1.0000, clean capture [evidence/fleet-labpbr-synth-20261221.png](evidence/fleet-labpbr-synth-20261221.png).
+  This proves pack discovery, sprite sidecar matching, atlas construction (including non-2048
+  size), JNI transfer, native texture creation/upload, t12/t13 SRV binding and flags=3 at runtime.
+- **However the rendered image shows no evident material change:** comparing the all-metallic
+  synth6 capture with the vanilla water-cull capture, the wall region mean absolute difference is
+  only **0.196/255** (run-to-run vanilla wall diff was ~0.45); full-image diff 0.606 is dominated by
+  dynamic water/particles/FG noise, and visually the capture is unchanged. The current path
+  preview is a **guided raster preview**: `Dx12PathTracePass.COMPOSITE_PS` uses path signals to
+  derive `diffuseGain` (clamped 0.78..1.55) and tint on `sceneLinear` rather than replacing
+  material shading with the path-primary BRDF; LabPBR albedo/metal/F0/normal effects are
+  therefore diluted to a tiny guide modulation, and guide confidence in short runs can be low.
+  LabPBR consumption is wired/bound but its visible effect is **not yet demonstrated** — a
+  path-hit guide/material debug view or a fuller primary-shaded preview is needed to verify and
+  realize metallic/roughness/normal look. No claim of visual LabPBR quality is made.
+- Cleanup: factory options restored to `resourcePacks:[]`, synthetic zip and backup removed.
+  **Final live `fleet-round15-live`** (vanilla, DLL `d2382ea8…`, timing off): **29.8 rendered
+  fps**, masks raw/resolved 1.0000, clean live
+  [evidence/fleet-round15-live-20261221.webp](evidence/fleet-round15-live-20261221.webp); client
+  left running max-quality all-on with config aligned. No code changes.
