@@ -815,3 +815,72 @@ metadata”, and `pack_format` alone is rejected as incompatible. The corrected 
   fps**, masks raw/resolved 1.0000, clean live
   [evidence/fleet-round15-live-20261221.webp](evidence/fleet-round15-live-20261221.webp); client
   left running max-quality all-on with config aligned. No code changes.
+
+## Goal round 16 — opt-in full-primary/material-debug previews expose broad RR guide loss
+
+### New preview modes (`full-primary-preview`)
+
+- `DX12_PT_FULL_PRIMARY=1` (env, default off): `FULL_PRIMARY_PS` ignores the raster carrier and
+  reconstructs primary radiance from the four RR-denoised signals + decoded guide:
+  `diffuse = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb)+NonNeg(IndirectDiffuse.rgb))`;
+  `specular = specularF0 * (NonNeg(DirectSpecular.rgb)+NonNeg(IndirectSpecular.rgb))`;
+  guided pixels use diffuse+specular, uncovered payload 0 uses `NonNeg(DirectDiffuse.rgb)` (sky).
+  Dedicated `TONEMAP_FULL_PRIMARY_PS`: exposure (`DX12_PT_FULL_PRIMARY_EXPOSURE`, default 1.0) →
+  Narkowicz ACES → sRGB; Stage-C continuity gate/history clamp retained in
+  `FULL_PRIMARY_HISTORY_PS`. No carrier/diffuseGain/tint/PT_SPECULAR_SCALE in this mode.
+- `DX12_PT_MATERIAL_DEBUG=1|mosaic|albedo|f0|metal` (env, default off): no lighting reads/history;
+  outputs decoded-guide panels — left/middle/right mosaic = diffuseAlbedo, warm-gray scalar F0,
+  F0-derived metal-likely mask; single views full-screen; sky/uncovered sentinel = dark blue-gray
+  `(0.012,0.016,0.024)` linear. Known limits: no roughness/normal in signal alphas; metal-likely
+  heuristic only; primary emission absent from RR signals.
+- Default guided-raster preview is source-level unchanged when env vars unset. Java tests **118**
+  (8 new `PathTracePreviewModesTest`), full build OK; extracted shader variants (10 entry points)
+  compile with D3D ps_6_2 DXC `-WX` (syntax only). Docs
+  `docs/PATH-TRACE-PREVIEW-MODES.md` (English + 中文). No Rust/ABI changes.
+
+### Runtime finding: material-debug view shows most pixels as uncovered/sentinel
+
+Lead regenerated the all-1322-block synthetic LabPBR pack, restored options, and ran max-quality
+with `DX12_PT_MATERIAL_DEBUG=1` (`fleet-material-debug`, DLL `d2382ea8`, rebuilt jar with modes):
+Java logged `[rt-shadow] path-trace LabPBR sidecar atlases: sprites=3976 labpbr_s=1322 labpbr_n=1322
+decodeFail=0 flags=3 size=4096x4096` and `[rt-path-trace] preview mode=MATERIAL_DEBUG
+env=DX12_PT_MATERIAL_DEBUG value=mosaic(albedo|f0|metal-likely) panels=[diffuseAlbedo|specularF0|
+metal-likely]; history=off`; 29.6 fps, clean exit. The captured debug image
+[evidence/fleet-material-debug-20261221.png](evidence/fleet-material-debug-20261221.png) is
+**almost entirely the dark blue-gray sky/uncovered sentinel**, with only small mosaic material
+patches near the centre-left terrain / right edge; the raster HUD/hand overlay remains drawn on top.
+
+This means the decoded primary guide from the **RR-denoised signals** is uncovered/zero for most
+pixels in the final composite (or the alpha-guide decode/preservation path is not holding
+broadly). It explains round 15's absent LabPBR material effect: the default guided-raster preview
+only applies `diffuseGain`/tint where a guide exists, so with sparse coverage path tracing mostly
+leaves the raster carrier unchanged. This is a major R-002/F-011-A runtime gap: the path shader
+and CPU pins pack the guide, but broad guide survival through RR to the composite is **not
+working in-world**. Next fix: either make the FFX RR alpha-preservation contract real (verify raw
+vs RR alpha readback, correct API/config/format) or move the primary guide to a separate full-res
+texture that does not depend on RR preserving alpha; then re-run the synthetic LabPBR pack A/B and
+full-primary preview. No claim of working path-hit material modulation is warranted until then.
+
+Cleanup: synthetic pack removed, options restored to `resourcePacks:[]`.
+
+### Paired NRC bridge on/off long-warmup captures
+
+Created `bench/scenarios/max-quality-nrc-gate1.json` (warmup 3600, samples 1) and ran:
+
+- `fleet-nrc-gate1-on` (bridge default on): **30.77 fps**, masks 1.0, 124 s.
+- `fleet-nrc-gate1-off` (`DX12_NRC_PATH_BRIDGE=0`): **32.72 fps**, masks 1.0, 109 s; logs
+  `rt_nrc effective=off on path-traced frames: … disabled by DX12_NRC_PATH_BRIDGE=0`.
+- Captures [on](evidence/fleet-nrc-gate1-on-20261221.png) / [off](evidence/fleet-nrc-gate1-off-20261221.png):
+  full-image mean abs diff **1.19/255**, p95 4, p99 22, max 121, 49.7% pixels changed (>0), 10.7%
+  changed >2; wall mean 0.175, grass 1.89, sky 3.99. These are **not frame-identical**, with
+  cloud/water animation, FG interpolation and gate fluctuation (on-run logs near the end ranged
+  0.0035→0.0212→0.4578→0.0027→0.0075 over frames 3840–4140), so the diff cannot cleanly isolate the
+  NRC correction from noise/dynamics. No smear/artifact seen. A fixed-frame/raw-readback A/B is
+  needed to attribute the difference.
+
+### Final state round 16
+
+`fleet-round16-live`: vanilla pack restored, default guided preview, DLL `d2382ea8…`, timing off,
+**30.4 fps**, masks raw/resolved 1.0000, clean live
+[evidence/fleet-round16-live-20261221.webp](evidence/fleet-round16-live-20261221.webp); client left
+running max-quality all-on with config aligned.

@@ -210,6 +210,16 @@ visibly unchanged: wall mean abs diff 0.196/255 (noise); path preview is guided 
 expressed. LabPBR visible effect remains undemonstrated; needs guide/material debug view or fuller
 primary-shaded preview. Pack/options cleaned up; final live fleet-round15-live vanilla 29.8 fps
 masks1.0, clean; config aligned. No code changes.
+**Goal round 16:** opt-in `DX12_PT_FULL_PRIMARY=1` radiance reconstruction + `DX12_PT_MATERIAL_DEBUG`
+mosaic/albedo/f0/metal views landed (default preview source-unchanged; Java 118 tests, 10 HLSL
+variants DXC syntax-checked). Runtime material-debug with all-block synthetic LabPBR pack shows
+world almost entirely sky/uncovered sentinel (dark blue-gray) with only small material patches →
+the decoded guide from RR-denoised signals is uncovered/zero for most pixels. This major R-002
+finding explains absent LabPBR effect: path guide survival through RR to composite is not working
+broadly; fix alpha-preservation or move guide to separate texture, then re-test. Paired NRC on/off
+long-warmup captures differ (mean abs 1.19/255, p99 22, 49.7% pixels) but not frame-identical;
+gate fluctuated 0.0035–0.4578; attribution incomplete. Pack/options cleaned; final live
+fleet-round16-live default preview 30.4 fps masks1.0 clean DLL d2382ea8 config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

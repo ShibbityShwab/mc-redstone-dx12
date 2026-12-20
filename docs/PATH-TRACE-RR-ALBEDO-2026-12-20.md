@@ -96,3 +96,15 @@ it remains `#[ignore]` and was not run on a GPU here.
    radiance space. Do not enable the bridge until it is reconciled with the guide reapply.
 6. No GPU/client validation was run here; the validation/DRED and image A/B gates in the audit
    remain open.
+
+## Preview modes added 2026-12-21
+
+`Dx12PathTracePass` now has two opt-in preview modes in addition to the default guided-raster
+preview, which remains byte-for-byte unchanged: `DX12_PT_FULL_PRIMARY=1` reconstructs full
+primary radiance as `diffuseAlbedo*(DirectDiffuse.rgb + IndirectDiffuse.rgb) + specularF0*
+(DirectSpecular.rgb + IndirectSpecular.rgb)` (sky sentinel: `DirectDiffuse.rgb` directly) and
+tone-maps it with exposure -> ACES -> sRGB; `DX12_PT_MATERIAL_DEBUG=1` (or `albedo`/`f0`/`metal`)
+shows the decoded diffuseAlbedo and scalar specularF0 guide with a derived metal-likely mask.
+Exact formulas, encoding, history behavior, tests and residual limits are in
+[`PATH-TRACE-PREVIEW-MODES.md`](PATH-TRACE-PREVIEW-MODES.md). Primary emission remains absent
+from the RR signals, so it is absent from the full-primary reconstruction as well.

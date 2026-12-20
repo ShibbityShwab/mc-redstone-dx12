@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Opt-in DXR path-tracing prototype driver ({@code rt_path_trace=1}).
@@ -23,12 +24,28 @@ import java.util.List;
  * signals are <b>first-bounce-albedo-free</b> (denoising.md 5.1.1): the path shader removes the
  * first-bounce diffuse albedo and scalar specular F0 from the four RGB signals and carries that
  * guide in the preserved direct-signal alpha channels (packed; see {@code DecodePrimaryGuide}).
- * The composite re-applies the guide once after RR, before summing or tinting. The composite
+ * The composite re-applies the guide once after RR, before summing or tinting. The default
  * keeps the existing world-colour copy as the texture/geometry/entity carrier and uses the
  * re-modulated path-traced diffuse, indirect/local-light and specular energy to drive an
  * exposure-calibrated gain, coloured GI tint, ambient fill and specular highlights. Materials are
  * still per-block averages rather than per-hit texture/normal maps; entities are primary AABB
  * proxies. On path-trace failure the caller falls through to the untouched hybrid chain.
+ *
+ * <p><b>Opt-in preview modes</b> (environment read once at class initialization; the default
+ * guided-raster preview is byte-for-byte unchanged when both are unset):
+ * <ul>
+ *   <li>{@code DX12_PT_FULL_PRIMARY=1} — replace the guided-raster carrier with the full
+ *       primary radiance reconstruction from the four RR-denoised signals and the decoded guide:
+ *       {@code diffuseAlbedo*(DirectDiffuse + IndirectDiffuse) + specularF0*(DirectSpecular +
+ *       IndirectSpecular)}, with the sky/uncovered sentinel taken from {@code DirectDiffuse.rgb}
+ *       directly. A dedicated tone-map applies the exposure scale, the ACES fit and the sRGB
+ *       encode once, in that order.</li>
+ *   <li>{@code DX12_PT_MATERIAL_DEBUG=1} (or {@code albedo}/{@code f0}/{@code metal}) — replace
+ *       the preview with the decoded first-bounce material guide: by default a three-panel view
+ *       (diffuseAlbedo | scalar specularF0 | derived high-F0/metal-likely mask). This mode takes
+ *       precedence over full-primary and never uses the Stage-C history.</li>
+ * </ul>
+ * See {@code docs/PATH-TRACE-PREVIEW-MODES.md} for the exact formulas, encodings and limits.
  */
 final class Dx12PathTracePass {
     private static final int USAGE_UAV = 32;
@@ -36,6 +53,30 @@ final class Dx12PathTracePass {
     // D3D12 root CBV addresses are 256-byte aligned; 288 bytes needs a 512-byte ring slot.
     private static final int CONST_SLOT = 512;
     private static final int CONST_RING = 3;
+
+    /** Opt-in full primary radiance reconstruction (default off). */
+    static final String FULL_PRIMARY_ENV = "DX12_PT_FULL_PRIMARY";
+    /** Opt-in decoded-material debug view; see {@link #materialDebugMode(String)}. */
+    static final String MATERIAL_DEBUG_ENV = "DX12_PT_MATERIAL_DEBUG";
+    /** Optional exposure multiplier for the full-primary tone-map (default 1.0). */
+    static final String FULL_PRIMARY_EXPOSURE_ENV = "DX12_PT_FULL_PRIMARY_EXPOSURE";
+
+    static final int MODE_GUIDED = 0;
+    static final int MODE_FULL_PRIMARY = 1;
+    static final int MODE_MATERIAL_DEBUG = 2;
+
+    static final int DEBUG_OFF = 0;
+    static final int DEBUG_MOSAIC = 1;
+    static final int DEBUG_ALBEDO = 2;
+    static final int DEBUG_F0 = 3;
+    static final int DEBUG_METAL = 4;
+
+    /** Environment switches, read once at class initialization (JVM class-init is thread-safe). */
+    static final boolean FULL_PRIMARY = flag(System.getenv(FULL_PRIMARY_ENV));
+    static final int MATERIAL_DEBUG_MODE = materialDebugMode(System.getenv(MATERIAL_DEBUG_ENV));
+    static final int PREVIEW_MODE = previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE);
+    static final float FULL_PRIMARY_EXPOSURE =
+        exposure(System.getenv(FULL_PRIMARY_EXPOSURE_ENV));
 
     private static final String COMPOSITE_PS = """
         Texture2D<float4> SceneColor : register(t0);
@@ -220,6 +261,345 @@ final class Dx12PathTracePass {
         }
         """;
 
+    /**
+     * Full primary radiance reconstruction (opt-in {@code DX12_PT_FULL_PRIMARY=1}). Unlike the
+     * default guided-raster preview this does not read the hybrid SceneColor carrier at all. It
+     * re-applies the decoded first-bounce guide exactly once to each albedo-free RR bucket:
+     * <pre>
+     *   diffuse  = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb))
+     *   specular = specularF0    * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb))
+     *   covered  = diffuse + specular
+     *   sky      = NonNeg(DirectDiffuse.rgb)   // payload 0 sentinel, never guide-modulated
+     * </pre>
+     * Works unchanged for opaque surfaces (diffuseAlbedo = albedo*(1-metal), specularF0 = F0),
+     * flat proxy cubes (the path shader's proxy material resolution), and water/glass primary
+     * hits (diffuseAlbedo = 1-F, specularF0 = F, matching the shader's Fresnel-demodulated
+     * transmitted/reflected signals). No additional scaling constants exist in the contract; the
+     * only later scale is the dedicated exposure/ACES/sRGB tone-map.
+     */
+    private static final String FULL_PRIMARY_PS = """
+        Texture2D<float4> DirectDiffuse : register(t1);
+        Texture2D<float4> IndirectDiffuse : register(t2);
+        Texture2D<float4> DirectSpecular : register(t3);
+        Texture2D<float4> IndirectSpecular : register(t4);
+
+        float3 NonNeg(float3 c) { return max(c, 0.0); }
+
+        // AMD RR 1.2.1 albedo-free guide contract; must stay in step with COMPOSITE_PS and
+        // rt_path_trace.hlsl EncodePrimaryGuide / PrimaryGuidePayload.
+        static const uint GUIDE_CODE_COUNT = 61440u;
+        static const uint GUIDE_HALF_CODES = 30720u;
+
+        uint GuideCodeFromWord(uint word)
+        {
+            if (word == 0u) return 0u;
+            uint sign = word & 0x8000u;
+            uint exponent = (word >> 10u) & 31u;
+            uint mantissa = word & 1023u;
+            return 1u + ((sign != 0u) ? GUIDE_HALF_CODES : 0u)
+                + ((exponent - 1u) << 10u) + mantissa;
+        }
+
+        uint GuideCodeFromValue(float v)
+        {
+            return GuideCodeFromWord(f32tof16(v) & 0xFFFFu);
+        }
+
+        bool DecodePrimaryGuide(float lowValue, float highValue,
+                                out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint payload = GuideCodeFromValue(highValue) * GUIDE_CODE_COUNT
+                + GuideCodeFromValue(lowValue);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if (payload == 0u) return false;
+            diffuseAlbedo = float3(payload & 255u, (payload >> 8u) & 255u,
+                                   (payload >> 16u) & 255u) / 255.0;
+            specularF0 = ((payload >> 24u) & 127u) / 127.0;
+            return true;
+        }
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
+            float4 dd = DirectDiffuse.Load(int3(p, 0));
+            float4 id = IndirectDiffuse.Load(int3(p, 0));
+            float4 ds = DirectSpecular.Load(int3(p, 0));
+            float4 is = IndirectSpecular.Load(int3(p, 0));
+            float3 diffuseAlbedo;
+            float specularF0;
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+
+            // RR can ring negative; clamp each denoised bucket before it is weighted by the
+            // non-negative guide. The guide is re-applied once, after RR, exactly as contracted.
+            float3 diffuse = diffuseAlbedo * (NonNeg(dd.rgb) + NonNeg(id.rgb));
+            float3 specular = float3(specularF0, specularF0, specularF0)
+                * (NonNeg(ds.rgb) + NonNeg(is.rgb));
+            // Payload 0 is the primary-sky / uncovered sentinel: DirectDiffuse.rgb already holds
+            // the physical SkyRadiance() and is never re-modulated. All other buckets are zero.
+            float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);
+            // Linear HDR radiance; exposure + ACES + sRGB happen once in TONEMAP_FULL_PRIMARY_PS.
+            return float4(radiance, 1.0);
+        }
+        """;
+
+    /**
+     * Stage-C history variant of the full-primary reconstruction. Same camera-continuity gate,
+     * relative linear-HDR clamp and 0.65 history mix as {@link #COMPOSITE_HISTORY_PS}; never
+     * selected for the material-debug view.
+     */
+    private static final String FULL_PRIMARY_HISTORY_PS = FULL_PRIMARY_PS
+        .replace("Texture2D<float4> IndirectSpecular : register(t4);",
+            "Texture2D<float4> IndirectSpecular : register(t4);\n"
+                + "        Texture2D<float4> History : register(t5);")
+        .replace(
+            "return float4(radiance, 1.0);",
+            "float4 current = float4(radiance, 1.0);\n"
+                + "            float4 hist = History.Load(int3(p, 0));\n"
+                + "            float3 lo = max(0.0, current.rgb * 0.75 - 0.02);\n"
+                + "            float3 hi = current.rgb * 1.25 + 0.02;\n"
+                + "            float3 ch = clamp(hist.rgb, lo, hi);\n"
+                + "            current.rgb = lerp(current.rgb, ch, 0.65);\n"
+                + "            return current;");
+
+    /**
+     * Dedicated full-primary display transfer. The reconstructed RGBA16F buffer is true linear
+     * scene radiance (physical sun/sky scale; sun strength 4.0, firefly clamp 64), not the
+     * display-referred carrier the default guided preview works on. Apply exposure once, then the
+     * Narkowicz ACES fit (same constants as the guided shader's AcesFitted helper), then one sRGB
+     * OETF encode into the display colour target. Output 1.0 is SDR white / HDR paper white: the
+     * later HDR blit multiplies that linear display value by paperWhiteNits as it does for every
+     * other world pixel, so no nits value is baked into this pass.
+     */
+    private static final String TONEMAP_FULL_PRIMARY_TEMPLATE_PS = """
+        Texture2D<float4> LinearColor : register(t0);
+        static const float PT_EXPOSURE = __PT_FULL_EXPOSURE__;
+
+        float3 LinearToSrgb(float3 c)
+        {
+            c = saturate(c);
+            float3 lo = 12.92 * c;
+            float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
+            return lerp(hi, lo, step(c, float3(0.0031308, 0.0031308, 0.0031308)));
+        }
+
+        float3 AcesFitted(float3 x)
+        {
+            x = max(x, 0.0);
+            return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+        }
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
+            float3 c = max(LinearColor.Load(int3(p, 0)).rgb, 0.0);
+            c = AcesFitted(c * PT_EXPOSURE);
+            return float4(LinearToSrgb(c), 1.0);
+        }
+        """;
+
+    /**
+     * Material-debug shader body; the active view is prepended as {@code #define PT_DEBUG_VIEW N}
+     * from {@link #MATERIAL_DEBUG_MODE}. Only the decoded first-bounce guide is shown — the four
+     * RR RGB buckets are ignored, so the view isolates exactly what the path shader packed:
+     * <ul>
+     *   <li>view 1 (mosaic): left third diffuseAlbedo, middle third scalar specularF0 (warm
+     *       gray), right third derived high-F0 / metal-likely mask;</li>
+     *   <li>view 2 (albedo): diffuseAlbedo;</li>
+     *   <li>view 3 (f0): specularF0 as warm gray;</li>
+     *   <li>view 4 (metal): smoothstep(0.08, 0.50, specularF0) as green (low) to yellow (high)
+     *       on a dark blue background.</li>
+     * </ul>
+     * Linear values are encoded to sRGB by the existing TONEMAP_PS (no ACES, no exposure, no
+     * history). Only diffuseAlbedo (linear RGB8) and scalar specularF0 (7-bit) exist in the
+     * preserved signal alphas; roughness and the shading normal are written by the path shader to
+     * the NRC bridge guide textures u4/u5, which this pass does not bind, so they are not shown.
+     */
+    private static final String MATERIAL_DEBUG_BASE_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float4> DirectDiffuse : register(t1);
+        Texture2D<float4> IndirectDiffuse : register(t2);
+        Texture2D<float4> DirectSpecular : register(t3);
+        Texture2D<float4> IndirectSpecular : register(t4);
+
+        static const uint GUIDE_CODE_COUNT = 61440u;
+        static const uint GUIDE_HALF_CODES = 30720u;
+
+        uint GuideCodeFromWord(uint word)
+        {
+            if (word == 0u) return 0u;
+            uint sign = word & 0x8000u;
+            uint exponent = (word >> 10u) & 31u;
+            uint mantissa = word & 1023u;
+            return 1u + ((sign != 0u) ? GUIDE_HALF_CODES : 0u)
+                + ((exponent - 1u) << 10u) + mantissa;
+        }
+
+        uint GuideCodeFromValue(float v)
+        {
+            return GuideCodeFromWord(f32tof16(v) & 0xFFFFu);
+        }
+
+        bool DecodePrimaryGuide(float lowValue, float highValue,
+                                out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint payload = GuideCodeFromValue(highValue) * GUIDE_CODE_COUNT
+                + GuideCodeFromValue(lowValue);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if (payload == 0u) return false;
+            diffuseAlbedo = float3(payload & 255u, (payload >> 8u) & 255u,
+                                   (payload >> 16u) & 255u) / 255.0;
+            specularF0 = ((payload >> 24u) & 127u) / 127.0;
+            return true;
+        }
+
+        float3 F0View(float specularF0)
+        {
+            // Warm monochrome so the F0 panel cannot be mistaken for the diffuse-albedo panel.
+            return float3(specularF0, specularF0 * 0.82, specularF0 * 0.40);
+        }
+
+        float3 MetalLikely(float specularF0)
+        {
+            // Dielectric F0 is <= 0.07 in this path (0.04 default, 0.055/0.07 specular/glass);
+            // LabPBR metalness lerps scalar F0 toward the block albedo. 0.08..0.50 therefore
+            // marks "above dielectric ceiling", not an exact recovered metalness.
+            float m = smoothstep(0.08, 0.50, specularF0);
+            return lerp(float3(0.02, 0.06, 0.16), float3(0.08, 0.95, 0.35), m);
+        }
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
+            float4 dd = DirectDiffuse.Load(int3(p, 0));
+            float4 ds = DirectSpecular.Load(int3(p, 0));
+            float3 diffuseAlbedo;
+            float specularF0;
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+            // Dark blue-gray backdrop makes uncovered sky and a black metallic diffuse panel
+            // distinguishable. Visibility is zero for the sentinel, so no guide value leaks.
+            if (!covered) return float4(0.012, 0.016, 0.024, 1.0);
+            if (PT_DEBUG_VIEW == 2) return float4(diffuseAlbedo, 1.0);
+            if (PT_DEBUG_VIEW == 3) return float4(F0View(specularF0), 1.0);
+            if (PT_DEBUG_VIEW == 4) return float4(MetalLikely(specularF0), 1.0);
+            float panel = saturate(uv.x) * 3.0;
+            if (panel < 1.0) return float4(diffuseAlbedo, 1.0);
+            if (panel < 2.0) return float4(F0View(specularF0), 1.0);
+            return float4(MetalLikely(specularF0), 1.0);
+        }
+        """;
+
+    static final String MATERIAL_DEBUG_PS =
+        "#define PT_DEBUG_VIEW " + MATERIAL_DEBUG_MODE + "\n" + MATERIAL_DEBUG_BASE_PS;
+
+    static final String TONEMAP_FULL_PRIMARY_PS = TONEMAP_FULL_PRIMARY_TEMPLATE_PS.replace(
+        "__PT_FULL_EXPOSURE__", Float.toString(FULL_PRIMARY_EXPOSURE));
+
+    /** Same on/off vocabulary as {@link RtOptions#flag(String)}; default off. */
+    static boolean flag(String value) {
+        if (value == null) {
+            return false;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "1":
+            case "on":
+            case "true":
+            case "yes":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Parse {@code DX12_PT_MATERIAL_DEBUG}. Off: null/blank, 0, off, false, no. Mosaic: 1, on,
+     * true, yes, mosaic, material, all. Single views: albedo/diffuse (2), f0/specular (3),
+     * metal/metallic (4). Unknown values are off (the default preview), never a silent remap.
+     */
+    static int materialDebugMode(String value) {
+        if (value == null) {
+            return DEBUG_OFF;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "":
+            case "0":
+            case "off":
+            case "false":
+            case "no":
+                return DEBUG_OFF;
+            case "1":
+            case "on":
+            case "true":
+            case "yes":
+            case "mosaic":
+            case "material":
+            case "all":
+                return DEBUG_MOSAIC;
+            case "2":
+            case "albedo":
+            case "diffuse":
+                return DEBUG_ALBEDO;
+            case "3":
+            case "f0":
+            case "specular":
+                return DEBUG_F0;
+            case "4":
+            case "metal":
+            case "metallic":
+                return DEBUG_METAL;
+            default:
+                return DEBUG_OFF;
+        }
+    }
+
+    /** Material debug wins over full-primary when both are requested. */
+    static int previewMode(boolean fullPrimary, int materialDebugMode) {
+        if (materialDebugMode != DEBUG_OFF) {
+            return MODE_MATERIAL_DEBUG;
+        }
+        return fullPrimary ? MODE_FULL_PRIMARY : MODE_GUIDED;
+    }
+
+    static String previewModeName(int mode) {
+        switch (mode) {
+            case MODE_FULL_PRIMARY:
+                return "FULL_PRIMARY";
+            case MODE_MATERIAL_DEBUG:
+                return "MATERIAL_DEBUG";
+            default:
+                return "GUIDED";
+        }
+    }
+
+    static String materialDebugViewName(int view) {
+        switch (view) {
+            case DEBUG_MOSAIC:
+                return "mosaic(albedo|f0|metal-likely)";
+            case DEBUG_ALBEDO:
+                return "albedo";
+            case DEBUG_F0:
+                return "f0";
+            case DEBUG_METAL:
+                return "metal-likely";
+            default:
+                return "off";
+        }
+    }
+
+    /** Positive finite exposure multiplier; anything else falls back to 1.0. */
+    static float exposure(String value) {
+        if (value == null || value.isBlank()) {
+            return 1.0f;
+        }
+        try {
+            float parsed = Float.parseFloat(value.trim());
+            return Float.isFinite(parsed) && parsed > 0.0f ? parsed : 1.0f;
+        } catch (NumberFormatException ignored) {
+            return 1.0f;
+        }
+    }
+
     /** Per-frame values copied from Dx12RtShadowDriver's already-computed camera/sun state. */
     static final class Frame {
         int width;
@@ -257,15 +637,20 @@ final class Dx12PathTracePass {
     private ByteBuffer constantsMapped;
     private long compositePipeline;
     private int compositeFormat = -1;
+    private int compositeMode = -1;
     private long historyPipeline;
     private int historyFormat = -1;
+    private int historyPipelineMode = -1;
     private long tonemapPipeline;
     private int tonemapFormat = -1;
+    private int tonemapMode = -1;
     private int historyWidth;
     private int historyHeight;
     private int historyTargetFormat = -1;
     private boolean historyValid;
+    private int historyPreviewMode = -1;
     private boolean historyLoggedFirstUse;
+    private boolean previewModeLogged;
     private int lastHistoryFrame = Integer.MIN_VALUE;
     private float lastCamX, lastCamY, lastCamZ;
     private float lastRightX, lastRightY, lastRightZ;
@@ -334,6 +719,7 @@ final class Dx12PathTracePass {
         historyHeight = 0;
         historyTargetFormat = -1;
         historyValid = false;
+        historyPreviewMode = -1;
         linearWriteIndex = 0;
         linearHistoryIndex = 1;
     }
@@ -358,13 +744,15 @@ final class Dx12PathTracePass {
         linearWriteIndex = 0;
         linearHistoryIndex = 1;
         historyValid = false;
+        historyPreviewMode = -1;
     }
 
     private boolean historyContinuous(Frame f) {
         if (!historyValid
             || linearTextures[0] == null || linearTextures[1] == null
             || linearViews[0] == null || linearViews[1] == null
-            || linearWriteIndex == linearHistoryIndex) {
+            || linearWriteIndex == linearHistoryIndex
+            || historyPreviewMode != PREVIEW_MODE) {
             return false;
         }
         if (historyWidth != f.width || historyHeight != f.height
@@ -482,49 +870,71 @@ final class Dx12PathTracePass {
     }
 
     private long compositePipeline(int formatOrdinal, boolean withHistory) {
+        final int mode = PREVIEW_MODE;
         if (!withHistory) {
-            if (compositePipeline != 0L && compositeFormat == formatOrdinal) {
+            if (compositePipeline != 0L && compositeFormat == formatOrdinal
+                && compositeMode == mode) {
                 return compositePipeline;
             }
             if (compositePipeline != 0L) {
                 Dx12Native.dx12DestroyPipeline(compositePipeline);
                 compositePipeline = 0L;
             }
+            final String source;
+            if (mode == MODE_FULL_PRIMARY) {
+                source = FULL_PRIMARY_PS;
+            } else if (mode == MODE_MATERIAL_DEBUG) {
+                source = MATERIAL_DEBUG_PS;
+            } else {
+                source = COMPOSITE_PS;
+            }
             long handle = Dx12ShaderPackRenderer.createPipeline(
-                Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_PS, formatOrdinal,
+                Dx12ShaderPackRenderer.FULLSCREEN_VS, source, formatOrdinal,
                 new int[]{3, 3, 3, 3, 3}, 0, 0);
             compositePipeline = handle;
             compositeFormat = formatOrdinal;
+            compositeMode = mode;
             return handle;
         }
-        if (historyPipeline != 0L && historyFormat == formatOrdinal) {
+        if (historyPipeline != 0L && historyFormat == formatOrdinal
+            && historyPipelineMode == mode) {
             return historyPipeline;
         }
         if (historyPipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(historyPipeline);
             historyPipeline = 0L;
         }
+        final String source = mode == MODE_FULL_PRIMARY
+            ? FULL_PRIMARY_HISTORY_PS
+            : COMPOSITE_HISTORY_PS;
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, COMPOSITE_HISTORY_PS, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, source, formatOrdinal,
             new int[]{3, 3, 3, 3, 3, 3}, 0, 0);
         historyPipeline = handle;
         historyFormat = formatOrdinal;
+        historyPipelineMode = mode;
         return handle;
     }
 
     private long tonemapPipeline(int outputFormatOrdinal) {
-        if (tonemapPipeline != 0L && tonemapFormat == outputFormatOrdinal) {
+        final int mode = PREVIEW_MODE;
+        if (tonemapPipeline != 0L && tonemapFormat == outputFormatOrdinal
+            && tonemapMode == mode) {
             return tonemapPipeline;
         }
         if (tonemapPipeline != 0L) {
             Dx12Native.dx12DestroyPipeline(tonemapPipeline);
             tonemapPipeline = 0L;
         }
+        final String source = mode == MODE_FULL_PRIMARY
+            ? TONEMAP_FULL_PRIMARY_PS
+            : TONEMAP_PS;
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, TONEMAP_PS, outputFormatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, source, outputFormatOrdinal,
             new int[]{3}, 0, 0);
         tonemapPipeline = handle;
         tonemapFormat = outputFormatOrdinal;
+        tonemapMode = mode;
         return handle;
     }
 
@@ -541,7 +951,8 @@ final class Dx12PathTracePass {
         ensureTargets(f.width, f.height);
         ensureHistory(f.width, f.height);
         writeConstants(f);
-        boolean wantHistory = historyContinuous(f);
+        // The material-debug view is a crisp guide readout: never blend it with Stage-C history.
+        boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG && historyContinuous(f);
         // A failed or discontinuous frame must not leave the prior buffer eligible as history.
         historyValid = false;
         int offset = Math.floorMod(f.frameIndex, CONST_RING) * CONST_SLOT;
@@ -571,6 +982,23 @@ final class Dx12PathTracePass {
                 + f.width + "x" + f.height + " signals=4 lights=" + Math.max(0, f.lightCount)
                 + " (four-signal path trace; denoised by native AMD RR when guides are ready)");
             System.err.flush();
+        }
+        if (!previewModeLogged) {
+            previewModeLogged = true;
+            if (PREVIEW_MODE == MODE_FULL_PRIMARY) {
+                System.err.println("[rt-path-trace] preview mode=FULL_PRIMARY env="
+                    + FULL_PRIMARY_ENV + "=1 exposure=" + FULL_PRIMARY_EXPOSURE
+                    + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*"
+                    + "(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb"
+                    + " transfer=exposure->ACES->sRGB; history=Stage-C");
+                System.err.flush();
+            } else if (PREVIEW_MODE == MODE_MATERIAL_DEBUG) {
+                System.err.println("[rt-path-trace] preview mode=MATERIAL_DEBUG env="
+                    + MATERIAL_DEBUG_ENV + " value="
+                    + materialDebugViewName(MATERIAL_DEBUG_MODE)
+                    + " panels=[diffuseAlbedo|specularF0|metal-likely]; history=off");
+                System.err.flush();
+            }
         }
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
         long pipeline = compositePipeline(texfmt, wantHistory);
@@ -641,6 +1069,7 @@ final class Dx12PathTracePass {
         linearWriteIndex = historyIndex;
         linearHistoryIndex = writeIndex;
         historyValid = true;
+        historyPreviewMode = PREVIEW_MODE;
         rememberPose(f);
         if (wantHistory && !historyLoggedFirstUse) {
             historyLoggedFirstUse = true;
@@ -692,9 +1121,13 @@ final class Dx12PathTracePass {
             tonemapPipeline = 0L;
         }
         compositeFormat = -1;
+        compositeMode = -1;
         historyFormat = -1;
+        historyPipelineMode = -1;
         tonemapFormat = -1;
+        tonemapMode = -1;
         historyLoggedFirstUse = false;
+        previewModeLogged = false;
         lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
         height = 0;
