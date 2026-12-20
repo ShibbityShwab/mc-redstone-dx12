@@ -503,7 +503,11 @@ $latest = Join-Path $mc 'logs\latest.log'
 $diagPath = Join-Path $repo 'dll-diag.log'
 $diagLines = @()
 if (Test-Path $diagPath) {
-    $all = @(Get-Content $diagPath)
+    # The diag file is append-only across every session and can exceed a gigabyte; reading
+    # it whole in Windows PowerShell materialises a many-GB string array and leaves the
+    # gate process thrashing after it has already printed CHECK RESULT. Only the latest
+    # session is evidence for this run, so read a bounded tail and start at its marker.
+    $all = @(Get-Content -LiteralPath $diagPath -Tail 40000)
     $start = 0
     for ($i = $all.Count - 1; $i -ge 0; $i--) {
         if ($all[$i] -match 'diag log opened') { $start = $i; break }

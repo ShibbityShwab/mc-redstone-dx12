@@ -5517,12 +5517,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def normalize_windows_powershell_env() -> None:
+    """Keep PowerShell 5.1 module discovery working when the CLI is launched from pwsh 7.
+
+    A pwsh 7 parent exports its own module directories ahead of the Windows PowerShell
+    5.1 ones.  Child ``powershell.exe`` processes then try to autoload cmdlets such as
+    ``Get-FileHash`` from the PowerShell 7 module set and fail with
+    ``CommandNotFoundException``.  The factory always drives Windows PowerShell 5.1, so
+    strip the PowerShell 7 roots and make sure the two 5.1 roots remain present.
+    """
+    if os.name != "nt":
+        return
+    raw = os.environ.get("PSModulePath", "")
+    kept: list[str] = []
+    for part in raw.split(os.pathsep):
+        if not part:
+            continue
+        lowered = part.replace("/", "\\").lower()
+        if "\\powershell\\7\\" in lowered or "microsoft.powershell_7" in lowered:
+            continue
+        if part.lower() not in {item.lower() for item in kept}:
+            kept.append(part)
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    for fallback in (
+        os.path.join(program_files, "WindowsPowerShell", "Modules"),
+        os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "Modules"),
+    ):
+        if fallback.lower() not in {item.lower() for item in kept}:
+            kept.append(fallback)
+    os.environ["PSModulePath"] = os.pathsep.join(kept)
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+    normalize_windows_powershell_env()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not hasattr(args, "repo"):

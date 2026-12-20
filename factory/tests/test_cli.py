@@ -10,6 +10,7 @@ import unittest
 import zlib
 from datetime import date, datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 CLI = Path(__file__).resolve().parents[1] / "cli.py"
 
@@ -1425,6 +1426,23 @@ class FactoryCliTest(unittest.TestCase):
         self.assertIn("checks", data)
         self.assertIn("ok", data)
         self.assertIsInstance(data["checks"], list)
+
+
+class WindowsPowerShellEnvTest(unittest.TestCase):
+    def test_pwsh7_module_roots_are_removed_from_psmodulepath(self):
+        cli = load_cli_module()
+        mixed = r"C:\Program Files\PowerShell\7\Modules;C:\Windows\system32\WindowsPowerShell\v1.0\Modules"
+        with mock.patch.dict(
+            cli.os.environ,
+            {"PSModulePath": mixed, "ProgramFiles": r"C:\Program Files", "SystemRoot": r"C:\Windows"},
+            clear=True,
+        ):
+            with mock.patch.object(cli.os, "name", "nt"):
+                cli.normalize_windows_powershell_env()
+                parts = cli.os.environ["PSModulePath"].split(cli.os.pathsep)
+        self.assertFalse(any("PowerShell\\7" in part for part in parts), parts)
+        self.assertIn(r"C:\Program Files\WindowsPowerShell\Modules", parts)
+        self.assertIn(r"C:\Windows\system32\WindowsPowerShell\v1.0\Modules", parts)
 
 
 if __name__ == "__main__":
