@@ -624,6 +624,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     // ------------------------------------------------------------------
 
     private void tickStateMachine(Minecraft client) {
+        // Automated/factory runs launch without user input, so Windows can leave the fresh
+        // window unfocused and the renderer/DWM throttles it (the row honestly records
+        // windowFocused=false). Request foreground through SDL at most twice a second while
+        // unfocused; this only ever raises this process's own Minecraft window and never
+        // steals focus once the window is already active.
+        if (this.frames - this.lastWindowRaiseFrame >= 30 && !Boolean.TRUE.equals(readWindowFocus(client))) {
+            tryRaiseOwnWindow(client);
+        }
         switch (this.phase) {
             case P_PREAMBLE -> tickPreamble(client);
             case P_CALIBRATE -> tickCalibrate(client);
@@ -1372,6 +1380,40 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             return mc == null ? null : mc.isWindowActive();
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private long lastWindowRaiseFrame = -1000L;
+    private static boolean windowRaiseLogged;
+    private static boolean windowRaiseWarned;
+
+    /**
+     * Ask SDL to show/raise our own window when an automated run starts unfocused.
+     * Minecraft 26.4's Window stores its SDL_Window pointer in a private `handle` long;
+     * SDL_RaiseWindow is the same call a user click on the taskbar results in. If the
+     * desktop session still denies foreground, the run continues honestly with
+     * windowFocused=false rather than claiming otherwise.
+     */
+    private void tryRaiseOwnWindow(Minecraft client) {
+        this.lastWindowRaiseFrame = this.frames;
+        try {
+            Object window = client.getWindow();
+            java.lang.reflect.Field handleField = window.getClass().getDeclaredField("handle");
+            handleField.setAccessible(true);
+            long handle = handleField.getLong(window);
+            boolean shown = org.lwjgl.sdl.SDLVideo.SDL_ShowWindow(handle);
+            boolean raised = org.lwjgl.sdl.SDLVideo.SDL_RaiseWindow(handle);
+            if (!windowRaiseLogged) {
+                windowRaiseLogged = true;
+                log(String.format(Locale.ROOT,
+                    "window raise requested handle=0x%x shown=%s raised=%s focusNow=%s",
+                    handle, shown, raised, readWindowFocus(client)));
+            }
+        } catch (Throwable t) {
+            if (!windowRaiseWarned) {
+                windowRaiseWarned = true;
+                warn("window raise unavailable: " + t);
+            }
         }
     }
 
