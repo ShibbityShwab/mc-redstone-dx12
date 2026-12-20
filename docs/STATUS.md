@@ -155,6 +155,16 @@ pathTrace=747/752, nrcPath=747/747, 34.6 fps, masks 1.0, clean capture/live; sti
 provider overrides: RR stability-bias=0.74 applied 1/1 OK and FSR4 reactiveness-scale=390000 applied
 1/1 OK (`fleet-tuning-live`, 37.0 fps); overrides removed for default live. Tests redstone-rt 199,
 Java 110, Rust workspace green. Live max-quality client running defaults, config aligned.
+**Goal round 10:** FSR4 sharpening wired: `upscale_sharpness` 0..100 → per-dispatch
+`enableSharpening`/`sharpness` 0..1 applied on next FSR4 dispatch (no recreate/ABI); runtime
+`fleet-fsr4-sharpness` (DLL `0fc8eda7c9d44e51858fd5b6510847d6dbe671cca61cb7b3dd2742854cf0486d`,
+max sharpness 100) logs sharpen=1 sharpness=1.00 at context+dispatch, 33.5 fps, masks 1.0, clean
+capture/live. Owner caveat: Dx12Config fallback sharpness=60 now drives FSR4 if key absent; not
+changed. Also measured TLAS proxy rebuild GPU cost: `rt_build` mean 0.107 ms / 0.4% share (frame
+mean 25.902 ms, 33.65 fps, 75 captures, zero drops) — not the bottleneck. Tests ffx 143/native 86/
+Java 110, Rust workspace green. Live client running max-quality all-on with sharpness 100, config
+aligned. Remaining: real skinned/block-entity meshes, NRC confidence, LabPBR pack A/B, secondary
+media, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

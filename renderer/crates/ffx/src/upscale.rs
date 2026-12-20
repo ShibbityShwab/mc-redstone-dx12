@@ -47,8 +47,84 @@ pub const PROBE_MAX_RENDER: (u32, u32) = (1920, 1080);
 /// The matching output size for the capability probe.
 pub const PROBE_MAX_UPSCALE: (u32, u32) = (1920, 1080);
 
-/// Sharpness is accepted by the ABI but the shipped config keeps it off (the oracle's
-/// `enableSharpening=false` default: the SR output is already display resolution).
+/// Maximum value of `ffxDispatchDescUpscale::sharpness` in FidelityFX SDK 2.4.0
+/// (`ffx_upscale.h`, `FFX_UPSCALER_VERSION` 4.1.2): "The sharpness value between 0 and 1, where
+/// 0 is no additional sharpness and 1 is maximum additional sharpness."
+pub const FSR4_SHARPNESS_MAX: f32 = 1.0;
+
+/// Resolved sharpening fields of `ffxDispatchDescUpscale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SharpeningConfig {
+    /// `ffxDispatchDescUpscale::enableSharpening`.
+    pub enable_sharpening: bool,
+    /// `ffxDispatchDescUpscale::sharpness`, in the SDK's 0..=1 range.
+    pub sharpness: f32,
+}
+
+impl Default for SharpeningConfig {
+    fn default() -> Self {
+        Self {
+            enable_sharpening: false,
+            sharpness: 0.0,
+        }
+    }
+}
+
+/// How a requested sharpening value reaches a live FSR4 runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharpeningApply {
+    /// The current provider config already matches the request.
+    Unchanged,
+    /// `enableSharpening` and `sharpness` are per-dispatch inputs of
+    /// `ffxDispatchDescUpscale`. FFX 4.1.2 has no `ffxConfigure` key for sharpening (the five
+    /// upscale keys cover velocity/reactiveness/shading-change/accumulation only), so a change
+    /// is carried by the next `ffxDispatch` and never requires a context recreate.
+    NextDispatch,
+}
+
+/// Map the normalized sharpness fraction (`0.0..=1.0`, which Java derives from its 0..100
+/// `upscale_sharpness` slider by dividing by 100) onto the FFX 4.1.2 upscale dispatch contract.
+///
+/// * `0` (or below, or NaN) -> `enable_sharpening=false`, `sharpness=0.0` (provider-neutral);
+/// * `(0, 1]` -> `enable_sharpening=true`, `sharpness` clamped to `0..=1`;
+/// * `+inf` clamps to the maximum, `-inf` to zero.
+#[must_use]
+pub fn fsr4_sharpening_from_fraction(fraction: f32) -> SharpeningConfig {
+    let value = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, FSR4_SHARPNESS_MAX)
+    };
+    SharpeningConfig {
+        enable_sharpening: value > 0.0,
+        sharpness: value,
+    }
+}
+
+/// The Java slider (`upscale_sharpness`, integer `0..=100`) mapped to the SDK's 0..1 range.
+/// Java pushes `slider / 100.0` through `dx12SetUpscaleParams`; this helper pins that mapping
+/// for tests and documentation.
+#[must_use]
+pub fn fsr4_sharpening_from_slider(percent: f32) -> SharpeningConfig {
+    fsr4_sharpening_from_fraction(percent / 100.0)
+}
+
+/// The apply-or-recreate decision for sharpening: a differing request is a `NextDispatch`
+/// descriptor update, never a context recreation.
+#[must_use]
+pub fn sharpening_apply_decision(
+    current: SharpeningConfig,
+    requested: SharpeningConfig,
+) -> SharpeningApply {
+    if current == requested {
+        SharpeningApply::Unchanged
+    } else {
+        SharpeningApply::NextDispatch
+    }
+}
+
+/// The FSR4 upscaler configuration. Sharpening stays provider-neutral (off, 0.0) until the
+/// shared Java sharpness slider pushes a positive value through `dx12SetUpscaleParams`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fsr4Config {
     pub enabled: bool,
@@ -66,6 +142,55 @@ impl Default for Fsr4Config {
             sharpness: 0.0,
         }
     }
+}
+
+impl Fsr4Config {
+    /// The resolved, clamped sharpening fields handed to `ffxDispatch`.
+    #[must_use]
+    pub fn sharpening(&self) -> SharpeningConfig {
+        let resolved = fsr4_sharpening_from_fraction(self.sharpness);
+        SharpeningConfig {
+            enable_sharpening: self.enable_sharpening && resolved.enable_sharpening,
+            sharpness: resolved.sharpness,
+        }
+    }
+}
+
+/// The `[dx12-fsr]` context-creation line. Kept as a pure formatter so tests can pin that the
+/// resolved sharpening fields are part of the creation evidence without a GPU context.
+fn context_creation_line(
+    config: &Fsr4Config,
+    max_render: (u32, u32),
+    max_upscale: (u32, u32),
+    flags: u32,
+) -> String {
+    let sharpening = config.sharpening();
+    format!(
+        "[dx12-fsr] creating context maxRender={}x{} maxUpscale={}x{} quality={}({}) \
+         sharpen={} sharpness={:.2} flags=0x{:x} ({})",
+        max_render.0,
+        max_render.1,
+        max_upscale.0,
+        max_upscale.1,
+        config.quality.name(),
+        config.quality.ordinal(),
+        u8::from(sharpening.enable_sharpening),
+        sharpening.sharpness,
+        flags,
+        create_flags_text(flags)
+    )
+}
+
+/// The `[dx12-fsr]` line emitted when the shared Java sharpness slider changes the resolved
+/// FSR4 dispatch fields.
+fn sharpness_change_line(sharpening: SharpeningConfig) -> String {
+    format!(
+        "[dx12-fsr] sharpness changed: sharpen={} sharpness={:.2} \
+         (source=dx12SetUpscaleParams; ffxDispatchDescUpscale fields; applies=next FSR4 \
+         dispatch; context_recreate=0; legacy CAS fallback predicate unchanged)",
+        u8::from(sharpening.enable_sharpening),
+        sharpening.sharpness
+    )
 }
 
 /// The environment/default enable policy (`fsr4EnabledByEnv:713-731`).
@@ -221,6 +346,10 @@ pub struct DispatchStats {
     pub millis: f64,
     pub reset: bool,
     pub frames: u64,
+    /// `ffxDispatchDescUpscale::enableSharpening` sent with this dispatch.
+    pub enable_sharpening: bool,
+    /// `ffxDispatchDescUpscale::sharpness` sent with this dispatch (SDK range 0..=1).
+    pub sharpness: f32,
 }
 
 /// The FSR4 state machine. One per process (held by the JNI bridge), never one per frame.
@@ -384,17 +513,38 @@ impl Fsr4Runtime {
         self.config_explicit = true;
         if changed {
             self.needs_reset = true;
+            let sharpening = self.config.sharpening();
             evidence(format!(
                 "[dx12-fsr] config enabled={} quality={}({}) sharpen={} sharpness={:.2} \
-                 (quality is display-only; FSR selects its mode from renderSize/upscaleSize)",
+                 (quality is display-only; FSR selects its mode from renderSize/upscaleSize; \
+                 sharpening is the shared Java sharpness slider via dx12SetUpscaleParams)",
                 u8::from(enabled),
                 quality.name(),
                 quality.ordinal(),
-                u8::from(self.config.enable_sharpening),
-                self.config.sharpness
+                u8::from(sharpening.enable_sharpening),
+                sharpening.sharpness
             ));
         }
         changed
+    }
+
+    /// Store the FSR4 sharpening requested by the shared Java sharpness slider
+    /// (`dx12SetUpscaleParams`, value already normalized to 0..1).
+    ///
+    /// Sharpening is not one of the five `ffxConfigure` upscale keys: FFX 4.1.2 carries
+    /// `enableSharpening`/`sharpness` in `ffxDispatchDescUpscale` on every frame. A change
+    /// therefore applies from the next FSR4 dispatch without touching the context, command
+    /// lists, or FG/RR ordering. Returns whether the resolved provider config changed.
+    pub fn set_sharpness(&mut self, fraction: f32) -> bool {
+        let requested = fsr4_sharpening_from_fraction(fraction);
+        let current = self.config.sharpening();
+        if sharpening_apply_decision(current, requested) == SharpeningApply::Unchanged {
+            return false;
+        }
+        self.config.enable_sharpening = requested.enable_sharpening;
+        self.config.sharpness = requested.sharpness;
+        evidence(sharpness_change_line(requested));
+        true
     }
 
     /// `fsr4Reset`: next dispatch carries `reset=true`.
@@ -537,17 +687,11 @@ impl Fsr4Runtime {
         }
         self.ensure_library(device)?;
         let library = self.library.as_ref().ok_or(FfxError::NotLoaded)?;
-        evidence(format!(
-            "[dx12-fsr] creating context maxRender={}x{} maxUpscale={}x{} quality={}({}) \
-             flags=0x{:x} ({})",
-            max_render.0,
-            max_render.1,
-            max_upscale.0,
-            max_upscale.1,
-            self.config.quality.name(),
-            self.config.quality.ordinal(),
+        evidence(context_creation_line(
+            &self.config,
+            max_render,
+            max_upscale,
             flags,
-            create_flags_text(flags)
         ));
         let started = Instant::now();
         let context = match library.create_upscale_context(device, max_render, max_upscale, flags) {
@@ -621,6 +765,7 @@ impl Fsr4Runtime {
         let context = self.context.as_ref().ok_or(FfxError::NotLoaded)?;
         let reset = inputs.reset || self.needs_reset;
         let camera = inputs.camera.sanitized();
+        let sharpening = self.config.sharpening();
         let jitter_sign =
             jitter_sign_from_env(std::env::var("DX12_FSR4_JITTER_SIGN").ok().as_deref());
 
@@ -674,8 +819,8 @@ impl Fsr4Runtime {
                 width: inputs.upscale_size.0,
                 height: inputs.upscale_size.1,
             },
-            enable_sharpening: u8::from(self.config.enable_sharpening),
-            sharpness: self.config.sharpness,
+            enable_sharpening: u8::from(sharpening.enable_sharpening),
+            sharpness: sharpening.sharpness,
             // Fixed 60 Hz approximation, exactly like the oracle: FSR uses it for temporal weight.
             frame_time_delta: 16.667,
             pre_exposure: 1.0,
@@ -735,6 +880,8 @@ impl Fsr4Runtime {
                     millis,
                     reset,
                     frames: self.frames,
+                    enable_sharpening: sharpening.enable_sharpening,
+                    sharpness: sharpening.sharpness,
                 })
             }
             Err(FfxError::DispatchCrashed) => {
@@ -790,6 +937,12 @@ impl Fsr4Runtime {
         } else {
             "FSR4: not initialised (no FidelityFX runtime probe yet)".to_owned()
         };
+        let sharpening = self.config.sharpening();
+        line.push_str(&format!(
+            " | sharpening: sharpen={} sharpness={:.2} apply=next-fsr4-dispatch",
+            u8::from(sharpening.enable_sharpening),
+            sharpening.sharpness
+        ));
         line.push_str(&format!(
             " | tuning_requested={} pending_next_context={} applied_to_current_context={}",
             self.tuning.summary(),
@@ -1134,5 +1287,118 @@ mod tests {
             Err(FfxError::Argument { .. })
         ));
         assert!(validate_sizes((857, 482), (1280, 720)).is_ok());
+    }
+
+    #[test]
+    fn sharpening_mapping_matches_the_ffx_412_dispatch_units_and_clamps() {
+        // FFX 4.1.2 ffx_upscale.h: sharpness is "between 0 and 1"; 0 disables the pass.
+        let off = fsr4_sharpening_from_slider(0.0);
+        assert_eq!(off, SharpeningConfig::default());
+        assert!(!off.enable_sharpening);
+        assert_eq!(off.sharpness, 0.0);
+
+        let half = fsr4_sharpening_from_slider(50.0);
+        assert!(half.enable_sharpening);
+        assert_eq!(half.sharpness, 0.5);
+
+        let full = fsr4_sharpening_from_slider(100.0);
+        assert!(full.enable_sharpening);
+        assert_eq!(full.sharpness, 1.0);
+        assert_eq!(
+            fsr4_sharpening_from_slider(250.0),
+            full,
+            "above 100% clamps to the SDK maximum"
+        );
+        assert_eq!(
+            fsr4_sharpening_from_slider(-25.0),
+            off,
+            "below 0% clamps to the provider-neutral value"
+        );
+        assert_eq!(
+            fsr4_sharpening_from_fraction(f32::NAN),
+            off,
+            "NaN is neutral and never forwarded"
+        );
+        assert_eq!(fsr4_sharpening_from_fraction(f32::INFINITY), full);
+        assert_eq!(fsr4_sharpening_from_fraction(f32::NEG_INFINITY), off);
+        let one_percent = fsr4_sharpening_from_slider(1.0);
+        assert!(one_percent.enable_sharpening);
+        assert_eq!(one_percent.sharpness, 0.01);
+    }
+
+    #[test]
+    fn sharpening_changes_apply_on_the_next_dispatch_without_recreating_the_context() {
+        let mut runtime = Fsr4Runtime::new();
+        let default = runtime.config();
+        assert_eq!(default.sharpening(), SharpeningConfig::default());
+        assert!(
+            !runtime.set_sharpness(0.0),
+            "0/default leaves the provider config untouched"
+        );
+        assert_eq!(runtime.config(), default);
+
+        let requested = fsr4_sharpening_from_slider(60.0);
+        assert_eq!(
+            sharpening_apply_decision(default.sharpening(), requested),
+            SharpeningApply::NextDispatch,
+            "a differing value is a next-dispatch field update, not a context recreate"
+        );
+        assert_eq!(
+            sharpening_apply_decision(requested, requested),
+            SharpeningApply::Unchanged
+        );
+        assert!(runtime.set_sharpness(0.6));
+        assert_eq!(runtime.config().sharpening(), requested);
+        assert!(!runtime.set_sharpness(0.6), "the same value is a no-op");
+        assert!(
+            !runtime.is_available(),
+            "changing sharpening never creates a provider context"
+        );
+        assert_eq!(runtime.last_error(), None);
+        let status = runtime.status_text();
+        assert!(status.contains("sharpen=1 sharpness=0.60"), "{status}");
+        assert!(!status.contains("ready"), "{status}");
+
+        assert!(runtime.set_sharpness(2.0));
+        assert_eq!(runtime.config().sharpness, 1.0);
+        assert!(runtime.config().enable_sharpening);
+        assert!(runtime.set_sharpness(0.0));
+        assert!(!runtime.config().enable_sharpening);
+        assert_eq!(runtime.config().sharpness, 0.0);
+        assert!(
+            !runtime.set_sharpness(-1.0),
+            "negative values clamp to the already-neutral config"
+        );
+    }
+
+    #[test]
+    fn creation_and_change_logs_name_the_resolved_sharpening_fields() {
+        let config = Fsr4Config {
+            enabled: true,
+            quality: UpscaleQuality::Quality,
+            enable_sharpening: true,
+            sharpness: 0.5,
+        };
+        let creation = context_creation_line(&config, (857, 482), (1280, 720), 0x1a9);
+        assert!(
+            creation.starts_with("[dx12-fsr] creating context "),
+            "{creation}"
+        );
+        assert!(creation.contains("sharpen=1 sharpness=0.50"), "{creation}");
+
+        let neutral = context_creation_line(&Fsr4Config::default(), (857, 482), (1280, 720), 0);
+        assert!(neutral.contains("sharpen=0 sharpness=0.00"), "{neutral}");
+
+        let change = sharpness_change_line(fsr4_sharpening_from_slider(35.0));
+        assert!(
+            change.starts_with("[dx12-fsr] sharpness changed: "),
+            "{change}"
+        );
+        assert!(change.contains("sharpen=1 sharpness=0.35"), "{change}");
+        assert!(change.contains("context_recreate=0"), "{change}");
+        assert!(
+            change.contains("legacy CAS fallback predicate unchanged"),
+            "{change}"
+        );
     }
 }

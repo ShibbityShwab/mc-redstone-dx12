@@ -80,10 +80,12 @@ use crate::query_raw;
 use crate::surface_dump;
 use crate::surface_raw;
 
-/// The Java `dx12SetUpscaleParams` state (0 = bilinear, 1 = CAS).
+/// The Java `dx12SetUpscaleParams` state (mode: 0 = bilinear, 1 = CAS; sharpness 0..1).
 ///
 /// The CAS value is consumed by [`crate::blit`] on the sampled world present (`upscale_mode == 1
-/// && sharpness > 0`), exactly the oracle's predicate; an FSR4 output bypasses it.
+/// && sharpness > 0`), exactly the oracle's predicate; an FSR4 output bypasses CAS. The same
+/// normalized sharpness is mirrored into the FSR4 runtime, which carries it in
+/// `ffxDispatchDescUpscale` (`enableSharpening`/`sharpness`) for the next FSR4 dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct UpscaleParams {
     pub(crate) mode: i32,
@@ -573,7 +575,8 @@ fn fsr4_blit_path(
     if *counter <= 3 || *counter % 600 == 0 {
         evidence(format!(
             "[dx12-fsr] {label}-path dispatch ok #{}: src={}x{} out={}x{} inputs=depth=REAL \
-             mv={} slot={slot} capture_slot={capture_slot} reset={} ({:.2} ms)",
+             mv={} slot={slot} capture_slot={capture_slot} reset={} sharpen={} sharpness={:.2} \
+             ({:.2} ms)",
             *counter,
             render.0,
             render.1,
@@ -585,6 +588,8 @@ fn fsr4_blit_path(
                 "REAL"
             },
             u8::from(stats.reset),
+            u8::from(stats.enable_sharpening),
+            stats.sharpness,
             stats.millis
         ));
     }
@@ -2197,7 +2202,7 @@ pub(crate) struct Bridge {
     fg_stats_last: Option<std::time::Instant>,
     /// W5.2 blit/present path counters and latches.
     fsr4_path: Fsr4PathState,
-    /// The `dx12SetUpscaleParams` push (recorded; CAS/FSR4 sharpening still deferred).
+    /// The `dx12SetUpscaleParams` push (CAS fallback predicate + FSR4 dispatch sharpening).
     upscale_params: UpscaleParams,
     /// Last logged `dx12BlitSurface` present mode, so a CAS/HDR10 change emits one line and the
     /// per-frame path stays quiet.
@@ -3137,17 +3142,25 @@ impl Bridge {
     /// CAS is applied by [`crate::blit`] on the **non-upscaler** sampled present path only, when
     /// `mode == 1 && sharpness > 0` — exactly the oracle's `sharpen` predicate
     /// (`dx12_surface.cpp:1559-1566`). An FSR4 output is already display-resolution and is never
-    /// sharpened again (the oracle skips CAS for every SR output too, `:1563`). The push is
-    /// logged only when the values change so a video-settings drag does not flood the sink.
+    /// sharpened again by CAS (the oracle skips CAS for every SR output too, `:1563`); instead
+    /// the same normalized sharpness is mirrored into the FSR4 runtime, where it becomes the
+    /// `ffxDispatchDescUpscale` `enableSharpening`/`sharpness` fields for the next FSR4 dispatch
+    /// (the SDK 4.1.2 sharpening contract: 0..1, enable at > 0). FFX 4.1.2 has no `ffxConfigure`
+    /// sharpening key, so no context recreate is involved. The push is logged only when the values
+    /// change so a video-settings drag does not flood the sink.
     fn set_upscale_params(&mut self, mode: i32, sharpness: f32) {
         let next = UpscaleParams {
             mode,
             sharpness: sharpness.clamp(0.0, 1.0),
         };
+        // Keep the FSR4 runtime in sync even if the CAS-side value is unchanged; the two
+        // runtimes start at the same neutral default, so this is normally a no-op when equal.
+        self.fsr4.set_sharpness(next.sharpness);
         if next != self.upscale_params {
             evidence(format!(
                 "[dx12-blit] upscale params: mode={} ({}) sharpness={:.2} (CAS applies to the \
-                 sampled world present when mode=1 && sharpness>0; FSR4 output bypasses CAS)",
+                 sampled world present when mode=1 && sharpness>0; FSR4 output bypasses CAS and \
+                 uses the same sharpness in its upscale dispatch)",
                 next.mode,
                 if next.mode == 1 { "CAS" } else { "bilinear" },
                 next.sharpness
@@ -13234,6 +13247,10 @@ mod tests {
     #[test]
     fn the_upscale_param_push_is_recorded_clamped_and_drives_the_cas_predicate() {
         let mut bridge = Bridge::default();
+        // Default is provider-neutral for both consumers: no CAS and no FSR4 sharpening.
+        assert!(!sharpen_requested(bridge.upscale_params));
+        assert!(!bridge.fsr4.config().enable_sharpening);
+        assert_eq!(bridge.fsr4.config().sharpness, 0.0);
         bridge.set_upscale_params(1, 1.5);
         assert_eq!(
             bridge.upscale_params,
@@ -13243,6 +13260,11 @@ mod tests {
             }
         );
         assert!(sharpen_requested(bridge.upscale_params));
+        assert!(
+            bridge.fsr4.config().enable_sharpening,
+            "the same slider is mirrored into the FSR4 dispatch config"
+        );
+        assert_eq!(bridge.fsr4.config().sharpness, 1.0);
         bridge.set_upscale_params(0, -0.25);
         assert_eq!(
             bridge.upscale_params,
@@ -13252,9 +13274,35 @@ mod tests {
             }
         );
         assert!(!sharpen_requested(bridge.upscale_params));
+        assert!(!bridge.fsr4.config().enable_sharpening);
+        assert_eq!(bridge.fsr4.config().sharpness, 0.0);
         // Mode 1 with the sharpness clamped to 0 is still no CAS (the oracle's `> 0.0f`).
         bridge.set_upscale_params(1, 0.0);
         assert!(!sharpen_requested(bridge.upscale_params));
+        assert!(!bridge.fsr4.config().enable_sharpening);
+
+        // The FSR4 half is independent of the fallback filter choice: a positive slider value
+        // enables FSR4 sharpening even while the fallback CAS predicate is off (mode=0).
+        bridge.set_upscale_params(0, 0.35);
+        assert!(!sharpen_requested(bridge.upscale_params));
+        assert!(bridge.fsr4.config().enable_sharpening);
+        assert_eq!(bridge.fsr4.config().sharpness, 0.35);
+        let status = bridge.fsr4_status();
+        assert!(status.contains("sharpen=1 sharpness=0.35"), "{status}");
+        assert!(
+            status.contains("pending_next_context=0"),
+            "sharpening is a live dispatch field, not a deferred provider override: {status}"
+        );
+        assert!(
+            bridge.session.is_none(),
+            "pushing sharpness must not create a D3D12 device or provider context"
+        );
+
+        // The FSR4 enable/quality push must not clobber the sharpening resolved from the
+        // shared slider (there is no new ABI; dx12Fsr4SetConfig keeps its old signature).
+        bridge.fsr4_set_config(true, 1);
+        assert!(bridge.fsr4.config().enable_sharpening);
+        assert_eq!(bridge.fsr4.config().sharpness, 0.35);
     }
 
     #[test]

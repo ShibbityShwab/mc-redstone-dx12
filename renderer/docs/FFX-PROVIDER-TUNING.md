@@ -76,6 +76,12 @@ destroying/recreating them from a settings change would race the render thread. 
 tooltips state this explicitly instead of claiming the change is live. This is the deferred-apply
 option allowed by the task; it is not a live `ffxConfigure` claim.
 
+Sharpening is not one of these key/value overrides: FFX 4.1.2 has no `ffxConfigure` sharpening
+key, and `enableSharpening`/`sharpness` travel in `ffxDispatchDescUpscale`. The shared Java
+Sharpness slider is wired to those dispatch fields (applied on the next FSR 4 dispatch, no
+context recreate) while keeping the CAS fallback predicate; see
+[FSR4-SHARPNESS.md](FSR4-SHARPNESS.md).
+
 When a context is created, the runtime logs:
 
 * FSR4: `[dx12-fsr] tuning applied: attempted=... applied=... failed=... | ...` (or the default

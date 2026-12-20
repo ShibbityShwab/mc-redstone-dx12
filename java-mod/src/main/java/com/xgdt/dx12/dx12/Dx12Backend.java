@@ -244,8 +244,13 @@ public class Dx12Backend implements GpuBackend {
     }
 
     /**
-     * 把配置中的上采样参数推送到原生 blit 管线。
-     * 设备创建后调用一次；视频设置里改动时也可直接调用。
+     * 把配置中的上采样参数推送到原生一侧。
+     *
+     * <p>{@code upscale_mode} 只决定 FSR 4 未接管输出时的回退 blit 滤镜（0 = 双线性，
+     * 1 = CAS）。{@code upscale_sharpness}（0..100）除以 100 后作为同一份归一化锐化值推送：
+     * FSR 4 生效时它写入 {@code ffxDispatchDescUpscale.enableSharpening/sharpness}（0 关闭，
+     * 其余按 0..1 传给 FSR 4 的锐化通道，下一帧生效，不重建上下文）；FSR 4 未接管输出且
+     * 回退滤镜为 CAS 时它仍是 CAS 的锐化强度。设备创建后调用一次；视频设置里改动时也可直接调用。
      */
     public static void pushUpscaleParams() {
         Dx12Config cfg = Dx12Config.getInstance();

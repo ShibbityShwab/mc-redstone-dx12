@@ -555,3 +555,45 @@ Both providers accepted the overrides (`applied=1 failed=0`); this proves delive
 a visual-quality tuning win. Override keys were then removed from the config so the final live
 client runs provider defaults; remaining FSR4/sharpness/RCAS and full slider combination A/Bs are
 still open. Capture artifact `bench/matrix-fleet-tuning-live-path-trace-max-quality.png`.
+
+## Goal round 10 — real FSR4 sharpening wired + TLAS proxy rebuild cost measured
+
+### FSR4 sharpening (`fsr4-sharpness`) — live-verified
+
+- SDK `ffx_upscale.h` (4.1.2): `sharpness` is **0..1** per-dispatch field (`enableSharpening`
+  bool), not an `ffxConfigure` key. Java `upscale_sharpness` 0..100 → existing
+  `dx12SetUpscaleParams(mode, sharpness/100)` → native clamps 0..1 →
+  `enable_sharpening = value > 0`, `sharpness = value`; 0/negative/NaN neutral, +inf clamps to 1.
+  No ABI change, no context recreate, no wait: fields apply on the **next FSR4 dispatch**.
+  `dx12Fsr4SetConfig` still changes only enabled/quality and does not clobber sharpening.
+- Legacy CAS remains fallback-only with unchanged predicate (`mode==1 && sharpness>0`); FSR4 output
+  still bypasses CAS. `upscale_mode` does not gate FSR4 sharpening; same slider drives it.
+- Logs/status added: `[dx12-fsr] sharpness changed: sharpen=1 sharpness=0.35 (source=
+  dx12SetUpscaleParams; ffxDispatchDescUpscale fields; applies=next FSR4 dispatch;
+  context_recreate=0; legacy CAS fallback predicate unchanged)`; context creation and dispatch
+  evidence include `sharpen=<0|1> sharpness=<0.00>`; `dx12GetFsr4Status` appends sharpening state.
+- **Runtime `fleet-fsr4-sharpness` (DLL `0fc8eda7c9d44e51858fd5b6510847d6dbe671cca61cb7b3dd2742854cf0486d`,
+  max-quality with `upscale_sharpness=100`):** diag shows sharpness changed
+  `sharpen=1 sharpness=1.00 … applies=next FSR4 dispatch; context_recreate=0`; creating context
+  `quality=NativeAA(0) sharpen=1 sharpness=1.00`; blit-path dispatch ok #600
+  `sharpen=1 sharpness=1.00` — **33.5 rendered fps**, masks raw/resolved 1.0000, clean capture
+  [evidence/fleet-fsr4-sharpness-20261220.png](evidence/fleet-fsr4-sharpness-20261220.png) and live
+  [evidence/fleet-round10-live-20261220.webp](evidence/fleet-round10-live-20261220.webp).
+- **Owner-gated default caveat:** `Dx12Config.upscaleSharpness` initializer/load fallback is
+  **60**, not 0. The slider was previously inert for FSR4; now a fresh config or one omitting
+  `upscale_sharpness` will drive FSR4 sharpening at 0.60. We did not change the owner-gated
+  default; explicit `upscale_sharpness=0` is fully neutral. Decision needed whether shipped
+  default should stay 60 (now meaningful) or be 0. Visual edge-energy A/B not yet quantified;
+  acceptance proven by context creation + dispatch ok with nonzero sharpening. Tests: redstone-ffx
+  **143**, native 86 (+22 ignored), Java **110/110**. Doc `renderer/docs/FSR4-SHARPNESS.md`.
+
+### TLAS proxy rebuild cost measured (`fleet-tlas-proxy-timing`, DLL `63eaad33`)
+
+With entity/particle proxy cubes in the main TLAS, `-GpuTiming` max-quality run (75 captures,
+zero anomalies/drops) measured `rt_build` mean **0.107 ms**, p95 0.261, max 0.328 (0.4% share);
+`gpuFrame` mean **25.902 ms** (p50 25.351, p95 30.386); `path_trace` 10.215, `path_trace_rr`
+6.569, `nrc_update` 7.493, `fsr_upscale` 0.659, `gbuffer` 0.169, `rr_copy` 0.168, `fg_prepare`
+0.102, `present_blit` 0.016. Row fps **33.65** (masks 1.0). The dynamic main-TLAS rebuild is
+therefore **cheap on GPU (~0.1 ms)** and not the main explanation for the 34.6 vs 37.9 fps gap
+in earlier single-run data — CPU/present pacing or run variance remains; no claim of a specific
+cause yet. Evidence `bench/matrix-fleet-tlas-proxy-timing.jsonl`.

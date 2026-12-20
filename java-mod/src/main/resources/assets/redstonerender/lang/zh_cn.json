@@ -76,7 +76,7 @@
   "options.redstonerender.nrc_debug_view.visibility": "可见性",
 
   "options.redstonerender.upscale_mode.tip": "世界没有由 FSR 4 呈现时使用的回退 blit 滤镜：双线性或 CAS 锐化。FSR 4 由原生上采样器根据渲染缩放选择。",
-  "options.redstonerender.upscale_sharpness.tip": "CAS 回退滤镜的锐化强度（0-100%）。",
+  "options.redstonerender.upscale_sharpness.tip": "锐化强度（0-100%）。FSR 4 接管输出时用于开启并调节 FSR 4 锐化（0% = 关闭，100% = 最强），从下一帧起生效。FSR 4 未接管输出而使用回退呈现时，它是 CAS 滤镜的锐化强度，仅在上采样滤镜选择 CAS 时生效。0% 同时关闭两者。",
   "options.redstonerender.section.display": "显示输出",
   "options.redstonerender.hdr.tip": "HDR10 输出模式：关闭（SDR）、Windows HDR 开启时自动，或强制 HDR10。更改后请重新打开世界以重建 swapchain。",
   "options.redstonerender.hdr_paper_white.tip": "HDR10 输出的 SDR 纸白亮度（尼特）。",

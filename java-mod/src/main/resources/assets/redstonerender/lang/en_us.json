@@ -76,7 +76,7 @@
   "options.redstonerender.nrc_debug_view.visibility": "Visibility",
 
   "options.redstonerender.upscale_mode.tip": "Fallback blit filter used when the world is not presented by FSR 4: Bilinear or CAS Sharpening. FSR 4 is selected by the native upscaler from Render Scale.",
-  "options.redstonerender.upscale_sharpness.tip": "Sharpening strength of the CAS fallback filter (0-100%).",
+  "options.redstonerender.upscale_sharpness.tip": "Sharpening strength (0-100%). When FSR 4 owns the output it enables and scales FSR 4 sharpening (0% = off, 100% = maximum) from the next frame. On the non-FSR fallback present it is the CAS filter strength, used only when Upscaling Filter is set to CAS. 0% disables both.",
   "options.redstonerender.section.display": "Display Output",
   "options.redstonerender.hdr.tip": "HDR10 output mode: Off (SDR), Auto when Windows HDR is on, or Force HDR10. Reopen the world after changing it so the swapchain is recreated.",
   "options.redstonerender.hdr_paper_white.tip": "SDR paper-white level in nits for HDR10 output.",
