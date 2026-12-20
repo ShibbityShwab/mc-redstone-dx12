@@ -4,8 +4,10 @@ import com.xgdt.dx12.config.Dx12Config;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
@@ -51,6 +53,47 @@ public final class BlockMaterialLibrary {
         }
     }
 
+    /**
+     * Explicit optical class carried in material-table flag bits 4..7 (P-022a). The codes are
+     * shared with {@code renderer/crates/rt/src/materials.rs} and pinned in the path-trace shader
+     * contract; older readers ignore these bits and keep using the legacy glass/foliage bits.
+     */
+    public enum OpticalClass {
+        UNKNOWN(0),
+        OPAQUE(1),
+        WATER(2),
+        FLOWING_WATER(3),
+        GLASS(4),
+        STAINED_GLASS(5),
+        ICE(6),
+        LEAVES_CUTOUT(7);
+
+        private final int code;
+
+        OpticalClass(int code) {
+            this.code = code;
+        }
+
+        /** Four-bit code stored at {@code OPTICAL_CLASS_SHIFT}. */
+        public int code() {
+            return this.code;
+        }
+
+        /** Decode the class bits; zero with the legacy glass bit means glass. */
+        public static OpticalClass fromFlags(int flags) {
+            int code = (flags >>> OPTICAL_CLASS_SHIFT) & OPTICAL_CLASS_MASK;
+            if (code == 0 && (flags & FLAG_GLASS) != 0) {
+                return GLASS;
+            }
+            for (OpticalClass value : values()) {
+                if (value.code == code) {
+                    return value;
+                }
+            }
+            return UNKNOWN;
+        }
+    }
+
     private static final Map<String, Resource> TEXTURES = new HashMap<>();
     private static final Map<Block, Material> CACHE = new HashMap<>();
     private static ResourceManager scannedWith;
@@ -61,9 +104,6 @@ public final class BlockMaterialLibrary {
     private static boolean scanFailed;
     private static boolean summaryLogged;
     private static volatile boolean pushed;
-
-    private BlockMaterialLibrary() {
-    }
 
     /** Drop every cache (resource reload) - callable from a pack-reload hook later. */
     public static void invalidate() {
@@ -112,6 +152,141 @@ public final class BlockMaterialLibrary {
     private static final int FLAG_GLASS = 4;
     /** Bit 3 = foliage/cutout leaves; the opt-in G-buffer maps it to material id 1. */
     private static final int FLAG_FOLIAGE = 8;
+    /** Bits 4..7 = explicit {@link OpticalClass} code (values 0..7). */
+    static final int OPTICAL_CLASS_SHIFT = 4;
+    static final int OPTICAL_CLASS_MASK = 0xF;
+
+    private static final Set<String> ICE_KEYS = Set.of(
+        "ice", "packed_ice", "blue_ice", "frosted_ice", "brittle_ice",
+        "packed_ice_bricks", "chiseled_packed_ice", "ice_crystal");
+
+    /** Explicit vanilla CUTOUT/CUTOUT_MIPPED vegetation and plant ids. */
+    private static final Set<String> CUTOUT_KEYS = new HashSet<>(Set.of(
+        "grass", "short_grass", "tall_grass", "fern", "large_fern", "dead_bush",
+        "sugar_cane", "vine", "glow_lichen", "hanging_roots", "lily_pad",
+        "seagrass", "tall_seagrass", "kelp", "kelp_plant", "sweet_berry_bush",
+        "nether_sprouts", "crimson_roots", "warped_roots", "weeping_vines",
+        "twisting_vines", "cactus_flower", "pink_petals", "wildflowers",
+        "leaf_litter", "dandelion", "poppy", "blue_orchid", "allium",
+        "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
+        "oxeye_daisy", "cornflower", "lily_of_the_valley", "wither_rose",
+        "torchflower", "closed_eyeblossom", "open_eyeblossom", "dripleaf",
+        "small_dripleaf", "big_dripleaf", "big_dripleaf_stem", "bamboo",
+        "bamboo_sapling", "mangrove_propagule", "azalea", "flowering_azalea",
+        "pitcher_plant", "wheat", "carrots", "potatoes", "beetroots",
+        "nether_wart", "cocoa", "sweet_berries", "torchflower_crop",
+        "pitcher_crop", "pumpkin_stem", "melon_stem", "attached_pumpkin_stem",
+        "attached_melon_stem", "cave_vines", "cave_vines_plant",
+        "pale_hanging_moss", "pale_moss_carpet", "moss_carpet",
+        "short_dry_grass", "tall_dry_grass", "bush", "firefly_bush",
+        "golden_dandelion", "cactus", "chorus_flower", "chorus_plant"));
+
+    static {
+        // Flowers, saplings, crops, corals/fans and lily-like plants follow the same vanilla
+        // naming families; keeping the explicit prefixes here avoids guessing from material
+        // smoothness while still covering all colour/wood variants.
+        for (String wood : new String[] {
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove",
+            "cherry", "azalea", "pale_oak", "red_poplar", "orange_poplar",
+            "yellow_poplar"
+        }) {
+            CUTOUT_KEYS.add(wood + "_sapling");
+            CUTOUT_KEYS.add(wood + "_leaves");
+        }
+        for (String flower : new String[] {
+            "sunflower", "lilac", "rose_bush", "peony"
+        }) {
+            CUTOUT_KEYS.add(flower);
+        }
+        for (String color : new String[] {
+            "tube", "brain", "bubble", "fire", "horn"
+        }) {
+            CUTOUT_KEYS.add(color + "_coral");
+            CUTOUT_KEYS.add(color + "_coral_fan");
+            CUTOUT_KEYS.add(color + "_wall_fan");
+        }
+    }
+
+    private BlockMaterialLibrary() {
+    }
+
+    /**
+     * Explicit optical class for a registry key. Pure and deterministic (no Minecraft types),
+     * so the class matrix is unit-testable. Unknown covers non-vanilla ids, empty ids and
+     * non-water liquids; all other vanilla blocks are opaque unless listed above.
+     */
+    public static OpticalClass classifyKey(String blockKey) {
+        if (blockKey == null || blockKey.isEmpty()) {
+            return OpticalClass.UNKNOWN;
+        }
+        String lower = blockKey.toLowerCase(Locale.ROOT);
+        int colon = lower.indexOf(':');
+        String namespace = colon >= 0 ? lower.substring(0, colon) : "minecraft";
+        String path = colon >= 0 ? lower.substring(colon + 1) : lower;
+        if (!"minecraft".equals(namespace) || path.isEmpty()) {
+            return OpticalClass.UNKNOWN;
+        }
+        if ("water".equals(path)) {
+            return OpticalClass.WATER;
+        }
+        if ("flowing_water".equals(path)) {
+            return OpticalClass.FLOWING_WATER;
+        }
+        if ("lava".equals(path) || "flowing_lava".equals(path)) {
+            return OpticalClass.UNKNOWN;
+        }
+        if ("glass".equals(path) || "glass_pane".equals(path)) {
+            return OpticalClass.GLASS;
+        }
+        if ("tinted_glass".equals(path)
+            || path.endsWith("_stained_glass") || path.endsWith("_stained_glass_pane")) {
+            return OpticalClass.STAINED_GLASS;
+        }
+        if (ICE_KEYS.contains(path)) {
+            return OpticalClass.ICE;
+        }
+        if ("leaves".equals(path) || path.endsWith("_leaves") || CUTOUT_KEYS.contains(path)) {
+            return OpticalClass.LEAVES_CUTOUT;
+        }
+        return OpticalClass.OPAQUE;
+    }
+
+    /**
+     * Explicit optical class for a block state: key classification plus the fluid state's
+     * source/flowing distinction for water (26.4 has one water block whose LEVEL/fluid state
+     * distinguishes source and flowing water).
+     */
+    public static OpticalClass opticalClass(BlockState state) {
+        if (state == null) {
+            return OpticalClass.UNKNOWN;
+        }
+        Block block = state.getBlock();
+        Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+        OpticalClass fromKey = classifyKey(key == null ? "" : key.toString());
+        if (fromKey == OpticalClass.WATER || fromKey == OpticalClass.FLOWING_WATER) {
+            try {
+                return state.getFluidState().isSource()
+                    ? OpticalClass.WATER : OpticalClass.FLOWING_WATER;
+            } catch (Throwable ignored) {
+                return fromKey;
+            }
+        }
+        return fromKey;
+    }
+
+    /** Low-byte material flags: sidecar bits, legacy glass/foliage bits and optical class. */
+    static int packLowFlags(boolean normalMap, boolean specularMap, boolean glassLike,
+                            boolean foliageLike, OpticalClass opticalClass) {
+        final int cls = opticalClass == null ? 0 : opticalClass.code();
+        return (normalMap ? 1 : 0) | (specularMap ? 2 : 0)
+            | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0)
+            | ((cls & OPTICAL_CLASS_MASK) << OPTICAL_CLASS_SHIFT);
+    }
+
+    /** Decode the explicit optical class from a material-table flags word. */
+    public static OpticalClass opticalClassOfFlags(int flags) {
+        return OpticalClass.fromFlags(flags);
+    }
 
     /** One-shot upload of the compact block material table to native (LabPBR 1b foundation). */
     private static final int[] glassRows = new int[1];
@@ -127,6 +302,7 @@ public final class BlockMaterialLibrary {
             final java.util.ArrayList<Float> colours = new java.util.ArrayList<>();
             final java.util.ArrayList<Integer> flags = new java.util.ArrayList<>();
             final int[] pbrRows = new int[3];
+            final int[] opticalRows = new int[OpticalClass.values().length];
             for (Block block : BuiltInRegistries.BLOCK) {
                 try {
                     Material m = material(block.defaultBlockState());
@@ -140,7 +316,13 @@ public final class BlockMaterialLibrary {
                     // G-buffer's material class 1 (AMD denoising.md 5.4) so Ray Regeneration
                     // can reject leaf/background mixing. Both bits are additive: an old
                     // native DLL ignores unknown bits.
-                    final boolean glassLike = blockKey.contains("glass");
+                    // Bits 4..7 = explicit optical class (P-022a); the path tracer consumes it
+                    // for primary dielectric transport. The legacy glass/foliage bits remain
+                    // unchanged for old consumers and the G-buffer.
+                    final OpticalClass opticalClass = opticalClass(block.defaultBlockState());
+                    opticalRows[opticalClass.code()]++;
+                    final boolean glassLike = opticalClass == OpticalClass.GLASS
+                        || opticalClass == OpticalClass.STAINED_GLASS;
                     final boolean foliageLike = RtOptions.RT_COMPOSITE
                         && blockKey.contains("leaves");
                     if (glassLike) {
@@ -162,8 +344,8 @@ public final class BlockMaterialLibrary {
                     if (roughnessCode != 178) pbrRows[0]++;
                     if (metalCode != 0) pbrRows[1]++;
                     if (emissiveCode != 0) pbrRows[2]++;
-                    final int lowBits = (m.normalMap() ? 1 : 0) | (m.specularMap() ? 2 : 0)
-                        | (glassLike ? FLAG_GLASS : 0) | (foliageLike ? FLAG_FOLIAGE : 0);
+                    final int lowBits = packLowFlags(m.normalMap(), m.specularMap(),
+                        glassLike, foliageLike, opticalClass);
                     flags.add(LabPbrSidecar.packFlags(lowBits, m.roughness(), m.metalness(),
                         m.emissive()));
                 } catch (Throwable ignored) {
@@ -193,9 +375,18 @@ public final class BlockMaterialLibrary {
             String optInExtra = RtOptions.RT_COMPOSITE
                 ? " glassRows=" + glassRows[0] + " foliageRows=" + foliageRows[0]
                 : "";
+            String opticalSummary = "optical[water=" + opticalRows[OpticalClass.WATER.code()]
+                + " flowing=" + opticalRows[OpticalClass.FLOWING_WATER.code()]
+                + " glass=" + opticalRows[OpticalClass.GLASS.code()]
+                + " stained=" + opticalRows[OpticalClass.STAINED_GLASS.code()]
+                + " ice=" + opticalRows[OpticalClass.ICE.code()]
+                + " leavesCutout=" + opticalRows[OpticalClass.LEAVES_CUTOUT.code()]
+                + " opaque=" + opticalRows[OpticalClass.OPAQUE.code()]
+                + " unknown=" + opticalRows[OpticalClass.UNKNOWN.code()] + "]";
             System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
                 + " (" + ms + " ms) pbrSmooth=" + pbrRows[0] + " pbrMetal=" + pbrRows[1]
-                + " pbrEmissive=" + pbrRows[2] + optInExtra + " | " + summary());
+                + " pbrEmissive=" + pbrRows[2] + optInExtra + " " + opticalSummary
+                + " | " + summary());
             System.err.flush();
         } catch (Throwable t) {
             System.err.println("[rt-materials] upload failed: " + t);

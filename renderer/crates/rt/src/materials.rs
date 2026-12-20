@@ -26,7 +26,8 @@
 //!   `SectionPos.asLong` = `x<<42 | z<<20 | y` (22/22/20 bits). The same split the G-buffer shader
 //!   recomputes from the world position: `lo = (z22<<20)|y20`, `hi = (x22<<10)|(z22>>12)`.
 //! * **flags** — one `u32` per table row; bit 2 marks a glass-like block (the translucent
-//!   classifier's input).
+//!   classifier's input), bit 3 marks foliage for the opt-in G-buffer, and bits 4..7 carry the
+//!   explicit [`OpticalClass`] code shared with Java and `rt_path_trace.hlsl` (P-022a).
 //!
 //! Empty stores are legal: the G-buffer binds 1-element zero buffers and sets the counts to 0, so
 //! the shader's lookup is skipped exactly like the oracle's `gMaterialRows == 0` guard.
@@ -48,6 +49,81 @@ pub const FLAG_NORMAL: u32 = 1;
 pub const FLAG_SPECULAR: u32 = 2;
 /// Glass-like block flag (`rtx_material_probe.h`'s `flags & 4`).
 pub const FLAG_GLASS: u32 = 4;
+/// Foliage/cutout leaf flag consumed by the opt-in G-buffer (`GBUF_MATERIAL_FLAG_FOLIAGE`).
+pub const FLAG_FOLIAGE: u32 = 8;
+/// First flag bit of the explicit four-bit optical class (P-022a).
+pub const OPTICAL_CLASS_SHIFT: u32 = 4;
+/// Mask of the explicit four-bit optical class in the material flags word.
+pub const OPTICAL_CLASS_MASK: u32 = 0xF;
+
+/// Explicit optical class carried in material-table flag bits 4..7. The numeric codes are the
+/// shared Java/native/shader contract; keep them in step with
+/// `BlockMaterialLibrary.OpticalClass` and the `RT_PATH_OPTICAL_*` shader macros.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpticalClass {
+    /// Missing/legacy class bits with no legacy glass flag, or a non-vanilla/unsupported block.
+    Unknown = 0,
+    /// Ordinary opaque blocks (stone, wood, torch, ...).
+    Opaque = 1,
+    /// Source water.
+    Water = 2,
+    /// Flowing water (the 26.4 water block's non-source fluid state).
+    FlowingWater = 3,
+    /// Clear glass and glass panes.
+    Glass = 4,
+    /// Stained glass/panes and tinted glass.
+    StainedGlass = 5,
+    /// Ice family.
+    Ice = 6,
+    /// Leaves and CUTOUT/CUTOUT_MIPPED vegetation.
+    LeavesCutout = 7,
+}
+
+impl OpticalClass {
+    /// Decode a four-bit class code; out-of-range codes (8..15) are [`OpticalClass::Unknown`].
+    pub const fn from_code(code: u32) -> Self {
+        match code & OPTICAL_CLASS_MASK {
+            0 => Self::Unknown,
+            1 => Self::Opaque,
+            2 => Self::Water,
+            3 => Self::FlowingWater,
+            4 => Self::Glass,
+            5 => Self::StainedGlass,
+            6 => Self::Ice,
+            7 => Self::LeavesCutout,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Decode a material flags word. Class code 0 with legacy `FLAG_GLASS` means glass so tables
+    /// produced before the explicit class nibble existed keep their glass classification.
+    pub const fn from_flags(flags: u32) -> Self {
+        let code = (flags >> OPTICAL_CLASS_SHIFT) & OPTICAL_CLASS_MASK;
+        if code == 0 && (flags & FLAG_GLASS) != 0 {
+            return Self::Glass;
+        }
+        Self::from_code(code)
+    }
+
+    /// The four-bit code stored in the material flags word.
+    pub const fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// The class bits ready to OR into the low flag byte.
+    pub const fn flag_bits(self) -> u32 {
+        self.code() << OPTICAL_CLASS_SHIFT
+    }
+
+    /// Whether this class is transmissive in the primary dielectric transport branch.
+    pub const fn is_dielectric(self) -> bool {
+        matches!(
+            self,
+            Self::Water | Self::FlowingWater | Self::Glass | Self::StainedGlass | Self::Ice
+        )
+    }
+}
 
 /// The multiply-shift constant both hashes use (`2654435761u`).
 const HASH_MULTIPLIER: u32 = 2_654_435_761;
@@ -59,7 +135,7 @@ pub struct BlockMaterial {
     pub block_id: u32,
     /// Linear albedo (`LabPBR` base colour average).
     pub rgb: [f32; 3],
-    /// Sidecar flags; see [`FLAG_GLASS`].
+    /// Sidecar, foliage and explicit optical-class flags; see [`OpticalClass`].
     pub flags: u32,
 }
 
@@ -76,6 +152,16 @@ impl BlockMaterial {
     /// Whether this row is glass-like.
     pub const fn is_glass(&self) -> bool {
         self.flags & FLAG_GLASS != 0
+    }
+
+    /// Whether this row carries the opt-in G-buffer foliage flag.
+    pub const fn is_foliage(&self) -> bool {
+        self.flags & FLAG_FOLIAGE != 0
+    }
+
+    /// The explicit optical class decoded from [`BlockMaterial::flags`].
+    pub const fn optical_class(&self) -> OpticalClass {
+        OpticalClass::from_flags(self.flags)
     }
 }
 
@@ -377,6 +463,12 @@ impl MaterialStore {
     pub fn is_glass(&self, block_id: u32) -> bool {
         self.lookup_row(block_id)
             .is_some_and(BlockMaterial::is_glass)
+    }
+
+    /// The explicit optical class for `block_id` (`Unknown` when the row is missing).
+    pub fn optical_class(&self, block_id: u32) -> OpticalClass {
+        self.lookup_row(block_id)
+            .map_or(OpticalClass::Unknown, BlockMaterial::optical_class)
     }
 
     /// Log the oracle's first grid self-check (`jni_bridge_p5.cpp:1015-1021`) the first time a
@@ -931,5 +1023,108 @@ mod tests {
             probe = (probe + 1) & (TABLE_HASH_SLOTS - 1);
         }
         assert_eq!(store.snapshot().table_hash[probe * 4 + 1], 2);
+    }
+
+    #[test]
+    fn optical_class_codes_and_flag_bits_are_the_shared_contract() {
+        let classes = [
+            (OpticalClass::Unknown, 0u32),
+            (OpticalClass::Opaque, 1),
+            (OpticalClass::Water, 2),
+            (OpticalClass::FlowingWater, 3),
+            (OpticalClass::Glass, 4),
+            (OpticalClass::StainedGlass, 5),
+            (OpticalClass::Ice, 6),
+            (OpticalClass::LeavesCutout, 7),
+        ];
+        for (class, code) in classes {
+            assert_eq!(class.code(), code);
+            assert_eq!(class.flag_bits(), code << OPTICAL_CLASS_SHIFT);
+            assert_eq!(OpticalClass::from_code(code), class);
+            assert_eq!(OpticalClass::from_flags(class.flag_bits()), class);
+        }
+        for invalid in 8..16 {
+            assert_eq!(OpticalClass::from_code(invalid), OpticalClass::Unknown);
+        }
+        assert!(OpticalClass::Water.is_dielectric());
+        assert!(OpticalClass::FlowingWater.is_dielectric());
+        assert!(OpticalClass::Glass.is_dielectric());
+        assert!(OpticalClass::StainedGlass.is_dielectric());
+        assert!(OpticalClass::Ice.is_dielectric());
+        assert!(!OpticalClass::Opaque.is_dielectric());
+        assert!(!OpticalClass::LeavesCutout.is_dielectric());
+        assert!(!OpticalClass::Unknown.is_dielectric());
+
+        // Legacy rows without class bits keep the old bit-2 glass meaning.
+        assert_eq!(
+            OpticalClass::from_flags(FLAG_SPECULAR | FLAG_GLASS),
+            OpticalClass::Glass
+        );
+        // Explicit class bits win over the legacy glass bit.
+        assert_eq!(
+            OpticalClass::from_flags(FLAG_GLASS | OpticalClass::StainedGlass.flag_bits()),
+            OpticalClass::StainedGlass
+        );
+        // Foliage stays bit 3 and never collides with the class nibble.
+        assert_eq!(FLAG_FOLIAGE, 8);
+        let flags =
+            FLAG_NORMAL | FLAG_SPECULAR | FLAG_FOLIAGE | OpticalClass::LeavesCutout.flag_bits();
+        assert_eq!(
+            flags & OPTICAL_CLASS_MASK << OPTICAL_CLASS_SHIFT,
+            flags & 0xF0
+        );
+        assert_eq!(OpticalClass::from_flags(flags), OpticalClass::LeavesCutout);
+        assert_eq!(flags & FLAG_FOLIAGE, FLAG_FOLIAGE);
+    }
+
+    #[test]
+    fn the_store_decodes_explicit_optical_classes_per_row() {
+        let mut store = MaterialStore::new();
+        let flags = [
+            OpticalClass::Opaque.flag_bits(),
+            OpticalClass::Water.flag_bits(),
+            OpticalClass::FlowingWater.flag_bits(),
+            OpticalClass::Glass.flag_bits() | FLAG_GLASS,
+            OpticalClass::StainedGlass.flag_bits() | FLAG_GLASS,
+            OpticalClass::Ice.flag_bits(),
+            OpticalClass::LeavesCutout.flag_bits() | FLAG_FOLIAGE,
+        ];
+        assert!(store.set_table(
+            &[1, 2, 3, 4, 5, 6, 7],
+            &[0.5; 21],
+            &[
+                flags[0] as i32,
+                flags[1] as i32,
+                flags[2] as i32,
+                flags[3] as i32,
+                flags[4] as i32,
+                flags[5] as i32,
+                flags[6] as i32,
+            ]
+        ));
+        for (index, expected) in [
+            OpticalClass::Opaque,
+            OpticalClass::Water,
+            OpticalClass::FlowingWater,
+            OpticalClass::Glass,
+            OpticalClass::StainedGlass,
+            OpticalClass::Ice,
+            OpticalClass::LeavesCutout,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = index as u32 + 1;
+            assert_eq!(store.optical_class(id), expected, "row {id}");
+            assert_eq!(store.lookup_row(id).expect("row").optical_class(), expected);
+        }
+        assert_eq!(store.optical_class(99), OpticalClass::Unknown);
+        assert!(store.is_glass(4) && store.is_glass(5) && !store.is_glass(6));
+        assert!(store.lookup_row(7).expect("row").is_foliage());
+        assert_eq!(
+            store.snapshot().glass_rows,
+            2,
+            "glass rows are still bit-2 rows"
+        );
     }
 }

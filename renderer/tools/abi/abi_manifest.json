@@ -28,6 +28,10 @@
     {
       "name": "dx12RtPathTraceSetAtlasSrv",
       "reason": "P-020c Minecraft block-atlas sampling for the opt-in path tracer (rt_path_trace=1): the existing exports carry no texture SRV for the path-trace descriptor set. This additive entry passes the Java Dx12GpuTextureView handle of the stitched minecraft:blocks atlas (0 = unavailable); the native bridge resolves the persistent SRV and copies it into the path-trace set at t11, keeping the block-average material fallback when absent. Called only while the default-off opt-in key is enabled."
+    },
+    {
+      "name": "dx12FfxSetProviderTuning",
+      "reason": "F-010/F-011/F-014 Java-configurable FFX provider tuning: the frozen v1 ABI has no entry that carries an upscaler or Ray Regeneration key/value override from the settings screen. This additive entry stores one override per call (effect 0 = FSR4, 1 = RayRegen; key ordinal in SDK order; Float.NaN clears) and applies it with ffxConfigure when the provider context is next created, so defaults make no provider call."
     }
   ],
   "additions_policy": "ABI v2 additions are {name, reason} records for new Java natives in a declared class. Each must be listed in `methods` with status implemented, absent from the frozen export snapshot, and anchored in data/java-signatures.txt by --dump-signatures in the same reviewed change. The slot is mandatory: v1 declares it empty (`mode=v1`). A second declaration class belongs in `declaration_classes`; gen_abi.py still generates only the v1 class until an owner-approved v2 generator change.",
@@ -258,6 +262,7 @@
     { "name": "dx12XessIsActive", "semantics": "True when XeSS is active.", "crate": "redstone-native", "wave": "W6", "status": "stub", "notes": "INTENTIONAL STUB: AMD-only product; XeSS removed; returns false" },
     { "name": "dx12XessIsAvailable", "semantics": "True when XeSS is available.", "crate": "redstone-native", "wave": "W6", "status": "stub", "notes": "INTENTIONAL STUB: AMD-only product; XeSS removed; returns false" },
     { "name": "dx12RtPathTraceSetEntityBoxes", "semantics": "ABI v2: scoped dynamic entity/particle AABB proxy upload for the opt-in path tracer only (rt_path_trace=1); up to 32 proxy boxes consumed by analytic primary-ray intersection, not TLAS meshes.", "crate": "redstone-native", "wave": "W4", "status": "implemented" },
-    { "name": "dx12RtPathTraceSetAtlasSrv", "semantics": "ABI v2 (P-020c): block-atlas Dx12GpuTextureView handle for the opt-in path tracer; 0 = unavailable. The native bridge resolves the view's persistent SRV (copy source) into the path-trace set at t11 for per-texel atlas albedo, keeping the block-average fallback when absent.", "crate": "redstone-native", "wave": "W4", "status": "implemented" }
+    { "name": "dx12RtPathTraceSetAtlasSrv", "semantics": "ABI v2 (P-020c): block-atlas Dx12GpuTextureView handle for the opt-in path tracer; 0 = unavailable. The native bridge resolves the view's persistent SRV (copy source) into the path-trace set at t11 for per-texel atlas albedo, keeping the block-average fallback when absent.", "crate": "redstone-native", "wave": "W4", "status": "implemented" },
+    { "name": "dx12FfxSetProviderTuning", "semantics": "ABI v2: stores or clears one FidelityFX provider tuning override (effect 0 = FSR4 upscaler, 1 = Ray Regeneration; key ordinal in SDK order; Float.NaN clears). Clamped and applied with ffxConfigure when that provider's context is next created; no override and unchanged repeats make no provider call.", "crate": "redstone-native", "wave": "W5", "status": "implemented" }
   ]
 }

@@ -44,6 +44,7 @@ use windows::core::Interface;
 
 use crate::accel::{AccelScene, HitAttributeBinding};
 use crate::dxr::DxrError;
+use crate::materials::OpticalClass;
 use crate::rtpso::{
     PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
     PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
@@ -1113,10 +1114,141 @@ pub fn fresnel_schlick(f0: f32, cos_theta: f32) -> f32 {
 /// Dielectric transport constants mirrored from `rt_path_trace.hlsl`.
 pub const WATER_IOR: f32 = 1.33;
 pub const GLASS_IOR: f32 = 1.50;
+pub const ICE_IOR: f32 = 1.31;
+pub const WATER_ROUGHNESS: f32 = 0.02;
+pub const FLOWING_WATER_ROUGHNESS: f32 = 0.04;
+pub const GLASS_ROUGHNESS: f32 = 0.06;
+pub const STAINED_GLASS_ROUGHNESS: f32 = 0.08;
+pub const ICE_ROUGHNESS: f32 = 0.16;
 pub const WATER_ABSORPTION: [f32; 3] = [0.55, 0.22, 0.12];
 pub const GLASS_ABSORPTION: [f32; 3] = [0.04, 0.035, 0.03];
+pub const STAINED_GLASS_ABSORPTION: [f32; 3] = [0.08, 0.07, 0.06];
+pub const ICE_ABSORPTION: [f32; 3] = [0.10, 0.05, 0.025];
 pub const WATER_MAX_THICKNESS: f32 = 6.0;
 pub const GLASS_MAX_THICKNESS: f32 = 1.0;
+pub const ICE_MAX_THICKNESS: f32 = 2.0;
+/// Maximum number of exit-face iterations (including total-internal-reflection bounces) in the
+/// primary dielectric transport loop. Mirrors `RT_PATH_DIELECTRIC_MAX_EXIT` in the shader.
+pub const DIELECTRIC_MAX_EXIT_ITERATIONS: u32 = 4;
+
+/// Per-class dielectric transport parameters selected for a primary hit. The shader's
+/// `SelectDielectricOptics` is the exact mirror.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DielectricOptics {
+    /// Effective class used for medium-family validation (unknown/opaque/leaves fall back to
+    /// water in the layer-2 dielectric branch so legacy layers keep their old appearance).
+    pub class: OpticalClass,
+    pub ior: f32,
+    pub roughness: f32,
+    pub absorption: [f32; 3],
+    pub max_thickness: f32,
+}
+
+impl DielectricOptics {
+    const WATER: Self = Self {
+        class: OpticalClass::Water,
+        ior: WATER_IOR,
+        roughness: WATER_ROUGHNESS,
+        absorption: WATER_ABSORPTION,
+        max_thickness: WATER_MAX_THICKNESS,
+    };
+    const FLOWING_WATER: Self = Self {
+        class: OpticalClass::FlowingWater,
+        ior: WATER_IOR,
+        roughness: FLOWING_WATER_ROUGHNESS,
+        absorption: WATER_ABSORPTION,
+        max_thickness: WATER_MAX_THICKNESS,
+    };
+    const GLASS: Self = Self {
+        class: OpticalClass::Glass,
+        ior: GLASS_IOR,
+        roughness: GLASS_ROUGHNESS,
+        absorption: GLASS_ABSORPTION,
+        max_thickness: GLASS_MAX_THICKNESS,
+    };
+    const STAINED_GLASS: Self = Self {
+        class: OpticalClass::StainedGlass,
+        ior: GLASS_IOR,
+        roughness: STAINED_GLASS_ROUGHNESS,
+        absorption: STAINED_GLASS_ABSORPTION,
+        max_thickness: GLASS_MAX_THICKNESS,
+    };
+    const ICE: Self = Self {
+        class: OpticalClass::Ice,
+        ior: ICE_IOR,
+        roughness: ICE_ROUGHNESS,
+        absorption: ICE_ABSORPTION,
+        max_thickness: ICE_MAX_THICKNESS,
+    };
+}
+
+/// Resolve material-table flags to the explicit optical class used by the dielectric branch.
+/// Missing class bits fall back to legacy glass bit 2 or water; non-dielectric classes are only
+/// seen in the layer-2 branch through a mis-classified face and keep the legacy water fallback.
+pub fn dielectric_class(flags: u32, has_block: bool) -> OpticalClass {
+    if !has_block {
+        return OpticalClass::Water;
+    }
+    match OpticalClass::from_flags(flags) {
+        OpticalClass::Glass => OpticalClass::Glass,
+        OpticalClass::StainedGlass => OpticalClass::StainedGlass,
+        OpticalClass::Ice => OpticalClass::Ice,
+        OpticalClass::Water => OpticalClass::Water,
+        OpticalClass::FlowingWater => OpticalClass::FlowingWater,
+        OpticalClass::Unknown | OpticalClass::Opaque | OpticalClass::LeavesCutout => {
+            OpticalClass::Water
+        }
+    }
+}
+
+/// Select IOR, roughness, absorption and thickness bound for a primary dielectric hit. Mirrors
+/// `SelectDielectricOptics` in `rt_path_trace.hlsl`.
+pub fn dielectric_optics(flags: u32, has_block: bool) -> DielectricOptics {
+    match dielectric_class(flags, has_block) {
+        OpticalClass::Water => DielectricOptics::WATER,
+        OpticalClass::FlowingWater => DielectricOptics::FLOWING_WATER,
+        OpticalClass::Glass => DielectricOptics::GLASS,
+        OpticalClass::StainedGlass => DielectricOptics::STAINED_GLASS,
+        OpticalClass::Ice => DielectricOptics::ICE,
+        _ => DielectricOptics::WATER,
+    }
+}
+
+/// Medium family used to validate that a translucent exit face belongs to the entered medium:
+/// source and flowing water share a family, clear and stained glass share a family, ice is its
+/// own family.
+pub const fn optical_family(class: OpticalClass) -> u32 {
+    match class {
+        OpticalClass::Water | OpticalClass::FlowingWater => 2,
+        OpticalClass::Glass | OpticalClass::StainedGlass => 4,
+        OpticalClass::Ice => 6,
+        _ => 0,
+    }
+}
+
+/// Whether `flags` at an exit face describes the same optical medium family as `entry`.
+pub fn exit_matches_medium(entry: OpticalClass, exit_flags: u32, exit_has_block: bool) -> bool {
+    if !exit_has_block {
+        // No material grid/row: keep the legacy single-interface approximation.
+        return true;
+    }
+    optical_family(entry) == optical_family(dielectric_class(exit_flags, true))
+}
+
+/// Unpolarised Fresnel reflectance for a dielectric interface. `eta = n_from / n_to` is the
+/// same ratio `refract_direction` takes (entering water from air is `1 / WATER_IOR`; leaving
+/// glass is `GLASS_IOR`). Returns 1 on total internal reflection. Mirrors `DielectricFresnel`.
+pub fn dielectric_fresnel(eta: f32, cos_i: f32) -> f32 {
+    let cos_i = cos_i.clamp(0.0, 1.0);
+    let sin2_t = eta * eta * (1.0 - cos_i * cos_i);
+    if sin2_t >= 1.0 {
+        return 1.0;
+    }
+    let cos_t = (1.0 - sin2_t).max(0.0).sqrt();
+    let rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t).max(1e-5);
+    let rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t).max(1e-5);
+    (0.5 * (rs * rs + rp * rp)).clamp(0.0, 1.0)
+}
 
 /// Dielectric normal-incidence reflectance `((n-1)/(n+1))^2`.
 pub fn dielectric_f0(ior: f32) -> f32 {
@@ -1715,6 +1847,7 @@ impl PathTraceBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::materials::FLAG_GLASS;
 
     #[test]
     fn constants_block_is_fourteen_float4s_and_encodes_little_endian() {
@@ -1834,9 +1967,33 @@ mod tests {
         for token in [
             "static const float WATER_IOR = 1.33;",
             "static const float GLASS_IOR = 1.50;",
+            "static const float ICE_IOR = 1.31;",
+            "static const float WATER_ROUGHNESS = 0.02;",
+            "static const float GLASS_ROUGHNESS = 0.06;",
+            "static const float ICE_ROUGHNESS = 0.16;",
+            "static const float3 STAINED_GLASS_ABSORPTION = float3(0.08, 0.07, 0.06);",
+            "static const float3 ICE_ABSORPTION = float3(0.10, 0.05, 0.025);",
+            "static const float ICE_MAX_THICKNESS = 2.0;",
+            "#define RT_PATH_OPTICAL_CLASS_SHIFT 4u",
+            "#define RT_PATH_OPTICAL_CLASS_MASK 0xFu",
+            "#define RT_PATH_OPTICAL_WATER 2u",
+            "#define RT_PATH_OPTICAL_FLOWING_WATER 3u",
+            "#define RT_PATH_OPTICAL_GLASS 4u",
+            "#define RT_PATH_OPTICAL_STAINED_GLASS 5u",
+            "#define RT_PATH_OPTICAL_ICE 6u",
+            "#define RT_PATH_DIELECTRIC_MAX_EXIT 4",
+            "struct DielectricOptics",
+            "uint ResolveOpticalClass(uint blockFlags, bool hasBlock)",
+            "DielectricOptics SelectDielectricOptics(uint blockFlags, bool hasBlock)",
+            "uint OpticalMediumFamily(uint opticalClass)",
+            "bool ExitMatchesPrimaryMedium(uint entryClass, float3 Pe, float3 Ne)",
+            "const bool hasExitBlock = LookupLabPbrAlbedo(Pe + Ne * 0.01, exitAlbedo, exitFlags);",
+            "float DielectricFresnel(float eta, float cosI)",
             "bool RefractDirection(",
             "float3 AbsorbThrough(",
-            "const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);",
+            "const float3 waterFallback = BlockFaceNormal(P, primary);",
+            "const DielectricOptics optics = SelectDielectricOptics(blockFlags, hasBlock);",
+            "const float F = clamp(DielectricFresnel(1.0 / ior, cosI), 0.0, 1.0);",
             // Water/glass first-interface Fresnel is the first-bounce guide now: the reflection
             // and transmission radiance are demodulated by F and (1-F) and re-applied after RR.
             "primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);",
@@ -1847,14 +2004,23 @@ mod tests {
             "exitOrigin = Pe - Ne * RT_PATH_BIAS;",
             "exitOrigin = Pe + Ne * RT_PATH_BIAS;",
             "exitDistance += exitHit.t;",
-            "internalBounce < 2",
+            "if (!ExitMatchesPrimaryMedium(optics.opticalClass, Pe, Ne))",
+            "const float exitF = clamp(DielectricFresnel(ior, cosExit), 0.0, 1.0);",
+            "exitTransmission = 1.0 - exitF;",
+            "internalBounce < RT_PATH_DIELECTRIC_MAX_EXIT",
+            "if (loopCompleted || blockedByOtherMedium)",
             "radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);",
+            "radiance *= exitTransmission;",
         ] {
             assert!(
                 source.contains(token),
                 "shader missing dielectric transport token: {token}"
             );
         }
+        // No hardcoded +Y dielectric face normal may remain: water and glass both resolve the
+        // real hit-attribute normal or the block-face geometric fallback.
+        assert!(!source.contains("isGlass ? BlockFaceNormal(P, primary)"));
+        assert!(!source.contains(": float3(0.0, 1.0, 0.0);"));
     }
 
     #[test]
@@ -3199,6 +3365,249 @@ mod tests {
         // 60 degrees from the inside normal exceeds glass->air critical angle (sin > 1/1.5).
         let inside_steep = normalize([0.866, -0.5, 0.0]);
         assert!(refract_direction(inside_steep, [0.0, 1.0, 0.0], GLASS_IOR).is_none());
+    }
+
+    #[test]
+    fn optical_class_flag_matrix_selects_per_class_ior_roughness_absorption() {
+        use OpticalClass::*;
+        let water = dielectric_optics(Water.flag_bits(), true);
+        assert_eq!(water.class, Water);
+        assert_eq!(water.ior, WATER_IOR);
+        assert_eq!(water.roughness, WATER_ROUGHNESS);
+        assert_eq!(water.absorption, WATER_ABSORPTION);
+        assert_eq!(water.max_thickness, WATER_MAX_THICKNESS);
+        assert!((water.ior - 1.33).abs() < 1e-6);
+
+        let flowing = dielectric_optics(FlowingWater.flag_bits(), true);
+        assert_eq!(flowing.class, FlowingWater);
+        assert_eq!(flowing.ior, WATER_IOR);
+        assert_eq!(flowing.roughness, FLOWING_WATER_ROUGHNESS);
+        assert_eq!(flowing.absorption, WATER_ABSORPTION);
+        assert!(flowing.roughness > water.roughness);
+
+        let glass = dielectric_optics(Glass.flag_bits() | FLAG_GLASS, true);
+        assert_eq!(glass.class, Glass);
+        assert_eq!(glass.ior, GLASS_IOR);
+        assert_eq!(glass.roughness, GLASS_ROUGHNESS);
+        assert_eq!(glass.absorption, GLASS_ABSORPTION);
+        assert_eq!(glass.max_thickness, GLASS_MAX_THICKNESS);
+        assert!((glass.ior - 1.50).abs() < 1e-6);
+
+        let stained = dielectric_optics(StainedGlass.flag_bits() | FLAG_GLASS, true);
+        assert_eq!(stained.class, StainedGlass);
+        assert_eq!(stained.ior, GLASS_IOR);
+        assert_eq!(stained.roughness, STAINED_GLASS_ROUGHNESS);
+        assert_eq!(stained.absorption, STAINED_GLASS_ABSORPTION);
+        assert_eq!(stained.max_thickness, GLASS_MAX_THICKNESS);
+        assert!(stained.absorption[0] > glass.absorption[0]);
+
+        let ice = dielectric_optics(Ice.flag_bits(), true);
+        assert_eq!(ice.class, Ice);
+        assert_eq!(ice.ior, ICE_IOR);
+        assert_eq!(ice.roughness, ICE_ROUGHNESS);
+        assert_eq!(ice.absorption, ICE_ABSORPTION);
+        assert_eq!(ice.max_thickness, ICE_MAX_THICKNESS);
+        assert!((ice.ior - 1.31).abs() < 1e-6);
+        assert!(ice.ior < water.ior && water.ior < glass.ior);
+        assert!(glass.roughness > water.roughness);
+        assert!(ice.roughness > glass.roughness);
+
+        // Explicit non-dielectric classes still decode as themselves in the shared flag
+        // contract, but the layer-2 transport branch keeps the legacy water fallback.
+        for class in [Opaque, LeavesCutout, Unknown] {
+            assert_eq!(OpticalClass::from_flags(class.flag_bits()), class);
+            let fallback = dielectric_optics(class.flag_bits(), true);
+            assert_eq!(fallback.class, Water, "{class:?}");
+            assert_eq!(fallback.ior, WATER_IOR);
+        }
+        // No material table (old DLL / synthetic probe) and legacy bit-2 glass rows.
+        assert_eq!(dielectric_optics(0, false).class, Water);
+        let legacy_glass = dielectric_optics(FLAG_GLASS, true);
+        assert_eq!(legacy_glass.class, Glass);
+        assert_eq!(legacy_glass.ior, GLASS_IOR);
+        assert_eq!(
+            OpticalClass::from_flags(FLAG_GLASS),
+            OpticalClass::Glass,
+            "bit 2 keeps its legacy meaning when the class nibble is zero"
+        );
+
+        // Exit validation compares medium families, never raw block identity.
+        assert!(exit_matches_medium(Water, FlowingWater.flag_bits(), true));
+        assert!(exit_matches_medium(Water, Water.flag_bits(), true));
+        assert!(exit_matches_medium(Glass, StainedGlass.flag_bits(), true));
+        assert!(!exit_matches_medium(Water, Glass.flag_bits(), true));
+        assert!(!exit_matches_medium(Glass, Water.flag_bits(), true));
+        assert!(!exit_matches_medium(Ice, Glass.flag_bits(), true));
+        assert!(exit_matches_medium(Ice, Ice.flag_bits(), true));
+        assert!(
+            exit_matches_medium(Ice, 0, false),
+            "missing grid keeps fallback"
+        );
+        assert_eq!(DIELECTRIC_MAX_EXIT_ITERATIONS, 4);
+    }
+
+    #[test]
+    fn exact_dielectric_fresnel_meets_f0_grazing_tir_and_split_bounds() {
+        for ior in [WATER_IOR, GLASS_IOR, ICE_IOR] {
+            let f0 = dielectric_f0(ior);
+            let normal = dielectric_fresnel(1.0 / ior, 1.0);
+            assert!(
+                (normal - f0).abs() < 1e-6,
+                "normal-incidence Fresnel for ior {ior}: {normal} vs {f0}"
+            );
+            // Entering from air at grazing incidence reflects completely.
+            assert!((dielectric_fresnel(1.0 / ior, 0.0) - 1.0).abs() < 1e-6);
+            // Fresnel rises monotonically as the incidence cosine falls.
+            let mut previous = normal;
+            for step in 1..=100 {
+                let cos_i = 1.0 - step as f32 / 100.0;
+                let value = dielectric_fresnel(1.0 / ior, cos_i);
+                assert!(value.is_finite());
+                assert!(value >= previous - 1e-6 && value <= 1.0 + 1e-6);
+                previous = value;
+            }
+            for cos_i in [1.0, 0.8, 0.5, 0.2, 0.0] {
+                let f = dielectric_fresnel(1.0 / ior, cos_i).clamp(0.0, 1.0);
+                let transmitted = 1.0 - f;
+                assert!(
+                    (f + transmitted - 1.0).abs() < 1e-6,
+                    "split must conserve energy"
+                );
+                // Five-percent Fresnel guide reapplication reconstructs the full split.
+                let reflected_radiance = 2.5f32;
+                let transmitted_radiance = 0.75f32;
+                let full = f * reflected_radiance + transmitted * transmitted_radiance;
+                let guide_reapplied = reflected_radiance * f + transmitted_radiance * (1.0 - f);
+                assert!((full - guide_reapplied).abs() < 1e-5);
+            }
+        }
+        // Internal glass->air reflection reaches 1 at TIR (critical sin = 1/1.5).
+        let critical_cos = (1.0 - 1.0 / (GLASS_IOR * GLASS_IOR)).sqrt();
+        assert!(dielectric_fresnel(GLASS_IOR, critical_cos * 0.99) >= 0.999_9);
+        assert!(dielectric_fresnel(GLASS_IOR, critical_cos * 1.01) < 0.99);
+        // Internal below-critical reflectance matches Fresnel symmetry with the entry angle.
+        let cos_outside = 0.6f32;
+        let sin_outside = (1.0 - cos_outside * cos_outside).sqrt();
+        let sin_inside = sin_outside / GLASS_IOR;
+        let cos_inside = (1.0 - sin_inside * sin_inside).sqrt();
+        let outside = dielectric_fresnel(1.0 / GLASS_IOR, cos_outside);
+        let inside = dielectric_fresnel(GLASS_IOR, cos_inside);
+        assert!((outside - inside).abs() < 1e-5, "{outside} vs {inside}");
+    }
+
+    #[test]
+    fn optical_class_flag_contract_is_pinned_across_java_native_and_hlsl() {
+        let java = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/BlockMaterialLibrary.java"
+        ))
+        .expect("read BlockMaterialLibrary.java");
+        for token in [
+            "UNKNOWN(0)",
+            "OPAQUE(1)",
+            "WATER(2)",
+            "FLOWING_WATER(3)",
+            "GLASS(4)",
+            "STAINED_GLASS(5)",
+            "ICE(6)",
+            "LEAVES_CUTOUT(7)",
+            "private static final int FLAG_GLASS = 4;",
+            "private static final int FLAG_FOLIAGE = 8;",
+            "static final int OPTICAL_CLASS_SHIFT = 4;",
+            "static final int OPTICAL_CLASS_MASK = 0xF;",
+            "public static OpticalClass classifyKey(String blockKey)",
+            "public static OpticalClass opticalClass(BlockState state)",
+            "static int packLowFlags(boolean normalMap, boolean specularMap, boolean glassLike,",
+            "blockKey.contains(\"leaves\")",
+        ] {
+            assert!(
+                java.contains(token),
+                "Java material table missing optical contract token: {token}"
+            );
+        }
+        assert!(
+            !java.contains("final boolean glassLike = blockKey.contains(\"glass\");"),
+            "the legacy glass name heuristic must be replaced by the explicit class"
+        );
+        assert!(
+            java.contains(
+                "final OpticalClass opticalClass = opticalClass(block.defaultBlockState());"
+            ),
+            "pushToNative must classify each row explicitly"
+        );
+        assert!(
+            java.contains("| ((cls & OPTICAL_CLASS_MASK) << OPTICAL_CLASS_SHIFT);"),
+            "class bits must be packed into the shared flag nibble"
+        );
+
+        // Native Rust constants and Java literals are one contract.
+        assert_eq!(crate::materials::FLAG_GLASS, 4);
+        assert_eq!(crate::materials::FLAG_FOLIAGE, 8);
+        assert_eq!(crate::materials::OPTICAL_CLASS_SHIFT, 4);
+        assert_eq!(crate::materials::OPTICAL_CLASS_MASK, 0xF);
+        for class in [
+            OpticalClass::Unknown,
+            OpticalClass::Opaque,
+            OpticalClass::Water,
+            OpticalClass::FlowingWater,
+            OpticalClass::Glass,
+            OpticalClass::StainedGlass,
+            OpticalClass::Ice,
+            OpticalClass::LeavesCutout,
+        ] {
+            assert_eq!(
+                OpticalClass::from_code(class.code()),
+                class,
+                "native optical code roundtrip"
+            );
+        }
+
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_OPTICAL_CLASS_SHIFT 4u",
+            "#define RT_PATH_OPTICAL_CLASS_MASK 0xFu",
+            "#define RT_PATH_OPTICAL_UNKNOWN 0u",
+            "#define RT_PATH_OPTICAL_OPAQUE 1u",
+            "#define RT_PATH_OPTICAL_WATER 2u",
+            "#define RT_PATH_OPTICAL_FLOWING_WATER 3u",
+            "#define RT_PATH_OPTICAL_GLASS 4u",
+            "#define RT_PATH_OPTICAL_STAINED_GLASS 5u",
+            "#define RT_PATH_OPTICAL_ICE 6u",
+            "#define RT_PATH_OPTICAL_LEAVES_CUTOUT 7u",
+            "#define RT_PATH_DIELECTRIC_MAX_EXIT 4",
+            "uint cls = (blockFlags >> RT_PATH_OPTICAL_CLASS_SHIFT) & RT_PATH_OPTICAL_CLASS_MASK;",
+            "const bool hasBlock = LookupLabPbrAlbedo(P - N * 0.01, blockAlbedo, blockFlags);",
+            "const DielectricOptics optics = SelectDielectricOptics(blockFlags, hasBlock);",
+            "const float3 waterFallback = BlockFaceNormal(P, primary);",
+            "N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);",
+            "const float F = clamp(DielectricFresnel(1.0 / ior, cosI), 0.0, 1.0);",
+            "if (optics.roughness > 0.0)",
+            "const float ru1 = Rand(rng);",
+            "const float ru2 = Rand(rng);",
+            "if (SampleGgxHalfVector(N, optics.roughness, ru1, ru2, Hr))",
+            "internalBounce < RT_PATH_DIELECTRIC_MAX_EXIT",
+            "if (!ExitMatchesPrimaryMedium(optics.opticalClass, Pe, Ne))",
+            "const float exitF = clamp(DielectricFresnel(ior, cosExit), 0.0, 1.0);",
+            "exitTransmission = 1.0 - exitF;",
+            "if (loopCompleted || blockedByOtherMedium)",
+            "radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);",
+            "radiance *= exitTransmission;",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing optical-class primary transport token: {token}"
+            );
+        }
+        assert!(
+            !shader.contains("isGlass ? BlockFaceNormal(P, primary)"),
+            "water must not keep the old hardcoded +Y fallback"
+        );
+        // The new primary branch must not disturb the shared physical-sky, atlas or cutout
+        // contracts; those remain covered by their own source-contract tests above.
+        assert!(shader.contains("float3 SkyRadiance(float3 dir)"));
+        assert!(shader.contains("float4 AtlasSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount)"));
+        assert!(shader.contains("#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5"));
     }
 
     #[test]

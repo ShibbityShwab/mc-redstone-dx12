@@ -26,6 +26,10 @@
 //!     prototype's water contract, so they cannot contribute direct diffuse;
 //!   * direct-specular and indirect-energy coverage are still checked with modest sanity floors
 //!     (they are GGX tail/termination dependent, not exact invariants);
+//!   * the synthetic probe uploads no material table/grids, so its water pixels exercise the
+//!     P-022a legacy fallback (`dielectric_optics(0, false)` -> water IOR 1.33) and the geometric
+//!     block-face/procedural attribute normal, not an explicit class row. The class/flag matrix
+//!     itself is pinned by the CPU tests in `redstone-rt` and `BlockOpticalClassTest`;
 //!   * no device removal; validation/DRED lines are printed when enabled.
 //!
 //! The first lead GPU run produced `hits=2324 sky=1772 directDiffuse=48 directSpecular=1051
@@ -888,6 +892,31 @@ fn analytic_cpu_model_pins_synthetic_primary_counts() {
     assert_eq!(
         expected.hits + expected.sky,
         u64::from(GRID) * u64::from(GRID)
+    );
+}
+
+/// Pure CPU pin for the ignored GPU probe's material state: no material table is uploaded, so
+/// the primary water branch must select the explicit-class legacy fallback (water, IOR 1.33) and
+/// the real Fresnel function must agree with the class's normal-incidence F0.
+#[test]
+fn analytic_cpu_model_pins_optical_class_fallback_for_the_synthetic_probe() {
+    use redstone_rt::materials::OpticalClass;
+    let fallback = path_trace::dielectric_optics(0, false);
+    assert_eq!(fallback.class, OpticalClass::Water);
+    assert_eq!(fallback.ior, path_trace::WATER_IOR);
+    assert_eq!(fallback.roughness, path_trace::WATER_ROUGHNESS);
+    let normal = path_trace::dielectric_fresnel(1.0 / fallback.ior, 1.0);
+    assert!((normal - path_trace::dielectric_f0(fallback.ior)).abs() < 1e-6);
+    let glass = path_trace::dielectric_optics(OpticalClass::Glass.flag_bits(), true);
+    assert_eq!(glass.class, OpticalClass::Glass);
+    assert_eq!(glass.ior, 1.5);
+    assert!(
+        !path_trace::exit_matches_medium(
+            OpticalClass::Water,
+            OpticalClass::Glass.flag_bits(),
+            true
+        ),
+        "the exit check must not treat a glass face as the entered water medium"
     );
 }
 

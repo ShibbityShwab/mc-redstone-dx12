@@ -146,6 +146,9 @@ public class Dx12Backend implements GpuBackend {
             // FSR 4 quality preset: must track render_scale or the NativeAA / Quality /
             // Performance selection disagrees with the actual render target ratio.
             pushFsr4Config();
+            // Java-configurable FSR4 / Ray Regeneration provider tuning overrides (0 = provider
+            // default, pushed as NaN so native makes no ffxConfigure call for that key).
+            pushFfxProviderTuning();
             // 同上，把帧生成参数推送到原生渲染线程。
             pushFrameGenParams();
             // NVIDIA NGX/DLSS and Intel XeSS config pushes stay removed: the AMD-only
@@ -305,6 +308,34 @@ public class Dx12Backend implements GpuBackend {
             Dx12Native.dx12Fsr4SetConfig(true, quality);
         } catch (Throwable t) {
             LOGGER.warn("[dx12] FSR4 config push failed: {}", t.toString());
+        }
+    }
+
+    /**
+     * Push the Java FFX provider tuning overrides to native.
+     *
+     * <p>Every key is sent, including the default sentinel: a slider at position 0
+     * becomes {@code Float.NaN}, which native interprets as "clear this override and
+     * keep the provider's own default". Native calls {@code ffxConfigure} only for
+     * finite overrides, when the provider context is next created, so the default
+     * configuration makes no provider call and preserves provider defaults.
+     */
+    public static void pushFfxProviderTuning() {
+        if (!Dx12Native.isLoaded()) {
+            return;
+        }
+        Dx12Config cfg = Dx12Config.getInstance();
+        try {
+            for (int effect = 0; effect <= Dx12Config.FFX_TUNING_EFFECT_RR; effect++) {
+                for (int key = 0; key < Dx12Config.ffxTuningKeyCount(effect); key++) {
+                    Dx12Native.dx12FfxSetProviderTuning(effect, key,
+                        cfg.getFfxTuningValue(effect, key));
+                }
+            }
+        } catch (Throwable t) {
+            // An older DLL without the additive symbol must not stop the backend; the
+            // environment-only tuning remains in force for that DLL.
+            LOGGER.warn("[dx12] FFX provider tuning push failed: {}", t.toString());
         }
     }
 

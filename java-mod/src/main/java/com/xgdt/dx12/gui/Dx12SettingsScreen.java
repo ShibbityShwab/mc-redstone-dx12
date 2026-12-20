@@ -60,6 +60,7 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
         this.addPathTracingOptions(cfg);
         this.addNrcOptions(cfg);
         this.addFrameGenOptions(cfg);
+        this.addProviderTuningOptions(cfg);
     }
 
     // ------------------------------------------------------------------
@@ -251,6 +252,49 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
     // ------------------------------------------------------------------
     // 小工具：把每个配置开关包成原版 OptionInstance
     // ------------------------------------------------------------------
+
+    /**
+     * FidelityFX provider tuning (FSR 4 upscaler 4.1.2 + Ray Regeneration 1.2.1).
+     *
+     * <p>Position 0 on every slider is "Provider default": native stores no
+     * override for that key and makes no {@code ffxConfigure} call, so the
+     * provider's own defaults stay in force. Moving a slider stores an override
+     * in config/redstonerender.properties and pushes it to native. Overrides are
+     * applied with {@code ffxConfigure} when the provider context is next
+     * created (game restart, render-resolution change, or a signal change) -
+     * the currently running context is not modified, which is stated in every
+     * tooltip instead of pretending the change is live.
+     */
+    private void addProviderTuningOptions(Dx12Config cfg) {
+        this.list.addHeader(Component.translatable("options.redstonerender.section.provider_tuning"));
+        for (int effect = 0; effect <= Dx12Config.FFX_TUNING_EFFECT_RR; effect++) {
+            for (int key = 0; key < Dx12Config.ffxTuningKeyCount(effect); key++) {
+                final int effectIndex = effect;
+                final int keyIndex = key;
+                String translation = Dx12Config.ffxTuningTranslationKey(effect, key);
+                this.list.addBig(slider(translation,
+                    tooltip(translation + ".tip", false),
+                    0, Dx12Config.FFX_TUNING_POSITION_MAX,
+                    cfg.getFfxTuningPosition(effect, key),
+                    v -> providerTuningLabel(v, effectIndex, keyIndex),
+                    v -> {
+                        cfg.setFfxTuningPosition(effectIndex, keyIndex, v);
+                        Dx12Backend.pushFfxProviderTuning();
+                    }));
+            }
+        }
+    }
+
+    private static Component providerTuningLabel(int position, int effect, int key) {
+        if (position <= 0) {
+            return Component.translatable("options.redstonerender.provider_tuning.default");
+        }
+        float value = Dx12Config.ffxTuningValueAt(effect, key, position);
+        String text = Math.abs(value) >= 1000.0f
+            ? String.format(Locale.ROOT, "%.0f", value)
+            : String.format(Locale.ROOT, "%.4f", value);
+        return Component.literal(text);
+    }
 
     private static OptionInstance<Integer> slider(String key, Component tooltip, int min, int max,
                                                   int initial, IntFunction<Component> format,

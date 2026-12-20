@@ -406,3 +406,19 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetFrameGenParams(
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// ABI v2: stores/clears one FSR4 or RayRegen provider tuning override for the next context.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12FfxSetProviderTuning(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    effect: jint,
+    key: jint,
+    value: jfloat,
+) {
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::ffx_set_provider_tuning(effect, key, value);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

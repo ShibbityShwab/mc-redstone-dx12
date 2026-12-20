@@ -99,7 +99,9 @@ use crate::barrier::{record_transition, record_uav_barrier};
 use crate::loader::{
     DenoiserContext, FfxLibrary, ProviderVersion, VersionInfo, provider_id_text, versions_text,
 };
-use crate::provider_tuning::{RrDefaults, RrTuning, apply_rr_tuning_with, query_rr_defaults_with};
+use crate::provider_tuning::{
+    DenoiserKey, RrDefaults, RrTuning, apply_rr_tuning_with, query_rr_defaults_with,
+};
 use crate::{FfxError, guarded};
 
 /// The sun's angular radius in radians: `0.00465` (`fsr_ray_regeneration.h:72`).
@@ -466,6 +468,10 @@ pub struct RayRegenRuntime {
     config: RtDenoiseConfig,
     /// Environment-selected Ray Regeneration key/value overrides, read once in [`Self::new`].
     tuning: RrTuning,
+    /// True when the requested overrides differ from what the current context received.
+    tuning_pending: bool,
+    /// Summary of the overrides applied to the current context, or `None` when no context exists.
+    tuning_applied: Option<String>,
     /// Provider defaults queried after the current context was created; cleared on shutdown.
     rr_defaults: Option<RrDefaults>,
     config_explicit: bool,
@@ -529,6 +535,8 @@ impl RayRegenRuntime {
         Self {
             config,
             tuning,
+            tuning_pending: false,
+            tuning_applied: None,
             rr_defaults: None,
             config_explicit: false,
             library: None,
@@ -580,6 +588,38 @@ impl RayRegenRuntime {
     #[must_use]
     pub fn provider_defaults(&self) -> Option<&RrDefaults> {
         self.rr_defaults.as_ref()
+    }
+
+    /// Store or clear one Ray Regeneration provider tuning override pushed by Java
+    /// (`dx12FfxSetProviderTuning`). `value = None` (JNI `NaN`) removes the override.
+    ///
+    /// The running provider context is left untouched: FFX contexts may have GPU work in flight
+    /// and are recreated on resolution/signal changes, so the requested overrides are applied by
+    /// [`Self::tune_new_context`] when a context is next created. An unchanged value is a no-op,
+    /// and the default (no overrides) never calls `ffxConfigure`.
+    pub fn set_provider_tuning(&mut self, key: i32, value: Option<f32>) -> Result<(), FfxError> {
+        let key = DenoiserKey::from_index(key).ok_or_else(|| FfxError::Argument {
+            message: format!(
+                "RayRegen tuning key {key} is outside 0..={}",
+                DenoiserKey::ALL.len() - 1
+            ),
+        })?;
+        let changed = self.tuning.set_float(key, value)?;
+        if changed {
+            self.tuning_pending = true;
+            evidence(format!(
+                "[rt-denoise] tuning requested (applies when the provider context is next \
+                 created): {}",
+                self.tuning.summary()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Requested Ray Regeneration overrides, for honest status text and tests.
+    #[must_use]
+    pub fn provider_tuning(&self) -> &RrTuning {
+        &self.tuning
     }
 
     #[must_use]
@@ -871,9 +911,12 @@ impl RayRegenRuntime {
             evidence(
                 "[rt-denoise] tuning: off (no DX12_RR_* key overrides; provider defaults kept)",
             );
+            self.tuning_applied = Some("off (provider defaults kept)".to_owned());
         } else {
             evidence(format!("[rt-denoise] tuning applied: {}", report.summary()));
+            self.tuning_applied = Some(report.summary());
         }
+        self.tuning_pending = false;
         self.rr_defaults = Some(defaults);
     }
 
@@ -1440,6 +1483,12 @@ impl RayRegenRuntime {
             line.push_str(" | last synthetic probe: ");
             line.push_str(synthetic);
         }
+        line.push_str(&format!(
+            " | tuning_requested={} pending_next_context={} applied_to_current_context={}",
+            self.tuning.summary(),
+            u8::from(self.tuning_pending),
+            self.tuning_applied.as_deref().unwrap_or("(no context)")
+        ));
         line
     }
 
@@ -1459,6 +1508,7 @@ impl RayRegenRuntime {
         }
         self.provider = None;
         self.rr_defaults = None;
+        self.tuning_applied = None;
         self.needs_reset = true;
         self.frame_index = 0;
         self.dispatches = 0;
@@ -4778,6 +4828,45 @@ mod tests {
         runtime.set_config(true, 2, 25);
         assert!(!runtime.is_active());
         assert!(runtime.status_text().contains("not initialized"));
+    }
+
+    #[test]
+    fn provider_tuning_setter_is_default_neutral_clamped_and_reports_pending() {
+        let mut runtime = RayRegenRuntime::new();
+        for key in 0..=5 {
+            runtime.set_provider_tuning(key, None).unwrap();
+        }
+        assert!(
+            runtime.provider_tuning().is_empty(),
+            "clearing every float key leaves no overrides"
+        );
+        let status_before_repeat = runtime.status_text();
+        runtime.set_provider_tuning(1, None).unwrap();
+        assert_eq!(
+            runtime.status_text(),
+            status_before_repeat,
+            "clearing an unset key is a no-op"
+        );
+
+        runtime.set_provider_tuning(1, Some(4.0)).unwrap();
+        assert_eq!(
+            runtime.provider_tuning().get(DenoiserKey::StabilityBias),
+            Some(crate::provider_tuning::DenoiserValue::Float(1.0)),
+            "the runtime stores the clamped wrapper value"
+        );
+        let status = runtime.status_text();
+        assert!(status.contains("stability-bias=1.000000"), "{status}");
+        assert!(status.contains("pending_next_context=1"), "{status}");
+        assert!(
+            status.contains("applied_to_current_context=(no context)"),
+            "{status}"
+        );
+        assert!(runtime.set_provider_tuning(6, Some(1.0)).is_err());
+        assert!(runtime.set_provider_tuning(99, Some(1.0)).is_err());
+        assert!(runtime.set_provider_tuning(0, Some(f32::INFINITY)).is_err());
+        runtime.set_provider_tuning(1, None).unwrap();
+        assert!(runtime.provider_tuning().is_empty());
+        assert!(runtime.status_text().contains("(no context)"));
     }
 
     #[test]

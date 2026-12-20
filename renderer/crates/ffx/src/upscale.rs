@@ -40,7 +40,7 @@ use crate::guarded;
 use crate::loader::{
     FfxLibrary, ProviderVersion, UpscaleContext, VersionInfo, provider_id_text, versions_text,
 };
-use crate::provider_tuning::{Fsr4Tuning, apply_fsr4_tuning_with};
+use crate::provider_tuning::{Fsr4Tuning, UpscaleKey, apply_fsr4_tuning_with};
 
 /// The conservative capability-probe size `fsr4IsAvailable` used (`fsr4_upscale.cpp:797`).
 pub const PROBE_MAX_RENDER: (u32, u32) = (1920, 1080);
@@ -228,6 +228,10 @@ pub struct Fsr4Runtime {
     config: Fsr4Config,
     /// Environment-selected FSR4 provider key/value overrides, read once in [`Self::new`].
     tuning: Fsr4Tuning,
+    /// True when the requested overrides differ from what the current context received.
+    tuning_pending: bool,
+    /// Summary of the overrides applied to the current context, or `None` when no context exists.
+    tuning_applied: Option<String>,
     config_explicit: bool,
     env_enabled: bool,
     library: Option<FfxLibrary>,
@@ -275,6 +279,8 @@ impl Fsr4Runtime {
         Self {
             config: Fsr4Config::default(),
             tuning,
+            tuning_pending: false,
+            tuning_applied: None,
             config_explicit: false,
             env_enabled,
             library: None,
@@ -294,6 +300,38 @@ impl Fsr4Runtime {
 
     pub fn config(&self) -> Fsr4Config {
         self.config
+    }
+
+    /// Store or clear one FSR4 provider tuning override pushed by Java
+    /// (`dx12FfxSetProviderTuning`). `value = None` (JNI `NaN`) removes the override.
+    ///
+    /// The running provider context is left untouched: FFX contexts are created rarely and a
+    /// context may have GPU work in flight, so the requested overrides are applied by
+    /// [`Self::apply_tuning_to_context`] when the context is next created. An unchanged value is
+    /// a no-op, and the default (no overrides) never calls `ffxConfigure`.
+    pub fn set_provider_tuning(&mut self, key: i32, value: Option<f32>) -> Result<(), FfxError> {
+        let key = UpscaleKey::from_index(key).ok_or_else(|| FfxError::Argument {
+            message: format!(
+                "FSR4 tuning key {key} is outside 0..={}",
+                UpscaleKey::ALL.len() - 1
+            ),
+        })?;
+        let changed = self.tuning.set(key, value)?;
+        if changed {
+            self.tuning_pending = true;
+            evidence(format!(
+                "[dx12-fsr] tuning requested (applies when the provider context is next created): \
+                 {}",
+                self.tuning.summary()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Requested FSR4 overrides, for honest status text and tests.
+    #[must_use]
+    pub fn provider_tuning(&self) -> &Fsr4Tuning {
+        &self.tuning
     }
 
     /// Whether the current policy enables FSR4 (explicit Java config, else the env default).
@@ -554,16 +592,21 @@ impl Fsr4Runtime {
     /// rejected key is logged with its provider error and leaves upscaling enabled.
     fn apply_tuning_to_context(&mut self, context: api::FfxContext) {
         if self.tuning.is_empty() {
+            self.tuning_pending = false;
+            self.tuning_applied = Some("off (provider defaults kept)".to_owned());
             return;
         }
         let Some(library) = self.library.as_ref() else {
             evidence("[dx12-fsr] tuning skipped: runtime library is not loaded");
+            self.tuning_applied = None;
             return;
         };
         let report = apply_fsr4_tuning_with(&self.tuning, |_, desc| {
             library.configure(context, &desc.header)
         });
         evidence(format!("[dx12-fsr] tuning applied: {}", report.summary()));
+        self.tuning_pending = false;
+        self.tuning_applied = Some(report.summary());
     }
 
     /// `fsr4Dispatch`: build the descriptor, run through the SEH shim, keep the reset latch.
@@ -721,7 +764,7 @@ impl Fsr4Runtime {
 
     /// One-line status for `dx12GetFsr4Status` (settings page / evidence).
     pub fn status_text(&self) -> String {
-        if let Some(context) = &self.context {
+        let mut line = if let Some(context) = &self.context {
             let provider = self
                 .provider
                 .as_ref()
@@ -730,7 +773,7 @@ impl Fsr4Runtime {
                 .provider
                 .as_ref()
                 .map_or_else(|| "0x0".to_owned(), |p| provider_id_text(p.id));
-            return format!(
+            format!(
                 "FSR4: ready provider='{provider}' (id={id}) maxUpscale={}x{} flags=0x{:x} \
                  enabled={} active={} frames={}",
                 context.max_upscale.0,
@@ -739,16 +782,21 @@ impl Fsr4Runtime {
                 u8::from(self.effective_enabled()),
                 u8::from(self.is_active()),
                 self.frames
-            );
-        }
-        if let Some(reason) = self.last_error() {
-            return format!("FSR4: unavailable: {reason}");
-        }
-        if self.library.is_some() {
-            return "FSR4: loader loaded; no context (call dx12Fsr4IsAvailable with a device)"
-                .to_owned();
-        }
-        "FSR4: not initialised (no FidelityFX runtime probe yet)".to_owned()
+            )
+        } else if let Some(reason) = self.last_error() {
+            format!("FSR4: unavailable: {reason}")
+        } else if self.library.is_some() {
+            "FSR4: loader loaded; no context (call dx12Fsr4IsAvailable with a device)".to_owned()
+        } else {
+            "FSR4: not initialised (no FidelityFX runtime probe yet)".to_owned()
+        };
+        line.push_str(&format!(
+            " | tuning_requested={} pending_next_context={} applied_to_current_context={}",
+            self.tuning.summary(),
+            u8::from(self.tuning_pending),
+            self.tuning_applied.as_deref().unwrap_or("(no context)")
+        ));
+        line
     }
 
     /// Destroy the context; the library stays loaded (never `FreeLibrary`).
@@ -761,6 +809,7 @@ impl Fsr4Runtime {
             evidence("[dx12-fsr] context destroyed (runtime DLL intentionally stays loaded)");
         }
         self.needs_reset = true;
+        self.tuning_applied = None;
     }
 
     fn log_versions_once(&mut self, device: &ID3D12Device) {
@@ -1019,6 +1068,59 @@ mod tests {
         let status = runtime.status_text();
         assert!(!status.contains("ready"), "{status}");
         assert!(!status.contains("active=1"), "{status}");
+    }
+
+    #[test]
+    fn provider_tuning_setter_is_default_neutral_clamped_and_reports_pending() {
+        let mut runtime = Fsr4Runtime::new();
+        // Neutralise any host environment overrides so this test pins the default path.
+        for key in UpscaleKey::ALL {
+            runtime
+                .set_provider_tuning(key.index() as i32, None)
+                .unwrap();
+        }
+        let before = runtime.provider_tuning().summary();
+        assert!(runtime.provider_tuning().is_empty(), "{before}");
+
+        // Repeating an unset key must not change the runtime or its status.
+        let status_before_repeat = runtime.status_text();
+        runtime
+            .set_provider_tuning(UpscaleKey::VelocityFactor.index() as i32, None)
+            .unwrap();
+        assert_eq!(runtime.status_text(), status_before_repeat);
+
+        runtime
+            .set_provider_tuning(UpscaleKey::VelocityFactor.index() as i32, Some(2.0))
+            .unwrap();
+        assert_eq!(
+            runtime.provider_tuning().get(UpscaleKey::VelocityFactor),
+            Some(1.0),
+            "the runtime stores the clamped wrapper value"
+        );
+        let status = runtime.status_text();
+        assert!(status.contains("velocity-factor=1.000000"), "{status}");
+        assert!(status.contains("pending_next_context=1"), "{status}");
+        assert!(status.contains("(no context)"), "{status}");
+
+        runtime
+            .set_provider_tuning(UpscaleKey::VelocityFactor.index() as i32, None)
+            .unwrap();
+        assert!(runtime.provider_tuning().is_empty());
+        assert!(
+            runtime
+                .set_provider_tuning(99, Some(0.5))
+                .unwrap_err()
+                .to_string()
+                .contains("outside")
+        );
+        assert!(
+            runtime
+                .set_provider_tuning(
+                    UpscaleKey::ReactivenessScale.index() as i32,
+                    Some(f32::INFINITY)
+                )
+                .is_err()
+        );
     }
 
     #[test]

@@ -160,6 +160,43 @@ public class Dx12Config {
      */
     private static final String KEY_HDR_PAPER_WHITE = "hdr_paper_white_nits";
 
+    // ---- FFX provider tuning (F-010/F-011/F-014) --------------------------------
+    // Each value is a slider position: 0 keeps the provider's own default (no
+    // ffxConfigure call); 1..FFX_TUNING_POSITION_MAX maps linearly over the
+    // wrapper's documented range for that key. The effect/key ordinals are the
+    // dx12FfxSetProviderTuning(effect, key, value) JNI protocol.
+    /** dx12FfxSetProviderTuning effect selector: FSR 4 upscaler. */
+    public static final int FFX_TUNING_EFFECT_FSR4 = 0;
+    /** dx12FfxSetProviderTuning effect selector: Ray Regeneration denoiser. */
+    public static final int FFX_TUNING_EFFECT_RR = 1;
+    /** Highest slider position; maps exactly to the key's upper bound. */
+    public static final int FFX_TUNING_POSITION_MAX = 101;
+    private static final String[][] FFX_TUNING_KEYS = {
+        {
+            "fsr4_velocity_factor",
+            "fsr4_reactiveness_scale",
+            "fsr4_shading_change_scale",
+            "fsr4_accumulation_added_per_frame",
+            "fsr4_min_disocclusion_accumulation",
+        },
+        {
+            "rr_cross_bilateral_normal_strength",
+            "rr_stability_bias",
+            "rr_max_radiance",
+            "rr_radiance_clip_std_k",
+            "rr_gaussian_kernel_relaxation",
+            "rr_disocclusion_threshold",
+        },
+    };
+    private static final float[][] FFX_TUNING_MIN = {
+        {0.0f, 0.0f, 0.0f, 0.0f, -1.0f},
+        {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+    };
+    private static final float[][] FFX_TUNING_MAX = {
+        {1.0f, 1_000_000.0f, 1_000_000.0f, 1.0f, 1.0f},
+        {1.0f, 1.0f, 1_000_000.0f, 100.0f, 1.0f, 1.0f},
+    };
+
     /** LOD è·ç¦»æ»‘å—çš„ä¸‹é™ï¼ˆåŒºå—ï¼‰ã€‚ */
     public static final int LOD_DISTANCE_MIN = 32;
     /** LOD è·ç¦»æ»‘å—çš„ä¸Šé™ï¼ˆåŒºå—ï¼‰ï¼›å–è¯¥å€¼è¡¨ç¤ºã€Œä¸é™åˆ¶ã€ï¼Œå³æ¸²æŸ“åˆ°å‡ ä½•é¢„ç®—å…è®¸çš„æœ€è¿œå¤„ã€‚ */
@@ -427,6 +464,11 @@ public class Dx12Config {
     private int hdr = 1;
     /** SDR white in the HDR10 signal, nits (203 = Windows SDR reference white). */
     private int hdrPaperWhiteNits = 203;
+    /** Slider positions for the FFX provider tuning keys; 0 = provider default. */
+    private final int[][] ffxTuning = {
+        new int[FFX_TUNING_KEYS[0].length],
+        new int[FFX_TUNING_KEYS[1].length],
+    };
 
 
     private Dx12Config() {
@@ -703,6 +745,80 @@ public class Dx12Config {
             com.xgdt.dx12.dx12.Dx12Backend.pushHdrConfig();
         } catch (Throwable ignored) {
         }
+    }
+
+    // ---- FFX provider tuning ----------------------------------------------------
+
+    /** Number of single-float provider tuning keys for one effect selector. */
+    public static int ffxTuningKeyCount(int effect) {
+        if (effect < 0 || effect >= FFX_TUNING_KEYS.length) {
+            return 0;
+        }
+        return FFX_TUNING_KEYS[effect].length;
+    }
+
+    /** Translation key stem ("options.redstonerender.<config_key>") for one tuning control. */
+    public static String ffxTuningTranslationKey(int effect, int key) {
+        if (effect < 0 || effect >= FFX_TUNING_KEYS.length
+            || key < 0 || key >= FFX_TUNING_KEYS[effect].length) {
+            throw new IllegalArgumentException("unknown FFX tuning key " + effect + "/" + key);
+        }
+        return "options.redstonerender." + FFX_TUNING_KEYS[effect][key];
+    }
+
+    /**
+     * Slider position (0..101) to wrapper value. Position 0 has no value (the
+     * provider default is kept); position 1 is the key's lower bound and
+     * position 101 its upper bound. All ranges are the wrapper's documented
+     * finite bounds, identical to provider_tuning.rs on the native side.
+     */
+    public static float ffxTuningValueAt(int effect, int key, int position) {
+        if (effect < 0 || effect >= FFX_TUNING_KEYS.length
+            || key < 0 || key >= FFX_TUNING_KEYS[effect].length) {
+            return Float.NaN;
+        }
+        if (position <= 0) {
+            return Float.NaN;
+        }
+        int p = Math.min(FFX_TUNING_POSITION_MAX, position);
+        float low = FFX_TUNING_MIN[effect][key];
+        float high = FFX_TUNING_MAX[effect][key];
+        return low + (high - low) * ((p - 1) / (float) (FFX_TUNING_POSITION_MAX - 1));
+    }
+
+    /** Current slider position for one tuning key (0 = provider default). */
+    public int getFfxTuningPosition(int effect, int key) {
+        if (effect < 0 || effect >= ffxTuning.length
+            || key < 0 || key >= ffxTuning[effect].length) {
+            return 0;
+        }
+        return ffxTuning[effect][key];
+    }
+
+    /**
+     * Current override value for one tuning key, or {@code Float.NaN} when the
+     * slider is at "provider default" (the native side treats NaN as "clear
+     * this override and make no ffxConfigure call").
+     */
+    public float getFfxTuningValue(int effect, int key) {
+        return ffxTuningValueAt(effect, key, getFfxTuningPosition(effect, key));
+    }
+
+    /**
+     * Set one tuning slider, clamp to 0..101, and persist. The settings screen
+     * calls {@code Dx12Backend.pushFfxProviderTuning()} afterwards (and backend
+     * init pushes the whole table), so a headless config edit does not load
+     * native code as a side effect.
+     */
+    public void setFfxTuningPosition(int effect, int key, int position) {
+        if (effect < 0 || effect >= ffxTuning.length
+            || key < 0 || key >= ffxTuning[effect].length) {
+            throw new IllegalArgumentException("unknown FFX tuning key " + effect + "/" + key);
+        }
+        int clamped = Math.max(0, Math.min(FFX_TUNING_POSITION_MAX, position));
+        ffxTuning[effect][key] = clamped;
+        props.setProperty(FFX_TUNING_KEYS[effect][key], String.valueOf(clamped));
+        save();
     }
 
     public void setRtDenoisePenumbra(int tenths) {
@@ -1090,6 +1206,14 @@ public class Dx12Config {
                     parseInt(props.getProperty(KEY_HDR, "1"), 1)));
                 hdrPaperWhiteNits = Math.max(80, Math.min(2000,
                     parseInt(props.getProperty(KEY_HDR_PAPER_WHITE, "203"), 203)));
+                for (int effect = 0; effect < FFX_TUNING_KEYS.length; effect++) {
+                    for (int key = 0; key < FFX_TUNING_KEYS[effect].length; key++) {
+                        ffxTuning[effect][key] = Math.max(0, Math.min(
+                            FFX_TUNING_POSITION_MAX,
+                            parseInt(props.getProperty(
+                                FFX_TUNING_KEYS[effect][key], "0"), 0)));
+                    }
+                }
                 LOGGER.info("[dx12-wm] Config loaded: aa_mode={} render_scale={} upscale_mode={} frame_gen={} lod={} lod_distance={} lod_quality={} lod_cache={} hud_native={} rt_shadows={} rt_shadow_strength={} rt_denoise={} rt_denoise_penumbra={} rt_hand_denoise={} rt_hand_denoise_strength={} rt_sun_angle={} rt_samples={} rt_nrc={} nrc_res_div={} nrc_train_samples={} nrc_train_every={} nrc_holdout={} nrc_debug_view={} nrc_gain={} nrc_albedo={} nrc_roughness={} nrc_learning_rate={} nrc_lr_halflife={} nrc_bbox_snap={} nrc_reset_bbox={} amd_fg={} fg_interp_gate_px={}",
                     aaMode, renderScale, upscaleMode, frameGen,
                     lodEnabled, lodDistance, lodQuality, lodCache, hudNative,
@@ -1160,6 +1284,11 @@ public class Dx12Config {
                 props.setProperty(KEY_FG_INTERP_GATE_PX, String.valueOf(fgInterpGatePx));
                 props.setProperty(KEY_HDR, String.valueOf(hdr));
                 props.setProperty(KEY_HDR_PAPER_WHITE, String.valueOf(hdrPaperWhiteNits));
+                for (int effect = 0; effect < FFX_TUNING_KEYS.length; effect++) {
+                    for (String tuningKey : FFX_TUNING_KEYS[effect]) {
+                        props.setProperty(tuningKey, "0");
+                    }
+                }
                 save(); // save defaults
             }
         } catch (Exception e) {

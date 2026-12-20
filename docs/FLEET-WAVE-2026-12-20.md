@@ -228,3 +228,44 @@ New docs: `renderer/docs/P-020d-CUTOUT.md`; new bench scenarios
   .9800 / resolved .9440, clean capture
   [evidence/fleet-trilinear-perf-20261220.png](evidence/fleet-trilinear-perf-20261220.png) and live
   [evidence/fleet-round3-live-20261220.webp](evidence/fleet-round3-live-20261220.webp).
+
+## Goal round 4 — primary dielectric transport/optical classes + provider tuning UI
+
+- **P-022a explicit optical class + primary dielectric transport** (`optics-transport`):
+  `BlockMaterialLibrary.OpticalClass` adds stable codes UNKNOWN=0, OPAQUE=1, WATER=2,
+  FLOWING_WATER=3, GLASS=4, STAINED_GLASS=5, ICE=6, LEAVES_CUTOUT=7, classified from block keys
+  and 26.4 fluid state; encoded in material flag bits 4..7 shared with native
+  `materials.rs::OpticalClass` while preserving legacy glass (bit 2) and foliage (bit 3) bits.
+  Layer-2 primary hits now select IOR/roughness/absorption/thickness per class (water 1.33/0.02,
+  flowing 1.33/0.04, glass 1.50/0.06, stained/tinted 1.50/0.08, ice 1.31/0.16), use the real
+  hit-attribute/BlockFaceNormal normal instead of hardcoded +Y, exact unpolarized Fresnel at
+  entry/exit/TIR, GGX-perturbed reflection direction, a bounded ≤4 exit loop that follows TIR and
+  rejects foreign-medium exits, and Beer-Lambert absorption across internal distance. The entry
+  split still obeys the RR 1.2.1 albedo-free guide contract. Tests cover class matrix/flag packing,
+  per-class optics, Fresnel/F0/grazing/TIR symmetry, energy conservation, exit validation and
+  shader tokens. Limits: primary medium only (secondary rays still trace opaque TLAS), no
+  non-TIR internal reflection, waterlogged/layered media and per-dye stained-glass absorption
+  not modelled. Doc `renderer/docs/P-022a-OPTICS.md`.
+- **F-010/F-011/F-014 provider tuning in config + own UI** (`ffx-tuning-ui`): 11 new single-float
+  config keys stored as slider positions 0..101 (0 = provider default, no native override and no
+  ffxConfigure call): FSR4 velocity factor, reactiveness scale, shading change scale, accumulation
+  added/frame, min disocclusion accumulation; RR cross-bilateral normal strength, stability bias,
+  max radiance, radiance clip std K, Gaussian kernel relaxation, disocclusion threshold. New
+  "Provider Tuning (FSR 4 / Ray Regeneration)" section with en/zh labels and honest tooltips.
+  New additive ABI v2 export `dx12FfxSetProviderTuning(int effect, int key, float value)`:
+  effect 0 FSR4 / 1 RR, key = SDK enum ordinal, finite value validated/clamped, NaN clears,
+  infinity/bad keys rejected and logged. Overrides are pushed from backend init/sliders, stored on
+  both RR runtimes, and applied at next provider context creation
+  (`tuning_requested`/`pending_next_context`/`applied_to_current_context` status fields);
+  RR default queries still log 7/7. ABI regenerated; `gen_abi.py --check` OK (`java=202`,
+  `exports=199`, `manifest=204`, `unaccounted=0`). Doc `renderer/docs/FFX-PROVIDER-TUNING.md`.
+  Limits: not live-applied to an existing context; RR debug-view depth-bounds pair excluded;
+  in-world provider acceptance/visual effect of overrides not yet measured (defaults exercised).
+- **Runtime check `fleet-optics-ui`:** DLL `1c80e11b3f012507`; max-quality all-on:
+  `pathTrace=731/737`, `nrcPath=731/731`, **34.1 rendered fps** at native 2560×1440, masks raw
+  .9800/resolved .9430, clean capture
+  [evidence/fleet-optics-ui-20261220.png](evidence/fleet-optics-ui-20261220.png) and live
+  [evidence/fleet-round4-live-20261220.webp](evidence/fleet-round4-live-20261220.webp). Provider
+  diag shows `provider defaults ... queried=7/7 failed=0 | ...` and `tuning: off` with no
+  overrides configured — defaults safely preserved. Tests: `redstone-rt` **189**, `redstone-ffx`
+  **139**, `redstone-native` 85 + 22 ignored, shaders 27+12+8+1, Java **95/95**, ABI check OK.

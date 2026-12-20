@@ -2188,6 +2188,32 @@ impl Bridge {
         self.fsr4.set_config(enabled, quality);
     }
 
+    /// `dx12FfxSetProviderTuning`: store/clear one FSR4 or Ray Regeneration override.
+    ///
+    /// The override is applied when the provider context is next created (the status line says
+    /// so explicitly). `value` NaN clears the override; no provider call is made here.
+    fn set_ffx_provider_tuning(
+        &mut self,
+        effect: i32,
+        key: i32,
+        value: f32,
+    ) -> Result<(), FfxError> {
+        use redstone_ffx::provider_tuning::{FFX_TUNING_EFFECT_FSR4, FFX_TUNING_EFFECT_RR};
+        let value = if value.is_nan() { None } else { Some(value) };
+        match effect {
+            FFX_TUNING_EFFECT_FSR4 => self.fsr4.set_provider_tuning(key, value),
+            FFX_TUNING_EFFECT_RR => {
+                self.rayregen_path_trace.set_provider_tuning(key, value)?;
+                self.rayregen.set_provider_tuning(key, value)
+            }
+            other => Err(FfxError::Argument {
+                message: format!(
+                    "FFX provider tuning effect {other} is unknown (0 = FSR4, 1 = RayRegen)"
+                ),
+            }),
+        }
+    }
+
     /// `dx12Fsr4SetPresentInputs`: record the push once per change.
     fn fsr4_set_present_inputs(
         &mut self,
@@ -9269,6 +9295,19 @@ pub(crate) fn fsr4_status() -> String {
         .unwrap_or_else(|_| "FSR4: bridge unavailable".to_owned())
 }
 
+/// `dx12FfxSetProviderTuning`: store/clear a provider tuning override for the next context.
+pub(crate) fn ffx_set_provider_tuning(effect: i32, key: i32, value: f32) {
+    let _ = with_bridge(|bridge| {
+        if let Err(error) = bridge.set_ffx_provider_tuning(effect, key, value) {
+            evidence(format!(
+                "[dx12-ffx] provider tuning rejected (effect={effect} key={key} value={value}): \
+                 {error}"
+            ));
+        }
+        Ok(())
+    });
+}
+
 /// `dx12RtDenoiseConfigure`: push the Java Ray Regeneration config.
 pub(crate) fn rt_denoise_configure(enabled: bool, signal: i32, penumbra_tenths: i32) {
     let _ = with_bridge(|bridge| {
@@ -12388,6 +12427,73 @@ mod tests {
 
         // The present path is deferred, not falsely successful.
         assert!(!bridge.fsr4_present(1, 2, 3, 4, 5, 857, 482));
+    }
+
+    #[test]
+    fn ffx_provider_tuning_jni_protocol_clamps_clears_and_never_calls_without_overrides() {
+        let mut bridge = Bridge::default();
+        // Default state: no requested overrides, nothing pending, and no context claim.
+        let fsr4_default = bridge.fsr4_status();
+        assert!(
+            fsr4_default.contains("pending_next_context=0"),
+            "{fsr4_default}"
+        );
+        assert!(
+            fsr4_default.contains("applied_to_current_context=(no context)"),
+            "{fsr4_default}"
+        );
+        let rr_default = bridge.rt_denoise_status();
+        assert!(
+            rr_default.contains("pending_next_context=0"),
+            "{rr_default}"
+        );
+        assert!(
+            rr_default.contains("applied_to_current_context=(no context)"),
+            "{rr_default}"
+        );
+
+        // FSR4 effect = 0, key 0 = velocity-factor. A finite value is clamped and stored.
+        bridge.set_ffx_provider_tuning(0, 0, 2.0).unwrap();
+        let status = bridge.fsr4_status();
+        assert!(status.contains("velocity-factor=1.000000"), "{status}");
+        assert!(status.contains("pending_next_context=1"), "{status}");
+        assert!(
+            status.contains("applied_to_current_context=(no context)"),
+            "{status}"
+        );
+        assert!(
+            bridge.session.is_none(),
+            "pushing tuning must not create a D3D12 device or provider context"
+        );
+        // Repeating the same clamped value is not a new request.
+        let before = bridge.fsr4_status();
+        bridge.set_ffx_provider_tuning(0, 0, 5.0).unwrap();
+        assert_eq!(bridge.fsr4_status(), before);
+        // NaN is the JNI clear protocol and returns the key to provider-default (no override).
+        bridge.set_ffx_provider_tuning(0, 0, f32::NAN).unwrap();
+        assert!(bridge.fsr4.provider_tuning().is_empty());
+        assert!(bridge.fsr4_status().contains("tuning_requested=off"));
+        // Infinity and out-of-range keys are rejected without changing stored tuning.
+        assert!(bridge.set_ffx_provider_tuning(0, 1, f32::INFINITY).is_err());
+        assert!(bridge.set_ffx_provider_tuning(0, 5, 0.5).is_err());
+        assert!(bridge.fsr4.provider_tuning().is_empty());
+
+        // RayRegen effect = 1, key 1 = stability-bias; both the live and path-trace runtimes
+        // receive it so a context created by either route honours the same settings.
+        bridge.set_ffx_provider_tuning(1, 1, 0.75).unwrap();
+        assert_eq!(bridge.rayregen.provider_tuning().len(), 1);
+        assert_eq!(bridge.rayregen_path_trace.provider_tuning().len(), 1);
+        let status = bridge.rt_denoise_status();
+        assert!(status.contains("stability-bias=0.750000"), "{status}");
+        assert!(status.contains("pending_next_context=1"), "{status}");
+        // The RR debug depth-bounds key needs two floats and is rejected by this setter.
+        assert!(bridge.set_ffx_provider_tuning(1, 6, 1.0).is_err());
+        bridge.set_ffx_provider_tuning(1, 1, f32::NAN).unwrap();
+        assert!(bridge.rayregen.provider_tuning().is_empty());
+        assert!(bridge.rayregen_path_trace.provider_tuning().is_empty());
+        // Unknown effect selector is rejected.
+        assert!(bridge.set_ffx_provider_tuning(7, 0, 0.5).is_err());
+        assert!(bridge.session.is_none());
     }
 
     #[test]

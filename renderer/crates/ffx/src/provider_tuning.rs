@@ -2,9 +2,10 @@
 //! (denoiser).
 //!
 //! The live renderer keeps every provider-visible default unchanged unless the operator explicitly
-//! sets one of the environment variables listed on [`DenoiserKey`] / [`UpscaleKey`]. The runtime
-//! reads those variables once, at construction, and only calls `ffxConfigure` for keys that were
-//! actually supplied. Ray Regeneration defaults are queried with
+//! sets one of the environment variables listed on [`DenoiserKey`] / [`UpscaleKey`] or pushes a
+//! key from the Java settings screen (`dx12FfxSetProviderTuning`). Overrides are stored on the
+//! runtime and only handed to `ffxConfigure` for keys that were actually supplied, when the
+//! provider context is next created. Ray Regeneration defaults are queried with
 //! `ffxQueryDescDenoiserGetDefaultKeyValue` after each context creation and logged once; that query
 //! does not alter provider state.
 //!
@@ -31,6 +32,11 @@ use crate::api::{
     DispatchDescDenoiserDebugView, FfxApiDimensions2D, FfxApiFloatBounds, FfxApiHeader,
     FfxApiMessage, FfxApiResource, QueryDescDenoiserGetDefaultKeyValue,
 };
+
+/// `dx12FfxSetProviderTuning` effect selector for FSR 4 upscaling.
+pub const FFX_TUNING_EFFECT_FSR4: i32 = 0;
+/// `dx12FfxSetProviderTuning` effect selector for Ray Regeneration.
+pub const FFX_TUNING_EFFECT_RR: i32 = 1;
 
 // ---------------------------------------------------------------------------------------------
 // Denoiser (Ray Regeneration 1.2.1)
@@ -85,6 +91,21 @@ impl DenoiserKey {
     #[must_use]
     pub const fn index(self) -> usize {
         (self.id() - 1) as usize
+    }
+
+    /// Map the Java/native tuning key ordinal (SDK enum order, 0..=6) back to a key.
+    #[must_use]
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::CrossBilateralNormalStrength),
+            1 => Some(Self::StabilityBias),
+            2 => Some(Self::MaxRadiance),
+            3 => Some(Self::RadianceClipStdK),
+            4 => Some(Self::GaussianKernelRelaxation),
+            5 => Some(Self::DisocclusionThreshold),
+            6 => Some(Self::DebugViewLinearDepthBounds),
+            _ => None,
+        }
     }
 
     /// Log spelling (matches the SDK key suffix in lower kebab case).
@@ -528,6 +549,37 @@ impl RrTuning {
             .count()
     }
 
+    /// Store or clear one float-key override. `None` removes the override, so the next provider
+    /// context keeps its own default for that key. A supplied value is validated and clamped
+    /// exactly like an environment override. Returns whether the stored override changed; an
+    /// unchanged repeat must not call `ffxConfigure` again.
+    ///
+    /// The debug-view depth-bounds key needs a two-float value and is therefore not reachable
+    /// through this single-float setter.
+    pub fn set_float(&mut self, key: DenoiserKey, raw: Option<f32>) -> Result<bool, FfxError> {
+        if key.is_bounds() {
+            return Err(FfxError::Argument {
+                message: format!(
+                    "RayRegen tuning '{}' is a bounds key and is not exposed through the \
+                     single-float setter",
+                    key.name()
+                ),
+            });
+        }
+        let next = match raw {
+            Some(raw) => {
+                let request = DenoiserConfigureRequest::float(key, raw)?;
+                Some(request.value())
+            }
+            None => None,
+        };
+        if self.overrides[key.index()] == next {
+            return Ok(false);
+        }
+        self.overrides[key.index()] = next;
+        Ok(true)
+    }
+
     /// Set overrides in SDK enum order, ready for `ffxConfigure`.
     pub fn entries(&self) -> impl Iterator<Item = (DenoiserKey, DenoiserValue)> + '_ {
         DenoiserKey::ALL
@@ -543,7 +595,7 @@ impl RrTuning {
             .map(|(key, value)| format!("{}={}", key.name(), value.display()))
             .collect();
         if parts.is_empty() {
-            "off (no DX12_RR_* tuning variables set)".to_owned()
+            "off (no RayRegen tuning overrides; provider defaults kept)".to_owned()
         } else {
             parts.join("; ")
         }
@@ -655,6 +707,19 @@ impl UpscaleKey {
     #[must_use]
     pub const fn index(self) -> usize {
         self.id() as usize
+    }
+
+    /// Map the Java/native tuning key ordinal (SDK enum order, 0..=4) back to a key.
+    #[must_use]
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::VelocityFactor),
+            1 => Some(Self::ReactivenessScale),
+            2 => Some(Self::ShadingChangeScale),
+            3 => Some(Self::AccumulationAddedPerFrame),
+            4 => Some(Self::MinDisocclusionAccumulation),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -815,6 +880,22 @@ impl Fsr4Tuning {
             .count()
     }
 
+    /// Store or clear one FSR4 override. `None` removes the override, so the next provider context
+    /// keeps its own default for that key. A supplied value is validated and clamped exactly like
+    /// an environment override. Returns whether the stored override changed; an unchanged repeat
+    /// must not call `ffxConfigure` again.
+    pub fn set(&mut self, key: UpscaleKey, raw: Option<f32>) -> Result<bool, FfxError> {
+        let next = match raw {
+            Some(raw) => Some(UpscaleConfigureRequest::new(key, raw)?.value()),
+            None => None,
+        };
+        if self.overrides[key.index()] == next {
+            return Ok(false);
+        }
+        self.overrides[key.index()] = next;
+        Ok(true)
+    }
+
     /// Set overrides in SDK enum order, ready for `ffxConfigure`.
     pub fn entries(&self) -> impl Iterator<Item = (UpscaleKey, f32)> + '_ {
         UpscaleKey::ALL
@@ -830,7 +911,7 @@ impl Fsr4Tuning {
             .map(|(key, value)| format!("{}={value:.6}", key.name()))
             .collect();
         if parts.is_empty() {
-            "off (no DX12_FSR4_* tuning variables set)".to_owned()
+            "off (no FSR4 tuning overrides; provider defaults kept)".to_owned()
         } else {
             parts.join("; ")
         }
@@ -1416,6 +1497,118 @@ mod tests {
         assert_eq!(report.failures[0].0, "velocity-factor");
         assert!(report.failures[0].1.contains("unknown descType"));
         assert!(report.summary().contains("velocity-factor=FAILED("));
+    }
+
+    #[test]
+    fn provider_tuning_key_ordinals_match_the_sdk_enum_order() {
+        let rr: Vec<DenoiserKey> = (0..7)
+            .map(|index| DenoiserKey::from_index(index).expect("known RR key"))
+            .collect();
+        assert_eq!(rr, DenoiserKey::ALL);
+        assert_eq!(DenoiserKey::from_index(-1), None);
+        assert_eq!(DenoiserKey::from_index(7), None);
+        let fsr4: Vec<UpscaleKey> = (0..5)
+            .map(|index| UpscaleKey::from_index(index).expect("known FSR4 key"))
+            .collect();
+        assert_eq!(fsr4, UpscaleKey::ALL);
+        assert_eq!(UpscaleKey::from_index(-1), None);
+        assert_eq!(UpscaleKey::from_index(5), None);
+        assert_eq!(FFX_TUNING_EFFECT_FSR4, 0);
+        assert_eq!(FFX_TUNING_EFFECT_RR, 1);
+    }
+
+    #[test]
+    fn setter_is_default_neutral_clamps_and_reports_only_real_changes() {
+        let mut fsr4 = Fsr4Tuning::default();
+        assert!(fsr4.is_empty(), "default Fsr4Tuning has no overrides");
+        assert!(
+            !fsr4.set(UpscaleKey::VelocityFactor, None).unwrap(),
+            "clearing an unset key must be a no-op"
+        );
+        assert!(
+            fsr4.set(UpscaleKey::VelocityFactor, Some(2.0)).unwrap(),
+            "a new override is a change"
+        );
+        assert_eq!(fsr4.get(UpscaleKey::VelocityFactor), Some(1.0));
+        assert!(
+            !fsr4.set(UpscaleKey::VelocityFactor, Some(5.0)).unwrap(),
+            "repeating the same clamped value must not reconfigure"
+        );
+        assert!(fsr4.set(UpscaleKey::VelocityFactor, Some(0.25)).unwrap());
+        assert_eq!(fsr4.get(UpscaleKey::VelocityFactor), Some(0.25));
+        assert!(
+            fsr4.set(UpscaleKey::VelocityFactor, None).unwrap(),
+            "clearing a set override is a change"
+        );
+        assert!(fsr4.is_empty());
+        assert!(!fsr4.set(UpscaleKey::VelocityFactor, None).unwrap());
+        assert!(
+            fsr4.set(UpscaleKey::MinDisocclusionAccumulation, Some(f32::NAN))
+                .is_err(),
+            "NaN is reserved for the JNI clear protocol and must never reach the provider"
+        );
+        assert_eq!(
+            fsr4.set(UpscaleKey::MinDisocclusionAccumulation, Some(-9.0))
+                .unwrap(),
+            true
+        );
+        assert_eq!(
+            fsr4.get(UpscaleKey::MinDisocclusionAccumulation),
+            Some(-1.0)
+        );
+
+        let mut rr = RrTuning::default();
+        assert!(rr.is_empty());
+        assert!(!rr.set_float(DenoiserKey::StabilityBias, None).unwrap());
+        assert!(rr.set_float(DenoiserKey::StabilityBias, Some(4.0)).unwrap());
+        assert_eq!(
+            rr.get(DenoiserKey::StabilityBias),
+            Some(DenoiserValue::Float(1.0))
+        );
+        assert!(
+            !rr.set_float(DenoiserKey::StabilityBias, Some(1.0)).unwrap(),
+            "same clamped value must be a no-op"
+        );
+        assert_eq!(
+            rr.set_float(DenoiserKey::RadianceClipStdK, Some(f32::INFINITY))
+                .is_err(),
+            true
+        );
+        assert!(
+            rr.set_float(DenoiserKey::RadianceClipStdK, Some(500.0))
+                .unwrap()
+        );
+        assert_eq!(
+            rr.get(DenoiserKey::RadianceClipStdK),
+            Some(DenoiserValue::Float(100.0))
+        );
+        assert!(
+            rr.set_float(DenoiserKey::DebugViewLinearDepthBounds, Some(1.0))
+                .is_err(),
+            "the bounds key needs two floats and is not reachable through this setter"
+        );
+        assert!(rr.set_float(DenoiserKey::StabilityBias, None).unwrap());
+        assert_eq!(rr.get(DenoiserKey::StabilityBias), None);
+        assert_eq!(rr.len(), 1);
+
+        let mut calls = 0usize;
+        let empty_fsr4 = Fsr4Tuning::default();
+        let report = apply_fsr4_tuning_with(&empty_fsr4, |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 0, "default tuning must never call ffxConfigure");
+        assert_eq!(report.attempted, 0);
+        assert!(report.all_ok());
+        let mut rr_calls = 0usize;
+        let empty_rr = RrTuning::default();
+        let report = apply_rr_tuning_with(&empty_rr, |_, _| {
+            rr_calls += 1;
+            Ok(())
+        });
+        assert_eq!(rr_calls, 0, "default tuning must never call ffxConfigure");
+        assert_eq!(report.attempted, 0);
+        assert!(report.all_ok());
     }
 
     #[test]

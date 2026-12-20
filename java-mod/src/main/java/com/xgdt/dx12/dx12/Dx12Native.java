@@ -1277,6 +1277,25 @@ public final class Dx12Native {
      */
     public static native void dx12Fsr4SetConfig(boolean enabled, int quality);
 
+    /**
+     * Push one FidelityFX provider tuning override for the next provider context.
+     *
+     * <p>{@code effect} selects the provider: {@code 0} = FSR 4 upscaler, {@code 1} = Ray
+     * Regeneration denoiser. {@code key} is the key's zero-based ordinal in the SDK's enum order
+     * (FSR4: 0 velocity-factor, 1 reactiveness-scale, 2 shading-change-scale,
+     * 3 accumulation-added-per-frame, 4 min-disocclusion-accumulation; RayRegen: 0
+     * cross-bilateral-normal-strength, 1 stability-bias, 2 max-radiance, 3 radiance-clip-std-k,
+     * 4 gaussian-kernel-relaxation, 5 disocclusion-threshold). The debug-view depth-bounds key
+     * (6) needs two floats and is not exposed through this single-float setter.
+     *
+     * <p>A finite {@code value} is validated and clamped by the wrapper and stored as an
+     * override; {@code Float.NaN} clears the override so the provider's own default is kept.
+     * Values are applied with {@code ffxConfigure} when the provider context is next created
+     * (the running context and its GPU work are never touched). Repeating the same value is a
+     * no-op, and with no overrides no {@code ffxConfigure} call is made.
+     */
+    public static native void dx12FfxSetProviderTuning(int effect, int key, float value);
+
     // ------------------------------------------------------------------
     // AMD FSR Frame Generation 4.0.2ï¼ˆffx-api swapchain å˜ä½“ï¼‰
     // ------------------------------------------------------------------

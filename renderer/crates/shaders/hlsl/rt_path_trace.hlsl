@@ -44,11 +44,18 @@
 //     re-modulated and keep the carrier sky.
 //
 // This file is a research prototype, not the final renderer:
-//   * normals are inferred from block-grid faces (wrong for arbitrary meshes);
+//   * normals prefer per-face hit attributes; without them they fall back to
+//     block-grid faces (wrong for arbitrary meshes);
 //   * materials are one proxy row per TLAS instance, not yet the LabPBR grid or
 //     atlas texture per hit;
-//   * the water TLAS only seeds a primary Fresnel-reflecting surface. Water
-//     refraction/transmission and secondary water are not modelled;
+//   * P-022a primary dielectric transport: layer-2 hits consume the explicit optical
+//     class in material flags bits 4..7 (water/flowing water, glass, stained/tinted
+//     glass, ice) with per-class IOR/roughness/absorption, exact unpolarised Fresnel,
+//     real face normals (attributes, then block-face fallback; no hardcoded +Y),
+//     a bounded TIR/exit loop and a same-medium exit check. Only primary transport
+//     through the entered medium is modelled: secondary reflection/transmission and
+//     continuations still trace only the opaque TLAS, exit internal reflection is
+//     omitted, and layered/adjacent media beyond the exit family check are not tracked;
 //   * the sun/block lights are direct NEE at every path vertex. Environment is
 //     the shared single-scattering Rayleigh/Mie atmosphere (SkyRadiance: sun
 //     disk + glow + night stars, no clouds or textures) used by primary sky
@@ -65,7 +72,8 @@
 //   t4 LightGrid: StructuredBuffer<uint>, counts + candidate indices (same grid)
 //   t5 MaterialData: StructuredBuffer<uint>, packed LabPBR block-albedo lookup
 //      (12-word header + table/table-hash/flags/grids/section-hash words; uploaded from the
-//      material store's current snapshot by the native bridge)
+//      material store's current snapshot by the native bridge). Bits 4..7 of each row's
+//      flags carry the explicit optical class consumed by the primary dielectric branch.
 //   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic entity/particle proxies
 //   t7 HitAttributes: StructuredBuffer<HitAttributeRecord>, main-TLAS 112 B per-face records
 //   t8 HitAttributeInstances: StructuredBuffer<HitAttributeInstance>, main-TLAS 16 B per instance
@@ -959,10 +967,118 @@ float FresnelSchlick(float f0, float cosTheta)
 // Dielectric transport constants mirrored by the CPU contract in path_trace.rs.
 static const float WATER_IOR = 1.33;
 static const float GLASS_IOR = 1.50;
+static const float ICE_IOR = 1.31;
+static const float WATER_ROUGHNESS = 0.02;
+static const float FLOWING_WATER_ROUGHNESS = 0.04;
+static const float GLASS_ROUGHNESS = 0.06;
+static const float STAINED_GLASS_ROUGHNESS = 0.08;
+static const float ICE_ROUGHNESS = 0.16;
 static const float3 WATER_ABSORPTION = float3(0.55, 0.22, 0.12);
 static const float3 GLASS_ABSORPTION = float3(0.04, 0.035, 0.03);
+static const float3 STAINED_GLASS_ABSORPTION = float3(0.08, 0.07, 0.06);
+static const float3 ICE_ABSORPTION = float3(0.10, 0.05, 0.025);
 static const float WATER_MAX_THICKNESS = 6.0;
 static const float GLASS_MAX_THICKNESS = 1.0;
+static const float ICE_MAX_THICKNESS = 2.0;
+// Explicit optical class in material flags bits 4..7 (shared with Java/native materials.rs).
+#define RT_PATH_OPTICAL_CLASS_SHIFT 4u
+#define RT_PATH_OPTICAL_CLASS_MASK 0xFu
+#define RT_PATH_OPTICAL_UNKNOWN 0u
+#define RT_PATH_OPTICAL_OPAQUE 1u
+#define RT_PATH_OPTICAL_WATER 2u
+#define RT_PATH_OPTICAL_FLOWING_WATER 3u
+#define RT_PATH_OPTICAL_GLASS 4u
+#define RT_PATH_OPTICAL_STAINED_GLASS 5u
+#define RT_PATH_OPTICAL_ICE 6u
+#define RT_PATH_OPTICAL_LEAVES_CUTOUT 7u
+// Bounded primary dielectric exit loop: every iteration is one translucent TLAS hit, either a
+// TIR reflection or the accepted exit interface. Exhausting the loop abandons the ray inside.
+#define RT_PATH_DIELECTRIC_MAX_EXIT 4
+
+struct DielectricOptics
+{
+    uint opticalClass;
+    float ior;
+    float roughness;
+    float3 sigma;
+    float maxThickness;
+};
+
+// Explicit class selection for the layer-2 primary dielectric branch. Missing class bits keep
+// legacy compatibility: the old FLAG_GLASS bit means glass, everything else defaults to water.
+// Opaque/leaves classes cannot physically be layer-2 dielectric geometry; if they arrive here
+// they keep the legacy water fallback rather than inventing a new transport path.
+uint ResolveOpticalClass(uint blockFlags, bool hasBlock)
+{
+    if (!hasBlock) return RT_PATH_OPTICAL_WATER;
+    uint cls = (blockFlags >> RT_PATH_OPTICAL_CLASS_SHIFT) & RT_PATH_OPTICAL_CLASS_MASK;
+    if (cls == RT_PATH_OPTICAL_UNKNOWN)
+        cls = ((blockFlags & 4u) != 0u) ? RT_PATH_OPTICAL_GLASS : RT_PATH_OPTICAL_WATER;
+    if (cls == RT_PATH_OPTICAL_OPAQUE || cls == RT_PATH_OPTICAL_LEAVES_CUTOUT)
+        cls = RT_PATH_OPTICAL_WATER;
+    return cls;
+}
+
+DielectricOptics SelectDielectricOptics(uint blockFlags, bool hasBlock)
+{
+    DielectricOptics o;
+    o.opticalClass = ResolveOpticalClass(blockFlags, hasBlock);
+    o.ior = WATER_IOR;
+    o.roughness = WATER_ROUGHNESS;
+    o.sigma = WATER_ABSORPTION;
+    o.maxThickness = WATER_MAX_THICKNESS;
+    if (o.opticalClass == RT_PATH_OPTICAL_GLASS)
+    {
+        o.ior = GLASS_IOR;
+        o.roughness = GLASS_ROUGHNESS;
+        o.sigma = GLASS_ABSORPTION;
+        o.maxThickness = GLASS_MAX_THICKNESS;
+    }
+    else if (o.opticalClass == RT_PATH_OPTICAL_STAINED_GLASS)
+    {
+        o.ior = GLASS_IOR;
+        o.roughness = STAINED_GLASS_ROUGHNESS;
+        o.sigma = STAINED_GLASS_ABSORPTION;
+        o.maxThickness = GLASS_MAX_THICKNESS;
+    }
+    else if (o.opticalClass == RT_PATH_OPTICAL_ICE)
+    {
+        o.ior = ICE_IOR;
+        o.roughness = ICE_ROUGHNESS;
+        o.sigma = ICE_ABSORPTION;
+        o.maxThickness = ICE_MAX_THICKNESS;
+    }
+    else if (o.opticalClass == RT_PATH_OPTICAL_FLOWING_WATER)
+    {
+        o.roughness = FLOWING_WATER_ROUGHNESS;
+    }
+    return o;
+}
+
+// Medium families for the exit-face check: source/flowing water are one medium, clear/stained
+// glass are one medium, ice is its own. An exit face of another family is not crossed as air.
+uint OpticalMediumFamily(uint opticalClass)
+{
+    if (opticalClass == RT_PATH_OPTICAL_WATER || opticalClass == RT_PATH_OPTICAL_FLOWING_WATER)
+        return RT_PATH_OPTICAL_WATER;
+    if (opticalClass == RT_PATH_OPTICAL_GLASS || opticalClass == RT_PATH_OPTICAL_STAINED_GLASS)
+        return RT_PATH_OPTICAL_GLASS;
+    if (opticalClass == RT_PATH_OPTICAL_ICE) return RT_PATH_OPTICAL_ICE;
+    return RT_PATH_OPTICAL_UNKNOWN;
+}
+
+// Validate that the exit face's material row belongs to the medium entered at the primary hit.
+// Sample just inside the translucent block (Pe + Ne * eps points back toward the incoming side);
+// without a material grid/row keep the legacy single-interface fallback.
+bool ExitMatchesPrimaryMedium(uint entryClass, float3 Pe, float3 Ne)
+{
+    float3 exitAlbedo;
+    uint exitFlags = 0u;
+    const bool hasExitBlock = LookupLabPbrAlbedo(Pe + Ne * 0.01, exitAlbedo, exitFlags);
+    if (!hasExitBlock) return true;
+    const DielectricOptics exitOptics = SelectDielectricOptics(exitFlags, true);
+    return OpticalMediumFamily(entryClass) == OpticalMediumFamily(exitOptics.opticalClass);
+}
 
 float DielectricF0(float ior)
 {
@@ -983,6 +1099,19 @@ bool RefractDirection(float3 I, float3 N, float eta, out float3 T)
     }
     T = normalize(eta * I + (eta * cosI - sqrt(k)) * N);
     return true;
+}
+
+// Exact unpolarised Fresnel reflectance for a dielectric interface. `eta = n_from / n_to`
+// (entry air->glass is 1/1.5; exit glass->air is 1.5). Total internal reflection returns 1.
+float DielectricFresnel(float eta, float cosI)
+{
+    const float cosTheta = saturate(cosI);
+    const float sin2T = eta * eta * (1.0 - cosTheta * cosTheta);
+    if (sin2T >= 1.0) return 1.0;
+    const float cosT = sqrt(saturate(1.0 - sin2T));
+    const float rs = (eta * cosTheta - cosT) / max(eta * cosTheta + cosT, 1e-5);
+    const float rp = (cosTheta - eta * cosT) / max(cosTheta + eta * cosT, 1e-5);
+    return saturate(0.5 * (rs * rs + rp * rp));
 }
 
 // Beer-Lambert absorption through a bounded medium slab. Distance is clamped to the medium's
@@ -1363,35 +1492,49 @@ void PathTraceRayGen()
     float surfaceFootprint = 0.0;
     if (useWater)
     {
-        // Stage-C water/glass transport: dielectric Fresnel split between an outward reflection
-        // ray and an inward refracted ray through the medium to the first opaque hit (or sky),
-        // with Beer-Lambert absorption over the inside path. This is single-interface primary
-        // transport (not full exit-interface/caustic transport) and is bounded by the medium's
-        // maximum thickness below. Water and glass are distinguished by the LabPBR glass flag.
-        float3 blockAlbedo;
-        uint blockFlags = 0u;
-        const bool hasBlock = LookupLabPbrAlbedo(P, blockAlbedo, blockFlags);
-        const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);
-        const float ior = isGlass ? GLASS_IOR : WATER_IOR;
-        const float3 sigma = isGlass ? GLASS_ABSORPTION : WATER_ABSORPTION;
-        const float maxThickness = isGlass ? GLASS_MAX_THICKNESS : WATER_MAX_THICKNESS;
+        // P-022a primary dielectric transport. The explicit optical class in material flags
+        // bits 4..7 selects IOR/roughness/absorption/thickness; the real geometric face normal
+        // comes from the layer-2 hit attributes and falls back to BlockFaceNormal (never +Y).
+        // Entry is split by exact dielectric Fresnel F into reflection and (1-F) transmission;
+        // the exit is found through the same medium family with a bounded TIR/exit loop and
+        // the transmitted radiance is multiplied by (1 - F_exit) and Beer-Lambert absorption.
+        // Secondary water/glass and exit internal reflection remain outside this slice.
         const HitAttributesSample waterAttributes = SampleHitAttributes(
             wet.instance, wet.primitive_index, wet.barycentrics, true);
-        const float3 waterFallback = isGlass ? BlockFaceNormal(P, primary)
-                                             : float3(0.0, 1.0, 0.0);
+        const float3 waterFallback = BlockFaceNormal(P, primary);
         N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
-        const float dielectricF0 = DielectricF0(ior);
+        float3 blockAlbedo;
+        uint blockFlags = 0u;
+        // Sample just inside the entered block so a face exactly on an integer boundary looks
+        // up the translucent medium instead of the air/opaque block on the other side.
+        const bool hasBlock = LookupLabPbrAlbedo(P - N * 0.01, blockAlbedo, blockFlags);
+        const DielectricOptics optics = SelectDielectricOptics(blockFlags, hasBlock);
+        const float ior = optics.ior;
+        const float3 sigma = optics.sigma;
+        const float maxThickness = optics.maxThickness;
         const float cosI = saturate(dot(N, -primary));
-        const float F = clamp(FresnelSchlick(dielectricF0, cosI), 0.0, 1.0);
+        const float F = clamp(DielectricFresnel(1.0 / ior, cosI), 0.0, 1.0);
         // First-interface reflectance is the first-bounce guide: the reflection signal carries
         // the reflected radiance without F, the transmission signal the transmitted radiance
         // without (1-F). Re-applying (F, 1-F) after RR reproduces the Fresnel split exactly.
         primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
         primarySpecularF0 = F;
-        // Reflection ray into the opaque scene / sky.
+        // Reflection ray into the opaque scene / sky. The class roughness perturbs the mirror
+        // direction with a GGX half-vector (water is nearly a mirror; ice is noticeably rough).
         {
-            const float3 R = reflect(primary, N);
+            float3 R = reflect(primary, N);
+            if (optics.roughness > 0.0)
+            {
+                const float ru1 = Rand(rng);
+                const float ru2 = Rand(rng);
+                float3 Hr;
+                if (SampleGgxHalfVector(N, optics.roughness, ru1, ru2, Hr))
+                {
+                    const float3 sampledR = reflect(primary, Hr);
+                    if (dot(sampledR, N) > 0.0) R = sampledR;
+                }
+            }
             PathPayload rp = MakePayload();
             rp.atlas_footprint = surfaceFootprint;
             RayDesc rr;
@@ -1422,10 +1565,10 @@ void PathTraceRayGen()
             directSpecular += radiance;
         }
 
-        // Refracted ray from just inside the medium. First find the medium's exit interface in
-        // WaterScene (real two-interface path for a pane/pond); refract out there, then shade the
-        // first opaque hit or sky through the exited ray. With no exit hit, fall back to the
-        // bounded single-interface ray from the entry point.
+        // Refracted ray from just inside the medium. Find an exit face in the same optical
+        // medium family in WaterScene; TIR faces are reflected and retried up to
+        // RT_PATH_DIELECTRIC_MAX_EXIT iterations. An unrelated medium family or an exhausted
+        // TIR loop is not treated as air: that transmitted path contributes zero radiance.
         float3 T;
         if (RefractDirection(primary, N, 1.0 / ior, T))
         {
@@ -1433,10 +1576,11 @@ void PathTraceRayGen()
             float3 exitDirection = T;
             float exitDistance = 0.0;
             bool exited = false;
-            // Up to two internal reflections at TIR exit faces before accepting the current
-            // inside direction. This is still a bounded single-medium approximation (no
-            // caustics), but avoids immediately treating a TIR reflection as an exterior ray.
-            [loop] for (int internalBounce = 0; internalBounce < 2; ++internalBounce)
+            bool blockedByOtherMedium = false;
+            bool loopCompleted = true;
+            float exitTransmission = 1.0;
+            [loop] for (int internalBounce = 0;
+                        internalBounce < RT_PATH_DIELECTRIC_MAX_EXIT; ++internalBounce)
             {
                 PathPayload exitHit = MakePayload();
                 RayDesc er;
@@ -1447,7 +1591,10 @@ void PathTraceRayGen()
                 TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                          0xFF, 0, 0, 0, er, exitHit);
                 if (exitHit.instance == 0u)
+                {
+                    loopCompleted = false;
                     break;
+                }
                 const float3 Pe = exitOrigin + exitDirection * exitHit.t;
                 exitDistance += exitHit.t;
                 const HitAttributesSample exitAttributes = SampleHitAttributes(
@@ -1455,13 +1602,23 @@ void PathTraceRayGen()
                 // Faces against the inside ray, matching BlockFaceNormal's convention.
                 const float3 Ne = ResolveHitNormal(
                     exitAttributes, Pe, exitDirection, BlockFaceNormal(Pe, exitDirection));
+                if (!ExitMatchesPrimaryMedium(optics.opticalClass, Pe, Ne))
+                {
+                    blockedByOtherMedium = true;
+                    loopCompleted = false;
+                    break;
+                }
                 float3 T2;
                 if (RefractDirection(exitDirection, Ne, ior, T2))
                 {
+                    const float cosExit = saturate(dot(Ne, -exitDirection));
+                    const float exitF = clamp(DielectricFresnel(ior, cosExit), 0.0, 1.0);
                     // Exit into the less-dense exterior: offset to the outward side (-Ne).
                     exitOrigin = Pe - Ne * RT_PATH_BIAS;
                     exitDirection = T2;
+                    exitTransmission = 1.0 - exitF;
                     exited = true;
+                    loopCompleted = false;
                     break;
                 }
                 else
@@ -1472,42 +1629,48 @@ void PathTraceRayGen()
                     exitDirection = reflect(exitDirection, Ne);
                 }
             }
+            if (loopCompleted || blockedByOtherMedium)
+                exitTransmission = 0.0;
             if (!exited && exitDistance <= 0.0)
                 exitDistance = maxThickness;
 
-            PathPayload tp = MakePayload();
-            tp.atlas_footprint = surfaceFootprint;
-            RayDesc tr;
-            tr.Origin = exitOrigin;
-            tr.Direction = exitDirection;
-            tr.TMin = 1e-3;
-            tr.TMax = tmax;
-            TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                     0xFF, 0, 0, 0, tr, tp);
-            float3 radiance;
-            if (tp.instance != 0u)
+            if (exitTransmission > 0.0)
             {
-                const float3 Pt = tr.Origin + exitDirection * tp.t;
-                const HitAttributesSample transmissionAttributes = SampleHitAttributes(
-                    tp.instance, tp.primitive_index, tp.barycentrics, false);
-                const float3 Nt = ResolveHitNormal(
-                    transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
-                float3 albT, f0T, emT;
-                float roughT;
-                LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
-                const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
-                ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);
-                float3 ddT, dsT;
-                AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
-                          transmissionFootprint, rng, ddT, dsT);
-                radiance = ddT + dsT + emT;
+                PathPayload tp = MakePayload();
+                tp.atlas_footprint = surfaceFootprint;
+                RayDesc tr;
+                tr.Origin = exitOrigin;
+                tr.Direction = exitDirection;
+                tr.TMin = 1e-3;
+                tr.TMax = tmax;
+                TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                         0xFF, 0, 0, 0, tr, tp);
+                float3 radiance;
+                if (tp.instance != 0u)
+                {
+                    const float3 Pt = tr.Origin + exitDirection * tp.t;
+                    const HitAttributesSample transmissionAttributes = SampleHitAttributes(
+                        tp.instance, tp.primitive_index, tp.barycentrics, false);
+                    const float3 Nt = ResolveHitNormal(
+                        transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
+                    float3 albT, f0T, emT;
+                    float roughT;
+                    LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
+                    const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
+                    ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);
+                    float3 ddT, dsT;
+                    AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
+                              transmissionFootprint, rng, ddT, dsT);
+                    radiance = ddT + dsT + emT;
+                }
+                else
+                {
+                    radiance = SkyRadiance(exitDirection);
+                }
+                radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);
+                radiance *= exitTransmission;
+                directDiffuse += radiance;
             }
-            else
-            {
-                radiance = SkyRadiance(exitDirection);
-            }
-            radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);
-            directDiffuse += radiance;
         }
 
         float waterGuideLow;

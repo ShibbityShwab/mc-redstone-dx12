@@ -93,6 +93,15 @@ lib_6_3) and path-trace light/entity uploads cached per descriptor set with dire
 [fleet-round3-live-20261220.webp](evidence/fleet-round3-live-20261220.webp); Rust workspace and
 Java green (redstone-rt 184). Remaining: LabPBR `_n`/`_s` per-texel maps, real TLAS entity/particle
 geometry, full dielectric/optical transport, F-014 UI, GPU timestamps.
+**Goal round 4:** P-022a explicit optical classes (UNKNOWN/OPAQUE/WATER/FLOWING_WATER/GLASS/
+STAINED_GLASS/ICE/LEAVES_CUTOUT in material flags bits 4..7) and primary dielectric transport
+(real face normal, exact Fresnel/TIR, IOR/absorption per class, GGX reflection, ≤4 exit loop with
+medium-family validation, Beer-Lambert) landed; F-010/F-011/F-014 provider tuning now has 11
+config keys + own UI sliders + `dx12FfxSetProviderTuning` JNI applied at next provider context
+(0 = provider default, no call). Final DLL `1c80e11b3f012507`, max-quality live `pathTrace=731/737`,
+`nrcPath=731/731`, 34.1 fps, clean capture/evidence, Rust 189/ffx 139/Java 95/ABI OK; live client
+running. Next: LabPBR per-texel maps, real TLAS entity/particle geometry, secondary dielectric
+media, GPU timestamps/presentation truth.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
