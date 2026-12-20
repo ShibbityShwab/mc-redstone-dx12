@@ -96,3 +96,10 @@ New evidence: [evidence/fleet-final-live-20261220.webp](evidence/fleet-final-liv
 New notes: `renderer/docs/SKY-ATMOSPHERE-PT-05.md`, `renderer/docs/HIT-ATTRIBUTES.md`,
 `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`, `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`.
 Bench LOD pin follow-up commit on top of `325e116`.
+
+**Final live state:** after the LOD-pin commit `4402d09`, the max-quality all-on profile (including
+LOD maxed again) was relaunched with `fleet-final3-live`: DLL `5d54269599e4adcb`, 46.2 rendered fps
+at 2560×1440 render/upscale, masks raw 1.0000/resolved 0.9950, capture clean; path trace + RR
+four-signal + typed hit attributes + physical sky + FG gate 32 active, NRC default-off notice
+present. Live screen:
+[evidence/fleet-final3-live-20261220.webp](evidence/fleet-final3-live-20261220.webp).
