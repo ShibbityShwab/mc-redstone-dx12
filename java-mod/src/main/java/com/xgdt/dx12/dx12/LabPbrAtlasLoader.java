@@ -45,15 +45,22 @@ public final class LabPbrAtlasLoader {
         public final int specularCount;
         public final int normalCount;
         public final int sidecarDecodeFailures;
+        /** Specular texels with alpha 1..254 (LabPBR emissive); 0 means the atlas has none. */
+        public final long emissiveTexels;
+        /** Specular texels with alpha 255 (LabPBR ignore/no-emission sentinel). */
+        public final long emissiveSentinelTexels;
         public final long buildNanos;
 
         BuildResult(LabPbrAtlas atlas, int spriteCount, int specularCount, int normalCount,
-                    int sidecarDecodeFailures, long buildNanos) {
+                    int sidecarDecodeFailures, long emissiveTexels,
+                    long emissiveSentinelTexels, long buildNanos) {
             this.atlas = atlas;
             this.spriteCount = spriteCount;
             this.specularCount = specularCount;
             this.normalCount = normalCount;
             this.sidecarDecodeFailures = sidecarDecodeFailures;
+            this.emissiveTexels = emissiveTexels;
+            this.emissiveSentinelTexels = emissiveSentinelTexels;
             this.buildNanos = buildNanos;
         }
 
@@ -61,6 +68,8 @@ public final class LabPbrAtlasLoader {
             return "sprites=" + spriteCount + " labpbr_s=" + specularCount
                 + " labpbr_n=" + normalCount + " decodeFail=" + sidecarDecodeFailures
                 + " flags=" + atlas.flags() + " size=" + atlas.width() + "x" + atlas.height()
+                + " _s.emissiveTexels=" + emissiveTexels
+                + " _s.alpha255=" + emissiveSentinelTexels
                 + " (" + (buildNanos / 1_000_000L) + " ms)";
         }
     }
@@ -152,11 +161,12 @@ public final class LabPbrAtlasLoader {
             // keep whatever was filled; the flags reflect only successfully copied sidecars
         }
         return new BuildResult(out, spriteCount, specularCount, normalCount, failures,
+            out.emissiveTexelCount(), out.emissiveSentinelTexelCount(),
             System.nanoTime() - start);
     }
 
     /** One decoded sidecar image (ARGB rows, top-left origin). */
-    private static final class DecodedImage {
+    static final class DecodedImage {
         final int width;
         final int height;
         final int[] argb;
@@ -171,6 +181,20 @@ public final class LabPbrAtlasLoader {
     /** Decode a sidecar PNG to ARGB pixels; null on failure. */
     private static DecodedImage readArgb(Resource resource) {
         try (InputStream in = resource.open()) {
+            return decodePng(in);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Decode a sidecar PNG stream to non-premultiplied ARGB pixels. Package-private so the unit
+     * test can feed a synthetic RGBA PNG with a non-opaque emissive alpha byte and prove that
+     * {@code ImageIO}/{@code BufferedImage.getRGB} preserves it into the atlas (LabPBR 1.3 uses
+     * PNG alpha as the emissive channel, not as opacity).
+     */
+    static DecodedImage decodePng(InputStream in) {
+        try {
             BufferedImage image = ImageIO.read(in);
             if (image == null) {
                 return null;
@@ -180,6 +204,8 @@ public final class LabPbrAtlasLoader {
             if (w <= 0 || h <= 0) {
                 return null;
             }
+            // getRGB returns non-premultiplied TYPE_INT_ARGB pixels for PNG RGBA sources, so
+            // both the RGB channels and alpha 1..254 survive unchanged.
             final int[] pixels = image.getRGB(0, 0, w, h, null, 0, w);
             return new DecodedImage(w, h, pixels);
         } catch (Throwable t) {

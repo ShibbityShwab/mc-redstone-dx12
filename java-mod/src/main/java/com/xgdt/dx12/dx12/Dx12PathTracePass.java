@@ -52,6 +52,13 @@ import java.util.Locale;
  *       the preview with the decoded first-bounce material guide: by default a three-panel view
  *       (diffuseAlbedo | scalar specularF0 | derived high-F0/metal-likely mask). This mode takes
  *       precedence over full-primary and never uses the Stage-C history.</li>
+ *   <li>{@code DX12_PT_EMISSION_DEBUG=1} (or {@code brightness}) — replace the preview with a
+ *       diagnostic view of the copied primary-emission channel ({@code t6}): raw linear values
+ *       scaled by 0.25, or the ACES-fitted {@code x2} brightness roll-off. Uncovered/sky
+ *       texels ({@code alpha < 0.5}) get a dark blue-gray sentinel; a magenta frame means the
+ *       emission copy was unavailable, so {@code t6} was not read. This view takes precedence
+ *       over the other preview modes and never uses Stage-C history. The same view is reachable
+ *       through {@code DX12_PT_MATERIAL_DEBUG=emission} (raw).</li>
  * </ul>
  * See {@code docs/PATH-TRACE-PREVIEW-MODES.md} for the exact formulas, encodings and limits.
  */
@@ -66,23 +73,38 @@ final class Dx12PathTracePass {
     static final String FULL_PRIMARY_ENV = "DX12_PT_FULL_PRIMARY";
     /** Opt-in decoded-material debug view; see {@link #materialDebugMode(String)}. */
     static final String MATERIAL_DEBUG_ENV = "DX12_PT_MATERIAL_DEBUG";
+    /** Opt-in primary-emission channel debug view; see {@link #emissionDebugMode(String)}. */
+    static final String EMISSION_DEBUG_ENV = "DX12_PT_EMISSION_DEBUG";
     /** Optional exposure multiplier for the full-primary tone-map (default 1.0). */
     static final String FULL_PRIMARY_EXPOSURE_ENV = "DX12_PT_FULL_PRIMARY_EXPOSURE";
 
     static final int MODE_GUIDED = 0;
     static final int MODE_FULL_PRIMARY = 1;
     static final int MODE_MATERIAL_DEBUG = 2;
+    static final int MODE_EMISSION_DEBUG = 3;
 
     static final int DEBUG_OFF = 0;
     static final int DEBUG_MOSAIC = 1;
     static final int DEBUG_ALBEDO = 2;
     static final int DEBUG_F0 = 3;
     static final int DEBUG_METAL = 4;
+    /** Material-debug selector alias that enters the dedicated emission debug view (raw). */
+    static final int DEBUG_EMISSION = 5;
+
+    static final int EMISSION_DEBUG_OFF = 0;
+    static final int EMISSION_DEBUG_RAW = 1;
+    static final int EMISSION_DEBUG_BRIGHTNESS = 2;
 
     /** Environment switches, read once at class initialization (JVM class-init is thread-safe). */
     static final boolean FULL_PRIMARY = flag(System.getenv(FULL_PRIMARY_ENV));
     static final int MATERIAL_DEBUG_MODE = materialDebugMode(System.getenv(MATERIAL_DEBUG_ENV));
-    static final int PREVIEW_MODE = previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE);
+    static final int EMISSION_DEBUG_MODE = emissionDebugMode(System.getenv(EMISSION_DEBUG_ENV));
+    /** Effective emission debug view: the env switch wins, else material-debug "emission" = raw. */
+    static final int EMISSION_DEBUG_VIEW = EMISSION_DEBUG_MODE != EMISSION_DEBUG_OFF
+        ? EMISSION_DEBUG_MODE
+        : (MATERIAL_DEBUG_MODE == DEBUG_EMISSION ? EMISSION_DEBUG_RAW : EMISSION_DEBUG_OFF);
+    static final int PREVIEW_MODE =
+        previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE, EMISSION_DEBUG_MODE);
     static final float FULL_PRIMARY_EXPOSURE =
         exposure(System.getenv(FULL_PRIMARY_EXPOSURE_ENV));
 
@@ -595,6 +617,64 @@ final class Dx12PathTracePass {
     static final String MATERIAL_DEBUG_PS =
         "#define PT_DEBUG_VIEW " + MATERIAL_DEBUG_MODE + "\n" + MATERIAL_DEBUG_BASE_PS;
 
+    /**
+     * Primary-emission channel debug view (opt-in {@code DX12_PT_EMISSION_DEBUG} or
+     * {@code DX12_PT_MATERIAL_DEBUG=emission}). Reads only the copied {@code t6} emission
+     * texture; it never touches the four RR signals, the guide or the raster carrier, so it
+     * isolates exactly what the path raygen wrote to native {@code u10}. The view is compiled
+     * with {@code PT_EMISSION_DEBUG_VIEW 1} (raw) or {@code 2} (brightness) and still carries
+     * the dense preview binding table (the emission SRV is t6).
+     * <ul>
+     *   <li>raw: {@code saturate(rgb * 0.25)} display-linear, encoded once by {@code TONEMAP_PS}:
+     *       linear 0.25 -> 0.5 sRGB-ish, linear 4.0 -> white;</li>
+     *   <li>brightness: {@code AcesFitted(rgb * 2.0)}, the same Narkowicz fit the guided preview
+     *       applies to the emission (with a 2x exposure so small values are visible);</li>
+     *   <li>uncovered/sky ({@code alpha < 0.5}): constant dark blue-gray
+     *       {@code (0.012, 0.016, 0.024)} so sky is distinguishable from a covered, truly
+     *       black (zero-emission) hit;</li>
+     *   <li>emission copy unavailable ({@code PT_EMISSION_AVAILABLE 0}): solid magenta
+     *       {@code (1, 0, 1)}: t6 was not written this frame, so nothing is read.</li>
+     * </ul>
+     */
+    private static final String EMISSION_DEBUG_BASE_PS = """
+        // Dense preview table: t0..t5 are bound but unused; the emission copy is t6.
+        Texture2D<float4> PrimaryEmission : register(t6);
+
+        float3 AcesFitted(float3 x)
+        {
+            x = max(x, 0.0);
+            return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+        }
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
+#if PT_EMISSION_AVAILABLE
+            float4 raw = PrimaryEmission.Load(int3(p, 0));
+            // u10 alpha is the covered-hit flag (1 covered, 0 sky); rgb is already zero on sky
+            // and on primary dielectric entries. Sky gets its own sentinel so a covered
+            // zero-emission hit (black) cannot be confused with uncovered pixels.
+            if (raw.a < 0.5) return float4(0.012, 0.016, 0.024, 1.0);
+            float3 rgb = max(raw.rgb, 0.0);
+#if PT_EMISSION_DEBUG_VIEW == 1
+            // Raw linear channel, quarter scale: linear 1.0 -> 0.25, linear 4.0 -> 1.0 before
+            // the plain sRGB encode of TONEMAP_PS.
+            return float4(saturate(rgb * 0.25), 1.0);
+#else
+            // ACES-fitted brightness (x2 exposure) for small emission values; display-linear,
+            // then the plain sRGB encode of TONEMAP_PS.
+            return float4(AcesFitted(rgb * 2.0), 1.0);
+#endif
+#else
+            // dx12RtPathTraceEmissionCopy returned false this frame: t6 holds no fresh data.
+            return float4(1.0, 0.0, 1.0, 1.0);
+#endif
+        }
+        """;
+
+    static final String EMISSION_DEBUG_PS =
+        "#define PT_EMISSION_DEBUG_VIEW " + EMISSION_DEBUG_VIEW + "\n" + EMISSION_DEBUG_BASE_PS;
+
     static final String TONEMAP_FULL_PRIMARY_PS = TONEMAP_FULL_PRIMARY_TEMPLATE_PS.replace(
         "__PT_FULL_EXPOSURE__", Float.toString(FULL_PRIMARY_EXPOSURE));
 
@@ -617,7 +697,8 @@ final class Dx12PathTracePass {
     /**
      * Parse {@code DX12_PT_MATERIAL_DEBUG}. Off: null/blank, 0, off, false, no. Mosaic: 1, on,
      * true, yes, mosaic, material, all. Single views: albedo/diffuse (2), f0/specular (3),
-     * metal/metallic (4). Unknown values are off (the default preview), never a silent remap.
+     * metal/metallic (4); emission (5) selects the dedicated raw emission debug view instead of
+     * a guide panel. Unknown values are off (the default preview), never a silent remap.
      */
     static int materialDebugMode(String value) {
         if (value == null) {
@@ -650,13 +731,56 @@ final class Dx12PathTracePass {
             case "metal":
             case "metallic":
                 return DEBUG_METAL;
+            case "emission":
+            case "emissive":
+                return DEBUG_EMISSION;
             default:
                 return DEBUG_OFF;
         }
     }
 
-    /** Material debug wins over full-primary when both are requested. */
-    static int previewMode(boolean fullPrimary, int materialDebugMode) {
+    /**
+     * Parse {@code DX12_PT_EMISSION_DEBUG}. Off: null/blank, 0, off, false, no. Raw:
+     * 1/on/true/yes/raw/linear. Brightness: 2/brightness/aces/tonemap. Unknown values are off,
+     * never a silent remap.
+     */
+    static int emissionDebugMode(String value) {
+        if (value == null) {
+            return EMISSION_DEBUG_OFF;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "":
+            case "0":
+            case "off":
+            case "false":
+            case "no":
+                return EMISSION_DEBUG_OFF;
+            case "1":
+            case "on":
+            case "true":
+            case "yes":
+            case "raw":
+            case "linear":
+                return EMISSION_DEBUG_RAW;
+            case "2":
+            case "brightness":
+            case "bright":
+            case "aces":
+            case "tonemap":
+                return EMISSION_DEBUG_BRIGHTNESS;
+            default:
+                return EMISSION_DEBUG_OFF;
+        }
+    }
+
+    /**
+     * Emission debug (env switch or material-debug {@code emission}) wins over material debug,
+     * which wins over full-primary.
+     */
+    static int previewMode(boolean fullPrimary, int materialDebugMode, int emissionDebugMode) {
+        if (emissionDebugMode != EMISSION_DEBUG_OFF || materialDebugMode == DEBUG_EMISSION) {
+            return MODE_EMISSION_DEBUG;
+        }
         if (materialDebugMode != DEBUG_OFF) {
             return MODE_MATERIAL_DEBUG;
         }
@@ -669,6 +793,8 @@ final class Dx12PathTracePass {
                 return "FULL_PRIMARY";
             case MODE_MATERIAL_DEBUG:
                 return "MATERIAL_DEBUG";
+            case MODE_EMISSION_DEBUG:
+                return "EMISSION_DEBUG";
             default:
                 return "GUIDED";
         }
@@ -684,6 +810,19 @@ final class Dx12PathTracePass {
                 return "f0";
             case DEBUG_METAL:
                 return "metal-likely";
+            case DEBUG_EMISSION:
+                return "emission";
+            default:
+                return "off";
+        }
+    }
+
+    static String emissionDebugViewName(int view) {
+        switch (view) {
+            case EMISSION_DEBUG_RAW:
+                return "raw";
+            case EMISSION_DEBUG_BRIGHTNESS:
+                return "brightness";
             default:
                 return "off";
         }
@@ -1049,6 +1188,8 @@ final class Dx12PathTracePass {
                 source = FULL_PRIMARY_PS;
             } else if (mode == MODE_MATERIAL_DEBUG) {
                 source = MATERIAL_DEBUG_PS;
+            } else if (mode == MODE_EMISSION_DEBUG) {
+                source = EMISSION_DEBUG_PS;
             } else {
                 source = COMPOSITE_PS;
             }
@@ -1122,8 +1263,10 @@ final class Dx12PathTracePass {
         ensureTargets(f.width, f.height);
         ensureHistory(f.width, f.height);
         writeConstants(f);
-        // The material-debug view is a crisp guide readout: never blend it with Stage-C history.
-        boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG && historyContinuous(f);
+        // The material-debug and emission-debug views are crisp readouts: never blend them with
+        // Stage-C history.
+        boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG
+            && PREVIEW_MODE != MODE_EMISSION_DEBUG && historyContinuous(f);
         // A failed or discontinuous frame must not leave the prior buffer eligible as history.
         historyValid = false;
         int offset = Math.floorMod(f.frameIndex, CONST_RING) * CONST_SLOT;
@@ -1222,14 +1365,26 @@ final class Dx12PathTracePass {
                     + FULL_PRIMARY_ENV + "=1 exposure=" + FULL_PRIMARY_EXPOSURE
                     + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*"
                     + "(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; "
-                    + "emission=u10 linear-HDR added before"
-                    + " transfer=exposure->ACES->sRGB; history=Stage-C");
+                    + "emission=u10 linear-HDR added before "
+                    + "transfer=exposure->ACES->sRGB; history=Stage-C");
                 System.err.flush();
             } else if (PREVIEW_MODE == MODE_MATERIAL_DEBUG) {
                 System.err.println("[rt-path-trace] preview mode=MATERIAL_DEBUG env="
                     + MATERIAL_DEBUG_ENV + " value="
                     + materialDebugViewName(MATERIAL_DEBUG_MODE)
                     + " panels=[diffuseAlbedo|specularF0|metal-likely]; history=off");
+                System.err.flush();
+            } else if (PREVIEW_MODE == MODE_EMISSION_DEBUG) {
+                System.err.println("[rt-path-trace] preview mode=EMISSION_DEBUG env="
+                    + EMISSION_DEBUG_ENV + " value="
+                    + emissionDebugViewName(EMISSION_DEBUG_VIEW)
+                    + " source=t6(PrimaryEmission RGBA16F linear-HDR u10 copy); sentinel="
+                    + "uncovered(alpha<0.5) dark-blue-gray; copy="
+                    + (primaryEmission ? "available" : "unavailable(magenta)")
+                    + " view="
+                    + (EMISSION_DEBUG_VIEW == EMISSION_DEBUG_BRIGHTNESS
+                        ? "AcesFitted(linear*2)->sRGB" : "raw linear*0.25->sRGB")
+                    + "; history=off");
                 System.err.flush();
             }
         }

@@ -1448,6 +1448,24 @@ pub fn path_guide_texture_action(
     }
 }
 
+/// Count the alpha byte classes of a tightly packed RGBA8 LabPBR `_s` sidecar atlas:
+/// `(alpha == 0, alpha in 1..=254, alpha == 255)`. LabPBR 1.3 uses alpha as emissive radiance
+/// with 255 as the ignore/no-emission sentinel, so the middle count is the number of texels
+/// that can produce primary emission. Pure helper for the upload breadcrumb and unit tests.
+pub fn labpbr_specular_alpha_counts(pixels: &[u8]) -> (u64, u64, u64) {
+    let mut zero = 0u64;
+    let mut emissive = 0u64;
+    let mut sentinel = 0u64;
+    for alpha in pixels.iter().skip(3).step_by(4) {
+        match *alpha {
+            0 => zero += 1,
+            255 => sentinel += 1,
+            _ => emissive += 1,
+        }
+    }
+    (zero, emissive, sentinel)
+}
+
 /// The offscreen path-tracing prototype pipeline.
 ///
 /// Construction is explicit — no production code calls [`Self::create`] yet — so the shipped
@@ -1928,6 +1946,18 @@ impl PathTracePipeline {
                     pixels.len()
                 ),
             });
+        }
+        if !normal {
+            // One-shot runtime breadcrumb for the LabPBR 1.3 emissive channel: alpha 1..254 is
+            // emissive radiance, 255 is the ignore sentinel and 0 is the neutral fill. A
+            // synthetic A=100 pack must report a non-zero emissiveAlpha count here; if it does
+            // not, the atlas bytes (not the shader/copy) are where the emission is lost.
+            let (zero, emissive, sentinel) = labpbr_specular_alpha_counts(pixels);
+            evidence(format!(
+                "[rt-path-trace] LabPBR _s atlas uploaded: {width}x{height} alpha0={zero} \
+                 emissive(1..254)={emissive} sentinel255={sentinel} \
+                 (LabPBR A = emissive; 255 = ignored)"
+            ));
         }
         // Ordinal 6 is RGBA8_UNORM in the GpuFormat table (same format as the block atlas).
         let description = TextureDescription::texture_2d(GpuFormat::try_new(6)?, width, height)?
@@ -2799,5 +2829,24 @@ mod tests {
         );
         // Retrying the plan after a successful wait/allocation produces the same decision.
         assert_eq!(ring.plan_upload(10, 4_000), failed);
+    }
+
+    #[test]
+    fn labpbr_specular_alpha_counts_split_emissive_from_sentinel_and_neutral() {
+        // Tightly packed RGBA8: R,G,B are the LabPBR material channels; alpha is emissive.
+        let pixels = [
+            120, 128, 0, 100, // emissive A=100 -> emissive bucket
+            120, 128, 0, 0, // neutral fill / no emission
+            120, 128, 0, 255, // LabPBR ignore sentinel
+            120, 128, 0, 1, // lowest meaningful emissive value
+            120, 128, 0, 254, // highest non-sentinel emissive value
+        ];
+        assert_eq!(labpbr_specular_alpha_counts(&pixels), (1, 3, 1));
+        assert_eq!(labpbr_specular_alpha_counts(&[]), (0, 0, 0));
+        // A synthetic all-A=100 atlas is entirely emissive; an A=0 atlas is entirely neutral.
+        let all100 = vec![120u8, 128, 0, 100].repeat(16);
+        assert_eq!(labpbr_specular_alpha_counts(&all100), (0, 16, 0));
+        let all0 = vec![120u8, 128, 0, 0].repeat(16);
+        assert_eq!(labpbr_specular_alpha_counts(&all0), (16, 0, 0));
     }
 }

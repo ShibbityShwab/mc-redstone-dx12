@@ -264,13 +264,20 @@ final class PathTracePreviewModesTest {
                 Dx12PathTracePass.materialDebugMode(metal), "metal: " + metal);
         }
         assertEquals(Dx12PathTracePass.MODE_GUIDED, Dx12PathTracePass.previewMode(
-            false, Dx12PathTracePass.DEBUG_OFF));
+            false, Dx12PathTracePass.DEBUG_OFF, Dx12PathTracePass.EMISSION_DEBUG_OFF));
         assertEquals(Dx12PathTracePass.MODE_FULL_PRIMARY, Dx12PathTracePass.previewMode(
-            true, Dx12PathTracePass.DEBUG_OFF));
+            true, Dx12PathTracePass.DEBUG_OFF, Dx12PathTracePass.EMISSION_DEBUG_OFF));
         assertEquals(Dx12PathTracePass.MODE_MATERIAL_DEBUG, Dx12PathTracePass.previewMode(
-            true, Dx12PathTracePass.DEBUG_ALBEDO), "material debug takes precedence");
+            true, Dx12PathTracePass.DEBUG_ALBEDO, Dx12PathTracePass.EMISSION_DEBUG_OFF),
+            "material debug takes precedence");
         assertEquals(Dx12PathTracePass.MODE_MATERIAL_DEBUG, Dx12PathTracePass.previewMode(
-            false, Dx12PathTracePass.DEBUG_MOSAIC));
+            false, Dx12PathTracePass.DEBUG_MOSAIC, Dx12PathTracePass.EMISSION_DEBUG_OFF));
+        assertEquals(Dx12PathTracePass.MODE_EMISSION_DEBUG, Dx12PathTracePass.previewMode(
+            true, Dx12PathTracePass.DEBUG_MOSAIC, Dx12PathTracePass.EMISSION_DEBUG_RAW),
+            "emission debug takes precedence");
+        assertEquals(Dx12PathTracePass.MODE_EMISSION_DEBUG, Dx12PathTracePass.previewMode(
+            false, Dx12PathTracePass.DEBUG_EMISSION, Dx12PathTracePass.EMISSION_DEBUG_OFF),
+            "material-debug 'emission' alias enters the emission debug view");
         // Environment is read exactly once into static final fields (class-init thread safety).
         String source = source();
         assertTrue(source.contains(
@@ -278,7 +285,9 @@ final class PathTracePreviewModesTest {
         assertTrue(source.contains(
             "static final int MATERIAL_DEBUG_MODE = materialDebugMode(System.getenv(MATERIAL_DEBUG_ENV));"));
         assertTrue(source.contains(
-            "static final int PREVIEW_MODE = previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE);"));
+            "static final int EMISSION_DEBUG_MODE = emissionDebugMode(System.getenv(EMISSION_DEBUG_ENV));"));
+        assertTrue(source.contains(
+            "previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE, EMISSION_DEBUG_MODE);"));
         assertTrue(norm(source).contains(
             "static final float FULL_PRIMARY_EXPOSURE = exposure(System.getenv(FULL_PRIMARY_EXPOSURE_ENV));"));
     }
@@ -302,7 +311,8 @@ final class PathTracePreviewModesTest {
         // History is invalid whenever the mode differs, and the debug view never blends history.
         assertTrue(source.contains("|| historyPreviewMode != PREVIEW_MODE"));
         assertTrue(source.contains(
-            "boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG && historyContinuous(f);"));
+            "boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG\n"
+                + "            && PREVIEW_MODE != MODE_EMISSION_DEBUG && historyContinuous(f);"));
         assertTrue(source.contains("historyPreviewMode = PREVIEW_MODE;"));
         assertTrue(source.contains("historyPreviewMode = -1;"));
         // Mechanism log only emitted for opt-in modes; default dispatch log stays unchanged.

@@ -87,6 +87,33 @@ public final class LabPbrAtlas {
         return normal;
     }
 
+    /**
+     * Number of specular-atlas texels whose alpha byte is in {@code 1..254}, i.e. texels that
+     * encode a LabPBR emissive value (alpha 255 is the ignore sentinel from real packs; alpha 0
+     * is the neutral fill). A synthetic pack that writes emissive alpha must produce a
+     * non-zero count here; the loader prints this count in its runtime summary so an empty
+     * emission channel can be attributed to the atlas build or to a later stage.
+     */
+    public long emissiveTexelCount() {
+        return alphaByteCount(1, 254);
+    }
+
+    /** Number of specular-atlas texels whose alpha byte is the 255 ignore sentinel. */
+    public long emissiveSentinelTexelCount() {
+        return alphaByteCount(255, 255);
+    }
+
+    private long alphaByteCount(int lo, int hi) {
+        long count = 0L;
+        for (int i = 3; i < specular.length; i += 4) {
+            final int a = specular[i] & 0xFF;
+            if (a >= lo && a <= hi) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public boolean hasSpecular() {
         return hasSpecular;
     }

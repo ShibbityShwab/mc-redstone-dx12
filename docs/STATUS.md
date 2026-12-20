@@ -256,6 +256,15 @@ vanilla; final live `fleet-round20-live` DLL `99477fe3471d1c9f4f086f3f076a114c48
 wall mean 65.64→65.44 → **no visible glow demonstrated**; needs emission debug/raw readback and
 calibration. Tests rt213/ffx147/native88/Java126, DXC 34 variants, Rust workspace green. Pack/options
 cleaned; config aligned.
+**Goal round 21:** emission debug tooling added (`DX12_PT_EMISSION_DEBUG=1 raw / 2 aces`,
+MATERIAL_DEBUG=emission; sentinel dark blue-gray, covered-zero black, copy-failure magenta), Java
+`_s.emissiveTexels` + native `_s atlas uploaded alpha0/emissive/sentinel` breadcrumbs. Runtime
+`fleet-emission-debug` on emissive A=100 synthetic pack (DLL d691cc7c): Java emissiveTexels=551936,
+native alpha0=16225280 emissive=551936, copy active; debug capture covered terrain black (copy
+valid), wall mean0.452/max48, grass mean0.318/max6 → primary emission zero/near-zero before preview
+addition. Likely alpha sampling/upload/UV mismatch or decode; needs `_s` RGBA debug/alpha inspection.
+Legacy block-average emissive contract also mismatched. Tests rt214/native88/Java130, DXC variants.
+Pack/options cleaned; final live fleet-round21-live 29.8fps masks1.0 clean recapture, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

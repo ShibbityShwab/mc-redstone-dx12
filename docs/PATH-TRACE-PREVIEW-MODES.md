@@ -28,7 +28,8 @@ another mode could not be reused.
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
 | `DX12_PT_FULL_PRIMARY` | `1`/`on`/`true`/`yes` (trimmed, case-insensitive) | off | Replace the guided-raster preview with full primary radiance reconstruction. |
-| `DX12_PT_MATERIAL_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; mosaic: `1`/`on`/`true`/`yes`/`mosaic`/`material`/`all`; single views: `albedo`/`diffuse` (`2`), `f0`/`specular` (`3`), `metal`/`metallic` (`4`) | off | Show the decoded primary material guide instead of the lit preview. Material debug takes precedence over full-primary if both are set. Unknown values are off, never a silent remap. |
+| `DX12_PT_MATERIAL_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; mosaic: `1`/`on`/`true`/`yes`/`mosaic`/`material`/`all`; single views: `albedo`/`diffuse` (`2`), `f0`/`specular` (`3`), `metal`/`metallic` (`4`); `emission`/`emissive` = raw emission debug view | off | Show the decoded primary material guide instead of the lit preview. Material debug takes precedence over full-primary if both are set; the `emission` alias enters the dedicated raw emission debug view (see §4.1). Unknown values are off, never a silent remap. |
+| `DX12_PT_EMISSION_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; raw: `1`/`on`/`true`/`yes`/`raw`/`linear`; brightness: `2`/`brightness`/`bright`/`aces`/`tonemap` | off | Diagnostic view of the copied primary-emission channel `t6` (see §4.1). Takes precedence over material debug, full-primary and guided; never uses history. Unknown values are off. |
 | `DX12_PT_FULL_PRIMARY_EXPOSURE` | positive finite float | `1.0` | Exposure multiplier in the dedicated full-primary tone-map only. Zero, negative, NaN/Inf, unparsable or blank values fall back to `1.0`. |
 
 With both mode variables unset the selected mode is `GUIDED`: the `COMPOSITE_PS` /
@@ -204,6 +205,39 @@ Honest limits of this debug view:
 - The debug view is intentionally not lit: it makes metallic LabPBR (`diffuseAlbedo -> 0`,
   `F0 -> albedo`) visually obvious in a screenshot without depending on exposure or RR quality.
 
+### 4.1 `DX12_PT_EMISSION_DEBUG=1|brightness` — primary-emission channel view
+
+Round 21. A diagnostic that reads only the copied emission target (`PrimaryEmission : register(t6)`,
+the RGBA16F copy of native `u10`) and writes the display-linear result consumed by the plain
+`TONEMAP_PS` sRGB encode. It never reads `SceneColor`, the four RR signals, the guide, or a
+radiance bucket, and never blends Stage-C history (`wantHistory` excludes the mode; the history
+pipeline is never selected).
+
+- `1`/`on`/`true`/`yes`/`raw`/`linear` (`EMISSION_DEBUG_RAW`) — `return saturate(raw.rgb * 0.25)`:
+  raw linear emission at quarter scale (linear 1.0 -> 0.25, linear 4.0 -> 1.0 white).
+- `2`/`brightness`/`bright`/`aces`/`tonemap` (`EMISSION_DEBUG_BRIGHTNESS`) —
+  `return AcesFitted(raw.rgb * 2.0)`: the same Narkowicz fit the guided preview applies to the
+  emission, with a 2x exposure so small values are visible.
+- `raw.a < 0.5` (primary sky / uncovered: `u10` alpha is the covered-hit flag, 1 covered, 0 sky)
+  -> constant dark blue-gray `float3(0.012, 0.016, 0.024)`: sky is distinguishable from a
+  covered, genuinely black (zero-emission) hit.
+- `PT_EMISSION_AVAILABLE 0` (the per-frame `dx12RtPathTraceEmissionCopy` returned false) ->
+  solid magenta `(1, 0, 1)`: `t6` was not written this frame, so the shader reads nothing.
+- `DX12_PT_MATERIAL_DEBUG=emission` (or `emissive`) selects the same raw view without setting the
+  emission env var; `DX12_PT_EMISSION_DEBUG` wins when both are set. Precedence overall:
+  emission debug > material debug > full-primary > guided.
+- The view embeds `#define PT_EMISSION_DEBUG_VIEW 1|2` into `EMISSION_DEBUG_BASE_PS` (static
+  env read once at class init). It reuses the dense seven-input preview pipeline (t0..t6):
+  `compositePipeline` selects `EMISSION_DEBUG_PS` for `MODE_EMISSION_DEBUG`; the existing
+  mode-keyed PSO cache cannot reuse another mode's pipeline, and the full-primary tone-map is
+  not used.
+
+Use it to attribute a missing emission effect in one run (details and the decision table are in
+`PT-08-PRIMARY-EMISSION.md` "Round 21"): the loader's `_s.emissiveTexels` summary and the native
+`LabPBR _s atlas uploaded: ... emissive(1..254)=...` breadcrumb show whether the LabPBR alpha
+reached the atlas bytes; the debug view shows whether it reached `t6`; the default/full-primary
+captures show whether the preview consumes it.
+
 ## 5. Mechanism log lines (opt-in only)
 
 On the first successful path-trace dispatch in an opt-in mode, `System.err` (which reaches
@@ -212,6 +246,7 @@ On the first successful path-trace dispatch in an opt-in mode, `System.err` (whi
 ```
 [rt-path-trace] preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=<v> formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb transfer=exposure->ACES->sRGB; history=Stage-C
 [rt-path-trace] preview mode=MATERIAL_DEBUG env=DX12_PT_MATERIAL_DEBUG value=<mosaic(albedo|f0|metal-likely)|albedo|f0|metal-likely> panels=[diffuseAlbedo|specularF0|metal-likely]; history=off
+[rt-path-trace] preview mode=EMISSION_DEBUG env=DX12_PT_EMISSION_DEBUG value=<raw|brightness> source=t6(PrimaryEmission RGBA16F linear-HDR u10 copy); sentinel=uncovered(alpha<0.5) dark-blue-gray; copy=<available|unavailable(magenta)> view=<raw linear*0.25->sRGB|AcesFitted(linear*2)->sRGB>; history=off
 [rt-path-trace] primary guide=dedicated RGBA8_UNORM <w>x<h> native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)
 [rt-path-trace] primary guide=legacy in-band alphas (dedicated RGBA8 guide unavailable; RR alpha preservation not guaranteed)
 [rt-path-trace] primary emission=RGBA16F <w>x<h> native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6 additive=linear-HDR; sky=0
@@ -273,6 +308,22 @@ the preview-mode lines are unchanged.
   tests/doctests. ABI regenerated: 206 Java descriptors, 199 frozen exports, 9 additions.
 - Extracted Java preview shaders were compiled with DXC `ps_6_2 -WX` across the guide/emission
   availability combinations; see `PT-08-PRIMARY-EMISSION.md` for the exact matrix and commands.
+
+### Round 21 verification (emission debug + alpha breadcrumbs)
+
+- New `PathTraceEmissionDebugTest` (4 tests): `DX12_PT_EMISSION_DEBUG` parser/default-off and
+  material-debug `emission` alias, precedence (emission debug > material debug > full-primary >
+  guided), shader t6-only reads with sky/copy sentinels and raw/brightness formulas, the
+  emission-debug mode branch + history exclusion + mechanism log tokens, and a synthetic RGBA
+  PNG with `_s` alpha 100 decoded through the production `LabPbrAtlasLoader.decodePng` into a
+  `LabPbrAtlas` (RGB + alpha preserved, `emissiveTexelCount()` == copied texels, alpha 255
+  sentinel and alpha 0 neutral cases).
+- `PathTracePreviewModesTest` updated only for the new `previewMode` arity and the emission-debug
+  history guard; `PathTracePrimaryEmissionTest`, `PathTraceDedicatedGuideTest` and
+  `LabPbrAtlasTest` unchanged and green. No test/assertion removed or skipped.
+- Rust: `redstone-rt` 214 passed (1 ignored) with the new `labpbr_specular_alpha_counts` unit
+  test; `redstone-shaders` 27+12+8+1; `redstone-native` 88 passed (22 ignored). Java full build
+  green. No HLSL edit and no live/GPU verification in this round.
 
 Expected runtime behavior (to be confirmed in a live A/B by the owner of the client window):
 

@@ -885,6 +885,50 @@ Created `bench/scenarios/max-quality-nrc-gate1.json` (warmup 3600, samples 1) an
 [evidence/fleet-round16-live-20261221.webp](evidence/fleet-round16-live-20261221.webp); client left
 running max-quality all-on with config aligned.
 
+## Goal round 21 — emission debug view localizes zero primary emission before preview addition
+
+`emission-debug` re-audited the full emission chain and found no provable formula/binding bug in
+the existing code, so it added diagnostic instrumentation rather than speculative changes:
+
+- **Opt-in emission debug preview:** `DX12_PT_EMISSION_DEBUG=1|raw|linear` shows
+  `saturate(raw.rgb*0.25)` (display-linear, plain sRGB); `=2|aces|brightness|tonemap` shows
+  `AcesFitted(raw.rgb*2)`; `DX12_PT_MATERIAL_DEBUG=emission|emissive` maps to the raw view.
+  Uncovered/sky (alpha<0.5) = dark blue-gray `(0.012,0.016,0.024)`; covered zero emission = black;
+  copy-unavailable frame = solid magenta. Precedence emission-debug > material-debug > full-primary
+  > guided; no history/carrier/RR reads; PSOs keyed per mode. Log: `[rt-path-trace] preview
+  mode=EMISSION_DEBUG env=DX12_PT_EMISSION_DEBUG value=raw source=t6(PrimaryEmission RGBA16F
+  linear-HDR u10 copy); sentinel=uncovered(alpha<0.5) dark-blue-gray; copy=available view=raw
+  linear*0.25->sRGB; history=off`.
+- **Breadcrumbs:** Java LabPBR sidecar summary now logs `_s.emissiveTexels=<n> _s.alpha255=<n>` via
+  `LabPbrAtlas.emissiveTexelCount()/emissiveSentinelTexelCount()`; native `rtpso` logs once per
+  `_s` rebuild `[rt-path-trace] LabPBR _s atlas uploaded: WxH alpha0=… emissive(1..254)=… sentinel255=…`
+  from unit-tested byte counts. Tests: new Java `PathTraceEmissionDebugTest` 4 tests (Java total
+  **130**), Rust `redstone-rt` **214** (+ new alpha-count unit test), native 88 (+22 ignored),
+  shaders green; 8 new `EMISSION_DEBUG` HLSL variants DXC `ps_6_2 -WX` + existing 34 OK.
+- **Runtime localization `fleet-emission-debug`** (DLL
+  `d691cc7cbae75eed70bb7b18af394fb593967c5be44d519b1432f730a47ca5df`, synthetic all-1322-block
+  emissive pack A=100): Java `LabPBR sidecar atlases: sprites=3976 labpbr_s=1322 labpbr_n=1322
+  decodeFail=0 flags=3 size=4096x4096 _s.emissiveTexels=551936 _s.alpha255=0`; native
+  `[rt-path-trace] LabPBR _s atlas uploaded: 4096x4096 alpha0=16225280 emissive(1..254)=551936
+  sentinel255=0 (LabPBR A = emissive; 255 = ignored)`; emission copy active; EMISSION_DEBUG raw
+  view active. Capture [evidence/fleet-emission-debug-20261221.png](evidence/fleet-emission-debug-20261221.png):
+  sky is the expected dark blue-gray sentinel; **all covered terrain is black, not magenta** (so t6
+  copy succeeds and coverage is valid), with only tiny values: wall region mean 0.452/255,
+  max 48, nonzero 6.7%, >2 only 1.35%; grass mean 0.318, max 6, nonzero 78% but >2 0.02%.
+  **Conclusion:** the atlas bytes contain 551,936 emissive texels and preview reads t6, but the
+  primary-emission samples for visible terrain are zero/near-zero. The loss is between `_s` alpha
+  and `OutPrimaryEmission` — likely alpha-channel sampling/upload mismatch or `_s` UV/sprite
+  mismatch (RGB G-channel F0/metal sampling works, alpha is near-zero) — not the Java additive
+  formula/copy. Next fix: inspect native `_s` texture upload/copy format/row-pitch and shader
+  `LabPbrSampleFiltered` alpha / decode path, or add a `_s` RGBA debug view to see sampled alpha
+  directly. Also noted legacy block-average emissive contract (`LabPbrSidecar`: B as emissive,
+  alpha as opacity) disagrees with LabPBR 1.3 alpha-emissive and is a related follow-up.
+- Cleanup: pack removed, options restored. **Final live `fleet-round21-live`** (vanilla, DLL
+  `d691cc7c…`, timing off): **29.8 fps**, masks raw/resolved 1.0000, clean live recapture
+  [evidence/fleet-round21-live-20261221.webp](evidence/fleet-round21-live-20261221.webp) (a first
+  capture had transient white water/particle specks; immediate recapture clean); client running
+  max-quality all-on with config aligned.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

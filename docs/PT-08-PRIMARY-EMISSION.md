@@ -243,3 +243,115 @@ pins.
    synthetic pack/owner HDR paper-white expectation is a live-verification decision.
 5. NRC path bridge (`DX12_NRC_PATH_BRIDGE`) remains default off, as documented in the preview
    modes doc; emission is not routed through NRC.
+
+## Round 21 (2026-12-21) — emission debug view, alpha breadcrumbs and diagnosis
+
+Round 20's synthetic A=100 vs A=0 LabPBR A/B showed no additive glow even though the guide copy,
+the emission copy and the dedicated `u10` texture were all active in the runtime logs. This round
+re-audited every link of the chain and added instrumentation that localizes the loss without a
+GPU run by this unit.
+
+### What the audit established
+
+- **Shader decode is the LabPBR 1.3 contract.** `SampleLabPbrSidecars` reads `_s` alpha as
+  emissive (`s.a >= 0.9995` is the 255 ignore sentinel, otherwise `saturate(s.a)`);
+  `ApplyLabPbrTextures` overwrites `emission = saturate(baseAlbedo) * texel.emissive * 4.0`.
+  `ResolveHitSurface` calls `LoadMaterial -> ResolveAtlasAlbedo -> ApplyLabPbrTextures` before
+  the raygen captures `primaryEmission`; the capture precedes the bounce loop. No formula change
+  was made: a 100/255 alpha on the wall's base albedo is ~1.57x albedo of linear emission, which
+  either preview path would display prominently.
+- **Binding/copy chain is consistent by construction.** `OutPrimaryEmission : register(u10)` is
+  written on every raygen path; `PATH_TRACE_UAV_COUNT=11`, `PATH_TRACE_DESCRIPTORS=25`,
+  `PATH_TRACE_PRIMARY_EMISSION_UAV=10`; `ensure_path_guides` creates the sixth RGBA16F texture
+  and writes its UAV at slot 24; the dispatch transitions it to SHADER_RESOURCE; the native copy
+  validates same-size RGBA16F and records source->destination on the same command list; Java
+  allocates the RGBA16F target, copies into it and pushes it at `t6` between the guide (`t5`)
+  and history (`t7`). History is demonstrably live, so the dense preview table order is right.
+  No register overlap, format mismatch or stale-PSO key was found in the round-18 diff.
+- **Java `_s` alpha copy preserves non-opaque alpha.** The loader uses
+  `ImageIO.read` + `BufferedImage.getRGB(...)`, which returns non-premultiplied ARGB for PNG
+  RGBA sources; `LabPbrAtlas.blit` copies `(argb >>> 24) & 0xFF` into the atlas alpha byte.
+  The new `PathTraceEmissionDebugTest.labpbrEmissiveAlphaSurvivesPngDecodeAndIsCountedInTheAtlas`
+  writes a synthetic `(120,128,0,100)` RGBA PNG, decodes it through the production
+  `LabPbrAtlasLoader.decodePng`, blits it into a `LabPbrAtlas` and asserts RGB **and** alpha
+  100 survive. The neutral fill is `(42,128,0,0)` (alpha 0 -> no emission).
+- **Round-17 material-debug re-check.** The dedicated guide stores the **post-LabPBR**
+  `diffuseAlbedo = albedo * (1 - metalness)` and `specularF0 = f0.x` (the raygen assigns
+  `primaryDiffuseAlbedo = albedo` after `ResolveHitSurface` and `WritePrimaryGuide` uses that
+  value). A fully metallic LabPBR block must therefore be black in the left `diffuseAlbedo`
+  panel and bright/warm in the middle F0 panel. The round-17 screenshot's bright left third is
+  textured base albedo, so it does not show metallic on those sprites; note the three mosaic
+  panels show different screen thirds (different world regions), and with `sprites=3976` vs
+  `labpbr_s=1322` in that run, sprites without a sidecar legitimately keep the neutral fill
+  (bright albedo / F0 0.04). The round-17 guided wall mean of 65.60 equals the carrier wall mean
+  seen in round 20 (65.4-65.6), which is what metallic `diffuseAlbedo -> 0` (diffuse modulation
+  off) would produce, so the screenshot alone is not evidence that `_s` was unbound; it needs
+  the emission/atlas breadcrumbs below to settle per-sprite coverage.
+
+### New instrumentation (opt-in, no effect when env unset)
+
+1. **Emission debug view** — `DX12_PT_EMISSION_DEBUG=1` (or `raw`/`linear`/`on`) shows the
+   copied `t6` channel as `saturate(raw.rgb * 0.25)` display-linear for the plain `TONEMAP_PS`
+   sRGB encode; `DX12_PT_EMISSION_DEBUG=brightness` (or `aces`/`tonemap`/`2`) shows
+   `AcesFitted(raw.rgb * 2.0)`. Uncovered/sky texels (`raw.a < 0.5`) render the dark blue-gray
+   sentinel `(0.012, 0.016, 0.024)` so sky is distinct from a covered but zero-emission hit
+   (black). If `dx12RtPathTraceEmissionCopy` returned false that frame, the debug frame is solid
+   magenta `(1, 0, 1)` because `t6` was not written (`PT_EMISSION_AVAILABLE=0`). The same raw
+   view is reachable through `DX12_PT_MATERIAL_DEBUG=emission` (or `emissive`). Precedence:
+   emission debug (env switch or material-debug alias) > material debug > full-primary >
+   guided. Emission debug never uses Stage-C history and never reads the four RR signals, the
+   guide, the carrier or a radiance bucket. Mechanism line (once):
+
+   ```
+   [rt-path-trace] preview mode=EMISSION_DEBUG env=DX12_PT_EMISSION_DEBUG value=<raw|brightness> source=t6(PrimaryEmission RGBA16F linear-HDR u10 copy); sentinel=uncovered(alpha<0.5) dark-blue-gray; copy=<available|unavailable(magenta)> view=<raw linear*0.25->sRGB|AcesFitted(linear*2)->sRGB>; history=off
+   ```
+
+   The shader is `EMISSION_DEBUG_BASE_PS` (+ `#define PT_EMISSION_DEBUG_VIEW <1|2>`), compiled
+   through the existing dense seven-input preview pipeline (t0..t6) and the existing
+   `guideDefine + emissionDefine` prefix; PSO caches are already keyed by mode.
+2. **Java atlas emissive count** — `LabPbrAtlas.emissiveTexelCount()` (alpha 1..254) and
+   `emissiveSentinelTexelCount()` (alpha 255) are computed from the built `_s` atlas and printed
+   in the existing runtime summary as `_s.emissiveTexels=<n> _s.alpha255=<n>`, e.g.
+
+   ```
+   [rt-shadow] path-trace LabPBR sidecar atlases: sprites=... labpbr_s=... ... flags=3 size=4096x4096 _s.emissiveTexels=... _s.alpha255=... (... ms)
+   ```
+3. **Native upload alpha count** — `upload_labpbr_atlas` logs once per `_s` rebuild:
+
+   ```
+   [rt-path-trace] LabPBR _s atlas uploaded: 4096x4096 alpha0=<n> emissive(1..254)=<n> sentinel255=<n> (LabPBR A = emissive; 255 = ignored)
+   ```
+   The pure helper `labpbr_specular_alpha_counts` is unit-tested in `rtpso.rs`.
+
+### How to read the A/B in one run
+
+Run the A=100 pack with `DX12_PT_EMISSION_DEBUG=1` (and again with `=brightness`) and look at the
+log + screenshot:
+
+| Finding | Conclusion |
+|---|---|
+| `_s.emissiveTexels` / native `emissive(1..254)` is 0 for the A=100 pack | Alpha is lost between the pack PNG and the atlas bytes (loader/decode/sidecar match); the shader formula is not the suspect. |
+| Counts are non-zero but the debug view is all sentinel dark blue-gray | `t6` copy is empty/stale or the debug shader is reading a cleared target; check the `copy=available` token and the emission-copy counter. |
+| Debug view is black on the wall | `t6` is zero on covered pixels: emission decoded as 0 at the hit (alpha 255 sentinel or sampled texel not the intended sprite). |
+| Debug view is magenta | `dx12RtPathTraceEmissionCopy` returned false that frame (`PT_EMISSION_AVAILABLE=0`); the existing `primary emission=unavailable` line is also printed once. |
+| Debug view shows the expected ~albedo*1.57 glow, but the default guided capture still does not brighten | The loss is after `t6`: compare the same frame with `DX12_PT_FULL_PRIMARY=1` (pre-ACES addition) and check for a downstream pass overwriting the preview (NRC path correction/FSR/FG are the only remaining consumers). |
+
+No shader formula, binding, PSO key or Java alpha-copy change was necessary from the static
+audit; if the breadcrumbs show the atlas alpha is present and `t6` is non-zero while guided still
+does not brighten, the next fix belongs downstream of `t6` and is outside this round's write
+scope. This unit did not launch, stop, deploy or GPU-test the live client.
+
+### Round 21 tests run
+
+- `cargo fmt --all` — exit 0.
+- `cargo test -p redstone-rt --lib --offline` — **214 passed, 0 failed, 1 ignored** (new
+  `labpbr_specular_alpha_counts` unit test).
+- `cargo test -p redstone-shaders --offline` — 27 + 12 + 8 + 1 doctest, exit 0.
+- `cargo test -p redstone-native --lib --offline` — **88 passed, 0 failed, 22 ignored**.
+- Java: `PathTraceEmissionDebugTest` (4 new tests), `PathTracePreviewModesTest` (updated
+  `previewMode` arity and the emission-debug history guard; 8 tests), plus
+  `PathTracePrimaryEmissionTest`, `PathTraceDedicatedGuideTest`, `LabPbrAtlasTest`: all pass;
+  full `java-mod\gradlew.bat -p java-mod build --no-daemon` succeeded.
+- No test or assertion was removed or skipped. The emission debug view was not GPU- or
+  client-verified by this unit; DXC compilation of the Rust path-trace shader was unchanged
+  (no HLSL edits in this round).
