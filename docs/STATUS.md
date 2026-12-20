@@ -315,6 +315,14 @@ RUN-20261221-022811-40a4f4: all guards pass (world reset, watcher max stall0, no
 vs old baseline; baseline invalidated hashes current DLL13cf6344/jar1f1823ef vs baseline
 57c15dcd/3a7ec822); masks raw0.3127/resolved0.3057 coverage ok. No smoke pass claimed. Final live
 fleet-round26-live vanilla template-world pose 30.1fps masks1.0 clean, config aligned.
+**Goal round 27 — final integrated pass + motion check:** fmt OK; full Rust workspace green
+(rt218/ffx147/native88+22 ignored/shaders 27+12+8+1); Java 133 tests build OK; ABI check
+java206/exports199/manifest208/unaccounted0/additions9. `fleet-round27-motion` (-GpuTiming, final
+DLL13cf6344 + padded jar): moderate 24.4fps/masks1.0/gpuFrame34.62ms/0 anomalies/13.88s; fast
+24.0fps/masks1.0/gpuFrame35.438ms/0 anomalies/11.97s; both captures during motion, reviewed clean
+no obvious ghost trails; BENCH PASS. Final live fleet-round27-live vanilla 29.6fps masks1.0 clean,
+config aligned. Goal still active: smoke fps gate failing, realistic LabPBR look-dev, NRC A/B,
+real skinned meshes and world-pass timing remain open.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

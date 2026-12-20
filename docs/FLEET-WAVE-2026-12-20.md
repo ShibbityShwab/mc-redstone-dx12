@@ -1130,6 +1130,36 @@ running max-quality all-on with config aligned.
   from the template-restored world pose; client running max-quality all-on with config aligned.
   Factory options confirmed `resourcePacks:[]`.
 
+## Goal round 27 — final integrated test pass and max-quality motion ghost check
+
+- **Integrated test pass on HEAD `0ad9fc4` (round-25 build):**
+  - `cargo fmt --all -- --check` OK; full `cargo test --workspace --offline` green: redstone-rt
+    **218**, redstone-ffx 147, redstone-native **88** (+22 ignored), shaders 27+12+8+1; remaining
+    crates 0 failures.
+  - Java `test build --no-daemon --offline` **BUILD SUCCESSFUL**, 24 suites / **133 tests, 0
+    failures, 0 errors, 0 skipped**.
+  - `gen_abi.py --check`: `OK java=206 exports=199 manifest=208 orphans=2 implemented=149 stubs=59
+    unaccounted=0 signatures=206 … additions=9 … mode=v2 doc=fresh regen=safe`.
+  - Known residuals: ignored GPU probes not executed; factory policy ABI pin list still older
+    owner-gated item; smoke fps gate fails (round 26).
+- **Max-quality motion ghost check `fleet-round27-motion`** (scenario `max-quality-motion.json`,
+  final build DLL `13cf6344…` + padded-UV jar, all-on overrides incl. LOD, `-GpuTiming`):
+  - `max-quality-motion-moderate` (2°/frame yaw, 0.08°/frame pitch, capture during motion):
+    **24.4 fps**, 13.88 s, masks raw/resolved **1.0000**, capture yes, `gpuFrame` mean 34.62 ms,
+    **0 anomalies**. Capture reviewed: crisp wall/foliage, no obvious ghost trails or sky seams.
+    [evidence/fleet-round27-motion-moderate-20261221.png](evidence/fleet-round27-motion-moderate-20261221.png)
+  - `max-quality-motion-fast` (4°/frame yaw, 0.15°/frame pitch): **24.0 fps**, 11.97 s, masks
+    raw/resolved **1.0000**, capture yes, `gpuFrame` mean 35.438 ms, **0 anomalies**. Capture
+    reviewed: clean angled view, no obvious ghost trails.
+    [evidence/fleet-round27-motion-fast-20261221.png](evidence/fleet-round27-motion-fast-20261221.png)
+  - BENCH RESULT **PASS**; raw row evidence copied to
+    [evidence/fleet-round27-motion-20261221.jsonl](evidence/fleet-round27-motion-20261221.jsonl).
+    Motion fps (~24) is below static (~30) as expected with moving camera/FG gate; no motion
+    baseline comparison was made.
+- **Final live `fleet-round27-live`:** vanilla, timing off, **29.6 fps**, masks raw/resolved
+  **1.0000**, clean live [evidence/fleet-round27-live-20261221.webp](evidence/fleet-round27-live-20261221.webp);
+  client running max-quality all-on, config aligned, DLL `13cf6344…` + padded-UV jar.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
