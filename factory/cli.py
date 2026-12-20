@@ -75,6 +75,8 @@ ALLOWED_PROFILE_KEYS = {
     "render_scale", "hud_native", "rt_shadows", "rt_samples", "rt_sun_angle",
     "rt_denoise", "rt_hand_denoise", "rt_shadow_strength", "amd_fg", "rt_nrc",
     "rt_lighting", "rtx_lights", "rtx_sky", "rtx_reflections", "rt_path_trace",
+    "fg_interp_gate_px", "upscale_mode", "upscale_sharpness", "nrc_res_div", "nrc_gain",
+    "rt_hand_denoise_strength",
 }
 REQUIRED_SCRIPTS = [
     "scripts/check.ps1",

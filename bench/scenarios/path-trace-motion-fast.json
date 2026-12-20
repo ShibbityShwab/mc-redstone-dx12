@@ -1,0 +1,32 @@
+{
+  "_comment": "Fast-motion path-trace smoke: 4 deg/frame yaw + 0.15 deg/frame pitch should cross the 48 px (720p-equivalent) FG interpolation gate and the RR 64 px motion-reset band at 964p render height. Used to verify the FG gate truly disables generation under fast camera motion and that the captured image has no ghost trails.",
+  "pose": [20.17, 68.62, -381.82, 45.0, 0.0],
+  "profile": {
+    "render_scale": 67,
+    "hud_native": 1,
+    "rt_shadows": 1,
+    "rt_samples": 4,
+    "rt_sun_angle": 0.267,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_nrc": 1,
+    "rt_shadow_strength": 55,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "fg_interp_gate_px": 48
+  },
+  "scenarios": [
+    {
+      "id": "path-trace-motion-fast",
+      "time": 9000,
+      "samples": 3,
+      "warmup": 120,
+      "settle": "built",
+      "capture": true,
+      "motion": {
+        "yawDegPerFrame": 4.0,
+        "pitchDegPerFrame": 0.15
+      }
+    }
+  ]
+}

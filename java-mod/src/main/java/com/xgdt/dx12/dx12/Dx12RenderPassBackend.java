@@ -523,9 +523,13 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     /** Store the frontend's own pair: no per-bind allocation on the hot path. */
     private void putTexture(String name,
         TextureViewAndSampler pair) {
-        this.textures.put(name, pair);
+        TextureViewAndSampler previous = this.textures.put(name, pair);
         ++sTextureBinds;
-        this.anyDescriptorDirty = true;
+        // Re-binding the exact same view+sampler pair does not change any descriptor: skip the
+        // dirty flag so an unchanged state does not force another dx12PushDescriptors call.
+        if (!pair.equals(previous)) {
+            this.anyDescriptorDirty = true;
+        }
     }
 
     public void setUniform(String name, GpuBuffer value) {
@@ -534,6 +538,13 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         }
         if (!"ChunkSection".equals(name)) {
             this.flushIndexedBatch();
+        }
+        // Avoid GpuBuffer.slice()'s per-bind record when the same buffer is already bound in
+        // full under this name. The descriptor would point at the identical buffer/offset/length.
+        GpuBufferSlice previous = this.uniforms.get(name);
+        if (previous != null && previous.buffer() == value
+            && previous.offset() == 0L && previous.length() == value.size()) {
+            return;
         }
         this.uniforms.put(name, value.slice());
         this.anyDescriptorDirty = true;
@@ -677,8 +688,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 // map 失败（如 READONLY buffer）时忽略
             }
         }
-        this.uniforms.put(name, value);
-        this.anyDescriptorDirty = true;
+        GpuBufferSlice previous = this.uniforms.put(name, value);
+        if (!value.equals(previous)) {
+            this.anyDescriptorDirty = true;
+        }
     }
 
     /** 镜像官方 pushDescriptors：把当前 uniform/texture 写入原生瞬时描述符堆并绑定 root table。
@@ -694,7 +707,6 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (!this.anyDescriptorDirty) {
             return true;
         }
-        this.anyDescriptorDirty = false;
         // P22：每进入一次 pushDescriptors 视为一帧的新绘制批次
         this.frameCount++;
         Dx12CompiledRenderPipeline pipeline = this.pipeline;
@@ -828,6 +840,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 texelFormats, views)) {
             throw new IllegalStateException("dx12PushDescriptors failed");
         }
+        // Clear the dirty flag only after a successful push. Any early return / exception above
+        // leaves it set, so the next draw retries instead of treating un-pushed state as current
+        // (the setters now skip re-dirtying identical rebinds).
+        this.anyDescriptorDirty = false;
         if (profPushJni0 != 0L) {
             long now = System.nanoTime();
             gProfPushes++;

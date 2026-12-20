@@ -1293,6 +1293,21 @@ public final class Dx12ShaderPackRenderer {
         return Dx12Native.dx12CreateGraphicsPipeline(desc);
     }
 
+    /**
+     * Reusable scratch arrays for {@link #pushDescriptors(long, List, List, long, int)}
+     * (client-hotpath-audit X031-03). The six arrays used to be allocated on every call; they
+     * now grow to the widest binding set and are reused, so steady-state pushes allocate none.
+     * The native call copies/consumes the descriptors synchronously before returning, and the
+     * renderer is a singleton whose recording runs only on the client render thread, so the
+     * shared scratch cannot be observed by two callers at once.
+     */
+    private static int[] pushTypes = new int[8];
+    private static long[] pushBuffers = new long[8];
+    private static long[] pushOffsets = new long[8];
+    private static long[] pushLengths = new long[8];
+    private static int[] pushTexelFormats = new int[8];
+    private static long[] pushViews = new long[8];
+
     static void pushDescriptors(long ctx, List<Dx12TextureRef> inputs,
                                 long uniformHandle, int uniformOffset) {
         pushDescriptors(ctx, inputs, List.of(), uniformHandle, uniformOffset);
@@ -1302,12 +1317,29 @@ public final class Dx12ShaderPackRenderer {
                                 List<SsboBinding> ssbos, long uniformHandle,
                                 int uniformOffset) {
         int count = inputs.size() + ssbos.size() + 1;
-        int[] types = new int[count];
-        long[] buffers = new long[count];
-        long[] offsets = new long[count];
-        long[] lengths = new long[count];
-        int[] texelFormats = new int[count];
-        long[] views = new long[count];
+        int[] types = pushTypes;
+        long[] buffers = pushBuffers;
+        long[] offsets = pushOffsets;
+        long[] lengths = pushLengths;
+        int[] texelFormats = pushTexelFormats;
+        long[] views = pushViews;
+        if (types.length < count) {
+            int n = Math.max(count, types.length * 2);
+            types = pushTypes = new int[n];
+            buffers = pushBuffers = new long[n];
+            offsets = pushOffsets = new long[n];
+            lengths = pushLengths = new long[n];
+            texelFormats = pushTexelFormats = new int[n];
+            views = pushViews = new long[n];
+        }
+        // Match the all-zero fresh arrays exactly: unused lanes for the present binding kinds
+        // must stay zero even though the scratch now carries previous calls' values.
+        java.util.Arrays.fill(types, 0, count, 0);
+        java.util.Arrays.fill(buffers, 0, count, 0L);
+        java.util.Arrays.fill(offsets, 0, count, 0L);
+        java.util.Arrays.fill(lengths, 0, count, 0L);
+        java.util.Arrays.fill(texelFormats, 0, count, 0);
+        java.util.Arrays.fill(views, 0, count, 0L);
         int i = 0;
         for (Dx12TextureRef input : inputs) {
             types[i] = 1;

@@ -12,19 +12,26 @@
 //! ```text
 //! face record (32 B = 8 x u32 = 2 x RGBA32UI texels)
 //!   +0   posPacked       x | y<<8 | z<<16; each byte decodes as (byte - 7) / 15
-//!   +4   colour          packed RGBA8, opaque to this decoder
-//!   +8   brightness      packed, opaque to this decoder
-//!   +12  light u         light-map coordinate word, opaque to this decoder
-//!   +16  light v         light-map coordinate word, opaque to this decoder
+//!   +4   ignored         never written by SectionBufferBuilder.addQuad
+//!   +5   r, g, b         colour/tint bytes; the low byte of word 1 (+4) is ignored
+//!   +8   brightness      four bytes, one per corner (corner 0 is the low byte)
+//!   +12  light corners 0/1   two little-endian 16-bit light-map coordinates
+//!   +16  light corners 2/3   two little-endian 16-bit light-map coordinates
 //!   +20  bakedQuadIndex  selects a 128 B entry in the trailing palette
-//!   +24  reserved        zero in every capture
-//!   +28  reserved        zero in every capture
+//!   +24  padding         not written by 26.4; must not be read
+//!   +28  padding         not written by 26.4; must not be read
+//!
+//! Note that the colour bytes are deliberately unaligned: vanilla writes ARGB as
+//! ABGR at +5, so word 1 reads as `[ignored, r, g, b]`, and the brightness word
+//! at +8 overwrites what would have been word 1's high byte. `terrain.vsh`
+//! reads colour as `unpackUnorm(word1).yzw`, so [`PackedFace::rgb`] pins exactly
+//! those three bytes.
 //!
 //! baked palette (trailing bytes): 128 B per entry = 4 corners x 32 B
 //!   corner +0   float3 sub-quantum offset, added to the per-face base position
-//!   corner +12  two floats (u, v); this decoder ignores them
-//!   corner +20  per-corner payload; captures carry 0xFFFFFFFF here
-//!   corner +24  eight zero bytes in captures
+//!   corner +12  two little-endian floats: atlas (u, v) for that corner
+//!   corner +20  padding: not written by 26.4; must not be read
+//!   corner +24  padding: not written by 26.4; must not be read
 //! ```
 //!
 //! `position(corner) = decode(posPacked) + palette[bakedQuadIndex][corner].xyz`
@@ -53,10 +60,15 @@
 //! This is a behavioural port, not a redesign. It keeps the oracle's exact
 //! recognition and rejection rules:
 //!
-//! * the face count is *recovered* by scanning while `posPacked` bits 24..31 are
-//!   zero and `bakedQuadIndex < face_capacity`; the Java caller passes a
-//!   byte-derived count (`remaining()/faceSize`), which over-counts because it
-//!   also covers the palette;
+//! * when no explicit face count is supplied, the face count is *recovered* by
+//!   scanning while `posPacked` bits 24..31 are zero and
+//!   `bakedQuadIndex < face_capacity`; the Java caller passes a byte-derived
+//!   count (`remaining()/faceSize`), which over-counts because it also covers
+//!   the palette. That raw scan is only a hint: palette padding at +20..31 is
+//!   unwritten heap data, so a palette corner can look face-like
+//!   ([`decode_section`] and [`scan_face_count`] validate candidate counts, and
+//!   [`decode_section_with_face_count`] lets a compile sidecar bypass the scan
+//!   entirely);
 //! * the palette is derived from the bytes *after* the recovered face region,
 //!   never from the face count;
 //! * a missing palette, an out-of-range `bakedQuadIndex`, or fewer than 99 % of
@@ -72,8 +84,8 @@
 /// Bytes in one packed face record: 8 little-endian `u32` words.
 pub const FACE_STRIDE: usize = 32;
 
-/// Bytes in one baked-palette corner: a `float3` plus 20 bytes this decoder
-/// does not interpret.
+/// Bytes in one baked-palette corner: `float3` offset, `float2` atlas UV, and
+/// 12 trailing padding bytes that are never written by 26.4.
 pub const CORNER_STRIDE: usize = 32;
 
 /// Corners per face and per baked-palette entry.
@@ -96,6 +108,25 @@ pub const POSITION_QUANTUM: f32 = 15.0;
 
 /// Byte offset of `bakedQuadIndex` inside a face record.
 pub const BAKED_QUAD_INDEX_OFFSET: usize = 20;
+
+/// First colour/tint byte inside a face record (word 1's low byte at +4 is
+/// ignored; bytes +5..+8 are R, G, B).
+pub const RGB_BYTE_OFFSET: usize = 5;
+
+/// Byte offset of the four per-corner brightness bytes in a face record.
+pub const BRIGHTNESS_BYTE_OFFSET: usize = 8;
+
+/// Byte offset of the two light-map words in a face record: word 3 holds
+/// corners 0/1 and word 4 holds corners 2/3, low half first.
+pub const LIGHTMAP_BYTE_OFFSET: usize = 12;
+
+/// Byte offset of the two little-endian `f32` atlas UV coordinates inside a
+/// baked-palette corner.
+pub const PALETTE_UV_OFFSET: usize = 12;
+
+/// Meaningful prefix of a baked-palette corner. Bytes `[20..32)` of every
+/// corner are unwritten padding and are never read.
+pub const PALETTE_CORNER_DATA_BYTES: usize = 20;
 
 /// Lower bound of the section-local block range used by the sanity gate.
 pub const SECTION_RANGE_LO: f32 = -1.0;
@@ -139,7 +170,8 @@ fn decode_position_byte(byte: u32) -> f32 {
     (byte as i32 - POSITION_BIAS) as f32 / POSITION_QUANTUM
 }
 
-/// One decoded face: four world-local corner positions sharing a base.
+/// One decoded face: four world-local corner positions sharing a base, plus
+/// the per-face/per-corner attributes the 26.4 stream carries.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Face {
     /// The per-face base position (`posPacked` decoded, no palette offset).
@@ -148,6 +180,19 @@ pub struct Face {
     pub baked_quad_index: u32,
     /// `base + palette[baked_quad_index][corner]` for each of the four corners.
     pub corners: [[f32; 3]; CORNERS_PER_FACE],
+    /// Colour/tint bytes from word 1, bytes +5..+8 (`[r, g, b]`).
+    pub rgb: [u8; 3],
+    /// Per-corner brightness bytes from word 2, corner 0 in the low byte.
+    pub brightness: [u8; CORNERS_PER_FACE],
+    /// Per-corner 16-bit light-map coordinates: word 3 then word 4, low half
+    /// first. The shader splits each word into two normalized bytes.
+    pub lightmap: [u16; CORNERS_PER_FACE],
+    /// Per-corner atlas UVs from the selected baked-palette entry.
+    pub uvs: [[f32; 2]; CORNERS_PER_FACE],
+    /// Geometric normal computed from [`Face::corners`] in corner order with
+    /// Newell's method and normalized. Outward for Minecraft's quad winding;
+    /// `[0.0; 3]` for a degenerate or non-finite quad.
+    pub normal: [f32; 3],
 }
 
 impl Face {
@@ -156,12 +201,50 @@ impl Face {
     pub const fn indices(&self) -> [u32; INDICES_PER_FACE] {
         QUAD_INDICES
     }
+
+    /// Colour/tint channels as shader-ready `0.0..=1.0` values.
+    #[must_use]
+    pub fn rgb_unorm(&self) -> [f32; 3] {
+        rgb_to_unorm(self.rgb)
+    }
+
+    /// Per-corner brightness (alpha included in the shader multiply) as
+    /// shader-ready `0.0..=1.0` values.
+    #[must_use]
+    pub fn brightness_unorm(&self) -> [f32; CORNERS_PER_FACE] {
+        brightness_to_unorm(self.brightness)
+    }
+
+    /// Per-corner light-map `(x, y)` pairs, each byte normalized by 255 like
+    /// `unpackUnorm(lightCoordUint).xy` in `terrain.vsh`.
+    #[must_use]
+    pub fn lightmap_unorm(&self) -> [[f32; 2]; CORNERS_PER_FACE] {
+        lightmap_to_unorm(self.lightmap)
+    }
+}
+
+#[inline]
+fn unorm_byte(byte: u8) -> f32 {
+    f32::from(byte) / 255.0
+}
+
+fn rgb_to_unorm(rgb: [u8; 3]) -> [f32; 3] {
+    [unorm_byte(rgb[0]), unorm_byte(rgb[1]), unorm_byte(rgb[2])]
+}
+
+fn brightness_to_unorm(brightness: [u8; CORNERS_PER_FACE]) -> [f32; CORNERS_PER_FACE] {
+    brightness.map(unorm_byte)
+}
+
+fn lightmap_to_unorm(lightmap: [u16; CORNERS_PER_FACE]) -> [[f32; 2]; CORNERS_PER_FACE] {
+    lightmap.map(|coord| [unorm_byte(coord as u8), unorm_byte((coord >> 8) as u8)])
 }
 
 /// One 32 B packed face record, before palette expansion.
 ///
-/// The colour/brightness/light words are exposed raw: the C++ oracle never
-/// reads them, so this module deliberately does not guess a channel layout.
+/// The raw word accessors remain available for the C++ geometry oracle and
+/// diagnostics; the typed accessors pin the fields `terrain.vsh` consumes and
+/// never read the ignored byte +4 or the padding at +24..32.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackedFace {
     words: [u32; 8],
@@ -203,22 +286,73 @@ impl PackedFace {
         decode_base_position(self.pos_packed())
     }
 
-    /// `w1`: packed colour (opaque here).
+    /// `w1`: raw colour word. Byte 0 is the ignored +4 byte; bytes 1..=3 are
+    /// R, G, B (the +8 byte of the written stream was overwritten by the
+    /// brightness word).
     #[must_use]
     pub const fn colour(&self) -> u32 {
         self.words[1]
     }
 
-    /// `w2`: packed brightness (opaque here).
+    /// `w1` bytes +5..+7: colour/tint as `[r, g, b]`. Byte +4 is never read.
+    #[must_use]
+    pub const fn rgb(&self) -> [u8; 3] {
+        let colour = self.words[1];
+        [
+            (colour >> 8) as u8,
+            (colour >> 16) as u8,
+            (colour >> 24) as u8,
+        ]
+    }
+
+    /// Colour/tint channels as shader-ready `0.0..=1.0` values.
+    #[must_use]
+    pub fn rgb_unorm(&self) -> [f32; 3] {
+        rgb_to_unorm(self.rgb())
+    }
+
+    /// `w2`: raw per-corner brightness bytes, corner 0 in the low byte.
     #[must_use]
     pub const fn brightness(&self) -> u32 {
         self.words[2]
     }
 
-    /// `w3`/`w4`: packed light-map coordinates (opaque here).
+    /// Per-corner brightness bytes from `w2`: `[corner 0, corner 1, corner 2,
+    /// corner 3]`.
+    #[must_use]
+    pub const fn brightness_per_corner(&self) -> [u8; CORNERS_PER_FACE] {
+        self.words[2].to_le_bytes()
+    }
+
+    /// Per-corner brightness as shader-ready `0.0..=1.0` values (`byte / 255`).
+    #[must_use]
+    pub fn brightness_unorm(&self) -> [f32; CORNERS_PER_FACE] {
+        brightness_to_unorm(self.brightness_per_corner())
+    }
+
+    /// `w3`/`w4`: raw light-map words.
     #[must_use]
     pub const fn light(&self) -> [u32; 2] {
         [self.words[3], self.words[4]]
+    }
+
+    /// Four 16-bit light-map coordinates: low/high halves of `w3` are corners
+    /// 0/1, low/high halves of `w4` are corners 2/3.
+    #[must_use]
+    pub const fn lightmap(&self) -> [u16; CORNERS_PER_FACE] {
+        [
+            self.words[3] as u16,
+            (self.words[3] >> 16) as u16,
+            self.words[4] as u16,
+            (self.words[4] >> 16) as u16,
+        ]
+    }
+
+    /// Per-corner light-map `(x, y)` pairs, each byte normalized by 255 like
+    /// `unpackUnorm(lightCoordUint).xy` in `terrain.vsh`.
+    #[must_use]
+    pub fn lightmap_unorm(&self) -> [[f32; 2]; CORNERS_PER_FACE] {
+        lightmap_to_unorm(self.lightmap())
     }
 
     /// `w5`, byte offset 20: index into the trailing baked-quad palette.
@@ -227,7 +361,7 @@ impl PackedFace {
         self.words[5]
     }
 
-    /// `w6`/`w7`: reserved; zero in every capture and ignored by the oracle.
+    /// `w6`/`w7`: reserved padding; never written by 26.4 and ignored.
     #[must_use]
     pub const fn reserved(&self) -> [u32; 2] {
         [self.words[6], self.words[7]]
@@ -268,19 +402,35 @@ impl PackedFace {
                 base[2] + offset[2],
             ];
         }
+        let normal = quad_normal(&corners);
         Ok(Face {
             base,
             baked_quad_index,
             corners,
+            rgb: self.rgb(),
+            brightness: self.brightness_per_corner(),
+            lightmap: self.lightmap(),
+            uvs: baked.uvs,
+            normal,
         })
     }
 }
 
-/// One baked-palette entry: the four corner offsets of a shared unit quad.
+/// One baked-palette entry: four corner offsets and their atlas UVs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BakedQuad {
     /// Corner offsets added to the face base position.
     pub corners: [[f32; 3]; CORNERS_PER_FACE],
+    /// Per-corner atlas UVs from the two little-endian `f32`s at corner +12.
+    pub uvs: [[f32; 2]; CORNERS_PER_FACE],
+}
+
+impl BakedQuad {
+    /// The atlas UV of one corner, or `None` when `corner >= 4`.
+    #[must_use]
+    pub fn uv(&self, corner: usize) -> Option<[f32; 2]> {
+        self.uvs.get(corner).copied()
+    }
 }
 
 /// Borrowed view of the trailing baked-quad palette.
@@ -325,14 +475,22 @@ impl<'a> BakedPalette<'a> {
         let end = start.checked_add(BAKED_QUAD_STRIDE)?;
         let bytes = self.bytes.get(start..end)?;
         let mut corners = [[0.0f32; 3]; CORNERS_PER_FACE];
+        let mut uvs = [[0.0f32; 2]; CORNERS_PER_FACE];
         for (corner, chunk) in corners.iter_mut().zip(bytes.chunks_exact(CORNER_STRIDE)) {
             *corner = [read_f32(chunk, 0), read_f32(chunk, 4), read_f32(chunk, 8)];
         }
-        Some(BakedQuad { corners })
+        for (uv, chunk) in uvs.iter_mut().zip(bytes.chunks_exact(CORNER_STRIDE)) {
+            *uv = [
+                read_f32(chunk, PALETTE_UV_OFFSET),
+                read_f32(chunk, PALETTE_UV_OFFSET + 4),
+            ];
+        }
+        Some(BakedQuad { corners, uvs })
     }
 }
 
-/// A fully decoded section: float3 positions plus the indices the BLAS needs.
+/// A fully decoded section: float3 positions plus the indices the BLAS needs,
+/// and per-face attribute streams parallel to `faces`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedSection {
     /// Number of packed face records recovered from the stream.
@@ -343,6 +501,16 @@ pub struct DecodedSection {
     pub positions: Vec<[f32; 3]>,
     /// Six `u32` indices per face (two triangles), in face order.
     pub indices: Vec<u32>,
+    /// One `[r, g, b]` colour/tint triple per face, in face order.
+    pub rgb: Vec<[u8; 3]>,
+    /// One four-byte brightness array per face, in face order.
+    pub brightness: Vec<[u8; CORNERS_PER_FACE]>,
+    /// One four-coordinate 16-bit light-map array per face, in face order.
+    pub lightmap: Vec<[u16; CORNERS_PER_FACE]>,
+    /// Four atlas UVs per face, in corner order, in face order.
+    pub uvs: Vec<[[f32; 2]; CORNERS_PER_FACE]>,
+    /// One normalized geometric face normal per face, in face order.
+    pub normals: Vec<[f32; 3]>,
     /// Fraction of corners inside `[-1, 17]^3`; at least 0.99 on success.
     pub in_range: f32,
     /// Bounds of the decoded positions.
@@ -402,6 +570,14 @@ pub enum DecodeError {
         /// Received byte count.
         bytes: usize,
     },
+    /// An explicit face count from compile metadata is zero or larger than the
+    /// buffer's 32 B record capacity.
+    InvalidFaceCount {
+        /// Explicit face count requested by the caller.
+        faces: usize,
+        /// Maximum number of 32 B records the buffer can hold.
+        capacity: usize,
+    },
     /// The first record does not look like a face (bits 24..31 set, or its
     /// `bakedQuadIndex` is beyond the buffer's record capacity).
     NoFaceRecords {
@@ -439,6 +615,9 @@ impl core::fmt::Display for DecodeError {
                 f,
                 "packed terrain stream is {bytes} B; at least {FACE_STRIDE} B are required"
             ),
+            Self::InvalidFaceCount { faces, capacity } => {
+                write!(f, "explicit face count {faces} is outside 1..={capacity}")
+            }
             Self::NoFaceRecords { bytes } => write!(
                 f,
                 "no packed face record found in {bytes} B (bits 24..31 set, or \
@@ -487,14 +666,36 @@ pub fn decode_face(
 
 /// Recover the number of packed face records at the head of `bytes`.
 ///
-/// The scan stops at the first record that is not face-like (see
-/// [`PackedFace::is_face_record`]); the remaining bytes are the palette.
+/// The syntactic scan stops at the first record that is not face-like (see
+/// [`PackedFace::is_face_record`]). It is the frozen oracle's recovery rule and
+/// relies on palette padding not looking like a face record: a palette corner
+/// whose first float is `0.0` has a face-like first word, so the raw scan can
+/// over-count when its unwritten +20..32 padding is small.
+///
+/// This function runs the same validation as [`decode_section`]: when the raw
+/// count (or a shorter count that drops only `posPacked == 0` records) yields a
+/// fully valid section, that validated count is returned. When the stream does
+/// not fully decode, it still returns the syntactic count so callers can report
+/// a diagnostic hint; use [`decode_section`] to get the typed rejection.
+/// Prefer [`decode_section_with_face_count`] when compile metadata supplies the
+/// exact count.
 ///
 /// # Errors
 ///
 /// [`DecodeError::TooShort`] for fewer than 32 bytes and
 /// [`DecodeError::NoFaceRecords`] when the first record is not a face.
 pub fn scan_face_count(bytes: &[u8]) -> Result<usize, DecodeError> {
+    let scanned = scan_face_count_raw(bytes)?;
+    if decode_section_at_face_count(bytes, scanned).is_ok() {
+        return Ok(scanned);
+    }
+    if let Some(faces) = shorter_valid_face_count(bytes, scanned) {
+        return Ok(faces);
+    }
+    Ok(scanned)
+}
+
+fn scan_face_count_raw(bytes: &[u8]) -> Result<usize, DecodeError> {
     let capacity = face_capacity(bytes.len());
     if capacity == 0 {
         return Err(DecodeError::TooShort { bytes: bytes.len() });
@@ -511,8 +712,20 @@ pub fn scan_face_count(bytes: &[u8]) -> Result<usize, DecodeError> {
     Ok(faces)
 }
 
-/// Decode a complete 26.4 packed terrain stream into float3 positions and quad
-/// indices.
+/// Decode a complete 26.4 packed terrain stream into float3 positions, quad
+/// indices, and typed per-face attributes.
+///
+/// The recovered scan count is tried first, preserving the oracle's behaviour
+/// whenever it yields a valid section. Because palette padding (+20..32) is
+/// unwritten, the scan can count a palette corner as an extra face when its
+/// first offset is exactly `0.0` (`word0 == 0`) and its padding word at +20 is
+/// small. If that decomposition fails validation, shorter face counts are
+/// tried in descending order, but only while every dropped record has
+/// `posPacked == 0` (the only face-like word a real 0.0 palette offset can
+/// produce); the first fully valid candidate wins. The error from the scanned
+/// count is returned when no candidate validates. Callers with an explicit
+/// face count from compile metadata should use
+/// [`decode_section_with_face_count`] and avoid the scan entirely.
 ///
 /// `bytes` is the chunk section's SOLID/CUTOUT vertex buffer. For a
 /// TRANSLUCENT (water) stream the caller must append the section's cached baked
@@ -524,7 +737,67 @@ pub fn scan_face_count(bytes: &[u8]) -> Result<usize, DecodeError> {
 /// Every rejection is a [`DecodeError`]; a section without a usable palette is
 /// rejected rather than approximated.
 pub fn decode_section(bytes: &[u8]) -> Result<DecodedSection, DecodeError> {
-    let faces = scan_face_count(bytes)?;
+    let scanned = scan_face_count_raw(bytes)?;
+    let scanned_error = match decode_section_at_face_count(bytes, scanned) {
+        Ok(decoded) => return Ok(decoded),
+        Err(error) => error,
+    };
+    if let Some(faces) = shorter_valid_face_count(bytes, scanned) {
+        return decode_section_at_face_count(bytes, faces);
+    }
+    Err(scanned_error)
+}
+
+/// Try shorter face counts after the scanned decomposition failed validation.
+/// Only leading palette-corner-like records (`posPacked == 0`) may be dropped.
+fn shorter_valid_face_count(bytes: &[u8], scanned: usize) -> Option<usize> {
+    for faces in (1..scanned).rev() {
+        // The only palette-corner word that passes `is_face_record` is an
+        // exactly-zero first offset (word 0 == 0). Never drop a real face.
+        if PackedFace::from_bytes(face_record_at(bytes, faces)).pos_packed() != 0 {
+            break;
+        }
+        if decode_section_at_face_count(bytes, faces).is_ok() {
+            return Some(faces);
+        }
+    }
+    None
+}
+
+/// Decode a 26.4 packed terrain stream with an explicit face count.
+///
+/// This is the hardening path for callers that carry the real face count from
+/// compile metadata (for example the SOLID/CUTOUT face count recorded beside a
+/// TRANSLUCENT faces-only buffer). It does not inspect palette padding or run
+/// the face-like scan; the palette is still taken from the bytes after
+/// `faces * 32` and every geometry/palette rejection rule is unchanged.
+///
+/// # Errors
+///
+/// [`DecodeError::InvalidFaceCount`] when `faces` is zero or exceeds
+/// [`face_capacity`], plus every error [`decode_section`] can return.
+pub fn decode_section_with_face_count(
+    bytes: &[u8],
+    faces: usize,
+) -> Result<DecodedSection, DecodeError> {
+    let capacity = face_capacity(bytes.len());
+    if capacity == 0 {
+        return Err(DecodeError::TooShort { bytes: bytes.len() });
+    }
+    if faces == 0 || faces > capacity {
+        return Err(DecodeError::InvalidFaceCount { faces, capacity });
+    }
+    decode_section_at_face_count(bytes, faces)
+}
+
+fn decode_section_at_face_count(bytes: &[u8], faces: usize) -> Result<DecodedSection, DecodeError> {
+    let capacity = face_capacity(bytes.len());
+    if capacity == 0 {
+        return Err(DecodeError::TooShort { bytes: bytes.len() });
+    }
+    if faces == 0 || faces > capacity {
+        return Err(DecodeError::InvalidFaceCount { faces, capacity });
+    }
     let face_bytes = faces * FACE_STRIDE;
     let palette = BakedPalette::new(&bytes[face_bytes..]);
     if palette.is_empty() {
@@ -533,15 +806,36 @@ pub fn decode_section(bytes: &[u8]) -> Result<DecodedSection, DecodeError> {
             total_bytes: bytes.len(),
         });
     }
+    let baked_quads = palette.len();
+    for index in 0..faces {
+        let baked_quad_index =
+            PackedFace::from_bytes(face_record_at(bytes, index)).baked_quad_index();
+        if baked_quad_index as usize >= baked_quads {
+            return Err(DecodeError::BakedIndexOutOfRange {
+                baked_quad_index,
+                baked_quads,
+            });
+        }
+    }
 
     let mut positions = Vec::with_capacity(faces * CORNERS_PER_FACE);
     let mut indices = Vec::with_capacity(faces * INDICES_PER_FACE);
+    let mut rgb = Vec::with_capacity(faces);
+    let mut brightness = Vec::with_capacity(faces);
+    let mut lightmap = Vec::with_capacity(faces);
+    let mut uvs = Vec::with_capacity(faces);
+    let mut normals = Vec::with_capacity(faces);
     let mut lo = [1.0e30f32; 3];
     let mut hi = [-1.0e30f32; 3];
     let mut in_range = 0usize;
 
     for index in 0..faces {
         let face = PackedFace::from_bytes(face_record_at(bytes, index)).decode(&palette)?;
+        rgb.push(face.rgb);
+        brightness.push(face.brightness);
+        lightmap.push(face.lightmap);
+        uvs.push(face.uvs);
+        normals.push(face.normal);
         for corner in face.corners {
             for (axis, &value) in corner.iter().enumerate() {
                 if value < lo[axis] {
@@ -576,12 +870,43 @@ pub fn decode_section(bytes: &[u8]) -> Result<DecodedSection, DecodeError> {
 
     Ok(DecodedSection {
         faces,
-        baked_quads: palette.len(),
+        baked_quads,
         positions,
         indices,
+        rgb,
+        brightness,
+        lightmap,
+        uvs,
+        normals,
         in_range: in_range_fraction,
         bounds: SectionBounds { lo, hi },
     })
+}
+
+/// Geometric normal of a quad in corner order, using Newell's method in f64
+/// and normalizing to f32. A degenerate or non-finite quad yields `[0.0; 3]`.
+fn quad_normal(corners: &[[f32; 3]; CORNERS_PER_FACE]) -> [f32; 3] {
+    if corners.iter().flatten().any(|value| !value.is_finite()) {
+        return [0.0; 3];
+    }
+    let mut normal = [0.0f64; 3];
+    for corner in 0..CORNERS_PER_FACE {
+        let current = corners[corner].map(f64::from);
+        let next = corners[(corner + 1) % CORNERS_PER_FACE].map(f64::from);
+        normal[0] += (current[1] - next[1]) * (current[2] + next[2]);
+        normal[1] += (current[2] - next[2]) * (current[0] + next[0]);
+        normal[2] += (current[0] - next[0]) * (current[1] + next[1]);
+    }
+    let length_squared = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+    if !length_squared.is_finite() || length_squared == 0.0 {
+        return [0.0; 3];
+    }
+    let inverse_length = 1.0 / length_squared.sqrt();
+    [
+        (normal[0] * inverse_length) as f32,
+        (normal[1] * inverse_length) as f32,
+        (normal[2] * inverse_length) as f32,
+    ]
 }
 
 #[inline]
@@ -759,6 +1084,23 @@ pub(crate) mod tests {
         bytes
     }
 
+    /// Overwrite only bytes 26.4 never writes: face +4, face +24..32, and
+    /// baked-corner +20..32.
+    fn fill_ignored_padding(bytes: &mut [u8], faces: usize, baked_quads: usize, fill: u8) {
+        for face in 0..faces {
+            let base = face * FACE_STRIDE;
+            bytes[base + 4] = fill;
+            bytes[base + 24..base + FACE_STRIDE].fill(fill);
+        }
+        let palette_start = faces * FACE_STRIDE;
+        for quad in 0..baked_quads {
+            for corner in 0..CORNERS_PER_FACE {
+                let base = palette_start + quad * BAKED_QUAD_STRIDE + corner * CORNER_STRIDE;
+                bytes[base + PALETTE_CORNER_DATA_BYTES..base + CORNER_STRIDE].fill(fill);
+            }
+        }
+    }
+
     fn bits([x, y, z]: [f32; 3]) -> [u32; 3] {
         [x.to_bits(), y.to_bits(), z.to_bits()]
     }
@@ -783,6 +1125,11 @@ pub(crate) mod tests {
         assert_eq!(POSITION_BIAS, 7);
         assert_eq!(POSITION_QUANTUM, 15.0);
         assert_eq!(BAKED_QUAD_INDEX_OFFSET, 20);
+        assert_eq!(RGB_BYTE_OFFSET, 5);
+        assert_eq!(BRIGHTNESS_BYTE_OFFSET, 8);
+        assert_eq!(LIGHTMAP_BYTE_OFFSET, 12);
+        assert_eq!(PALETTE_UV_OFFSET, 12);
+        assert_eq!(PALETTE_CORNER_DATA_BYTES, 20);
         assert_eq!(SECTION_RANGE_LO, -1.0);
         assert_eq!(SECTION_RANGE_HI, 17.0);
         assert_eq!(MIN_IN_RANGE_FRACTION, 0.99);
@@ -837,6 +1184,9 @@ pub(crate) mod tests {
         assert_eq!(face.colour(), 0x1122_3344);
         assert_eq!(face.brightness(), 0x5566_7788);
         assert_eq!(face.light(), [0x99AA_BBCC, 0xDEAD_BEEF]);
+        assert_eq!(face.rgb(), [0x33, 0x22, 0x11]);
+        assert_eq!(face.brightness_per_corner(), [0x88, 0x77, 0x66, 0x55]);
+        assert_eq!(face.lightmap(), [0xBBCC, 0x99AA, 0xBEEF, 0xDEAD]);
         assert_eq!(face.baked_quad_index(), 0);
         assert_eq!(face.reserved(), [0, 0]);
         assert_eq!(face.words(), words);
@@ -846,6 +1196,11 @@ pub(crate) mod tests {
         let base = decode_base_position(0x0007_100E);
         assert_eq!(bits(decoded.base), bits(base));
         assert_eq!(decoded.baked_quad_index, 0);
+        assert_eq!(decoded.rgb, [0x33, 0x22, 0x11]);
+        assert_eq!(decoded.brightness, [0x88, 0x77, 0x66, 0x55]);
+        assert_eq!(decoded.lightmap, [0xBBCC, 0x99AA, 0xBEEF, 0xDEAD]);
+        assert_eq!(decoded.uvs, [[0.0, 0.0]; CORNERS_PER_FACE]);
+        assert_eq!(decoded.normal.map(f32::to_bits), bits([0.0, -1.0, 0.0]));
         assert_eq!(bits(decoded.corners[0]), bits([base[0], base[1], base[2]]));
         assert_eq!(
             bits(decoded.corners[1]),
@@ -944,6 +1299,243 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn captured_section_exposes_exact_shader_attributes() {
+        let bytes = hex_bytes(FIXTURE_HEX);
+        let decoded = decode_section(&bytes).expect("captured section decodes");
+        let expected_uvs: [[u32; 2]; CORNERS_PER_FACE] = [
+            [(61.0f32 / 64.0).to_bits(), (17.0f32 / 64.0).to_bits()],
+            [(61.0f32 / 64.0).to_bits(), (35.0f32 / 128.0).to_bits()],
+            [(123.0f32 / 128.0).to_bits(), (35.0f32 / 128.0).to_bits()],
+            [(123.0f32 / 128.0).to_bits(), (17.0f32 / 64.0).to_bits()],
+        ];
+
+        // Every attribute stream is parallel to `faces` (one entry per face).
+        assert_eq!(decoded.rgb.len(), decoded.faces);
+        assert_eq!(decoded.brightness.len(), decoded.faces);
+        assert_eq!(decoded.lightmap.len(), decoded.faces);
+        assert_eq!(decoded.uvs.len(), decoded.faces);
+        assert_eq!(decoded.normals.len(), decoded.faces);
+
+        // Exact fixture goldens from the audit's independent decode of the
+        // 1696 B capture.
+        assert_eq!(decoded.rgb[0], [0x77, 0xab, 0x2f]);
+        assert_eq!(decoded.brightness[0], [0x33, 0x66, 0x66, 0x33]);
+        assert_eq!(decoded.lightmap[0], [0xe47c, 0xec70, 0xec60, 0xe45c]);
+        assert_eq!(decoded.uvs[0].map(|uv| uv.map(f32::to_bits)), expected_uvs);
+        assert_eq!(decoded.normals[0].map(f32::to_bits), bits([0.0, -1.0, 0.0]));
+
+        // The first six faces are the six faces of block (1,0,11); Newell's
+        // method in quad-corner order must recover all six outward normals.
+        let expected_normals = [
+            bits([0.0, -1.0, 0.0]),
+            bits([0.0, 1.0, 0.0]),
+            bits([0.0, 0.0, -1.0]),
+            bits([0.0, 0.0, 1.0]),
+            bits([-1.0, 0.0, 0.0]),
+            bits([1.0, 0.0, 0.0]),
+        ];
+        for (face, expected) in expected_normals.iter().enumerate() {
+            assert_eq!(
+                decoded.normals[face].map(f32::to_bits),
+                *expected,
+                "block (1,0,11) face {face} normal"
+            );
+        }
+
+        // The palette exposes the same four UVs per corner, and out-of-range
+        // corner/palette lookups do not fabricate values.
+        let palette = BakedPalette::new(&bytes[decoded.faces * FACE_STRIDE..]);
+        let quad0 = palette.get(0).expect("quad 0 exists");
+        assert_eq!(quad0.uvs.map(|uv| uv.map(f32::to_bits)), expected_uvs);
+        assert_eq!(
+            quad0.uv(0).map(|uv| uv.map(f32::to_bits)),
+            Some(expected_uvs[0])
+        );
+        assert_eq!(quad0.uv(CORNERS_PER_FACE), None);
+        assert!(palette.get(decoded.baked_quads).is_none());
+
+        // Face::decode carries the record and palette attributes verbatim.
+        let record0 = PackedFace::from_bytes(face_record_at(&bytes, 0));
+        let face0 = record0.decode(&palette).expect("face 0 decodes");
+        assert_eq!(face0.rgb, decoded.rgb[0]);
+        assert_eq!(face0.brightness, decoded.brightness[0]);
+        assert_eq!(face0.lightmap, decoded.lightmap[0]);
+        assert_eq!(face0.uvs.map(|uv| uv.map(f32::to_bits)), expected_uvs);
+        assert_eq!(
+            face0.normal.map(f32::to_bits),
+            decoded.normals[0].map(f32::to_bits)
+        );
+
+        // PackedFace and Face expose identical typed values, and the normalized
+        // helpers follow terrain.vsh: bytes / 255, with each 16-bit light word
+        // split into its low and high byte for unpackUnorm(...).xy.
+        assert_eq!(record0.rgb(), [0x77, 0xab, 0x2f]);
+        assert_eq!(record0.brightness_per_corner(), [0x33, 0x66, 0x66, 0x33]);
+        assert_eq!(record0.lightmap(), [0xe47c, 0xec70, 0xec60, 0xe45c]);
+        let expected_rgb_unorm = [0x77u8, 0xab, 0x2f].map(|b| (f32::from(b) / 255.0).to_bits());
+        let expected_brightness_unorm =
+            [0x33u8, 0x66, 0x66, 0x33].map(|b| (f32::from(b) / 255.0).to_bits());
+        let expected_lightmap_unorm = [0xe47cu16, 0xec70, 0xec60, 0xe45c].map(|coord| {
+            [
+                (f32::from(coord as u8) / 255.0).to_bits(),
+                (f32::from((coord >> 8) as u8) / 255.0).to_bits(),
+            ]
+        });
+        assert_eq!(record0.rgb_unorm().map(f32::to_bits), expected_rgb_unorm);
+        assert_eq!(
+            record0.brightness_unorm().map(f32::to_bits),
+            expected_brightness_unorm
+        );
+        assert_eq!(
+            record0.lightmap_unorm().map(|uv| uv.map(f32::to_bits)),
+            expected_lightmap_unorm
+        );
+        assert_eq!(face0.rgb_unorm().map(f32::to_bits), expected_rgb_unorm);
+        assert_eq!(
+            face0.brightness_unorm().map(f32::to_bits),
+            expected_brightness_unorm
+        );
+        assert_eq!(
+            face0.lightmap_unorm().map(|uv| uv.map(f32::to_bits)),
+            expected_lightmap_unorm
+        );
+    }
+
+    #[test]
+    fn ignored_padding_bytes_do_not_change_the_decode() {
+        let fixture = hex_bytes(FIXTURE_HEX);
+        let baseline = decode_section(&fixture).expect("fixture decodes");
+        assert_eq!(baseline.faces, 29);
+        assert_eq!(baseline.baked_quads, 6);
+
+        // 0x00 makes the first two zero-offset palette corners look face-like
+        // when their +20 padding is zero: the raw scan counts 31 faces. 0xAA
+        // and 0xFF are >= the record capacity, so the raw scan stops at 29.
+        // All three must decode identically through both entry points.
+        for fill in [0x00u8, 0xAA, 0xFF] {
+            let mut bytes = fixture.clone();
+            fill_ignored_padding(&mut bytes, baseline.faces, baseline.baked_quads, fill);
+            if fill == 0x00 {
+                assert_eq!(
+                    scan_face_count_raw(&bytes),
+                    Ok(31),
+                    "0x00 padding must make the legacy raw scan over-count"
+                );
+                assert_eq!(
+                    scan_face_count(&bytes),
+                    Ok(baseline.faces),
+                    "validated scan must correct the over-count"
+                );
+            }
+            let decoded = decode_section(&bytes)
+                .unwrap_or_else(|error| panic!("padding fill {fill:#04x} rejected: {error}"));
+            assert_eq!(
+                decoded, baseline,
+                "padding fill {fill:#04x} changed the decoded section"
+            );
+            let explicit = decode_section_with_face_count(&bytes, baseline.faces)
+                .unwrap_or_else(|error| panic!("explicit count with {fill:#04x}: {error}"));
+            assert_eq!(
+                explicit, baseline,
+                "explicit count with padding fill {fill:#04x} changed the decode"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_face_count_validates_bounds_and_palette_indices() {
+        let bytes = hex_bytes(FIXTURE_HEX);
+        let baseline = decode_section(&bytes).expect("fixture decodes");
+        assert_eq!(
+            decode_section_with_face_count(&bytes, baseline.faces).expect("explicit 29 decodes"),
+            baseline
+        );
+
+        let capacity = face_capacity(bytes.len());
+        assert_eq!(capacity, 53);
+        assert_eq!(
+            decode_section_with_face_count(&bytes, 0),
+            Err(DecodeError::InvalidFaceCount { faces: 0, capacity })
+        );
+        assert_eq!(
+            decode_section_with_face_count(&bytes, capacity + 1),
+            Err(DecodeError::InvalidFaceCount {
+                faces: capacity + 1,
+                capacity,
+            })
+        );
+        assert_eq!(
+            decode_section_with_face_count(&[], 1),
+            Err(DecodeError::TooShort { bytes: 0 })
+        );
+        assert_eq!(
+            decode_section_with_face_count(&bytes[..FACE_STRIDE], 1),
+            Err(DecodeError::NoBakedPalette {
+                face_bytes: FACE_STRIDE,
+                total_bytes: FACE_STRIDE,
+            })
+        );
+
+        // With all-zero padding the raw scan reports 31 faces; trusting that
+        // over-count as an explicit count must not pass validation (only five
+        // complete palette entries remain, while face 5 needs entry 5).
+        let mut zero_padded = bytes.clone();
+        fill_ignored_padding(&mut zero_padded, baseline.faces, baseline.baked_quads, 0x00);
+        assert_eq!(scan_face_count_raw(&zero_padded), Ok(31));
+        assert_eq!(scan_face_count(&zero_padded), Ok(baseline.faces));
+        assert_eq!(
+            decode_section_with_face_count(&zero_padded, 31),
+            Err(DecodeError::BakedIndexOutOfRange {
+                baked_quad_index: 5,
+                baked_quads: 5,
+            })
+        );
+        assert_eq!(
+            decode_section_with_face_count(&zero_padded, baseline.faces)
+                .expect("explicit 29 is unaffected by padding"),
+            baseline
+        );
+    }
+
+    #[test]
+    fn computed_normals_follow_winding_and_degenerates_are_zero() {
+        let tilted = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let decoded =
+            decode_section(&section_bytes(&[[0; 8]], &[tilted])).expect("tilted quad decodes");
+        let inverse_sqrt_two = 1.0f32 / 2.0f32.sqrt();
+        assert_eq!(
+            bits(decoded.normals[0]),
+            bits([0.0, -inverse_sqrt_two, inverse_sqrt_two])
+        );
+
+        // Reversing the quad's corner winding flips the geometric normal.
+        let reversed = [tilted[0], tilted[3], tilted[2], tilted[1]];
+        let flipped =
+            decode_section(&section_bytes(&[[0; 8]], &[reversed])).expect("reversed quad decodes");
+        assert_eq!(
+            bits(flipped.normals[0]),
+            bits([0.0, inverse_sqrt_two, -inverse_sqrt_two])
+        );
+
+        // Collinear corners have no area and produce the documented zero
+        // normal instead of NaN.
+        let degenerate = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let flat = decode_section(&section_bytes(&[[0; 8]], &[degenerate]))
+            .expect("degenerate quad still decodes");
+        assert_eq!(bits(flat.normals[0]), bits([0.0, 0.0, 0.0]));
     }
 
     #[test]

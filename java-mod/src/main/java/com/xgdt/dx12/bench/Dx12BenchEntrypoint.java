@@ -72,6 +72,16 @@ import net.minecraft.server.permissions.PermissionSet;
  * the same scenario id in one run,
  * or the same scenario id across two launches, must agree on the mask
  * statistics; the report script enforces that and fails loudly if they do not.
+ *
+ * <p>Optional camera motion: a per-scenario {@code "motion"} object
+ * ({@code yawDegPerFrame}, {@code pitchDegPerFrame}, {@code dxPerFrame},
+ * {@code dyPerFrame}, {@code dzPerFrame}, all defaulting to 0) advances the
+ * locked camera once per rendered frame from the existing {@code END_MAIN}
+ * hook, and only while the row is in its warm-up, sample or fps phase. The
+ * settle phase and the capture itself never move the camera. This is what
+ * lets a scenario exercise motion-dependent history (RR/FG/FSR ghosting)
+ * with a deterministic pose path; the applied parameters and frame count are
+ * recorded on the JSONL row under {@code "motion"}.
  */
 @Environment(EnvType.CLIENT)
 public final class Dx12BenchEntrypoint implements ClientModInitializer {
@@ -96,7 +106,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
 
     // ---- gate / mode ---------------------------------------------------
     private boolean gateRead;
-    private boolean enabled;
+    private volatile boolean enabled;
     private boolean matrix;
     private boolean legacy;
     private boolean parallel;
@@ -128,7 +138,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     // ---- plan ----------------------------------------------------------
     private List<Scenario> plan = new ArrayList<>();
     private int index = -1;
-    private int phase = P_IDLE;
+    private volatile int phase = P_IDLE;
     private long phaseStartNanos;
     private int rowCount;
     private String runTag = "";
@@ -201,6 +211,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private boolean overridesActive;
 
     // ---- pose lock -----------------------------------------------------
+    // The render-thread motion hook and the tick-driven state machine both
+    // mutate/read the locked pose, so every access goes through poseLock.
+    private final Object poseLock = new Object();
     private boolean poseActive;
     private double poseX;
     private double poseY;
@@ -215,6 +228,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private boolean origNoGravity;
     private boolean origSaved;
 
+    // ---- per-scenario camera motion (opt-in) ---------------------------
+    // Advanced once per rendered frame by the END_MAIN hook while the phase is
+    // P_WARMUP/P_SAMPLE/P_FPS. Reset in startScenario().
+    private long motionFramesApplied;
+    private volatile boolean motionFaulted;
+    private float motionStartYaw;
+    private float motionStartPitch;
+
     private int retries;
     private boolean worldRequested;
 
@@ -228,6 +249,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             LevelRenderEvents.END_MAIN.register(ctx -> {
                 if (this.enabled) {
                     this.frames++;
+                    this.advanceMotionPerFrame();
                 }
             });
         } catch (Throwable t) {
@@ -439,6 +461,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 s.id = o.has("id") ? o.get("id").getAsString() : ("s" + list.size());
                 s.safeId = sanitize(s.id);
                 s.pose = o.has("pose") ? poseOf(o.getAsJsonArray("pose")) : basePose;
+                if (o.has("motion")) {
+                    s.motion = MotionSpec.parse(o.get("motion"));
+                }
                 if (o.has("sun")) {
                     s.sun = o.get("sun").getAsDouble();
                 }
@@ -665,6 +690,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.captureOk = false;
         this.captureFile = "";
         this.captureLockHeld = false;
+        this.motionFramesApplied = 0L;
+        this.motionFaulted = false;
         this.rawSeries.setLength(0);
         this.handSeries.setLength(0);
         this.denSeries.setLength(0);
@@ -694,6 +721,24 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         log("scenario[" + i + "] '" + s.id + "' apply");
         applyOverrides(client, s);
         applyPose(client, s);
+        synchronized (this.poseLock) {
+            this.motionStartYaw = this.poseYaw;
+            this.motionStartPitch = this.posePitch;
+        }
+        if (s.motion.active()) {
+            if (this.poseActive) {
+                log(String.format(Locale.ROOT,
+                    "scenario[%d] '%s' motion ACTIVE during warmup/sample/fps only"
+                        + " (settle/capture static): yawDegPerFrame=%.6f"
+                        + " pitchDegPerFrame=%.6f dxPerFrame=%.6f dyPerFrame=%.6f"
+                        + " dzPerFrame=%.6f",
+                    i, s.id, s.motion.yawDegPerFrame, s.motion.pitchDegPerFrame,
+                    s.motion.dxPerFrame, s.motion.dyPerFrame, s.motion.dzPerFrame));
+            } else {
+                this.warnings.add("motion requested but no pose lock is active; motion ignored");
+                log("scenario[" + i + "] WARN motion requested without a pose lock; ignored");
+            }
+        }
         applySun(client, s);
         // Row-level commands (e.g. summon a boat to make the vanilla water-mask
         // render type produce mask geometry). Executed after the pose so the
@@ -728,7 +773,21 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                         // the value is deliberately ignored (no warning, no effect).
                     }
                     case "amd_fg" -> cfg.setAmdFg(Integer.parseInt(val));
+                    case "fg_interp_gate_px" -> {
+                        cfg.setFgInterpGatePx(Integer.parseInt(val));
+                        // setter persists only; the native FG gate is an atomic live value, so
+                        // push it now just like the settings screen does.
+                        if (Dx12Native.isLoaded()) {
+                            Dx12Native.dx12SetAmdFgInterpGatePx(cfg.getFgInterpGatePx());
+                        }
+                    }
+                    case "upscale_mode" -> cfg.setUpscaleMode(Integer.parseInt(val));
+                    case "upscale_sharpness" -> cfg.setUpscaleSharpness(Integer.parseInt(val));
                     case "rt_nrc" -> cfg.setRtNrc(Integer.parseInt(val));
+                    case "nrc_res_div" -> cfg.setNrcResDiv(Integer.parseInt(val));
+                    case "nrc_gain" -> cfg.setNrcGain(Integer.parseInt(val));
+                    case "rt_hand_denoise_strength" ->
+                        cfg.setRtHandDenoiseStrength(Integer.parseInt(val));
                     // RTGI radiance A/B (2026-12-10): rt_lighting selects the
                     // multi-light radiance pass; rtx_lights feeds it the block
                     // lights. Both are read live by the RT driver every frame.
@@ -829,9 +888,16 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     }
 
     private void lockPose(Minecraft client) {
-        if (!this.poseActive || client.player == null) {
-            return;
+        synchronized (this.poseLock) {
+            if (!this.poseActive || client == null || client.player == null) {
+                return;
+            }
+            lockPoseLocked(client);
         }
+    }
+
+    /** Caller holds {@link #poseLock}. */
+    private void lockPoseLocked(Minecraft client) {
         if (client.player.getVehicle() != null) {
             client.player.stopRiding();
         }
@@ -840,6 +906,71 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         client.player.setYRot(this.poseYaw);
         client.player.setXRot(this.posePitch);
         client.player.setNoGravity(true);
+        // Keep the previous-tick interpolation fields equal to the locked pose.
+        // Without this the camera would render at lerp(oldTickPose, currentPose,
+        // partialTick), so a per-frame step would be smeared over the 20 Hz tick
+        // instead of landing exactly once per rendered frame.
+        client.player.xo = this.poseX;
+        client.player.yo = this.poseY;
+        client.player.zo = this.poseZ;
+        client.player.yRotO = this.poseYaw;
+        client.player.xRotO = this.posePitch;
+    }
+
+    /**
+     * Advance the locked camera by the scenario's per-frame deltas. Called
+     * once per rendered frame from the END_MAIN hook: the pose is changed and
+     * pushed into the player immediately (same lock as lockPose) so the next
+     * frame's camera extraction sees exactly one more step. Settle and capture
+     * phases never advance, so a row is stationary until warm-up begins and
+     * stationary again from the first capture tick.
+     */
+    private void advanceMotionPerFrame() {
+        int p = this.phase;
+        if (p != P_WARMUP && p != P_SAMPLE && p != P_FPS) {
+            return;
+        }
+        if (this.motionFaulted || !this.poseActive || this.index < 0
+            || this.index >= this.plan.size()) {
+            return;
+        }
+        try {
+            Minecraft client = Minecraft.getInstance();
+            if (client == null) {
+                return;
+            }
+            synchronized (this.poseLock) {
+                int now = this.phase;
+                if ((now != P_WARMUP && now != P_SAMPLE && now != P_FPS)
+                    || !this.poseActive || client.player == null) {
+                    return;
+                }
+                int idx = this.index;
+                if (idx < 0 || idx >= this.plan.size()) {
+                    return;
+                }
+                Scenario s = this.plan.get(idx);
+                if (!s.motion.active() || this.motionFaulted) {
+                    return;
+                }
+                this.poseYaw = (float) wrapDelta(this.poseYaw + s.motion.yawDegPerFrame);
+                this.posePitch = clampPitch(this.posePitch + s.motion.pitchDegPerFrame);
+                this.poseX += s.motion.dxPerFrame;
+                this.poseY += s.motion.dyPerFrame;
+                this.poseZ += s.motion.dzPerFrame;
+                lockPoseLocked(client);
+                this.motionFramesApplied++;
+            }
+        } catch (Throwable t) {
+            // Never let a motion failure take down the render loop; the row
+            // records the fault and how many frames were actually advanced.
+            this.motionFaulted = true;
+            log("motion frame advance failed (motion stopped): " + t);
+        }
+    }
+
+    private static float clampPitch(double pitch) {
+        return (float) Math.max(-90.0, Math.min(90.0, pitch));
     }
 
     private void tickSettle(Minecraft client) {
@@ -1053,14 +1184,29 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 try {
                     String[] parts = this.camPose.split(",");
                     // readCamPose() returns the camera eye position: y = feet + 1.62.
-                    double dx = Double.parseDouble(parts[0].trim()) - this.poseX;
-                    double dy = Double.parseDouble(parts[1].trim()) - (this.poseY + 1.62);
-                    double dz = Double.parseDouble(parts[2].trim()) - this.poseZ;
+                    // With translation motion active the rendered camera trails the
+                    // just-advanced pose by a frame or two, so allow that many
+                    // per-frame steps on top of the fixed 1.5-block tolerance.
+                    double expectedX;
+                    double expectedY;
+                    double expectedZ;
+                    double allowance;
+                    synchronized (this.poseLock) {
+                        expectedX = this.poseX;
+                        expectedY = this.poseY;
+                        expectedZ = this.poseZ;
+                        allowance = 1.5
+                            + 8.0 * this.plan.get(this.index).motion.translationPerFrame();
+                    }
+                    double dx = Double.parseDouble(parts[0].trim()) - expectedX;
+                    double dy = Double.parseDouble(parts[1].trim()) - (expectedY + 1.62);
+                    double dz = Double.parseDouble(parts[2].trim()) - expectedZ;
                     double drift = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    if (drift > 1.5) {
+                    if (drift > allowance) {
                         this.warnings.add(String.format(Locale.ROOT,
-                            "pose drift: requested %.2f,%.2f,%.2f actual %s (%.2f blocks)",
-                            this.poseX, this.poseY, this.poseZ, this.camPose, drift));
+                            "pose drift: requested %.2f,%.2f,%.2f actual %s"
+                                + " (%.2f blocks; allowance %.2f)",
+                            expectedX, expectedY, expectedZ, this.camPose, drift, allowance));
                     }
                 } catch (RuntimeException ignored) {
                     // camPose is diagnostic; never fail a row on its formatting.
@@ -1376,6 +1522,18 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private void finishScenario(Minecraft client) {
         Scenario s = this.plan.get(this.index);
         double wall = (System.nanoTime() - this.scenarioStartNanos) / 1.0e9;
+        float finalYaw;
+        float finalPitch;
+        LinkedHashMap<String, Object> motionRow;
+        synchronized (this.poseLock) {
+            finalYaw = this.poseYaw;
+            finalPitch = this.posePitch;
+            motionRow = motionJson(s);
+        }
+        if (this.motionFaulted) {
+            this.warnings.add("camera motion aborted after an exception; framesApplied="
+                + this.motionFramesApplied);
+        }
         LinkedHashMap<String, Object> row = new LinkedHashMap<>();
         row.put("schema", SCHEMA);
         row.put("mode", this.parallel ? "parallel" : "matrix");
@@ -1411,8 +1569,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     health, dead));
             }
         }
-        row.put("yaw", round6(this.poseYaw));
-        row.put("pitch", round6(this.posePitch));
+        row.put("yaw", round6(finalYaw));
+        row.put("pitch", round6(finalPitch));
+        row.put("motion", motionRow);
         row.put("sunRequested", Double.isNaN(this.sunRequested) ? null
             : round6(this.sunRequested));
         row.put("worldTime", this.timeRequested);
@@ -1468,6 +1627,13 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 this.settleChecksDone,
                 countersDeltaBrief(this.sampleStartCounters, this.sampleEndCounters),
                 countersDeltaBrief(this.sampleEndCounters, this.captureCounters)));
+        }
+        if (s.motion.active()) {
+            log(String.format(Locale.ROOT,
+                "scenario '%s' motion applied frames=%d yawStart=%.3f yawEnd=%.3f"
+                    + " pitchStart=%.3f pitchEnd=%.3f faulted=%s",
+                s.id, this.motionFramesApplied, this.motionStartYaw, finalYaw,
+                this.motionStartPitch, finalPitch, this.motionFaulted));
         }
         if (!this.warnings.isEmpty()) {
             log("scenario '" + s.id + "' warnings: " + this.warnings);
@@ -1841,6 +2007,31 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return o;
     }
 
+    /**
+     * The applied motion parameters plus how far the camera actually went.
+     * Zero motion is recorded too, so every row has the same shape.
+     * Caller holds {@link #poseLock}.
+     */
+    private LinkedHashMap<String, Object> motionJson(Scenario s) {
+        MotionSpec m = s.motion;
+        LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+        o.put("yawDegPerFrame", m.yawDegPerFrame);
+        o.put("pitchDegPerFrame", m.pitchDegPerFrame);
+        o.put("dxPerFrame", m.dxPerFrame);
+        o.put("dyPerFrame", m.dyPerFrame);
+        o.put("dzPerFrame", m.dzPerFrame);
+        o.put("active", m.active() && this.motionFramesApplied > 0L
+            && !this.motionFaulted);
+        o.put("framesApplied", this.motionFramesApplied);
+        o.put("startYawDeg", round6(this.motionStartYaw));
+        o.put("startPitchDeg", round6(this.motionStartPitch));
+        o.put("endYawDeg", round6(this.poseYaw));
+        o.put("endPitchDeg", round6(this.posePitch));
+        o.put("yawAppliedDeg", round6(wrapDelta(this.poseYaw - this.motionStartYaw)));
+        o.put("pitchAppliedDeg", round6(this.posePitch - this.motionStartPitch));
+        return o;
+    }
+
     /** Counter snapshots at the sampling/capture boundaries (parity evidence). */
     private LinkedHashMap<String, Object> sceneJson() {
         LinkedHashMap<String, Object> o = new LinkedHashMap<>();
@@ -2031,6 +2222,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         String id = "s";
         String safeId = "s";
         double[] pose;
+        MotionSpec motion = new MotionSpec();
         Double sun;
         Integer time;
         int samples = -1;
@@ -2045,6 +2237,60 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         final LinkedHashMap<String, String> profile = new LinkedHashMap<>();
         /** Optional server commands executed when the row is applied (e.g. summon). */
         final java.util.List<String> commands = new java.util.ArrayList<>();
+    }
+
+    /**
+     * Optional per-scenario camera deltas, applied once per rendered frame
+     * while the warm-up/sample/fps phases run. All fields default to 0.
+     */
+    private static final class MotionSpec {
+        double yawDegPerFrame;
+        double pitchDegPerFrame;
+        double dxPerFrame;
+        double dyPerFrame;
+        double dzPerFrame;
+
+        boolean active() {
+            return yawDegPerFrame != 0.0 || pitchDegPerFrame != 0.0
+                || dxPerFrame != 0.0 || dyPerFrame != 0.0 || dzPerFrame != 0.0;
+        }
+
+        double translationPerFrame() {
+            return Math.sqrt(dxPerFrame * dxPerFrame + dyPerFrame * dyPerFrame
+                + dzPerFrame * dzPerFrame);
+        }
+
+        static MotionSpec parse(JsonElement el) {
+            MotionSpec m = new MotionSpec();
+            if (el == null || el.isJsonNull()) {
+                return m;
+            }
+            if (!el.isJsonObject()) {
+                throw new IllegalArgumentException("motion must be a JSON object");
+            }
+            JsonObject o = el.getAsJsonObject();
+            m.yawDegPerFrame = number(o, "yawDegPerFrame");
+            m.pitchDegPerFrame = number(o, "pitchDegPerFrame");
+            m.dxPerFrame = number(o, "dxPerFrame");
+            m.dyPerFrame = number(o, "dyPerFrame");
+            m.dzPerFrame = number(o, "dzPerFrame");
+            return m;
+        }
+
+        private static double number(JsonObject o, String key) {
+            if (!o.has(key) || o.get(key).isJsonNull()) {
+                return 0.0;
+            }
+            JsonElement e = o.get(key);
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+                throw new IllegalArgumentException("motion." + key + " must be a number");
+            }
+            double v = e.getAsDouble();
+            if (!Double.isFinite(v)) {
+                throw new IllegalArgumentException("motion." + key + " must be finite");
+            }
+            return v;
+        }
     }
 
     /**

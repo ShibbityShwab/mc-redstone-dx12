@@ -110,3 +110,21 @@ All eight read-only audit workstreams completed and wrote full reports under
 - Fresh 1440p all-on smoke after the P0 fixes: 125.2 fps, clean courtyard capture
   (`bench/matrix-overlay-fix-check-path-trace-smoke.png`), live screenshot clean blue sky and no
   trails in the frames inspected after stage-4 motion resets fired at 64 px.
+- **FG gate validated live** on the rebuilt DLL `b3937fe686201a24`: fast scripted camera motion
+  (4°/frame yaw + 0.15°/frame pitch at 1715×964) logged
+  `[dx12-fg] motion gate ENGAGED: interpolation disabled — p99Px=120.9 gatePx=48.0 (threshold
+  64.3 px at render height 964), synthetic=false`, with a clean capture
+  `bench/matrix-motion-fast2-1440-path-trace-motion-fast.png` (84.6 fps, 17.1 s including chunk
+  streaming); a moderate 0.8°/frame sweep also produced a clean capture at 108.6 fps.
+- **P-020a decode landed by materials-decode fixer:** `packed_vertex.rs` now exposes per-corner
+  RGB/brightness/lightmap/atlas UV, baked-palette UVs and Newell normals, with padding-mutation
+  invariance and golden tests; 14 packed-vertex tests + full redstone-rt lib pass. Attributes are
+  not yet consumed by renderer/SRV (P-020b/c next).
+- **Client hot-path fixer landed:** `Dx12ShaderPackRenderer.pushDescriptors` reuses six scratch
+  arrays; `Dx12RenderPassBackend` skips redundant dirty flags only on identical rebinding and
+  clears dirty after a successful push. Java tests 69/69 pass.
+- **Motion benchmark hook landed:** `Dx12BenchEntrypoint` accepts per-scenario `motion` and records
+  frames applied/start/end angles; scenarios `path-trace-motion-smoke.json` (0.8°/frame) and
+  `path-trace-motion-fast.json` (4°/frame) replay camera motion deterministically. Bench whitelist
+  now exposes `fg_interp_gate_px`, upscale mode/sharpness, NRC gain/res_div and hand strength;
+  factory static schema accepts them.
