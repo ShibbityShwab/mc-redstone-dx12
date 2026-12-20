@@ -247,8 +247,11 @@ ABI snapshot/manifest/doc: 201 Java natives (**197 frozen + 4 v2 additions**), 1
   geometry, the chosen mip can be slightly too sharp or too blurry. AnyHit cutout LOD is
   likewise approximate. A dedicated GPU comparison and a ray-differential propagation
   upgrade would tune these.
-* No LabPBR `_n`/`_s` maps, no per-pixel roughness/metal/emission/normal yet; alpha cutout is
-  a binary AnyHit test, not translucent blending.
+* The per-texel LabPBR `_s`/`_n` sidecar maps are covered by
+  [`P-020c-LABPBR.md`](P-020c-LABPBR.md) (`t12`/`t13`, `b2` flags); that slice is CPU-verified
+  only and not yet GPU/in-world verified. Its residual limits (predefined metals approximated,
+  porosity/SSS/AO/height decoded but not shaded, bounded box-projected tangent frame) are listed
+  there. Alpha cutout is a binary AnyHit test, not translucent blending.
 * The atlas view must stay alive until the path-trace dispatch that uses it is recorded. The
   Java adapter resolves it in the same frame and holds the view through the atlas manager; if
   a reload closes the view between the setter and dispatch, the handle resolves to `None` and

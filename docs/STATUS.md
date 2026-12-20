@@ -136,6 +136,15 @@ error far exceeds drift noise → confidence ~0.008; effective NRC correction �
 trains/infers/composites but visual correction is nearly suppressed; prior full-ramp clean runs
 were not confidence-full. Long-run mask telemetry showed 0.0000/missing while image clean. Next:
 path-primary NRC guides/target agreement before opening gate; LabPBR sidecars in progress.
+**Goal round 8 (implementation):** per-texel LabPBR `_s`/`_n` sidecar atlases landed — Java builds
+atlas-aligned 2048² RGBA8 maps from stitched sprites (new `dx12RtPathTraceSetLabPbrAtlases` ABI,
+t12/t13, b2 flags), shader applies roughness/F0/metal/emission/normal only when bound with exact
+block-average fallback. Vanilla runtime `fleet-labpbr` (DLL `3ee84fadcf8437cc`): 37.9 fps,
+pathTrace=657/660, nrcPath=656/656, logs labpbr_s=0/n=0 + native generation=1 size=0x0 absent/absent,
+clean capture/live; no real LabPBR pack exists locally so per-texel shading is CPU/source-tested
+only (ignored GPU probe compiled). Tests rt190/ffx140/native86/Java110, ABI 204/199/206 OK. Live
+client running max-quality all-on, config aligned. Next: real LabPBR pack A/B, real TLAS entity
+geometry, NRC guide agreement, factory smoke.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

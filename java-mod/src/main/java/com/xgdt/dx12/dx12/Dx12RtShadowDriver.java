@@ -683,6 +683,13 @@ public final class Dx12RtShadowDriver {
     /** Last block-atlas view handle logged as bound to the path tracer (0 = none logged). */
     private long pathTraceAtlasLoggedHandle = -1L;
     private boolean pathTraceAtlasWarnLogged;
+    /** P-020c per-texel LabPBR atlas cache: atlas identity + view handle + resource manager. */
+    private TextureAtlas pathTraceLabPbrAtlas;
+    private long pathTraceLabPbrViewHandle = -1L;
+    private Object pathTraceLabPbrResourceManager;
+    private boolean pathTraceLabPbrBuilt;
+    private boolean pathTraceLabPbrWarnLogged;
+    private static final byte[] EMPTY_LABPBR_BYTES = new byte[0];
 
     private long frameIndex;
     private long lastNanos;
@@ -1754,7 +1761,11 @@ public final class Dx12RtShadowDriver {
             pf.uniformSlot = slot;
             // P-020c: hand the stitched vanilla block atlas SRV to the native path tracer every
             // frame. 0 while the atlas is loading/unavailable keeps the block-average fallback.
-            Dx12Native.dx12RtPathTraceSetAtlasSrv(ensurePathTraceAtlasView(minecraft));
+            final long atlasView = ensurePathTraceAtlasView(minecraft);
+            Dx12Native.dx12RtPathTraceSetAtlasSrv(atlasView);
+            // P-020c: rebuild the per-texel LabPBR _s/_n sidecar atlases once per atlas/resource
+            // reload (never per frame); vanilla packs have no sidecars and keep the fallback.
+            syncPathTraceLabPbrAtlases(minecraft, atlasView);
             if (this.pathTrace.run(ctx, color, sceneTex, sceneView, pf)) {
                 this.pathTraceOk++;
                 return true;
@@ -1826,6 +1837,66 @@ public final class Dx12RtShadowDriver {
                 System.err.flush();
             }
             return 0L;
+        }
+    }
+
+    /**
+     * Build and hand the per-texel LabPBR {@code _s}/{@code _n} sidecar atlases (P-020c) to the
+     * native path tracer. Builds only when the stitched atlas object, its Dx12 view handle or the
+     * resource manager identity changes (i.e. once per atlas/resource reload on the render
+     * thread); every other frame is a two-field comparison with zero copies. A pack without
+     * sidecars sends two empty arrays so the native side clears the binding and the shader keeps
+     * the exact block-average material fallback.
+     */
+    private void syncPathTraceLabPbrAtlases(Minecraft minecraft, long atlasViewHandle) {
+        if (minecraft == null) {
+            return;
+        }
+        try {
+            TextureAtlas atlas = minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
+            if (atlas == null) {
+                return;
+            }
+            Object rm = minecraft.getResourceManager();
+            if (this.pathTraceLabPbrBuilt && atlas == this.pathTraceLabPbrAtlas
+                && atlasViewHandle == this.pathTraceLabPbrViewHandle
+                && rm == this.pathTraceLabPbrResourceManager) {
+                return;
+            }
+            if (atlasViewHandle == 0L) {
+                if (this.pathTraceLabPbrBuilt) {
+                    this.pathTraceLabPbrBuilt = false;
+                    this.pathTraceLabPbrAtlas = null;
+                    this.pathTraceLabPbrViewHandle = -1L;
+                    this.pathTraceLabPbrResourceManager = null;
+                    Dx12Native.dx12RtPathTraceSetLabPbrAtlases(0, 0, EMPTY_LABPBR_BYTES,
+                        EMPTY_LABPBR_BYTES);
+                }
+                return;
+            }
+            final LabPbrAtlasLoader.BuildResult result = LabPbrAtlasLoader.build(minecraft, atlas);
+            if (result.spriteCount == 0) {
+                // Atlas sprites are not stitched yet (world join race); retry next frame.
+                return;
+            }
+            this.pathTraceLabPbrBuilt = true;
+            this.pathTraceLabPbrAtlas = atlas;
+            this.pathTraceLabPbrViewHandle = atlasViewHandle;
+            this.pathTraceLabPbrResourceManager = rm;
+            final LabPbrAtlas out = result.atlas;
+            final byte[] specular = out.hasSpecular() ? out.specularBytes() : EMPTY_LABPBR_BYTES;
+            final byte[] normal = out.hasNormal() ? out.normalBytes() : EMPTY_LABPBR_BYTES;
+            Dx12Native.dx12RtPathTraceSetLabPbrAtlases(out.width(), out.height(), specular, normal);
+            System.err.println(TAG + " path-trace LabPBR sidecar atlases: " + result.summary());
+            System.err.flush();
+            this.pathTraceLabPbrWarnLogged = false;
+        } catch (Throwable t) {
+            if (!this.pathTraceLabPbrWarnLogged) {
+                this.pathTraceLabPbrWarnLogged = true;
+                System.err.println(TAG + " path-trace LabPBR sidecar atlas unavailable"
+                    + " (block-average fallback kept): " + t);
+                System.err.flush();
+            }
         }
     }
 

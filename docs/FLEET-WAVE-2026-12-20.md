@@ -438,3 +438,54 @@ is improving input/target agreement (path-primary normals/guides, albedo-free ta
 before opening the gate, not simply relaxing it. Also that long run's row reported maskRaw
 0.0000/maskResolved absent while the PNG was clean; mask telemetry on long FG/timing runs is
 suspect. Full audit added to `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`.
+
+## Goal round 8 — per-texel LabPBR `_s`/`_n` sidecar atlases (P-020c remainder)
+
+`labpbr-sidecars` wired real LabPBR resource-pack sidecar maps into path-traced hits, with the
+vanilla block-average table unchanged as fallback:
+
+- **Java capture/bridge:** new `LabPbrAtlas` + `LabPbrAtlasLoader` iterate the stitched
+  `TextureAtlas` sprites (reflectively reading sprite origin/name/contents; resource-list
+  fallback), resolve same-sprite `_s.png` / `_n.png` resources, decode pixels and place them into
+  two atlas-aligned 2048×2048 RGBA8 buffers (nearest scaling when sprite sizes differ; neutral
+  fill for missing sprites; cached by atlas/reload identity). New ABI v2 export
+  `dx12RtPathTraceSetLabPbrAtlases(int width, int height, byte[] specular, byte[] normal)`
+  sends the packed buffers only when rebuilt; empty = absent. ABI regenerated; `gen_abi.py --check`
+  OK (`java=204`, `exports=199`, `manifest=206`, `additions=7`, `unaccounted=0`).
+- **Native/RT:** pending bytes uploaded once on the next path-trace dispatch as RGBA8_UNORM
+  texture via upload buffer + `copy_buffer_to_texture`; descriptors now bind **t12 `_s`** and
+  **t13 `_n`** (SRVs 12→14, UAV base 14, 18 descriptors/set, still 3 sets) plus root parameter 4
+  `b2 LabPbrAtlasFlags uint4` (bit0 `_s`, bit1 `_n`). Both absent clears flags, binds NULL SRVs
+  and preserves the exact block-average fallback. Expected logs: Java `path-trace LabPBR sidecar
+  atlases: sprites=… labpbr_s=… labpbr_n=… flags=…` and native `[dx12-native] path-trace LabPBR
+  sidecar atlases bound: generation=… size=… specular=… normal=… (t12/t13, RGBA8_UNORM uploaded
+  once; block-average fallback when absent)`.
+- **LabPBR 1.3 semantics (Java, Rust mirror and shader agree):** `_s`.R smoothness →
+  `roughness=clamp((1−R/255)²,0.04,1)`; `_s`.G 0..229 → dielectric `F0=G/255*0.08`, 230..255 →
+  metal (F0=albedo, diffuse×0; custom-metal approximation, no N,K tables); `_s`.B porosity/SSS
+  and `_n`.B AO/`_n`.A height decoded/carried but not shaded; `_s`.A emissive 0..254 linear
+  (255 = ignored) with emission = albedo × emissive × 4.0; `_n`.RG DirectX Y-down tangent normal
+  with z reconstructed, bounded 35% blend onto a box-projected frame from the geometric normal
+  only if the result stays above dot 0.05. Neutral fill `_s=(42,128,0,0)`,
+  `_n=(128,128,255,255)`. Sidecars use the same explicit-footprint trilinear sampler as t11 (no
+  sRGB decode); applied after block-average load + atlas albedo on primary opaque, water/glass
+  reflection/transmission exits and secondary bounces; RR guide packing uses the resulting
+  per-texel albedo/F0; optical-class IOR/TIR/absorption logic unchanged.
+- **Runtime check on vanilla pack `fleet-labpbr` (DLL `3ee84fadcf8437cc`):** Java summary
+  `labpbr_n=0 labpbr_s=0`; native diag `path-trace LabPBR sidecar atlases bound: generation=1
+  size=0x0 specular=absent normal=absent (t12/t13, RGBA8_UNORM uploaded once; block-average
+  fallback when absent)`; `pathTrace=657/660`, `nrcPath=656/656`, **37.9 rendered fps** at native
+  2560×1440, clean capture [evidence/fleet-labpbr-20261220.png](evidence/fleet-labpbr-20261220.png)
+  and live [evidence/fleet-round8-live-20261220.webp](evidence/fleet-round8-live-20261220.webp).
+  The row again reported maskRaw 0.0000/maskResolved absent while the PNG was visually clean —
+  mask telemetry on these unfocused runs is suspect (documented above), not an image regression.
+- **Tests:** `redstone-rt` **190**, `redstone-ffx` 140, `redstone-native` 86 (+22 ignored), shaders
+  27+12+8+1, Java **110/110** (6 new LabPbrAtlasTest), `gen_abi.py --check` OK. New ignored GPU
+  probe `path_trace_labpbr_sidecars_override_the_block_average_material` compiled only.
+- **Honest limits:** the factory/user packs currently have **no LabPBR `_s`/`_n` files**, so only
+  the absent/fallback runtime path was exercised in-world; per-texel shading, texture upload/SRV
+  binding and normal mapping need a real LabPBR pack plus a GPU lease/visual A/B. Predefined
+  metals approximate F0 as albedo; porosity/SSS/AO/height are carried but unshaded; tangent frame
+  ignores per-face UV rotation/mirroring; missing sprites get neutral defaults in a LabPBR pack;
+  upload buffers are retained with textures on reload (no explicit retire fence, reload-time
+  only). Doc `renderer/docs/P-020c-LABPBR.md`.

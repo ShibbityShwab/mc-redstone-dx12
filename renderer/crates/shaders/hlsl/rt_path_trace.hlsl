@@ -81,12 +81,18 @@
 //   t10 WaterHitAttributeInstances: water-TLAS instance table
 //   t11 BlockAtlas: Texture2D<float4>, the Minecraft block atlas SRV supplied by the Java
 //       adapter (Dx12GpuTextureView of AtlasIds.BLOCKS); NULL when unavailable
+//   t12 BlockSpecularAtlas: Texture2D<float4>, per-texel LabPBR `_s` sidecar atlas (RGBA8_UNORM,
+//       same stitched layout/dimensions as BlockAtlas, neutral-filled); NULL when the pack has no
+//       `_s` sidecars
+//   t13 BlockNormalAtlas: Texture2D<float4>, per-texel LabPBR `_n` sidecar atlas (same layout,
+//       neutral-filled); NULL when the pack has no `_n` sidecars
 //   Hit groups (P-020d): HitGroup (ClosestHit only) for SOLID and the water TLAS, and
 //       CutoutHitGroup (CutoutAnyHit + ClosestHit) selected by cutout instance descriptors.
 //       The AnyHit alpha-tests CUTOUT terrain against the filtered BlockAtlas alpha at the
 //       interpolated UV (same filtered sample as the base-colour path, cutoff 0.5).
 //   b1 PathTraceHitAttributeCounts: uint4(main instance count, water instance count,
 //       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
+//   b2 PathTraceLabPbrFlags: uint4 (x bit 0 = t12 `_s` atlas bound, bit 1 = t13 `_n` atlas bound)
 //   u0..u3 the four RGBA16F signal targets
 // ===========================================================================
 
@@ -134,6 +140,14 @@ cbuffer PathTraceHitAttributeCounts : register(b1)
     uint4 HitAttributeInstanceCounts; // x = main family, y = water family, z = atlas, w = atlas-linear
 };
 
+// Root constants b2 (`SetComputeRoot32BitConstants`, four DWORDs). x bit 0 = the t12 LabPBR `_s`
+// sidecar atlas is bound; bit 1 = the t13 LabPBR `_n` sidecar atlas is bound. Both bits clear
+// keeps the exact block-average material path (vanilla runtime has zero `_s`/`_n` sidecars).
+cbuffer PathTraceLabPbrFlags : register(b2)
+{
+    uint4 LabPbrAtlasFlags;
+}
+
 RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure WaterScene : register(t1);
 StructuredBuffer<float4> Materials : register(t2);
@@ -175,6 +189,12 @@ StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10
 // row, so the V axis is used as-is (no flip). No sampler is bound: the shader filters the
 // full mip chain manually with GetDimensions + Load (see Block-atlas filtering below).
 Texture2D<float4> BlockAtlas : register(t11);
+// LabPBR sidecar atlases (P-020c): same stitched 2048x2048 layout and UV convention as BlockAtlas,
+// raw RGBA8_UNORM texels copied from `<namespace>:textures/<path>_s.png` / `_n.png`. They carry
+// linear material data (no sRGB decode) and are sampled with the same explicit footprint-driven
+// bilinear/trilinear helper as the base-colour atlas (no hardware sampler).
+Texture2D<float4> BlockSpecularAtlas : register(t12);
+Texture2D<float4> BlockNormalAtlas : register(t13);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
@@ -629,6 +649,200 @@ void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, in
         albedo = sampled;
     else if (attributes.valid)
         albedo = saturate(albedo * saturate(attributes.rgb));
+}
+
+// ---------------------------------------------------------------------------
+// LabPBR per-texel sidecars (P-020c)
+//
+// Two aligned sidecar atlases are built by the Java adapter from the active resource pack:
+//   `_s` (t12, raw RGBA8_UNORM, LabPBR 1.3): R = perceptual smoothness (roughness =
+//        (1 - smoothness)^2), G = 0..229/255 linear dielectric F0 = G/255 * 0.08 and
+//        >= 230/255 a LabPBR metal id (we use the custom-metal path: F0 = albedo), B = 0..64
+//        porosity / 65..255 subsurface scattering, A = emissive (255 = ignored/no emission).
+//   `_n` (t13): RG = tangent-space normal XY in DirectX Y-down convention (-1..1), Z is
+//        reconstructed as sqrt(1 - x^2 - y^2) per the LabPBR standard (B is material AO, A is
+//        height). (128,128,255,255) is the neutral fill.
+// The base-colour atlas keeps its sRGB EOTF and per-face tint; sidecars are linear data and are
+// never sRGB-decoded. Both use the same explicit-footprint bilinear/trilinear helper as t11.
+// ---------------------------------------------------------------------------
+
+float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, bool normalAtlas)
+{
+    const int3 location = int3(clamp(texel, int2(0, 0), maximum), (int)mip);
+    if (normalAtlas) return BlockNormalAtlas.Load(location);
+    return BlockSpecularAtlas.Load(location);
+}
+
+float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, bool normalAtlas)
+{
+    const float2 size = AtlasMipDimensions(width, height, mip);
+    const float2 texelPos = AtlasClampUv(uv) * size - 0.5;
+    const float2 f = frac(texelPos);
+    const int2 i0 = (int2)floor(texelPos);
+    const int2 maximum = int2((int)size.x - 1, (int)size.y - 1);
+    const float4 t00 = LabPbrLoad(int2(i0.x, i0.y), mip, maximum, normalAtlas);
+    const float4 t10 = LabPbrLoad(int2(i0.x + 1, i0.y), mip, maximum, normalAtlas);
+    const float4 t01 = LabPbrLoad(int2(i0.x, i0.y + 1), mip, maximum, normalAtlas);
+    const float4 t11 = LabPbrLoad(int2(i0.x + 1, i0.y + 1), mip, maximum, normalAtlas);
+    return lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
+}
+
+float4 LabPbrSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount,
+                            bool normalAtlas)
+{
+    if (width == 0u || height == 0u) return float4(0.0, 0.0, 0.0, 0.0);
+    const uint lastMip = max(mipCount, 1u) - 1u;
+    if (!(lod > 0.0)) return LabPbrBilinear(uv, width, height, 0u, normalAtlas);
+    if (lod >= (float)lastMip)
+        return LabPbrBilinear(uv, width, height, lastMip, normalAtlas);
+    const uint mip0 = (uint)floor(lod);
+    const uint mip1 = min(mip0 + 1u, lastMip);
+    const float blend = saturate(lod - (float)mip0);
+    const float4 s0 = LabPbrBilinear(uv, width, height, mip0, normalAtlas);
+    const float4 s1 = LabPbrBilinear(uv, width, height, mip1, normalAtlas);
+    return lerp(s0, s1, blend);
+}
+
+struct LabPbrTexel
+{
+    bool validSpecular;
+    bool validNormal;
+    float roughness;
+    float f0;
+    float metalness;
+    float emissive;
+    float porosity;
+    float3 normalTS;
+    float ao;
+};
+
+LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFootprint)
+{
+    LabPbrTexel result;
+    result.validSpecular = false;
+    result.validNormal = false;
+    result.roughness = 1.0;
+    result.f0 = SurfaceParams.x;
+    result.metalness = 0.0;
+    result.emissive = 0.0;
+    result.porosity = 0.0;
+    result.normalTS = float3(0.0, 0.0, 1.0);
+    result.ao = 1.0;
+    if (!attributes.valid) return result;
+
+    if ((LabPbrAtlasFlags.x & 1u) != 0u)
+    {
+        uint width;
+        uint height;
+        uint mips;
+        BlockSpecularAtlas.GetDimensions(0, width, height, mips);
+        if (width > 0u && height > 0u)
+        {
+            mips = max(mips, 1u);
+            const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
+            const float4 s = LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, false);
+            // R: LabPBR perceptual smoothness -> linear roughness = (1 - smoothness)^2.
+            const float smoothness = saturate(s.r);
+            result.roughness = clamp((1.0 - smoothness) * (1.0 - smoothness), 0.04, 1.0);
+            // G: below 230/255 is linear dielectric F0 scaled to the 0..8% range; 230..255 are
+            // predefined/custom LabPBR metals (albedo-tinted F0, no diffuse).
+            const float gByte = s.g * 255.0;
+            if (gByte < 229.5)
+            {
+                result.f0 = saturate(s.g * 0.08);
+                result.metalness = 0.0;
+            }
+            else
+            {
+                result.f0 = 1.0;
+                result.metalness = 1.0;
+            }
+            // A: emissive 0..254; 255 is the ignored/no-emission sentinel.
+            result.emissive = (s.a >= 0.9995) ? 0.0 : saturate(s.a);
+            // B: 0..64/255 porosity, 65..255/255 subsurface scattering (carried, not yet shaded).
+            result.porosity = (s.b <= (64.0 / 255.0)) ? saturate(s.b * (255.0 / 64.0)) : 0.0;
+            result.validSpecular = true;
+        }
+    }
+
+    if ((LabPbrAtlasFlags.x & 2u) != 0u)
+    {
+        uint width;
+        uint height;
+        uint mips;
+        BlockNormalAtlas.GetDimensions(0, width, height, mips);
+        if (width > 0u && height > 0u)
+        {
+            mips = max(mips, 1u);
+            const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
+            const float4 n = LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, true);
+            const float2 xy = n.rg * 2.0 - 1.0;
+            // LabPBR reconstructs Z from XY; blue is material AO, not a normal component.
+            const float z = sqrt(saturate(1.0 - dot(xy, xy)));
+            result.normalTS = float3(xy, z);
+            result.ao = saturate(n.b);
+            result.validNormal = true;
+        }
+    }
+    return result;
+}
+
+// Apply the per-texel LabPBR sidecars to a shaded hit. Called AFTER LoadMaterial and
+// ResolveAtlasAlbedo, so when both sidecar atlases are unbound (vanilla packs have zero `_s`/`_n`
+// sidecars) this function is a no-op and the block-average roughness/F0/metal/emission and the
+// geometric normal stay bit-exact. The normal perturbation is bounded to a 35% blend toward the
+// mapped detail normal and only accepted in the geometric normal's hemisphere, so ray-origin
+// offsets along N stay on the visible side of the surface.
+void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, inout float3 N,
+                         inout float3 albedo, inout float roughness, inout float3 f0,
+                         inout float3 emission)
+{
+    const LabPbrTexel texel = SampleLabPbrSidecars(attributes, atlasFootprint);
+    const float3 baseAlbedo = albedo;
+    if (texel.validSpecular)
+    {
+        roughness = clamp(texel.roughness, max(SurfaceParams.y, 0.0), 1.0);
+        if (texel.metalness > 0.5)
+        {
+            f0 = saturate(baseAlbedo);
+            albedo = baseAlbedo * (1.0 - texel.metalness);
+        }
+        else
+        {
+            f0 = float3(texel.f0, texel.f0, texel.f0);
+        }
+        // Same 4x scale as the block-average contract (LabPbrSidecar.EMISSIVE_RADIANCE_SCALE);
+        // emissive colour is the base albedo, before the metal diffuse removal.
+        emission = saturate(baseAlbedo) * texel.emissive * 4.0;
+    }
+    if (texel.validNormal)
+    {
+        // Box-projected tangent frame from the geometric face normal and the Minecraft texture
+        // axes (+u right, +v down). Minecraft block faces are axis-aligned, so this is a stable
+        // orthonormal basis; it does not rotate with per-face UV rotations (documented limit).
+        const float3 an = abs(N);
+        float3 T;
+        float3 B;
+        if (an.y >= an.x && an.y >= an.z)
+        {
+            T = float3(1.0, 0.0, 0.0);
+            B = float3(0.0, 0.0, 1.0);
+        }
+        else if (an.x >= an.z)
+        {
+            T = float3(0.0, 0.0, 1.0);
+            B = float3(0.0, 1.0, 0.0);
+        }
+        else
+        {
+            T = float3(1.0, 0.0, 0.0);
+            B = float3(0.0, 1.0, 0.0);
+        }
+        const float3 mapped = normalize(T * texel.normalTS.x + B * texel.normalTS.y
+                                        + N * texel.normalTS.z);
+        const float3 perturbed = normalize(lerp(N, mapped, 0.35));
+        if (dot(perturbed, N) > 0.05) N = perturbed;
+    }
 }
 
 uint4 MaterialWord4(uint wordOffset, uint index)
@@ -1550,13 +1764,15 @@ void PathTraceRayGen()
                 const float3 Pr = rr.Origin + R * rp.t;
                 const HitAttributesSample reflectionAttributes = SampleHitAttributes(
                     rp.instance, rp.primitive_index, rp.barycentrics, false);
-                const float3 Nr = ResolveHitNormal(
+                float3 Nr = ResolveHitNormal(
                     reflectionAttributes, Pr, R, BlockFaceNormal(Pr, R));
                 float3 albR, f0R, emR;
                 float roughR;
                 LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
                 const float reflectionFootprint = surfaceFootprint + rp.t * pixelAngle;
                 ResolveAtlasAlbedo(reflectionAttributes, reflectionFootprint, albR);
+                ApplyLabPbrTextures(reflectionAttributes, reflectionFootprint, Nr, albR,
+                                    roughR, f0R, emR);
                 float3 ddR, dsR;
                 AddDirect(Pr, Nr, -R, albR, roughR, f0R, true,
                           reflectionFootprint, rng, ddR, dsR);
@@ -1651,13 +1867,15 @@ void PathTraceRayGen()
                     const float3 Pt = tr.Origin + exitDirection * tp.t;
                     const HitAttributesSample transmissionAttributes = SampleHitAttributes(
                         tp.instance, tp.primitive_index, tp.barycentrics, false);
-                    const float3 Nt = ResolveHitNormal(
+                    float3 Nt = ResolveHitNormal(
                         transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
                     float3 albT, f0T, emT;
                     float roughT;
                     LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
                     const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
                     ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);
+                    ApplyLabPbrTextures(transmissionAttributes, transmissionFootprint, Nt, albT,
+                                        roughT, f0T, emT);
                     float3 ddT, dsT;
                     AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
                               transmissionFootprint, rng, ddT, dsT);
@@ -1700,6 +1918,8 @@ void PathTraceRayGen()
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
         ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);
+        ApplyLabPbrTextures(primaryAttributes, surfaceFootprint, N, albedo, roughness, f0,
+                            emission);
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
     primaryDiffuseAlbedo = albedo;
@@ -1804,6 +2024,8 @@ void PathTraceRayGen()
         LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
         surfaceFootprint += next.t * pixelAngle;
         ResolveAtlasAlbedo(bounceAttributes, surfaceFootprint, albedo);
+        ApplyLabPbrTextures(bounceAttributes, surfaceFootprint, N, albedo, roughness, f0,
+                            bounceEmission);
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, surfaceFootprint, rng, dd, ds);

@@ -1,0 +1,247 @@
+package com.xgdt.dx12.dx12;
+
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import javax.imageio.ImageIO;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.SpriteContents;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * Builds the per-texel LabPBR {@code _s}/{@code _n} sidecar atlases from the active resource
+ * pack (P-020c).
+ *
+ * <p>For every sprite in the stitched {@code minecraft:blocks} atlas the loader takes the
+ * sprite's atlas pixel origin ({@code TextureAtlasSprite.getX()/getY()}) and frame size
+ * ({@code SpriteContents.width()/height()}), resolves the matching sidecar resource
+ * {@code <namespace>:textures/<path>_s.png} / {@code _n.png} from the resource manager (top
+ * pack wins, exactly like the base texture), decodes it and copies its first frame into that
+ * rectangle with nearest scaling. Sprites without a sidecar keep the neutral fill, and when a
+ * pack has no sidecar at all the resulting atlas has both bound flags clear (the native side
+ * binds no texture and the shader keeps the exact block-average material path).
+ *
+ * <p>Called once per atlas rebuild on the render thread (atlas texture handle/generation
+ * changes only on resource reload).
+ */
+public final class LabPbrAtlasLoader {
+    private static final String TEXTURE_PREFIX = "textures/";
+    private static final Field SPRITES_FIELD = resolveSpritesField();
+
+    private LabPbrAtlasLoader() {
+    }
+
+    /** Result of one build; also the cache-key payload for the driver. */
+    public static final class BuildResult {
+        public final LabPbrAtlas atlas;
+        public final int spriteCount;
+        public final int specularCount;
+        public final int normalCount;
+        public final int sidecarDecodeFailures;
+        public final long buildNanos;
+
+        BuildResult(LabPbrAtlas atlas, int spriteCount, int specularCount, int normalCount,
+                    int sidecarDecodeFailures, long buildNanos) {
+            this.atlas = atlas;
+            this.spriteCount = spriteCount;
+            this.specularCount = specularCount;
+            this.normalCount = normalCount;
+            this.sidecarDecodeFailures = sidecarDecodeFailures;
+            this.buildNanos = buildNanos;
+        }
+
+        public String summary() {
+            return "sprites=" + spriteCount + " labpbr_s=" + specularCount
+                + " labpbr_n=" + normalCount + " decodeFail=" + sidecarDecodeFailures
+                + " flags=" + atlas.flags() + " size=" + atlas.width() + "x" + atlas.height()
+                + " (" + (buildNanos / 1_000_000L) + " ms)";
+        }
+    }
+
+    /**
+     * Build the sidecar atlases for {@code atlas}. Never throws: an unavailable atlas or resource
+     * manager yields a neutral atlas with zero sprites/flags (the caller then keeps the
+     * block-average fallback).
+     */
+    public static BuildResult build(Minecraft minecraft, TextureAtlas atlas) {
+        final long start = System.nanoTime();
+        int width = LabPbrAtlas.ATLAS_WIDTH;
+        int height = LabPbrAtlas.ATLAS_HEIGHT;
+        try {
+            if (atlas.getTexture() != null && atlas.getTexture().texture() != null) {
+                final int w = atlas.getTexture().texture().getWidth(0);
+                final int h = atlas.getTexture().texture().getHeight(0);
+                if (w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+                    width = w;
+                    height = h;
+                }
+            }
+        } catch (Throwable ignored) {
+            // default 2048x2048 (the stitched vanilla atlas size)
+        }
+        final LabPbrAtlas out = new LabPbrAtlas(width, height);
+        int spriteCount = 0;
+        int specularCount = 0;
+        int normalCount = 0;
+        int failures = 0;
+        try {
+            final ResourceManager rm = minecraft.getResourceManager();
+            Map<Identifier, Resource> sidecars = rm.listResources("textures", id -> {
+                final String path = id.getPath();
+                return path.endsWith("_s.png") || path.endsWith("_n.png");
+            });
+            List<TextureAtlasSprite> sprites = atlasSprites(atlas);
+            if (sprites.isEmpty()) {
+                sprites = blockSpritesFromResources(atlas, rm);
+            }
+            for (TextureAtlasSprite sprite : sprites) {
+                if (sprite == null) {
+                    continue;
+                }
+                final SpriteContents contents = sprite.contents();
+                if (contents == null) {
+                    continue;
+                }
+                final int ox = sprite.getX();
+                final int oy = sprite.getY();
+                final int dw = contents.width();
+                final int dh = contents.height();
+                if (ox < 0 || oy < 0 || dw <= 0 || dh <= 0 || ox + dw > width || oy + dh > height) {
+                    continue;
+                }
+                spriteCount++;
+                final Identifier name = contents.name();
+                if (name == null) {
+                    continue;
+                }
+                final String namespace = name.getNamespace();
+                final String path = name.getPath();
+                final Identifier specularId = Identifier.fromNamespaceAndPath(namespace,
+                    TEXTURE_PREFIX + path + "_s.png");
+                final Resource specular = sidecars.get(specularId);
+                if (specular != null) {
+                    final DecodedImage image = readArgb(specular);
+                    if (image != null) {
+                        out.blitSpecular(ox, oy, dw, dh, image.argb, image.width, image.height);
+                        specularCount++;
+                    } else {
+                        failures++;
+                    }
+                }
+                final Identifier normalId = Identifier.fromNamespaceAndPath(namespace,
+                    TEXTURE_PREFIX + path + "_n.png");
+                final Resource normal = sidecars.get(normalId);
+                if (normal != null) {
+                    final DecodedImage image = readArgb(normal);
+                    if (image != null) {
+                        out.blitNormal(ox, oy, dw, dh, image.argb, image.width, image.height);
+                        normalCount++;
+                    } else {
+                        failures++;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // keep whatever was filled; the flags reflect only successfully copied sidecars
+        }
+        return new BuildResult(out, spriteCount, specularCount, normalCount, failures,
+            System.nanoTime() - start);
+    }
+
+    /** One decoded sidecar image (ARGB rows, top-left origin). */
+    private static final class DecodedImage {
+        final int width;
+        final int height;
+        final int[] argb;
+
+        DecodedImage(int width, int height, int[] argb) {
+            this.width = width;
+            this.height = height;
+            this.argb = argb;
+        }
+    }
+
+    /** Decode a sidecar PNG to ARGB pixels; null on failure. */
+    private static DecodedImage readArgb(Resource resource) {
+        try (InputStream in = resource.open()) {
+            BufferedImage image = ImageIO.read(in);
+            if (image == null) {
+                return null;
+            }
+            final int w = image.getWidth();
+            final int h = image.getHeight();
+            if (w <= 0 || h <= 0) {
+                return null;
+            }
+            final int[] pixels = image.getRGB(0, 0, w, h, null, 0, w);
+            return new DecodedImage(w, h, pixels);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Field resolveSpritesField() {
+        try {
+            Field field = TextureAtlas.class.getDeclaredField("sprites");
+            field.setAccessible(true);
+            return field;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<TextureAtlasSprite> atlasSprites(TextureAtlas atlas) {
+        if (SPRITES_FIELD == null) {
+            return List.of();
+        }
+        try {
+            Object value = SPRITES_FIELD.get(atlas);
+            if (value instanceof List<?> list) {
+                return (List<TextureAtlasSprite>) list;
+            }
+        } catch (Throwable ignored) {
+            // fall through to the resource-list fallback
+        }
+        return List.of();
+    }
+
+    /** Fallback when the private {@code sprites} list is inaccessible: query the block textures. */
+    private static List<TextureAtlasSprite> blockSpritesFromResources(TextureAtlas atlas,
+                                                                    ResourceManager rm) {
+        List<TextureAtlasSprite> sprites = new ArrayList<>();
+        try {
+            Map<Identifier, Resource> found = rm.listResources("textures/block",
+                id -> id.getPath().endsWith(".png"));
+            for (Identifier id : found.keySet()) {
+                String path = id.getPath();
+                if (path.endsWith("_n.png") || path.endsWith("_s.png")
+                    || !path.startsWith(TEXTURE_PREFIX) || !path.endsWith(".png")) {
+                    continue;
+                }
+                String spritePath = path.substring(TEXTURE_PREFIX.length(), path.length() - 4);
+                final Identifier spriteId =
+                    Identifier.fromNamespaceAndPath(id.getNamespace(), spritePath);
+                final TextureAtlasSprite sprite;
+                try {
+                    sprite = atlas.getSprite(spriteId);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (sprite != null && sprite != atlas.missingSprite()) {
+                    sprites.add(sprite);
+                }
+            }
+        } catch (Throwable ignored) {
+            // empty list; the atlas stays neutral with both flags clear
+        }
+        return sprites;
+    }
+}

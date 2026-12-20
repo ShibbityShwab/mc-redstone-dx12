@@ -2582,6 +2582,43 @@ pub(crate) fn rt_path_trace_set_entity_boxes(
     Ok(())
 }
 
+/// `dx12RtPathTraceSetLabPbrAtlases`: rebuilt LabPBR `_s`/`_n` sidecar atlases (tightly packed
+/// RGBA8 rows, width*height*4 bytes each; empty array = that sidecar is absent).
+pub(crate) fn rt_path_trace_set_labpbr_atlases(
+    env: &mut Env<'_>,
+    width: jint,
+    height: jint,
+    specular: jbyteArray,
+    normal: jbyteArray,
+) -> JniResult<()> {
+    let width = u32::try_from(width).unwrap_or(0);
+    let height = u32::try_from(height).unwrap_or(0);
+    let specular = match read_bytes(env, specular, "dx12RtPathTraceSetLabPbrAtlases specular") {
+        Ok(bytes) => bytes
+            .into_iter()
+            .map(|value| value as u8)
+            .collect::<Vec<u8>>(),
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    let normal = match read_bytes(env, normal, "dx12RtPathTraceSetLabPbrAtlases normal") {
+        Ok(bytes) => bytes
+            .into_iter()
+            .map(|value| value as u8)
+            .collect::<Vec<u8>>(),
+        Err(message) => {
+            report(BridgeError::Argument { message });
+            return Ok(());
+        }
+    };
+    if let Err(error) = state::rt_path_trace_set_labpbr_atlases(width, height, specular, normal) {
+        report(error);
+    }
+    Ok(())
+}
+
 /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype into four RGBA16F
 /// signal targets using the caller's `PathTraceConstants` buffer/offset.
 #[allow(clippy::too_many_arguments)]

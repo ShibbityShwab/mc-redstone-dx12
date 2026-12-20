@@ -675,3 +675,19 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetAtla
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// ABI v2 (P-020c): per-texel LabPBR `_s`/`_n` sidecar atlases for the opt-in path tracer.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetLabPbrAtlases(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    specular: jbyteArray,
+    normal: jbyteArray,
+) {
+    env.with_env(|env| -> JniResult<()> {
+        crate::bridge::rt_path_trace_set_labpbr_atlases(env, width, height, specular, normal)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

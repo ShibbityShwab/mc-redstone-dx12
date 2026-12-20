@@ -29,9 +29,13 @@
 
 use redstone_diag::evidence;
 use redstone_gpu::Device;
+use redstone_gpu::GpuFormat;
+use redstone_gpu::cmd::CommandContext;
 use redstone_gpu::contracts::BufferDescription;
 use redstone_gpu::heap::{DescriptorHeap, DescriptorHeapType, HeapSlot};
-use redstone_gpu::resource::{Buffer, BufferUsage, MapAccess};
+use redstone_gpu::resource::{
+    Buffer, BufferUsage, MapAccess, ResourceUse, Texture, TextureDescription, TextureUsage,
+};
 use redstone_shaders::{ShaderId, SunConeDefines};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::{
@@ -66,8 +70,9 @@ pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 /// Path-tracing prototype SRVs (`t0` main TLAS, `t1` water TLAS, `t2` proxy materials,
 /// `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `t6` entity proxies,
 /// `t7,t8` main hit-attribute records/instance table, `t9,t10` water hit-attribute
-/// records/instance table, `t11` Minecraft block atlas `Texture2D<float4>`).
-pub const PATH_TRACE_SRV_COUNT: u32 = 12;
+/// records/instance table, `t11` Minecraft block atlas `Texture2D<float4>`, `t12` per-texel
+/// LabPBR `_s` specular/roughness atlas, `t13` LabPBR `_n` normal atlas).
+pub const PATH_TRACE_SRV_COUNT: u32 = 14;
 /// First descriptor slot of the four path-trace signal UAVs (`u0..u3`).
 pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;
 /// Descriptor slots of the path-trace hit-attribute SRV pair per TLAS family. The slot index in
@@ -82,8 +87,19 @@ pub const PATH_TRACE_WATER_ATTRIBUTE_INSTANCES: u32 = 10;
 /// Minecraft block atlas SRV (`t11`), a `Texture2D<float4>` supplied by the Java adapter from
 /// `Dx12GpuTextureView.handle()` and copied from the view's CPU-readable descriptor mirror.
 pub const PATH_TRACE_ATLAS_SRV: u32 = 11;
-/// Path-tracing prototype: descriptors per set (12 SRVs `t0..t11` + 4 UAVs `u0..u3`).
+/// LabPBR `_s` sidecar atlas SRV (`t12`), owned and uploaded by the path-trace pipeline.
+pub const PATH_TRACE_SPECULAR_SRV: u32 = 12;
+/// LabPBR `_n` sidecar atlas SRV (`t13`), owned and uploaded by the path-trace pipeline.
+pub const PATH_TRACE_NORMAL_SRV: u32 = 13;
+/// Path-tracing prototype: descriptors per set (14 SRVs `t0..t13` + 4 UAVs `u0..u3`).
 pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + 4;
+
+/// Side width/height of the LabPBR sidecar atlases (the stitched block atlas is 2048x2048).
+pub const PATH_TRACE_LABPBR_ATLAS_WIDTH: u32 = 2048;
+pub const PATH_TRACE_LABPBR_ATLAS_HEIGHT: u32 = 2048;
+/// RGBA8 byte size of one 2048x2048 sidecar atlas.
+pub const PATH_TRACE_LABPBR_ATLAS_BYTES: u64 =
+    PATH_TRACE_LABPBR_ATLAS_WIDTH as u64 * PATH_TRACE_LABPBR_ATLAS_HEIGHT as u64 * 4;
 /// Bytes per path-trace hit-attribute record (mirrors `HIT_ATTRIBUTE_RECORD_BYTES`).
 pub const PATH_TRACE_ATTRIBUTE_RECORD_STRIDE: u32 =
     crate::hit_attributes::HIT_ATTRIBUTE_RECORD_BYTES as u32;
@@ -166,9 +182,9 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
-/// Path-trace `t0..t11` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
+/// Path-trace `t0..t13` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
 /// material data, scoped dynamic entity/particle proxies, main/water hit-attribute record stream
-/// and instance table SRVs, and the Minecraft block atlas).
+/// and instance table SRVs, the Minecraft block atlas, and the LabPBR `_s`/`_n` sidecar atlases).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
@@ -178,6 +194,14 @@ pub const PATH_TRACE_ROOT_ATTRIBUTE_COUNTS: u32 = 3;
 /// DWORDs in the path-trace root-constant block (`uint4` = main count, water count, atlas bound,
 /// atlas hardware-linearized-on-read flag).
 pub const PATH_TRACE_ATTRIBUTE_COUNT_DWORDS: u32 = 4;
+/// Path-trace root constants `b2` (`uint4`: LabPBR sidecar atlas bound flags in x).
+pub const PATH_TRACE_ROOT_LABPBR_FLAGS: u32 = 4;
+/// DWORDs in the LabPBR sidecar flag root-constant block.
+pub const PATH_TRACE_LABPBR_FLAG_DWORDS: u32 = 4;
+/// `LabPbrAtlasFlags.x` bit 0: the `t12` specular/roughness sidecar atlas is bound.
+pub const PATH_TRACE_LABPBR_FLAG_SPECULAR: u32 = 1;
+/// `LabPbrAtlasFlags.x` bit 1: the `t13` normal sidecar atlas is bound.
+pub const PATH_TRACE_LABPBR_FLAG_NORMAL: u32 = 2;
 
 /// Maximum per-instance proxy materials the prototype's fixed upload buffer can carry.
 pub const PATH_TRACE_MATERIAL_CAPACITY: usize = 4096;
@@ -723,6 +747,10 @@ const PATH_TRACE_PARAMS: &[ParamSpec] = &[
     ParamSpec::Constants {
         register: 1,
         count: PATH_TRACE_ATTRIBUTE_COUNT_DWORDS,
+    },
+    ParamSpec::Constants {
+        register: 2,
+        count: PATH_TRACE_LABPBR_FLAG_DWORDS,
     },
 ];
 
@@ -1378,6 +1406,18 @@ pub struct PathTracePipeline {
     attribute_empty_data: Buffer,
     /// Zeroed 16 B hit-attribute instance entry bound at `t8`/`t10` when a family has no snapshot.
     attribute_empty_instances: Buffer,
+    /// Optional LabPBR `_s` sidecar atlas (`t12`), an RGBA8_UNORM 2048x2048 texture uploaded once
+    /// per atlas rebuild by [`Self::upload_labpbr_atlas`].
+    labpbr_specular: Option<Texture>,
+    /// Upload buffer that backs the in-flight copy into `labpbr_specular`; kept alive until the
+    /// next upload (atlas rebuilds happen only on resource reload, after earlier frames retired).
+    labpbr_specular_upload: Option<Buffer>,
+    /// Optional LabPBR `_n` sidecar atlas (`t13`), same contract as `labpbr_specular`.
+    labpbr_normal: Option<Texture>,
+    /// Upload buffer backing the in-flight copy into `labpbr_normal`.
+    labpbr_normal_upload: Option<Buffer>,
+    /// Generation of the sidecar atlas pair last uploaded (0 = none pending/bound).
+    labpbr_generation: u64,
     material_count: u32,
     light_count: u32,
     grid_stored: u32,
@@ -1441,7 +1481,7 @@ impl PathTracePipeline {
             zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t11/u0..u3/b1 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
+             rootSig=b0/t0..t13/u0..u3/b1/b2 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
              note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
@@ -1465,6 +1505,11 @@ impl PathTracePipeline {
             entity_uploaded: PerSetUploadKeys::new(),
             attribute_empty_data,
             attribute_empty_instances,
+            labpbr_specular: None,
+            labpbr_specular_upload: None,
+            labpbr_normal: None,
+            labpbr_normal_upload: None,
+            labpbr_generation: 0,
             material_count: 0,
             light_count: 0,
             grid_stored: 0,
@@ -1546,6 +1591,120 @@ impl PathTracePipeline {
     /// never reads it (explicit block-material fallback).
     pub fn attribute_instances_fallback(&self) -> &Buffer {
         &self.attribute_empty_instances
+    }
+
+    /// LabPBR `_s` sidecar atlas bound at `t12`, or `None` when no specular sidecar exists.
+    pub fn labpbr_specular(&self) -> Option<&Texture> {
+        self.labpbr_specular.as_ref()
+    }
+
+    /// LabPBR `_n` sidecar atlas bound at `t13`, or `None` when no normal sidecar exists.
+    pub fn labpbr_normal(&self) -> Option<&Texture> {
+        self.labpbr_normal.as_ref()
+    }
+
+    /// Generation of the last sidecar atlas upload; matches the JNI bridge's pending generation
+    /// once the pair has been uploaded into this pipeline.
+    pub const fn labpbr_generation(&self) -> u64 {
+        self.labpbr_generation
+    }
+
+    /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` bound, bit 1 = `t13` bound.
+    pub fn labpbr_flags(&self) -> u32 {
+        let mut flags = 0u32;
+        if self.labpbr_specular.is_some() {
+            flags |= PATH_TRACE_LABPBR_FLAG_SPECULAR;
+        }
+        if self.labpbr_normal.is_some() {
+            flags |= PATH_TRACE_LABPBR_FLAG_NORMAL;
+        }
+        flags
+    }
+
+    /// Upload one LabPBR sidecar atlas (`_s` when `normal` is false, `_n` when true) as a
+    /// linear RGBA8_UNORM texture and record `generation` as the pair's uploaded generation.
+    ///
+    /// The source is the tightly packed RGBA8 row-major atlas built by the Java adapter; `pixels`
+    /// must be exactly `width * height * 4` bytes. The copy is recorded on `context` (the open
+    /// path-trace command list) and the texture is left in `SHADER_RESOURCE` state. A `None`
+    /// pixel slice unbinds that atlas. Upload buffers are retained with the texture so the copy
+    /// source outlives the command list; a later rebuild replaces them only after earlier frames
+    /// have retired (atlas rebuilds occur on resource reload, not per frame).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_labpbr_atlas(
+        &mut self,
+        device: &Device,
+        context: &mut CommandContext,
+        normal: bool,
+        width: u32,
+        height: u32,
+        pixels: Option<&[u8]>,
+        generation: u64,
+    ) -> Result<(), DxrError> {
+        let slot = if normal {
+            &mut self.labpbr_normal
+        } else {
+            &mut self.labpbr_specular
+        };
+        let upload_slot = if normal {
+            &mut self.labpbr_normal_upload
+        } else {
+            &mut self.labpbr_specular_upload
+        };
+        let Some(pixels) = pixels else {
+            *slot = None;
+            *upload_slot = None;
+            self.labpbr_generation = generation;
+            return Ok(());
+        };
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|texels| texels.checked_mul(4))
+            .filter(|_| width > 0 && height > 0)
+            .ok_or_else(|| DxrError::MaskDispatch {
+                reason: format!("LabPBR sidecar atlas size {width}x{height} is empty/overflowing"),
+            })?;
+        if pixels.len() != expected {
+            return Err(DxrError::MaskDispatch {
+                reason: format!(
+                    "LabPBR sidecar atlas has {} bytes, expected {expected} for {width}x{height} RGBA8",
+                    pixels.len()
+                ),
+            });
+        }
+        // Ordinal 6 is RGBA8_UNORM in the GpuFormat table (same format as the block atlas).
+        let description = TextureDescription::texture_2d(GpuFormat::try_new(6)?, width, height)?
+            .with_usage(TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING))?;
+        let texture = Texture::create(device, &description)?;
+        let mut upload = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(1, expected as u64)?,
+        )?;
+        {
+            let mut mapped = upload.map(MapAccess::Write, 0, expected as u64)?;
+            mapped.as_mut_slice().copy_from_slice(pixels);
+        }
+        upload.unmap();
+        context.copy_buffer_to_texture(
+            device,
+            &mut upload,
+            0,
+            width,
+            height,
+            &texture,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+        )?;
+        context.transition_texture(&texture, ResourceUse::ShaderRead)?;
+        *slot = Some(texture);
+        *upload_slot = Some(upload);
+        self.labpbr_generation = generation;
+        Ok(())
     }
 
     /// Write the entity-box buffer for ring set `index` directly through its mapped memory.
@@ -1982,7 +2141,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 18);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
@@ -2022,6 +2181,7 @@ mod tests {
         assert_eq!(PATH_TRACE_ROOT_SRVS, 1);
         assert_eq!(PATH_TRACE_ROOT_UAVS, 2);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
+        assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(RETIRE_DEPTH, 8);
     }
 
@@ -2121,20 +2281,29 @@ mod tests {
 
     #[test]
     fn path_trace_hit_attribute_descriptors_and_root_constants_are_pinned() {
-        assert_eq!(PATH_TRACE_SRV_COUNT, 12);
-        assert_eq!(PATH_TRACE_UAV_BASE, 12);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 14);
+        assert_eq!(PATH_TRACE_UAV_BASE, 14);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 18);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
         assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
+        assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
+        assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
         assert_eq!(PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, 4);
+        assert_eq!(PATH_TRACE_LABPBR_FLAG_DWORDS, 4);
+        assert_eq!(PATH_TRACE_LABPBR_ATLAS_WIDTH, 2048);
+        assert_eq!(PATH_TRACE_LABPBR_ATLAS_HEIGHT, 2048);
+        assert_eq!(PATH_TRACE_LABPBR_ATLAS_BYTES, 16 * 1024 * 1024);
+        assert_eq!(PATH_TRACE_LABPBR_FLAG_SPECULAR, 1);
+        assert_eq!(PATH_TRACE_LABPBR_FLAG_NORMAL, 2);
 
-        // Root parameter 1 is one SRV table t0..t11 covering the TLASes, materials, lights/grid,
-        // LabPBR lookup, entity proxies, the two hit-attribute pairs and the block atlas.
+        // Root parameter 1 is one SRV table t0..t13 covering the TLASes, materials, lights/grid,
+        // LabPBR lookup, entity proxies, the two hit-attribute pairs, the block atlas and the
+        // two LabPBR sidecar atlases.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_SRVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -2143,7 +2312,7 @@ mod tests {
             }
             _ => panic!("path-trace SRV root parameter must be a descriptor table"),
         }
-        // Root parameter 2 is the u0..u3 UAV table, starting at descriptor slot 12.
+        // Root parameter 2 is the u0..u3 UAV table, starting at descriptor slot 14.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_UAVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -2155,7 +2324,7 @@ mod tests {
         assert_eq!(
             PATH_TRACE_UAV_BASE + 4,
             PATH_TRACE_DESCRIPTORS,
-            "UAV descriptors must fill the set exactly after the 12 SRVs"
+            "UAV descriptors must fill the set exactly after the 14 SRVs"
         );
         // Root parameter 3 carries the main/water attribute instance counts plus the atlas
         // availability/encoding flags as uint4 root constants in b1. The counts are what let the
@@ -2168,7 +2337,15 @@ mod tests {
             }
             _ => panic!("path-trace attribute counts must be root constants"),
         }
-        assert_eq!(PATH_TRACE_PARAMS.len(), 4);
+        // Root parameter 4 carries the LabPBR sidecar bound flags as uint4 root constants in b2.
+        match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_LABPBR_FLAGS as usize] {
+            ParamSpec::Constants { register, count } => {
+                assert_eq!(register, 2);
+                assert_eq!(count, PATH_TRACE_LABPBR_FLAG_DWORDS);
+            }
+            _ => panic!("path-trace LabPBR flags must be root constants"),
+        }
+        assert_eq!(PATH_TRACE_PARAMS.len(), 5);
     }
 
     #[test]

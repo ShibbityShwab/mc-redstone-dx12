@@ -1618,6 +1618,21 @@ pub(crate) struct Session {
     pub(crate) path_trace_atlas_logged: u64,
     /// One-shot warning for a non-zero atlas handle that did not resolve to a texture SRV.
     pub(crate) path_trace_atlas_warned: bool,
+    /// Pending LabPBR `_s` sidecar atlas bytes pushed by `dx12RtPathTraceSetLabPbrAtlases`
+    /// (RGBA8 row-major, `path_trace_labpbr_width * height * 4` bytes). `None` = no atlas.
+    pub(crate) path_trace_labpbr_specular: Option<Vec<u8>>,
+    /// Pending LabPBR `_n` sidecar atlas bytes (same layout/size as the `_s` atlas).
+    pub(crate) path_trace_labpbr_normal: Option<Vec<u8>>,
+    /// Width/height shared by the pending LabPBR sidecar atlases.
+    pub(crate) path_trace_labpbr_width: u32,
+    pub(crate) path_trace_labpbr_height: u32,
+    /// Generation bumped on every `dx12RtPathTraceSetLabPbrAtlases` call; the path-trace pipeline
+    /// uploads the pending bytes once when its own generation differs (never per frame).
+    pub(crate) path_trace_labpbr_generation: u64,
+    /// Generation already uploaded/logged by the native pipeline (evidence de-dup).
+    pub(crate) path_trace_labpbr_logged_generation: u64,
+    /// Whether the last upload attempt failed (rate-limits the warning to one line).
+    pub(crate) path_trace_labpbr_warned: bool,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
@@ -1763,6 +1778,13 @@ impl Session {
             path_trace_atlas_view: 0,
             path_trace_atlas_logged: 0,
             path_trace_atlas_warned: false,
+            path_trace_labpbr_specular: None,
+            path_trace_labpbr_normal: None,
+            path_trace_labpbr_width: 0,
+            path_trace_labpbr_height: 0,
+            path_trace_labpbr_generation: 0,
+            path_trace_labpbr_logged_generation: 0,
+            path_trace_labpbr_warned: false,
             rt_lighting_mode: false,
             gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
@@ -4079,6 +4101,52 @@ impl Bridge {
         Ok(())
     }
 
+    /// `dx12RtPathTraceSetLabPbrAtlases`: queue a rebuilt pair of LabPBR `_s`/`_n` sidecar atlases
+    /// for the opt-in path tracer. Empty arrays (or width/height 0) clear the binding and keep
+    /// the exact block-average material fallback. The bytes are uploaded into pipeline-owned
+    /// RGBA8_UNORM textures (`t12`/`t13`) on the next path-trace dispatch; unchanged generation
+    /// skips the upload entirely (never a per-frame copy).
+    fn rt_path_trace_set_labpbr_atlases(
+        &mut self,
+        width: u32,
+        height: u32,
+        specular: Vec<u8>,
+        normal: Vec<u8>,
+    ) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        let unbind = width == 0 || height == 0 || (specular.is_empty() && normal.is_empty());
+        if unbind {
+            session.path_trace_labpbr_specular = None;
+            session.path_trace_labpbr_normal = None;
+            session.path_trace_labpbr_width = 0;
+            session.path_trace_labpbr_height = 0;
+        } else {
+            let expected = width as usize * height as usize * 4;
+            for (what, bytes) in [("_s", &specular), ("_n", &normal)] {
+                if !bytes.is_empty() && (bytes.len() != expected || bytes.len() > 64 * 1024 * 1024)
+                {
+                    return Err(BridgeError::Argument {
+                        message: format!(
+                            "dx12RtPathTraceSetLabPbrAtlases: {what} atlas has {} bytes, \
+                             expected {expected} for {width}x{height} RGBA8 (max 64 MiB)",
+                            bytes.len()
+                        ),
+                    });
+                }
+            }
+            session.path_trace_labpbr_specular = (!specular.is_empty()).then_some(specular);
+            session.path_trace_labpbr_normal = (!normal.is_empty()).then_some(normal);
+            session.path_trace_labpbr_width = width;
+            session.path_trace_labpbr_height = height;
+        }
+        session.path_trace_labpbr_generation = session.path_trace_labpbr_generation.wrapping_add(1);
+        if session.path_trace_labpbr_generation == 0 {
+            session.path_trace_labpbr_generation = 1;
+        }
+        session.path_trace_labpbr_warned = false;
+        Ok(())
+    }
+
     /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype dispatch.
     ///
     /// Stage-A wiring: four caller-owned RGBA16F signal targets, the caller's
@@ -4158,6 +4226,13 @@ impl Bridge {
             rt_path_trace_rr_outputs,
             path_trace_entity_boxes,
             path_trace_entity_revision,
+            path_trace_labpbr_specular,
+            path_trace_labpbr_normal,
+            path_trace_labpbr_width,
+            path_trace_labpbr_height,
+            path_trace_labpbr_generation,
+            path_trace_labpbr_logged_generation,
+            path_trace_labpbr_warned,
             ..
         } = session;
         let Some(pipeline) = rt_path_trace.as_mut() else {
@@ -4197,6 +4272,63 @@ impl Bridge {
                      using default albedo: {error}"
                 ),
             );
+        }
+        // LabPBR sidecar atlases (`t12` `_s`, `t13` `_n`): upload the pending pair once per
+        // generation pushed by `dx12RtPathTraceSetLabPbrAtlases` on this open command list, then
+        // leave it untouched until the next resource-reload rebuild.
+        if *path_trace_labpbr_generation != pipeline.labpbr_generation() {
+            let specular = path_trace_labpbr_specular.as_deref();
+            let normal = path_trace_labpbr_normal.as_deref();
+            let mut failed = None;
+            for (is_normal, bytes) in [(false, specular), (true, normal)] {
+                if let Err(error) = pipeline.upload_labpbr_atlas(
+                    device,
+                    &mut encoder.context,
+                    is_normal,
+                    *path_trace_labpbr_width,
+                    *path_trace_labpbr_height,
+                    bytes,
+                    *path_trace_labpbr_generation,
+                ) {
+                    failed = Some((is_normal, error));
+                    break;
+                }
+            }
+            match failed {
+                None => {
+                    if *path_trace_labpbr_logged_generation != *path_trace_labpbr_generation {
+                        *path_trace_labpbr_logged_generation = *path_trace_labpbr_generation;
+                        *path_trace_labpbr_warned = false;
+                        evidence(format!(
+                            "[dx12-native] path-trace LabPBR sidecar atlases bound: \
+                             generation={} size={}x{} specular={} normal={} (t12/t13, \
+                             RGBA8_UNORM uploaded once; block-average fallback when absent)",
+                            *path_trace_labpbr_generation,
+                            *path_trace_labpbr_width,
+                            *path_trace_labpbr_height,
+                            if specular.is_some() {
+                                "bound"
+                            } else {
+                                "absent"
+                            },
+                            if normal.is_some() { "bound" } else { "absent" },
+                        ));
+                    }
+                }
+                Some((is_normal, error)) => {
+                    if !*path_trace_labpbr_warned {
+                        *path_trace_labpbr_warned = true;
+                        redstone_diag::log(
+                            Level::Warn,
+                            format!(
+                                "[dx12-native] dx12RtDispatchPathTrace: LabPBR {} sidecar \
+                                 upload failed; block-average material fallback kept: {error}",
+                                if is_normal { "_n" } else { "_s" }
+                            ),
+                        );
+                    }
+                }
+            }
         }
         // Rebuild the packed light list + camera-centred grid only when the light-store content
         // revision or the exact camera position changed, and keep the payload in the reusable
@@ -10187,6 +10319,17 @@ fn resolve_path_trace_atlas(
 /// the opt-in path tracer (0 = unavailable). Consumed by the next `dx12RtDispatchPathTrace`.
 pub(crate) fn rt_path_trace_set_atlas_srv(view_handle: u64) -> Result<(), BridgeError> {
     with_bridge(|bridge| bridge.rt_path_trace_set_atlas_srv(view_handle))
+}
+
+/// `dx12RtPathTraceSetLabPbrAtlases`: queue rebuilt LabPBR `_s`/`_n` sidecar atlas bytes for the
+/// opt-in path tracer (empty arrays clear the binding and keep the block-average fallback).
+pub(crate) fn rt_path_trace_set_labpbr_atlases(
+    width: u32,
+    height: u32,
+    specular: Vec<u8>,
+    normal: Vec<u8>,
+) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_set_labpbr_atlases(width, height, specular, normal))
 }
 
 /// `dx12RtPathTraceSetEntityBoxes`: scoped dynamic entity/particle proxy upload (opt-in only).

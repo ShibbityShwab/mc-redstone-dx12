@@ -288,6 +288,20 @@ public final class Dx12Native {
      */
     public static native void dx12RtPathTraceSetAtlasSrv(long atlasViewHandle);
 
+    /**
+     * Opt-in path-tracer per-texel LabPBR sidecar atlases (ABI v2 addition, P-020c): two tightly
+     * packed RGBA8 row-major atlases laid out exactly like the stitched {@code minecraft:blocks}
+     * atlas ({@code width*height*4} bytes each; the standard atlas is 2048x2048). {@code specular}
+     * is the LabPBR {@code _s} map (roughness/F0/metal/emissive), {@code normal} the {@code _n}
+     * tangent-space normal map. An empty array marks that sidecar as absent; both empty (or
+     * width/height 0) clears the binding and keeps the exact block-average fallback. The native
+     * bridge uploads each atlas once per call into pipeline-owned RGBA8_UNORM textures bound at
+     * {@code t12}/{@code t13}; unchanged data is never re-sent per frame. Called by the adapter
+     * only when the atlas or resource manager changes while {@code rt_path_trace=1}.
+     */
+    public static native void dx12RtPathTraceSetLabPbrAtlases(int width, int height,
+        byte[] specular, byte[] normal);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

@@ -47,11 +47,13 @@ use crate::dxr::DxrError;
 use crate::materials::OpticalClass;
 use crate::rtpso::{
     PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
-    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
-    PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_PAYLOAD_BYTES,
-    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
-    PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
-    PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PathTracePipeline, descriptor_set, heap_slot,
+    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_LABPBR_FLAG_DWORDS,
+    PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
+    PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
+    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS,
+    PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
+    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PathTracePipeline,
+    descriptor_set, heap_slot,
 };
 use crate::stats::RGBA16F_ORDINAL;
 
@@ -744,6 +746,43 @@ pub fn cutout_alpha_byte_passes(alpha: u8) -> bool {
     cutout_alpha_passes(f32::from(alpha) / 255.0)
 }
 
+/// CPU mirror of the shader's LabPBR `_s` red-channel decode: perceptual smoothness byte ->
+/// linear roughness `(1 - smoothness)^2`, clamped to the shader's `[0.04, 1]` range.
+pub fn labpbr_roughness_from_smoothness(smoothness: u8) -> f32 {
+    let s = f32::from(smoothness) / 255.0;
+    ((1.0 - s) * (1.0 - s)).clamp(0.04, 1.0)
+}
+
+/// CPU mirror of the shader's LabPBR `_s` green-channel decode: dielectric F0 (0..8%) for bytes
+/// 0..=229, or `(1.0, true)` for the predefined/custom metal range 230..=255 (F0 = albedo).
+pub fn labpbr_specular_green(green: u8) -> (f32, bool) {
+    if green < 230 {
+        ((f32::from(green) / 255.0 * 0.08).clamp(0.0, 1.0), false)
+    } else {
+        (1.0, true)
+    }
+}
+
+/// CPU mirror of the shader's LabPBR `_s` alpha decode: emissive 0..254 scaled linearly, and
+/// 255 = the ignored/no-emission sentinel.
+pub fn labpbr_emissive(alpha: u8) -> f32 {
+    if alpha == 255 {
+        0.0
+    } else {
+        f32::from(alpha) / 255.0
+    }
+}
+
+/// CPU mirror of the shader's LabPBR `_s` blue decode: 0..=64 = porosity (0..1), 65..=255 =
+/// subsurface scattering (carried, not shaded in this slice). Returns `(porosity, sss)`.
+pub fn labpbr_blue(blue: u8) -> (f32, f32) {
+    if blue <= 64 {
+        (f32::from(blue) / 64.0, 0.0)
+    } else {
+        (0.0, f32::from(blue - 65) / 190.0)
+    }
+}
+
 /// Record the offscreen path-trace dispatch on the caller's open list.
 ///
 /// Preconditions are typed errors, mirroring the existing water-reflection pass: no main TLAS,
@@ -970,6 +1009,26 @@ pub fn dispatch(
         } else {
             writer.write_null_srv(heap_slot(set, PATH_TRACE_ATLAS_SRV, PATH_TRACE_DESCRIPTORS))?;
         }
+        // LabPBR sidecar atlases (`t12` `_s`, `t13` `_n`): pipeline-owned RGBA8_UNORM textures,
+        // uploaded once per atlas rebuild command list; NULL SRV when no sidecar exists. The
+        // matching `LabPbrAtlasFlags` root-constant bits gate the shader reads, so an unbound
+        // atlas is never sampled and the block-average material fallback stays exact.
+        let sidecar_srvs = [
+            (PATH_TRACE_SPECULAR_SRV, pipeline.labpbr_specular()),
+            (PATH_TRACE_NORMAL_SRV, pipeline.labpbr_normal()),
+        ];
+        for (slot, texture) in sidecar_srvs {
+            if let Some(texture) = texture {
+                let view = SrvViewDescription::for_texture(texture.description(), 0, 1)?;
+                writer.write_texture_srv(
+                    heap_slot(set, slot, PATH_TRACE_DESCRIPTORS),
+                    texture,
+                    &view,
+                )?;
+            } else {
+                writer.write_null_srv(heap_slot(set, slot, PATH_TRACE_DESCRIPTORS))?;
+            }
+        }
         for (index, texture) in targets.all().iter().enumerate() {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
@@ -1037,6 +1096,14 @@ pub fn dispatch(
                 PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
                 PATH_TRACE_ATTRIBUTE_COUNT_DWORDS,
                 attribute_counts.as_ptr().cast(),
+                0,
+            );
+            let labpbr_flags = [pipeline.labpbr_flags(), 0, 0, 0];
+            debug_assert_eq!(labpbr_flags.len() as u32, PATH_TRACE_LABPBR_FLAG_DWORDS);
+            list.SetComputeRoot32BitConstants(
+                PATH_TRACE_ROOT_LABPBR_FLAGS,
+                PATH_TRACE_LABPBR_FLAG_DWORDS,
+                labpbr_flags.as_ptr().cast(),
                 0,
             );
             list4.SetPipelineState1(pipeline.state());
@@ -2296,18 +2363,22 @@ mod tests {
             PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
             PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
-            PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
+            PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
+            PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
             PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
         };
-        assert_eq!(PATH_TRACE_SRV_COUNT, 12);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 14);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
         assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
-        assert_eq!(PATH_TRACE_UAV_BASE, 12);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
+        assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
+        assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
+        assert_eq!(PATH_TRACE_UAV_BASE, 14);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 18);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
+        assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
 
@@ -2332,6 +2403,29 @@ mod tests {
             "StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);",
             "StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);",
             "Texture2D<float4> BlockAtlas : register(t11);",
+            "cbuffer PathTraceLabPbrFlags : register(b2)",
+            "uint4 LabPbrAtlasFlags;",
+            "Texture2D<float4> BlockSpecularAtlas : register(t12);",
+            "Texture2D<float4> BlockNormalAtlas : register(t13);",
+            "float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, bool normalAtlas)",
+            "float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, bool normalAtlas)",
+            "float4 LabPbrSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount,",
+            "LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFootprint)",
+            "void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, inout float3 N,",
+            "if ((LabPbrAtlasFlags.x & 1u) != 0u)",
+            "if ((LabPbrAtlasFlags.x & 2u) != 0u)",
+            "result.roughness = clamp((1.0 - smoothness) * (1.0 - smoothness), 0.04, 1.0);",
+            "const float gByte = s.g * 255.0;",
+            "result.f0 = saturate(s.g * 0.08);",
+            "result.emissive = (s.a >= 0.9995) ? 0.0 : saturate(s.a);",
+            "const float z = sqrt(saturate(1.0 - dot(xy, xy)));",
+            "result.ao = saturate(n.b);",
+            "const float3 perturbed = normalize(lerp(N, mapped, 0.35));",
+            "if (dot(perturbed, N) > 0.05) N = perturbed;",
+            "ApplyLabPbrTextures(primaryAttributes, surfaceFootprint, N, albedo, roughness, f0,",
+            "ApplyLabPbrTextures(reflectionAttributes, reflectionFootprint, Nr, albR,",
+            "ApplyLabPbrTextures(transmissionAttributes, transmissionFootprint, Nt, albT,",
+            "ApplyLabPbrTextures(bounceAttributes, surfaceFootprint, N, albedo, roughness, f0,",
             "HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,",
             "if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;",
             "const uint face = primitiveIndex >> 1u;",
@@ -2438,6 +2532,10 @@ mod tests {
             "PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE",
             "SetComputeRoot32BitConstants(",
             "PATH_TRACE_ROOT_ATTRIBUTE_COUNTS",
+            "PATH_TRACE_ROOT_LABPBR_FLAGS",
+            "PATH_TRACE_SPECULAR_SRV",
+            "PATH_TRACE_NORMAL_SRV",
+            "PATH_TRACE_LABPBR_FLAG_DWORDS",
             "pipeline.attribute_data_fallback()",
             "pipeline.attribute_instances_fallback()",
             "writer.copy_from(",
@@ -3778,5 +3876,34 @@ mod tests {
         // 2 primary + 0 continuation + 1 primary vertex * 1 sun ray.
         assert_eq!(no_lights.rays_per_pixel(), 3);
         assert_eq!(no_lights.rays_per_frame(), 2_764_800);
+    }
+
+    #[test]
+    fn labpbr_sidecar_decode_mirrors_the_shader_contract() {
+        // Red: perceptual smoothness -> linear roughness = (1 - s)^2 (LabPBR 1.3).
+        assert!((labpbr_roughness_from_smoothness(0) - 1.0).abs() < 1e-6);
+        let mid = labpbr_roughness_from_smoothness(128);
+        let expected = (1.0 - 128.0 / 255.0f32).powi(2);
+        assert!((mid - expected).abs() < 1e-6);
+        assert_eq!(labpbr_roughness_from_smoothness(255), 0.04);
+        assert_eq!(labpbr_roughness_from_smoothness(254), 0.04);
+
+        // Green: 0..=229 dielectric F0 scaled to 0..8%; 230..=255 = metal.
+        assert_eq!(labpbr_specular_green(0), (0.0, false));
+        assert_eq!(labpbr_specular_green(229).1, false);
+        assert!((labpbr_specular_green(229).0 - 229.0 / 255.0 * 0.08).abs() < 1e-6);
+        assert_eq!(labpbr_specular_green(230), (1.0, true));
+        assert_eq!(labpbr_specular_green(255), (1.0, true));
+
+        // Alpha: 0..=254 emissive, 255 ignored.
+        assert_eq!(labpbr_emissive(0), 0.0);
+        assert!((labpbr_emissive(254) - 254.0 / 255.0).abs() < 1e-6);
+        assert_eq!(labpbr_emissive(255), 0.0);
+
+        // Blue: 0..=64 porosity, 65..=255 subsurface scattering.
+        assert_eq!(labpbr_blue(0), (0.0, 0.0));
+        assert_eq!(labpbr_blue(64), (1.0, 0.0));
+        assert_eq!(labpbr_blue(65), (0.0, 0.0));
+        assert!((labpbr_blue(255).1 - 1.0).abs() < 1e-6);
     }
 }

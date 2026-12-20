@@ -1243,3 +1243,80 @@ fn path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group() {
     );
     validate(&device, &mut validation, debug_layer);
 }
+
+/// P-020c per-texel LabPBR probe: binds a synthetic all-metal `_s` sidecar atlas (16 MiB
+/// RGBA8, G=255 on every texel) through `PathTracePipeline::upload_labpbr_atlas` and checks
+/// that the primary material actually changes versus the exact block-average fallback
+/// (no sidecars bound). Never run without a GPU lease: `#[ignore]`.
+#[test]
+#[ignore = "GPU lease required: uploads synthetic LabPBR sidecar atlases and sets pipeline state"]
+fn path_trace_labpbr_sidecars_override_the_block_average_material() {
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    assert!(device.caps().raytracing_tier >= 10, "DXR 1.0 required");
+    let scene = open_scene(&device).expect("baseline scene");
+    let mut pipeline = PathTracePipeline::create(&device).expect("path-trace RTPSO");
+    pipeline
+        .upload_materials(0, &[[0.72, 0.66, 0.55, 0.55]])
+        .expect("prime material row");
+    let mut constants = camera_constants();
+    constants.set_counts(pipeline.material_count(), pipeline.light_count());
+    let width = redstone_rt::rtpso::PATH_TRACE_LABPBR_ATLAS_WIDTH;
+    let height = redstone_rt::rtpso::PATH_TRACE_LABPBR_ATLAS_HEIGHT;
+    let fallback =
+        dispatch_and_read(&device, &mut pipeline, &scene, None, &constants).expect("fallback");
+    let mut specular = vec![0u8; (width * height * 4) as usize];
+    for texel in specular.chunks_exact_mut(4) {
+        // LabPBR _s all-metal: R=0 (perceptual smoothness 0), G=255 (metal), B=0, A=0.
+        texel[1] = 255;
+    }
+    let mut upload_context =
+        CommandContext::new(&device, CommandSync::new()).expect("sidecar upload context");
+    upload_context.begin(&device).expect("begin sidecar upload");
+    pipeline
+        .upload_labpbr_atlas(
+            &device,
+            &mut upload_context,
+            false,
+            width,
+            height,
+            Some(&specular),
+            1,
+        )
+        .expect("upload synthetic _s atlas");
+    let ticket = upload_context
+        .submit(&device)
+        .expect("submit sidecar upload");
+    upload_context
+        .wait_for_fence(&device, ticket, None)
+        .expect("wait sidecar upload");
+    upload_context
+        .destroy(&device)
+        .expect("destroy upload context");
+    assert_eq!(
+        pipeline.labpbr_flags(),
+        redstone_rt::rtpso::PATH_TRACE_LABPBR_FLAG_SPECULAR
+    );
+    let with_sidecar =
+        dispatch_and_read(&device, &mut pipeline, &scene, None, &constants).expect("sidecar");
+    let mut changed = 0u64;
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let a = fallback[0].pixel(x, y);
+            let b = with_sidecar[0].pixel(x, y);
+            if a.iter()
+                .zip(b.iter())
+                .any(|(left, right)| (left - right).abs() > 1e-4)
+            {
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        changed > 0,
+        "a bound LabPBR _s sidecar must change at least one primary hit pixel/guide"
+    );
+    println!(
+        "path_trace labpbr: changedPixels={changed} sidecarPixels={}",
+        GRID * GRID
+    );
+}
