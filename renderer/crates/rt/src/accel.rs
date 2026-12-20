@@ -611,6 +611,12 @@ pub struct AccelScene {
     water_tlas: [TlasSlot; TLAS_SLOTS],
     tlas_active: Option<usize>,
     water_tlas_active: Option<usize>,
+    /// Conservative world-space AABB of the active water TLAS family: the union of the full
+    /// 16-world-unit cubes of every water instance, in the same convention as the main scene
+    /// bounds. `None` when no water family is active (or a bounds input was unavailable), which
+    /// makes the path tracer skip every `WaterScene` trace. Kept in step with
+    /// `water_tlas_active` inside `rebuild_water_tlas` and cleared by `reset`.
+    water_bounds: Option<SceneBounds>,
     tlas_dirty: bool,
     tlas_serial: u64,
     pending: Vec<PendingFree>,
@@ -697,6 +703,7 @@ impl AccelScene {
         }
         self.tlas_active = None;
         self.water_tlas_active = None;
+        self.water_bounds = None;
         self.tlas_dirty = true;
         self.tlas_serial += 1;
         // Dynamic proxies belong to the old world: drop the boxes but keep the reusable cube BLAS.
@@ -861,6 +868,17 @@ impl AccelScene {
             buffer,
             instance_count: entry.instance_count,
         })
+    }
+
+    /// Conservative world-space bounds of the active water TLAS family, if any.
+    ///
+    /// The union covers the full 16³ section cube of every active water instance (the same
+    /// convention as [`Self::bounds`]), so it is a superset of all water/glass/ice geometry.
+    /// `None` when the water family is absent/empty (or its bounds could not be established);
+    /// callers may then skip `WaterScene` traces entirely. The path tracer forwards these bounds
+    /// as root constants and slab-tests secondary rays against them.
+    pub fn water_bounds(&self) -> Option<SceneBounds> {
+        self.water_tlas_active.and_then(|_| self.water_bounds)
     }
 
     /// The active main/water hit-attribute snapshots the path-trace pipeline binds next.
@@ -1559,6 +1577,7 @@ impl AccelScene {
         entries.sort_unstable_by_key(|(key, _)| *key);
         if entries.is_empty() {
             self.water_tlas_active = None;
+            self.water_bounds = None;
             return Ok(());
         }
         let slot = match self.water_tlas_active {
@@ -1649,6 +1668,7 @@ impl AccelScene {
         }
         self.water_tlas[slot].instance_count = instance_count;
         self.water_tlas_active = Some(slot);
+        self.water_bounds = water_family_bounds(&self.scene, entries.iter().map(|(key, _)| *key));
         if self.water_log_signature != Some(instance_count) {
             self.water_log_signature = Some(instance_count);
             let mut z_lo = f32::MAX;
@@ -1860,6 +1880,23 @@ impl AccelScene {
             }
         }
     }
+}
+
+/// Conservative union of the water instances' section cubes.
+///
+/// Returns `None` when there are no instances or when any instance's CPU section is missing (in
+/// that case the bounds cannot be proven to cover the family and the path tracer must skip
+/// `WaterScene` entirely). Section bounds use the same full-cube convention as
+/// [`RtScene::bounds_of`] / [`AccelScene::bounds`], so the union is a superset of the water
+/// geometry rather than a tighter mesh AABB.
+fn water_family_bounds(
+    scene: &RtScene,
+    keys: impl Iterator<Item = RtKey> + Clone,
+) -> Option<SceneBounds> {
+    if !keys.clone().all(|key| scene.get(key).is_some()) {
+        return None;
+    }
+    scene.bounds_of(keys)
 }
 
 /// Build the per-instance table for one TLAS rebuild and return the total face count.
@@ -2613,14 +2650,75 @@ mod tests {
         let mut scene = AccelScene::new();
         scene.tlas_active = Some(0);
         scene.water_tlas_active = Some(0);
+        scene.water_bounds = Some(SceneBounds {
+            lower: [0.0, 0.0, 0.0],
+            upper: [16.0, 16.0, 16.0],
+        });
+        assert!(scene.water_bounds().is_some());
         scene.reset();
         assert!(scene.tlas_active.is_none());
         assert!(
             scene.water_tlas_active.is_none(),
             "reset must not leave a water TLAS (or its attribute snapshot) active"
         );
+        assert!(
+            scene.water_bounds().is_none(),
+            "reset must clear the conservative water-family bounds with the water TLAS"
+        );
         assert!(scene.hit_attribute_binding().main.is_none());
         assert!(scene.hit_attribute_binding().water.is_none());
+    }
+
+    #[test]
+    fn water_family_bounds_cover_every_section_cube_and_fail_closed() {
+        let solid = synthetic_section(3);
+        let water = synthetic_section(3);
+        let mut rt_scene = RtScene::new();
+        // A water section needs its node's SOLID palette cached first.
+        rt_scene
+            .update_section(upload(RtKey::new(5, 0), &solid))
+            .expect("solid upload");
+        let mut water_a = upload(RtKey::new(5, 2), &water);
+        water_a.cx = 2;
+        water_a.cy = -1;
+        water_a.cz = 0;
+        rt_scene.update_section(water_a).expect("water upload");
+        let key_a = RtKey::new(5, 2);
+        let bounds = water_family_bounds(&rt_scene, [key_a].into_iter()).expect("water bounds");
+        // Full 16-world-unit section cube: a superset of the water geometry.
+        assert_eq!(bounds.lower, [32.0, -16.0, 0.0]);
+        assert_eq!(bounds.upper, [48.0, 0.0, 16.0]);
+
+        // A second water section widens the union on every differing axis.
+        rt_scene
+            .update_section(upload(RtKey::new(6, 0), &solid))
+            .expect("second node solid palette");
+        let mut water_b = upload(RtKey::new(6, 2), &water);
+        water_b.cx = 0;
+        water_b.cy = 1;
+        water_b.cz = 2;
+        rt_scene
+            .update_section(water_b)
+            .expect("second water upload");
+        let key_b = RtKey::new(6, 2);
+        let union =
+            water_family_bounds(&rt_scene, [key_a, key_b].into_iter()).expect("union water bounds");
+        assert_eq!(union.lower, [0.0, -16.0, 0.0]);
+        assert_eq!(union.upper, [48.0, 32.0, 48.0]);
+
+        // Empty input or any missing section => unavailable bounds (fail closed: skip traces).
+        assert!(water_family_bounds(&rt_scene, std::iter::empty()).is_none());
+        assert!(water_family_bounds(&rt_scene, [key_a, RtKey::new(9, 2)].into_iter()).is_none());
+        let mut scene = AccelScene::new();
+        assert!(scene.water_bounds().is_none(), "no active water TLAS yet");
+        scene.water_tlas_active = Some(0);
+        scene.water_bounds = Some(union);
+        assert_eq!(scene.water_bounds(), Some(union));
+        scene.water_tlas_active = None;
+        assert!(
+            scene.water_bounds().is_none(),
+            "inactive water TLAS must not report stale bounds"
+        );
     }
 
     /// A synthetic packed section with `faces` records + one palette entry (the same shape the

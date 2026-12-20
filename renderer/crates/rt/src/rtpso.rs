@@ -211,6 +211,12 @@ pub const PATH_TRACE_LABPBR_FLAG_DWORDS: u32 = 4;
 pub const PATH_TRACE_LABPBR_FLAG_SPECULAR: u32 = 1;
 /// `LabPbrAtlasFlags.x` bit 1: the `t13` normal sidecar atlas is bound.
 pub const PATH_TRACE_LABPBR_FLAG_NORMAL: u32 = 2;
+/// Path-trace root constants `b3` (`float4` min + `float4` max): the conservative world-space
+/// water-family AABB (`WaterBoundsMin.xyz` / `WaterBoundsMax.xyz`) and its availability flag
+/// (`WaterBoundsMin.w == 1` only when the water family has instances and the bounds exist).
+pub const PATH_TRACE_ROOT_WATER_BOUNDS: u32 = 5;
+/// DWORDs in the water-family bounds root-constant block (two `float4`).
+pub const PATH_TRACE_WATER_BOUNDS_DWORDS: u32 = 8;
 
 /// Maximum per-instance proxy materials the prototype's fixed upload buffer can carry.
 pub const PATH_TRACE_MATERIAL_CAPACITY: usize = 4096;
@@ -760,6 +766,10 @@ const PATH_TRACE_PARAMS: &[ParamSpec] = &[
     ParamSpec::Constants {
         register: 2,
         count: PATH_TRACE_LABPBR_FLAG_DWORDS,
+    },
+    ParamSpec::Constants {
+        register: 3,
+        count: PATH_TRACE_WATER_BOUNDS_DWORDS,
     },
 ];
 
@@ -2397,6 +2407,8 @@ mod tests {
         assert_eq!(PATH_TRACE_LABPBR_ATLAS_BYTES, 16 * 1024 * 1024);
         assert_eq!(PATH_TRACE_LABPBR_FLAG_SPECULAR, 1);
         assert_eq!(PATH_TRACE_LABPBR_FLAG_NORMAL, 2);
+        assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
+        assert_eq!(PATH_TRACE_WATER_BOUNDS_DWORDS, 8);
 
         // Root parameter 1 is one SRV table t0..t13 covering the TLASes, materials, lights/grid,
         // LabPBR lookup, entity proxies, the two hit-attribute pairs, the block atlas and the
@@ -2443,7 +2455,16 @@ mod tests {
             }
             _ => panic!("path-trace LabPBR flags must be root constants"),
         }
-        assert_eq!(PATH_TRACE_PARAMS.len(), 5);
+        // Root parameter 5 carries the conservative water-family AABB as two float4 root
+        // constants in b3: min.xyz + availability flag, max.xyz + reserved.
+        match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_WATER_BOUNDS as usize] {
+            ParamSpec::Constants { register, count } => {
+                assert_eq!(register, 3);
+                assert_eq!(count, PATH_TRACE_WATER_BOUNDS_DWORDS);
+            }
+            _ => panic!("path-trace water bounds must be root constants"),
+        }
+        assert_eq!(PATH_TRACE_PARAMS.len(), 6);
     }
 
     #[test]

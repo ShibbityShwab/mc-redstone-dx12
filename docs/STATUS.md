@@ -185,6 +185,15 @@ path_trace 14.721ms (+1.08 from guide writes), nrc_update7.55. Secondary dielect
 `fleet-secondary-timing`: path_trace 13.646ms vs 10.2–10.4 before (+~3.3ms/+32%), frame mean
 29.194ms, 31.2fps. Final live running DLL bc359f5b timing off 30.3fps, config aligned. Tests rt204/
 ffx145/native86/Java110, Rust workspace green.
+**Goal round 13:** water-family culling for secondary dielectric rays landed: AccelScene water
+bounds (union of active 16³ section cubes, fail-closed), new b3 root constants, WaterRayMayHit slab
+test at all four WaterScene trace sites + opaque-front shortening. Runtime `fleet-water-cull`
+(`-GpuTiming`, DLL `d2382ea8bcf6b08196e31404cb8bed6e3bb97bfaf1d79f9b0043740d41d04216`): path_trace
+14.366ms vs 14.721 (−2.4%), gpuFrame 30.015 vs 30.384ms (−1.2%), 30.15 fps, zero drops/anomalies,
+masks 1.0, clean capture. Modest savings because water bounds cover most rays around camera; not
+full recovery of secondary cost. Final live `fleet-round13-live` timing off 30.6fps masks1.0.
+Tests rt207/shaders/native check green, Java110 unchanged. Live client running max-quality all-on
+config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

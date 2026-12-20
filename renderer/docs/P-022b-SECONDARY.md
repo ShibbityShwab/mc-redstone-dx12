@@ -162,3 +162,108 @@ Results:
 * `cargo check -p redstone-native --offline` — passed.
 
 No GPU probe, client, benchmark, or visual evidence was produced.
+
+## 7. P-022c performance follow-up — conservative water-family culling
+
+Round-12 GPU timing showed that P-022b's secondary dual-TLAS traces raised path-trace mean
+from ~10.2–10.4 ms to 13.646 ms (p95 16.271, max 18.175, 46.7% share), frame mean 29.194 ms /
+31.2 fps. The suspected cost is the unconditional second `WaterScene` `TraceRay` at every
+secondary nearest-hit — including rays that cannot reach any water/glass/ice instance. P-022c
+removes those traces with geometric culling only; no P-022a/b transport semantics, ray budget,
+iteration bound, material path, RR guide or NRC handoff changed.
+
+### 7.1 Mechanism
+
+1. **Conservative water-family bounds in `accel.rs`.** `AccelScene` now stores `water_bounds`,
+   set in `rebuild_water_tlas` to the union of the full 16-world-unit section cubes of every
+   active water instance (the same superset convention as `AccelScene::bounds()` /
+   `RtScene::bounds_of`). If the water entries are empty the bounds are cleared; if any
+   entry's CPU section is missing the bounds fail closed to `None`. `reset()` clears them with
+   the water TLAS active slot. `AccelScene::water_bounds()` returns the bounds only while the
+   water TLAS is active.
+2. **Root-constant handoff (`rtpso.rs`, `path_trace.rs`, shader `b3`).**
+   `path_trace::dispatch` calls `water_trace_bounds(water_tlas.instance_count(),
+   scene.water_bounds())`. This yields `Some(bounds)` only when the water TLAS has at least
+   one instance and the bounds exist. The bounds are forwarded in a new `PathTraceWaterBounds`
+   root-constant block (`b3`, root parameter 5, eight DWORDs): `WaterBoundsMin.xyz` /
+   `WaterBoundsMax.xyz` and `WaterBoundsMin.w == 1` as the availability flag. With no water
+   family or no bounds the flag is 0 and the shader skips every `WaterScene` trace. The
+   dispatch evidence line now reports `waterBounds=on|off`.
+3. **Slab test across every water trace site (shader).** `WaterRayMayHit` is an inclusive slab
+   test of the ray segment `[origin + max(tmin, 0) * dir, origin + tmax * dir]` against the
+   bounds expanded outward by `RT_PATH_WATER_BOUNDS_EPSILON = 0.001` world units. It returns
+   `false` only for a provable miss; non-finite inputs, non-finite/inverted bounds, and
+   effectively-parallel rays whose motion range overflows all return `true` (trace). All four
+   `WaterScene` sites are guarded: the shared secondary nearest-hit helper, the secondary
+   exit/TIR loop, the primary water trace, and the primary exit/TIR loop. A skipped trace
+   leaves the freshly initialised payload with `instance == 0`, byte-for-byte the same outcome
+   as a Miss for every caller.
+4. **Opaque-front shortening.** `WaterTraceTMax(tmax, opaque)` cuts the slab segment at an
+   existing `Scene` hit distance when that distance is finite/non-negative. A water hit only
+   wins when strictly nearer (`water.t < opaque.t`); a tie stays with the opaque hit, so a
+   water hit that could win is always inside the shortened segment. This avoids tracing
+   `WaterScene` when an opaque wall already sits in front of the water bounds. It is used at
+   the two nearest-hit sites (secondary helper and primary).
+
+No direction/height/medium heuristics are used: the only culling is the conservative AABB
+test, the absent-family flag, and the opaque-front segment shortening. Primary optics, entry
+`F`/`(1-F)` guide split, Fresnel/TIR/absorption math, the 4-probe exit cap, opaque background
+NEE, cutout, atlas/LabPBR, proxy cubes and guides are untouched.
+
+### 7.2 Expected saving and bounds
+
+Saving is one DXR `WaterScene` trace per secondary nearest-hit ray whose segment misses the
+water AABB (or whose opaque hit is in front of it), plus the same skip in exit/TIR probes and
+the primary trace. With water visible the slab is hit only for rays in its direction; rays
+pointing away, or stopped by opaque geometry before the family, no longer trace WaterScene.
+When a world has no water TLAS instances, every WaterScene trace is skipped.
+
+### 7.3 CPU coverage added
+
+In `path_trace.rs`:
+
+* `water_bounds_slab_culling_skips_only_guaranteed_misses` — CPU mirror `WaterFamilyBounds`
+  slab tests: axis/diagonal misses and hits, segment tmin/tmax cutoffs, parallel rays, point
+  boxes, inclusive faces plus the outward epsilon, almost-parallel overflow, NaN/Inf inputs,
+  inverted/non-finite bounds, the availability helper and opaque-front shortening.
+* `water_family_culling_source_contract_is_pinned` — shader tokens for the `b3` cbuffer,
+  conservative fallback, slab test and all four `WaterScene` guards, plus dispatch/accel
+  source tokens for the bounds handoff. All four WaterScene `TraceRay` sites must be
+  preceded by `if (WaterRayMayHit(`.
+
+In `accel.rs`:
+
+* `water_family_bounds_cover_every_section_cube_and_fail_closed` — union of two water
+  sections' full 16³ cubes, empty/missing-section fail-closed, and getter active-slot gating.
+* `reset_drops_both_tlas_families` now also pins that reset clears the water bounds.
+
+`rtpso.rs`'s root-constant pin now includes root parameter 5 / `b3` and the 8-DWORD block.
+The existing eight-TraceRay, cutout, guide and P-022b contract pins pass unchanged. No ignored
+GPU probe expectation needed changing: its synthetic water quad sits inside its section bounds
+and continuous water/opaque visibility is preserved, but the probe was still only compiled,
+not run (no GPU lease / client access in this task).
+
+### 7.4 Verification performed
+
+Run from `renderer/` with `TEMP=TMP=renderer/target/tmp-test`:
+
+```powershell
+cargo fmt --all
+cargo test -p redstone-rt --lib --offline
+cargo test -p redstone-shaders --offline
+cargo test -p redstone-rt --test path_trace_gpu --no-run --offline
+cargo check -p redstone-native --offline
+```
+
+Results:
+
+* `cargo test -p redstone-rt --lib --offline` — 207 passed, 0 failed, 1 ignored; the shader
+  artifact build recompiled `rt_path_trace.hlsl` (DXC accepted the new `b3` block and slab test).
+* `cargo test -p redstone-shaders --offline` — all lib/catalog/parity/doctest tests passed,
+  0 failed.
+* `cargo test -p redstone-rt --test path_trace_gpu --no-run --offline` — ignored GPU probe
+  compiled.
+* `cargo check -p redstone-native --offline` — passed.
+
+No GPU probe, client, benchmark or visual measurement was run for P-022c; the performance
+effect and visual equivalence still need a round-13 GPU timing / image check.

@@ -129,6 +129,10 @@
 #define RT_PATH_TMAX_DEFAULT 128.0
 #define RT_PATH_BIAS 0.002
 #define RT_PATH_SHADOW_BIAS 0.01
+// Conservative outward expansion of the water-family AABB used by the slab test. A ray that
+// only grazes the reported section bounds is still traced, so float rounding can never turn a
+// real boundary hit into a culled miss. Mirrors `WATER_BOUNDS_EPSILON` in path_trace.rs.
+#define RT_PATH_WATER_BOUNDS_EPSILON 0.001
 // Half-float codes with exponent 1..30 only: 30 exponents x 1024 mantissas x 2 signs.
 #define RT_PATH_GUIDE_CODE_COUNT 61440u
 #define RT_PATH_GUIDE_HALF_CODES 30720u
@@ -189,6 +193,18 @@ cbuffer PathTraceLabPbrFlags : register(b2)
 {
     uint4 LabPbrAtlasFlags;
 }
+
+// Root constants b3 (`SetComputeRoot32BitConstants`, eight DWORDs). `WaterBoundsMin.w == 1`
+// means the water family is present (instance count > 0) AND `water_bounds()` produced a
+// conservative world-space AABB covering every active water section cube; 0 means the family is
+// absent/empty or its bounds are unavailable, so every WaterScene trace is skipped. The bounds
+// are the union of full 16-world-unit section boxes (a superset of the water/glass/ice geometry),
+// forwarded from `AccelScene::water_bounds()` through `path_trace::dispatch`.
+cbuffer PathTraceWaterBounds : register(b3)
+{
+    float4 WaterBoundsMin; // xyz = conservative family AABB lower, w = available flag (1 = trace)
+    float4 WaterBoundsMax; // xyz = conservative family AABB upper, w reserved
+};
 
 RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure WaterScene : register(t1);
@@ -1681,6 +1697,65 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
 // P-022b: bounded secondary dielectric transport
 // ---------------------------------------------------------------------------
 
+// P-022c: conservative water-family culling for every WaterScene trace.
+//
+// `WaterBoundsMin.w == 0` (no water instances / no bounds) disables the family completely. With a
+// valid AABB, a ray segment [origin + tmin*direction, origin + tmax*direction] that cannot touch
+// the AABB is guaranteed to miss every water/glass/ice instance, so WaterScene is not traced.
+// The slab test is inclusive at the box faces (a touching ray is traced) and falls back to
+// "may hit" for any non-finite input or an invalid/inverted box, so it can only remove traces
+// that provably miss. The CPU mirror is `WaterFamilyBounds::ray_may_hit` in path_trace.rs.
+bool WaterRayMayHit(float3 origin, float3 direction, float tmin, float tmax)
+{
+    if (WaterBoundsMin.w < 0.5) return false;
+    const float3 rawLo = WaterBoundsMin.xyz;
+    const float3 rawHi = WaterBoundsMax.xyz;
+    // Conservative fallback: never cull when the inputs cannot be proven finite/ordered.
+    if (any(isnan(origin)) || any(isinf(origin)) || any(isnan(direction)) || any(isinf(direction))
+        || any(isnan(rawLo)) || any(isinf(rawLo)) || any(isnan(rawHi)) || any(isinf(rawHi))
+        || isnan(tmin) || isinf(tmin) || isnan(tmax) || isinf(tmax) || any(rawLo > rawHi))
+        return true;
+    const float3 lo = rawLo - RT_PATH_WATER_BOUNDS_EPSILON;
+    const float3 hi = rawHi + RT_PATH_WATER_BOUNDS_EPSILON;
+    float tNear = max(tmin, 0.0);
+    float tFar = tmax;
+    if (tNear > tFar) return false;
+    [unroll] for (int axis = 0; axis < 3; ++axis)
+    {
+        const float o = origin[axis];
+        const float d = direction[axis];
+        if (abs(d) < 1e-12)
+        {
+            // Effectively parallel to this slab: cull only when the whole (tiny) motion range on
+            // this axis stays outside the slab. Any overflow takes the conservative branch.
+            const float o0 = o + d * tNear;
+            const float o1 = o + d * tFar;
+            if (!isfinite(o0) || !isfinite(o1)) return true;
+            if (max(o0, o1) < lo[axis] || min(o0, o1) > hi[axis]) return false;
+        }
+        else
+        {
+            const float invD = 1.0 / d;
+            const float t0 = (lo[axis] - o) * invD;
+            const float t1 = (hi[axis] - o) * invD;
+            tNear = max(tNear, min(t0, t1));
+            tFar = min(tFar, max(t0, t1));
+            if (tNear > tFar) return false;
+        }
+    }
+    return tNear <= tFar;
+}
+
+// Effective upper end of a water candidate segment: when Scene already hit opaque geometry at
+// `opaque.t`, a water hit can only win if it is strictly nearer (`water.t < opaque.t`), so the
+// slab test only needs [tmin, opaque.t]. A tie loses to the opaque hit and remains traced, so
+// cutting the segment at opaque.t is conservative. A non-finite/negative opaque distance keeps
+// the original tmax.
+float WaterTraceTMax(float tmax, PathPayload opaque)
+{
+    return (opaque.instance != 0u && opaque.t >= 0.0) ? min(tmax, opaque.t) : tmax;
+}
+
 // Trace both TLAS families for one secondary ray. Scene keeps its SOLID/CUTOUT and proxy
 // families (the cutout AnyHit is unchanged), and WaterScene supplies the layer-2 dielectric
 // family. A tie keeps the opaque hit, matching the primary selection rule. Return true when the
@@ -1700,8 +1775,14 @@ bool TraceSecondaryNearest(float3 origin, float3 direction, float tmin, float tm
 
     water = MakePayload();
     water.atlas_footprint = atlasFootprintHint;
-    TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-             0xFF, 0, 0, 0, ray, water);
+    // Cull the water family when it is absent/empty or the segment cannot reach its conservative
+    // AABB, or when the opaque distance already rules out a strictly nearer water hit. A skipped
+    // trace leaves `water.instance == 0`, exactly like a miss.
+    if (WaterRayMayHit(origin, direction, tmin, WaterTraceTMax(tmax, opaque)))
+    {
+        TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                 0xFF, 0, 0, 0, ray, water);
+    }
     return water.instance != 0u && (opaque.instance == 0u || water.t < opaque.t);
 }
 
@@ -1800,8 +1881,13 @@ float3 ShadeDielectricSecondary(float3 origin, float3 direction, float tmax, Pat
             er.Direction = exitDirection;
             er.TMin = 1e-3;
             er.TMax = tmax;
-            TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                     0xFF, 0, 0, 0, er, exitHit);
+            // A segment that cannot touch the conservative water family AABB is a guaranteed
+            // WaterScene miss; a skipped trace keeps `exitHit.instance == 0`.
+            if (WaterRayMayHit(exitOrigin, exitDirection, er.TMin, er.TMax))
+            {
+                TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                         0xFF, 0, 0, 0, er, exitHit);
+            }
             if (exitHit.instance == 0u)
             {
                 loopCompleted = false;
@@ -1897,8 +1983,15 @@ void PathTraceRayGen()
              0xFF, 0, 0, 0, ray, opaque);
 
     PathPayload wet = MakePayload();
-    TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-             0xFF, 0, 0, 0, ray, wet);
+    // Skip the primary water trace for an absent/empty family, for a ray whose segment cannot
+    // touch the conservative water-family AABB, or when opaque geometry is already nearer than
+    // the water family could be (a tie keeps the opaque hit). Semantics are unchanged: a skipped
+    // trace has instance == 0, the same as a Miss.
+    if (WaterRayMayHit(ray.Origin, ray.Direction, ray.TMin, WaterTraceTMax(ray.TMax, opaque)))
+    {
+        TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                 0xFF, 0, 0, 0, ray, wet);
+    }
 
     const bool opaqueHit = opaque.instance != 0u;
     const bool waterHit = wet.instance != 0u;
@@ -2051,8 +2144,11 @@ void PathTraceRayGen()
                 er.Direction = exitDirection;
                 er.TMin = 1e-3;
                 er.TMax = tmax;
-                TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                         0xFF, 0, 0, 0, er, exitHit);
+                if (WaterRayMayHit(exitOrigin, exitDirection, er.TMin, er.TMax))
+                {
+                    TraceRay(WaterScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                             0xFF, 0, 0, 0, er, exitHit);
+                }
                 if (exitHit.instance == 0u)
                 {
                     loopCompleted = false;

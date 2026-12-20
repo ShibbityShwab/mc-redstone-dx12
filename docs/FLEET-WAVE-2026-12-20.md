@@ -706,3 +706,41 @@ masks raw/resolved 1.0000, clean live
 [evidence/fleet-round12-live-20261220.webp](evidence/fleet-round12-live-20261220.webp); live client
 left running max-quality all-on with `upscale_sharpness=100`, path-primary NRC guides active, secondary
 dielectric transport active, config aligned.
+
+## Goal round 13 — conservative water-family culling for secondary dielectric rays
+
+`secondary-dielectric-perf` reduced unnecessary dual-TLAS traversal without changing P-022a/b
+optics:
+
+- **Bounds:** `AccelScene::rebuild_water_tlas` records the union of full 16³ section cubes of all
+  active water instances (conservative superset; empty clears; missing section fails closed to
+  None; reset clears). Exposed via `water_bounds()`.
+- **Handoff:** `path_trace::dispatch` forwards `WaterBoundsMin/Max` + availability in new root
+  constant **b3** (root parameter 5, 8 DWORDs; root signature 20/64 DWORDs). Flag is 1 only when
+  water TLAS has instances and bounds exist; otherwise every `WaterScene` TraceRay is skipped.
+  First-dispatch evidence includes `waterBounds=on|off`.
+- **Culling:** shared secondary nearest-hit helper, secondary exit/TIR loop, primary water trace
+  and primary exit/TIR loop call `WaterRayMayHit` (inclusive slab test, 0.001 world epsilon;
+  conservative may-hit for NaN/Inf/inverted/non-finite/parallel overflow). At the two
+  nearest-hit sites the candidate water segment is also shortened to an existing opaque hit
+  distance (`water.t < opaque.t` required; ties traced). Skipped trace leaves payload instance=0
+  identical to a Miss. No direction/height heuristic, no exit-bound reduction, no semantics change
+  to Fresnel/TIR/absorption/guides/RR/cutout/atlas/LabPBR/proxy/NRC.
+- Tests: slab culling axis/diagonal hits+misses, segment limits, parallel/almost-parallel, point
+  boxes, inclusive epsilon grazing, NaN/Inf, inverted/non-finite bounds, availability and
+  opaque-front shortening; source-contract pins for b3/guarded WaterScene traces; AccelScene
+  bounds union/fail-closed/reset tests. `redstone-rt` **207**, shaders 27+12+8+1, native check OK;
+  ignored GPU probe compiled only.
+- **Runtime `fleet-water-cull` (`-GpuTiming`, DLL `d2382ea8bcf6b08196e31404cb8bed6e3bb97bfaf1d79f9b0043740d41d04216`,
+  75 captures, zero drops/anomalies):** `gpuFrame` mean **30.015 ms** vs 30.384 pre-cull
+  (**−0.369 ms, −1.2%**), `path_trace` mean **14.366 ms** vs 14.721 (**−0.355 ms, −2.4%**; p95
+  16.455 vs 16.815); fps 30.15 vs 30.25 (noise); `nrc_update` 7.564, `path_trace_rr` 6.440,
+  `rt_build` 0.103, `gbuffer` 0.169, `fsr_upscale` 0.686. Row masks raw/resolved **1.0000**, clean
+  capture [evidence/fleet-water-cull-20261221.png](evidence/fleet-water-cull-20261221.png). Savings
+  are **modest** because the camera is surrounded by a large active water volume; most secondary
+  rays still may hit the conservative bounds, so this does not recover the full +~3.3 ms secondary
+  dielectric cost. Narrower per-region bounds or lighter exit probes would be next.
+- **Final live `fleet-round13-live`** (DLL `d2382ea8…`, timing off): **30.6 rendered fps**, masks
+  raw/resolved 1.0000, clean live
+  [evidence/fleet-round13-live-20261221.webp](evidence/fleet-round13-live-20261221.webp); live
+  client left running max-quality all-on with config aligned.

@@ -53,10 +53,12 @@ use crate::rtpso::{
     PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
     PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV,
     PATH_TRACE_PAYLOAD_BYTES, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
-    PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_SPECULAR_SRV,
-    PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
-    PathTracePipeline, descriptor_set, heap_slot,
+    PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS,
+    PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
+    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+    PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline, descriptor_set, heap_slot,
 };
+use crate::scene::SceneBounds;
 use crate::stats::RGBA16F_ORDINAL;
 
 /// Number of RGBA16F output targets (direct/indirect diffuse, direct/indirect specular).
@@ -858,6 +860,17 @@ pub fn dispatch(
         .water
         .filter(|view| view.face_count() > 0 && view.instance_count() > 0)
         .map_or(0, |view| view.instance_count());
+    // P-022c conservative water-family culling: only when the water TLAS has instances AND
+    // `AccelScene::water_bounds()` produced a conservative AABB covering every active water
+    // section cube. `None` disables every `WaterScene` trace in the shader.
+    let active_water_bounds = water_trace_bounds(water_tlas.instance_count(), scene.water_bounds());
+    let (water_bounds_min, water_bounds_max) = match active_water_bounds {
+        Some(bounds) => (
+            [bounds.lower[0], bounds.lower[1], bounds.lower[2], 1.0],
+            [bounds.upper[0], bounds.upper[1], bounds.upper[2], 0.0],
+        ),
+        None => ([0.0; 4], [0.0; 4]),
+    };
     {
         let writer = DescriptorWriter::new(device, pipeline.heap());
         writer.write_acceleration_structure_srv(
@@ -1139,6 +1152,26 @@ pub fn dispatch(
                 labpbr_flags.as_ptr().cast(),
                 0,
             );
+            let water_bounds_dwords = [
+                water_bounds_min[0],
+                water_bounds_min[1],
+                water_bounds_min[2],
+                water_bounds_min[3],
+                water_bounds_max[0],
+                water_bounds_max[1],
+                water_bounds_max[2],
+                water_bounds_max[3],
+            ];
+            debug_assert_eq!(
+                water_bounds_dwords.len() as u32,
+                PATH_TRACE_WATER_BOUNDS_DWORDS
+            );
+            list.SetComputeRoot32BitConstants(
+                PATH_TRACE_ROOT_WATER_BOUNDS,
+                PATH_TRACE_WATER_BOUNDS_DWORDS,
+                water_bounds_dwords.as_ptr().cast(),
+                0,
+            );
             list4.SetPipelineState1(pipeline.state());
         }
         let desc = dispatch_desc(pipeline, width, height);
@@ -1158,9 +1191,16 @@ pub fn dispatch(
     if !FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         evidence(format!(
             "[rt-path-trace] dispatch ok: {width}x{height} tlasSlot={} waterSlot={} outputs={} \
-             attrInstances={main_count}/{water_count} \
+             attrInstances={main_count}/{water_count} waterBounds={} \
              (direct/indirect diffuse + direct/indirect specular; RGBA16F; opt-in RR path)",
-            stats.tlas_slot, stats.water_tlas_slot, PATH_TRACE_OUTPUTS
+            stats.tlas_slot,
+            stats.water_tlas_slot,
+            PATH_TRACE_OUTPUTS,
+            if active_water_bounds.is_some() {
+                "on"
+            } else {
+                "off"
+            }
         ));
     } else if n % 600 == 0 {
         evidence(format!(
@@ -1410,6 +1450,122 @@ pub const SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS: u32 = DIELECTRIC_MAX_EXIT_IT
 /// `WaterScene` exit/TIR probes, and one opaque transmission probe.
 pub const SECONDARY_DIELECTRIC_TRACE_CALLS: u32 =
     2 + 1 + SECONDARY_DIELECTRIC_MAX_EXIT_ITERATIONS + 1;
+
+/// Conservative world-space AABB of the active water TLAS family.
+///
+/// `accel` builds the union of the full 16-world-unit cubes of every active water instance, so
+/// this is a superset of all water/glass/ice geometry. The shader slab-tests each candidate ray
+/// segment against it and skips `WaterScene` traces that are guaranteed misses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterFamilyBounds {
+    /// Component-wise minimum of the family AABB.
+    pub lower: [f32; 3],
+    /// Component-wise maximum of the family AABB.
+    pub upper: [f32; 3],
+}
+
+/// Outward expansion of the water-family AABB used by the slab test. Mirrors
+/// `RT_PATH_WATER_BOUNDS_EPSILON` in `rt_path_trace.hlsl`: a grazing ray is still traced, so
+/// float rounding can never turn a real boundary hit into a culled miss.
+pub const WATER_BOUNDS_EPSILON: f32 = 0.001;
+
+impl WaterFamilyBounds {
+    /// Whether the bounds are finite and ordered, i.e. a valid AABB that can be slab-tested.
+    /// Non-finite/inverted bounds make [`Self::ray_may_hit`] return `true` (conservative).
+    pub fn is_conservative(&self) -> bool {
+        self.lower
+            .iter()
+            .chain(&self.upper)
+            .all(|value| value.is_finite())
+            && (0..3).all(|axis| self.lower[axis] <= self.upper[axis])
+    }
+
+    /// CPU mirror of the shader's `WaterRayMayHit` slab test (without the availability flag).
+    ///
+    /// Returns `false` only when the ray segment `[origin + tmin * direction,
+    /// origin + tmax * direction]` provably misses the AABB. The test is inclusive at the box
+    /// faces (a touching ray returns `true`), treats a direction component with magnitude below
+    /// `1e-12` as parallel to its slab, and returns `true` for any non-finite input or invalid
+    /// (non-finite/inverted) bounds, mirroring HLSL's conservative fallback.
+    pub fn ray_may_hit(&self, origin: [f32; 3], direction: [f32; 3], tmin: f32, tmax: f32) -> bool {
+        if !self.is_conservative() {
+            return true;
+        }
+        if origin
+            .iter()
+            .chain(&direction)
+            .any(|value| !value.is_finite())
+            || !tmin.is_finite()
+            || !tmax.is_finite()
+        {
+            return true;
+        }
+        let lo = [
+            self.lower[0] - WATER_BOUNDS_EPSILON,
+            self.lower[1] - WATER_BOUNDS_EPSILON,
+            self.lower[2] - WATER_BOUNDS_EPSILON,
+        ];
+        let hi = [
+            self.upper[0] + WATER_BOUNDS_EPSILON,
+            self.upper[1] + WATER_BOUNDS_EPSILON,
+            self.upper[2] + WATER_BOUNDS_EPSILON,
+        ];
+        let mut t_near = tmin.max(0.0);
+        let mut t_far = tmax;
+        if t_near > t_far {
+            return false;
+        }
+        for axis in 0..3 {
+            let o = origin[axis];
+            let d = direction[axis];
+            if d.abs() < 1e-12 {
+                let o0 = o + d * t_near;
+                let o1 = o + d * t_far;
+                if !o0.is_finite() || !o1.is_finite() {
+                    return true;
+                }
+                if o0.max(o1) < lo[axis] || o0.min(o1) > hi[axis] {
+                    return false;
+                }
+            } else {
+                let inv_d = 1.0 / d;
+                let t0 = (lo[axis] - o) * inv_d;
+                let t1 = (hi[axis] - o) * inv_d;
+                t_near = t_near.max(t0.min(t1));
+                t_far = t_far.min(t0.max(t1));
+                if t_near > t_far {
+                    return false;
+                }
+            }
+        }
+        t_near <= t_far
+    }
+}
+
+/// Whether the shader should trace `WaterScene` at all: only when the water TLAS has at least
+/// one instance and `AccelScene::water_bounds()` produced a conservative AABB.
+pub fn water_trace_bounds(
+    water_instance_count: u32,
+    bounds: Option<SceneBounds>,
+) -> Option<WaterFamilyBounds> {
+    if water_instance_count == 0 {
+        return None;
+    }
+    bounds.map(|bounds| WaterFamilyBounds {
+        lower: bounds.lower,
+        upper: bounds.upper,
+    })
+}
+
+/// CPU mirror of the shader's `WaterTraceTMax`: cut the water candidate segment at an opaque hit
+/// distance because a water hit must be strictly nearer to win (`water.t < opaque.t`). Negative
+/// or non-finite opaque distances keep `tmax`.
+pub fn water_trace_tmax(tmax: f32, opaque_t: Option<f32>) -> f32 {
+    match opaque_t {
+        Some(opaque_t) if opaque_t >= 0.0 && opaque_t < tmax => opaque_t,
+        _ => tmax,
+    }
+}
 
 /// Which surface family a secondary ray sees after testing both TLASes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2608,9 +2764,9 @@ mod tests {
             PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
             PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
-            PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
-            PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
-            PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+            PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT,
+            PATH_TRACE_UAV_BASE, PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+            PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PATH_TRACE_WATER_BOUNDS_DWORDS,
         };
         assert_eq!(PATH_TRACE_SRV_COUNT, 14);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
@@ -2627,6 +2783,8 @@ mod tests {
         assert_eq!(PATH_TRACE_DESCRIPTORS, 20);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
+        assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
+        assert_eq!(PATH_TRACE_WATER_BOUNDS_DWORDS, 8);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
 
@@ -2785,6 +2943,8 @@ mod tests {
             "SetComputeRoot32BitConstants(",
             "PATH_TRACE_ROOT_ATTRIBUTE_COUNTS",
             "PATH_TRACE_ROOT_LABPBR_FLAGS",
+            "PATH_TRACE_ROOT_WATER_BOUNDS",
+            "water_trace_bounds(water_tlas.instance_count(), scene.water_bounds())",
             "PATH_TRACE_SPECULAR_SRV",
             "PATH_TRACE_NORMAL_SRV",
             "PATH_TRACE_LABPBR_FLAG_DWORDS",
@@ -4022,6 +4182,176 @@ mod tests {
         assert_eq!(exhausted.iterations, 4);
         assert_eq!(exhausted.tir_bounces, 4);
         assert!((exhausted.path_length - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn water_bounds_slab_culling_skips_only_guaranteed_misses() {
+        let bounds = WaterFamilyBounds {
+            lower: [-8.0, 0.0, -8.0],
+            upper: [24.0, 16.0, 24.0],
+        };
+        assert!(bounds.is_conservative());
+        let scene_bounds = SceneBounds {
+            lower: bounds.lower,
+            upper: bounds.upper,
+        };
+        // Absent family, or present family without conservative bounds, disables water traces.
+        assert!(water_trace_bounds(0, None).is_none());
+        assert!(water_trace_bounds(0, Some(scene_bounds)).is_none());
+        assert!(water_trace_bounds(1, None).is_none());
+        assert_eq!(water_trace_bounds(1, Some(scene_bounds)), Some(bounds));
+
+        // Clear misses in each axis and for a diagonal.
+        assert!(!bounds.ray_may_hit([-32.0, 8.0, 0.0], [-1.0, 0.0, 0.0], 0.0, 128.0));
+        assert!(!bounds.ray_may_hit([0.0, 32.0, 0.0], [0.0, 1.0, 0.0], 0.0, 128.0));
+        assert!(!bounds.ray_may_hit([0.0, 8.0, 32.0], [0.0, 0.0, 1.0], 0.0, 128.0));
+        assert!(!bounds.ray_may_hit([-4.0, -4.0, -4.0], [-1.0, -1.0, -1.0], 0.0, 128.0));
+        // Segment ends before the box, or starts after it.
+        assert!(!bounds.ray_may_hit([-32.0, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, 10.0));
+        assert!(!bounds.ray_may_hit([32.0, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        // Negative segment entirely behind the origin.
+        assert!(!bounds.ray_may_hit([0.0, 8.0, 0.0], [0.0, 1.0, 0.0], -100.0, -1.0));
+        // Parallel to a slab while inside the other two slabs is a possible hit; outside one is not.
+        assert!(bounds.ray_may_hit([-32.0, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        assert!(!bounds.ray_may_hit([-32.0, 32.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        // Diagonal crossing and a segment starting inside the box.
+        assert!(bounds.ray_may_hit([-32.0, -16.0, -32.0], [1.0, 1.0, 1.0], 0.0, 128.0));
+        assert!(bounds.ray_may_hit([0.0, 8.0, 0.0], [0.0, 1.0, 0.0], 0.0, 128.0));
+        // Touch on the box face is inclusive (conservative): traced, not culled.
+        assert!(bounds.ray_may_hit([-32.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        assert!(bounds.ray_may_hit([24.0, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        // The outward epsilon keeps a grazing ray that lands just outside the reported face.
+        assert!(bounds.ray_may_hit([-32.0, -0.0005, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        // An almost-parallel ray is culled only when its whole (tiny) motion range stays outside.
+        assert!(!bounds.ray_may_hit([-8.002, 8.0, 0.0], [1e-13, 0.0, 0.0], 0.0, 1e6));
+        assert!(bounds.ray_may_hit([-8.002, 8.0, 0.0], [1e-13, 0.0, 0.0], 0.0, 1e20));
+        // Zero-length/zero-direction segment: inside cannot be culled, outside is a guaranteed miss.
+        assert!(bounds.ray_may_hit([0.0, 8.0, 0.0], [0.0, 0.0, 0.0], 0.0, 0.0));
+        assert!(!bounds.ray_may_hit([-32.0, 8.0, 0.0], [0.0, 0.0, 0.0], 0.0, 128.0));
+        // A point box still catches a ray through the point and misses otherwise.
+        let point = WaterFamilyBounds {
+            lower: [1.0, 2.0, 3.0],
+            upper: [1.0, 2.0, 3.0],
+        };
+        assert!(point.ray_may_hit([0.0, 0.0, 0.0], [1.0, 2.0, 3.0], 0.0, 128.0));
+        assert!(!point.ray_may_hit([0.0, 0.0, 1.0], [1.0, 2.0, 3.0], 0.0, 128.0));
+
+        // Conservative failures: any non-finite input or invalid bounds must never cull.
+        assert!(bounds.ray_may_hit([f32::NAN, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, 128.0));
+        assert!(bounds.ray_may_hit([0.0, 8.0, 0.0], [1.0, f32::INFINITY, 0.0], 0.0, 128.0));
+        assert!(bounds.ray_may_hit([0.0, 8.0, 0.0], [1.0, 0.0, 0.0], f32::NAN, 128.0));
+        assert!(bounds.ray_may_hit([0.0, 8.0, 0.0], [1.0, 0.0, 0.0], 0.0, f32::INFINITY));
+        assert!(bounds.ray_may_hit(
+            [0.0, 8.0, 0.0],
+            [1.0, 0.0, 0.0],
+            f32::INFINITY,
+            f32::INFINITY
+        ));
+        let inverted = WaterFamilyBounds {
+            lower: [1.0, 1.0, 1.0],
+            upper: [0.0, 0.0, 0.0],
+        };
+        assert!(!inverted.is_conservative());
+        assert!(inverted.ray_may_hit([-32.0, 8.0, 0.0], [-1.0, 0.0, 0.0], 0.0, 128.0));
+        let non_finite = WaterFamilyBounds {
+            lower: [f32::NAN, 0.0, 0.0],
+            upper: [1.0, 1.0, 1.0],
+        };
+        assert!(!non_finite.is_conservative());
+        assert!(non_finite.ray_may_hit([-32.0, 8.0, 0.0], [-1.0, 0.0, 0.0], 0.0, 128.0));
+
+        // Opaque-front candidate shortening mirrors WaterTraceTMax.
+        assert_eq!(water_trace_tmax(128.0, None), 128.0);
+        assert_eq!(water_trace_tmax(128.0, Some(5.0)), 5.0);
+        assert_eq!(water_trace_tmax(128.0, Some(-1.0)), 128.0);
+        assert_eq!(water_trace_tmax(128.0, Some(f32::NAN)), 128.0);
+        assert_eq!(water_trace_tmax(128.0, Some(256.0)), 128.0);
+        // An opaque hit before the water AABB makes the shortened segment a guaranteed miss.
+        assert!(!bounds.ray_may_hit(
+            [-32.0, 8.0, 0.0],
+            [1.0, 0.0, 0.0],
+            0.0,
+            water_trace_tmax(128.0, Some(16.0))
+        ));
+        // An opaque hit behind the near water face still traces the water candidate.
+        assert!(bounds.ray_may_hit(
+            [-32.0, 8.0, 0.0],
+            [1.0, 0.0, 0.0],
+            0.0,
+            water_trace_tmax(128.0, Some(40.0))
+        ));
+    }
+
+    #[test]
+    fn water_family_culling_source_contract_is_pinned() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_WATER_BOUNDS_EPSILON 0.001",
+            "cbuffer PathTraceWaterBounds : register(b3)",
+            "float4 WaterBoundsMin;",
+            "float4 WaterBoundsMax;",
+            "bool WaterRayMayHit(float3 origin, float3 direction, float tmin, float tmax)",
+            "if (WaterBoundsMin.w < 0.5) return false;",
+            "if (any(isnan(origin)) || any(isinf(origin))",
+            "if (abs(d) < 1e-12)",
+            "return tNear <= tFar;",
+            "float WaterTraceTMax(float tmax, PathPayload opaque)",
+            "WaterRayMayHit(origin, direction, tmin, WaterTraceTMax(tmax, opaque))",
+            "WaterRayMayHit(exitOrigin, exitDirection, er.TMin, er.TMax)",
+            "WaterRayMayHit(ray.Origin, ray.Direction, ray.TMin, WaterTraceTMax(ray.TMax, opaque))",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing P-022c water-culling token: {token}"
+            );
+        }
+        assert_eq!(
+            shader.matches("if (WaterRayMayHit(").count(),
+            4,
+            "all four WaterScene trace sites (nearest, secondary exit, primary, primary exit) \
+             must be guarded by the conservative slab test"
+        );
+        let water_calls: Vec<usize> = shader
+            .match_indices("TraceRay(WaterScene,")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(water_calls.len(), 4, "expected four WaterScene trace sites");
+        for index in water_calls {
+            let prefix = &shader[index.saturating_sub(1200)..index];
+            assert!(
+                prefix.contains("if (WaterRayMayHit("),
+                "unguarded WaterScene TraceRay near byte {index}"
+            );
+        }
+
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "pub struct WaterFamilyBounds",
+            "pub const WATER_BOUNDS_EPSILON: f32 = 0.001;",
+            "pub fn water_trace_bounds(",
+            "pub fn water_trace_tmax(",
+            "water_trace_bounds(water_tlas.instance_count(), scene.water_bounds())",
+            "PATH_TRACE_ROOT_WATER_BOUNDS",
+            "PATH_TRACE_WATER_BOUNDS_DWORDS",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing P-022c bounds token: {token}"
+            );
+        }
+        let accel_source = include_str!("accel.rs");
+        for token in [
+            "pub fn water_bounds(&self) -> Option<SceneBounds>",
+            "water_family_bounds(&self.scene, entries.iter().map(|(key, _)| *key))",
+            "fn water_family_bounds(",
+            "self.water_bounds = None;",
+        ] {
+            assert!(
+                accel_source.contains(token),
+                "accel scene missing P-022c water-bounds token: {token}"
+            );
+        }
     }
 
     #[test]
