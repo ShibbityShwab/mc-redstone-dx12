@@ -1000,6 +1000,56 @@ inspected:
   [evidence/fleet-round23-live-20261221.webp](evidence/fleet-round23-live-20261221.webp); client
   running max-quality all-on with config aligned.
 
+## Goal round 24 — dedicated emissive atlas added; RGB probe reveals sidecar atlas UV/alignment bug
+
+### Dedicated LabPBR emissive atlas (workaround implemented)
+
+`emissive-atlas-fix` added a separate RGBA8_UNORM `labpbr_emissive` atlas derived from the
+validated `_s` bytes: each texel becomes `(alpha,alpha,alpha,255)` (replicated into R/G/B; known-good
+RGBA8 upload path, never reads its own alpha). Uploaded alongside `_s` on the same command list;
+bound at **t14 `BlockEmissiveAtlas`**; LabPbrAtlasFlags.x **bit 2** = emissive bound; descriptor pins
+now SRV count **15**, UAV base **15**, UAV count 11, **26 descriptors/set** (78 slots over 3 sets);
+root indices unchanged. Shader `LabPbrLoad/Bilinear/SampleFiltered` take an `atlasKind` (0 `_s`,
+1 `_n`, 2 emissive) sharing UV/LOD/bilinear helpers; `LabPbrSampleEmissiveSidecar` reads t14.r and
+overrides `_s.a` only when bound/valid; fallback to old `_s.a` when absent. Alpha probe now reads
+t14.r when bound. Evidence logs: `LabPBR emissive atlas uploaded: WxH RGBA8_UNORM t14 (R=G=B=_s
+alpha, A=255; …)`, bound line includes `emissive=<bound|absent> (t12/t13/t14)`, `LabPBR emissive
+atlas checked: t14 bound=true`. Tests: redstone-rt **218**, native 88 (+22 ignored), shaders green;
+new ignored GPU probe compiled only. Docs PT-08/P-020c-LABPBR/PREVIEW-MODES updated.
+
+### Runtime result: alpha still near-zero → RGB probe shows neutral fill sampled
+
+On rebuilt DLL `13cf6344a82026226ee052c8fc79541432c3cd83a43f3972ecb08be6126a1ea4` with the
+synthetic all-block A=100 pack:
+
+- diag confirmed `emissive=bound (t12/t13/t14)` and `t14 bound=true`.
+- **alpha probe still near-zero:** wall mean **0.46/255**, max 48, nonzero 8.3%; grass mean 0.44,
+  max 9, nonzero 79.6%; sky sentinel 35.33 → the new emissive atlas did not brighten the probe.
+- **Decisive RGB probe** (`DX12_PT_LABPBR_DEBUG=rgb`, EMISSION_DEBUG raw):
+  wall meanRGB **[52.28, 91.62, 0.52]**, max 114; grass **[10.25, 17.95, 0.77]**; sky [29,34,43]
+  sentinel. Synthetic `_s=(120,128,0,100)` should give raw×0.25 → sRGB ≈ **[96,99,0]**; observed
+  wall [52,92,0] matches **neutral fill `(42,128,0,0)`** (≈[58,99,0]), not the synthetic sidecar.
+  Hence the 128-green "metal positive control" was ambiguous (neutral G is also 128) and did not
+  prove sidecar sampling.
+
+**Root cause reframed:** visible terrain's `_s` sample is the neutral fill, i.e. the **sidecar
+atlas is sampled at the wrong UV / is misaligned with the base-atlas sprite regions** (likely
+hit-attribute UVs are sprite-local or use a different atlas basis than the 4096 sidecar atlas).
+The native RGBA-alpha upload was likely never the problem; emission alpha is zero because the
+sampled texel is neutral fill with alpha 0. This also means prior synthetic-pack "LabPBR visible
+effect" results (rounds 15/17/20) are **retracted as LabPBR evidence** — those image differences
+were caused by the dedicated guide becoming broadly applied in round 17 and synthetic base-texture
+overrides, not by LabPBR sidecar material channels reaching terrain. The dedicated guide fix
+(a3df8ba) itself remains valid/proven via material-debug coverage.
+
+Next fix: inspect hit-attribute UV space vs block-atlas sprite UV (sprite origin/size from the
+atlas builder), align the sidecar atlas to the exact base-atlas UV basis (or convert local UVs
+to atlas texels), then rerun the RGB probe (expected R≈96 vs neutral58) and emissive A=100 vs A=0
+A/B. Cleanup: synthetic pack removed, options restored. **Final live `fleet-round24-live`**
+(vanilla, DLL `13cf6344…`, timing off): **29.9 fps**, masks raw/resolved 1.0000, clean live
+[evidence/fleet-round24-live-20261221.webp](evidence/fleet-round24-live-20261221.webp); client
+running max-quality all-on with config aligned.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

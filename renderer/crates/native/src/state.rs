@@ -4172,7 +4172,9 @@ impl Bridge {
     /// `dx12RtPathTraceSetLabPbrAtlases`: queue a rebuilt pair of LabPBR `_s`/`_n` sidecar atlases
     /// for the opt-in path tracer. Empty arrays (or width/height 0) clear the binding and keep
     /// the exact block-average material fallback. The bytes are uploaded into pipeline-owned
-    /// RGBA8_UNORM textures (`t12`/`t13`) on the next path-trace dispatch; unchanged generation
+    /// RGBA8_UNORM textures (`t12`/`t13`) on the next path-trace dispatch, and the `_s` upload
+    /// also derives the dedicated emissive atlas (`t14`: `_s` alpha replicated into RGB) so
+    /// primary emission does not depend on the sampled `_s` alpha channel; unchanged generation
     /// skips the upload entirely (never a per-frame copy).
     fn rt_path_trace_set_labpbr_atlases(
         &mut self,
@@ -4369,10 +4371,12 @@ impl Bridge {
                     if *path_trace_labpbr_logged_generation != *path_trace_labpbr_generation {
                         *path_trace_labpbr_logged_generation = *path_trace_labpbr_generation;
                         *path_trace_labpbr_warned = false;
+                        let emissive_bound = pipeline.labpbr_emissive().is_some();
                         evidence(format!(
                             "[dx12-native] path-trace LabPBR sidecar atlases bound: \
-                             generation={} size={}x{} specular={} normal={} (t12/t13, \
-                             RGBA8_UNORM uploaded once; block-average fallback when absent)",
+                             generation={} size={}x{} specular={} normal={} emissive={} \
+                             (t12/t13/t14, RGBA8_UNORM uploaded once; block-average fallback \
+                             when absent)",
                             *path_trace_labpbr_generation,
                             *path_trace_labpbr_width,
                             *path_trace_labpbr_height,
@@ -4382,6 +4386,13 @@ impl Bridge {
                                 "absent"
                             },
                             if normal.is_some() { "bound" } else { "absent" },
+                            if emissive_bound { "bound" } else { "absent" },
+                        ));
+                        evidence(format!(
+                            "[dx12-native] LabPBR emissive atlas checked: t14 bound={} \
+                             (separate RGBA8_UNORM atlas, R=G=B=_s alpha, A=255; shader reads \
+                             .r; falls back to `_s` alpha when absent)",
+                            emissive_bound
                         ));
                     }
                 }
@@ -4445,6 +4456,8 @@ impl Bridge {
         // Opt-in raw `_s` sample probe: `DX12_PT_LABPBR_DEBUG=1|rgb|alpha|metal` is packed into
         // LabPbrAtlasFlags.x bits 8..15, and the shader replaces only the opaque primary hit's
         // u10 emission RGB with the raw sidecar sample (read with `DX12_PT_EMISSION_DEBUG=1`).
+        // `alpha`/`metal` modes read the t14 emissive atlas `.r` / the `_s` G channel; `alpha`
+        // falls back to the sampled `_s` alpha only when the derived emissive atlas is unbound.
         // Unset/invalid is 0, which leaves the default emission path bit-exact.
         let labpbr_debug_mode = redstone_rt::rtpso::labpbr_debug_mode(
             std::env::var("DX12_PT_LABPBR_DEBUG").ok().as_deref(),
@@ -4453,14 +4466,15 @@ impl Bridge {
         if labpbr_debug_mode != 0 && !LABPBR_DEBUG_PROBE_LOGGED.swap(true, Ordering::Relaxed) {
             evidence(format!(
                 "[rt-path-trace] LabPBR raw `_s` sample probe active: env=DX12_PT_LABPBR_DEBUG \
-                 mode={} ({}); opaque primary hits write the sampled `_s` {} into u10 emission RGB \
+                 mode={} ({}); opaque primary hits write the sampled {} into u10 emission RGB \
                  with alpha=1 (covered sentinel); view with DX12_PT_EMISSION_DEBUG=1",
                 labpbr_debug_mode,
                 redstone_rt::rtpso::labpbr_debug_mode_name(labpbr_debug_mode),
                 match labpbr_debug_mode {
-                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_ALPHA => "alpha replicated",
-                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_METAL => "green replicated",
-                    _ => "RGB",
+                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_ALPHA =>
+                        "t14 emissive atlas R (falls back to `_s` alpha)",
+                    redstone_rt::rtpso::PATH_TRACE_LABPBR_DEBUG_METAL => "`_s` green replicated",
+                    _ => "`_s` RGB",
                 }
             ));
         }

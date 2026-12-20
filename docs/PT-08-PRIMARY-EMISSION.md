@@ -55,8 +55,8 @@ and `guided_display_add_emission`.
 
 - `renderer/crates/rt/src/rtpso.rs`:
   - `PATH_TRACE_PRIMARY_EMISSION_UAV = 10`;
-  - `PATH_TRACE_UAV_COUNT = 11` and `PATH_TRACE_DESCRIPTORS = 25` (14 SRVs `t0..t13` plus
-    11 UAVs `u0..u10`);
+  - `PATH_TRACE_UAV_COUNT = 11` and `PATH_TRACE_DESCRIPTORS = 26` (15 SRVs `t0..t14` plus
+    11 UAVs `u0..u10`; `t14` is the round-23 LabPBR emissive atlas, see "Round 23" below);
   - `PathTracePipeline::primary_emission: Option<Texture>` is a persistent RGBA16F texture
     (`GpuFormat` ordinal 43, `TEXTURE_BINDING | UAV`) created with the guides at the dispatch
     size and recreated together only on a render-size change or if the group is missing;
@@ -394,3 +394,104 @@ opaque primary hit's u10 emission RGB with the **exact raw `_s` sample used by s
 * **Not run by this unit:** the live client/GPU probe (per task rules); the lead must launch with
   both env vars set and capture the debug view. No concrete bug was fixed from this static slice
   alone beyond the probe itself.
+
+## Round 23 (2026-12-21) — dedicated LabPBR emissive atlas (`t14`), primary emission fix
+
+**Runtime finding that drove this round (round-23 probe, lead-run):** the sampled `_s` RGB/G
+channels work (`metal` probe wall mean 89 / p99 101 for G=128), but the sampled `_s` alpha is
+near-zero (`alpha` probe wall mean 0.5 / max 48; grass 0.6 / max 8) even though the uploaded
+`_s` bytes contain 551,936 emissive texels (Java `_s.emissiveTexels` and the native
+`LabPBR _s atlas uploaded: ... emissive(1..254)=...` breadcrumb agree). The loss is therefore
+channel-specific to the sampled `.a` path of the `_s` RGBA8 texture — not the LabPBR decode
+formula, not the loader, not `u10`, not the Java preview. The root cause inside the native
+RGBA8 upload/copy/SRV/hardware alpha path was **not isolated further**; this round ships a
+workaround that never reads `.a`.
+
+### Mechanism
+
+* **Derived atlas.** `PathTracePipeline::upload_labpbr_atlas` (with `normal == false`, i.e. the
+  `_s` upload) now also derives a dedicated **emissive atlas** from the same validated `_s`
+  bytes: `labpbr_emissive_atlas_from_specular(pixels)` emits one RGBA8 texel
+  `(alpha, alpha, alpha, 255)` per `_s` texel. The LabPBR emissive byte is therefore carried in
+  **R, G and B** of a separate `RGBA8_UNORM` texture of the same width/height/layout, with
+  `A = 255` unused. RGBA8 (ordinal 6) was chosen over `R8_UNORM` (ordinal 0) deliberately:
+  RGBA8 is the format the runtime probe proved samples correctly, and replicating into all
+  three RGB channels survives a loss of any single channel; `R8_UNORM`'s 1-byte upload path is
+  untested on this driver. The same `upload_labpbr_texture` helper creates the texture, maps one
+  UPLOAD buffer, records `copy_buffer_to_texture` on the open path-trace command list and
+  transitions to `SHADER_RESOURCE`; the upload buffer is retained in
+  `labpbr_emissive_upload` alongside the texture. Size cost: one extra 2048x2048 RGBA8 texture
+  (16 MiB at the current atlas size), uploaded only once per atlas rebuild, on the same
+  generation as `_s`. Unbinding `_s` (`pixels == None`) unbinds the emissive atlas too.
+* **Bindings / pins.** New `PATH_TRACE_EMISSIVE_SRV = 14` (`t14`), bound as
+  `BlockEmissiveAtlas : register(t14)`. `PATH_TRACE_SRV_COUNT` 14 -> **15**, `PATH_TRACE_UAV_BASE`
+  14 -> **15**, `PATH_TRACE_UAV_COUNT` unchanged 11, `PATH_TRACE_DESCRIPTORS` 25 -> **26** per
+  set (3 ring sets = 78 descriptors). `LabPbrAtlasFlags.x` bit 2
+  (`PATH_TRACE_LABPBR_FLAG_EMISSIVE = 4`) is set in `labpbr_flags()` when the emissive atlas
+  exists (`labpbr_emissive()` accessor). All other root parameter indices are unchanged
+  (`b0`=0, SRVs=1, UAVs=2, `b1`=3, `b2`=4, `b3`=5). `path_trace::dispatch` writes the `t14`
+  SRV (or an explicit NULL SRV) from `pipeline.labpbr_emissive()` next to `t12`/`t13`.
+* **Shader decode.** `LabPbrLoad`/`LabPbrBilinear`/`LabPbrSampleFiltered` now take an
+  `atlasKind` (`RT_PATH_LABPBR_ATLAS_SPECULAR=0`, `_NORMAL=1`, `_EMISSIVE=2`) and share one
+  explicit-footprint path for `t12`/`t13`/`t14` (same `AtlasClampUv`, `GetDimensions`,
+  `AtlasMipLodFromFootprint`, bilinear/trilinear `Load` taps, no hardware sampler). The new
+  `LabPbrSampleEmissiveSidecar(attributes, atlasFootprint, out valid)` gates on bit 2 and reads
+  `t14.r`. In `SampleLabPbrSidecars`, `rawEmissive` starts as the sampled `_s` alpha `s.a`;
+  when bit 2 is set and the emissive sample is valid it is replaced by `e.r`; the existing
+  sentinel decode `rawEmissive >= 0.9995 ? 0.0 : saturate(rawEmissive)` is then applied
+  unchanged (0 = none, 1..254 = emissive/255, 255 = ignored). **Fallback:** with the emissive
+  atlas absent (bit 2 clear) the shader reads `_s.a` exactly as before; with all LabPBR bits
+  clear `ApplyLabPbrTextures` is still a no-op, so vanilla packs stay bit-exact.
+* **Alpha probe.** `DX12_PT_LABPBR_DEBUG=alpha` now samples the t14 emissive atlas
+  (`LabPbrSampleEmissiveSidecar`, `.r` replicated into RGB) whenever it is bound and valid, and
+  only falls back to `raw.aaa` (`_s.a`) when it is absent. `metal`/`rgb` modes still read the
+  `_s` atlas. With the synthetic A=100 pack and `DX12_PT_EMISSION_DEBUG=1` the wall's wall
+  probe should now read ~100/255 (comparable to the G=128 metal wall mean 89 / p99 101, scaled
+  by 100/128) instead of the previous mean 0.5 / max 48; an A=0 pack must stay black.
+  `DX12_PT_LABPBR_DEBUG=metal` (G=128 wall mean ~89-101) remains the positive control for the
+  shared sampler.
+* **Evidence lines (new, once per upload / generation).**
+  - `[rt-path-trace] LabPBR emissive atlas uploaded: <w>x<h> RGBA8_UNORM t14 (R=G=B=_s alpha, A=255; separate texture sampled via .r, <bytes> bytes)`
+    immediately after the existing `LabPBR _s atlas uploaded` line (same `_s` rebuild).
+  - `[dx12-native] path-trace LabPBR sidecar atlases bound: generation=<n> size=<w>x<h> specular=<bound|absent> normal=<bound|absent> emissive=<bound|absent> (t12/t13/t14, RGBA8_UNORM uploaded once; block-average fallback when absent)`
+  - `[dx12-native] LabPBR emissive atlas checked: t14 bound=<true|false> (separate RGBA8_UNORM atlas, R=G=B=_s alpha, A=255; shader reads .r; falls back to _s alpha when absent)`
+  - The probe activation line keeps its prefix `[rt-path-trace] LabPBR raw _s sample probe active: env=DX12_PT_LABPBR_DEBUG mode=...` and now names the alpha source as `t14 emissive atlas R (falls back to _s alpha)`.
+
+### Tests / verification in this round (CPU + compile only; no GPU/client run by this unit)
+
+* `cargo fmt --all` (from `renderer/`) — exit 0.
+* `cargo test -p redstone-rt --lib --offline` — **218 passed, 0 failed, 1 ignored** (new
+  `rtpso::tests::labpbr_emissive_atlas_replicates_alpha_into_rgb_and_never_reads_its_own_alpha`,
+  new `path_trace::tests::labpbr_emissive_atlas_is_a_separate_rgb_replicated_t14_signal`;
+  updated descriptor/flag/source pins in `hit_attribute_srv_and_shading_contract_is_pinned`,
+  `path_trace_hit_attribute_descriptors_and_root_constants_are_pinned`,
+  `the_descriptor_rings_never_overlap`, `labpbr_raw_sample_probe_is_opt_in_and_reuses_the_shading_sample`).
+* `cargo test -p redstone-shaders --offline` — 27 + 12 + 8 + 1 doctest, exit 0 (DXC
+  `lib_6_3` recompiled `rt_path_trace.hlsl`; the new `t14` Load path and samplers compile).
+* `cargo test -p redstone-rt --test path_trace_gpu --no-run --offline` — compiles, including the
+  updated ignored `path_trace_labpbr_sidecars_override_the_block_average_material` (flags now
+  `SPECULAR | EMISSIVE` and `labpbr_emissive().is_some()`) and the new ignored
+  `path_trace_labpbr_emissive_atlas_drives_primary_emission` (A=0 vs A=100 `_s` uploads, reads
+  u10 and requires brightened primary hits). **Not executed** (GPU lease reserved for the lead).
+* `cargo test -p redstone-native --lib --offline` (with `TEMP=TMP=<repo>/renderer/target/tmp-test`)
+  — **88 passed, 0 failed, 22 ignored**.
+* Java: no Java source change; `java-mod\gradlew.bat -p java-mod build --offline --no-daemon`
+  (JAVA_HOME temurin25, GRADLE_USER_HOME=<repo>\.gradle, TEMP=TMP=<repo>\renderer\target\tmp-test)
+  — **BUILD SUCCESSFUL** (all tasks up-to-date). No Java test was added, removed or skipped.
+
+### Residual risk / outstanding
+
+* The underlying `_s` `.a` loss is worked around, not root-caused. If the same driver/upload
+  issue also zeroes individual R/G/B channels (it did not for the probed `_s`), the replicas
+  provide redundancy but not a guarantee; the `emissive=<bound|absent>` + `LabPBR emissive atlas
+  checked` + probe lines localize any remaining failure to upload vs shader in one run.
+* Bilinear filtering of the emissive atlas filters the replicated byte linearly, identical to
+  the old `_s` alpha filter. The 255 sentinel is still a hard threshold after filtering, so a
+  texel whose A=255 sentinel blends with emissive neighbours can shift across the sentinel;
+  this is the same behaviour the old `_s.a` decode had and is unchanged by this round.
+* The extra 16 MiB texture + upload buffer is persistent per pipeline; rebuilds happen only on
+  resource reload (same retention rule as `_s`/`_n`; no per-buffer retire fence).
+* **Not GPU/in-world verified by this unit.** The lead must rebuild, launch with
+  `DX12_PT_LABPBR_DEBUG=alpha` / `DX12_PT_EMISSION_DEBUG=1`, and run the A=100 vs A=0 A/B to
+  confirm the probe wall mean rises to the expected ~89-99 hex and that the default (non-debug)
+  emission now renders.

@@ -283,6 +283,17 @@ alpha is near-zero in sampled texture despite 551,936 emissive bytes. Root cause
 mapping or move emissive to separate surviving R8 atlas/channel. Tests rt216/native88/shaders green.
 Pack/options cleaned; final live `fleet-round23-live` vanilla DLL 716efc32 31.2fps masks1.0 clean,
 config aligned.
+**Goal round 24:** dedicated LabPBR emissive atlas t14 added (RGBA8 R=G=B=_s alpha, flag bit2,
+SRV15/UAVbase15/26 descriptors; fallback `_s.a`; alpha probe reads t14.r). Runtime DLL
+`13cf6344a82026226ee052c8fc79541432c3cd83a43f3972ecb08be6126a1ea4`: t14 bound=true but alpha probe
+still near-zero (wall mean0.46/max48); decisive RGB probe wall meanRGB[52.28,91.62,0.52] vs
+synthetic sidecar expected[96,99,0] and neutral fill[58,99,0] → sampled `_s` is neutral fill.
+Root cause reframed: sidecar atlas sampled at wrong UV/misaligned with base atlas sprite regions
+(hit-attr UV likely sprite-local/different basis); native alpha upload probably innocent. Prior
+synthetic-pack LabPBR visible-effect claims retracted; dedicated-guide coverage fix remains valid.
+Next: align sidecar atlas/UV basis then rerun RGB probe + A=100 vs 0. Tests rt218/native88/shaders
+green. Pack/options cleaned; final live fleet-round24-live vanilla DLL13cf6344 29.9fps masks1.0
+clean, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

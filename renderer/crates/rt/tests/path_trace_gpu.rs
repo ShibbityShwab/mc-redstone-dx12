@@ -1467,6 +1467,12 @@ fn path_trace_labpbr_sidecars_override_the_block_average_material() {
     assert_eq!(
         pipeline.labpbr_flags(),
         redstone_rt::rtpso::PATH_TRACE_LABPBR_FLAG_SPECULAR
+            | redstone_rt::rtpso::PATH_TRACE_LABPBR_FLAG_EMISSIVE,
+        "uploading `_s` must bind both t12 and the derived t14 emissive atlas"
+    );
+    assert!(
+        pipeline.labpbr_emissive().is_some(),
+        "the `_s` upload must derive the t14 emissive atlas"
     );
     let with_sidecar =
         dispatch_and_read(&device, &mut pipeline, &scene, None, &constants).expect("sidecar");
@@ -1490,5 +1496,135 @@ fn path_trace_labpbr_sidecars_override_the_block_average_material() {
     println!(
         "path_trace labpbr: changedPixels={changed} sidecarPixels={}",
         GRID * GRID
+    );
+}
+
+/// Dispatch the path tracer and read the dedicated u10 additive primary-emission channel.
+fn dispatch_and_read_emission(
+    device: &Device,
+    pipeline: &mut PathTracePipeline,
+    scene: &AccelScene,
+    constants: &PathTraceConstants,
+) -> Result<stats::ReadbackImage, Box<dyn std::error::Error>> {
+    let mut context = CommandContext::new(device, CommandSync::new())?;
+    context.begin(device)?;
+    let set = descriptor_set(&context);
+    pipeline.upload_materials(set, &[[0.72, 0.66, 0.55, 0.55]])?;
+    let uniforms = uniform_buffer(device, constants)?;
+    let dd = rgba16f_target(device)?;
+    let id = rgba16f_target(device)?;
+    let ds = rgba16f_target(device)?;
+    let is = rgba16f_target(device)?;
+    let targets = PathTraceTargets {
+        direct_diffuse: &dd,
+        indirect_diffuse: &id,
+        direct_specular: &ds,
+        indirect_specular: &is,
+    };
+    path_trace::dispatch(
+        device,
+        &mut context,
+        pipeline,
+        scene,
+        scene.hit_attribute_binding(),
+        None,
+        targets,
+        &uniforms,
+        0,
+        GRID,
+        GRID,
+    )?;
+    let ticket = context.submit(device)?;
+    context.wait_for_fence(device, ticket, None)?;
+    context.destroy(device)?;
+    let emission = pipeline
+        .primary_emission()
+        .ok_or("missing dedicated RGBA16F primary-emission channel (u10) after dispatch")?;
+    Ok(stats::read_image(device, emission)?)
+}
+
+/// P-020c round-23 regression probe: a synthetic `_s` atlas whose alpha is 100 everywhere must
+/// drive primary emission through the dedicated t14 emissive atlas (R=G=B=alpha), while the same
+/// atlas with alpha 0 must leave primary emission at its baseline. Never run without a GPU
+/// lease: `#[ignore]`.
+#[test]
+#[ignore = "GPU lease required: uploads synthetic LabPBR sidecars and reads u10 emission"]
+fn path_trace_labpbr_emissive_atlas_drives_primary_emission() {
+    let device = Device::create(DeviceConfig::from_env()).expect("D3D12 device");
+    assert!(device.caps().raytracing_tier >= 10, "DXR 1.0 required");
+    let scene = open_scene(&device).expect("baseline scene");
+    let mut pipeline = PathTracePipeline::create(&device).expect("path-trace RTPSO");
+    pipeline
+        .upload_materials(0, &[[0.72, 0.66, 0.55, 0.55]])
+        .expect("prime material row");
+    let mut constants = camera_constants();
+    constants.set_counts(pipeline.material_count(), pipeline.light_count());
+    let width = redstone_rt::rtpso::PATH_TRACE_LABPBR_ATLAS_WIDTH;
+    let height = redstone_rt::rtpso::PATH_TRACE_LABPBR_ATLAS_HEIGHT;
+    let upload_specular = |pipeline: &mut PathTracePipeline, alpha: u8, generation: u64| {
+        let mut specular = vec![0u8; (width * height * 4) as usize];
+        for texel in specular.chunks_exact_mut(4) {
+            // R=0 (smoothness 0), G=128 (dielectric F0 mid), B=0, A=emissive byte.
+            texel[1] = 128;
+            texel[3] = alpha;
+        }
+        let mut upload_context =
+            CommandContext::new(&device, CommandSync::new()).expect("sidecar upload context");
+        upload_context.begin(&device).expect("begin sidecar upload");
+        pipeline
+            .upload_labpbr_atlas(
+                &device,
+                &mut upload_context,
+                false,
+                width,
+                height,
+                Some(&specular),
+                generation,
+            )
+            .expect("upload synthetic _s atlas");
+        let ticket = upload_context
+            .submit(&device)
+            .expect("submit sidecar upload");
+        upload_context
+            .wait_for_fence(&device, ticket, None)
+            .expect("wait sidecar upload");
+        upload_context
+            .destroy(&device)
+            .expect("destroy upload context");
+    };
+
+    upload_specular(&mut pipeline, 0, 1);
+    assert_ne!(
+        pipeline.labpbr_flags() & redstone_rt::rtpso::PATH_TRACE_LABPBR_FLAG_EMISSIVE,
+        0,
+        "the derived t14 emissive atlas must be flagged as bound"
+    );
+    let dark = dispatch_and_read_emission(&device, &mut pipeline, &scene, &constants)
+        .expect("emission with `_s` alpha 0");
+    upload_specular(&mut pipeline, 100, 2);
+    let lit = dispatch_and_read_emission(&device, &mut pipeline, &scene, &constants)
+        .expect("emission with `_s` alpha 100");
+
+    let mut brightened = 0u64;
+    let mut max_delta = 0.0f32;
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let a = dark.pixel(x, y);
+            let b = lit.pixel(x, y);
+            let delta = (b[0] - a[0]).max(b[1] - a[1]).max(b[2] - a[2]);
+            if delta > 1.0 / 255.0 {
+                brightened += 1;
+            }
+            max_delta = max_delta.max(delta);
+        }
+    }
+    println!(
+        "path_trace labpbr emissive: brightenedPixels={brightened} maxDelta={max_delta:.4} \
+         pixels={}",
+        GRID * GRID
+    );
+    assert!(
+        brightened > 0,
+        "LabPBR `_s` alpha 100 must add primary emission through the t14 emissive atlas"
     );
 }

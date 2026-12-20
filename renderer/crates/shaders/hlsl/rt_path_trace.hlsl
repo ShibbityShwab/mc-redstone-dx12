@@ -115,13 +115,19 @@
 //       `_s` sidecars
 //   t13 BlockNormalAtlas: Texture2D<float4>, per-texel LabPBR `_n` sidecar atlas (same layout,
 //       neutral-filled); NULL when the pack has no `_n` sidecars
+//   t14 BlockEmissiveAtlas: Texture2D<float4>, per-texel LabPBR emissive atlas derived from the
+//       `_s` alpha byte: R=G=B=alpha (0 none, 1..254 emissive/255, 255 ignored sentinel), A=255
+//       unused. RGBA8_UNORM, same layout/dimensions/UVs as BlockSpecularAtlas; NULL when the
+//       pack has no `_s` sidecars. Read through `.r` so emission never depends on the sampled
+//       `_s` `.a` channel (which measured near-zero at runtime despite correct uploaded bytes).
 //   Hit groups (P-020d): HitGroup (ClosestHit only) for SOLID and the water TLAS, and
 //       CutoutHitGroup (CutoutAnyHit + ClosestHit) selected by cutout instance descriptors.
 //       The AnyHit alpha-tests CUTOUT terrain against the filtered BlockAtlas alpha at the
 //       interpolated UV (same filtered sample as the base-colour path, cutoff 0.5).
 //   b1 PathTraceHitAttributeCounts: uint4(main instance count, water instance count,
 //       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
-//   b2 PathTraceLabPbrFlags: uint4 (x bit 0 = t12 `_s` atlas bound, bit 1 = t13 `_n` atlas bound)
+//   b2 PathTraceLabPbrFlags: uint4 (x bit 0 = t12 `_s` atlas bound, bit 1 = t13 `_n` atlas bound,
+//       bit 2 = t14 emissive atlas bound; bits 8..15 = opt-in raw sample probe mode)
 //   u0..u3 the four RGBA16F signal targets
 //   u4 PathGuideNormal: RGBA16F, rgb = path-primary shading normal (unit, facing the camera ray),
 //      a = 1 on a covered primary hit, 0 on primary sky.  This and u5 are the F-013-A
@@ -227,8 +233,10 @@ cbuffer PathTraceHitAttributeCounts : register(b1)
 };
 
 // Root constants b2 (`SetComputeRoot32BitConstants`, four DWORDs). x bit 0 = the t12 LabPBR `_s`
-// sidecar atlas is bound; bit 1 = the t13 LabPBR `_n` sidecar atlas is bound. Both bits clear
-// keeps the exact block-average material path (vanilla runtime has zero `_s`/`_n` sidecars).
+// sidecar atlas is bound; bit 1 = the t13 LabPBR `_n` sidecar atlas is bound; bit 2 = the t14
+// derived emissive atlas is bound (when set, LabPBR emission is read from its R channel and the
+// sampled `_s` alpha is only a fallback). All bits clear keeps the exact block-average material
+// path (vanilla runtime has zero `_s`/`_n` sidecars).
 cbuffer PathTraceLabPbrFlags : register(b2)
 {
     uint4 LabPbrAtlasFlags;
@@ -295,6 +303,9 @@ Texture2D<float4> BlockAtlas : register(t11);
 // bilinear/trilinear helper as the base-colour atlas (no hardware sampler).
 Texture2D<float4> BlockSpecularAtlas : register(t12);
 Texture2D<float4> BlockNormalAtlas : register(t13);
+// Emissive atlas derived from the `_s` alpha byte (R=G=B=alpha, A=255). Sampled through `.r`
+// with the same explicit-footprint helper as t12/t13; see LabPbrSampleEmissiveSidecar.
+Texture2D<float4> BlockEmissiveAtlas : register(t14);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
@@ -851,9 +862,10 @@ void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, in
 // ---------------------------------------------------------------------------
 
 // Opt-in raw `_s` sample probe (`DX12_PT_LABPBR_DEBUG`, carried in LabPbrAtlasFlags.x bits 8..15
-// so the b2 root-constant layout stays unchanged). 0 = off; 1 = raw RGB; 2 = alpha replicated
-// into RGB; 3 = green (LabPBR dielectric F0 / metal) replicated into RGB. The probe replaces the
-// opaque primary hit's emission RGB only; u10 alpha stays 1 (covered-hit sentinel).
+// so the b2 root-constant layout stays unchanged). 0 = off; 1 = raw RGB; 2 = LabPBR alpha
+// replicated into RGB (the derived t14 emissive atlas R channel when it is bound, otherwise the
+// sampled `_s` alpha); 3 = green (LabPBR dielectric F0 / metal) replicated into RGB. The probe
+// replaces the opaque primary hit's emission RGB only; u10 alpha stays 1 (covered-hit sentinel).
 #define RT_PATH_LABPBR_DEBUG_SHIFT 8u
 #define RT_PATH_LABPBR_DEBUG_MASK 0xFFu
 #define RT_PATH_LABPBR_DEBUG_RGB 1u
@@ -865,60 +877,95 @@ uint LabPbrDebugMode()
     return (LabPbrAtlasFlags.x >> RT_PATH_LABPBR_DEBUG_SHIFT) & RT_PATH_LABPBR_DEBUG_MASK;
 }
 
-float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, bool normalAtlas)
+// LabPBR atlas selector for the shared explicit-footprint sampler: 0 = t12 `_s`, 1 = t13 `_n`,
+// 2 = t14 derived emissive atlas. All three are RGBA8_UNORM with the same stitched layout,
+// dimension and UV convention; only the resource differs.
+#define RT_PATH_LABPBR_ATLAS_SPECULAR 0u
+#define RT_PATH_LABPBR_ATLAS_NORMAL 1u
+#define RT_PATH_LABPBR_ATLAS_EMISSIVE 2u
+
+float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, uint atlasKind)
 {
     const int3 location = int3(clamp(texel, int2(0, 0), maximum), (int)mip);
-    if (normalAtlas) return BlockNormalAtlas.Load(location);
+    if (atlasKind == RT_PATH_LABPBR_ATLAS_NORMAL) return BlockNormalAtlas.Load(location);
+    if (atlasKind == RT_PATH_LABPBR_ATLAS_EMISSIVE) return BlockEmissiveAtlas.Load(location);
     return BlockSpecularAtlas.Load(location);
 }
 
-float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, bool normalAtlas)
+float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, uint atlasKind)
 {
     const float2 size = AtlasMipDimensions(width, height, mip);
     const float2 texelPos = AtlasClampUv(uv) * size - 0.5;
     const float2 f = frac(texelPos);
     const int2 i0 = (int2)floor(texelPos);
     const int2 maximum = int2((int)size.x - 1, (int)size.y - 1);
-    const float4 t00 = LabPbrLoad(int2(i0.x, i0.y), mip, maximum, normalAtlas);
-    const float4 t10 = LabPbrLoad(int2(i0.x + 1, i0.y), mip, maximum, normalAtlas);
-    const float4 t01 = LabPbrLoad(int2(i0.x, i0.y + 1), mip, maximum, normalAtlas);
-    const float4 t11 = LabPbrLoad(int2(i0.x + 1, i0.y + 1), mip, maximum, normalAtlas);
+    const float4 t00 = LabPbrLoad(int2(i0.x, i0.y), mip, maximum, atlasKind);
+    const float4 t10 = LabPbrLoad(int2(i0.x + 1, i0.y), mip, maximum, atlasKind);
+    const float4 t01 = LabPbrLoad(int2(i0.x, i0.y + 1), mip, maximum, atlasKind);
+    const float4 t11 = LabPbrLoad(int2(i0.x + 1, i0.y + 1), mip, maximum, atlasKind);
     return lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
 }
 
 float4 LabPbrSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount,
-                            bool normalAtlas)
+                            uint atlasKind)
 {
     if (width == 0u || height == 0u) return float4(0.0, 0.0, 0.0, 0.0);
     const uint lastMip = max(mipCount, 1u) - 1u;
-    if (!(lod > 0.0)) return LabPbrBilinear(uv, width, height, 0u, normalAtlas);
+    if (!(lod > 0.0)) return LabPbrBilinear(uv, width, height, 0u, atlasKind);
     if (lod >= (float)lastMip)
-        return LabPbrBilinear(uv, width, height, lastMip, normalAtlas);
+        return LabPbrBilinear(uv, width, height, lastMip, atlasKind);
     const uint mip0 = (uint)floor(lod);
     const uint mip1 = min(mip0 + 1u, lastMip);
     const float blend = saturate(lod - (float)mip0);
-    const float4 s0 = LabPbrBilinear(uv, width, height, mip0, normalAtlas);
-    const float4 s1 = LabPbrBilinear(uv, width, height, mip1, normalAtlas);
+    const float4 s0 = LabPbrBilinear(uv, width, height, mip0, atlasKind);
+    const float4 s1 = LabPbrBilinear(uv, width, height, mip1, atlasKind);
     return lerp(s0, s1, blend);
 }
 
-// The exact `_s` sample used for shading (same bound-bit check, dimensions, footprint LOD and
-// filter), exposed so the diagnostic probe cannot drift from the material path. `valid` is false
-// when attributes are absent, the t12 atlas is unbound, or its dimensions are empty.
-float4 LabPbrSampleSpecularSidecar(HitAttributesSample attributes, float atlasFootprint,
-                                   out bool valid)
+// One LabPBR atlas sample with the exact bound-bit check, dimensions, footprint LOD and filter
+// used for shading, exposed so the diagnostic probe cannot drift from the material path.
+// `atlasKind` selects the resource (t12 `_s`, t13 `_n` or t14 emissive) and `boundBit` is the
+// matching `LabPbrAtlasFlags.x` bit. `valid` is false when attributes are absent, the atlas is
+// unbound, or its dimensions are empty.
+float4 LabPbrSampleAtlasSidecar(HitAttributesSample attributes, float atlasFootprint,
+                                uint atlasKind, uint boundBit, out bool valid)
 {
     valid = false;
-    if (!attributes.valid || (LabPbrAtlasFlags.x & 1u) == 0u) return float4(0.0, 0.0, 0.0, 0.0);
+    if (!attributes.valid || (LabPbrAtlasFlags.x & boundBit) == 0u)
+        return float4(0.0, 0.0, 0.0, 0.0);
     uint width;
     uint height;
     uint mips;
-    BlockSpecularAtlas.GetDimensions(0, width, height, mips);
+    if (atlasKind == RT_PATH_LABPBR_ATLAS_EMISSIVE)
+        BlockEmissiveAtlas.GetDimensions(0, width, height, mips);
+    else if (atlasKind == RT_PATH_LABPBR_ATLAS_NORMAL)
+        BlockNormalAtlas.GetDimensions(0, width, height, mips);
+    else
+        BlockSpecularAtlas.GetDimensions(0, width, height, mips);
     if (width == 0u || height == 0u) return float4(0.0, 0.0, 0.0, 0.0);
     mips = max(mips, 1u);
     const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
     valid = true;
-    return LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, false);
+    return LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, atlasKind);
+}
+
+// The exact `_s` sample used for shading and for the raw RGB / green debug probes.
+float4 LabPbrSampleSpecularSidecar(HitAttributesSample attributes, float atlasFootprint,
+                                   out bool valid)
+{
+    return LabPbrSampleAtlasSidecar(attributes, atlasFootprint, RT_PATH_LABPBR_ATLAS_SPECULAR,
+                                    1u, valid);
+}
+
+// The dedicated emissive atlas sample (t14, bound bit 2): R=G=B carry the LabPBR emissive byte
+// replicated from `_s` alpha, so `.r` is the emissive signal. Same UV clamp, dimensions,
+// footprint LOD and bilinear/trilinear filter as the `_s` sample. `valid` is false when the t14
+// atlas is absent/unbound, in which case callers fall back to the sampled `_s` alpha.
+float4 LabPbrSampleEmissiveSidecar(HitAttributesSample attributes, float atlasFootprint,
+                                   out bool valid)
+{
+    return LabPbrSampleAtlasSidecar(attributes, atlasFootprint, RT_PATH_LABPBR_ATLAS_EMISSIVE,
+                                    4u, valid);
 }
 
 struct LabPbrTexel
@@ -970,8 +1017,19 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
                 result.f0 = 1.0;
                 result.metalness = 1.0;
             }
-            // A: emissive 0..254; 255 is the ignored/no-emission sentinel.
-            result.emissive = (s.a >= 0.9995) ? 0.0 : saturate(s.a);
+            // A: emissive 0..254; 255 is the ignored/no-emission sentinel. Prefer the derived
+            // t14 emissive atlas (`.r` = the `_s` alpha byte replicated into RGB) whenever it is
+            // bound; fall back to the sampled `_s` alpha only when the emissive atlas is absent,
+            // so packs uploaded without t14 keep the previous emission path exact.
+            float rawEmissive = s.a;
+            if ((LabPbrAtlasFlags.x & 4u) != 0u)
+            {
+                bool emissiveValid;
+                const float4 e =
+                    LabPbrSampleEmissiveSidecar(attributes, atlasFootprint, emissiveValid);
+                if (emissiveValid) rawEmissive = e.r;
+            }
+            result.emissive = (rawEmissive >= 0.9995) ? 0.0 : saturate(rawEmissive);
             // B: 0..64/255 porosity, 65..255/255 subsurface scattering (carried, not yet shaded).
             result.porosity = (s.b <= (64.0 / 255.0)) ? saturate(s.b * (255.0 / 64.0)) : 0.0;
             result.validSpecular = true;
@@ -988,7 +1046,8 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
         {
             mips = max(mips, 1u);
             const float lod = AtlasMipLodFromFootprint(atlasFootprint, width, height, mips);
-            const float4 n = LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, true);
+            const float4 n = LabPbrSampleFiltered(attributes.uv, lod, width, height, mips,
+                                                  RT_PATH_LABPBR_ATLAS_NORMAL);
             const float2 xy = n.rg * 2.0 - 1.0;
             // LabPBR reconstructs Z from XY; blue is material AO, not a normal component.
             const float z = sqrt(saturate(1.0 - dot(xy, xy)));
@@ -2435,7 +2494,16 @@ void PathTraceRayGen()
             float3 probe = float3(0.0, 0.0, 0.0);
             if (specularValid)
             {
-                if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA) probe = raw.aaa;
+                if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA)
+                {
+                    // Alpha mode reads the dedicated t14 emissive atlas R channel when it is
+                    // bound (the reliable path); the sampled `_s` alpha is only the fallback
+                    // for atlases uploaded without the derived emissive atlas.
+                    bool emissiveValid;
+                    const float4 emissiveRaw = LabPbrSampleEmissiveSidecar(
+                        primaryAttributes, surfaceFootprint, emissiveValid);
+                    probe = emissiveValid ? emissiveRaw.rrr : raw.aaa;
+                }
                 else if (debugMode == RT_PATH_LABPBR_DEBUG_METAL) probe = raw.ggg;
                 else if (debugMode == RT_PATH_LABPBR_DEBUG_RGB) probe = raw.rgb;
             }

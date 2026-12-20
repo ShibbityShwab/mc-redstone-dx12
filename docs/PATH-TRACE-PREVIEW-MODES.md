@@ -16,6 +16,16 @@ sRGB; guided adds an ACES-fitted emission contribution in display-linear space; 
 ignores it. See `PT-08-PRIMARY-EMISSION.md`. The four RR signals, guide u6 and RR guides u7..u9
 are unchanged.
 
+**Round 23 / P-020c (2026-12-21):** LabPBR `_s` **alpha** sampled near-zero at runtime (probe
+wall mean 0.5 / max 48) although the uploaded bytes contained 551,936 emissive texels and the
+`_s` RGB/G channels sampled correctly. Primary emission now comes from a dedicated t14
+**emissive atlas** — an RGBA8_UNORM copy of `_s` with the alpha byte replicated into **R=G=B**
+(`A=255` unused) — sampled through `.r` with the same UV clamp / mip / footprint LOD / bilinear
+filter as the other LabPBR sidecars. `DX12_PT_LABPBR_DEBUG=alpha` now reads `t14.r` when bound and
+falls back to the sampled `_s` alpha only when the atlas is absent; `metal`/`rgb` still read `_s`.
+No Java preview-mode source changed. See `PT-08-PRIMARY-EMISSION.md` and
+`renderer/docs/P-020c-LABPBR.md` "Round 23".
+
 ## 1. Environment switches
 
 All switches are read **once at class initialization** into `static final` fields
@@ -237,6 +247,28 @@ Use it to attribute a missing emission effect in one run (details and the decisi
 `LabPBR _s atlas uploaded: ... emissive(1..254)=...` breadcrumb show whether the LabPBR alpha
 reached the atlas bytes; the debug view shows whether it reached `t6`; the default/full-primary
 captures show whether the preview consumes it.
+
+### Round 23 — reading the `alpha` probe with the emissive atlas
+
+The round-23 probe established that the sampled `_s` `.a` channel is the broken link (RGB/G
+sample fine). The fix is a separate t14 emissive atlas (RGBA8_UNORM, `R=G=B=_s alpha`, `A=255`,
+same layout/dimensions/UVs as `t12`). `PathTracePipeline::labpbr_flags()` sets bit 2
+(`LabPbrAtlasFlags.x & 4`) when it is bound; `SampleLabPbrSidecars` reads `t14.r` for emission
+and only falls back to `_s.a` when bit 2 is clear; `DX12_PT_LABPBR_DEBUG=alpha` does the same.
+
+Read the next A=100 vs A=0 run as follows (all with `DX12_PT_EMISSION_DEBUG=1`):
+
+| Finding | Conclusion |
+|---|---|
+| `LabPBR emissive atlas uploaded: ... t14` and `... emissive=bound` / `LabPBR emissive atlas checked: t14 bound=true` are logged | the derived atlas exists and is bound; the upload path ran. |
+| `alpha` probe wall lands in the expected ≈ 89–99 band in the `EMISSION_DEBUG` raw view (linear × 0.25 → sRGB; A=100/255 × 0.25 encodes to ≈ 88, the G=128 metal control measured mean 89 / p99 101) instead of the previous mean 0.5 / max 48 | the t14 `.r` **sampling** path works; emission is reaching `u10` in alpha mode. |
+| `alpha` probe still black while `metal` (G=128) is bright and `t14 bound=true` | the loss is in the t14 derivation/upload/copy (or the probe branch), not in `.a` sampling anymore — inspect the derived bytes/breadcrumb next. |
+| `emissive=absent` while `specular=bound` | the `_s` upload did not derive/bind the emissive atlas (stale DLL or upload error; check the `LabPBR _s atlas uploaded` / upload-failed lines). |
+| Default guided/full-primary view still black on the wall while `alpha` probe is bright | the loss is downstream of the sampled texel (sentinel threshold, u10 write, `t6` copy, preview consumer) — use the Round 21 table. |
+
+No new environment switch is needed: the same `DX12_PT_LABPBR_DEBUG=alpha|metal|rgb` and
+`DX12_PT_EMISSION_DEBUG=1` are reused. The only new log lines are the native emissive-atlas
+upload/checked lines above.
 
 ## 5. Mechanism log lines (opt-in only)
 

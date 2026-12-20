@@ -53,11 +53,11 @@ use crate::dxr::DxrError;
 use crate::materials::OpticalClass;
 use crate::rtpso::{
     PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
-    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_GUIDE_ALBEDO_UAV,
-    PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS,
-    PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
-    PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
-    PATH_TRACE_PRIMARY_EMISSION_UAV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
+    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_EMISSIVE_SRV,
+    PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV,
+    PATH_TRACE_LABPBR_FLAG_DWORDS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
+    PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV,
+    PATH_TRACE_PAYLOAD_BYTES, PATH_TRACE_PRIMARY_EMISSION_UAV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
     PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
     PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_RR_GUIDE_DIFFUSE_UAV,
     PATH_TRACE_RR_GUIDE_NORMAL_UAV, PATH_TRACE_RR_GUIDE_SPECULAR_UAV, PATH_TRACE_SPECULAR_SRV,
@@ -1250,13 +1250,15 @@ pub fn dispatch(
         } else {
             writer.write_null_srv(heap_slot(set, PATH_TRACE_ATLAS_SRV, PATH_TRACE_DESCRIPTORS))?;
         }
-        // LabPBR sidecar atlases (`t12` `_s`, `t13` `_n`): pipeline-owned RGBA8_UNORM textures,
+        // LabPBR sidecar atlases (`t12` `_s`, `t13` `_n`) and the derived emissive atlas
+        // (`t14`, the `_s` alpha byte replicated into RGB): pipeline-owned RGBA8_UNORM textures,
         // uploaded once per atlas rebuild command list; NULL SRV when no sidecar exists. The
         // matching `LabPbrAtlasFlags` root-constant bits gate the shader reads, so an unbound
         // atlas is never sampled and the block-average material fallback stays exact.
         let sidecar_srvs = [
             (PATH_TRACE_SPECULAR_SRV, pipeline.labpbr_specular()),
             (PATH_TRACE_NORMAL_SRV, pipeline.labpbr_normal()),
+            (PATH_TRACE_EMISSIVE_SRV, pipeline.labpbr_emissive()),
         ];
         for (slot, texture) in sidecar_srvs {
             if let Some(texture) = texture {
@@ -3153,7 +3155,7 @@ mod tests {
     fn hit_attribute_srv_and_shading_contract_is_pinned() {
         use crate::rtpso::{
             PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
-            PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
+            PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_EMISSIVE_SRV,
             PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
             PATH_TRACE_NORMAL_SRV, PATH_TRACE_PRIMARY_EMISSION_UAV,
@@ -3164,7 +3166,7 @@ mod tests {
             PATH_TRACE_UAV_COUNT, PATH_TRACE_WATER_ATTRIBUTE_DATA,
             PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PATH_TRACE_WATER_BOUNDS_DWORDS,
         };
-        assert_eq!(PATH_TRACE_SRV_COUNT, 14);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 15);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
@@ -3172,7 +3174,8 @@ mod tests {
         assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
-        assert_eq!(PATH_TRACE_UAV_BASE, 14);
+        assert_eq!(PATH_TRACE_EMISSIVE_SRV, 14);
+        assert_eq!(PATH_TRACE_UAV_BASE, 15);
         assert_eq!(PATH_TRACE_UAV_COUNT, 11);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
@@ -3181,7 +3184,7 @@ mod tests {
         assert_eq!(PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, 8);
         assert_eq!(PATH_TRACE_RR_GUIDE_SPECULAR_UAV, 9);
         assert_eq!(PATH_TRACE_PRIMARY_EMISSION_UAV, 10);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 26);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
@@ -3214,17 +3217,20 @@ mod tests {
             "uint4 LabPbrAtlasFlags;",
             "Texture2D<float4> BlockSpecularAtlas : register(t12);",
             "Texture2D<float4> BlockNormalAtlas : register(t13);",
-            "float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, bool normalAtlas)",
-            "float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, bool normalAtlas)",
+            "Texture2D<float4> BlockEmissiveAtlas : register(t14);",
+            "float4 LabPbrLoad(int2 texel, uint mip, int2 maximum, uint atlasKind)",
+            "float4 LabPbrBilinear(float2 uv, uint width, uint height, uint mip, uint atlasKind)",
             "float4 LabPbrSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount,",
+            "float4 LabPbrSampleEmissiveSidecar(HitAttributesSample attributes, float atlasFootprint,",
             "LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFootprint)",
             "void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, inout float3 N,",
             "if ((LabPbrAtlasFlags.x & 1u) != 0u)",
             "if ((LabPbrAtlasFlags.x & 2u) != 0u)",
+            "if ((LabPbrAtlasFlags.x & 4u) != 0u)",
             "result.roughness = clamp((1.0 - smoothness) * (1.0 - smoothness), 0.04, 1.0);",
             "const float gByte = s.g * 255.0;",
             "result.f0 = saturate(s.g * 0.08);",
-            "result.emissive = (s.a >= 0.9995) ? 0.0 : saturate(s.a);",
+            "result.emissive = (rawEmissive >= 0.9995) ? 0.0 : saturate(rawEmissive);",
             "const float z = sqrt(saturate(1.0 - dot(xy, xy)));",
             "result.ao = saturate(n.b);",
             "const float3 perturbed = normalize(lerp(N, mapped, 0.35));",
@@ -3348,6 +3354,8 @@ mod tests {
             "water_trace_bounds(water_tlas.instance_count(), scene.water_bounds())",
             "PATH_TRACE_SPECULAR_SRV",
             "PATH_TRACE_NORMAL_SRV",
+            "PATH_TRACE_EMISSIVE_SRV",
+            "pipeline.labpbr_emissive()",
             "PATH_TRACE_LABPBR_FLAG_DWORDS",
             "pipeline.attribute_data_fallback()",
             "pipeline.attribute_instances_fallback()",
@@ -5638,7 +5646,9 @@ mod tests {
             "const float4 s = LabPbrSampleSpecularSidecar(attributes, atlasFootprint, specularValid);",
             "if (LabPbrDebugMode() != 0u)",
             "const float4 raw = LabPbrSampleSpecularSidecar(primaryAttributes, surfaceFootprint,",
-            "if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA) probe = raw.aaa;",
+            "if (debugMode == RT_PATH_LABPBR_DEBUG_ALPHA)",
+            "const float4 emissiveRaw = LabPbrSampleEmissiveSidecar(",
+            "probe = emissiveValid ? emissiveRaw.rrr : raw.aaa;",
             "else if (debugMode == RT_PATH_LABPBR_DEBUG_METAL) probe = raw.ggg;",
             "else if (debugMode == RT_PATH_LABPBR_DEBUG_RGB) probe = raw.rgb;",
             "emission = probe;",
@@ -5701,6 +5711,112 @@ mod tests {
             assert!(
                 native_state.contains(token),
                 "native state missing LabPBR raw-sample probe token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn labpbr_emissive_atlas_is_a_separate_rgb_replicated_t14_signal() {
+        // Round 23: the sampled `_s` alpha channel measured near-zero at runtime although the
+        // uploaded bytes contained the emissive texels. The reliable path is a dedicated t14
+        // RGBA8_UNORM atlas whose R/G/B are the `_s` alpha byte replicated; the shader reads
+        // `.r` for LabPBR emission and the alpha probe. The old `_s` alpha survives only as the
+        // fallback for atlases uploaded without t14, so vanilla packs stay bit-exact.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "Texture2D<float4> BlockEmissiveAtlas : register(t14);",
+            "float4 LabPbrSampleAtlasSidecar(HitAttributesSample attributes, float atlasFootprint,",
+            "uint atlasKind, uint boundBit, out bool valid)",
+            "if (!attributes.valid || (LabPbrAtlasFlags.x & boundBit) == 0u)",
+            "if (atlasKind == RT_PATH_LABPBR_ATLAS_EMISSIVE)",
+            "BlockEmissiveAtlas.GetDimensions(0, width, height, mips);",
+            "return LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, atlasKind);",
+            "return LabPbrSampleAtlasSidecar(attributes, atlasFootprint, RT_PATH_LABPBR_ATLAS_EMISSIVE,",
+            "4u, valid);",
+            "float rawEmissive = s.a;",
+            "if ((LabPbrAtlasFlags.x & 4u) != 0u)",
+            "LabPbrSampleEmissiveSidecar(attributes, atlasFootprint, emissiveValid);",
+            "if (emissiveValid) rawEmissive = e.r;",
+            "result.emissive = (rawEmissive >= 0.9995) ? 0.0 : saturate(rawEmissive);",
+            "const float4 emissiveRaw = LabPbrSampleEmissiveSidecar(",
+            "probe = emissiveValid ? emissiveRaw.rrr : raw.aaa;",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing LabPBR emissive-atlas token: {token}"
+            );
+        }
+        // The `_s` alpha is the fallback, not the primary source: the emissive sample must be
+        // gated by bit 2 and its `.r` channel must overwrite the `_s` alpha when valid.
+        let alpha_fallback = shader
+            .find("float rawEmissive = s.a;")
+            .expect("`_s` alpha fallback");
+        let emissive_sample = shader
+            .find("if ((LabPbrAtlasFlags.x & 4u) != 0u)")
+            .expect("emissive atlas gate");
+        let emissive_override = shader
+            .find("if (emissiveValid) rawEmissive = e.r;")
+            .expect("emissive atlas R override");
+        assert!(
+            alpha_fallback < emissive_sample && emissive_sample < emissive_override,
+            "emissive atlas R must override the `_s` alpha fallback only when bound and valid"
+        );
+        // The three atlas resources must share one sampler: the sidecar atlas kinds differ only
+        // by the `atlasKind` argument, so UV clamp, LOD and filter cannot drift between them.
+        assert!(shader.contains(
+            "return LabPbrSampleAtlasSidecar(attributes, atlasFootprint, RT_PATH_LABPBR_ATLAS_SPECULAR,"
+        ));
+        assert_eq!(
+            shader
+                .matches("LabPbrSampleFiltered(attributes.uv, lod, width, height, mips, atlasKind)")
+                .count(),
+            1,
+            "one shared filtered-sample call serves t12, t13 and t14"
+        );
+        // The `_s` debug probe's green/RGB modes stay on the `_s` atlas; only alpha mode moves
+        // to the t14 emissive atlas.
+        assert!(
+            shader.contains("else if (debugMode == RT_PATH_LABPBR_DEBUG_METAL) probe = raw.ggg;")
+        );
+        assert!(
+            shader.contains("else if (debugMode == RT_PATH_LABPBR_DEBUG_RGB) probe = raw.rgb;")
+        );
+
+        // Descriptor pins: t14 at slot 14, UAV base 15, 26 descriptors per set.
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_SRV_COUNT: u32 = 15;",
+            "pub const PATH_TRACE_EMISSIVE_SRV: u32 = 14;",
+            "pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;",
+            "pub const PATH_TRACE_LABPBR_FLAG_EMISSIVE: u32 = 4;",
+            "pub fn labpbr_emissive_atlas_from_specular(pixels: &[u8]) -> Vec<u8>",
+            "emissive.extend_from_slice(&[alpha, alpha, alpha, 255]);",
+            "pub fn labpbr_emissive(&self) -> Option<&Texture>",
+            "flags |= PATH_TRACE_LABPBR_FLAG_EMISSIVE;",
+            "let emissive_pixels = labpbr_emissive_atlas_from_specular(pixels);",
+            "self.labpbr_emissive = Some(emissive_texture);",
+            "self.labpbr_emissive = None;",
+            "LabPBR emissive atlas uploaded:",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing LabPBR emissive-atlas token: {token}"
+            );
+        }
+        // Dispatch binds t14 from the pipeline's derived texture, next to t12/t13.
+        let dispatch_source = include_str!("path_trace.rs");
+        assert!(dispatch_source.contains("(PATH_TRACE_EMISSIVE_SRV, pipeline.labpbr_emissive()),"));
+        // Native evidence line reports the derived atlas next to `_s`/`_n`.
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in ["emissive=", "t12/t13/t14", "LabPBR emissive atlas checked"] {
+            assert!(
+                native_state.contains(token),
+                "native state missing LabPBR emissive-atlas token: {token}"
             );
         }
     }

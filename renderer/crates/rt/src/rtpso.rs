@@ -73,8 +73,9 @@ pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 /// mirror (not read by the shader), `t7,t8` main hit-attribute records/instance table (including
 /// the tagged proxy face records), `t9,t10` water hit-attribute records/instance table, `t11`
 /// Minecraft block atlas `Texture2D<float4>`, `t12` per-texel LabPBR `_s` specular/roughness
-/// atlas, `t13` LabPBR `_n` normal atlas).
-pub const PATH_TRACE_SRV_COUNT: u32 = 14;
+/// atlas, `t13` LabPBR `_n` normal atlas, `t14` LabPBR emissive atlas (the `_s` alpha byte
+/// replicated into RGB; bound flag is `LabPbrAtlasFlags.x` bit 2)).
+pub const PATH_TRACE_SRV_COUNT: u32 = 15;
 /// First descriptor slot of the path-trace UAVs (`u0..u3` RR signals, `u4..u5` NRC guides,
 /// `u6` dedicated primary preview guide, `u7..u9` path-primary RR guides, `u10` additive
 /// linear-HDR primary emission).
@@ -127,7 +128,12 @@ pub const PATH_TRACE_ATLAS_SRV: u32 = 11;
 pub const PATH_TRACE_SPECULAR_SRV: u32 = 12;
 /// LabPBR `_n` sidecar atlas SRV (`t13`), owned and uploaded by the path-trace pipeline.
 pub const PATH_TRACE_NORMAL_SRV: u32 = 13;
-/// Path-tracing prototype: descriptors per set (14 SRVs `t0..t13` + 11 UAVs `u0..u10`).
+/// LabPBR emissive atlas SRV (`t14`), owned and uploaded by the path-trace pipeline. Derived from
+/// the `_s` alpha byte with the value replicated into `R` (and `G`/`B`) of a separate RGBA8_UNORM
+/// texture, because the sampled `_s` `.a` channel measured near-zero at runtime while `R`/`G`
+/// sampled correctly. `A` is written as 255 and never read.
+pub const PATH_TRACE_EMISSIVE_SRV: u32 = 14;
+/// Path-tracing prototype: descriptors per set (15 SRVs `t0..t14` + 11 UAVs `u0..u10`).
 pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + PATH_TRACE_UAV_COUNT;
 
 /// Side width/height of the LabPBR sidecar atlases (the stitched block atlas is 2048x2048).
@@ -136,6 +142,8 @@ pub const PATH_TRACE_LABPBR_ATLAS_HEIGHT: u32 = 2048;
 /// RGBA8 byte size of one 2048x2048 sidecar atlas.
 pub const PATH_TRACE_LABPBR_ATLAS_BYTES: u64 =
     PATH_TRACE_LABPBR_ATLAS_WIDTH as u64 * PATH_TRACE_LABPBR_ATLAS_HEIGHT as u64 * 4;
+/// RGBA8 byte size of the 2048x2048 emissive atlas derived from `_s` alpha.
+pub const PATH_TRACE_LABPBR_EMISSIVE_ATLAS_BYTES: u64 = PATH_TRACE_LABPBR_ATLAS_BYTES;
 /// Bytes per path-trace hit-attribute record (mirrors `HIT_ATTRIBUTE_RECORD_BYTES`).
 pub const PATH_TRACE_ATTRIBUTE_RECORD_STRIDE: u32 =
     crate::hit_attributes::HIT_ATTRIBUTE_RECORD_BYTES as u32;
@@ -218,9 +226,10 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
-/// Path-trace `t0..t13` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
+/// Path-trace `t0..t14` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
 /// material data, scoped dynamic entity/particle proxies, main/water hit-attribute record stream
-/// and instance table SRVs, the Minecraft block atlas, and the LabPBR `_s`/`_n` sidecar atlases).
+/// and instance table SRVs, the Minecraft block atlas, the LabPBR `_s`/`_n` sidecar atlases and
+/// the LabPBR emissive atlas).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u10` (four RR signals, NRC guides, dedicated preview guide, RR guides and
 /// the additive linear-HDR primary-emission channel).
@@ -239,6 +248,10 @@ pub const PATH_TRACE_LABPBR_FLAG_DWORDS: u32 = 4;
 pub const PATH_TRACE_LABPBR_FLAG_SPECULAR: u32 = 1;
 /// `LabPbrAtlasFlags.x` bit 1: the `t13` normal sidecar atlas is bound.
 pub const PATH_TRACE_LABPBR_FLAG_NORMAL: u32 = 2;
+/// `LabPbrAtlasFlags.x` bit 2: the `t14` emissive atlas (derived from `_s` alpha) is bound.
+/// When set the shader reads primary emission from the emissive atlas `R` channel and only falls
+/// back to the `_s` alpha channel when this bit is clear (older/unbound atlases).
+pub const PATH_TRACE_LABPBR_FLAG_EMISSIVE: u32 = 4;
 /// `LabPbrAtlasFlags.x` shift of the opt-in raw `_s` sample probe mode (bits 8..15).
 pub const PATH_TRACE_LABPBR_DEBUG_SHIFT: u32 = 8;
 /// Mask of the raw `_s` sample probe mode in `LabPbrAtlasFlags.x`.
@@ -1509,6 +1522,25 @@ pub fn labpbr_specular_alpha_counts(pixels: &[u8]) -> (u64, u64, u64) {
     (zero, emissive, sentinel)
 }
 
+/// Build the tightly packed RGBA8 emissive atlas from a tightly packed RGBA8 LabPBR `_s` atlas.
+///
+/// The output has the same texel count and layout. Every texel becomes
+/// `(alpha, alpha, alpha, 255)`: the LabPBR emissive byte is replicated into `R`/`G`/`B` of a
+/// separate RGBA8_UNORM texture and `A` is a neutral 255 that the shader never reads. This keeps
+/// the emissive signal on the same RGB sample path that runtime probes proved works for the `_s`
+/// atlas, instead of the sampled `.a` channel that measured near-zero despite correct uploaded
+/// bytes. `alpha == 0` (no emission) and `alpha == 255` (LabPBR ignore sentinel) are copied
+/// verbatim so the shader's existing decode stays exact. `pixels.len()` must be a multiple of 4;
+/// a trailing partial texel is ignored.
+pub fn labpbr_emissive_atlas_from_specular(pixels: &[u8]) -> Vec<u8> {
+    let mut emissive = Vec::with_capacity(pixels.len());
+    for texel in pixels.chunks_exact(4) {
+        let alpha = texel[3];
+        emissive.extend_from_slice(&[alpha, alpha, alpha, 255]);
+    }
+    emissive
+}
+
 /// The offscreen path-tracing prototype pipeline.
 ///
 /// Construction is explicit — no production code calls [`Self::create`] yet — so the shipped
@@ -1551,6 +1583,13 @@ pub struct PathTracePipeline {
     labpbr_normal: Option<Texture>,
     /// Upload buffer backing the in-flight copy into `labpbr_normal`.
     labpbr_normal_upload: Option<Buffer>,
+    /// Optional LabPBR emissive atlas (`t14`): RGBA8_UNORM, same dimensions/layout as
+    /// `labpbr_specular`, with each texel's `_s` alpha byte replicated into `R`/`G`/`B` and
+    /// `A = 255`. Derived from the same `_s` upload by [`Self::upload_labpbr_atlas`]; always
+    /// present/absent together with `labpbr_specular`.
+    labpbr_emissive: Option<Texture>,
+    /// Upload buffer backing the in-flight copy into `labpbr_emissive`.
+    labpbr_emissive_upload: Option<Buffer>,
     /// Generation of the sidecar atlas pair last uploaded (0 = none pending/bound).
     labpbr_generation: u64,
     /// Opt-in raw `_s` sample probe mode (`DX12_PT_LABPBR_DEBUG`, 0 = off). Packed into
@@ -1642,7 +1681,7 @@ impl PathTracePipeline {
             zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t13/u0..u10/b1/b2/b3 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
+             rootSig=b0/t0..t14/u0..u10/b1/b2/b3 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
              note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
@@ -1670,6 +1709,8 @@ impl PathTracePipeline {
             labpbr_specular_upload: None,
             labpbr_normal: None,
             labpbr_normal_upload: None,
+            labpbr_emissive: None,
+            labpbr_emissive_upload: None,
             labpbr_generation: 0,
             labpbr_debug_mode: PATH_TRACE_LABPBR_DEBUG_NONE,
             guide_normal: None,
@@ -1770,6 +1811,12 @@ impl PathTracePipeline {
     /// LabPBR `_n` sidecar atlas bound at `t13`, or `None` when no normal sidecar exists.
     pub fn labpbr_normal(&self) -> Option<&Texture> {
         self.labpbr_normal.as_ref()
+    }
+
+    /// LabPBR emissive atlas bound at `t14` (the `_s` alpha byte replicated into RGB of a
+    /// separate RGBA8_UNORM texture), or `None` when no `_s` sidecar exists.
+    pub fn labpbr_emissive(&self) -> Option<&Texture> {
+        self.labpbr_emissive.as_ref()
     }
 
     /// The NRC path-primary guide pair `(normal+a, albedo+roughness)` bound at `u4`/`u5`, or
@@ -1931,8 +1978,9 @@ impl PathTracePipeline {
         self.labpbr_generation
     }
 
-    /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` bound, bit 1 = `t13` bound,
-    /// bits 8..15 = opt-in raw `_s` sample probe mode (0 = off).
+    /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` `_s` bound, bit 1 = `t13` `_n`
+    /// bound, bit 2 = `t14` emissive atlas bound, bits 8..15 = opt-in raw sample probe mode
+    /// (0 = off).
     pub fn labpbr_flags(&self) -> u32 {
         let mut flags = 0u32;
         if self.labpbr_specular.is_some() {
@@ -1941,6 +1989,9 @@ impl PathTracePipeline {
         if self.labpbr_normal.is_some() {
             flags |= PATH_TRACE_LABPBR_FLAG_NORMAL;
         }
+        if self.labpbr_emissive.is_some() {
+            flags |= PATH_TRACE_LABPBR_FLAG_EMISSIVE;
+        }
         labpbr_flags_with_debug(flags, self.labpbr_debug_mode)
     }
 
@@ -1948,6 +1999,48 @@ impl PathTracePipeline {
     /// the shader's emission path unchanged; 1/2/3 select RGB / alpha / green replication.
     pub fn set_labpbr_debug_mode(&mut self, mode: u32) {
         self.labpbr_debug_mode = mode & PATH_TRACE_LABPBR_DEBUG_MASK;
+    }
+
+    /// Create one linear RGBA8_UNORM texture, upload `pixels` into it through an UPLOAD buffer
+    /// and leave it in `SHADER_RESOURCE` state. The upload buffer is returned so the caller can
+    /// keep the copy source alive for the command list.
+    fn upload_labpbr_texture(
+        device: &Device,
+        context: &mut CommandContext,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<(Texture, Buffer), DxrError> {
+        // Ordinal 6 is RGBA8_UNORM in the GpuFormat table (same format as the block atlas).
+        let description = TextureDescription::texture_2d(GpuFormat::try_new(6)?, width, height)?
+            .with_usage(TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING))?;
+        let texture = Texture::create(device, &description)?;
+        let mut upload = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(1, pixels.len() as u64)?,
+        )?;
+        {
+            let mut mapped = upload.map(MapAccess::Write, 0, pixels.len() as u64)?;
+            mapped.as_mut_slice().copy_from_slice(pixels);
+        }
+        upload.unmap();
+        context.copy_buffer_to_texture(
+            device,
+            &mut upload,
+            0,
+            width,
+            height,
+            &texture,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+        )?;
+        context.transition_texture(&texture, ResourceUse::ShaderRead)?;
+        Ok((texture, upload))
     }
 
     /// Upload one LabPBR sidecar atlas (`_s` when `normal` is false, `_n` when true) as a
@@ -1959,6 +2052,12 @@ impl PathTracePipeline {
     /// pixel slice unbinds that atlas. Upload buffers are retained with the texture so the copy
     /// source outlives the command list; a later rebuild replaces them only after earlier frames
     /// have retired (atlas rebuilds occur on resource reload, not per frame).
+    ///
+    /// Uploading `_s` (`normal == false`) additionally derives and uploads the dedicated
+    /// emissive atlas (`t14`): the `_s` alpha byte replicated into `R`/`G`/`B` of a separate
+    /// RGBA8_UNORM texture with `A = 255`. The shader reads emissive from that atlas's `R`
+    /// channel, avoiding the sampled `_s` alpha path that runtime probes measured near-zero.
+    /// Unbinding `_s` unbinds the emissive atlas too.
     #[allow(clippy::too_many_arguments)]
     pub fn upload_labpbr_atlas(
         &mut self,
@@ -1983,6 +2082,10 @@ impl PathTracePipeline {
         let Some(pixels) = pixels else {
             *slot = None;
             *upload_slot = None;
+            if !normal {
+                self.labpbr_emissive = None;
+                self.labpbr_emissive_upload = None;
+            }
             self.labpbr_generation = generation;
             return Ok(());
         };
@@ -2013,37 +2116,26 @@ impl PathTracePipeline {
                  (LabPBR A = emissive; 255 = ignored)"
             ));
         }
-        // Ordinal 6 is RGBA8_UNORM in the GpuFormat table (same format as the block atlas).
-        let description = TextureDescription::texture_2d(GpuFormat::try_new(6)?, width, height)?
-            .with_usage(TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING))?;
-        let texture = Texture::create(device, &description)?;
-        let mut upload = Buffer::create(
-            device,
-            BufferUsage::UPLOAD,
-            BufferDescription::for_buffer(1, expected as u64)?,
-        )?;
-        {
-            let mut mapped = upload.map(MapAccess::Write, 0, expected as u64)?;
-            mapped.as_mut_slice().copy_from_slice(pixels);
-        }
-        upload.unmap();
-        context.copy_buffer_to_texture(
-            device,
-            &mut upload,
-            0,
-            width,
-            height,
-            &texture,
-            0,
-            0,
-            0,
-            0,
-            width,
-            height,
-        )?;
-        context.transition_texture(&texture, ResourceUse::ShaderRead)?;
+        let (texture, upload) =
+            Self::upload_labpbr_texture(device, context, width, height, pixels)?;
         *slot = Some(texture);
         *upload_slot = Some(upload);
+        if !normal {
+            // The emissive atlas is derived from the same validated `_s` bytes and uploaded on
+            // the same command list immediately after `_s`; its R/G/B all carry the alpha byte
+            // so it never depends on the sampled `.a` channel (and survives a channel-specific
+            // R/G/B loss on any one of the replicated channels).
+            let emissive_pixels = labpbr_emissive_atlas_from_specular(pixels);
+            let (emissive_texture, emissive_upload) =
+                Self::upload_labpbr_texture(device, context, width, height, &emissive_pixels)?;
+            self.labpbr_emissive = Some(emissive_texture);
+            self.labpbr_emissive_upload = Some(emissive_upload);
+            evidence(format!(
+                "[rt-path-trace] LabPBR emissive atlas uploaded: {width}x{height} RGBA8_UNORM \
+                 t14 (R=G=B=_s alpha, A=255; separate texture sampled via .r, {} bytes)",
+                PATH_TRACE_LABPBR_EMISSIVE_ATLAS_BYTES
+            ));
+        }
         self.labpbr_generation = generation;
         Ok(())
     }
@@ -2482,7 +2574,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 26);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
@@ -2622,10 +2714,10 @@ mod tests {
 
     #[test]
     fn path_trace_hit_attribute_descriptors_and_root_constants_are_pinned() {
-        assert_eq!(PATH_TRACE_SRV_COUNT, 14);
-        assert_eq!(PATH_TRACE_UAV_BASE, 14);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 15);
+        assert_eq!(PATH_TRACE_UAV_BASE, 15);
         assert_eq!(PATH_TRACE_UAV_COUNT, 11);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 26);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
         assert_eq!(PATH_TRACE_GUIDE_PRIMARY_UAV, 6);
@@ -2640,6 +2732,7 @@ mod tests {
         assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
+        assert_eq!(PATH_TRACE_EMISSIVE_SRV, 14);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
         assert_eq!(PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, 4);
@@ -2649,12 +2742,13 @@ mod tests {
         assert_eq!(PATH_TRACE_LABPBR_ATLAS_BYTES, 16 * 1024 * 1024);
         assert_eq!(PATH_TRACE_LABPBR_FLAG_SPECULAR, 1);
         assert_eq!(PATH_TRACE_LABPBR_FLAG_NORMAL, 2);
+        assert_eq!(PATH_TRACE_LABPBR_FLAG_EMISSIVE, 4);
         assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
         assert_eq!(PATH_TRACE_WATER_BOUNDS_DWORDS, 8);
 
-        // Root parameter 1 is one SRV table t0..t13 covering the TLASes, materials, lights/grid,
+        // Root parameter 1 is one SRV table t0..t14 covering the TLASes, materials, lights/grid,
         // LabPBR lookup, entity proxies, the two hit-attribute pairs, the block atlas and the
-        // two LabPBR sidecar atlases.
+        // two LabPBR sidecar atlases plus the derived emissive atlas.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_SRVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -2663,7 +2757,7 @@ mod tests {
             }
             _ => panic!("path-trace SRV root parameter must be a descriptor table"),
         }
-        // Root parameter 2 is the u0..u10 UAV table, starting at descriptor slot 14.
+        // Root parameter 2 is the u0..u10 UAV table, starting at descriptor slot 15.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_UAVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -2677,7 +2771,7 @@ mod tests {
             PATH_TRACE_DESCRIPTORS,
             "eleven UAV descriptors (u0..u3 RR signals + u4/u5 NRC guides + u6 primary guide + \
              u7..u9 path-primary RR guides + u10 primary emission) must fill the set \
-             exactly after the 14 SRVs"
+             exactly after the 15 SRVs"
         );
         // Root parameter 3 carries the main/water attribute instance counts plus the atlas
         // availability/encoding flags as uint4 root constants in b1. The counts are what let the
@@ -2902,6 +2996,48 @@ mod tests {
         assert_eq!(labpbr_specular_alpha_counts(&all100), (0, 16, 0));
         let all0 = vec![120u8, 128, 0, 0].repeat(16);
         assert_eq!(labpbr_specular_alpha_counts(&all0), (16, 0, 0));
+    }
+
+    #[test]
+    fn labpbr_emissive_atlas_replicates_alpha_into_rgb_and_never_reads_its_own_alpha() {
+        // Source `_s` RGBA8: R/G/B are unrelated material channels; alpha is the emissive byte.
+        let specular = [
+            120, 128, 64, 100, // A=100 -> RGB=(100,100,100), A=255
+            10, 20, 30, 0, // A=0 (no emission) -> RGB=(0,0,0), A=255
+            200, 229, 1, 255, // A=255 (LabPBR ignore sentinel) -> RGB=(255,255,255), A=255
+            0, 230, 65, 1, // lowest meaningful emissive value, verbatim
+        ];
+        let emissive = labpbr_emissive_atlas_from_specular(&specular);
+        assert_eq!(emissive.len(), specular.len());
+        assert_eq!(
+            &emissive[0..4],
+            &[100, 100, 100, 255],
+            "the alpha byte drives every sampled RGB channel of the emissive atlas"
+        );
+        assert_eq!(&emissive[4..8], &[0, 0, 0, 255]);
+        assert_eq!(&emissive[8..12], &[255, 255, 255, 255]);
+        assert_eq!(&emissive[12..16], &[1, 1, 1, 255]);
+        // A synthetic all-A=100 `_s` atlas yields a uniformly emissive atlas whose R channel
+        // holds 100/255 regardless of the source R/G/B material bytes.
+        let all100 = vec![120u8, 128, 0, 100].repeat(64);
+        let derived = labpbr_emissive_atlas_from_specular(&all100);
+        assert_eq!(derived.len(), all100.len());
+        for texel in derived.chunks_exact(4) {
+            assert_eq!(texel, &[100, 100, 100, 255]);
+        }
+        // A neutral (A=0) atlas stays dark and never inherits the source RGB channels.
+        let all0 = vec![120u8, 128, 0, 0].repeat(64);
+        let dark = labpbr_emissive_atlas_from_specular(&all0);
+        for texel in dark.chunks_exact(4) {
+            assert_eq!(texel, &[0, 0, 0, 255]);
+        }
+        // Degenerate inputs never panic and never fabricate texels.
+        assert!(labpbr_emissive_atlas_from_specular(&[]).is_empty());
+        assert_eq!(
+            labpbr_emissive_atlas_from_specular(&[9, 9, 9]),
+            Vec::<u8>::new(),
+            "a trailing partial texel is ignored"
+        );
     }
 
     #[test]
