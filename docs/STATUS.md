@@ -70,6 +70,10 @@ its first output smeared geometry; a conservative retune is implemented but rema
 `5d5426…` passes Rust/Java (86 tests) and max-quality smoke at 46–58 rendered fps with p50/p99
 frame times; full details, evidence and remaining P-020c/d, P-021b/c, P-022, F-014, X-030/033
 items: [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md).
+Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
+direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
+Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
+therefore invalid, not a code regression (X-032 foreground gate).
 
 ## 1. Current truth
 

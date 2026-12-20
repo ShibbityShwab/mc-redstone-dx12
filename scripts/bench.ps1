@@ -157,6 +157,11 @@ $profileKeys = [ordered]@{
     # format is fixed at surface creation, so a change applies to the next launch.
     'hdr'                = '1'
     'hdr_paper_white_nits' = '203'
+    # Distant LOD is an opt-in quality feature outside the shipped baseline; pin it off so a
+    # previously tuned max-quality instance cannot silently change the benchmark scene/gate.
+    'lod_enabled'        = '0'
+    'lod_distance'       = '256'
+    'lod_quality'        = '1'
     # Experimental RTGI selectors are NOT part of the shipped profile. They are
     # pinned here so a leftover value from an A/B probe can never silently turn
     # the gate into a radiance-mode measurement (2026-12-10: the instance file

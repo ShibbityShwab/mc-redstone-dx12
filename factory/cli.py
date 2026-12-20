@@ -77,6 +77,7 @@ ALLOWED_PROFILE_KEYS = {
     "rt_lighting", "rtx_lights", "rtx_sky", "rtx_reflections", "rt_path_trace",
     "fg_interp_gate_px", "upscale_mode", "upscale_sharpness", "nrc_res_div", "nrc_gain",
     "rt_hand_denoise_strength",
+    "lod_enabled", "lod_distance", "lod_quality",
 }
 REQUIRED_SCRIPTS = [
     "scripts/check.ps1",

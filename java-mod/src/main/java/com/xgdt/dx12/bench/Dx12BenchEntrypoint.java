@@ -837,6 +837,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                     case "nrc_gain" -> cfg.setNrcGain(Integer.parseInt(val));
                     case "rt_hand_denoise_strength" ->
                         cfg.setRtHandDenoiseStrength(Integer.parseInt(val));
+                    case "lod_enabled" -> cfg.setLodEnabled(Integer.parseInt(val));
+                    case "lod_distance" -> cfg.setLodDistance(Integer.parseInt(val));
+                    case "lod_quality" -> cfg.setLodQuality(Integer.parseInt(val));
                     // RTGI radiance A/B (2026-12-10): rt_lighting selects the
                     // multi-light radiance pass; rtx_lights feeds it the block
                     // lights. Both are read live by the RT driver every frame.

@@ -27,6 +27,20 @@ cost puts the current native 1440p rendered range around 46–58 fps. Captures:
 [bench/matrix-fleet-final2-live-path-trace-max-quality.png](../bench/matrix-fleet-final2-live-path-trace-max-quality.png)
 and live [evidence/fleet-final-live-20261220.webp](evidence/fleet-final-live-20261220.webp).
 
+**Hybrid/default no-regression check and bench LOD pin.** After the max-quality profile left
+`lod_enabled=1, lod_distance=1024, lod_quality=2` in the factory instance config, factory smoke
+fell to ~30–53 fps; the new `windowFocused` field showed `false` on the automated trials. Because
+`scripts/bench.ps1` did not pin the LOD keys, a prior max-quality tune silently changed the smoke
+scene. Lead added shipped-profile pins `lod_enabled=0, lod_distance=256, lod_quality=1` to
+`scripts/bench.ps1`, the factory allowed-key list, and `Dx12BenchEntrypoint.applyOverrides`.
+With LOD off and the window genuinely focused (`windowFocused=true`), direct hybrid smoke
+`matrix-fleet-smoke-lod-off.jsonl` measured **103.9 rendered fps**, p50 **9.44 ms**, p99
+**12.64 ms**, maskRaw 0.3130 (+~1.4%), maskResolved 0.3063 (+~1.5%) — no regression vs the
+committed baseline within the 15% gate. Factory smoke `RUN-20261220-220316-532ec5` still reported
+FAIL because its automated window was unfocused (`windowFocused=false` in its JSONL rows); the
+new telemetry correctly invalidated those rows rather than claiming a performance regression.
+Known presentation/foreground gate remains X-032.
+
 ## NRC ↔ path-trace bridge: implemented but opt-in, not default (honest)
 
 Wave 1 implemented a real bridge (`nrc-bridge`): after a successful path dispatch, `tryNrc` runs,
@@ -81,3 +95,4 @@ New evidence: [evidence/fleet-final-live-20261220.webp](evidence/fleet-final-liv
 [evidence/fleet-max-quality-live-20261220.webp](evidence/fleet-max-quality-live-20261220.webp).
 New notes: `renderer/docs/SKY-ATMOSPHERE-PT-05.md`, `renderer/docs/HIT-ATTRIBUTES.md`,
 `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`, `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`.
+Bench LOD pin follow-up commit on top of `325e116`.
