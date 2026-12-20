@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.gui.Dx12SettingsScreen;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.dx12.Dx12RtScene;
 import com.xgdt.dx12.dx12.Dx12RtShadowDriver;
@@ -31,6 +32,10 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.OptionsList;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.options.OptionsSubScreen;
+import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -163,6 +168,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private volatile boolean captureDone;
     private volatile boolean captureOk;
     private boolean captureLockHeld;
+    private boolean uiProbeOpened;
+    private boolean uiProbeShotStarted;
     private String captureFile = "";
     private double sunRequested = Double.NaN;
     private Integer timeRequested;
@@ -464,6 +471,20 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 if (o.has("motion")) {
                     s.motion = MotionSpec.parse(o.get("motion"));
                 }
+                if (o.has("uiProbe")) {
+                    String probe = o.get("uiProbe").getAsString();
+                    switch (probe) {
+                        case "vanilla-video", "vanilla-video-end",
+                            "redstone-settings", "redstone-settings-end" -> s.uiProbe = probe;
+                        default -> {
+                            fail("unknown uiProbe '" + probe + "'");
+                            return false;
+                        }
+                    }
+                }
+                if (o.has("uiProbeKeep")) {
+                    s.uiProbeKeep = o.get("uiProbeKeep").getAsBoolean();
+                }
                 if (o.has("sun")) {
                     s.sun = o.get("sun").getAsDouble();
                 }
@@ -690,6 +711,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.captureOk = false;
         this.captureFile = "";
         this.captureLockHeld = false;
+        this.uiProbeOpened = false;
+        this.uiProbeShotStarted = false;
         this.motionFramesApplied = 0L;
         this.motionFaulted = false;
         this.rawSeries.setLength(0);
@@ -1260,6 +1283,25 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     }
 
     private void tickCapture(Minecraft client) {
+        Scenario probeScenario = this.plan.get(this.index);
+        if (probeScenario.uiProbe != null && !this.uiProbeOpened) {
+            this.uiProbeOpened = true;
+            this.captureStartFrame = this.frames;
+            this.captureCounters = SceneCounters.read();
+            openUiProbe(client, probeScenario.uiProbe);
+            return;
+        }
+        if (probeScenario.uiProbe != null && !this.uiProbeShotStarted) {
+            // Let the screen lay out, render and settle for a few frames before sampling the
+            // presented swapchain (the normal in-world path can capture immediately).
+            if (this.frames - this.captureStartFrame < 15) {
+                return;
+            }
+            this.uiProbeShotStarted = true;
+            this.captureStarted = true;
+            startCapture(client);
+            return;
+        }
         if (!this.captureStarted) {
             this.captureStarted = true;
             this.captureStartFrame = this.frames;
@@ -1276,6 +1318,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             return;
         }
         if (this.captureDone) {
+            if (probeScenario.uiProbe != null && !probeScenario.uiProbeKeep) {
+                client.setScreenAndShow(null);
+            }
             finishScenario(client);
             return;
         }
@@ -1283,7 +1328,37 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.warn("capture callback did not arrive within 120 frames");
             releaseCaptureLock();
             this.captureDone = true;
+            if (probeScenario.uiProbe != null && !probeScenario.uiProbeKeep) {
+                client.setScreenAndShow(null);
+            }
             finishScenario(client);
+        }
+    }
+
+    /**
+     * Optional UI regression probe: open a real Minecraft screen during the capture phase so the
+     * normal presented-swapchain PNG path records it. -end scrolls the screen's OptionsList to its
+     * bottom, which is how the Redstone Renderer entry appended to vanilla Video Settings is seen.
+     */
+    private void openUiProbe(Minecraft client, String probe) {
+        try {
+            Screen screen;
+            if (probe.startsWith("vanilla-video")) {
+                screen = new VideoSettingsScreen(null, client, client.options);
+            } else {
+                screen = new Dx12SettingsScreen(null, client.options);
+            }
+            client.setScreenAndShow(screen);
+            if (probe.endsWith("-end")) {
+                java.lang.reflect.Field listField = OptionsSubScreen.class.getDeclaredField("list");
+                listField.setAccessible(true);
+                OptionsList list = (OptionsList) listField.get(screen);
+                list.setScrollAmount(1.0e9);
+            }
+            log("UI probe opened: " + probe + " screen=" + screen.getClass().getName());
+        } catch (Throwable t) {
+            this.warn("uiProbe " + probe + " failed: " + t);
+            log("UI probe FAILED: " + probe + " " + t);
         }
     }
 
@@ -1342,7 +1417,10 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             // Prefer the presented swapchain buffer: the vanilla screenshot path can read a
             // pre-HUD world target at a different frame stage, which showed up inverted in some
             // rows (2026-12-11). The present dump is exactly what the display showed.
-            if (capturePresentFrame(this.captureFile)) {
+            // A UI probe needs the vanilla screenshot path (main render target with the screen
+            // layer); the presented swapchain dump in bench mode contains the world only.
+            if (this.plan.get(this.index).uiProbe == null
+                && capturePresentFrame(this.captureFile)) {
                 releaseCaptureLock();
                 this.captureOk = true;
                 this.captureDone = true;
@@ -1572,6 +1650,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         row.put("yaw", round6(finalYaw));
         row.put("pitch", round6(finalPitch));
         row.put("motion", motionRow);
+        row.put("uiProbe", s.uiProbe);
         row.put("sunRequested", Double.isNaN(this.sunRequested) ? null
             : round6(this.sunRequested));
         row.put("worldTime", this.timeRequested);
@@ -2221,6 +2300,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private static final class Scenario {
         String id = "s";
         String safeId = "s";
+        String uiProbe;
+        boolean uiProbeKeep;
         double[] pose;
         MotionSpec motion = new MotionSpec();
         Double sun;

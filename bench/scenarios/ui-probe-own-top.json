@@ -1,0 +1,14 @@
+{
+  "_comment": "Leaves our own Redstone Renderer Settings submenu open at the top (uiProbeKeep) for a real window screenshot.",
+  "pose": [20.17, 68.62, -381.82, 45.0, 0.0],
+  "profile": {
+    "render_scale": 67, "hud_native": 1, "rt_shadows": 1, "rt_samples": 4,
+    "rt_sun_angle": 0.267, "rt_denoise": 1, "rt_hand_denoise": 1, "rt_nrc": 1,
+    "rt_shadow_strength": 55, "rt_path_trace": 0, "rtx_lights": 0, "amd_fg": 1,
+    "fg_interp_gate_px": 48
+  },
+  "scenarios": [
+    {"id": "redstone-settings", "uiProbe": "redstone-settings", "uiProbeKeep": true,
+     "time": 9000, "samples": 1, "warmup": 10, "settle": "built", "capture": false}
+  ]
+}

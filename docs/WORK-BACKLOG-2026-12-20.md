@@ -128,3 +128,9 @@ All eight read-only audit workstreams completed and wrote full reports under
   `path-trace-motion-fast.json` (4°/frame) replay camera motion deterministically. Bench whitelist
   now exposes `fg_interp_gate_px`, upscale mode/sharpness, NRC gain/res_div and hand strength;
   factory static schema accepts them.
+- **F-014 partial (2026-12-20 later):** deleted the copied RSO-style video settings screen and its
+  replacement/layout mixins; vanilla Video Settings is restored untouched with an appended
+  `Redstone Renderer Settings...` button opening our own submenu. Own submenu now exposes render/
+  upscale, HDR, distant LOD, RT shadows, path tracing/reflections, NRC and AMD FG/motion gate, and
+  no longer shows the dead built-in frame-gen/interpolation-weight controls. Evidence:
+  [OWN-SETTINGS-MENU-2026-12-20.md](OWN-SETTINGS-MENU-2026-12-20.md).

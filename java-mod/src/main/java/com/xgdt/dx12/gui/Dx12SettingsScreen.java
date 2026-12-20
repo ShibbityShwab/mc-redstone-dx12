@@ -54,7 +54,10 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
     protected void addOptions() {
         Dx12Config cfg = Dx12Config.getInstance();
         this.addRenderingOptions(cfg);
+        this.addDisplayOutputOptions(cfg);
+        this.addDistantLodOptions(cfg);
         this.addRayTracingOptions(cfg);
+        this.addPathTracingOptions(cfg);
         this.addNrcOptions(cfg);
         this.addFrameGenOptions(cfg);
     }
@@ -72,9 +75,50 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
                 cfg.setRenderScale(v);
                 Dx12Backend.pushFsr4Config();
             }));
+        this.list.addBig(choice("options.redstonerender.upscale_mode",
+            tooltip("options.redstonerender.upscale_mode.tip", false),
+            List.of(0, 1), cfg.getUpscaleMode(),
+            this::upscaleModeLabel, v -> {
+                cfg.setUpscaleMode(v);
+                Dx12Backend.pushUpscaleParams();
+            }));
+        this.list.addBig(slider("options.redstonerender.upscale_sharpness",
+            tooltip("options.redstonerender.upscale_sharpness.tip", false),
+            0, 100, cfg.getUpscaleSharpness(),
+            v -> Component.literal(v + "%"), v -> {
+                cfg.setUpscaleSharpness(v);
+                Dx12Backend.pushUpscaleParams();
+            }));
         this.list.addBig(toggle("options.redstonerender.hud_native",
             tooltip("options.redstonerender.hud_native.tip", false),
             cfg.getHudNative() == 1, v -> cfg.setHudNative(v ? 1 : 0)));
+    }
+
+    private void addDisplayOutputOptions(Dx12Config cfg) {
+        this.list.addHeader(Component.translatable("options.redstonerender.section.display"));
+        this.list.addBig(choice("options.redstonerender.hdr",
+            tooltip("options.redstonerender.hdr.tip", false),
+            List.of(0, 1, 2), cfg.getHdr(),
+            this::hdrLabel, cfg::setHdr));
+        this.list.addBig(slider("options.redstonerender.hdr_paper_white",
+            tooltip("options.redstonerender.hdr_paper_white.tip", false),
+            80, 1000, cfg.getHdrPaperWhiteNits(),
+            v -> Component.literal(v + " nits"), cfg::setHdrPaperWhiteNits));
+    }
+
+    private void addDistantLodOptions(Dx12Config cfg) {
+        this.list.addHeader(Component.translatable("options.redstonerender.section.lod"));
+        this.list.addBig(toggle("options.redstonerender.lod_enabled",
+            tooltip("options.redstonerender.lod_enabled.tip", false),
+            cfg.getLodEnabled() == 1, v -> cfg.setLodEnabled(v ? 1 : 0)));
+        this.list.addBig(slider("options.redstonerender.lod_distance",
+            tooltip("options.redstonerender.lod_distance.tip", false),
+            Dx12Config.LOD_DISTANCE_MIN, Dx12Config.LOD_DISTANCE_MAX, cfg.getLodDistance(),
+            this::lodDistanceLabel, cfg::setLodDistance));
+        this.list.addBig(choice("options.redstonerender.lod_quality",
+            tooltip("options.redstonerender.lod_quality.tip", false),
+            List.of(0, 1, 2), cfg.getLodQuality(),
+            this::lodQualityLabel, cfg::setLodQuality));
     }
 
     private void addRayTracingOptions(Dx12Config cfg) {
@@ -114,6 +158,22 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
             tooltip("options.redstonerender.rt_hand_denoise_strength.tip", true),
             0, 100, cfg.getRtHandDenoiseStrength(),
             v -> Component.literal(v + "%"), cfg::setRtHandDenoiseStrength));
+    }
+
+    private void addPathTracingOptions(Dx12Config cfg) {
+        this.list.addHeader(Component.translatable("options.redstonerender.section.path_tracing"));
+        this.list.addBig(toggle("options.redstonerender.rt_path_trace",
+            tooltip("options.redstonerender.rt_path_trace.tip", false),
+            cfg.getRtPathTrace() == 1, v -> cfg.setRtPathTrace(v ? 1 : 0)));
+        this.list.addBig(toggle("options.redstonerender.rtx_lights",
+            tooltip("options.redstonerender.rtx_lights.tip", false),
+            cfg.getRtxLights() == 1, v -> cfg.setRtxLights(v ? 1 : 0)));
+        this.list.addBig(toggle("options.redstonerender.rtx_sky",
+            tooltip("options.redstonerender.rtx_sky.tip", false),
+            cfg.getRtxSky() == 1, v -> cfg.setRtxSky(v ? 1 : 0)));
+        this.list.addBig(toggle("options.redstonerender.rtx_reflections",
+            tooltip("options.redstonerender.rtx_reflections.tip", false),
+            cfg.getRtxReflections() == 1, v -> cfg.setRtxReflections(v ? 1 : 0)));
     }
 
     private void addNrcOptions(Dx12Config cfg) {
@@ -212,7 +272,10 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
                                                   IntFunction<Component> format,
                                                   IntConsumer setter) {
         return new OptionInstance<>(key, OptionInstance.cachedConstantTooltip(tooltip),
-            (caption, value) -> Options.genericValueLabel(caption, format.apply(value)),
+            // CycleButton renders the option caption itself and asks this function only for the
+            // current value label. Wrapping it in genericValueLabel duplicated the caption
+            // ("Upscaling Filter: Upscaling Filter: Bilinear").
+            (caption, value) -> format.apply(value),
             new OptionInstance.Enum<>(values, Codec.INT), initial,
             value -> setter.accept(value));
     }
@@ -252,5 +315,46 @@ public class Dx12SettingsScreen extends OptionsSubScreen {
             case 7 -> Component.translatable("options.redstonerender.nrc_debug_view.visibility").getString();
             default -> String.valueOf(view);
         };
+    }
+
+    // ---- display labels for the non-boolean Redstone fields -------------------------------
+
+    private boolean isChinese() {
+        String code = this.minecraft.getLanguageManager().getSelected();
+        return code != null && code.toLowerCase(Locale.ROOT).startsWith("zh");
+    }
+
+    private Component upscaleModeLabel(int mode) {
+        boolean chinese = this.isChinese();
+        if (mode == 1) {
+            return Component.literal(chinese ? "CAS 锐化" : "CAS Sharpening");
+        }
+        return Component.literal(chinese ? "双线性" : "Bilinear");
+    }
+
+    private Component hdrLabel(int value) {
+        boolean chinese = this.isChinese();
+        return Component.literal(switch (value) {
+            case 1 -> chinese ? "自动（Windows HDR 开启时）" : "Auto (Windows HDR on)";
+            case 2 -> chinese ? "强制 HDR10" : "Force HDR10";
+            default -> chinese ? "关闭（SDR）" : "Off (SDR)";
+        });
+    }
+
+    private Component lodDistanceLabel(int value) {
+        boolean chinese = this.isChinese();
+        if (value >= Dx12Config.LOD_DISTANCE_MAX) {
+            return Component.literal(chinese ? "不限制" : "Unlimited");
+        }
+        return Component.literal(value + (chinese ? " 区块" : " chunks"));
+    }
+
+    private Component lodQualityLabel(int value) {
+        boolean chinese = this.isChinese();
+        return Component.literal(switch (value) {
+            case 0 -> chinese ? "低（4 区块合并）" : "Low (4-chunk merge)";
+            case 2 -> chinese ? "高（每区块）" : "High (per-chunk)";
+            default -> chinese ? "中（2 区块合并）" : "Medium (2-chunk merge)";
+        });
     }
 }

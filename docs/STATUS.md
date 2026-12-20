@@ -35,6 +35,13 @@ Final integrated smoke `RUN-20261220-202240-30ef17` passed (retry 106.1 fps) and
 path-trace build is left running in-world at 113.0 fps with clean sky/motion captures; the repo
 defaults are unchanged.
 
+**2026-12-20 owner settings-menu cleanup:** removed the copied RSO-style `Dx12VideoSettingsScreen`
+and its three replacement/layout mixins; Vanilla Video Settings is shown untouched with one
+`Redstone Renderer Settings...` button appended at the end. That button opens our own vanilla
+`OptionsSubScreen` submenu now expanded to cover render/upscale, HDR, distant LOD, RT shadows, path
+tracing/reflections, NRC and AMD FG/motion gate, with dead built-in FG controls no longer exposed.
+Real-window evidence and details: [OWN-SETTINGS-MENU-2026-12-20.md](OWN-SETTINGS-MENU-2026-12-20.md).
+
 ## 1. Current truth
 
 | Item | Value | Evidence |

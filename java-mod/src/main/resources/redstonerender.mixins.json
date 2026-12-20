@@ -34,9 +34,7 @@
         "PreparedFrameProfMixin",
         "FrameGraphBuilderProfMixin",
         "KonkreteRenderUtilsMixin",
-        "GuiSetScreenMixin",
-        "OptionsListRowMixin",
-        "OptionsListHeaderMixin"
+        "VideoSettingsEntryMixin"
     ],
     "injectors": {
         "defaultRequire": 1
