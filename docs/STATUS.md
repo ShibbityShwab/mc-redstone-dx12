@@ -337,6 +337,14 @@ no F0 field in block-average (shader heuristic stays, atlas exact F0). Java-only
 LabPbrSidecarTest rewritten to13 LabPBR1.3 tests; Java full **139 tests 0 failures**, build OK.
 Docs P-020c-LABPBR/PT-08 updated. No in-world block-average fallback A/B. Final live
 fleet-round29-live vanilla new jar DLL13cf6344 32.5fps masks1.0 clean, config aligned.
+**Round 30 / final snapshot:** the 30-round goal run ends at code HEAD `3010e51`, DLL
+`13cf6344a82026226ee052c8fc79541432c3cd83a43f3972ecb08be6126a1ea4`, live `fleet-round29-live`
+32.5 fps masks1.0 vanilla max-quality all-on, config aligned. Consolidated verified results,
+timing/motion/smoke evidence and the open items that keep the goal active are in
+[FINAL-SNAPSHOT-2026-12-21.md](FINAL-SNAPSHOT-2026-12-21.md). The goal is **not** marked complete:
+factory smoke fps gate, realistic LabPBR look-dev/coloured F0, full-primary production quality,
+NRC fixed-frame A/B, wider secondary media, real skinned/block-entity/held-item particle meshes,
+world-pass timing and owner gates remain open.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
