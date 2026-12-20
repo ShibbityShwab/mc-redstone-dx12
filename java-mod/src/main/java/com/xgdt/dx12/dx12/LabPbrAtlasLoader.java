@@ -20,7 +20,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * pack (P-020c).
  *
  * <p>For every sprite in the stitched {@code minecraft:blocks} atlas the loader takes the
- * sprite's atlas pixel origin ({@code TextureAtlasSprite.getX()/getY()}) and frame size
+ * sprite's <em>UV-basis</em> origin (see {@link #uvBasisOrigin}) and frame size
  * ({@code SpriteContents.width()/height()}), resolves the matching sidecar resource
  * {@code <namespace>:textures/<path>_s.png} / {@code _n.png} from the resource manager (top
  * pack wins, exactly like the base texture), decodes it and copies its first frame into that
@@ -49,11 +49,16 @@ public final class LabPbrAtlasLoader {
         public final long emissiveTexels;
         /** Specular texels with alpha 255 (LabPBR ignore/no-emission sentinel). */
         public final long emissiveSentinelTexels;
+        /** Sprites whose UV-basis origin differs from {@code getX()/getY()} by stitching padding. */
+        public final int paddedOriginSprites;
+        /** Largest per-axis padding observed between the stitch origin and the UV basis (texels). */
+        public final int maxOriginPadding;
         public final long buildNanos;
 
         BuildResult(LabPbrAtlas atlas, int spriteCount, int specularCount, int normalCount,
                     int sidecarDecodeFailures, long emissiveTexels,
-                    long emissiveSentinelTexels, long buildNanos) {
+                    long emissiveSentinelTexels, int paddedOriginSprites,
+                    int maxOriginPadding, long buildNanos) {
             this.atlas = atlas;
             this.spriteCount = spriteCount;
             this.specularCount = specularCount;
@@ -61,6 +66,8 @@ public final class LabPbrAtlasLoader {
             this.sidecarDecodeFailures = sidecarDecodeFailures;
             this.emissiveTexels = emissiveTexels;
             this.emissiveSentinelTexels = emissiveSentinelTexels;
+            this.paddedOriginSprites = paddedOriginSprites;
+            this.maxOriginPadding = maxOriginPadding;
             this.buildNanos = buildNanos;
         }
 
@@ -70,8 +77,30 @@ public final class LabPbrAtlasLoader {
                 + " flags=" + atlas.flags() + " size=" + atlas.width() + "x" + atlas.height()
                 + " _s.emissiveTexels=" + emissiveTexels
                 + " _s.alpha255=" + emissiveSentinelTexels
+                + " uvOriginPadded=" + paddedOriginSprites
+                + " uvOriginPadMax=" + maxOriginPadding + "px"
                 + " (" + (buildNanos / 1_000_000L) + " ms)";
         }
+    }
+
+    /**
+     * Atlas texel origin of a sprite's <em>UV basis</em> from the normalized {@code u0}/{@code v0}
+     * of {@link TextureAtlasSprite}. Minecraft 26.4 stitches a sprite region at
+     * {@code (getX(), getY())} but builds {@code getU()/getV()} from
+     * {@code (x + padding)/atlasWidth}: {@code Stitcher} reserves
+     * {@code (1 << mipLevel) << clamp(maxAnisotropyBit - 1, 0, 4)} texels of padding around
+     * the content, and {@code BakedQuad.packedUV} stores {@code sprite.getU(u)/getV(v)}. The
+     * baked hit-attribute UVs are therefore in that padded, atlas-global basis; a sidecar atlas
+     * must place the sprite's pixels at the same origin or every real terrain sample reads the
+     * neighbouring padding/unpainted texels (neutral fill). Derived from the public UV accessors
+     * so it tracks the engine's own basis without reflecting the private {@code padding} field.
+     */
+    static int uvBasisOrigin(float u0, int atlasSize) {
+        if (atlasSize <= 0 || !(u0 > 0.0f)) {
+            return 0;
+        }
+        final int origin = Math.round(u0 * (float) atlasSize);
+        return Math.max(0, Math.min(atlasSize - 1, origin));
     }
 
     /**
@@ -100,6 +129,8 @@ public final class LabPbrAtlasLoader {
         int specularCount = 0;
         int normalCount = 0;
         int failures = 0;
+        int paddedOrigins = 0;
+        int maxPadding = 0;
         try {
             final ResourceManager rm = minecraft.getResourceManager();
             Map<Identifier, Resource> sidecars = rm.listResources("textures", id -> {
@@ -118,14 +149,22 @@ public final class LabPbrAtlasLoader {
                 if (contents == null) {
                     continue;
                 }
-                final int ox = sprite.getX();
-                final int oy = sprite.getY();
+                // UV basis, not getX()/getY(): the baked palette UVs come from sprite.getU/getV,
+                // whose origin is inset by the stitcher's padding.
+                final int ox = uvBasisOrigin(sprite.getU0(), width);
+                final int oy = uvBasisOrigin(sprite.getV0(), height);
                 final int dw = contents.width();
                 final int dh = contents.height();
                 if (ox < 0 || oy < 0 || dw <= 0 || dh <= 0 || ox + dw > width || oy + dh > height) {
                     continue;
                 }
                 spriteCount++;
+                final int padX = Math.abs(ox - sprite.getX());
+                final int padY = Math.abs(oy - sprite.getY());
+                if (padX != 0 || padY != 0) {
+                    paddedOrigins++;
+                    maxPadding = Math.max(maxPadding, Math.max(padX, padY));
+                }
                 final Identifier name = contents.name();
                 if (name == null) {
                     continue;
@@ -162,6 +201,7 @@ public final class LabPbrAtlasLoader {
         }
         return new BuildResult(out, spriteCount, specularCount, normalCount, failures,
             out.emissiveTexelCount(), out.emissiveSentinelTexelCount(),
+            paddedOrigins, maxPadding,
             System.nanoTime() - start);
     }
 

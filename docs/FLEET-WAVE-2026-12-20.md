@@ -1050,6 +1050,54 @@ A/B. Cleanup: synthetic pack removed, options restored. **Final live `fleet-roun
 [evidence/fleet-round24-live-20261221.webp](evidence/fleet-round24-live-20261221.webp); client
 running max-quality all-on with config aligned.
 
+## Goal round 25 — stitcher-padding UV origin bug fixed; LabPBR sidecars and primary emission now real
+
+`labpbr-uv-fix` found the true root cause in Minecraft 26.4 bytecode:
+
+- **UV semantics:** `FaceBakery.bakeVertex` stores `sprite.getU(u)/getV(v)` in `BakedQuad.packedUV`;
+  hit-attribute UVs are normalized **atlas-global [0,1] in the sprite's padded UV basis**, and base
+  atlas t11 sampling is correct. `TextureAtlasSprite` computes `u0=(x+padding)/atlasWidth`; with
+  mip level 4 the stitcher padding is **16 px** (`1<<mipLevel`), while `getX()/getY()` returns the
+  raw stitch origin. `LabPbrAtlasLoader.build` blitted sidecar pixels at raw `getX()/getY()` — 16 px
+  left/above the baked-UV basis — so 16×16 sprites' UVs landed in unpainted neutral-fill cells.
+  That explains the RGB probe reading neutral `(42,128,0,0)` and alpha 0; native upload was never
+  the fault.
+- **Fix (Java only, `LabPbrAtlasLoader.java`):** added `uvBasisOrigin(u0, atlasSize) =
+  round(u0*atlasSize)` clamped to `[0,atlasSize-1]`; blit origin is now derived from
+  `sprite.getU0()/getV0()` instead of `getX()/getY()`. Zero padding reproduces the old origin
+  exactly. Summary line adds `uvOriginPadded=<n> uvOriginPadMax=<n>px`. New
+  `LabPbrAtlasLoaderTest` (3 tests) pins padded mapping, zero-padding equivalence and the synthetic
+  `_s=(120,128,0,100)` texel-centre sampling; Java suite **133 tests, 0 failures**, build OK.
+  No Rust/shader/ABI changes (DLL stays `13cf6344…`); docs P-020c-LABPBR §9, PT-08 and
+  PREVIEW-MODES updated. Residual: sidecar padding texels remain neutral (not edge-extruded), so
+  bilinear taps just outside content can blend toward neutral at rims; mip-0 sidecars/first frame
+  only (pre-existing); fix assumes GPU atlas dimensions equal stitched dimensions (true vanilla).
+- **Runtime re-probe (new jar, DLL `13cf6344…`, synthetic all-1322-block pack `_s=(120,128,0,100)`,
+  mip4 padding 16):** Java log now ends
+  `… uvOriginPadded=3976 uvOriginPadMax=16px`. `DX12_PT_LABPBR_DEBUG=rgb` + EMISSION_DEBUG:
+  wall meanRGB **[83.27, 87.37, 0.51]** (was neutral [52.28,91.62,0.52]), max 113; grass
+  [19.41,20.38,0.76] — R now tracks the synthetic 120>G128 relationship, no longer neutral 42.
+  `alpha` probe: wall mean **75.79/255**, max 100, p99 91, nonzero 92.5%; grass mean 15.61, max
+  100, p99 91, nonzero 96.7%; sky sentinel 35.33 — was wall 0.46/max48. Expected A=100 × 0.25 →
+  sRGB≈88 (max≈100), matching. Evidence
+  [rgb probe](evidence/fleet-labpbr-rgb-fixed-20261221.png), [alpha probe](evidence/fleet-labpbr-alpha-fixed-20261221.png).
+- **Default guided emission A/B (same matte pack, `_s` A=0 vs A=100, only alpha differs):**
+  off 29.6 fps/masks 0.956; on 29.3 fps (row mask telemetry flaked to raw 0.6088/resolved missing,
+  but capture is valid and nonblank). Off-vs-on full mean abs **56.915/255**, p50 58, p95 136,
+  p99 155, max 200, **77.8% pixels >2**; wall mean **65.63 → 138.41 (+111%)**, p99 diff 153;
+  grass **94.66 → 113.26**, p99 diff 133; sky diff 0.705 (209.60→209.18, unchanged). The extreme
+  all-emissive synthetic pack renders clearly bright/blown as expected — **primary emission now
+  reaches the visible guided preview**; not production art. Evidence
+  [off](evidence/fleet-emission-fixed-off-20261221.png), [on](evidence/fleet-emission-fixed-on-20261221.png).
+  This also reinstates LabPBR sidecar relevance: with UVs fixed, per-texel `_s` roughness/F0/metal/
+  emission, `_n` normal/bump and the t14 emissive replica genuinely reach terrain; earlier
+  “neutral fill” retractions applied to the broken build and are resolved for this fix. Vanilla
+  (no sidecars) fallback is unchanged.
+- Cleanup: pack removed, options restored `resourcePacks:[]`. **Final live `fleet-round25-live`**
+  (vanilla, new jar, DLL `13cf6344…`, timing off): **29.8 fps**, masks raw/resolved 1.0000, clean
+  live [evidence/fleet-round25-live-20261221.webp](evidence/fleet-round25-live-20261221.webp);
+  client running max-quality all-on with config aligned.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

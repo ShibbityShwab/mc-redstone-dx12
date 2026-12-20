@@ -294,6 +294,17 @@ synthetic-pack LabPBR visible-effect claims retracted; dedicated-guide coverage 
 Next: align sidecar atlas/UV basis then rerun RGB probe + A=100 vs 0. Tests rt218/native88/shaders
 green. Pack/options cleaned; final live fleet-round24-live vanilla DLL13cf6344 29.9fps masks1.0
 clean, config aligned.
+**Goal round 25 — stitcher-padding UV origin fixed (Java LabPbrAtlasLoader, DLL unchanged 13cf6344):**
+hit UVs are atlas-global in padded sprite basis; loader blitted sidecars at raw getX/getY 16px off
+(mip4 padding). Now origin=uvBasisOrigin(sprite.getU0()/V0(), atlasSize); summary
+`uvOriginPadded=3976 uvOriginPadMax=16px`. Java 133 tests green. Runtime on synthetic A=100 pack:
+RGB probe wall [83.27,87.37,0.51] (was neutral[52.28,91.62], expected synthetic R>G now); alpha
+probe wall mean75.79/max100/p99 91/nonzero92.5%, grass15.61/max100/p9991, sky sentinel35.33 (was
+0.46/max48). Default guided A=0 vs A=100: full mean abs56.915/255,p99 155,max200,77.8% pixels>2;
+wall mean65.63→138.41 (+111%), grass94.66→113.26, sky unchanged → primary emission visible, sidecar
+LabPBR now genuinely sampled. Extreme emissive pack bright/blown by design, not production art.
+Pack/options cleaned; final live fleet-round25-live vanilla new jar DLL13cf6344 29.8fps masks1.0
+clean, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

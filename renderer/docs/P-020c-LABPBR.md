@@ -245,3 +245,102 @@ probe `path_trace_labpbr_sidecars_override_the_block_average_material` (flags
   after filtering).
 * An extra 16 MiB texture + upload buffer persist per pipeline, rebuilt only on resource reload.
 * The lead must rebuild/deploy and run the A=100 vs A=0 A/B plus `alpha` probe to confirm.
+
+## 9. Round 24 — root cause: sidecar blit ignored the stitcher's UV padding
+
+**Runtime finding (round-24 lead probe):** with the all-block synthetic LabPBR pack
+`_s = (120,128,0,100)` and `_n`, `DX12_PT_LABPBR_DEBUG=rgb` + `DX12_PT_EMISSION_DEBUG=1` on
+terrain gives wall meanRGB `[52.28, 91.62, 0.52]` — the NEUTRAL `_s` fill `(42,128,0,0)`, not
+the synthetic `(120,128,0,0)` — and `alpha` is near zero despite 1322 painted sidecars. The
+sampled texel is the unpainted neutral fill for every terrain hit. The round-23 "`_s.a` loss"
+was a symptom of this: once the fix below is applied, `.a` is expected to sample 100 as well
+(the t14 replicas remain a harmless belt-and-braces path; nothing in the upload/copy path was
+ever broken).
+
+### Diagnosis (Minecraft 26.4 client bytecode, jar `minecraft-client-11758013b2-26.4.jar`)
+
+1. **The baked UVs are normalized, atlas-global, and in a *padded* UV basis — not local.**
+   `FaceBakery.bakeVertex` computes `u = sprite.getU(uModel)`, `v = sprite.getV(vModel)` and
+   packs them with `UVPair.pack`; `SectionBufferBuilder.writeBakedQuad` writes that 8-byte
+   long at baked-palette corner `+12` — the exact two little-endian `f32`s
+   `packed_vertex::BakedQuad` reads and `hit_attributes` forwards verbatim. So the hit-attribute
+   `attributes.uv` values are `[0,1]` atlas-global coordinates already; no local→atlas remap is
+   needed and `t11` base-albedo sampling is correct (the base atlas texture really stores the
+   sprite at that padded origin).
+2. **`TextureAtlasSprite` defines the UV origin as `(getX() + padding, getY() + padding)`.**
+   The constructor computes `u0 = (x + padding) / atlasWidth`,
+   `u1 = (x + padding + contents.width()) / atlasWidth` (same for `v`), and
+   `getU(u) = u0 + (u1 - u0) * u`; `getX()` returns the raw stitch `x`.
+3. **`Stitcher` padding is non-zero.** In `SpriteLoader.stitch`, `new Stitcher(width, height,
+   mipLevel, maxAnisotropyBit)`; the `Stitcher` constructor sets
+   `padding = (1 << mipLevel) << Math.clamp(maxAnisotropyBit - 1, 0, 4)` (with anisotropic
+   filtering off `maxAnisotropyBit = 0`, so `padding = 1 << mipLevel`; 16 px for the usual
+   `mipLevel = 4`). `Stitcher.Region.walk` passes that padding to the sprite factory, which
+   forwards it to the `TextureAtlasSprite` constructor.
+4. **The sidecar builder painted at the raw origin.** `LabPbrAtlasLoader.build` used
+   `sprite.getX()/getY()` as the blit origin and `contents.width()/height()` as the rect. With
+   padding `p`, the painted rect is `[x, x + dw)` while every baked UV addresses
+   `[x + p, x + p + dw)`: a shift of `p` texels. For the common 16×16 sprite at `p = 16` the
+   sample lands exactly in the next cell's padding, which the sidecar atlas leaves at NEUTRAL
+   fill; since all 3976 sprites share the same shift, the whole terrain reads neutral.
+   `flags`, `labpbr_s`/`labpbr_n` counts and `_s.emissiveTexels` count copied texels, so none
+   of them could expose the misalignment.
+
+### Fix (Java only; no shader, Rust, ABI, descriptor or config change)
+
+* `LabPbrAtlasLoader.uvBasisOrigin(u0, atlasSize)` returns the UV-basis atlas texel origin
+  (`round(u0 * atlasSize)`, clamped to `[0, atlasSize - 1]`; 0 for non-positive/NaN `u0`).
+* `LabPbrAtlasLoader.build` now derives the blit origin from `sprite.getU0()` / `sprite.getV0()`
+  (`uvBasisOrigin(sprite.getU0(), width)`, `uvBasisOrigin(sprite.getV0(), height)`) instead of
+  `getX()/getY()`. With zero padding `round((x / W) * W) == x`, so a zero-padding atlas is
+  byte-identical to the old placement; the public UV accessors track the engine's own basis
+  without reflecting the private `padding` field.
+* `BuildResult` adds `paddedOriginSprites` and `maxOriginPadding`; the existing Java summary
+  line is appended with `uvOriginPadded=<n> uvOriginPadMax=<n>px`.
+  Expected runtime log after rebuild/deploy:
+  `... labpbr_s=<n> labpbr_n=<n> decodeFail=0 flags=3 size=4096x4096 _s.emissiveTexels=... _s.alpha255=... uvOriginPadded=<sprites with padding> uvOriginPadMax=<16 for mipLevel 4>px (<ms> ms)`.
+  A non-zero `uvOriginPadded`/`uvOriginPadMax` proves the fix engaged; `uvOriginPadMax=0` would
+  mean this engine build has no padding and the symptom must be elsewhere.
+
+### Tests run in this slice (CPU + compile; no GPU/client run by this unit)
+
+```
+cargo fmt --all                                                        exit 0
+cargo test -p redstone-rt --lib --offline                              218 passed; 0 failed; 1 ignored
+cargo test -p redstone-shaders --offline                               27+12+8+1 passed; 0 failed
+cargo test -p redstone-rt --test path_trace_gpu --no-run --offline     compiles
+cargo test -p redstone-native --lib --offline (TEMP=TMP=renderer/target/tmp-test)  88 passed; 0 failed; 22 ignored
+java-mod\gradlew.bat -p java-mod build --offline --no-daemon           BUILD SUCCESSFUL (133 tests, 0 failures)
+```
+
+New Java tests (`LabPbrAtlasLoaderTest`, 3 tests): `uvBasisOriginIsThePaddedSpriteOriginNotTheRawStitchOrigin`
+(padded `u0 = (x + padding)/W` → `x + padding`, zero padding → `getX()`, degenerate inputs),
+`bakedUvBasisSamplesTheSidecarPaintedAtThePaddedOrigin` (64² atlas, 16×16 sprite at raw
+`(0,0)` with 16 px padding, synthetic `_s=(120,128,0,100)` and `_n=(200,100,50,255)`: every
+texel centre sampled through the baked-UV-basis mapping returns the synthetic paint in the
+fixed atlas, while the old raw-origin atlas reproduces the neutral-fill failure for the same
+UVs), and `loaderBlitsAtTheUvBasisOriginAndReportsPaddingInItsSummary` (source pin). No
+existing test or assertion was removed or skipped.
+
+### Expected runtime after rebuild (for the lead's probe)
+
+* `rgb` + `DX12_PT_EMISSION_DEBUG=1`: wall meanRGB should move from the neutral
+  `[52.28, 91.62, 0.52]` to the synthetic region — raw `u10 = _s.rgb / 255`, debug view
+  `raw * 0.25 -> sRGB`, i.e. ≈ `[96, 99, 0]` for `(120,128,0)` (the same value the earlier
+  synthetic expectation used).
+* `alpha` + `DX12_PT_EMISSION_DEBUG=1`: wall mean should rise to the t14/`_s.a` value:
+  A=100 → `0.392 * 0.25 = 0.098 -> sRGB ≈ 88` hex. `A=0` pack stays black; `metal` remains the
+  positive control (G=128 → ≈ 99).
+* Default non-debug path: LabPBR roughness/F0/emission now use the painted per-texel values;
+  the no-sidecar fallback and vanilla packs are unchanged (flags clear/shader no-op unchanged;
+  zero-padding builder placement unchanged).
+
+### Residual risk
+
+* Padding texels in the sidecar atlas stay at neutral fill (not extruded like the base atlas),
+  so bilinear taps just outside the content rect can still blend toward neutral at sprite
+  rims. Only the mip-0 sidecar exists; animated sprites contribute their first frame.
+* The fix assumes the GPU atlas texture width/height (`getWidth(0)/getHeight(0)`) equals the
+  stitched dimensions used for `u0/v0` (true for the vanilla `minecraft:blocks` atlas).
+* Not GPU/in-world verified by this unit: the lead must rebuild/deploy (Java + jar only; no
+  native rebuild needed) and re-run the RGB/alpha probes + A/B.

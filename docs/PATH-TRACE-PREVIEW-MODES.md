@@ -482,3 +482,27 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 - 实现：`state.rs` 读取环境变量并调用 `PathTracePipeline::set_labpbr_debug_mode`；模式打包在
   `LabPbrAtlasFlags.x` 第 8..15 位（无 ABI/根签名/配置改动）；着色器共用
   `LabPbrSampleSpecularSidecar`，与真实着色路径使用同一 `attributes.uv`/footprint LOD/过滤。
+
+### Round 24：LabPBR 探针"全中性"的根因与修复（sidecar 图集未对齐 stitcher UV 内边距）
+
+- 第 24 轮实测（lead 运行）：全方块合成包 `_s=(120,128,0,100)` 下，`DX12_PT_LABPBR_DEBUG=rgb`
+  的地形墙面 meanRGB 为 `[52.28, 91.62, 0.52]`，等于中性填充 `(42,128,0,0)` 而非合成色
+  `(120,128,0)`（预期 sRGB≈`[96,99,0]`）；`alpha` 探针也接近 0。即采样落在未绘制的图集区域。
+- 根因（MC 26.4 字节码，详见 `renderer/docs/P-020c-LABPBR.md` §9）：烘焙 UV 是**归一化、图集全局**
+  的 `sprite.getU/getV`（`BakedQuad.packedUV` → 调色板 corner+12 → hit attribute 原样传递），
+  但 `TextureAtlasSprite` 的 UV 原点为 `(getX()+padding, getY()+padding)`，其中
+  `Stitcher.padding = (1 << mipLevel) << clamp(maxAnisotropyBit-1, 0, 4)`（mipLevel=4、关闭各向异性
+  时为 16 px）。`LabPbrAtlasLoader` 却按原始 `getX()/getY()` 绘制 sidecar，整体偏移 `padding`
+  个纹素，16×16 方块恰好全部读到相邻单元的未绘制 padding（中性填充）。`t11` 基础反照率本来就
+  正确（基础图集内容确实在 padding 后的位置）；着色器与 Rust 无需改动。
+- 修复：`LabPbrAtlasLoader.uvBasisOrigin(u0, atlasSize)`（`round(u0*atlasSize)` 并钳制）配合
+  `sprite.getU0()/getV0()` 作为 sidecar 绘制原点；padding 为 0 时与原 `getX()` 完全一致。
+  `BuildResult` 与 Java 摘要行新增 `uvOriginPadded=<n> uvOriginPadMax=<n>px`（运行时日志
+  `path-trace LabPBR sidecar atlases:` 末尾），非零值证明修复生效。
+- 修复后探针预期：`rgb` 墙面 meanRGB ≈ `[96,99,0]`；`alpha` ≈ 88（A=100 → 0.392 → ×0.25 → sRGB，
+  与 t14 复制通道一致）；A=0 全黑；`metal`（G=128）≈ 99 仍为正对照。默认（非调试）着色路径
+  随之读到正确的逐纹素 `_s/_n`；无 sidecar 的普通包/原版回退不变。
+- 验证：Java `LabPbrAtlasLoaderTest` 3 个测试（UV 基准原点公式；64² 图集/16 px padding 下按烘焙
+  UV 采样得到合成 `_s/_n` 颜色，而旧原点复现中性填充失败；源码钉住新调用与摘要字段）；
+  `gradlew build` 133 测试全绿；Rust/着色器测试与 DXC 编译通过（仅 Java 变更，着色器未改）。
+  本单元未运行客户端/GPU，需 lead 重建 jar 后重跑 RGB/alpha 探针与 A/B。
