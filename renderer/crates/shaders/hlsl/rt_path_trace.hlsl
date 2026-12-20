@@ -434,7 +434,7 @@ bool SampleGgxHalfVector(float3 N, float roughness, float u1, float u2, out floa
 }
 
 // ---------------------------------------------------------------------------
-// Direct lighting: sun cone visibility + the existing block-light grid
+// Direct lighting: next-event estimation at sampled sun direction + block lights
 // ---------------------------------------------------------------------------
 bool TraceShadow(float3 origin, float3 direction, float tmax)
 {
@@ -452,27 +452,21 @@ bool TraceShadow(float3 origin, float3 direction, float tmax)
     return payload.t >= 0.0;
 }
 
-// One stochastic sun-cone ray per call. The BRDF is evaluated at the cone's
-// centre direction S (same convention as rt_lighting.hlsl), so the cone only
-// contributes the soft-shadow visibility fraction.
-float SunVisibility(float3 P, float3 N, float3 S, inout uint rng)
+// Uniform-in-solid-angle direction inside the sun's angular cone. The cone is
+// the area light's sampling PDF, not a visibility-only mask: the caller
+// evaluates N.L, diffuse and GGX at this sampled direction L so terminator and
+// glossy-highlight penumbrae follow the real integrand. (Using N.S and the
+// centre-direction BRDF with only a scalar visibility fraction biases both.)
+float3 SampleSunDirection(float3 S, float cosMax, float u1, float u2)
 {
-    const float cosMax = clamp(SunColor.w, -1.0, 1.0);
-    const float u1 = Rand(rng);
-    const float u2 = Rand(rng);
-    float3 L = S;
-    if (cosMax < 0.999999)
-    {
-        const float cosA = lerp(cosMax, 1.0, u1);
-        const float sinA = sqrt(saturate(1.0 - cosA * cosA));
-        const float phi = 2.0 * RT_PATH_PI * u2;
-        const float3 helper = (abs(S.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-        const float3 T = normalize(cross(helper, S));
-        const float3 B = cross(S, T);
-        L = normalize(S * cosA + (T * cos(phi) + B * sin(phi)) * sinA);
-    }
-    if (dot(N, L) <= 0.0) return 0.0;
-    return TraceShadow(P + N * RT_PATH_SHADOW_BIAS, L, max(PathParams.y, 1.0)) ? 1.0 : 0.0;
+    if (cosMax >= 0.999999) return S;
+    const float cosA = lerp(cosMax, 1.0, u1);
+    const float sinA = sqrt(saturate(1.0 - cosA * cosA));
+    const float phi = 2.0 * RT_PATH_PI * u2;
+    const float3 helper = (abs(S.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    const float3 T = normalize(cross(helper, S));
+    const float3 B = cross(S, T);
+    return normalize(S * cosA + (T * cos(phi) + B * sin(phi)) * sinA);
 }
 
 // Diffuse-only local block lights (the prototype does not spend rays on
@@ -525,16 +519,28 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     dDiffuse = float3(0.0, 0.0, 0.0);
     dSpecular = float3(0.0, 0.0, 0.0);
     const float3 S = normalize(SunDirection.xyz);
-    const float3 sunRadiance = SunColor.rgb * max(SunDirection.w, 0.0);
-    const float ndl = saturate(dot(N, S));
+    // SunColor.rgb * SunDirection.w is the irradiance the angular sun delivers
+    // perpendicular to its rays (the existing directional-light energy unit).
+    // Sampling L over the cone turns the old "fraction of a point sun"
+    // approximation into a proper single-sample NEE estimator integrated over
+    // that cone; the PDF normalisation is folded into the irradiance unit.
+    const float3 sunIrradiance = SunColor.rgb * max(SunDirection.w, 0.0);
+    const float cosMax = clamp(SunColor.w, -1.0, 1.0);
+    // Consume RNG in an explicit order; HLSL does not guarantee argument
+    // evaluation order.
+    const float sunU1 = Rand(rng);
+    const float sunU2 = Rand(rng);
+    const float3 L = SampleSunDirection(S, cosMax, sunU1, sunU2);
+    const float ndl = saturate(dot(N, L));
     if (ndl > 0.0)
     {
-        const float visibility = SunVisibility(P, N, S, rng);
-        if (visibility > 0.0)
+        const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
+        if (TraceShadow(shadowOrigin, L,
+                        max(PathParams.y, RT_PATH_TMAX_DEFAULT)))
         {
-            dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunRadiance * ndl * visibility;
-            const float spec = DirectSpecular(N, V, S, roughness, f0.x);
-            dSpecular += sunRadiance * (ndl * spec) * visibility;
+            dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
+            const float spec = DirectSpecular(N, V, L, roughness, f0.x);
+            dSpecular += sunIrradiance * ndl * spec;
         }
     }
     if (includeLocal)

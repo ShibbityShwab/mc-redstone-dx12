@@ -155,11 +155,14 @@ fn stable_hash_snapshot_for_one_shader() {
     // Pinned snapshot: a changed value means the embedded HLSL text changed
     // (or the hash algorithm / newline normalisation did). Updating the shader
     // is allowed — update this constant in the same commit and say why.
-    assert_eq!(hash(ShaderId::RtSunConeShadow), 0x97a7_a89c_dcc0_e0ca);
+    // Rust revision 2026-12-20: the diagnostic miss probe now runs on a 1-in-16 lattice instead
+    // of tracing one extra full-resolution DXR ray per pixel. The frozen C++ source is unchanged
+    // at tag cpp-reference-2026-12-13; this snapshot describes the embedded Rust source.
+    assert_eq!(hash(ShaderId::RtSunConeShadow), 0xa7a8_3437_13c3_9ac2);
     assert_eq!(
         source_sha256(ShaderId::RtSunConeShadow),
-        "bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d",
-        "must match the frozen rt_sun_cone_hlsl.h's recorded source sha256 (tag cpp-reference-2026-12-13)"
+        "8a6fc1069c4e639449233fbd0ce28e4cac288ba16c23939f60fd84d648e08b2a",
+        "must match the revised Rust source snapshot (oracle text frozen at cpp-reference-2026-12-13)"
     );
 }
 

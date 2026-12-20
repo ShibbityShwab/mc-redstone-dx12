@@ -4102,6 +4102,8 @@ impl Bridge {
             session,
             encoders,
             objects,
+            last_denoise_camera,
+            last_denoise_jitter,
             ..
         } = self;
         let Some(session) = session.as_mut() else {
@@ -4131,11 +4133,19 @@ impl Bridge {
         let colour = optional_texture(objects, colour, "dx12RtGbufferFrame colour")?;
         let visibility = optional_texture(objects, visibility, "dx12RtGbufferFrame visibility")?;
         let water_mask = optional_texture(objects, water_mask, "dx12RtGbufferFrame water mask")?;
+        // The G-buffer is now also the single owner of the camera/jitter contract for the
+        // four-signal path-trace RR route. Previously these fields were only populated by the
+        // legacy single-signal RR dispatch, which couples path-trace RR to a pass it replaces.
+        *last_denoise_camera = Some(
+            redstone_ffx::rayregen::RtDenoiseCamera::new(
+                block.view,
+                block.projection,
+                block.position,
+                block.light_direction,
+            )
+            .with_history(block.view_proj, block.inv_view_proj, block.prev_view_proj),
+        );
         let depth_handle = session.rt_depth;
-        let depth = depth_handle.and_then(|handle| match objects.get(handle) {
-            Ok(Object::Texture(texture)) => Some(texture),
-            _ => None,
-        });
         let Session {
             device,
             gbuffer,
@@ -4145,6 +4155,18 @@ impl Bridge {
             ..
         } = session;
         let captured = capture.captured_any(capture.frame_id());
+        if let Some(view) = &captured {
+            *last_denoise_jitter = view.frame.camera.jitter;
+        }
+        // Path-trace-owned frames do not dispatch the legacy mask pass, so `rt_depth` is unset.
+        // The same frame's capture depth is the authoritative real depth guide; prefer a mask
+        // depth when present (legacy path) and fall back to capture depth otherwise.
+        let depth = depth_handle
+            .and_then(|handle| match objects.get(handle) {
+                Ok(Object::Texture(texture)) => Some(texture),
+                _ => None,
+            })
+            .or_else(|| captured.as_ref().map(|view| view.depth));
         // The C++ G-buffer fails the frame without the capture MV; the Rust pass degrades to the
         // zero guide on the first frames instead, and the provenance line says so. The capture MV
         // is at the render size (it is the same frame's capture), so only bind it when the sizes

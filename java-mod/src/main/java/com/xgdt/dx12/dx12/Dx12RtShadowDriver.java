@@ -742,6 +742,7 @@ public final class Dx12RtShadowDriver {
     private Dx12GpuTexture handDenoised;
     private Dx12GpuTextureView handDenoisedView;
     private boolean handConfigured;
+    private boolean handDeferredLogged;
     private long handOk;
     private long handFail;
     private boolean handFirstOkLogged;
@@ -957,19 +958,15 @@ public final class Dx12RtShadowDriver {
                 this.materialProbe = true;
             }
         }
-        if (!Dx12Native.dx12RtDispatch(ctx, this.depthView.handle(), this.visibility.handle(),
-                this.uniformBuffer.handle(), slot, colorWidth, colorHeight)) {
-            this.dispatchFail++;
-            return;
-        }
-        this.dispatchOk++;
-        if (!this.firstDispatchLogged) {
-            this.firstDispatchLogged = true;
-            System.err.println(TAG + " first dispatch ok: " + colorWidth + "x" + colorHeight
-                + " depthView=0x" + Long.toHexString(this.depthView.handle())
-                + " visibility=0x" + Long.toHexString(this.visibility.handle())
-                + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%");
-            System.err.flush();
+        // The legacy sun-cone visibility mask is the light source of the hybrid path only.
+        // When the opt-in DXR path tracer owns lighting it is not dispatched at all: its
+        // guides use depth/motion/colour plus the path-trace material data, and the path
+        // tracer does its own next-event sun sampling. This removes the old cone pass
+        // entirely from the path-traced frame instead of keeping it as a guide dependency.
+        if (!pathTraceOn) {
+            if (!recordLegacySunMask(ctx, slot, colorWidth, colorHeight)) {
+                return;
+            }
         }
         // 4) 合成：颜色读不出来（同一资源不能既当 RT 又当 SRV），先整幅拷一份。
         Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), this.colorCopy.handle(),
@@ -1023,7 +1020,7 @@ public final class Dx12RtShadowDriver {
         //     rt_denoise=0 profile.
         boolean gbufRan = false;
         if (guidesNeeded()) {
-            gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight);
+            gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight, pathTraceOn);
         } else if (this.gbufferConfigured) {
             // The consumer went away (e.g. a scenario/row with rt_denoise=0 after
             // one with rt_denoise=1). Tell native to stop: without this the pass
@@ -1036,6 +1033,32 @@ public final class Dx12RtShadowDriver {
                 Dx12Native.dx12RtGbufferConfigure(false);
             } catch (Throwable t) {
                 noteFailure("shared G-buffer disable failed: " + t);
+            }
+        }
+
+        // Path-trace-owned frame (rt_path_trace=1). The DXR path tracer is the complete
+        // lighting route here: it emits the four signals AMD Ray Regeneration consumes,
+        // and its own preview composite writes the final world colour. Do not also run the
+        // legacy cone mask's hand denoiser, single-signal RR, NRC or hybrid composite -
+        // those outputs were overwritten by the preview and only added GPU cost. The mask
+        // dispatch above stays because the shared G-buffer still builds RR's guides from
+        // the depth/visibility pair. If the path trace cannot dispatch, fall through to
+        // the unchanged hybrid chain as the fail-open fallback.
+        if (pathTraceOn) {
+            if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot)) {
+                bypassMaskStatsForPathTrace();
+                maybeDumpGbufferStats();
+                benchTick(minecraft);
+                logFrameState(colorWidth, colorHeight);
+                return;
+            }
+            // Fail-open: the path trace could not record/complete. Restore the legacy mask
+            // and rebuild the G-buffer with real visibility before entering the hybrid chain.
+            if (!recordLegacySunMask(ctx, slot, colorWidth, colorHeight)) {
+                return;
+            }
+            if (guidesNeeded()) {
+                gbufRan = tryGbuffer(ctx, minecraft, colorWidth, colorHeight, false);
             }
         }
 
@@ -1053,12 +1076,25 @@ public final class Dx12RtShadowDriver {
         //     Regeneration（rt_denoise=1）。两者都是 compute，必须在 render pass
         //     之前录制。任何一步失败都返回 false，下面自动回退到原始掩码的合成
         //     路径 —— 只是没有半影，不报错、不崩溃。
+        final boolean handActive = Dx12Config.getInstance().isRtHandDenoiseActive();
+        final boolean rrActive = Dx12Config.getInstance().isRtDenoiseActive();
+        // When the shared G-buffer is ready, Ray Regeneration consumes the RAW stochastic mask
+        // (its radiance prepare owns the filtering contract); the hand-denoised texture is not
+        // read by anything in that frame. Running the two full-resolution hand passes first was
+        // therefore pure overhead on the shipped default path. Defer it until it can actually
+        // be consumed: the guideless legacy chain or a Ray Regeneration failure fallback.
+        final boolean rrUsesGbuffer = rrActive && gbufRan;
         boolean handRan = false;
-        if (Dx12Config.getInstance().isRtHandDenoiseActive()) {
+        if (handActive && !rrUsesGbuffer) {
             handRan = tryHandDenoise(ctx, minecraft, colorWidth, colorHeight);
+        } else if (handActive && gbufRan && !this.handDeferredLogged) {
+            this.handDeferredLogged = true;
+            System.err.println(TAG + " hand denoise deferred: shared G-buffer + Ray Regeneration"
+                + " own the filter chain (two redundant full-resolution passes skipped)");
+            System.err.flush();
         }
         boolean rrRan = false;
-        if (Dx12Config.getInstance().isRtDenoiseActive()) {
+        if (rrActive) {
             // P2: with the G-buffer up the ML stage is fed a direct-diffuse
             // RADIANCE signal built from the shared guides, so it no longer
             // wants the pre-smoothed mask: the hand stage's output would destroy
@@ -1071,6 +1107,11 @@ public final class Dx12RtShadowDriver {
                 rrSource = handRan ? this.handDenoised : this.visibility;
             }
             rrRan = tryDenoise(ctx, minecraft, colorWidth, colorHeight, rrSource);
+            if (!rrRan && handActive && !handRan) {
+                // Deferred fallback: only pay for the hand chain when RR failed and the next
+                // lower rung (the hand-denoised composite) will actually use it.
+                handRan = tryHandDenoise(ctx, minecraft, colorWidth, colorHeight);
+            }
         }
 
         // 4c) NRC GI sampling loop (rt_nrc=1). It consumes the depth buffer (which
@@ -1198,81 +1239,17 @@ public final class Dx12RtShadowDriver {
             Dx12Native.dx12EndRenderPass(ctx);
         }
         this.compositeOk++;
-        // Stage-A opt-in path-tracing prototype (rt_path_trace=1). The existing hybrid composite
-        // above still ran; the helper dispatches the four-signal DXR pass and, only if it
-        // succeeds, applies the clearly-partial path-traced preview composite. With the key at
-        // its default 0 nothing here runs and the shipped image is untouched.
-        if (pathTraceOn) {
-            // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
-            // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
-            // Never called while rt_path_trace=0; hybrid rendering is untouched.
-            PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
-                this.uniformCameraZ);
-            try {
-                Dx12PathTracePass.Frame pf = new Dx12PathTracePass.Frame();
-                pf.width = colorWidth;
-                pf.height = colorHeight;
-                pf.frameIndex = (int) (this.frameIndex % 65536L);
-                pf.cameraX = this.uniformCameraX;
-                pf.cameraY = this.uniformCameraY;
-                pf.cameraZ = this.uniformCameraZ;
-                pf.rightX = this.uniformCamRightX;
-                pf.rightY = this.uniformCamRightY;
-                pf.rightZ = this.uniformCamRightZ;
-                pf.upX = this.uniformCamUpX;
-                pf.upY = this.uniformCamUpY;
-                pf.upZ = this.uniformCamUpZ;
-                pf.forwardX = this.uniformCamFwdX;
-                pf.forwardY = this.uniformCamFwdY;
-                pf.forwardZ = this.uniformCamFwdZ;
-                pf.tanHalfX = this.uniformTanHalfX;
-                pf.tanHalfY = this.uniformTanHalfY;
-                pf.sunX = this.uniformSunX;
-                pf.sunY = this.uniformSunY;
-                pf.sunZ = this.uniformSunZ;
-                // Absolute radiance units for the preview; the shipped hybrid composite has its
-                // own unrelated scale. Recalibrate only with an image A/B.
-                pf.sunStrength = 4.0f;
-                pf.sunR = 1.0f;
-                pf.sunG = 0.96f;
-                pf.sunB = 0.92f;
-                pf.cosCone = (float) Math.cos(Math.toRadians(0.6));
-                pf.skyR = 0.45f;
-                pf.skyG = 0.55f;
-                pf.skyB = 0.72f;
-                pf.skyStrength = 0.60f;
-                int lightCount = 0;
-                try {
-                    lightCount = Dx12Native.dx12RtxLightsCount();
-                } catch (Throwable ignored) {
-                    // Older DLL/disabled store: path trace still uses the default fallback.
-                }
-                pf.lightCount = lightCount;
-                pf.colorFormatOrdinal = color.getFormat().ordinal();
-                pf.sceneColorCopyView = this.colorCopyView.handle();
-                pf.uniformBuffer = this.uniformBuffer.handle();
-                pf.uniformSlot = slot;
-                if (this.pathTrace.run(ctx, color, this.colorCopy, this.colorCopyView, pf)) {
-                    this.pathTraceOk++;
-                } else {
-                    this.pathTraceFail++;
-                    if (this.pathTraceFail == 1) {
-                        noteFailure("path-trace Stage-A failed (hybrid image kept)");
-                    }
-                }
-            } catch (Throwable t) {
-                this.pathTraceFail++;
-                if (this.pathTraceFail == 1) {
-                    noteFailure("path-trace Stage-A threw (hybrid image kept): " + t);
-                }
-            }
-        }
         maybeDumpMaskStats();
         if (radianceRan) {
             maybeDumpRadianceStats();
         }
         maybeDumpGbufferStats();
         benchTick(minecraft);
+        logFrameState(colorWidth, colorHeight);
+    }
+
+    /** Emit the periodic in-world shadow/RT status line (unchanged five-second cadence). */
+    private void logFrameState(int colorWidth, int colorHeight) {
         long now = System.nanoTime();
         if (now - this.lastFrameLogNanos >= 5_000_000_000L) {
             this.lastFrameLogNanos = now;
@@ -1283,11 +1260,42 @@ public final class Dx12RtShadowDriver {
                 + " radiance=" + this.radianceOk + "/" + (this.radianceOk + this.radianceFail)
                 + " reflections=" + this.reflectionOk + "/"
                 + (this.reflectionOk + this.reflectionFail)
+                + " pathTrace=" + this.pathTraceOk + "/"
+                + (this.pathTraceOk + this.pathTraceFail)
                 + " lighting=" + this.pushedLightingMode
                 + " stats="
                 + Dx12Native.dx12RtStats() + " | " + Dx12RtScene.debugSummary());
             System.err.flush();
         }
+    }
+
+    /** Record the legacy sun-cone visibility mask (hybrid path or path-trace fail-open). */
+    private boolean recordLegacySunMask(long ctx, int slot, int colorWidth, int colorHeight) {
+        if (!Dx12Native.dx12RtDispatch(ctx, this.depthView.handle(), this.visibility.handle(),
+                this.uniformBuffer.handle(), slot, colorWidth, colorHeight)) {
+            this.dispatchFail++;
+            return false;
+        }
+        this.dispatchOk++;
+        if (!this.firstDispatchLogged) {
+            this.firstDispatchLogged = true;
+            System.err.println(TAG + " first dispatch ok: " + colorWidth + "x" + colorHeight
+                + " depthView=0x" + Long.toHexString(this.depthView.handle())
+                + " visibility=0x" + Long.toHexString(this.visibility.handle())
+                + " strength=" + Dx12Config.getInstance().getRtShadowStrength() + "%");
+            System.err.flush();
+        }
+        return true;
+    }
+
+    /**
+     * The path-trace-owned frame has no legacy visibility mask, so the mask readback series
+     * cannot run. Mark it bypassed so the in-process benchmark's series latch completes and
+     * moves on to its steady-state fps window after the normal warm-up.
+     */
+    private void bypassMaskStatsForPathTrace() {
+        this.maskStatsFrames = -1;
+        this.maskStatsCompleted = true;
     }
 
     /** {@code Dx12ShaderPackRenderer} 用它判断世界几何捕获是否被内置阴影模式接管。 */
@@ -1531,6 +1539,83 @@ public final class Dx12RtShadowDriver {
     }
 
     /**
+     * Dispatch the opt-in four-signal DXR path tracer and its linear-HDR preview composite.
+     * Returns true only when the pass ran and wrote the final world colour. On failure the
+     * caller falls through to the untouched hybrid chain, so a bad path-trace frame degrades
+     * to the old renderer instead of black-screening.
+     */
+    private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
+                                 int slot) {
+        // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
+        // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
+        PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
+            this.uniformCameraZ);
+        try {
+            Dx12PathTracePass.Frame pf = new Dx12PathTracePass.Frame();
+            pf.width = colorWidth;
+            pf.height = colorHeight;
+            pf.frameIndex = (int) (this.frameIndex % 65536L);
+            pf.cameraX = this.uniformCameraX;
+            pf.cameraY = this.uniformCameraY;
+            pf.cameraZ = this.uniformCameraZ;
+            pf.rightX = this.uniformCamRightX;
+            pf.rightY = this.uniformCamRightY;
+            pf.rightZ = this.uniformCamRightZ;
+            pf.upX = this.uniformCamUpX;
+            pf.upY = this.uniformCamUpY;
+            pf.upZ = this.uniformCamUpZ;
+            pf.forwardX = this.uniformCamFwdX;
+            pf.forwardY = this.uniformCamFwdY;
+            pf.forwardZ = this.uniformCamFwdZ;
+            pf.tanHalfX = this.uniformTanHalfX;
+            pf.tanHalfY = this.uniformTanHalfY;
+            pf.sunX = this.uniformSunX;
+            pf.sunY = this.uniformSunY;
+            pf.sunZ = this.uniformSunZ;
+            // Absolute irradiance units for the preview; the hybrid composite has its own
+            // unrelated display-space scale. Recalibrate only with a fixed-pose image A/B.
+            pf.sunStrength = 4.0f;
+            pf.sunR = 1.0f;
+            pf.sunG = 0.96f;
+            pf.sunB = 0.92f;
+            // The path tracer's sun is the same angular source the user configured for the
+            // rest of the RT stack; its cone is an importance-sampling PDF, not a mask.
+            final float sunAngleDeg = Dx12Config.getInstance().getRtSunAngle();
+            pf.cosCone = (float) Math.cos(Math.toRadians(
+                sunAngleDeg > 0.0f ? sunAngleDeg : 0.0f));
+            pf.skyR = 0.45f;
+            pf.skyG = 0.55f;
+            pf.skyB = 0.72f;
+            pf.skyStrength = 0.60f;
+            int lightCount = 0;
+            try {
+                lightCount = Dx12Native.dx12RtxLightsCount();
+            } catch (Throwable ignored) {
+                // Older DLL/disabled store: path trace still uses the default fallback.
+            }
+            pf.lightCount = lightCount;
+            pf.colorFormatOrdinal = color.getFormat().ordinal();
+            pf.sceneColorCopyView = this.colorCopyView.handle();
+            pf.uniformBuffer = this.uniformBuffer.handle();
+            pf.uniformSlot = slot;
+            if (this.pathTrace.run(ctx, color, this.colorCopy, this.colorCopyView, pf)) {
+                this.pathTraceOk++;
+                return true;
+            }
+            this.pathTraceFail++;
+            if (this.pathTraceFail == 1) {
+                noteFailure("path-trace dispatch failed (hybrid fallback kept)");
+            }
+        } catch (Throwable t) {
+            this.pathTraceFail++;
+            if (this.pathTraceFail == 1) {
+                noteFailure("path-trace dispatch threw (hybrid fallback kept): " + t);
+            }
+        }
+        return false;
+    }
+
+    /**
      * Builds the shared G-buffer for this frame (P1). Returns true when the
      * guides are ready and both denoisers should read them.
      *
@@ -1540,7 +1625,8 @@ public final class Dx12RtShadowDriver {
      * from it. Any failure logs once and returns false, which makes Ray
      * Regeneration fall back to its legacy visibility path.
      */
-    private boolean tryGbuffer(long ctx, Minecraft minecraft, int width, int height) {
+    private boolean tryGbuffer(long ctx, Minecraft minecraft, int width, int height,
+                               boolean pathTraceOwnsLighting) {
         try {
             if (!this.gbufferConfigured) {
                 this.gbufferConfigured = true;
@@ -1561,8 +1647,9 @@ public final class Dx12RtShadowDriver {
                     System.err.flush();
                 }
             }
+            final long visibilityHandle = pathTraceOwnsLighting ? 0L : this.visibility.handle();
             boolean ok = Dx12Native.dx12RtGbufferFrame(ctx, this.colorCopy.handle(),
-                this.visibility.handle(), safeWaterMaskHandle(), this.cameraBlock,
+                visibilityHandle, safeWaterMaskHandle(), this.cameraBlock,
                 width, height);
             if (!ok) {
                 this.gbufferFail++;
@@ -1579,7 +1666,9 @@ public final class Dx12RtShadowDriver {
             if (!this.gbufferFirstOkLogged) {
                 this.gbufferFirstOkLogged = true;
                 System.err.println(TAG + " first shared G-buffer frame ok: " + width + "x"
-                    + height + " in=depth(REAL)+mv(REAL)+colour+visibility out=normals/"
+                    + height + " in=depth(REAL)+mv(REAL)+colour+"
+                    + (pathTraceOwnsLighting ? "no-mask(path-trace guides)" : "visibility")
+                    + " out=normals/"
                     + "albedo/roughness/material | " + Dx12Native.dx12RtGbufferStatus());
                 System.err.flush();
             }

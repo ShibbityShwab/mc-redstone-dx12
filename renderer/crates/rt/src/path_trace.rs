@@ -1,4 +1,4 @@
-//! Offscreen path-tracing prototype: CPU layout/math/budget contracts + one DXR dispatch.
+//! Opt-in DXR path tracer: CPU layout/math/budget contracts + one four-signal dispatch.
 //!
 //! This module is **not** wired to `redstone-native`, Java config, or the shipped default. It is
 //! the smallest executable slice of the full-scene path-tracing design in
@@ -400,7 +400,7 @@ pub fn dispatch(
     if !FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         evidence(format!(
             "[rt-path-trace] dispatch ok: {width}x{height} tlasSlot={} waterSlot={} outputs={} \
-             (direct/indirect diffuse + direct/indirect specular; RGBA16F; offscreen prototype)",
+             (direct/indirect diffuse + direct/indirect specular; RGBA16F; opt-in RR path)",
             stats.tlas_slot, stats.water_tlas_slot, PATH_TRACE_OUTPUTS
         ));
     } else if n % 600 == 0 {
@@ -846,6 +846,12 @@ mod tests {
         assert!(source.contains("metalCode = (blockFlags >> 16u)"));
         assert!(source.contains("emissiveCode = (blockFlags >> 20u)"));
         assert!(source.contains("directDiffuse += emission"));
+        // Sun NEE must evaluate cosine and BRDF at the sampled cone direction, not at the
+        // cone centre with a visibility-only scalar (the legacy mask shortcut).
+        assert!(source.contains("float3 SampleSunDirection("));
+        assert!(source.contains("const float ndl = saturate(dot(N, L));"));
+        assert!(source.contains("DirectSpecular(N, V, L, roughness, f0.x)"));
+        assert!(!source.contains("float SunVisibility("));
         for token in [
             "static const float WATER_IOR = 1.33;",
             "static const float GLASS_IOR = 1.50;",

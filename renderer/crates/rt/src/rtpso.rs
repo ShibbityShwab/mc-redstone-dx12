@@ -1077,7 +1077,7 @@ impl PathTracePipeline {
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
              rootSig=b0/t0..t6/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
-             (offscreen prototype; not wired to shipped default)",
+             (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,
             parts.provenance,

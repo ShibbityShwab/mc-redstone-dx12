@@ -16,15 +16,15 @@ import java.util.List;
  * {@link Dx12RtShadowDriver} while {@code rt_path_trace=1}; the shipped default never allocates
  * these targets or calls the ABI-v2 {@code dx12RtDispatchPathTrace} export.
  *
- * <p><b>Readiness: Stage-B hybrid-guided preview (still partial).</b> The pass runs on the real
- * main/water TLASes and writes four linear signals. After the Stage-A capture showed that
- * replacing textured world pixels with neutral-proxy path radiance produced dark, grey
- * silhouettes, the Stage-B composite now keeps the existing hybrid world-colour copy as the
- * texture/geometry/entity carrier and uses the path-traced diffuse, indirect/local-light and
- * specular energy to drive an exposure-calibrated gain, coloured GI tint, ambient fill and
- * specular highlights. It does NOT yet consume the four signals through AMD RR and does not bake
- * textures/materials into secondary ray hits; full entity/water/material ray geometry is still
- * Stage-C work. On path-trace failure or {@code rt_path_trace=0} the hybrid image is untouched.
+ * <p><b>Readiness: opt-in four-signal RR preview (still partial).</b> The pass runs on the real
+ * main/water TLASes and writes four linear signals. Native code consumes those four signals
+ * through a dedicated AMD Ray Regeneration 1.2.1 path-trace context (direct/indirect diffuse and
+ * direct/indirect specular) and writes the denoised signals back over the same textures. The
+ * composite here keeps the existing world-colour copy as the texture/geometry/entity carrier and
+ * uses the path-traced diffuse, indirect/local-light and specular energy to drive an
+ * exposure-calibrated gain, coloured GI tint, ambient fill and specular highlights. Materials are
+ * still per-block averages rather than per-hit texture/normal maps; entities are primary AABB
+ * proxies. On path-trace failure the caller falls through to the untouched hybrid chain.
  */
 final class Dx12PathTracePass {
     private static final int USAGE_UAV = 32;
@@ -494,7 +494,7 @@ final class Dx12PathTracePass {
             firstOkLogged = true;
             System.err.println("[rt-path-trace] Stage-B guided preview first dispatch ok: "
                 + f.width + "x" + f.height + " signals=4 lights=" + Math.max(0, f.lightCount)
-                + " (hybrid-guided preview; RR signal consumption is not wired yet)");
+                + " (four-signal path trace; denoised by native AMD RR when guides are ready)");
             System.err.flush();
         }
         boolean wantHistory = historyContinuous(f);

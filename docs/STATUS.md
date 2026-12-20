@@ -3,9 +3,22 @@
 Canonical status for this repository. Dated reports under `docs/archive/` are historical; this file and
 [PRODUCT.md](PRODUCT.md) are current, and it changes **no shipped default**.
 
-Last verified: 2026-12-14 (Asia/Bangkok). Main is `redstone-render` @ `b6f00dc`; the W7 candidate is
-`swarm/w7-final` (tree `9fa4e1f`; the records commit containing this file is on top) and is **not
-merged** to main.
+Last verified: 2026-12-20 (Asia/Bangkok) on `redstone-render`. The earlier W7 candidate
+`swarm/w7-final` (tree `9fa4e1f`) was never merged to main; the Rust-only cutover is now on this
+branch. Detailed dated evidence below from 2026-12-14 is historical except where superseded by the
+2026-12-20 section.
+
+**2026-12-20 resume / RT performance pass:** at `redstone-render`, the opt-in `rt_path_trace=1`
+route is now a path-trace-owned frame (no sun-cone mask dispatch, hand denoise, single-signal RR,
+NRC, or hybrid composite when active; four-signal AMD RR from maskless capture-depth/motion/colour
+guides; fail-open to hybrid). Sun NEE evaluates the sampled cone direction. The default hybrid
+path defers the unused hand denoise when G-buffer RR consumes the raw mask and uses a sparse
+miss-probe. Final smoke `RUN-20261220-194555-5f797e` passed at 107.3 fps; single-run 1440p
+smoke rows are hybrid all-on 123.6 fps vs maskless path-trace all-on 125.5 fps (previous C11
+courtyard reference 80.7 fps). `rt_path_trace` remains opt-in; the first-bounce RR albedo
+contract (FSR RR 1.2.1 §5.1.1) and full-scene path-trace materials/geometry remain open.
+Details, prior art, and caveats: [RT-RESUME-2026-12-20.md](RT-RESUME-2026-12-20.md),
+[PRIOR-ART-GI-RT-2026-12-20.md](PRIOR-ART-GI-RT-2026-12-20.md).
 
 ## 1. Current truth
 

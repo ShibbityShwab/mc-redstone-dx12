@@ -77,7 +77,7 @@ struct ShadowPayload
 // that rtMaskStats() aggregates into dll-diag.log.  They answer "why is this pixel
 // shadowed?" without another dispatch:
 //   .r  visibility in [0,1]  - the mask itself
-//   .g  guaranteed-miss probe result (1 = the miss path is alive)
+//   .g  sparse guaranteed-miss probe result (1 = the miss path is alive; non-probed pixels are 1)
 //   .b  N.L used for the bias (-1 = sky pixel, no surface)
 //   .a  1.0 (left as before; nothing may depend on it being otherwise)
 #define RT_SHADOW_MASK_RGBA(v, probe, ndl) float4((v), (probe), (ndl), 1.0)
@@ -313,25 +313,34 @@ void RayGen()
 
     // ---- diagnostics -------------------------------------------------------
     // A ray that cannot hit anything: 400 blocks above the surface, pointing
-    // straight up, 1 block long.  With a sane TLAS this always misses, so the
-    // miss shader must report 1.0.  A 0 here means the "reached the sun" path is
-    // not being delivered (bad SBT / miss shader / acceleration structure), which
-    // would make EVERY traced ray look occluded - the exact failure mode this
-    // mask was showing.  rtMaskStats() reports the mean of this channel.
-    ShadowPayload probe;
-    probe.visible = 0.0;
-    RayDesc probeRay;
-    probeRay.Origin = P + float3(0.0, 400.0, 0.0);
-    probeRay.Direction = float3(0.0, 1.0, 0.0);
-    probeRay.TMin = 0.0;
-    probeRay.TMax = 1.0;
-    TraceRay(Scene,
-        RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
-        RAY_FLAG_SKIP_CLOSEST_HIT_SHADER |
-        RAY_FLAG_FORCE_OPAQUE,
-        0xFF, 0, 0, 0, probeRay, probe);
+    // straight up, 1 block long. With a sane TLAS this always misses, so a real
+    // probe reports 1.0; a 0 means the miss path is not being delivered (bad SBT
+    // / miss shader / acceleration structure), which would make every traced ray
+    // look occluded. This used to be a full-resolution extra DXR ray per pixel,
+    // i.e. 20% of the shipped five-ray budget just to prove the miss shader was
+    // alive. Probe a 1-in-16 lattice instead and leave the other pixels at the
+    // nominal 1.0; a healthy session still reports missProbe=100%, while a broken
+    // miss path drops it to ~93.75% and rtMaskStats() still catches it. The
+    // visibility channel (.r) and its denoising are untouched.
+    float probeVisible = 1.0;
+    if (((pix.x & 3u) == 0u) && ((pix.y & 3u) == 0u))
+    {
+        ShadowPayload probe;
+        probe.visible = 0.0;
+        RayDesc probeRay;
+        probeRay.Origin = P + float3(0.0, 400.0, 0.0);
+        probeRay.Direction = float3(0.0, 1.0, 0.0);
+        probeRay.TMin = 0.0;
+        probeRay.TMax = 1.0;
+        TraceRay(Scene,
+            RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+            RAY_FLAG_SKIP_CLOSEST_HIT_SHADER |
+            RAY_FLAG_FORCE_OPAQUE,
+            0xFF, 0, 0, 0, probeRay, probe);
+        probeVisible = probe.visible;
+    }
 
-    OutColor[pix] = RT_SHADOW_MASK_RGBA(visibility, probe.visible, nDotL);
+    OutColor[pix] = RT_SHADOW_MASK_RGBA(visibility, probeVisible, nDotL);
 }
 
 // Exported for the hit group. With RAY_FLAG_SKIP_CLOSEST_HIT_SHADER this never

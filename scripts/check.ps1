@@ -175,7 +175,7 @@ function Get-NoRegressionChecks([bool]$FastOnly) {
     $checks = @(
         @{ Name = 'latest.log: dx12 backend up'; Source = 'latest'; Pattern = 'configureSurface: .* ok=true\b' },
         @{ Name = 'latest.log: RT first dispatch'; Source = 'latest'; Pattern = '\[rt-shadow\] first dispatch ok' },
-        @{ Name = 'latest.log: hand-denoise dispatch'; Source = 'latest'; Pattern = '\[rt-shadow\] first hand-denoised dispatch ok' },
+        @{ Name = 'latest.log: hand denoise deferred for G-buffer RR'; Source = 'latest'; Pattern = '\[rt-shadow\] hand denoise deferred: shared G-buffer' },
         @{ Name = 'latest.log: sun cone ratio=1.00'; Source = 'latest'; Pattern = 'sun cone: rt_sun_angle=.*ratio=1\.00\b' },
         @{ Name = 'dll-diag: FSR4 blit-path dispatch'; Source = 'diag'; Pattern = '\[dx12-fsr\] blit-path dispatch ok' },
         @{ Name = 'dll-diag: HUD composite'; Source = 'diag'; Pattern = '(?:\[dx12-hud\] composite ok|\[dx12-fg\] stats: .*\bhudRoute=callback\b.*\bhudCbDraws=[1-9]\d*\b.*\bhudFailures=0\b)' },
@@ -186,7 +186,7 @@ function Get-NoRegressionChecks([bool]$FastOnly) {
         # than one log interval. -Fast is a ~10 s smoke run, so it gates the first-dispatch
         # lines instead; the full matrix run must show the periodic ones.
         $checks += @{ Name = 'dll-diag: rt-shadow ok (spp/built)'; Source = 'diag'; Pattern = 'rt-shadow ok #\d+: .*spp=4\b.*sunAngle=' }
-        $checks += @{ Name = 'dll-diag: rt-hand ok depth/mv real'; Source = 'diag'; Pattern = '(?:\[rt-hand\]|rt-hand) ok #\d+: .*depth=REAL\b.*mv=(?:REAL|DERIVED)\b' }
+        $checks += @{ Name = 'latest.log: hand denoise deferred for G-buffer RR (full)'; Source = 'latest'; Pattern = '\[rt-shadow\] hand denoise deferred: shared G-buffer' }
         # The shipped profile is all-Redstone-on since 2026-12-09: every AMD feature must
         # actually be active in a normal run, not just enabled in the config file.
         $checks += @{ Name = 'dll-diag: Ray Regeneration direct-diffuse'; Source = 'diag'; Pattern = '(?:\[rt-denoise\] dispatch ok:|rt-denoise ok #\d+:).*direct-diffuse\b' }
@@ -258,16 +258,14 @@ if ($SelfTest) {
     $positive = @(
         @{ N = 'latest.log: dx12 backend up'; L = '[dx12-java] configureSurface: 1280x720 mode=FIFO ok=true' },
         @{ N = 'latest.log: RT first dispatch'; L = '[rt-shadow] first dispatch ok: 1280x720 depthView=0x1 visibility=0x2 strength=55%' },
-        @{ N = 'latest.log: hand-denoise dispatch'; L = '[rt-shadow] first hand-denoised dispatch ok: 857x482 in=RGBA16_FLOAT out=R16_FLOAT' },
+        @{ N = 'latest.log: hand denoise deferred for G-buffer RR'; L = '[rt-shadow] hand denoise deferred: shared G-buffer + Ray Regeneration own the filter chain (two redundant full-resolution passes skipped)' },
         @{ N = 'latest.log: sun cone ratio=1.00'; L = '[rt-shadow] sun cone: rt_sun_angle=0.2670deg rt_samples=4 | denoiser angularRadius=0.0023rad=0.1345deg -> ratio=1.00 (must be ~1.0)' },
         @{ N = 'dll-diag: FSR4 blit-path dispatch'; L = '[dx12-fsr] blit-path dispatch ok #3000: src=857x482 out=1280x720 inputs=depth=REAL mv=REAL slot=2 capture_slot=2 reset=0' },
         @{ N = 'dll-diag: HUD composite'; L = '[dx12-hud] composite ok #3000: hud=1280x720 backbuf=1280x720' },
         @{ N = 'dll-diag: HUD composite'; L = '[dx12-fg] stats: rendered=179 generated=195 presented=374 appPresents=196 frameID=179 prepareOk=179 prepareFail=0 uplift=2.09x hudRouteCfg=callback gatePx=0.0 interpolation=on hudRoute=callback hudCbPresents=388 hudCbCopies=388 hudCbDraws=388 hudShadowCopies=179 hudFailures=0 hudMismatch=0.00% hudArmed=1 hudFailed=0' },
         @{ N = 'dll-diag: TLAS built, tlasFail=0'; L = 'rt-shadow scene: sections=1196 built=2026 tris=1276706 tlasSlot=0 tlasFail=0' },
         @{ N = 'dll-diag: rt-shadow ok (spp/built)'; L = 'rt-shadow ok #600: 857x482 tlasSlot=0 built=2026 tris=1276706 shader=authored spp=4 sunAngle=0.27deg' },
-        # C++ oracle and Rust renderer forms of the three W7-audit drift lines:
-        @{ N = 'dll-diag: rt-hand ok depth/mv real'; L = 'rt-hand ok #600: 857x482 guide=raw-depth+normals depth=REAL mv=REAL resets=0' },
-        @{ N = 'dll-diag: rt-hand ok depth/mv real'; L = '[rt-hand] ok #600: 857x482 guide=2(raw-depth+normals) depth=REAL mv=DERIVED resets=0 parity=0' },
+        @{ N = 'latest.log: hand denoise deferred for G-buffer RR (full)'; L = '[rt-shadow] hand denoise deferred: shared G-buffer + Ray Regeneration own the filter chain (two redundant full-resolution passes skipped)' },
         @{ N = 'dll-diag: Ray Regeneration direct-diffuse'; L = 'rt-denoise ok #600: 857x482 signal=direct-diffuse in=R16_FLOAT(visibility) frame=8 reset=0' },
         @{ N = 'dll-diag: Ray Regeneration direct-diffuse'; L = "[rt-denoise] dispatch ok: 857x482 route=direct-diffuse signal=RGBA16F(radiance) frame=8 reset=0 slot=0 provider='FSR Ray Regeneration - 1.2.1' (1.11 ms, dispatches=1)" },
         @{ N = 'dll-diag: Frame Generation 2.00x'; L = '[dx12-fg] stats: rendered=100 presented=200 in 5.0s (20.0/s rendered vs 40.0/s presented, uplift=2.00x) frameID=5 prepareFail=0 hudRoute=callback' },
@@ -280,7 +278,7 @@ if ($SelfTest) {
         @{ N = 'latest.log: sun cone ratio=1.00'; L = '[rt-shadow] sun cone: rt_sun_angle=1.5000deg rt_samples=4 -> ratio=5.62' },
         @{ N = 'dll-diag: TLAS built, tlasFail=0'; L = 'rt-shadow scene: sections=1196 built=2026 tris=1276706 tlasSlot=0 tlasFail=3' },
         @{ N = 'dll-diag: rt-shadow ok (spp/built)'; L = 'rt-shadow ok #600: 857x482 spp=1 sunAngle=0.27deg' },
-        @{ N = 'dll-diag: rt-hand ok depth/mv real'; L = '[rt-hand] ok #600: 857x482 guide=0(none) depth=REAL mv=NONE resets=0' },
+        @{ N = 'latest.log: hand denoise deferred for G-buffer RR (full)'; L = '[rt-shadow] hand denoise deferred' },
         @{ N = 'dll-diag: Ray Regeneration direct-diffuse'; L = '[rt-denoise] dispatch failed: ffxDispatch raised a native exception (SEH)' },
         @{ N = 'dll-diag: Ray Regeneration direct-diffuse'; L = '[rt-denoise] dispatch ok: 857x482 route=legacy signal=R16_FLOAT(visibility) frame=8' },
         @{ N = 'dll-diag: Frame Generation 2.00x'; L = '[dx12-fg] stats: rendered=100 presented=150 uplift=1.50x prepareFail=0' },
@@ -387,6 +385,7 @@ $maskCompared = 0
 $maskAdded = 0
 $maskNotApplicable = 0
 $maskBaselineZero = 0
+$maskHandDeferred = 0
 $maskDropped = New-Object System.Collections.Generic.List[string]
 $maskMissing = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $current.Count; $i++) {
@@ -423,8 +422,17 @@ for ($i = 0; $i -lt $current.Count; $i++) {
                 Fail ("$($row.id): $field $([Math]::Round($v.DeltaPct,1))% off baseline")
             }
             'dropped' {
-                $maskDropped.Add($row.id + ':' + $field) | Out-Null
-                $bits += ("$field EMPTY(current)")
+                # Since 2026-12-20 the shipped G-buffer + Ray Regeneration route consumes the raw
+                # stochastic mask directly; the hand-denoised texture is a failure fallback only.
+                # An absent maskHand is therefore the intended active path, not dropped coverage:
+                # raw and resolved stay mandatory and are still compared against the baseline.
+                if ($field -eq 'maskHand') {
+                    $maskHandDeferred++
+                    $bits += 'maskHand skipped(RR uses G-buffer)'
+                } else {
+                    $maskDropped.Add($row.id + ':' + $field) | Out-Null
+                    $bits += ("$field EMPTY(current)")
+                }
             }
             'missing' {
                 $maskMissing.Add($row.id + ':' + $field) | Out-Null
@@ -453,8 +461,8 @@ for ($i = 0; $i -lt $current.Count; $i++) {
 # documented opt-out says a reduced gate is intentional.
 $waived = [bool]$AllowMaskDrop
 Write-Host ""
-Write-Host ("mask coverage: {0} series compared, {1} current-missing, {2} both-missing, {3} current-only, {4} not applicable, {5} baseline-zero" -f `
-        $maskCompared, $maskDropped.Count, $maskMissing.Count, $maskAdded, $maskNotApplicable, $maskBaselineZero)
+Write-Host ("mask coverage: {0} series compared, {1} current-missing, {2} both-missing, {3} current-only, {4} not applicable, {5} baseline-zero, {6} hand-skipped(intentional)" -f `
+        $maskCompared, $maskDropped.Count, $maskMissing.Count, $maskAdded, $maskNotApplicable, $maskBaselineZero, $maskHandDeferred)
 $coverage = Get-MaskCoverageResult -Compared $maskCompared -Dropped $maskDropped.Count `
     -Missing $maskMissing.Count -Added $maskAdded -Waived $waived
 if ($waived) {

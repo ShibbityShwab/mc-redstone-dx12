@@ -108,9 +108,9 @@ pub enum ShaderId {
     /// True surface-class mask (`rt_surface_class.hlsl`): one primary-coverage ray for the
     /// reversed-Z far band that a depth epsilon cannot classify.
     RtSurfaceClass,
-    /// Opt-in path-tracing prototype (`rt_path_trace.hlsl`): direct/indirect diffuse and
-    /// specular signals over the existing main and water TLASes. Offscreen only; not wired to the
-    /// client or shipped defaults.
+    /// Opt-in client DXR path tracer (`rt_path_trace.hlsl`): direct/indirect diffuse and
+    /// specular signals over the existing main and water TLASes, denoised by four-signal RR.
+    /// Still default-off while its material/geometry contract is completed.
     RtPathTrace,
 }
 
@@ -508,8 +508,10 @@ const DXIL_DEMO_ENTRY: EntryPoint = EntryPoint {
 };
 
 // Every authored source lives in this crate. W7 moved the three that used to be embedded
-// straight out of `native/shaders/`; the moved bytes are unchanged, so the SHA-256 pins
-// in this table and in `tests/catalog.rs` still describe the frozen oracle's text.
+// straight out of `native/shaders/`; the moved bytes matched the frozen oracle's text. On
+// 2026-12-20 the Rust shadow library was revised (the per-pixel diagnostic probe became a
+// sparse lattice); `RtSunConeShadow`'s recorded source hash and the snapshot test were updated
+// in the same commit. The frozen C++ text remains at `cpp-reference-2026-12-13`.
 const RT_SUN_CONE_SHADOW_HLSL: &str = include_str!("../hlsl/rt_sun_cone_shadow.hlsl");
 const RT_LIGHTING_HLSL: &str = include_str!("../hlsl/rt_lighting.hlsl");
 const RT_REFLECTIONS_HLSL: &str = include_str!("../hlsl/rt_reflections.hlsl");
@@ -573,7 +575,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         ],
         flags: &["-O3", "-HV 2018"],
         cpp_header: Some("native/src/rt_sun_cone_hlsl.h"),
-        cpp_sha256: Some("bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"),
+        cpp_sha256: Some("8a6fc1069c4e639449233fbd0ce28e4cac288ba16c23939f60fd84d648e08b2a"),
         cpp_body_sha256: None,
         generator: Some("cpp-reference-2026-12-13: native/shaders/embed-hlsl.ps1"),
         wave: "W4",
@@ -1085,7 +1087,7 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
     },
     ShaderDesc {
         id: ShaderId::RtPathTrace,
-        display_name: "Opt-in path-tracing prototype (direct/indirect diffuse + specular)",
+        display_name: "Opt-in DXR path tracer (four RR signals)",
         source_path: "renderer/crates/shaders/hlsl/rt_path_trace.hlsl",
         source: RT_PATH_TRACE_HLSL,
         entry: PATH_TRACE_ENTRY,
@@ -1098,13 +1100,14 @@ pub static ALL_SHADERS: &[ShaderDesc] = &[
         cpp_body_sha256: None,
         generator: None,
         wave: "RES-PATHTRACE",
-        owner: "redstone-rt::path_trace (offscreen prototype)",
-        notes: "Rust-owned research prototype, no C++ oracle and no client/native consumer yet. \
+        owner: "redstone-rt::path_trace (opt-in client path)",
+        notes: "Rust-owned implementation, no C++ oracle. Opt-in client path since Stage A; when \
+                rt_path_trace=1 it owns final lighting and feeds a four-signal RR context. \
                 Traces the existing main + water TLASes, uses a block-grid geometric normal and a \
                 per-instance proxy material table, and writes four RGBA16F signals for AMD RR \
-                1.2.1: direct/indirect diffuse and direct/indirect specular. Water is a primary \
-                Fresnel reflector only; texture/normal-map/entity/material-grid shading is the \
-                next integration step. See docs/PATH-TRACING-PROTOTYPE-2026-12-14.md.",
+                1.2.1: direct/indirect diffuse and direct/indirect specular. Water/glass primary \
+                transport and block-albedo lookup are in; per-pixel texture/normal maps and TLAS \
+                entities remain gaps. See docs/PATH-TRACE-STAGE-C-2026-12-14.md.",
     },
 ];
 
@@ -2073,7 +2076,7 @@ mod tests {
         )));
         assert!(
             line.contains(
-                "sha256=bf0ea4ec027aed5a5b2277df2adde71af80efa8f497e2d511994e9d3482bd58d"
+                "sha256=8a6fc1069c4e639449233fbd0ce28e4cac288ba16c23939f60fd84d648e08b2a"
             )
         );
     }
