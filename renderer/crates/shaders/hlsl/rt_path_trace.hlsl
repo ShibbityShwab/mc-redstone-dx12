@@ -71,7 +71,10 @@
 //   t8 HitAttributeInstances: StructuredBuffer<HitAttributeInstance>, main-TLAS 16 B per instance
 //   t9 WaterHitAttributes: water-TLAS face records
 //   t10 WaterHitAttributeInstances: water-TLAS instance table
-//   b1 PathTraceHitAttributeCounts: uint2(main instance count, water instance count) root constants
+//   t11 BlockAtlas: Texture2D<float4>, the Minecraft block atlas SRV supplied by the Java
+//       adapter (Dx12GpuTextureView of AtlasIds.BLOCKS); NULL when unavailable
+//   b1 PathTraceHitAttributeCounts: uint4(main instance count, water instance count,
+//       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
 //   u0..u3 the four RGBA16F signal targets
 // ===========================================================================
 
@@ -106,11 +109,14 @@ cbuffer PathTraceConstants : register(b0)
     float4x4 CameraInvViewProj; // jittered/bobbed clip -> world; matches capture MVs + RR jitter
 };
 
-// Root constants b1 (`SetComputeRoot32BitConstants`, two DWORDs). A zero count means the family
+// Root constants b1 (`SetComputeRoot32BitConstants`, four DWORDs). A zero count means the family
 // has no attribute snapshot (or no faces) and keeps the explicit block-average material fallback.
+// z == 0 means no block-atlas SRV is bound (t11 is a NULL SRV) and the atlas sample is skipped.
+// w == 1 means the SRV format converts sRGB to linear on read; w == 0 means the texels are
+// sRGB-encoded (RGBA8_UNORM) and the shader applies the manual EOTF.
 cbuffer PathTraceHitAttributeCounts : register(b1)
 {
-    uint2 HitAttributeInstanceCounts; // x = main family, y = water family
+    uint4 HitAttributeInstanceCounts; // x = main family, y = water family, z = atlas, w = atlas-linear
 };
 
 RaytracingAccelerationStructure Scene : register(t0);
@@ -149,6 +155,10 @@ StructuredBuffer<HitAttributeRecord> HitAttributes : register(t7);
 StructuredBuffer<HitAttributeInstance> HitAttributeInstances : register(t8);
 StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);
 StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);
+// Minecraft block atlas (P-020c). UVs are Minecraft baked-quad atlas UVs: top-left origin,
+// +u right, +v down, already normalised to the stitched atlas. D3D12 `Load` row 0 is the top
+// row, so the V axis is used as-is (no flip). Only mip 0 is read (per-texel, nearest).
+Texture2D<float4> BlockAtlas : register(t11);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
@@ -379,6 +389,58 @@ float HitAttributeAttenuation(HitAttributesSample attributes)
     if (!attributes.valid) return 1.0;
     const float light = saturate(max(attributes.lightmap.x, attributes.lightmap.y));
     return saturate(attributes.brightness) * light;
+}
+
+// Exact piecewise sRGB EOTF for the RGBA8_UNORM atlas texels. Minecraft's stitched block
+// atlas keeps its PNG sRGB encoding; RenderPearl's GpuFormat has no sRGB variant, so the SRV is
+// R8G8B8A8_UNORM and the linear radiance path must decode explicitly. Skipped when the SRV
+// format already linearizes on read (b1.w == 1).
+float3 AtlasSrgbToLinear(float3 c)
+{
+    const float3 low = c / 12.92;
+    const float3 high = pow((c + 0.055) / 1.055, 2.4);
+    return lerp(low, high, step(0.04045, c));
+}
+
+// Minecraft atlas UV -> mip-0 texel coordinate. Top-left origin, +v down: D3D12 `Load` row 0
+// is the top row, so no V flip. UVs are clamped to the atlas and floored to the containing
+// texel (nearest, per-texel lookup; no mip/animation filtering yet).
+int2 AtlasTexelCoord(float2 uv, uint width, uint height)
+{
+    const float2 clamped = saturate(uv);
+    const int2 maximum = int2((int)width - 1, (int)height - 1);
+    return clamp(int2(floor(clamped * float2((float)width, (float)height))),
+                 int2(0, 0), maximum);
+}
+
+// Sample the stitched block atlas for a valid hit-attribute UV and return linear RGB times the
+// per-face RGB tint as diffuse albedo. Returns false (keep the caller's block-average albedo,
+// then apply only the tint) when the attributes are absent or no atlas SRV is bound.
+bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)
+{
+    albedo = float3(0.0, 0.0, 0.0);
+    if (!attributes.valid || HitAttributeInstanceCounts.z == 0u) return false;
+    uint atlasWidth;
+    uint atlasHeight;
+    BlockAtlas.GetDimensions(atlasWidth, atlasHeight);
+    if (atlasWidth == 0u || atlasHeight == 0u) return false;
+    const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);
+    const float4 atlasTexel = BlockAtlas.Load(int3(texel, 0));
+    float3 rgb = saturate(atlasTexel.rgb);
+    if (HitAttributeInstanceCounts.w == 0u) rgb = AtlasSrgbToLinear(rgb);
+    albedo = saturate(rgb * saturate(attributes.rgb));
+    return true;
+}
+
+// Atlas-sampled albedo when available; otherwise the exact previous per-face tint of the
+// block-average material lookup (no atlas -> unchanged fallback).
+void ResolveAtlasAlbedo(HitAttributesSample attributes, inout float3 albedo)
+{
+    float3 sampled;
+    if (SampleAtlasAlbedo(attributes, sampled))
+        albedo = sampled;
+    else if (attributes.valid)
+        albedo = saturate(albedo * saturate(attributes.rgb));
 }
 
 uint4 MaterialWord4(uint wordOffset, uint index)
@@ -1159,8 +1221,7 @@ void PathTraceRayGen()
                 float3 albR, f0R, emR;
                 float roughR;
                 LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
-                if (reflectionAttributes.valid)
-                    albR = saturate(albR * saturate(reflectionAttributes.rgb));
+                ResolveAtlasAlbedo(reflectionAttributes, albR);
                 float3 ddR, dsR;
                 AddDirect(Pr, Nr, -R, albR, roughR, f0R, true, rng, ddR, dsR);
                 radiance = ddR + dsR + emR;
@@ -1240,8 +1301,7 @@ void PathTraceRayGen()
                 float3 albT, f0T, emT;
                 float roughT;
                 LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
-                if (transmissionAttributes.valid)
-                    albT = saturate(albT * saturate(transmissionAttributes.rgb));
+                ResolveAtlasAlbedo(transmissionAttributes, albT);
                 float3 ddT, dsT;
                 AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true, rng, ddT, dsT);
                 radiance = ddT + dsT + emT;
@@ -1279,8 +1339,7 @@ void PathTraceRayGen()
             primaryInstance, opaque.primitive_index, opaque.barycentrics, false);
         N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));
         LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
-        if (primaryAttributes.valid)
-            albedo = saturate(albedo * saturate(primaryAttributes.rgb));
+        ResolveAtlasAlbedo(primaryAttributes, albedo);
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
     primaryDiffuseAlbedo = albedo;
@@ -1382,8 +1441,7 @@ void PathTraceRayGen()
         N = ResolveHitNormal(bounceAttributes, P, L, BlockFaceNormal(P, L));
         float3 bounceEmission;
         LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
-        if (bounceAttributes.valid)
-            albedo = saturate(albedo * saturate(bounceAttributes.rgb));
+        ResolveAtlasAlbedo(bounceAttributes, albedo);
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);

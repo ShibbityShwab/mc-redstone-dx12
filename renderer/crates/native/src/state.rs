@@ -1489,6 +1489,14 @@ pub(crate) struct Session {
     pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
     /// Scoped dynamic entity/particle proxy boxes uploaded by Java only while `rt_path_trace=1`.
     pub(crate) path_trace_entity_boxes: Vec<f32>,
+    /// Last `Dx12GpuTextureView` handle pushed by `dx12RtPathTraceSetAtlasSrv` (0 = none). The
+    /// handle is resolved to its persistent SRV at dispatch time; a stale/closed view simply
+    /// resolves to `None` and keeps the block-average fallback.
+    pub(crate) path_trace_atlas_view: u64,
+    /// Last atlas view handle that produced the one-shot native binding evidence line.
+    pub(crate) path_trace_atlas_logged: u64,
+    /// One-shot warning for a non-zero atlas handle that did not resolve to a texture SRV.
+    pub(crate) path_trace_atlas_warned: bool,
     /// The `rt_lighting` latch pushed by `dx12RtxLightingConfigure`.
     pub(crate) rt_lighting_mode: bool,
     /// The W4.7 shared G-buffer guide set (`dx12RtGbufferConfigure/Frame/Status`).
@@ -1605,6 +1613,9 @@ impl Session {
             rt_path_trace: None,
             rt_path_trace_rr_outputs: None,
             path_trace_entity_boxes: Vec::new(),
+            path_trace_atlas_view: 0,
+            path_trace_atlas_logged: 0,
+            path_trace_atlas_warned: false,
             rt_lighting_mode: false,
             gbuffer,
             rt_surface_class: redstone_rt::surface_class::SurfaceClassRuntime::new(),
@@ -3798,6 +3809,27 @@ impl Bridge {
         Ok(())
     }
 
+    /// `dx12RtPathTraceSetAtlasSrv`: remember the Java `Dx12GpuTextureView.handle()` of the
+    /// stitched Minecraft block atlas for the opt-in path tracer (0 = unavailable/unbound).
+    ///
+    /// The handle is not a raw SRV pointer: it is the native `Object::TextureView` registry
+    /// handle returned by `Dx12GpuTextureView.handle()`. At dispatch time the bridge resolves it
+    /// to that view's persistent SRV and copies the descriptor from the view heap's CPU mirror
+    /// into the path-trace set. The Java adapter re-resolves the atlas every frame (and passes 0
+    /// while the atlas is still loading or after an atlas reload closes the view), so a stale
+    /// handle can never latch: resolution failure just keeps the block-average fallback.
+    fn rt_path_trace_set_atlas_srv(&mut self, view_handle: u64) -> Result<(), BridgeError> {
+        let session = self.ensure_session_mut()?;
+        if session.path_trace_atlas_view != view_handle {
+            session.path_trace_atlas_view = view_handle;
+            session.path_trace_atlas_warned = false;
+        }
+        if view_handle == 0 {
+            session.path_trace_atlas_logged = 0;
+        }
+        Ok(())
+    }
+
     /// `dx12RtDispatchPathTrace`: record the opt-in path-tracing prototype dispatch.
     ///
     /// Stage-A wiring: four caller-owned RGBA16F signal targets, the caller's
@@ -3837,6 +3869,33 @@ impl Bridge {
         if !ensure_path_trace_pipeline(session)? {
             return Ok(false);
         }
+        // Resolve the Java block-atlas view handle pushed by `dx12RtPathTraceSetAtlasSrv`.
+        // A zero/closed/stale handle is simply "no atlas" and keeps the block-average fallback.
+        let atlas_handle = session.path_trace_atlas_view;
+        let atlas_binding = resolve_path_trace_atlas(objects, atlas_handle);
+        if atlas_binding.is_none() && atlas_handle != 0 && !session.path_trace_atlas_warned {
+            session.path_trace_atlas_warned = true;
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtDispatchPathTrace: atlas view handle \
+                     0x{atlas_handle:016X} did not resolve to a texture SRV; keeping the \
+                     block-average material fallback"
+                ),
+            );
+        }
+        if let Some(binding) = atlas_binding {
+            if session.path_trace_atlas_logged != atlas_handle {
+                session.path_trace_atlas_logged = atlas_handle;
+                evidence(format!(
+                    "[dx12-native] path-trace atlas SRV bound: handle=0x{atlas_handle:016X} \
+                     size={}x{} format={} hardware_linear={} (copied from the view-heap CPU mirror \
+                     into path-trace t11)",
+                    binding.width, binding.height, binding.format.0, binding.srv.hardware_linear
+                ));
+            }
+        }
+        let atlas = atlas_binding.map(|binding| binding.srv);
         let encoder = encoders.get_mut(ctx)?;
         let Session {
             device,
@@ -3920,6 +3979,7 @@ impl Bridge {
             pipeline,
             rt,
             hit_attributes,
+            atlas,
             targets,
             uniforms,
             uniform_offset,
@@ -9712,6 +9772,54 @@ pub(crate) fn rt_dispatch_reflections(
             camera_z,
         )
     })
+}
+
+/// Resolved block-atlas view for one path-trace dispatch: the persistent SRV's CPU-readable
+/// mirror plus its dimensions/format for the one-shot binding evidence line.
+#[derive(Clone, Copy)]
+struct PathTraceAtlasBinding {
+    srv: redstone_rt::path_trace::PathTraceAtlasSrv,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+}
+
+/// Resolve a Java `Dx12GpuTextureView` handle to its persistent texture SRV copy source.
+///
+/// `Dx12GpuTextureView.handle()` is the native `Object::TextureView` registry handle, not a raw
+/// `D3D12_CPU_DESCRIPTOR_HANDLE`. Only a live SRV in the session view heap (whose CPU mirror is
+/// a legal `CopyDescriptorsSimple` source) resolves; anything else is `None` (fallback).
+fn resolve_path_trace_atlas(
+    objects: &HandleTable<Object>,
+    handle: u64,
+) -> Option<PathTraceAtlasBinding> {
+    if handle == 0 {
+        return None;
+    }
+    let object = objects.get(handle).ok()?;
+    let Object::TextureView { view, texture } = object else {
+        return None;
+    };
+    if view.kind() != redstone_gpu::ViewKind::Srv {
+        return None;
+    }
+    let descriptor = view.copy_source()?;
+    let Object::Texture(source) = objects.get(*texture).ok()? else {
+        return None;
+    };
+    let description = source.description();
+    Some(PathTraceAtlasBinding {
+        srv: redstone_rt::path_trace::PathTraceAtlasSrv::new(descriptor, view.format()),
+        width: description.width(),
+        height: description.height(),
+        format: view.format(),
+    })
+}
+
+/// `dx12RtPathTraceSetAtlasSrv`: remember the Java block-atlas `Dx12GpuTextureView` handle for
+/// the opt-in path tracer (0 = unavailable). Consumed by the next `dx12RtDispatchPathTrace`.
+pub(crate) fn rt_path_trace_set_atlas_srv(view_handle: u64) -> Result<(), BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_set_atlas_srv(view_handle))
 }
 
 /// `dx12RtPathTraceSetEntityBoxes`: scoped dynamic entity/particle proxy upload (opt-in only).

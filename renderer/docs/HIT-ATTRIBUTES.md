@@ -411,3 +411,13 @@ cargo check -p redstone-native --offline           # finished
   inverse-transpose. Degenerate normals fall back to `BlockFaceNormal`.
 * `path_trace_gpu.rs` still does not read back a debug UV/normal/ID target; the audit's full
   known-quad readback fixture remains open GPU work.
+
+### 8.6 P-020c update (block-atlas sampling, 2026-12-20)
+
+The interpolated UV from §8.3 is now sampled from the real stitched `minecraft:blocks` atlas
+through `Texture2D<float4> BlockAtlas : register(t11)`; see
+[P-020c-ATLAS.md](P-020c-ATLAS.md) for the Java/JNI/native bridge, the added descriptor and
+root-constant slots, the sRGB/UV conventions, and the residual alpha/mip limitations. The
+statements above that "no texture is sampled" and that UV is only carried for a future
+sampler describe the P-020b checkpoint and are superseded by that document. The block-average
+material lookup remains the explicit fallback when attributes or the atlas are absent.

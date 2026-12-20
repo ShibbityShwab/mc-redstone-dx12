@@ -150,3 +150,20 @@ been measured in-world. Default-on needs an A/B at max quality (res_div 1 and 2,
   frame of a new epoch), so the gate flickers to zero briefly every `holdout_epoch` frames.
 * No runtime evidence yet — all tests are CPU/source contracts; HLSL compilation is covered by
   `cargo test -p redstone-shaders --offline` on this machine.
+
+## First in-world A/B (2026-12-20, after this tuning)
+
+Lead ran `DX12_NRC_PATH_BRIDGE=1` on the max-quality build with a **420-frame warmup** scenario
+(`bench/scenarios/max-quality-nrc-bridge-420.json`, tag `fleet-nrc-bridge-420`), DLL `5d5426…`,
+`nrc_res_div=1, nrc_gain=100`, signed-add driver fix in place. The bridge ran every frame
+(`pathTrace=909/913, nrcPath=909/909`, 42.5 rendered fps) and the 420-frame warmup allowed the
+240-training-frame ramp/confidence gate to open. **The capture still shows blocky ghost/smear
+patches on the stone wall** (`bench/matrix-fleet-nrc-bridge-420-path-trace-nrc-bridge-420.png`)
+compared with the clean `rt_nrc=0` control. The conservative bound reduced the brightness lift
+but did not eliminate structured prediction error on this scene.
+
+Conclusion: the bridge stays **off by default** (`DX12_NRC_PATH_BRIDGE=1` opt-in only); the default
+path trace logs `rt_nrc effective=off on path-traced frames: experimental NRC bridge disabled by
+default`. Next investigation should focus on path-space normalization of the training target and
+prediction / blending in the path preview's display-referred composite (rather than tightening
+bounds further, which only hides the contribution). Hybrid NRC remains active and unchanged.

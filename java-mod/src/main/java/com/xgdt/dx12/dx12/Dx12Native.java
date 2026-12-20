@@ -274,6 +274,20 @@ public final class Dx12Native {
      */
     public static native void dx12RtPathTraceSetEntityBoxes(float[] boxes, int count);
 
+    /**
+     * Opt-in path-tracer block-atlas binding (ABI v2 addition, P-020c): the native
+     * {@code Dx12GpuTextureView} registry handle of the stitched Minecraft block atlas
+     * ({@code Minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).getTexture()
+     * .textureView()} cast to {@code Dx12GpuTextureView}; its {@code handle()}, <em>not</em> a
+     * raw descriptor pointer). {@code 0} means the atlas is unavailable (loading, reloaded or
+     * not a Dx12 view): the next {@code dx12RtDispatchPathTrace} then binds a NULL SRV at
+     * {@code t11} and keeps the block-average material fallback unchanged. The adapter calls
+     * this every frame while {@code rt_path_trace=1}; the native bridge copies the view's
+     * persistent SRV into the path-trace descriptor set, so the view must stay alive until the
+     * following dispatch has been recorded.
+     */
+    public static native void dx12RtPathTraceSetAtlasSrv(long atlasViewHandle);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

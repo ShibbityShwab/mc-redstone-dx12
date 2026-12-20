@@ -66,8 +66,8 @@ pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 /// Path-tracing prototype SRVs (`t0` main TLAS, `t1` water TLAS, `t2` proxy materials,
 /// `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `t6` entity proxies,
 /// `t7,t8` main hit-attribute records/instance table, `t9,t10` water hit-attribute
-/// records/instance table).
-pub const PATH_TRACE_SRV_COUNT: u32 = 11;
+/// records/instance table, `t11` Minecraft block atlas `Texture2D<float4>`).
+pub const PATH_TRACE_SRV_COUNT: u32 = 12;
 /// First descriptor slot of the four path-trace signal UAVs (`u0..u3`).
 pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;
 /// Descriptor slots of the path-trace hit-attribute SRV pair per TLAS family. The slot index in
@@ -79,7 +79,10 @@ pub const PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES: u32 = 8;
 pub const PATH_TRACE_WATER_ATTRIBUTE_DATA: u32 = 9;
 /// Water hit-attribute instance table (`t10`).
 pub const PATH_TRACE_WATER_ATTRIBUTE_INSTANCES: u32 = 10;
-/// Path-tracing prototype: descriptors per set (11 SRVs `t0..t10` + 4 UAVs `u0..u3`).
+/// Minecraft block atlas SRV (`t11`), a `Texture2D<float4>` supplied by the Java adapter from
+/// `Dx12GpuTextureView.handle()` and copied from the view's CPU-readable descriptor mirror.
+pub const PATH_TRACE_ATLAS_SRV: u32 = 11;
+/// Path-tracing prototype: descriptors per set (12 SRVs `t0..t11` + 4 UAVs `u0..u3`).
 pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + 4;
 /// Bytes per path-trace hit-attribute record (mirrors `HIT_ATTRIBUTE_RECORD_BYTES`).
 pub const PATH_TRACE_ATTRIBUTE_RECORD_STRIDE: u32 =
@@ -163,16 +166,18 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
-/// Path-trace `t0..t6` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
-/// material data, scoped dynamic entity/particle proxies) plus `t7..t10` (main/water
-/// hit-attribute record stream and instance table SRVs).
+/// Path-trace `t0..t11` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
+/// material data, scoped dynamic entity/particle proxies, main/water hit-attribute record stream
+/// and instance table SRVs, and the Minecraft block atlas).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
-/// Path-trace root constants `b1` (`uint2`: main and water hit-attribute instance counts).
+/// Path-trace root constants `b1` (`uint4`: main/water hit-attribute instance counts and the
+/// atlas availability/encoding flags).
 pub const PATH_TRACE_ROOT_ATTRIBUTE_COUNTS: u32 = 3;
-/// DWORDs in the path-trace root-constant block (`uint2` = main count, water count).
-pub const PATH_TRACE_ATTRIBUTE_COUNT_DWORDS: u32 = 2;
+/// DWORDs in the path-trace root-constant block (`uint4` = main count, water count, atlas bound,
+/// atlas hardware-linearized-on-read flag).
+pub const PATH_TRACE_ATTRIBUTE_COUNT_DWORDS: u32 = 4;
 
 /// Maximum per-instance proxy materials the prototype's fixed upload buffer can carry.
 pub const PATH_TRACE_MATERIAL_CAPACITY: usize = 4096;
@@ -1329,7 +1334,7 @@ impl PathTracePipeline {
             zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t10/u0..u3/b1 note={} heap={} materialCapacity={} materialSets={} \
+             rootSig=b0/t0..t11/u0..u3/b1 note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,
@@ -1386,7 +1391,7 @@ impl PathTracePipeline {
         &self.parts.sbt_layout
     }
 
-    /// Descriptor heap (three sets x fifteen descriptors).
+    /// Descriptor heap (three sets x sixteen descriptors).
     pub const fn heap(&self) -> &DescriptorHeap {
         &self.parts.heap
     }
@@ -1774,7 +1779,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
@@ -1855,19 +1860,20 @@ mod tests {
 
     #[test]
     fn path_trace_hit_attribute_descriptors_and_root_constants_are_pinned() {
-        assert_eq!(PATH_TRACE_SRV_COUNT, 11);
-        assert_eq!(PATH_TRACE_UAV_BASE, 11);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 12);
+        assert_eq!(PATH_TRACE_UAV_BASE, 12);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
+        assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
-        assert_eq!(PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, 2);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, 4);
 
-        // Root parameter 1 is one SRV table t0..t10 covering the TLASes, materials, lights/grid,
-        // LabPBR lookup, entity proxies and the two hit-attribute pairs.
+        // Root parameter 1 is one SRV table t0..t11 covering the TLASes, materials, lights/grid,
+        // LabPBR lookup, entity proxies, the two hit-attribute pairs and the block atlas.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_SRVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -1876,7 +1882,7 @@ mod tests {
             }
             _ => panic!("path-trace SRV root parameter must be a descriptor table"),
         }
-        // Root parameter 2 is the u0..u3 UAV table, starting at descriptor slot 11.
+        // Root parameter 2 is the u0..u3 UAV table, starting at descriptor slot 12.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_UAVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -1888,11 +1894,12 @@ mod tests {
         assert_eq!(
             PATH_TRACE_UAV_BASE + 4,
             PATH_TRACE_DESCRIPTORS,
-            "UAV descriptors must fill the set exactly after the 11 SRVs"
+            "UAV descriptors must fill the set exactly after the 12 SRVs"
         );
-        // Root parameter 3 carries the main/water attribute instance counts as uint2 root
-        // constants in b1. The counts are what let the shader fall back without an SRV read when
-        // a family has no snapshot and keep its instance-table indexing in bounds otherwise.
+        // Root parameter 3 carries the main/water attribute instance counts plus the atlas
+        // availability/encoding flags as uint4 root constants in b1. The counts are what let the
+        // shader fall back without an SRV read when a family has no snapshot and keep its
+        // instance-table indexing in bounds otherwise; the atlas flags gate the t11 sample.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_ATTRIBUTE_COUNTS as usize] {
             ParamSpec::Constants { register, count } => {
                 assert_eq!(register, 1);

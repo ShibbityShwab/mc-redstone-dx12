@@ -26,6 +26,7 @@ use redstone_diag::{counter, evidence};
 use redstone_gpu::cmd::{CommandContext, ForeignDispatch};
 use redstone_gpu::contracts::StrideBytes;
 use redstone_gpu::descriptor::DescriptorWriter;
+use redstone_gpu::heap::CpuReadableDescriptor;
 use redstone_gpu::resource::{
     Buffer, ResourceUse, SrvViewDescription, Texture, UavViewDescription,
 };
@@ -34,12 +35,17 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_DISPATCH_RAYS_DESC, D3D12_GPU_VIRTUAL_ADDRESS_RANGE,
     D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE, ID3D12GraphicsCommandList4,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_BC1_UNORM_SRGB,
+    DXGI_FORMAT_BC2_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_BC7_UNORM_SRGB,
+    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+};
 use windows::core::Interface;
 
 use crate::accel::{AccelScene, HitAttributeBinding};
 use crate::dxr::DxrError;
 use crate::rtpso::{
-    PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
+    PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
     PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
     PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_PAYLOAD_BYTES,
     PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
@@ -406,6 +412,93 @@ impl<'a> PathTraceTargets<'a> {
     }
 }
 
+/// Optional Minecraft block-atlas SRV for the path-trace dispatch (`t11`).
+///
+/// The descriptor is copied from a CPU-readable mirror into the pipeline's own shader-visible
+/// descriptor set at `PATH_TRACE_ATLAS_SRV`; the pipeline never owns the atlas texture. The
+/// Java adapter passes `Dx12GpuTextureView.handle()` (`Dx12Object*`, not a raw descriptor
+/// pointer) to `dx12RtPathTraceSetAtlasSrv`; the native bridge resolves that handle to a
+/// persistent texture view and hands its `copy_source()` here. When the view disappears the
+/// handle resolves to `None` and the shader keeps the block-average material fallback.
+#[derive(Clone, Copy)]
+pub struct PathTraceAtlasSrv {
+    /// CPU-readable descriptor in the session view heap's mirror (never the shader-visible heap).
+    pub descriptor: CpuReadableDescriptor,
+    /// True when the SRV format performs sRGB -> linear conversion on read, so the shader must
+    /// NOT apply the manual sRGB EOTF a second time.
+    pub hardware_linear: bool,
+}
+
+impl PathTraceAtlasSrv {
+    /// Build the atlas binding, recording whether the DXGI view format linearizes on read.
+    pub fn new(descriptor: CpuReadableDescriptor, format: DXGI_FORMAT) -> Self {
+        Self {
+            descriptor,
+            hardware_linear: format_is_srgb(format),
+        }
+    }
+}
+
+/// Whether a DXGI view format converts sRGB texels to linear on read.
+///
+/// `GpuFormat` (the RenderPearl surface used by `Dx12GpuTexture`) has no sRGB variants, so the
+/// stitched block atlas is currently `R8G8B8A8_UNORM`: the texels stay sRGB-encoded and the
+/// shader applies the manual EOTF. A future sRGB view format still works through the root
+/// constant flag and skips the manual decode.
+pub fn format_is_srgb(format: DXGI_FORMAT) -> bool {
+    matches!(
+        format,
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            | DXGI_FORMAT_BC1_UNORM_SRGB
+            | DXGI_FORMAT_BC2_UNORM_SRGB
+            | DXGI_FORMAT_BC3_UNORM_SRGB
+            | DXGI_FORMAT_BC7_UNORM_SRGB
+    )
+}
+
+/// CPU mirror of the shader's Minecraft atlas UV -> mip-0 texel mapping.
+///
+/// Minecraft's baked-quad UVs have a top-left origin with +v pointing down the sprite; D3D12
+/// texture row 0 is the top row and `Load` uses `(x, y)` with the same row order, so there is
+/// NO V flip. UVs are clamped to the atlas, then scaled by the atlas dimensions and floored to
+/// the containing texel (nearest, per-texel lookup on mip 0).
+pub fn atlas_texel_coord(uv: [f32; 2], width: u32, height: u32) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 || !uv[0].is_finite() || !uv[1].is_finite() {
+        return None;
+    }
+    let u = uv[0].clamp(0.0, 1.0);
+    let v = uv[1].clamp(0.0, 1.0);
+    let x = (u * width as f32).floor().min((width - 1) as f32) as u32;
+    let y = (v * height as f32).floor().min((height - 1) as f32) as u32;
+    Some((x, y))
+}
+
+/// CPU mirror of the shader's piecewise sRGB EOTF (`AtlasSrgbToLinear` in `rt_path_trace.hlsl`).
+pub fn atlas_srgb_to_linear(component: f32) -> f32 {
+    let c = component.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// CPU mirror of the shader's sampled-atlas diffuse albedo: linear RGB times the per-face tint.
+pub fn atlas_albedo(texel_rgb: [f32; 3], tint: [f32; 3], hardware_linear: bool) -> [f32; 3] {
+    let mut out = [0.0f32; 3];
+    for channel in 0..3 {
+        let sampled = texel_rgb[channel].clamp(0.0, 1.0);
+        let linear = if hardware_linear {
+            sampled
+        } else {
+            atlas_srgb_to_linear(sampled)
+        };
+        out[channel] = (linear * tint[channel].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    }
+    out
+}
+
 /// Record the offscreen path-trace dispatch on the caller's open list.
 ///
 /// Preconditions are typed errors, mirroring the existing water-reflection pass: no main TLAS,
@@ -419,6 +512,7 @@ pub fn dispatch(
     pipeline: &PathTracePipeline,
     scene: &AccelScene,
     hit_attributes: HitAttributeBinding<'_>,
+    atlas: Option<PathTraceAtlasSrv>,
     targets: PathTraceTargets<'_>,
     uniforms: &Buffer,
     uniform_offset: u32,
@@ -620,6 +714,17 @@ pub fn dispatch(
             water_instances,
             &water_instance_view,
         )?;
+        // Minecraft block atlas (`t11`): copy the adapter's persistent view descriptor from its
+        // CPU-readable mirror into this set. With no atlas the slot is an explicit NULL SRV and
+        // the root constant disables the shader sample, so the block-average fallback is kept.
+        if let Some(atlas) = atlas {
+            writer.copy_from(
+                heap_slot(set, PATH_TRACE_ATLAS_SRV, PATH_TRACE_DESCRIPTORS),
+                atlas.descriptor,
+            )?;
+        } else {
+            writer.write_null_srv(heap_slot(set, PATH_TRACE_ATLAS_SRV, PATH_TRACE_DESCRIPTORS))?;
+        }
         for (index, texture) in targets.all().iter().enumerate() {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
@@ -673,7 +778,12 @@ pub fn dispatch(
                     PATH_TRACE_DESCRIPTORS,
                 ))?,
             );
-            let attribute_counts = [main_count, water_count];
+            let attribute_counts = [
+                main_count,
+                water_count,
+                u32::from(atlas.is_some()),
+                u32::from(atlas.is_some_and(|atlas| atlas.hardware_linear)),
+            ];
             debug_assert_eq!(
                 attribute_counts.len() as u32,
                 PATH_TRACE_ATTRIBUTE_COUNT_DWORDS
@@ -1773,19 +1883,20 @@ mod tests {
     #[test]
     fn hit_attribute_srv_and_shading_contract_is_pinned() {
         use crate::rtpso::{
-            PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, PATH_TRACE_ATTRIBUTE_RECORD_STRIDE,
-            PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
-            PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
-            PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
-            PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+            PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
+            PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
+            PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
+            PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
+            PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
         };
-        assert_eq!(PATH_TRACE_SRV_COUNT, 11);
+        assert_eq!(PATH_TRACE_SRV_COUNT, 12);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
-        assert_eq!(PATH_TRACE_UAV_BASE, 11);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
+        assert_eq!(PATH_TRACE_ATLAS_SRV, 11);
+        assert_eq!(PATH_TRACE_UAV_BASE, 12);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 16);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
         assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
@@ -1794,7 +1905,7 @@ mod tests {
             redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
         for token in [
             "cbuffer PathTraceHitAttributeCounts : register(b1)",
-            "uint2 HitAttributeInstanceCounts;",
+            "uint4 HitAttributeInstanceCounts;",
             "struct HitAttributeRecord",
             "float4 uv01;",
             "float4 uv23;",
@@ -1810,6 +1921,7 @@ mod tests {
             "StructuredBuffer<HitAttributeInstance> HitAttributeInstances : register(t8);",
             "StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);",
             "StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);",
+            "Texture2D<float4> BlockAtlas : register(t11);",
             "HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,",
             "if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;",
             "const uint face = primitiveIndex >> 1u;",
@@ -1829,11 +1941,25 @@ mod tests {
             "float HitAttributeAttenuation(HitAttributesSample attributes)",
             "if (!attributes.valid) return 1.0;",
             "return saturate(attributes.brightness) * light;",
-            // Primary shading uses the per-face tint, geometric normal and baked attenuation,
-            // while the block-average material lookup and BlockFaceNormal stay the fallback.
+            // Atlas sampling helpers: GetDimensions + mip-0 Load, no V flip, sRGB EOTF only when
+            // the SRV format does not linearize on read, linear RGB x per-face tint.
+            "float3 AtlasSrgbToLinear(float3 c)",
+            "int2 AtlasTexelCoord(float2 uv, uint width, uint height)",
+            "bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)",
+            "void ResolveAtlasAlbedo(HitAttributesSample attributes, inout float3 albedo)",
+            "if (!attributes.valid || HitAttributeInstanceCounts.z == 0u) return false;",
+            "BlockAtlas.GetDimensions(atlasWidth, atlasHeight);",
+            "const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);",
+            "const float4 atlasTexel = BlockAtlas.Load(int3(texel, 0));",
+            "if (HitAttributeInstanceCounts.w == 0u) rgb = AtlasSrgbToLinear(rgb);",
+            "albedo = saturate(rgb * saturate(attributes.rgb));",
+            "if (SampleAtlasAlbedo(attributes, sampled))",
+            "albedo = saturate(albedo * saturate(attributes.rgb));",
+            // Primary shading uses the sampled-then-tinted albedo, geometric normal and baked
+            // attenuation, while the block-average lookup and BlockFaceNormal stay the fallback.
             "const HitAttributesSample primaryAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));",
-            "albedo = saturate(albedo * saturate(primaryAttributes.rgb));",
+            "ResolveAtlasAlbedo(primaryAttributes, albedo);",
             "primaryAttenuation = HitAttributeAttenuation(primaryAttributes);",
             "directDiffuse *= primaryAttenuation;",
             "directSpecular *= primaryAttenuation;",
@@ -1841,6 +1967,9 @@ mod tests {
             "const HitAttributesSample waterAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);",
             "LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);",
+            "ResolveAtlasAlbedo(reflectionAttributes, albR);",
+            "ResolveAtlasAlbedo(transmissionAttributes, albT);",
+            "ResolveAtlasAlbedo(bounceAttributes, albedo);",
         ] {
             assert!(
                 shader.contains(token),
@@ -1850,7 +1979,8 @@ mod tests {
         // Fallback paths are explicit: absent counts/faces return before any table read, and the
         // global normal/attenuation are only overridden for a valid attribute sample.
         assert!(shader.contains("if (!attributes.valid) return 1.0;"));
-        assert!(shader.contains("if (primaryAttributes.valid)"));
+        assert!(shader.contains("else if (attributes.valid)"));
+        assert!(shader.contains("ResolveAtlasAlbedo(primaryAttributes, albedo);"));
 
         // Native dispatch must pass the hit-attribute binding borrowed from the active TLAS slot.
         let native_state = std::fs::read_to_string(concat!(
@@ -1876,12 +2006,123 @@ mod tests {
             "PATH_TRACE_ROOT_ATTRIBUTE_COUNTS",
             "pipeline.attribute_data_fallback()",
             "pipeline.attribute_instances_fallback()",
+            "writer.copy_from(",
+            "PATH_TRACE_ATLAS_SRV",
+            "writer.write_null_srv(",
+            "u32::from(atlas.is_some())",
         ] {
             assert!(
                 dispatch_source.contains(token),
                 "path_trace dispatch missing attribute binding token: {token}"
             );
         }
+    }
+
+    #[test]
+    fn block_atlas_uv_mapping_is_top_left_without_v_flip() {
+        // Minecraft baked-quad UVs are top-left origin with +v down the sprite; D3D12 texture row
+        // 0 is also the top row, so v=0 must map to y=0 (no flip). Pin the four corners, texel
+        // centres, clamping and the empty/non-finite rejection.
+        assert_eq!(atlas_texel_coord([0.0, 0.0], 64, 32), Some((0, 0)));
+        assert_eq!(atlas_texel_coord([1.0, 1.0], 64, 32), Some((63, 31)));
+        assert_eq!(
+            atlas_texel_coord([0.5 / 64.0, 0.5 / 32.0], 64, 32),
+            Some((0, 0))
+        );
+        assert_eq!(
+            atlas_texel_coord([2.5 / 64.0, 1.5 / 32.0], 64, 32),
+            Some((2, 1))
+        );
+        assert_eq!(atlas_texel_coord([-1.0, -1.0], 64, 32), Some((0, 0)));
+        assert_eq!(atlas_texel_coord([2.0, 2.0], 64, 32), Some((63, 31)));
+        assert_eq!(atlas_texel_coord([0.5, 0.5], 0, 32), None);
+        assert_eq!(atlas_texel_coord([0.5, 0.5], 64, 0), None);
+        assert_eq!(atlas_texel_coord([f32::NAN, 0.5], 64, 32), None);
+        // A texel one row down (y=1) is below the top row on screen: v grows downward.
+        let (_, top) = atlas_texel_coord([0.01, 0.01], 64, 32).unwrap();
+        let (_, below) = atlas_texel_coord([0.01, 0.04], 64, 32).unwrap();
+        assert_eq!((top, below), (0, 1));
+    }
+
+    #[test]
+    fn block_atlas_srgb_decode_tint_and_format_flags_match_shader() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+        // Exact piecewise sRGB EOTF endpoints and the 0.5 reference value.
+        assert_eq!(atlas_srgb_to_linear(0.0), 0.0);
+        assert_eq!(atlas_srgb_to_linear(1.0), 1.0);
+        assert!((atlas_srgb_to_linear(0.5) - 0.21404).abs() < 2.0e-4);
+        assert!((atlas_srgb_to_linear(0.04045) - 0.04045 / 12.92).abs() < 1.0e-6);
+        // UNORM atlas text: manual decode then per-face tint. sRGB view format: hardware already
+        // linearized, so the shader must not decode a second time.
+        let unorm = atlas_albedo([0.5, 0.5, 0.5], [1.0, 0.5, 0.25], false);
+        let hw = atlas_albedo([0.5, 0.5, 0.5], [1.0, 0.5, 0.25], true);
+        assert!((unorm[0] - 0.21404).abs() < 2.0e-4);
+        assert!((unorm[1] - 0.10702).abs() < 2.0e-4);
+        assert!((unorm[2] - 0.05351).abs() < 2.0e-4);
+        assert!((hw[0] - 0.5).abs() < 1.0e-6);
+        assert!((hw[1] - 0.25).abs() < 1.0e-6);
+        assert!((hw[2] - 0.125).abs() < 1.0e-6);
+        // RenderPearl's GpuFormat has no sRGB variant: the block atlas is RGBA8_UNORM.
+        assert!(!format_is_srgb(DXGI_FORMAT_R8G8B8A8_UNORM));
+        assert!(format_is_srgb(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB));
+        assert!(format_is_srgb(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
+    }
+
+    #[test]
+    fn path_trace_atlas_bridge_tokens_are_pinned() {
+        // Java -> JNI -> native state -> rt dispatch -> shader. Every link is named so a silent
+        // removal of the atlas hand-off fails this CPU-only source contract.
+        let java_native = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        ))
+        .expect("read Dx12Native.java");
+        for token in ["public static native void dx12RtPathTraceSetAtlasSrv(long atlasViewHandle);"]
+        {
+            assert!(
+                java_native.contains(token),
+                "Dx12Native.java missing atlas ABI token: {token}"
+            );
+        }
+        let driver = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12RtShadowDriver.java"
+        ))
+        .expect("read Dx12RtShadowDriver.java");
+        for token in [
+            "getAtlasOrThrow(AtlasIds.BLOCKS)",
+            "instanceof Dx12GpuTextureView",
+            "Dx12Native.dx12RtPathTraceSetAtlasSrv(",
+            "path-trace block atlas SRV bound",
+        ] {
+            assert!(
+                driver.contains(token),
+                "Dx12RtShadowDriver.java missing atlas bridge token: {token}"
+            );
+        }
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read native state.rs");
+        for token in [
+            "fn rt_path_trace_set_atlas_srv",
+            "path_trace_atlas_view",
+            "view.copy_source()",
+            "redstone_rt::path_trace::PathTraceAtlasSrv::new(",
+            "path-trace atlas SRV bound",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state.rs missing atlas bridge token: {token}"
+            );
+        }
+        let exports = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/exports/w4.rs"
+        ))
+        .expect("read native exports/w4.rs");
+        assert!(exports.contains("Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetAtlasSrv"));
     }
 
     #[test]

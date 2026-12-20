@@ -237,6 +237,27 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetEnti
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+// ABI v2 (P-020c): block-atlas TextureView handle for the opt-in path tracer (0 = unavailable).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetAtlasSrv(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    atlasViewHandle: jlong,
+) {
+    env.with_env(|_env| -> JniResult<()> {
+        if let Err(error) =
+            crate::state::rt_path_trace_set_atlas_srv(crate::state::as_handle(atlasViewHandle))
+        {
+            redstone_diag::log(
+                redstone_diag::Level::Warn,
+                format!("[dx12-native] dx12RtPathTraceSetAtlasSrv: {error}"),
+            );
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 // Dispatches water reflections (one ray per water pixel) into an RGBA16F UAV.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtDispatchReflections(

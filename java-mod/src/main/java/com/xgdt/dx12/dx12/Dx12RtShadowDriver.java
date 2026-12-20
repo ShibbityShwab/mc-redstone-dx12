@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import java.nio.ByteBuffer;
@@ -20,7 +21,9 @@ import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.permissions.PermissionSet;
 import org.joml.Matrix4f;
@@ -676,6 +679,9 @@ public final class Dx12RtShadowDriver {
     private final Dx12PathTracePass pathTrace = new Dx12PathTracePass();
     private long pathTraceOk;
     private long pathTraceFail;
+    /** Last block-atlas view handle logged as bound to the path tracer (0 = none logged). */
+    private long pathTraceAtlasLoggedHandle = -1L;
+    private boolean pathTraceAtlasWarnLogged;
 
     private long frameIndex;
     private long lastNanos;
@@ -1745,6 +1751,9 @@ public final class Dx12RtShadowDriver {
             pf.sceneColorCopyView = sceneView.handle();
             pf.uniformBuffer = this.uniformBuffer.handle();
             pf.uniformSlot = slot;
+            // P-020c: hand the stitched vanilla block atlas SRV to the native path tracer every
+            // frame. 0 while the atlas is loading/unavailable keeps the block-average fallback.
+            Dx12Native.dx12RtPathTraceSetAtlasSrv(ensurePathTraceAtlasView(minecraft));
             if (this.pathTrace.run(ctx, color, sceneTex, sceneView, pf)) {
                 this.pathTraceOk++;
                 return true;
@@ -1760,6 +1769,63 @@ public final class Dx12RtShadowDriver {
             }
         }
         return false;
+    }
+
+    /**
+     * Resolve the stitched {@code minecraft:blocks} atlas view for the path tracer (P-020c).
+     *
+     * <p>The atlas is looked up every frame on purpose: the first frames after world join race
+     * the atlas upload (no view yet), and a resource reload replaces the view. The returned
+     * value is {@link Dx12GpuTextureView#handle()} — the native {@code Object::TextureView}
+     * registry handle, not a raw SRV descriptor pointer; the native bridge resolves it to the
+     * view's persistent SRV and copies it into the path-trace set. {@code 0} means unavailable,
+     * which keeps the exact block-average fallback.
+     */
+    private long ensurePathTraceAtlasView(Minecraft minecraft) {
+        if (minecraft == null) {
+            return 0L;
+        }
+        try {
+            TextureAtlas atlas = minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
+            GpuTextureView view = atlas.getTexture().textureView();
+            if (!(view instanceof Dx12GpuTextureView dx12View)) {
+                if (!this.pathTraceAtlasWarnLogged) {
+                    this.pathTraceAtlasWarnLogged = true;
+                    System.err.println(TAG + " path-trace block atlas view is not a Dx12 view ("
+                        + (view == null ? "null" : view.getClass().getName())
+                        + "); block-average material fallback kept");
+                    System.err.flush();
+                }
+                return 0L;
+            }
+            if (dx12View.isClosed()) {
+                return 0L;
+            }
+            final long handle = dx12View.handle();
+            if (handle == 0L) {
+                return 0L;
+            }
+            if (handle != this.pathTraceAtlasLoggedHandle) {
+                this.pathTraceAtlasLoggedHandle = handle;
+                GpuTexture texture = atlas.getTexture().texture();
+                System.err.println(TAG + " path-trace block atlas SRV bound: "
+                    + (texture == null ? -1 : texture.getWidth(0)) + "x"
+                    + (texture == null ? -1 : texture.getHeight(0)) + " mips="
+                    + (texture == null ? -1 : texture.getMipLevels()) + " format="
+                    + (texture == null ? "?" : texture.getFormat()) + " handle=0x"
+                    + Long.toHexString(handle));
+                System.err.flush();
+            }
+            return handle;
+        } catch (Throwable t) {
+            if (!this.pathTraceAtlasWarnLogged) {
+                this.pathTraceAtlasWarnLogged = true;
+                System.err.println(TAG + " path-trace block atlas unavailable"
+                    + " (block-average fallback kept): " + t);
+                System.err.flush();
+            }
+            return 0L;
+        }
     }
 
     /**

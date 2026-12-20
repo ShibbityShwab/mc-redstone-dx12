@@ -69,6 +69,11 @@ keeps it **off by default behind `DX12_NRC_PATH_BRIDGE=1`**. Default path trace 
 real and unchanged. Next step: in-world A/B with the conservative bridge (res_div 1/2, gain
 1/25/100, 240+ training frames) checking no block artifacts, no mean lift vs NRC off, and held-out
 error approaching drift error; only then consider default-on.
+Lead ran that A/B with a 420-frame warmup (`max-quality-nrc-bridge-420`, env opt-in): the bridge
+ran on every frame (`nrcPath=909/909`, 42.5 fps) but the capture still showed blocky ghost/smear
+patches on the stone wall versus the clean `rt_nrc=0` control. The bridge therefore **remains
+opt-in**, and the tuning note records that the next work is path-space normalization rather than
+tighter bounds.
 
 ## Still open after this fleet wave
 
@@ -103,3 +108,46 @@ at 2560×1440 render/upscale, masks raw 1.0000/resolved 0.9950, capture clean; p
 four-signal + typed hit attributes + physical sky + FG gate 32 active, NRC default-off notice
 present. Live screen:
 [evidence/fleet-final3-live-20261220.webp](evidence/fleet-final3-live-20261220.webp).
+
+## Goal round 1 continuation — real block-atlas sampling on path hits (P-020c base colour)
+
+The next fleet unit (`atlas-sampling`) wired the real stitched Minecraft block atlas into the path
+tracer, and lead verified it in-world.
+
+- **Bridge:** Java resolves
+  `Minecraft.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).getTexture().textureView()`, checks
+  it is a live `Dx12GpuTextureView`, and pushes its native view handle each frame via the new
+  export `dx12RtPathTraceSetAtlasSrv(long)`. Native resolves `Object::TextureView` → SRV,
+  copy-source CPU descriptor + backing texture size/format, and copies that descriptor into
+  path-trace descriptor slot `t11`; root SRV count 12, UAV base 12, 16 descriptors/set, root b1
+  `uint4` (main/water instance counts, atlas bound, hardware-linear flag). ABI manifest/signatures
+  and `renderer/docs/ABI.md` regenerated (`gen_abi.py --check` OK, unaccounted=0).
+- **Shader:** samples the 2048×2048 RGBA8_UNORM atlas (manual piecewise sRGB EOTF, Minecraft UVs
+  top-left no V flip, mip-0 nearest/bilinear-free Load) at interpolated typed-hit UVs, multiplies
+  by per-face RGB tint, and uses that as diffuse albedo for primary/shading and the RR first-bounce
+  guide packing (albedo-free signal contract preserved). Block-average material table remains the
+  explicit fallback when attributes/atlas are unavailable; roughness/F0/emission/metal still come
+  from the block-average table.
+- **Runtime evidence (DLL `6b65af14df1d0ead`, tag `fleet-atlas`):** `path-trace block atlas SRV
+  bound: 2048x2048 mips=5 format=RGBA8_UNORM handle=0x6000002b3`; diag `[dx12-native] path-trace
+  atlas SRV bound: handle=… size=2048x2048 format=28 hardware_linear=false (copied from the
+  view-heap CPU mirror into path-trace t11)`; pathTrace=620/627, reflections=0/0, 45.0 rendered fps
+  at native 2560×1440; masks raw 0.957/resolved 0.94 (changed because albedo is now per-texel).
+  Capture [evidence/fleet-atlas-max-quality-20261220.png](evidence/fleet-atlas-max-quality-20261220.png)
+  and live [evidence/fleet-atlas-live-20261220.webp](evidence/fleet-atlas-live-20261220.webp) show
+  real crisp terrain/leaf/gravel textures on path-traced hits with sky/water intact.
+- **Tests:** Rust workspace pass (`redstone-rt` 165, `redstone-ffx` 133, shaders 27+12+8), Java 86/86,
+  ABI check OK; new docs `renderer/docs/P-020c-ATLAS.md`. Temporary bench capture
+  `bench/nrc-bridge-baseline-off.webp` removed.
+- **Limits still open:** atlas alpha is not yet honored (no CUTOUT alpha test; transparent texels
+  shade solid), no mip chain/bilinear/anisotropic filtering, no LabPBR `_n`/`_s` per-texel
+  normal/roughness/metal/emission sampling (P-020c remainder), no per-face optical-class sidecar
+  beyond water-family geometric normals (P-022a).
+
+### NRC bridge A/B after conservative retune
+
+`bench/scenarios/max-quality-nrc-bridge-420.json` with `DX12_NRC_PATH_BRIDGE=1`, `nrc_res_div=1`,
+`nrc_gain=100`, 420-frame warmup: bridge ran every frame (`nrcPath=909/909`, 42.5 fps) but the
+capture (`bench/matrix-fleet-nrc-bridge-420-path-trace-nrc-bridge-420.png`) still showed blocky
+ghost/smear patches on the stone wall versus the clean `rt_nrc=0` control. Bridge stays opt-in and
+default-off; details in `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`.
